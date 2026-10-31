@@ -313,6 +313,9 @@ pub const SET_TARGET: &str = "SetTarget";
 /// payload, on 0x16E (FACT, its handler `FUN_14079efd0`; OBSERVED 56 for the ice mage's 28
 /// icicledrops, docs/research/abilities-icemage.md section 3.3).
 pub const SET_DIRECTION: &str = "SetDirection";
+/// The item RPC of a throw, `(vec3f aim)` in its payload, on 0x72, field 4 the container (OBSERVED,
+/// s7-net-events section 9.1; FACT `FUN_1407aaa60`).
+pub const SET_AIM_DIRECTION_AND_FIRE: &str = "SetAimDirectionAndFire";
 /// The item the player removes blocks with: its interaction carries `DamageBlocks`,
 /// `ConfirmBlockDestruction` and `SetTarget` (OBSERVED, s7-net-events section 7.1).
 pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";

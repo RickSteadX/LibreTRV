@@ -46,6 +46,7 @@ fn prefab(components: &[u64]) -> Prefab {
         explosion: has(0xB2).then(|| Explosion {
             hit: hit(),
             shape: None,
+            offset: [0.0; 3],
             max_targets: 1,
         }),
         at_spawn: has(0x140).then(AtSpawn::default),

@@ -18,9 +18,9 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, a thrown item's) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names | `EndInteraction ()`, but for an engine-run counter |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -140,14 +140,18 @@ pub(crate) const SHOTS_PER_SECOND: u32 = 12;
 /// `FUN_14065aa60`, `FUN_140659d10`).
 const DRAWING_COMPONENTS: [i64; 3] = [93, 95, 273];
 
+/// The thrower 0x72's index, which its `SetAimDirectionAndFire (vec3f aim)` carries (FACT
+/// `FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
+const THROWER_RPC_COMPONENT: i64 = 57;
+
 /// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x2FC
 /// draws once per bullet of a `SetProjectileOrigin` (FACT `FUN_140697cf0`); the 0x198's and the
-/// 0x27C's draws are unread; the 0x72's and the 0x2F8's throws (`FUN_1407a9b70`) and the 0xC8
-/// (`FUN_14061f7b0`) spawn through the combat input's drawing slot +0x100 (FACT), on no RPC troved
-/// draws for. A class whose own bar holds one keeps today's strike for its basic shot
-/// ([`EngineAbilities`]), since a draw troved misses makes the client drop its next bullet spawn
-/// (FACT `FUN_1404ebb50`).
-const UNFOLLOWED_DRAWS: [u64; 6] = [0x2FC, 0x198, 0x27C, 0x72, 0x2F8, 0xC8];
+/// 0x27C's draws are unread; the 0x2F8's throws (`FUN_1407a9b70`) and the 0xC8 (`FUN_14061f7b0`)
+/// spawn through the combat input's drawing slot +0x100 (FACT), on no RPC troved draws for. The
+/// 0x72's throw draws there too, and troved follows it ([`Actions::throw_rpc`], strike step B2).
+/// A class whose own bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]),
+/// since a draw troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
+const UNFOLLOWED_DRAWS: [u64; 5] = [0x2FC, 0x198, 0x27C, 0x2F8, 0xC8];
 
 /// Path prefixes of the conveyance items, whose use `SetClientMounted` serves (OBSERVED: mounts,
 /// magriders and wings, s7-net-events sections 7.1 and 8).
@@ -190,11 +194,17 @@ pub(crate) const ENGINE_CLASSES: [&str; 1] = ["icemage"];
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
 /// shots hit, the begins trove-world takes as its own rather than as an `Other`:
 /// - [`ShotHit::Full`]: those of the listed classes the engine can run in full
-///   (`AbilityUses::engine_ready`) and begins ([`engine_begins`]);
+///   (`AbilityUses::engine_ready`) and begins ([`engine_begins`]), and every engine-ready thrower
+///   that never equips, a bag item (strike step B2);
 /// - [`ShotHit::DamageOnly`]: every other class's basic shot ([`damage_only`]; the owner,
 ///   docs/abilities-plan.md step 8). Full wins on an overlap.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EngineAbilities(BTreeMap<String, ShotHit>);
+pub(crate) struct EngineAbilities(
+    BTreeMap<String, ShotHit>,
+    /// Every thrower whose client predicts its throw (0x72 f12), whose `SetAimDirectionAndFire`
+    /// draws whatever route its begin took (FACT `FUN_1407a9b70`).
+    BTreeSet<String>,
+);
 
 impl EngineAbilities {
     /// The engine-run abilities of `abilities`, with `prefabs` what they reach, when `classes`
@@ -211,7 +221,19 @@ impl EngineAbilities {
         for shot in damage_only(abilities, prefabs, classes) {
             runs.entry(shot.path.clone()).or_insert(ShotHit::DamageOnly);
         }
-        Self(runs)
+        let mut predicted = BTreeSet::new();
+        for ability in abilities.iter() {
+            if matches!(&ability.kind, UseKind::Thrower(throw) if throw.predicted) {
+                // A bag item never equips (0x82 f0 none, 0 or −1, `Equip::slot_type`); a class's
+                // throw, named or picked, equips to its bar's slot and keeps its route.
+                let bag = ability.slot_type.is_none_or(|slot| slot <= 0);
+                if bag && abilities.engine_ready(&ability.path) {
+                    runs.entry(ability.path.clone()).or_insert(ShotHit::Full);
+                }
+                predicted.insert(ability.path.clone());
+            }
+        }
+        Self(runs, predicted)
     }
 
     /// These abilities with their modes, for tests.
@@ -222,6 +244,7 @@ impl EngineAbilities {
                 .into_iter()
                 .map(|(path, hit)| (prefab_key(path), hit))
                 .collect(),
+            BTreeSet::new(),
         )
     }
 
@@ -232,6 +255,11 @@ impl EngineAbilities {
             .ok()
             .filter(|path| path.len() <= MAX_PATH)?;
         self.0.get(&prefab_key(path)).copied()
+    }
+
+    /// Whether the item at `path`, as a begin names it, is a thrower its client predicts.
+    fn predicts(&self, path: &[u8]) -> bool {
+        std::str::from_utf8(path).is_ok_and(|path| self.1.contains(&prefab_key(path)))
     }
 }
 
@@ -453,8 +481,8 @@ pub(super) struct Answer {
     pub(super) swing_begin: Option<(i64, Bytes)>,
     /// Ability inputs for the player's inbox, in order ([`Actions::post_inputs`]).
     pub(super) inputs: Vec<AbilityInput>,
-    /// Shots for the inbox that only draw, put before `inputs` with no drain of their own: the
-    /// next drain or the tick takes them.
+    /// Shots and throws for the inbox that only draw, put before `inputs` with no drain of their
+    /// own: the next drain or the tick takes them.
     pub(super) draws: Vec<AbilityInput>,
 }
 
@@ -510,6 +538,9 @@ pub(super) struct Context<'a> {
     pub(super) objects: &'a ObjectCatalog,
     /// The abilities the engine runs.
     pub(super) engine: &'a EngineAbilities,
+    /// The event's field 4, the component that handles it: an item RPC's container (s7-net-events
+    /// section 3.2).
+    pub(super) component: Option<u32>,
 }
 
 impl<'a> Context<'a> {
@@ -533,6 +564,7 @@ impl<'a> Context<'a> {
             now,
             objects,
             engine,
+            component: None,
         }
     }
 }
@@ -814,6 +846,8 @@ pub(super) struct Actions {
     held: VecDeque<(i64, Held)>,
     /// The quick-slot mode from the last `SetMode` (0 adventure, 1 build).
     mode: i64,
+    /// The items of the last [`MAX_HELD`] begins of a thrower its client predicts, oldest first.
+    throws: VecDeque<i64>,
 }
 
 /// What an interaction holds, for its block RPCs (`crate::world::build`) and the inbox.
@@ -1136,6 +1170,12 @@ impl Actions {
         let (subject, counter) = (subject.as_i64()?, counter.as_i64()?);
         let path = path.as_text()?;
         let entity = context.entity;
+        if context.engine.predicts(path) {
+            if self.throws.len() >= MAX_HELD {
+                self.throws.pop_front();
+            }
+            self.throws.push_back(subject);
+        }
         if let Some(hit) = context.engine.runs(path) {
             return Some(self.engine_begin(subject, counter, path, hit));
         }
@@ -1312,6 +1352,11 @@ impl Actions {
         let (Some(rpc), Some(payload)) = (rpc.as_text(), payload.as_text()) else {
             return Answer::default();
         };
+        if rpc[..] == *net_event::SET_AIM_DIRECTION_AND_FIRE.as_bytes()
+            && component.as_i64() == Some(THROWER_RPC_COMPONENT)
+        {
+            return self.throw_rpc(context, item.as_i64(), counter.as_i64(), payload);
+        }
         let shot = rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes();
         let aim = rpc[..] == *net_event::SET_DIRECTION.as_bytes();
         if (shot || aim)
@@ -1398,6 +1443,46 @@ impl Actions {
             debug!(rpc = %name, "item RPC not served");
         }
         Answer::default()
+    }
+
+    /// `SetAimDirectionAndFire (vec3f aim)` on the thrower, to the inbox as a throw from the
+    /// container field 4 names: on its counter when that engine-run counter began this item; of
+    /// another thrower whose client predicts it with counter 0, which draws alone
+    /// ([`Answer::draws`]), since the client drew whatever troved answers (FACT `FUN_1407a9b70`).
+    /// Nothing for another, or one in another layout.
+    fn throw_rpc(
+        &self,
+        context: &Context<'_>,
+        item: Option<i64>,
+        counter: Option<i64>,
+        payload: &[u8],
+    ) -> Answer {
+        let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
+        let params = net_event::parse_params(inner);
+        let (Ok([Param::Vec3f(direction)]), Some(item), Some(counter)) =
+            (params.as_deref(), item, counter)
+        else {
+            return Answer::default();
+        };
+        // The engine throws for the item its begin held, which the take is of.
+        let engine = self.held(Some(counter)) == Some(&Held::Engine { item });
+        if !engine && !self.throws.contains(&item) {
+            return Answer::default();
+        }
+        let throw = AbilityInput::Throw {
+            // The id's eight bytes as they are.
+            item: item as u64,
+            counter: if engine { counter } else { 0 },
+            direction: *direction,
+            container: context.component.unwrap_or(0),
+        };
+        if engine {
+            return Answer::for_inbox(throw);
+        }
+        Answer {
+            draws: vec![throw],
+            ..Answer::default()
+        }
     }
 
     /// The block RPCs (`crate::world::build`): `SetPlacement` of an interaction that holds a block
@@ -2290,6 +2375,7 @@ mod tests {
                 now: self.now,
                 objects: &self.objects,
                 engine: &self.engine,
+                component: None,
             };
             self.actions.on_event(&context, name, params)
         }
@@ -2307,6 +2393,7 @@ mod tests {
                 now: self.now,
                 objects: &self.objects,
                 engine: &self.engine,
+                component: None,
             };
             self.actions.due(&context)
         }
@@ -2775,14 +2862,17 @@ mod tests {
         assert_eq!(answer.inputs, [begun]);
     }
 
-    /// Install-gated, counts only. With [`ENGINE_CLASSES`], every `Full` ability is the ice mage's
-    /// alone (docs/abilities-plan.md, "Rules for every step"): its five begun abilities; its worn
-    /// list is the passive alone. Every `DamageOnly` one is another class's basic shot: on its own
-    /// bar at slot type 17 and a 0xBA, so no melee class's basic attack, and not the shadow
-    /// hunter's arrow, whose hit deals nothing, nor a shot of a bar with an [`UNFOLLOWED_DRAWS`]
-    /// component (the chloromancer's, the gunslinger's); none on 103-457. Each 0xBE on such a bar
-    /// draws for its `SetProjectileOrigin` ([`DRAWING_COMPONENTS`]): its charge map holds key 0.
-    /// With none listed (step 8), the ice mage's basic shot is damage only.
+    /// Install-gated, counts only. With [`ENGINE_CLASSES`], every `Full` class ability is the ice
+    /// mage's alone (docs/abilities-plan.md, "Rules for every step"): its five begun abilities; its
+    /// worn list is the passive alone. The other `Full` ones are the bag throwers (strike step
+    /// B2); the class throws equip, and the rest are unpredicted or not engine-ready. Every
+    /// `DamageOnly` one is another class's basic shot: on its own bar at slot type 17 and a 0xBA,
+    /// so no melee class's basic attack, and not the shadow hunter's arrow, whose hit deals
+    /// nothing, nor a shot of a bar with an [`UNFOLLOWED_DRAWS`] component (the gunslinger's 0xC8,
+    /// the dino tamer's 0x2F8). On 103-457 that is the chloromancer's alone, since troved follows
+    /// its throws' (0x72) draws (strike step B2). Each 0xBE on such a bar draws for its
+    /// `SetProjectileOrigin` ([`DRAWING_COMPONENTS`]): its charge map holds key 0. With none listed
+    /// (step 8), the ice mage's basic shot is damage only.
     #[test]
     fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -2795,8 +2885,9 @@ mod tests {
             return;
         }
         let install = trove_content::Install::open(root).expect("the install opens");
+        let catalog = trove_content::tables::ItemCatalog::load(&install).expect("the catalog");
         let (abilities, prefabs) =
-            AbilityUses::load(&install, Vec::new()).expect("the abilities load");
+            AbilityUses::load(&install, &catalog, Vec::new()).expect("the abilities load");
         let listed = ENGINE_CLASSES;
         let engine = EngineAbilities::of(&abilities, &prefabs, &listed);
         let paths = |of_listed: bool| -> BTreeSet<String> {
@@ -2808,12 +2899,12 @@ mod tests {
                 .collect()
         };
         let (icemage, others) = (paths(true), paths(false));
-        let full: Vec<&String> = engine
+        let (full, thrown): (Vec<&String>, Vec<&String>) = engine
             .0
             .iter()
             .filter(|(_, hit)| **hit == ShotHit::Full)
             .map(|(path, _)| path)
-            .collect();
+            .partition(|path| icemage.contains(*path) || others.contains(*path));
         let alone = |path: &&String| icemage.contains(*path) && !others.contains(*path);
         assert!(full.iter().all(alone));
         let kit = "basic_attack freezeblast iceshards iceward icicledrop".split(' ');
@@ -2821,6 +2912,31 @@ mod tests {
             .map(|name| format!("abilities/icemage/{name}"))
             .collect();
         assert_eq!(full, kit.iter().collect::<Vec<_>>());
+        // The bag throwers: engine-ready 0x72s that never equip. Why the other throwers are not.
+        let bag = |ability: &AbilityUse| ability.slot_type.is_none_or(|slot| slot <= 0);
+        for path in &thrown {
+            let ability = abilities.get(path).expect("held");
+            let thrower = matches!(ability.kind, UseKind::Thrower(_));
+            assert!(thrower && bag(ability), "{path}");
+        }
+        assert!(thrown.contains(&&"item/bomb".to_owned()) && thrown.len() == 20);
+        let mut why: BTreeMap<String, usize> = BTreeMap::new();
+        for ability in abilities.iter().filter(|a| !engine.0.contains_key(&a.path)) {
+            if let UseKind::Thrower(throw) = &ability.kind {
+                let reason = if !bag(ability) {
+                    "equips".to_owned()
+                } else if !throw.predicted {
+                    "unpredicted".to_owned()
+                } else {
+                    let ready = abilities.readiness(&ability.path).expect("held");
+                    match ready.unknown().next() {
+                        Some(kind) => format!("unknown {kind:#x}"),
+                        None => "not engine-ready".to_owned(),
+                    }
+                };
+                *why.entry(reason).or_default() += 1;
+            }
+        }
         // The worn list's rule (`WorldHost::worn`) over the ice mage's own bar: Coldhearted alone.
         let worn: Vec<&str> = own_bar(&abilities, "icemage")
             .into_iter()
@@ -2846,7 +2962,9 @@ mod tests {
         for class in abilities.classes().filter(|class| !listed.contains(class)) {
             let bar = own_bar(&abilities, class);
             if unfollowed(&bar) {
-                held.push(class);
+                let kinds = bar.iter().flat_map(|ability| &ability.components);
+                let kinds = kinds.filter(|kind| UNFOLLOWED_DRAWS.contains(kind));
+                held.push((class, kinds.collect::<BTreeSet<_>>()));
             }
             for shot in bar.iter().filter(|a| engine.0.contains_key(&a.path)) {
                 let shooter = matches!(shot.kind, UseKind::Shooter(_));
@@ -2861,12 +2979,13 @@ mod tests {
                 assert!(drawn, "{}", charged.path);
             }
         }
-        assert!(held.iter().all(|class| !taken.contains_key(class)));
-        let damage_only_count = engine.0.len() - full.len();
+        assert!(held.iter().all(|(class, _)| !taken.contains_key(class)));
+        let damage_only_count = engine.0.len() - full.len() - thrown.len();
         assert_eq!(taken.values().sum::<usize>(), damage_only_count);
-        assert_eq!(damage_only_count, 0, "{taken:?}");
+        assert_eq!(taken, BTreeMap::from([("chloromancer", 1)]));
+        let chloromancer = engine.0.get("abilities/chloromancer/basic_attack");
+        assert_eq!(chloromancer, Some(&ShotHit::DamageOnly));
         for shot in [
-            "abilities/chloromancer/basic_attack",
             "abilities/gunslinger/revamp/basic_shoot",
             "abilities/shadowhunter/revamp/basic_attack",
         ] {
@@ -2876,9 +2995,10 @@ mod tests {
         let ice = step_8.0.get("abilities/icemage/basic_attack");
         assert_eq!(ice, Some(&ShotHit::DamageOnly));
         eprintln!(
-            "full: {} of the ice mage's; damage only: {taken:?}; held out by their bars' \
-             unfollowed draws: {held:?}",
-            full.len()
+            "full: {} of the ice mage's, {} bag throwers; the other throwers: {why:?}; damage \
+             only: {taken:?}; held out by their bars' unfollowed draws: {held:x?}",
+            full.len(),
+            thrown.len()
         );
     }
 

@@ -22,7 +22,8 @@
 //! The engine begins what it can run all of ([`engine_begins`]), and a [`ShotHit::DamageOnly`] 0xBA
 //! whatever its chain. A shooter fires every Shot of its counter, after its End too (ours: troved
 //! runs no animation, so it owes no shots), each Shot's number in its hold choosing its bullet; the
-//! bullets' rate cap bounds a client's shots.
+//! bullets' rate cap bounds a client's shots. A thrower fires the first Shot of its counter, a
+//! Throw, starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per throw).
 //!
 //! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
@@ -47,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, Modifier, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, UseKind,
+    AbilityUse, AbilityUses, Modifier, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind,
 };
 
 use crate::ability_entities::ShotHit;
@@ -133,6 +134,19 @@ pub enum AbilityInput {
         origin: [f32; 3],
         /// Its direction.
         direction: [f32; 3],
+    },
+    /// The item RPC `SetAimDirectionAndFire` of a thrower: a Shot of its counter from no origin.
+    /// troved takes one from `item`'s stack in `container` (the RPC's field 4) first when the
+    /// thrower consumes (f9), and hands a failed take on with counter 0, which draws alone.
+    Throw {
+        /// The item's entity id, as the RPC names it.
+        item: u64,
+        /// The RPC's counter.
+        counter: i64,
+        /// The aim, before the throw's lift.
+        direction: [f32; 3],
+        /// The container that holds the item.
+        container: u32,
     },
     /// The item RPC `SetDirection` of a summon.
     Aim {
@@ -222,16 +236,24 @@ pub enum RunningKind {
     /// A 0x10E's cast; its start (f19, set to now at the begin, FACT `FUN_140742d50`) is
     /// [`Running::start`].
     SelfCast,
+    /// A 0x72's throw.
+    Throw {
+        /// Whether it fired, which it does once.
+        thrown: bool,
+        /// What its projectile's hits do, from its begin.
+        hit: ShotHit,
+    },
 }
 
 impl RunningKind {
-    /// Its use component: 0xBA, 0x16E or 0x10E.
+    /// Its use component: 0xBA, 0x16E, 0x10E or 0x72.
     #[must_use]
     pub fn component(&self) -> u64 {
         match self {
             Self::ShotLoop { .. } => SHOOTER_USE,
             Self::Summon { .. } => SUMMON_USE,
             Self::SelfCast => SELF_CAST_USE,
+            Self::Throw { .. } => THROWER_USE,
         }
     }
 }
@@ -557,13 +579,13 @@ impl<'a> Scene<'a> {
 }
 
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
-/// shooter, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and,
-/// with a finder, f20 true. Not a self-cast with f9 true, since when its effects apply is UNKNOWN
-/// (note section 4.3), nor one with a finder and f20 false, whose refresh key is unread
-/// (`FUN_1406c0560` → `FUN_1406bd950`).
+/// shooter, a 0x72 thrower, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with
+/// f9 false and, with a finder, f20 true. Not a self-cast with f9 true, since when its effects
+/// apply is UNKNOWN (note section 4.3), nor one with a finder and f20 false, whose refresh key is
+/// unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
-        UseKind::Shooter(_) => true,
+        UseKind::Shooter(_) | UseKind::Thrower(_) => true,
         UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
         UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
         UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
@@ -632,6 +654,17 @@ impl Player {
                     arrived: scene.now,
                 };
                 self.rpc_arrived(scene, counter, shot);
+            }
+            AbilityInput::Throw {
+                counter, direction, ..
+            } => {
+                let origin = [0.0; 3];
+                let shot = AbilityInput::Shot {
+                    counter,
+                    origin,
+                    direction,
+                };
+                self.ability_input(scene, shot);
             }
             AbilityInput::Aim {
                 counter,
@@ -732,6 +765,7 @@ impl Player {
                 let cost = cast.cost_with(&ability.modifiers) as f32;
                 self.energy(now).may_begin(cost, EnergyRule::NotBelowZero)
             }
+            UseKind::Thrower(_) => true,
             UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
         };
         // A 0x10E's CanApply, asked of its f2 before the player was borrowed (module docs).
@@ -811,6 +845,10 @@ impl Player {
                 }
                 RunningKind::SelfCast
             }
+            UseKind::Thrower(_) => RunningKind::Throw {
+                thrown: false,
+                hit: begin.hit,
+            },
             UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => return,
         };
         trace!(session = %scene.owner, "an ability started");
@@ -929,7 +967,9 @@ impl Player {
         let (item, path) = (running.item, running.path.clone());
         let aim = match running.kind {
             RunningKind::Summon { aim } => Some(aim),
-            RunningKind::ShotLoop { .. } | RunningKind::SelfCast => None,
+            RunningKind::ShotLoop { .. } | RunningKind::SelfCast | RunningKind::Throw { .. } => {
+                None
+            }
         };
         trace!(session = %scene.owner, "an ability ended");
         scene.tell_others(&WorldEvent::InteractionEnded {
@@ -989,6 +1029,38 @@ impl Player {
                 } else {
                     debug!(session = %scene.owner, "a shot the owner's energy cannot pay; not fired");
                 }
+            }
+            (
+                ItemRpc::Shot {
+                    origin,
+                    direction,
+                    draw,
+                    arrived,
+                },
+                RunningKind::Throw { thrown, hit },
+            ) if !*thrown => {
+                *thrown = true;
+                let (path, hit) = (running.path.clone(), *hit);
+                let abilities = scene.abilities;
+                if let Some(ability) = abilities.get(&path)
+                    && let UseKind::Thrower(throw) = &ability.kind
+                {
+                    let duration = throw.cooldown_with(&ability.modifiers);
+                    let max = charges(throw.charges);
+                    self.start_cooldown(scene, &path, duration, ("", ""), max);
+                }
+                let (owner, shot) = (self.entity, 0);
+                let fire = Fire {
+                    owner,
+                    path,
+                    draw,
+                    origin,
+                    direction,
+                    arrived,
+                    shot,
+                    hit,
+                };
+                scene.handed.push(Handed::Fire(fire));
             }
             _ => trace!(session = %scene.owner, "an item RPC of another kind; dropped"),
         }
@@ -1635,13 +1707,15 @@ impl Registry {
 }
 
 /// An ability's own cooldown as a class switch starts it: a 0xBA's f19, a 0x16E's f10, a 0x10E's
-/// f3 through its `cooldown`; 0, so 4 s, for another use, whose own is not read (ours); none
-/// without a use, which the switch skips (FACT, `FUN_1406479d0`).
+/// f3 and a 0x72's f16 through their `cooldown` (INFERRED for the 0x72 from its throw's f16,
+/// `FUN_1407a9b70`); 0, so 4 s, for another use, whose own is not read (ours); none without a use,
+/// which the switch skips (FACT, `FUN_1406479d0`).
 fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
     match &ability.kind {
         UseKind::Shooter(shooter) => Some(shooter.cooldown),
         UseKind::Summon(summon) => Some(summon.cooldown),
         UseKind::SelfCast(cast) => Some(cast.cooldown_with(&ability.modifiers)),
+        UseKind::Thrower(throw) => Some(throw.cooldown_with(&ability.modifiers)),
         UseKind::ItemEffects(_) | UseKind::Other(_) => Some(0.0),
         UseKind::None => None,
     }

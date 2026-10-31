@@ -1392,6 +1392,7 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
         explosion: Some(Explosion {
             hit: hit(0, ICE_SNARE),
             shape: Some(MeleeShape::Sphere { radius: 6.0 }),
+            offset: [0.0; 3],
             max_targets: 100,
         }),
         ..Prefab::default()

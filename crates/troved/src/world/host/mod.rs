@@ -2295,7 +2295,7 @@ impl WorldHost {
     /// [`Strike`]s, and regrows worn blocks. Its events go out as the encode table says
     /// ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a lost stop
     /// would leave it walking on in that client), the positions on the way may be. A block a
-    /// bullet wore out goes after them ([`WorldHost::route_engine`]).
+    /// bullet or a blast wore out goes after them ([`WorldHost::route_engine`]).
     pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
         let mut sessions: Vec<SessionId> = self.members.keys().copied().collect();
         sessions.sort_unstable();
@@ -2308,16 +2308,17 @@ impl WorldHost {
 
     /// The ability inputs waiting in `session`'s player's inbox, handed to trove-world in their
     /// order ([`Registry::ability_input`], `crate::world::inbox`), each at its arrival: a begin
-    /// only when its item is that ability, unlocked, on its bar, else `CancelInteractionRPC
-    /// (counter)` to the player alone, troved's own refusal (docs/abilities-plan.md, "troved never
-    /// refuses what the client allows on its own"). Their events go out as the tick's
+    /// only when its item is that ability, unlocked, on its bar, or a thrower of that prefab the
+    /// player holds, else `CancelInteractionRPC (counter)` to the player alone, troved's own
+    /// refusal (docs/abilities-plan.md, "troved never refuses what the client allows on its own");
+    /// a throw after its take ([`WorldHost::take_thrown`]). Their events go out as the tick's
     /// ([`WorldHost::route_engine`]).
     pub(crate) fn drain_inbox(&mut self, store: &mut Store, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
             return;
         };
         let entity = member.entity;
-        for (input, at) in member.inbox.take() {
+        for (mut input, at) in member.inbox.take() {
             if let AbilityInput::Begin {
                 item,
                 counter,
@@ -2325,26 +2326,101 @@ impl WorldHost {
                 ..
             } = &input
                 && !self.on_bar(session, *item, path)
+                && !self.holds(session, *item, path)
             {
-                trace!(session = %session, "a begin of an item not unlocked on the bar; cancelled");
+                trace!(session = %session, "a begin of an item neither unlocked on the bar nor a held thrower; cancelled");
                 let cancel = protocol::cancel_interaction(entity.0, *counter);
                 self.deliver_frame(session, vec![cancel], Delivery::Reliable);
                 continue;
+            }
+            // A failed take fires nothing; counter 0 keeps the draw the client made.
+            if let AbilityInput::Throw {
+                item,
+                counter,
+                container,
+                ..
+            } = &mut input
+                && *counter != 0
+                && !self.take_thrown(store, session, *item, *container)
+            {
+                *counter = 0;
             }
             let events = self.registry.ability_input(session, input, at);
             self.route_engine(store, events, at);
         }
     }
 
+    /// Whether `session`'s player holds `item`, a thrower of the prefab `path`, in its inventory: a
+    /// thrown item's begin (docs/research/strikes.md section 6).
+    fn holds(&self, session: SessionId, item: u64, path: &str) -> bool {
+        let content = self.registry.content();
+        let thrower = content.abilities.get(path).map(|use_| &use_.kind);
+        let held = self.registry.inventory(session);
+        matches!(thrower, Some(UseKind::Thrower(_)))
+            && held
+                .and_then(|held| held.find(EntityId(item)))
+                .is_some_and(|(.., slot)| prefab_key(&slot.item.prefab) == prefab_key(path))
+    }
+
+    /// The take a throw of `item` makes first: whether it may fire, the item a thrower held in
+    /// `container`, the RPC's, and one of its stack taken when it consumes (f9) through
+    /// [`Registry::take_items`], which tells the slot's change (FACT `FUN_1407a9b70`: a failed
+    /// consume stops the throw). A class's throw on the bar holds no stack: it fires unless it
+    /// consumes.
+    fn take_thrown(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        item: u64,
+        container: u32,
+    ) -> bool {
+        let content = Arc::clone(self.registry.content());
+        let thrower = |path: &str| match content.abilities.get(path).map(|use_| &use_.kind) {
+            Some(UseKind::Thrower(throw)) => Some(throw),
+            _ => None,
+        };
+        let held = self
+            .registry
+            .inventory(session)
+            .and_then(|held| held.find(EntityId(item)));
+        let Some((kind, at, slot)) = held.filter(|(kind, ..)| kind.index() == container) else {
+            let bar = self.usable_bar(session).unwrap_or_default();
+            let on_bar = bar.iter().find(|(_, id)| *id == item);
+            return on_bar
+                .and_then(|(path, _)| thrower(path))
+                .is_some_and(|throw| !throw.consumes);
+        };
+        let Some(throw) = thrower(&slot.item.prefab) else {
+            return false;
+        };
+        if !throw.consumes {
+            return true;
+        }
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return false;
+        };
+        let starter = self.entry.starter_items();
+        let Ok(change) = self
+            .registry
+            .take_items(store, account, kind, at, 1, &starter)
+        else {
+            return false;
+        };
+        self.route(change.events, None);
+        true
+    }
+
     /// Routes the engine's `events` ([`WorldHost::route_with_progress`]), then takes away each
-    /// block its bullets wore out ([`WorldEvent::BlockWornOut`]) as an attack's
-    /// ([`WorldHost::take_worn`]): once per block of a world, for a hitter still in one.
+    /// block its bullets and blasts wore out ([`WorldEvent::BlockWornOut`]) as an attack's
+    /// ([`WorldHost::take_worn`]): once per block of a world, for a hitter still in one, each
+    /// hitter's blocks together.
     fn route_engine(&mut self, store: &mut Store, events: Vec<Outgoing>, now: Instant) {
         let (worn, events): (Vec<Outgoing>, Vec<Outgoing>) = events
             .into_iter()
             .partition(|outgoing| matches!(outgoing.event, WorldEvent::BlockWornOut { .. }));
         self.route_with_progress(store, events);
         let mut taken = HashSet::new();
+        let mut by_hitter: BTreeMap<(WorldId, SessionId), Vec<_>> = BTreeMap::new();
         for Outgoing { to, event } in worn {
             let WorldEvent::BlockWornOut { pos, tool } = event else {
                 continue;
@@ -2354,8 +2430,11 @@ impl WorldHost {
             };
             // A second take of the air would only send the hitter its cell again.
             if taken.insert((world, pos)) {
-                self.take_worn(world, to, pos.to_array(), tool, now);
+                by_hitter.entry((world, to)).or_default().push((pos, tool));
             }
+        }
+        for ((world, session), worn) in by_hitter {
+            self.take_worn(world, session, &worn, now);
         }
     }
 
@@ -3426,7 +3505,7 @@ impl WorldHost {
                 );
                 self.route(hits.events, None);
                 for pos in hits.worn_out {
-                    self.take_worn(world, session, pos.to_array(), tool, now);
+                    self.take_worn(world, session, &[(pos, tool)], now);
                 }
             }
             Err(error) => {
@@ -3435,27 +3514,29 @@ impl WorldHost {
         }
     }
 
-    /// A block an attack, a mount or a bullet wore out goes (module docs): trove-world's edit to
-    /// air with what the block gives ([`Registry::break_block`]); every player learns of the
-    /// change through its events, and the hitter gets the cell as the world now holds it.
+    /// The blocks `worn` that an attack, a mount, a bullet or a blast wore out, each with its
+    /// tool, go (module docs): each trove-world's edit to air with what the block gives
+    /// ([`Registry::break_block`]); every player learns of the changes through their events, and
+    /// the hitter gets the cells as the world now holds them, in one show.
     fn take_worn(
         &mut self,
         world: WorldId,
         session: SessionId,
-        pos: [i32; 3],
-        tool: BlockTool,
+        worn: &[(BlockPos, BlockTool)],
         now: Instant,
     ) {
-        let taken = self
-            .registry
-            .break_block(session, build::block_pos(pos), tool, now);
-        debug!(
-            session = %session,
-            power = tool.power,
-            gone = taken.as_ref().is_ok_and(|applied| applied.change.is_some()),
-            "a block worn out by an attack, a mount or a bullet"
-        );
-        self.edited(world, session, pos, taken);
+        for &(pos, tool) in worn {
+            let taken = self.registry.break_block(session, pos, tool, now);
+            debug!(
+                session = %session,
+                power = tool.power,
+                gone = taken.as_ref().is_ok_and(|applied| applied.change.is_some()),
+                "a block worn out by an attack, a mount, a bullet or a blast"
+            );
+            self.edit_done(session, taken);
+        }
+        let cells: Vec<[i32; 3]> = worn.iter().map(|(pos, _)| pos.to_array()).collect();
+        self.show_cells(&[session], world, &cells);
     }
 
     /// The placed object standing on `pos` in `world`.
@@ -3613,6 +3694,13 @@ impl WorldHost {
         pos: [i32; 3],
         edit: Result<EditApplied, WorldError>,
     ) {
+        self.edit_done(session, edit);
+        self.show_cells(&[session], world, &[pos]);
+    }
+
+    /// Routes the events of `session`'s block edit `edit` ([`WorldHost::route`]), or logs why it
+    /// did nothing.
+    fn edit_done(&mut self, session: SessionId, edit: Result<EditApplied, WorldError>) {
         match edit {
             Ok(applied) => {
                 self.route(applied.events, None);
@@ -3624,7 +3712,6 @@ impl WorldHost {
             ),
             Err(error) => debug!(session = %session, %error, "block edit not done"),
         }
-        self.show_cells(&[session], world, &[pos]);
     }
 
     /// The stored edits of `world` the player of `session` has not seen: those in the columns it

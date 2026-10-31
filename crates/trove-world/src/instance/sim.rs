@@ -74,6 +74,7 @@ impl Sim {
     ) -> Self {
         let level =
             super::ground_of(generator).map_or(0, |ground| u32::from(ground.world().tier.get()));
+        let wear = BlockWear::new(content.data.tuning().wear.max_worn_blocks);
         Self {
             ids,
             dice: Dice::default(),
@@ -85,7 +86,7 @@ impl Sim {
             players: BTreeMap::new(),
             effects: EffectStore::new(),
             ents: Entities::default(),
-            wear: BlockWear::default(),
+            wear,
             broken: Vec::new(),
         }
     }

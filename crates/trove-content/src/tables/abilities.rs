@@ -11,6 +11,7 @@
 //! `abilities/mods_02/icemage/primaryability_aoe_ability`, which only a 0x282 names) whose
 //! abilities run on the engine only when they pass the check below. Not read yet: the subclass
 //! passive (slot type 34, `abilities/subclass/ice_mage/ice_mage`), which no class list names.
+//! Beside them, the catalog's throwers (0x72) and launchers (0x222) are use items (strike step B2).
 //!
 //! An ability is an item prefab; its use component says what using it does (FACT, the note's
 //! sections 3.2 and 4):
@@ -21,7 +22,8 @@
 //! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
 //! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17, 19, 20, 23 charges | [`SelfCast`] |
 //! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, 1 whether its wearer casts them | [`ItemEffects`] |
-//! | any other | its number alone | [`UseKind::Other`] |
+//! | 0x72 thrower (s1) | 0 projectile, 1 speed, 2 gravity, 9 consume, 11 cost, 12 predicted, 16 cooldown, 20 fuel, 22, 24 and 25 masks, 26 charges | [`Thrower`] |
+//! | any other (0x222 among them) | its number alone | [`UseKind::Other`] |
 //!
 //! Beside its use an ability may carry a prefab spawner 0x146 ([`super::Spawner`]), an entity
 //! finder 0x1B0 ([`super::Finder`]) and named modifiers 0x382 ([`NamedModifier`]). FACT, the
@@ -34,18 +36,20 @@
 //!
 //! [`AbilityUses::engine_ready`]: the engine runs an ability only when it can run all of it
 //! ([`Readiness::is_ready`]): its use is one it begins ([`RUN_USES`]); every component kind of the
-//! item and its chain is in [`RUN`], [`IGNORED`] or [`PASSIVE`] (each entry gives its reason);
-//! the chain names no missing or unparsed prefab, each finder and explosion has a shape, its
-//! finders' and inline effects' classes are ones it runs ([`FINDER_CLASSES`],
-//! [`INLINE_EFFECT_CLASSES`]), and no prefab holds a 0x5C's second list s1.f7 (UNKNOWN).
+//! item and its chain is in [`RUN`], [`IGNORED`] or [`PASSIVE`] (each entry gives its reason),
+//! but the item's own requirements ([`REQUIREMENTS_COMPONENT`]); the chain names no missing or
+//! unparsed prefab, each finder and explosion has a shape, its finders' and inline effects'
+//! classes are ones it runs ([`FINDER_CLASSES`], [`INLINE_EFFECT_CLASSES`]), no prefab holds a
+//! 0x5C's second list s1.f7 (UNKNOWN), and a thrower's client predicts its throw (f12) without
+//! f22 (UNKNOWN), a cost, fuel, charges or masks ([`Thrower::runs_all`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::catalog::{float, text};
-use super::effects::{Fetched, boolean, double, hits_of, paths, prefab_key, whole};
+use super::effects::{Fetched, boolean, double, hits_of, paths, prefab_key, whole, wholes};
 use super::{
-    ABILITY_PREFABS, CLASS_DIR, DamageParameters, EffectDetail, Finder, Modifier, Prefab, Prefabs,
-    Spawner,
+    ABILITY_PREFABS, CLASS_DIR, DamageParameters, EffectDetail, Finder, ItemCatalog, Modifier,
+    Prefab, Prefabs, Spawner,
 };
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
@@ -59,8 +63,18 @@ pub const SUMMON_USE: u64 = 0x16E;
 pub const SELF_CAST_USE: u64 = 0x10E;
 /// The item effects (index 149; FACT `FUN_1406cf9b0`, `FUN_1406cfa10`, the note's section 4.5).
 pub const ITEM_EFFECTS_USE: u64 = super::AUGMENT_COMPONENT;
+/// The thrower (index 57; FACT `FUN_1407aad80`, `FUN_1407a9b70`).
+pub const THROWER_USE: u64 = 0x72;
+/// The launcher of a conveyance's weapon (index 273; FACT `FUN_14065afd0`), its fields not read
+/// yet.
+pub const LAUNCHER_USE: u64 = 0x222;
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
+/// The interaction requirements (index 239). An item's own are left out of its readiness: the
+/// client checks them before it sends the use (FACT `FUN_1407641a0` → `FUN_1407354b0`,
+/// docs/research/w1-world-change-and-atlas.md section 3.3), and troved does not check them again
+/// (ours). In a prefab of its chain they stay unknown.
+pub const REQUIREMENTS_COMPONENT: u64 = 0x1DE;
 
 /// The components an ability item carries beside its use (FACT, the install: each of the ice
 /// mage's abilities has its own sections 0x0, the identity 0x62 and the equippable 0x82, all but
@@ -78,8 +92,15 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 
 /// The uses the ability engine begins, docs/abilities-plan.md step 3 (ours; it grows with each
 /// class): the shooter, the summon and the self-cast, and the item effects of a passive (step 9).
+/// The thrower joined at strike step B2.
 /// An ability whose use is none of them is not engine-ready, whatever its chain.
-pub const RUN_USES: [u64; 4] = [SHOOTER_USE, SUMMON_USE, SELF_CAST_USE, ITEM_EFFECTS_USE];
+pub const RUN_USES: [u64; 5] = [
+    SHOOTER_USE,
+    SUMMON_USE,
+    SELF_CAST_USE,
+    ITEM_EFFECTS_USE,
+    THROWER_USE,
+];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
 /// each class): the uses of [`RUN_USES`], the summon's spawner 0x146 and the self-cast's finder
@@ -90,11 +111,12 @@ pub const RUN_USES: [u64; 4] = [SHOOTER_USE, SUMMON_USE, SELF_CAST_USE, ITEM_EFF
 /// the swaps 0x282 and 0x12E, which no step runs when an effect applies one in combat (the
 /// chloromancer's `spawn_random_seedlings`, the gunslinger's `always_charge`), 0x282 read for the
 /// class gem's swap (step 11, `Registry::swaps`).
-pub const RUN: [u64; 19] = [
+pub const RUN: [u64; 20] = [
     SHOOTER_USE,
     SUMMON_USE,
     SELF_CAST_USE,
     ITEM_EFFECTS_USE,
+    THROWER_USE,
     super::FINDER_COMPONENT,
     super::STAT_EFFECT_COMPONENT,
     super::SHIELD_EFFECT_COMPONENT,
@@ -255,7 +277,7 @@ pub const FINDER_CLASSES: [&str; 7] = [
 /// list as 0x5C does (INFERRED from its fields, the note's section 4.2).
 pub const INLINE_EFFECT_CLASSES: [&str; 1] = ["spawneffectseffect"];
 
-/// The class abilities' uses, by prefab path ([`prefab_key`]), each class's abilities, and
+/// The class abilities' and use items' uses, by path ([`prefab_key`]), each class's abilities, and
 /// whether the engine can run each ([`Readiness`], assessed once against the prefabs they reach).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AbilityUses {
@@ -311,7 +333,7 @@ impl AbilityUses {
         self
     }
 
-    /// Reads the abilities of every class prefab and of every swap (module docs), whether the
+    /// Reads the abilities of the class prefabs, the swaps and `catalog`'s use items, whether the
     /// engine can run each ([`AbilityUses::with_readiness`]), and the one table of prefabs
     /// ([`Prefabs`]): every prefab under [`super::ABILITY_PREFABS`], the prefabs of `more` (the
     /// world's mobs and props), and what any of them reaches. Each prefab is parsed once, an
@@ -325,6 +347,7 @@ impl AbilityUses {
     /// [`Error`] when an archive entry cannot be read.
     pub fn load(
         install: &Install,
+        catalog: &ItemCatalog,
         more: impl IntoIterator<Item = String>,
     ) -> Result<(Self, Prefabs), Error> {
         let mut classes = BTreeMap::new();
@@ -398,6 +421,18 @@ impl AbilityUses {
                 }
             }
             table.classes.insert(stem, abilities);
+        }
+        let used = catalog
+            .items
+            .iter()
+            .filter(|item| item.has(THROWER_USE) || item.has(LAUNCHER_USE));
+        for item in used {
+            let path = prefab_key(&item.path);
+            if !table.by_path.contains_key(&path)
+                && let Some(ability) = file(&path)?.and_then(|data| AbilityUse::read(&path, &data))
+            {
+                table.by_path.insert(path, ability);
+            }
         }
         let start: Vec<String> = parsed
             .keys()
@@ -539,7 +574,9 @@ pub struct Readiness {
     /// Finder and inline effect classes the engine does not run.
     pub unknown_classes: Vec<String>,
     /// The prefabs of the chain with a field the engine does not run: a 0x5C with a second list,
-    /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C).
+    /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C). The item too, as a thrower its client does
+    /// not predict, with f22, or with a cost, fuel, charges or masks the engine does not run yet
+    /// ([`Thrower::runs_all`]).
     pub unread: Vec<String>,
 }
 
@@ -548,11 +585,21 @@ impl Readiness {
     #[must_use]
     pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
         let reach = effects.reach(ability.reaches());
-        let mut kinds: BTreeSet<u64> = ability.components.iter().copied().collect();
+        let mut kinds: BTreeSet<u64> = ability
+            .components
+            .iter()
+            .copied()
+            .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
+            .collect();
         let mut classes: BTreeSet<&str> = BTreeSet::new();
         let mut finders: Vec<&Finder> = ability.finder.iter().collect();
         let mut shapeless = Vec::new();
         let mut unread = Vec::new();
+        if let UseKind::Thrower(throw) = &ability.kind
+            && !throw.runs_all()
+        {
+            unread.push(ability.path.clone());
+        }
         if ability
             .finder
             .as_ref()
@@ -674,11 +721,10 @@ impl AbilityUse {
                 .and_then(|doc| doc.sections.get(index).cloned())
                 .unwrap_or_default()
         };
-        let known = [SHOOTER_USE, SUMMON_USE, SELF_CAST_USE, ITEM_EFFECTS_USE];
         let use_kind = components
             .iter()
             .copied()
-            .find(|kind| known.contains(kind))
+            .find(|kind| RUN_USES.contains(kind) || *kind == LAUNCHER_USE)
             .or_else(|| {
                 components.iter().copied().find(|kind| {
                     !ITEM_COMPONENTS.contains(kind) && KindList::of(*kind) != KindList::Passive
@@ -691,6 +737,7 @@ impl AbilityUse {
             Some(ITEM_EFFECTS_USE) => {
                 UseKind::ItemEffects(ItemEffects::read(&section(ITEM_EFFECTS_USE, 0)))
             }
+            Some(THROWER_USE) => UseKind::Thrower(Thrower::read(&section(THROWER_USE, 1))),
             Some(other) => UseKind::Other(other),
             None => UseKind::None,
         };
@@ -741,6 +788,7 @@ impl AbilityUse {
             UseKind::Shooter(shooter) => shooter.bullets.iter().map(String::as_str).collect(),
             UseKind::SelfCast(cast) => cast.effects.iter().map(String::as_str).collect(),
             UseKind::ItemEffects(items) => items.effects.iter().map(String::as_str).collect(),
+            UseKind::Thrower(throw) => vec![throw.bullet.as_str()],
             UseKind::Summon(_) | UseKind::Other(_) | UseKind::None => Vec::new(),
         };
         if let Some(spawner) = &self.spawner {
@@ -768,6 +816,8 @@ pub enum UseKind {
     SelfCast(SelfCast),
     /// 0x12A.
     ItemEffects(ItemEffects),
+    /// 0x72.
+    Thrower(Thrower),
     /// A use not read in detail: its component.
     Other(u64),
     /// No use component.
@@ -784,6 +834,7 @@ impl UseKind {
             Self::Summon(_) => Some(SUMMON_USE),
             Self::SelfCast(_) => Some(SELF_CAST_USE),
             Self::ItemEffects(_) => Some(ITEM_EFFECTS_USE),
+            Self::Thrower(_) => Some(THROWER_USE),
             Self::Other(kind) => Some(*kind),
             Self::None => None,
         }
@@ -1030,6 +1081,82 @@ impl ItemEffects {
     }
 }
 
+/// The thrower 0x72 (s1; FACT, its fields `FUN_1407aad80`, the throw `FUN_1407a9b70`), each field
+/// at the schema's default when left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thrower {
+    /// Field 0: the projectile it throws.
+    pub bullet: String,
+    /// Field 1 (default 1): the throw's speed, times its direction.
+    pub speed: f32,
+    /// Field 2 (default −15): the gravity set on the projectile (`FUN_1408fbaa0`).
+    pub gravity: f32,
+    /// Field 9: a throw takes one from the item's stack, or stops (`FUN_140764360`).
+    pub consumes: bool,
+    /// Field 11: its energy cost through the modifier `useCost`, spent at the throw
+    /// (`FUN_1407a98b0`, `FUN_1407a9a20`); not run yet.
+    pub cost: f32,
+    /// Field 12 (default true): the thrower's client spawns the projectile ahead of the server,
+    /// with one draw of its shot generator (`FUN_1402773a0`).
+    pub predicted: bool,
+    /// Field 16: its cooldown in seconds, through the modifier `cooldown`, started at the throw
+    /// (`FUN_14065ca10`, `FUN_1407a9b70`).
+    pub cooldown: f64,
+    /// Field 20: the fuel of field 19's type it needs and spends at the throw (`FUN_1407a98b0`);
+    /// not run yet.
+    pub fuel: f32,
+    /// Field 22: it calls `FUN_140786320` on the projectile (UNKNOWN).
+    pub field_22: bool,
+    /// Fields 24 and 25: `CollisionFlags` f0, to the projectile's 0xAE f6 and f10 (how: UNKNOWN);
+    /// any not run yet.
+    pub masks: [Vec<i64>; 2],
+    /// Field 26 (default 1): the charges of its f16 cooldown; more than one not run yet.
+    pub charges: i64,
+}
+
+impl Thrower {
+    fn read(object: &Object<'_>) -> Self {
+        let flags = |number| {
+            object
+                .get(number)
+                .and_then(Value::as_object)
+                .map(|flags| wholes(flags, 0))
+                .unwrap_or_default()
+        };
+        Self {
+            bullet: prefab_key(&text(object, 0)),
+            speed: float(object, 1).unwrap_or(1.0),
+            gravity: float(object, 2).unwrap_or(-15.0),
+            consumes: boolean(object, 9, false),
+            cost: float(object, 11).unwrap_or(0.0),
+            predicted: boolean(object, 12, true),
+            cooldown: double(object, 16).unwrap_or(0.0),
+            fuel: float(object, 20).unwrap_or(0.0),
+            field_22: boolean(object, 22, false),
+            masks: [flags(24), flags(25)],
+            charges: whole(object, 26).unwrap_or(1),
+        }
+    }
+
+    /// Whether the engine runs all of it: its client predicts the throw, without f22, a cost, fuel,
+    /// more than one charge or a mask in f24 or f25 ([`Readiness::unread`]).
+    #[must_use]
+    pub fn runs_all(&self) -> bool {
+        self.predicted
+            && !self.field_22
+            && self.cost <= 0.0
+            && self.fuel <= 0.0
+            && self.charges <= 1
+            && self.masks.iter().all(Vec::is_empty)
+    }
+
+    /// Its cooldown f16 through `modifiers`' `cooldown` ([`NamedModifier::apply`]).
+    #[must_use]
+    pub fn cooldown_with(&self, modifiers: &[NamedModifier]) -> f64 {
+        NamedModifier::apply(self.cooldown, AbilityUse::COOLDOWN, modifiers)
+    }
+}
+
 /// One entry of 0x382 f0, an `UpgradableModData` (FACT, the schema).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NamedModifier {
@@ -1121,8 +1248,8 @@ mod tests {
     use crate::binfab::Element;
     use crate::tables::effects;
     use crate::tables::effects::tests::{
-        base, body, field, hit, int, long, object, objects_of, prefab, real, sphere, string,
-        strings_of,
+        base, body, field, hit, int, ints_of, long, object, objects_of, prefab, real, sphere,
+        string, strings_of,
     };
     use crate::{InstallOptions, tables};
 
@@ -1392,6 +1519,77 @@ mod tests {
             })
         );
         assert_eq!(passive.reaches(), ["abilities/zq/aura"]);
+    }
+
+    #[test]
+    fn a_thrower_reads_its_fields_and_is_ready_only_when_the_engine_runs_all_of_it() {
+        // Its own requirements 0x1DE come beside it, which its client checks.
+        let thrower = |[predicted, cost, fuel, field_22, charges, mask]: [i64; 6]| {
+            let masks: &[i64] = if mask == 0 { &[] } else { &[mask] };
+            let fields = vec![
+                string(0, "abilities/zq/Lob"),
+                real(1, 12.0),
+                real(2, -9.0),
+                int(9, 1),
+                real(11, cost as f32),
+                int(12, predicted),
+                long(16, 2.5),
+                real(20, fuel as f32),
+                int(22, field_22),
+                field(24, object(vec![ints_of(0, masks)])),
+                int(26, charges),
+            ];
+            AbilityUses::from_uses([read(vec![
+                (THROWER_USE, body(vec![vec![], fields])),
+                (REQUIREMENTS_COMPONENT, body(vec![vec![]])),
+            ])])
+        };
+        let uses = thrower([1, 0, 0, 0, 1, 0]);
+        let lob = uses.get("abilities/zq/use").unwrap();
+        assert_eq!(
+            lob.kind,
+            UseKind::Thrower(Thrower {
+                bullet: "abilities/zq/lob".into(),
+                speed: 12.0,
+                gravity: -9.0,
+                consumes: true,
+                cost: 0.0,
+                predicted: true,
+                cooldown: 2.5,
+                fuel: 0.0,
+                field_22: false,
+                masks: [Vec::new(), Vec::new()],
+                charges: 1,
+            })
+        );
+        assert_eq!(lob.reaches(), ["abilities/zq/lob"]);
+        let lob = |components: Vec<(u64, Vec<u8>)>| {
+            let prefab = tables::Prefab::read("abilities/zq/lob", &prefab(components)).unwrap();
+            Prefabs::from_prefabs([prefab])
+        };
+        let projectile = (tables::PROJECTILE_COMPONENT, body(vec![vec![]]));
+        let effects = lob(vec![projectile.clone()]);
+        assert!(readiness_of(&uses, &effects).is_ready());
+        // Unpredicted, f22, a cost, fuel, five charges, a mask in f24.
+        for row in [
+            [0, 0, 0, 0, 1, 0],
+            [1, 0, 0, 1, 1, 0],
+            [1, 25, 0, 0, 1, 0],
+            [1, 0, 3, 0, 1, 0],
+            [1, 0, 0, 0, 5, 0],
+            [1, 0, 0, 0, 1, 1],
+        ] {
+            let readiness = readiness_of(&thrower(row), &effects);
+            assert_eq!(readiness.unread, ["abilities/zq/use"], "{row:?}");
+            assert!(!readiness.is_ready());
+        }
+        // Requirements in its chain stay unknown.
+        let requirements = (REQUIREMENTS_COMPONENT, body(vec![vec![]]));
+        let readiness = readiness_of(&uses, &lob(vec![projectile, requirements]));
+        assert_eq!(
+            readiness.unknown().collect::<Vec<_>>(),
+            [REQUIREMENTS_COMPONENT]
+        );
     }
 
     #[test]
@@ -1792,6 +1990,13 @@ mod tests {
                 ("prefabs/abilities/zq/bullet.binfab", bullet),
                 ("prefabs/abilities/gems/zq_swap.binfab", swap),
                 ("prefabs/effects/zq/snare.binfab", snare),
+                (
+                    "prefabs/item/Zq_Lob.binfab",
+                    item(vec![(
+                        THROWER_USE,
+                        body(vec![vec![], vec![string(0, "abilities/zq/bullet")]]),
+                    )]),
+                ),
             ],
         );
         let install = crate::Install::open_with(
@@ -1802,7 +2007,8 @@ mod tests {
             },
         )
         .expect("open");
-        let (uses, effects) = AbilityUses::load(&install, Vec::new()).expect("load");
+        let catalog = ItemCatalog::load(&install).expect("catalog");
+        let (uses, effects) = AbilityUses::load(&install, &catalog, Vec::new()).expect("load");
         assert_eq!(uses.classes().collect::<Vec<_>>(), ["zq"]);
         assert_eq!(
             uses.class_abilities("zq").collect::<Vec<_>>(),
@@ -1813,7 +2019,7 @@ mod tests {
                 "abilities/zq/shoot2"
             ]
         );
-        assert_eq!(uses.len(), 3);
+        assert_eq!(uses.len(), 4);
         assert_eq!(uses.missing().collect::<Vec<_>>(), ["abilities/zq/gone"]);
         assert_eq!(uses.class_abilities("other").count(), 0);
         // Every ability prefab and the snare outside their directory are read; the second
@@ -1836,6 +2042,7 @@ mod tests {
         assert!(uses.engine_ready("abilities/zq/shoot"));
         assert!(uses.engine_ready("abilities/zq/cast"));
         assert!(!uses.engine_ready("abilities/zq/shoot2"));
-        assert_eq!(uses.engine_ready_count(), 2);
+        assert!(uses.engine_ready("item/zq_lob"));
+        assert_eq!(uses.engine_ready_count(), 3);
     }
 }

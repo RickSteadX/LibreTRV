@@ -655,13 +655,14 @@ async fn game_action(
         }
     };
     let objects = &player.shared.world_content.objects;
-    let context = actions::Context::new(
+    let mut context = actions::Context::new(
         player.instance,
         objects,
         &entry.engine,
         player.entity.0,
         Instant::now(),
     );
+    context.component = event.event_constant;
     let Some(answer) = entry.actions.on_event(&context, &event.event_name, &params) else {
         note_event(entry, name, "game action in another layout; ignored");
         return Ok(());

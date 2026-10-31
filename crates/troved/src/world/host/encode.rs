@@ -335,7 +335,7 @@ impl WorldHost {
     /// | `EffectStatsChanged`, `MobSheetChanged` | `WORLD_ENTITY_UPDATE` with the 0x0E delta: a player's with the effect's entries in the effect form, its source in f4 ([`protocol::stats_update_sourced`]); a mob's sheet's ([`protocol::modifiers_update`]), the event's count | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6) |
     /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), in an update of its own, where the official server put it in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1); its own update ours |
     /// | `NothingDealt` | `OnDamageDealt (target, 0)` alone ([`protocol::nothing_dealt`]), to the attacker's own client | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.8) |
-    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds; a mob's with team 2 and a number of its own | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2) |
+    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds, a throw's gravity in 0x2E f3; a mob's with team 2 and a number of its own | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2; a throw's, docs/research/strikes.md section 6) |
     /// | `AbilityEntitySpawned` | its form-A spawn, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7) |
     /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2) |
     pub(super) fn encode(
@@ -1394,6 +1394,7 @@ impl WorldHost {
                 prefab,
                 origin,
                 velocity,
+                gravity,
                 yaw,
                 life,
                 start,
@@ -1405,6 +1406,7 @@ impl WorldHost {
                 path: prefab,
                 origin: *origin,
                 velocity: *velocity,
+                gravity: *gravity,
                 yaw: *yaw,
                 world_time: at(*start),
                 lifetime: *life,

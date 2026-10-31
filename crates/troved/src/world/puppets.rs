@@ -1124,6 +1124,7 @@ impl Routing {
             now,
             objects,
             engine: &self.engine,
+            component: None,
         };
         self.actions.on_event(&context, name, params)
     }

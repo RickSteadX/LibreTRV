@@ -31,7 +31,7 @@
 
 use std::time::Instant;
 
-use trove_content::tables::{DamageParameters, MeleeShape, Prefab, Projectile};
+use trove_content::tables::{BlockAttack, DamageParameters, MeleeShape, Prefab, Projectile};
 
 use crate::block_kinds::PLANT_HARDNESS;
 use crate::events::{EntityId, Outgoing, WorldEvent};
@@ -207,7 +207,11 @@ impl Sim {
         if flight.touched.blocks.contains(&cell) {
             return (Vec::new(), None);
         }
-        let events = self.wear_at(walk, cell);
+        let root = root_of(&self.ents, walk.caster);
+        let attack = walk.projectile.hit.hit.block_attack();
+        let events = attack.map_or_else(Vec::new, |attack| {
+            self.wear_cell(walk.blocks, root, cell, attack, walk.now)
+        });
         let pierces = flight.pierce & TERRAIN_MASK != 0 || hardness == PLANT_HARDNESS;
         if pierces && flight.touched.blocks.len() <= MAX_PIERCED {
             flight.touched.blocks.insert(cell);
@@ -216,17 +220,24 @@ impl Sim {
         (events, Some(stop_at(contact, Some(contact.point))))
     }
 
-    /// The wear of a block contact at `pos` (module docs): its [`WorldEvent::BlockDamaged`] to
-    /// every player present, and a [`WorldEvent::BlockWornOut`] to the hitter's player alone when
-    /// the block is worn out. Only a chain a player roots wears a block here.
-    fn wear_at(&mut self, walk: &Walk<'_>, pos: BlockPos) -> Vec<Outgoing> {
-        let Some(attack) = walk.projectile.hit.hit.block_attack() else {
-            return Vec::new();
-        };
+    /// One hit of `attack` at `now` on the block at `pos` by the chain `root` roots, a bullet's
+    /// or a blast's (module docs): through the block tool's gates into its tally, at most what the
+    /// block has left; its [`WorldEvent::BlockDamaged`] to every player present, and a
+    /// [`WorldEvent::BlockWornOut`] to the root's player alone when the block is worn out. A
+    /// mining attack adds the root's stat 14 (`FUN_140765c00`); a caller passes a plain amount as
+    /// an attack without a mining factor. Only a chain a player roots wears a block.
+    pub(super) fn wear_cell(
+        &mut self,
+        blocks: &Blocks<'_>,
+        root: EntityId,
+        pos: BlockPos,
+        attack: BlockAttack,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         if attack.damage == 0 {
             return Vec::new();
         }
-        let Some((session, player)) = self.player_of(root_of(&self.ents, walk.caster)) else {
+        let Some((session, player)) = self.player_of(root) else {
             return Vec::new();
         };
         let hitter = player.entity;
@@ -234,10 +245,11 @@ impl Sim {
             power: attack.power,
             damage: attack.hit(f64::from(player.stats.value(MINING_STAT))),
         };
-        let Some(max) = walk.blocks.tool_max_health(pos, hitter, tool.power) else {
+        // Not modelled: the type's +0xD0 damage gate and f11 31's owner skip; no strike has 31.
+        let Some(max) = blocks.tool_max_health(pos, hitter, tool.power) else {
             return Vec::new();
         };
-        let Some((damaged, worn)) = self.wear.strike(pos, max, tool, hitter, walk.now) else {
+        let Some((damaged, worn)) = self.wear.strike(pos, max, tool, hitter, now) else {
             return Vec::new();
         };
         let mut events = self.to_all(&damaged);

@@ -16,7 +16,7 @@ use trove_content::tables::{
     DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
     FINDER_COMPONENT, Finder, InlineEffect, MeleeShape, PaletteEntry, Prefab, Prefabs, Projectile,
     SELF_CAST_USE, SUMMON_USE, SWAP_COMPONENT, SelfCast, Shield, Shooter, SpawnPrefabs, Spawner,
-    StatEffect, Summon, UseKind, prefab_key,
+    StatEffect, Summon, THROWER_USE, Thrower, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -194,6 +194,7 @@ fn blast_with(path: &str, radius: f32, most: i64, on_hit: &str) -> Prefab {
         explosion: Some(Explosion {
             hit: hit(50, on_hit),
             shape: Some(MeleeShape::Sphere { radius }),
+            offset: [0.0; 3],
             max_targets: most,
         }),
         ..Prefab::default()
@@ -1923,6 +1924,7 @@ fn explosion(path: &str, hit: DamageParameters) -> Prefab {
         explosion: Some(Explosion {
             hit,
             shape: Some(MeleeShape::Sphere { radius: 3.2 }),
+            offset: [0.0; 3],
             max_targets: 100,
         }),
         ..Prefab::default()
@@ -2827,4 +2829,104 @@ fn a_projectile_over_the_void_falls_below_minus_10_and_goes_without_its_impact()
     assert_eq!(entity, falling);
     assert!(at[1] < sweep::FALL_OUT_Y, "{at:?}");
     assert!(born(&events).is_empty(), "{events:?}");
+}
+
+// ----- throws (strike step B2) -----
+
+#[test]
+fn a_throw_flies_at_f1_along_the_aim_lifted_21_8_degrees_falls_by_f2_and_its_explosion_wears_the_ground()
+ {
+    const THROWER: &str = "item/test/Bomb";
+    const BOMB: &str = "abilities/test/bomb_projectile";
+    const BOMB_BLAST: &str = "abilities/test/bomb_explosion";
+    // A thrower of f1 10 and f2 −20. Its projectile falls at 0 of its own and spawns a blast of
+    // power 500 and 300 a block in a sphere of 2 where it lands.
+    let thrower = AbilityUse {
+        path: prefab_key(THROWER),
+        components: vec![THROWER_USE],
+        kind: UseKind::Thrower(Thrower {
+            bullet: prefab_key(BOMB),
+            speed: 10.0,
+            gravity: -20.0,
+            consumes: true,
+            cost: 0.0,
+            predicted: true,
+            cooldown: 0.0,
+            fuel: 0.0,
+            field_22: false,
+            masks: [Vec::new(), Vec::new()],
+            charges: 1,
+        }),
+        ..AbilityUse::default()
+    };
+    let mut bomb = icicle();
+    bomb.path = prefab_key(BOMB);
+    bomb.gravity = Some(0.0);
+    if let Some(spawner) = &mut bomb.spawner {
+        spawner.prefab = prefab_key(BOMB_BLAST);
+    }
+    let mut boom = blast(BOMB_BLAST, 2.0, 100);
+    if let Some(explosion) = &mut boom.explosion {
+        explosion.hit.hit.power = Some(500);
+        explosion.hit.hit.block_damage = 300;
+    }
+    let mut rig = Rig::new(vec![thrower], vec![bomb, boom]);
+    let alice = rig.join(1);
+    // Aimed 36.87° down along +x; a throw leaves the stand-in, not the origin sent, near as it is.
+    let aim = [4.0, -3.0, 0.0];
+    let mut events = rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, THROWER, 7, ([1.0, 33.5, 0.5], aim), now), now)
+    });
+    let told = to(&events, 1);
+    let [
+        WorldEvent::BulletFired {
+            owner,
+            draw: 7,
+            prefab,
+            origin,
+            velocity,
+            ..
+        },
+    ] = told[..]
+    else {
+        panic!("{told:?}");
+    };
+    let velocity = *velocity;
+    // From her feet's stand-in at f1, its pitch the aim's + atan 0.4 and its yaw the aim's.
+    let pitch = |way: [f32; 3]| way[1].atan2(way[0].hypot(way[2])).to_degrees();
+    assert_eq!(
+        (*owner, prefab.as_str(), *origin),
+        (alice, prefab_key(BOMB).as_str(), [0.5, 33.0, 0.5])
+    );
+    assert!(
+        near(distance([0.0; 3], velocity), 10.0) && velocity[2] == 0.0,
+        "{velocity:?}"
+    );
+    assert!(
+        near(pitch(velocity) - pitch(aim), 21.801_41),
+        "{velocity:?}"
+    );
+    // f2's −20 brings it onto the ground's top 0.2019 s on, at x 2.450; its prefab's 0 would take
+    // it on to x 4.21. It explodes there, and at the next tick the blast wears the cell below.
+    for ms in (40..=280).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    let blasts: Vec<[f32; 3]> = born(&events)
+        .iter()
+        .filter(|view| view.prefab == prefab_key(BOMB_BLAST))
+        .map(|view| view.position)
+        .collect();
+    let [at] = blasts[..] else {
+        panic!("{events:?}");
+    };
+    assert!(
+        near(at[0], 2.449_82) && near(at[1], GROUND) && at[2] == 0.5,
+        "{at:?}"
+    );
+    let below = BlockPos::new(2, 31, 0);
+    let worn = to(&events, 1).into_iter().any(|event| {
+        matches!(event, WorldEvent::BlockDamaged { pos, power: 500, hitter, .. }
+            if *pos == below && *hitter == alice)
+    });
+    assert!(worn, "{events:?}");
 }

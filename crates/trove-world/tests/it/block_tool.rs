@@ -1,21 +1,29 @@
 //! The block tool's hits as the registry decides them (docs/refactor.md step 5.4): the client's
 //! gates, the maximum health of a block's kind, what a hit wears out, a placed object's wear for
-//! its owner or an admin, and the last hit of a block taken away. troved turns these events into
-//! messages; the tests read the events. The columns are the made-up ones of `columns.rs`: stone up
-//! to height 20, of variant 2 (600 to wear, mining.md section 2.1), with a plaza cell of kind 23
-//! and wire bit 30 at local (1, 20, 1) of each, every column owned by entity 1.
+//! its owner or an admin, the last hit of a block taken away, and an explosion's falloff through
+//! the same gates and tally. troved turns these events into messages; the tests read the events.
+//! The columns are the made-up ones of `columns.rs`: stone up to height 20, of variant 2 (600 to
+//! wear, mining.md section 2.1), with a plaza cell of kind 23 and wire bit 30 at local (1, 20, 1)
+//! of each, every column owned by entity 1.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::kiwi::Cell;
-use trove_content::tables::{ItemCatalog, ItemDef};
+use trove_content::tables::{
+    AbilityUse, AbilityUses, DamageInfo, DamageParameters, Effect, EffectBase, EffectDetail,
+    Explosion, ItemCatalog, ItemDef, MeleeShape, Prefab, Prefabs, SELF_CAST_USE, SelfCast,
+    SpawnPrefabs, UseKind, prefab_key,
+};
 
 use trove_store::{Aabb, Store, WorldKind};
+use trove_world::abilities::AbilityInput;
+use trove_world::ability_entities::ShotHit;
+use trove_world::mobs::TICK;
 use trove_world::wear::BlockTool;
 use trove_world::{
-    Block, BlockChange, BlockPos, EntityId, Outgoing, Position, SessionId, ToolHits, WorldError,
-    WorldEvent, WorldFactory, WorldSpec,
+    Block, BlockChange, BlockPos, EntityId, MobAttack, Outgoing, Position, Ranged, Rotation,
+    SessionId, ToolHits, WorldError, WorldEvent, WorldFactory, WorldSpec,
 };
 
 use crate::columns::{terrain, terrain_with};
@@ -181,6 +189,245 @@ fn the_tool_hits_what_the_clients_gates_let_it_and_wears_it_out_at_its_kinds_max
             }]
         );
     }
+}
+
+#[test]
+fn a_block_one_hit_takes_breaks_once_with_the_wear_table_full() {
+    let mut t = harness();
+    let (alice, _) = alice_and_bob(&mut t);
+    let now = Instant::now();
+    // The table full: a hit on as many stones as it keeps, under the ground's top.
+    let kept = tuning().wear.max_worn_blocks;
+    let stones: Vec<BlockPos> = (0..20)
+        .flat_map(|y| (32..64).flat_map(move |x| (32..64).map(move |z| BlockPos::new(x, y, z))))
+        .take(kept)
+        .collect();
+    let hits = t
+        .registry
+        .hit_blocks(SessionId(1), &stones, TOOL, now)
+        .unwrap();
+    assert_eq!(hits.events.len(), 2 * kept);
+    assert!(hits.worn_out.is_empty());
+    // A hit of 600 on another stone takes all of its 600 and wears it out.
+    let whole = BlockTool {
+        damage: 600,
+        ..TOOL
+    };
+    let hits = t
+        .registry
+        .hit_blocks(SessionId(1), &[STONE], whole, now)
+        .unwrap();
+    assert_eq!(hits.events, damaged(&[(STONE, 600)], alice));
+    assert_eq!(hits.worn_out, [STONE]);
+    // Kept past the cap, so its break is the change alone, with no second 600.
+    let gone = t
+        .registry
+        .break_block(SessionId(1), STONE, whole, now)
+        .unwrap();
+    let air = BlockChange {
+        pos: STONE,
+        block: Block::Air,
+    };
+    let changed = WorldEvent::BlocksChanged(vec![air]);
+    assert_eq!(gone.events, [Outgoing::new(SessionId(2), changed)]);
+}
+
+/// A hub of the made-up columns with dirt at heights 19 and 20 but for their plaza cells and a
+/// bedrock cell (kind 15, hardness 900) beside each, and the made-up item `abilities/zq/cast`
+/// whose self-cast spawns at its player an explosion of a sphere of 2.5, power 500, 350 at its
+/// centre.
+fn blast_harness() -> Harness {
+    let cell = |kind| Cell {
+        kind,
+        data: 1,
+        light: 0,
+    };
+    let mut cells = vec![([0, 20, 3], cell(15))];
+    let ground = (0..16).flat_map(|x| (0..16).flat_map(move |z| [19, 20].map(|y| [x, y, z])));
+    cells.extend(
+        ground
+            .filter(|at| *at != [1, 20, 1])
+            .map(|at| (at, cell(1))),
+    );
+    let hit = DamageInfo {
+        power: Some(500),
+        block_damage: 350,
+        ..DamageInfo::DEFAULT
+    };
+    let blast = Prefab {
+        path: prefab_key("abilities/zq/blast"),
+        components: vec![0x2E, 0xB2],
+        explosion: Some(Explosion {
+            hit: DamageParameters {
+                hit,
+                on_hit: String::new(),
+                second_effect: String::new(),
+            },
+            shape: Some(MeleeShape::Sphere { radius: 2.5 }),
+            offset: [0.0; 3],
+            max_targets: 100,
+        }),
+        ..Prefab::default()
+    };
+    let spawn = SpawnPrefabs {
+        spawn_type: 0,
+        rank: 0,
+        place: "Basic".into(),
+        prefabs: vec![blast.path.clone()],
+        stats: Vec::new(),
+        field_14: Vec::new(),
+        field_18: Vec::new(),
+        flags: [true, true, false, false, false, false],
+    };
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        factor: 1.0,
+    };
+    let spawner = Prefab {
+        path: prefab_key("abilities/zq/spawner"),
+        components: vec![0x11A],
+        effect: Some(Effect {
+            component: 0x11A,
+            base,
+            detail: EffectDetail::Spawn(spawn),
+        }),
+        ..Prefab::default()
+    };
+    let cast = SelfCast {
+        state: String::new(),
+        effects: vec![spawner.path.clone()],
+        cooldown: 0.0,
+        cooldown_vfx: String::new(),
+        cooldown_sound: String::new(),
+        cost: 0,
+        field_8: true,
+        deferred: false,
+        field_11: false,
+        weapon_check: false,
+        field_16: false,
+        field_17: false,
+        field_19: f64::MIN,
+        field_20: false,
+        charges: 1,
+    };
+    let cast = AbilityUse {
+        path: prefab_key("abilities/zq/cast"),
+        components: vec![SELF_CAST_USE],
+        kind: UseKind::SelfCast(cast),
+        ..AbilityUse::default()
+    };
+    let prefabs = Prefabs::from_prefabs([blast, spawner]);
+    let content = Arc::unwrap_or_clone(content())
+        .with_abilities(AbilityUses::from_uses([cast]).with_readiness(&prefabs))
+        .with_prefabs(prefabs);
+    harness_of(terrain_with(&cells), Arc::new(content))
+}
+
+#[test]
+fn an_explosion_wears_its_spheres_cells_by_the_exes_falloff_in_f32_with_the_table_full() {
+    let mut t = blast_harness();
+    let (alice, _) = alice_and_bob(&mut t);
+    // Alice on the dirt beside the plaza cell of the column (48, 48).
+    const AT: [f32; 3] = [49.5, 21.0, 50.5];
+    const PLAZA: BlockPos = BlockPos::new(49, 20, 49);
+    const BEDROCK: BlockPos = BlockPos::new(48, 20, 51);
+    // 1.5 below the centre: 139 in f32, where the real numbers give 140.
+    const BOUNDARY: BlockPos = BlockPos::new(49, 19, 50);
+    const TRACKED: BlockPos = BlockPos::new(47, 20, 50);
+    let at = Position::new(AT[0], AT[1], AT[2]);
+    t.registry
+        .move_player(SessionId(1), at, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let now = Instant::now();
+    // Two cells tracked, 140 and 50 left of their 150, then the wear table full of stone.
+    let stones = (0..18)
+        .flat_map(|y| (32..64).flat_map(move |x| (32..64).map(move |z| BlockPos::new(x, y, z))));
+    let kept = tuning().wear.max_worn_blocks;
+    let full: Vec<BlockPos> = [TRACKED].into_iter().chain(stones).take(kept - 1).collect();
+    let light = BlockTool { damage: 10, ..TOOL };
+    for (cells, tool) in [(&[BOUNDARY][..], light), (&full, TOOL)] {
+        t.registry
+            .hit_blocks(SessionId(1), cells, tool, now)
+            .unwrap();
+    }
+    let begin = AbilityInput::Begin {
+        item: 9_011,
+        counter: 1,
+        path: "abilities/zq/cast".into(),
+        hit: ShotHit::Full,
+    };
+    t.registry.ability_input(SessionId(1), begin, now);
+    let blast = t.registry.tick(now + TICK);
+    // (1 − (1/R)·d)·f31 in f32, truncated (FACT `FUN_1407d9720`), walked y, x, z over the
+    // ground's cells but the two the gates refuse, each capped at what it has left, to every
+    // player; the worn out, tracked or not, to Alice alone: 280 and 193 take a fresh cell's 150,
+    // 61 the tracked one's 50, and the boundary's 139 leaves 1.
+    let falloff = |pos: BlockPos| {
+        let cell = [pos.x, pos.y, pos.z];
+        let [dx, dy, dz] = [0, 1, 2].map(|i| cell[i] as f32 + 0.5 - AT[i]);
+        ((1.0 - (1.0 / 2.5f32) * (dz * dz + dy * dy + dx * dx).sqrt()) * 350.0) as u32
+    };
+    let left = |pos| match pos {
+        BOUNDARY => 140,
+        TRACKED => 50,
+        _ => 150,
+    };
+    let reached = (17..=20)
+        .flat_map(|y| (46..=52).flat_map(move |x| (47..=53).map(move |z| BlockPos::new(x, y, z))))
+        .filter(|&pos| falloff(pos) > 0 && pos != PLAZA && pos != BEDROCK);
+    let mut expected = Vec::new();
+    for pos in reached {
+        let (damage, amount) = (falloff(pos), falloff(pos).min(left(pos)));
+        let damaged = WorldEvent::BlockDamaged {
+            pos,
+            amount,
+            power: 500,
+            hitter: alice,
+        };
+        expected.extend([1, 2].map(|session| Outgoing::new(SessionId(session), damaged.clone())));
+        if damage >= left(pos) {
+            let tool = BlockTool { power: 500, damage };
+            let worn = WorldEvent::BlockWornOut { pos, tool };
+            expected.push(Outgoing::new(SessionId(1), worn));
+        }
+    }
+    assert_eq!((falloff(BOUNDARY), expected.len()), (139, 2 * 28 + 5));
+    assert_eq!(blast, expected);
+    assert_eq!(t.hub().block_wear(BOUNDARY), 149);
+    assert_eq!([PLAZA, BEDROCK].map(|pos| t.hub().block_wear(pos)), [0, 0]);
+
+    // A chain a mob roots wears nothing, protection off: a firefly whose shot is the same blast
+    // fires it over the dirt beside Alice within 2 s.
+    t.registry
+        .set_protection(&mut t.store, server(), t.hub, false, None)
+        .unwrap();
+    let bullet = "abilities/zq/blast";
+    let shot = Ranged {
+        bullet: bullet.into(),
+        ..firefly_attack()
+    };
+    let firefly = mob("firefly", 100.0).with_attack(MobAttack::Ranged(shot));
+    t.registry
+        .spawn_mobs(SessionId(1), firefly, 1, now + TICK)
+        .unwrap();
+    let later: Vec<Outgoing> = (2..=50)
+        .flat_map(|k| t.registry.tick(now + TICK * k))
+        .collect();
+    let fired = later.iter().any(|out| match &out.event {
+        WorldEvent::BulletFired { prefab, .. } => prefab == bullet,
+        _ => false,
+    });
+    let wears = later.iter().any(|out| {
+        matches!(
+            out.event,
+            WorldEvent::BlockDamaged { .. } | WorldEvent::BlockWornOut { .. }
+        )
+    });
+    assert!(fired && !wears, "{later:?}");
 }
 
 #[test]

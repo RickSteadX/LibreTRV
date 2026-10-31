@@ -5,7 +5,7 @@
 //! they run only on the builds of [`BUILDS`], the note's among them. Only counts, the game's own
 //! field values and prefab paths are printed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -56,7 +56,9 @@ fn tables() -> Option<&'static (Install, AbilityUses, Prefabs)> {
                 return None;
             }
             let install = Install::open(&root).expect("open install");
-            let (uses, effects) = AbilityUses::load(&install, Vec::new()).expect("abilities");
+            let catalog = tables::ItemCatalog::load(&install).expect("catalog");
+            let (uses, effects) =
+                AbilityUses::load(&install, &catalog, Vec::new()).expect("abilities");
             Some((install, uses, effects))
         })
         .as_ref()
@@ -688,7 +690,21 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
             paths.join(" ")
         );
     }
-    assert_eq!(ready_total, uses.engine_ready_count());
+    // Beside them, the ready use items no class lists (strike step B2).
+    let listed: BTreeSet<&str> = uses
+        .classes()
+        .flat_map(|class| uses.class_abilities(class))
+        .collect();
+    let use_items = uses
+        .iter()
+        .filter(|held| !listed.contains(held.path.as_str()) && uses.engine_ready(&held.path))
+        .filter(|held| {
+            [tables::THROWER_USE, tables::LAUNCHER_USE]
+                .iter()
+                .any(|kind| held.components.contains(kind))
+        })
+        .count();
+    assert_eq!(ready_total + use_items, uses.engine_ready_count());
     // All five of the ice mage's bar abilities and its passive run on the engine, with the
     // class gem's iceshards and highlighted passive.
     for name in ICE_MAGE_BAR
@@ -709,6 +725,47 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     );
     assert!(!uses.engine_ready(&mods.path));
     assert!(uses.len() > 100, "{} abilities", uses.len());
+}
+
+/// The catalog's throwers and launchers, wherever they sit, are use items (strike step B2).
+#[test]
+fn the_catalogs_throwers_and_launchers_are_use_items() {
+    let (_, uses, _) = require_tables!();
+    let holders = |kind: u64| {
+        uses.iter()
+            .filter(move |held| held.components.contains(&kind))
+    };
+    // OBSERVED, the install: 293 prefabs hold 0x72 and 127 hold 0x222, all of them items.
+    assert_eq!(holders(tables::THROWER_USE).count(), 293);
+    assert_eq!(holders(tables::LAUNCHER_USE).count(), 127);
+    assert!(holders(tables::THROWER_USE).all(|held| matches!(held.kind, UseKind::Thrower(_))));
+    assert!(
+        holders(tables::LAUNCHER_USE)
+            .all(|held| held.kind.component() == Some(tables::LAUNCHER_USE))
+    );
+    let bomb = uses.get("item/bomb").expect("the bomb");
+    assert_eq!(
+        bomb.kind,
+        UseKind::Thrower(tables::Thrower {
+            bullet: "abilities/item/bomb_projectile".into(),
+            speed: 36.0,
+            gravity: -46.0,
+            consumes: true,
+            cost: 0.0,
+            predicted: true,
+            cooldown: 0.0,
+            fuel: 0.0,
+            field_22: false,
+            masks: [Vec::new(), Vec::new()],
+            charges: 1,
+        })
+    );
+    // Its own 0x1DE is its client's to check; the trickster's glitterbomb costs 25 energy.
+    assert!(uses.engine_ready("item/bomb"));
+    let glitter = uses
+        .readiness("abilities/trickster/glitterbomb")
+        .expect("held");
+    assert_eq!(glitter.unread, ["abilities/trickster/glitterbomb"]);
 }
 
 #[test]

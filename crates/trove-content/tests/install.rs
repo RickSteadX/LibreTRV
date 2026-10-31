@@ -1808,6 +1808,7 @@ fn every_melee_class_swings_its_own_volume() {
 
 /// The install's attacks, read as the world content reads them.
 fn attacks_of(install: &Install) -> tables::BlockAttacks {
-    let (uses, prefabs) = tables::AbilityUses::load(install, Vec::new()).expect("abilities");
+    let (uses, prefabs) =
+        tables::AbilityUses::load(install, &Default::default(), Vec::new()).expect("abilities");
     tables::BlockAttacks::of(&prefabs, uses.bar())
 }

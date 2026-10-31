@@ -149,3 +149,4 @@ gear:
 wear:
   regrow_after_ms: 5000       # a worn block regrows this long after its last hit; OBSERVED about 5 s
   object_max_health: 200      # a placed object's health against the block tool; ours, until capture D5
+  max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours

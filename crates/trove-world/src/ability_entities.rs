@@ -10,19 +10,23 @@
 //! hostile live entities and a walk of the blocks it crosses, their contacts handled in order
 //! until one stops it (`contact`). It rests there and is gone at the next tick; one that flies its
 //! life out goes, its impact spawned only with 0xAE f20; one that falls below y −10 goes with
-//! none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, and
-//! goes a tick later. A 0x142 removes its entity after f0 seconds. A 0x140 makes the entity an
-//! effect holder that applies its lists to itself. Any other entity stands until it is removed.
+//! none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, then wears the
+//! blocks of an offset-free sphere by the exe's falloff (`Sim::blast_blocks`), and goes a tick
+//! later. A 0x142 removes its entity after f0 seconds. A 0x140 makes the entity an effect holder
+//! that applies its lists to itself. Any other entity stands until it is removed.
 //!
 //! `Instance::fire` fires a shot's bullet: the shooter's 0xBA f8 prefabs in turn by the shot's
 //! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
 //! × stat 27 for f1 seconds, its mask 0x40F and its pierce from f17 and f18, facing the shooter's
 //! yaw or, with 0xAE f14, its flight (FACT `FUN_14078e3e0`), from the client's origin unless that
-//! is far from the owner (`ORIGIN_REACH`). `FIRE_SPACING` caps a player at three bullets per 0.1 s
-//! of arrivals. A `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8), a
-//! mob's its swing (`Sim::mob_shot`). `Instance::run_spawns` spawns a 0x11A's prefabs at its
-//! holder, its flags handing on the caster, the team and the stats (INFERRED); an item's cast is
-//! its player's (ours). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
+//! is far from the owner (`ORIGIN_REACH`). A throw's (0x72) is f0 from the owner's stand-in at f1
+//! along the aim lifted by `THROW_LIFT`, under f2's gravity, with its projectile's own life, mask
+//! and pierce (FACT `FUN_1407a9b70`, `FUN_1407aa350`; f24 and f25 not read). `FIRE_SPACING` caps a
+//! player at three bullets per 0.1 s of arrivals. A `ShotHit::DamageOnly` shot deals its damage
+//! alone (abilities plan step 8), a mob's its swing (`Sim::mob_shot`). `Instance::run_spawns`
+//! spawns a 0x11A's prefabs at its holder, its flags handing on the caster, the team and the stats
+//! (INFERRED); an item's cast is its player's (ours). Spawn chains stop at `MAX_SPAWN_DEPTH`, an
+//! instance at `MAX_ENTITIES`.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`), dealt by the caster or the
@@ -45,8 +49,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    DamageInfo, DamageParameters, EffectDetail, INLINE_EFFECT_CLASSES, MeleeShape, Prefab,
-    Projectile, UseKind, prefab_key,
+    BlockAttack, DamageInfo, DamageParameters, EffectDetail, Explosion, INLINE_EFFECT_CLASSES,
+    MeleeShape, Prefab, Projectile, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -104,6 +108,10 @@ pub(crate) const ORIGIN_ALLOWANCE: f32 = 2.0;
 /// `FUN_14078e3e0`, the note's section 4.1).
 pub(crate) const PROJECTILE_SPEED: usize = 27;
 
+/// How far a throw lifts its aim along the up of the aim's own frame: atan 0.4, 21.8° (FACT
+/// `FUN_1407aa350`, the float at `0x14135c22c`; docs/research/strikes.md section 6).
+pub(crate) const THROW_LIFT: f32 = 0.4;
+
 /// The collision mask's bit of the world's blocks (FACT `FUN_1408bd140`, `FUN_14090e690`: a
 /// projectile walks the blocks with bit 0 and meets bodies with its other bits; mask 1, which the
 /// spawn of Ice Crash's icicle sets, meets blocks alone, the note's section 4.2).
@@ -126,6 +134,10 @@ pub(crate) const MAX_ENTITIES: usize = 512;
 /// goes two deep, the impact entity's explosion).
 pub(crate) const MAX_SPAWN_DEPTH: u8 = 8;
 
+/// The most cells an explosion's block pass walks, a guard no prefab comes near: the exe's sphere
+/// walk refuses a box ±1 of more (`FUN_140584240`); ours counts the cube [`falloff`] walks.
+pub(crate) const MAX_BLAST_CELLS: i64 = 68_922;
+
 /// The halvings that find where a step first meets a body (ours: a step of a bullet at
 /// 170 blocks/s is 5.7 blocks, which 24 halvings take below a millionth of a block).
 pub(crate) const SEARCH_HALVINGS: u32 = 24;
@@ -137,7 +149,8 @@ pub(crate) struct Flight {
     pub origin: [f32; 3],
     /// Its velocity at its birth, in blocks per second.
     pub velocity: [f32; 3],
-    /// Its gravity, 0x2E f3, in blocks per second squared.
+    /// Its gravity in blocks per second squared: its spawn's, a throw's f2, over its prefab's
+    /// 0x2E f3.
     pub gravity: f32,
     /// Its life in seconds.
     pub life: f32,
@@ -168,7 +181,11 @@ impl Flight {
             origin: spawn.position,
             velocity: spawn.velocity,
             // No transform, no fall (ours).
-            gravity: prefab.gravity.filter(|g| g.is_finite()).unwrap_or(0.0),
+            gravity: spawn
+                .gravity
+                .or(prefab.gravity)
+                .filter(|g| g.is_finite())
+                .unwrap_or(0.0),
             life: if life.is_finite() { life.max(0.0) } else { 0.0 },
             mask: spawn.mask.unwrap_or(projectile.mask),
             group: projectile.group,
@@ -335,6 +352,8 @@ pub(crate) struct EntitySpawn {
     pub(crate) parent: Option<EntityId>,
     /// Its velocity at its birth, for what flies.
     pub(crate) velocity: [f32; 3],
+    /// Its gravity, for what flies: a thrower's f2 over the prefab's 0x2E f3.
+    pub(crate) gravity: Option<f32>,
     /// Its life in seconds, for what flies: a shooter's f1 over the prefab's 0xAE f2.
     pub(crate) life: Option<f32>,
     /// The scale its spawner sets.
@@ -364,6 +383,7 @@ impl EntitySpawn {
             team: None,
             parent: None,
             velocity: [0.0; 3],
+            gravity: None,
             life: None,
             scale: None,
             mask: None,
@@ -374,6 +394,19 @@ impl EntitySpawn {
             swing: None,
         }
     }
+}
+
+/// What a shot or a throw launches by its ability's use (`Sim::aim_shot`, module docs): its
+/// bullet, its speed along its way, where it leaves, and what its spawn sets over the prefab's.
+struct Launch<'a> {
+    bullet: Option<&'a str>,
+    speed: f32,
+    way: Option<[f32; 3]>,
+    origin: [f32; 3],
+    gravity: Option<f32>,
+    life: Option<f32>,
+    mask: Option<i64>,
+    pierce: Option<i64>,
 }
 
 /// An entity a hit, an explosion or the finder may take (module docs).
@@ -532,7 +565,8 @@ impl Sim {
         })
     }
 
-    /// The spawn of the bullet of `fire`, `None` when it fires none (module docs).
+    /// The spawn of the bullet of `fire`, a shooter's or a thrower's, `None` when it fires none
+    /// (module docs).
     fn aim_shot(&self, fire: &Fire) -> Option<EntitySpawn> {
         let Fire {
             owner,
@@ -557,50 +591,74 @@ impl Sim {
             debug!(owner = %owner, "a shot over the rate cap; no bullet");
             return None;
         }
-        let Some(UseKind::Shooter(shooter)) = self
+        let feet = player.position.to_array();
+        let bone = [feet[0], feet[1] + BONE_HEIGHT, feet[2]];
+        let kind = self
             .content
             .abilities
             .get(path.as_str())
-            .map(|use_| &use_.kind)
-        else {
-            debug!(owner = %owner, "a shot of no shooter; no bullet");
-            return None;
+            .map(|use_| &use_.kind);
+        let launch = match kind {
+            Some(UseKind::Shooter(shooter)) => {
+                // Its prefabs in turn, by the shot's number in its hold (module docs).
+                let turn = usize::try_from(*shot).unwrap_or(0) % shooter.bullets.len().max(1);
+                let near = origin.iter().all(|axis| axis.is_finite())
+                    && distance(origin, bone) <= ORIGIN_REACH + ORIGIN_ALLOWANCE;
+                if !near {
+                    debug!(owner = %owner, "a shot's origin far from its owner; the owner's stands in");
+                }
+                Launch {
+                    bullet: shooter.bullets.get(turn).map(String::as_str),
+                    speed: shooter.speed * player.stats.value(PROJECTILE_SPEED),
+                    way: unit(direction),
+                    origin: if near { origin } else { bone },
+                    gravity: None,
+                    life: Some(shooter.life),
+                    mask: Some(SHOT_MASK),
+                    pierce: Some(shooter.pierce()),
+                }
+            }
+            Some(UseKind::Thrower(throw)) => Launch {
+                bullet: Some(throw.bullet.as_str()),
+                speed: throw.speed,
+                way: lifted(direction, THROW_LIFT),
+                origin: bone,
+                gravity: Some(throw.gravity),
+                life: None,
+                mask: None,
+                pierce: None,
+            },
+            _ => {
+                debug!(owner = %owner, "a shot of no shooter or thrower; no bullet");
+                return None;
+            }
         };
-        // Its prefabs in turn, by the shot's number in its hold (module docs).
-        let turn = usize::try_from(*shot).unwrap_or(0) % shooter.bullets.len().max(1);
-        let Some((prefab, projectile)) = shooter
-            .bullets
-            .get(turn)
+        let Some((prefab, projectile)) = launch
+            .bullet
             .and_then(|bullet| self.content.prefabs.get(bullet))
             .and_then(|prefab| Some((prefab, prefab.projectile.as_ref()?)))
         else {
-            debug!(owner = %owner, "a shooter's bullet the content does not hold; no bullet");
+            debug!(owner = %owner, "a bullet the content does not hold; no bullet");
             return None;
         };
-        let speed = shooter.speed * player.stats.value(PROJECTILE_SPEED);
-        let Some(velocity) = unit(direction)
-            .map(|way| way.map(|axis| axis * speed))
+        let Some(velocity) = launch
+            .way
+            .map(|way| way.map(|axis| axis * launch.speed))
             .filter(|velocity| velocity.iter().all(|axis| axis.is_finite()))
         else {
             debug!(owner = %owner, "a shot of no direction; no bullet");
             return None;
         };
-        let feet = player.position.to_array();
-        let bone = [feet[0], feet[1] + BONE_HEIGHT, feet[2]];
-        let near = origin.iter().all(|axis| axis.is_finite())
-            && distance(origin, bone) <= ORIGIN_REACH + ORIGIN_ALLOWANCE;
-        if !near {
-            debug!(owner = %owner, "a shot's origin far from its owner; the owner's stands in");
-        }
         let yaw = shot_yaw(projectile.faces_flight, player.rotation.yaw, velocity);
         Some(EntitySpawn {
             yaw: Some(yaw),
             velocity,
-            life: Some(shooter.life),
-            mask: Some(SHOT_MASK),
-            pierce: Some(shooter.pierce()),
+            gravity: launch.gravity,
+            life: launch.life,
+            mask: launch.mask,
+            pierce: launch.pierce,
             hit: *hit,
-            ..EntitySpawn::new(&prefab.path, if near { origin } else { bone }, owner)
+            ..EntitySpawn::new(&prefab.path, launch.origin, owner)
         })
     }
 
@@ -831,13 +889,45 @@ impl Sim {
         }
         self.ents.stopped.insert(id, at);
         trace!(entity = %id, hits = targets.len(), "an explosion hit");
-        self.hit_targets(
+        let mut events = self.hit_targets(
             blocks,
             (id, caster, None),
             (&targets, &explosion.hit),
             now,
             0,
-        )
+        );
+        events.extend(self.blast_blocks(blocks, caster, explosion, at, now));
+        events
+    }
+
+    /// The blocks `explosion` of `caster` at `at` wears (module docs, FACT `FUN_1407d9720`): each
+    /// cell of an offset-free sphere takes one hit at f2 of its [`falloff`] through
+    /// [`Sim::wear_cell`], with no stat 14; another shape or an offset wears nothing yet.
+    fn blast_blocks(
+        &mut self,
+        blocks: &Blocks,
+        caster: EntityId,
+        explosion: &Explosion,
+        at: [f32; 3],
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let shape = explosion.shape.filter(|_| explosion.offset == [0.0; 3]);
+        let (Some(MeleeShape::Sphere { radius }), Some(attack)) =
+            (shape, explosion.hit.hit.block_attack())
+        else {
+            return Vec::new();
+        };
+        let root = root_of(&self.ents, caster);
+        let mut events = Vec::new();
+        for (pos, damage) in falloff(at, radius, attack.damage) {
+            let hit = BlockAttack {
+                damage,
+                mining_factor: None,
+                ..attack
+            };
+            events.extend(self.wear_cell(blocks, root, pos, hit, now));
+        }
+        events
     }
 
     /// The hits of the entity `entity` of `caster`, born `depth` spawns deep (0 at the tick), on
@@ -1017,6 +1107,7 @@ impl Sim {
                 prefab: prefab.path.clone(),
                 origin: spawn.position,
                 velocity: spawn.velocity,
+                gravity: spawn.gravity,
                 yaw: spawn.yaw.unwrap_or(0.0),
                 life: Duration::try_from_secs_f32(life.unwrap_or(0.0)).unwrap_or_default(),
                 start: now,
@@ -1189,10 +1280,51 @@ pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
+/// The cells an offset-free sphere of `radius` about `at` hits with block damage `damage`, each
+/// with its amount above 0 (FACT `FUN_1407d9720`): `(1 − (1/R)·d)·f31` in f32, truncated, d to the
+/// cell's centre; the cube ±⌈R⌉ holds them all, walked y, x, z, unless over [`MAX_BLAST_CELLS`].
+/// d is summed z, y, x and 1/R taken first, as the exe does (docs/research/strikes.md section 2):
+/// keep this order, which decides a cell on a rounding boundary.
+fn falloff(at: [f32; 3], radius: f32, damage: u32) -> Vec<(BlockPos, u32)> {
+    let reach = radius.ceil() as i32;
+    if (2 * i64::from(reach) + 1).saturating_pow(3) > MAX_BLAST_CELLS {
+        return Vec::new();
+    }
+    let [x0, y0, z0] = at.map(|axis| axis.floor() as i32);
+    let around = |centre: i32| centre.saturating_sub(reach)..=centre.saturating_add(reach);
+    let mut cells = Vec::new();
+    for y in around(y0) {
+        for x in around(x0) {
+            for z in around(z0) {
+                let cell = [x, y, z];
+                let [dx, dy, dz] = [0, 1, 2].map(|axis| cell[axis] as f32 + 0.5 - at[axis]);
+                let d = (dz * dz + dy * dy + dx * dx).sqrt();
+                let amount = ((1.0 - (1.0 / radius) * d) * damage as f32) as i64;
+                if let Ok(amount @ 1..) = u32::try_from(amount) {
+                    cells.push((BlockPos::new(x, y, z), amount));
+                }
+            }
+        }
+    }
+    cells
+}
+
 /// `way` made one block long; `None` for one of no length or not finite.
 fn unit(way: [f32; 3]) -> Option<[f32; 3]> {
     let length = distance([0.0; 3], way);
     (length.is_finite() && length > f32::EPSILON).then(|| way.map(|axis| axis / length))
+}
+
+/// `aim` plus `by` times the up of its own frame, made one block long: turned atan `by` up, its
+/// yaw kept (FACT `FUN_1407aa350`); `None` for an aim of no length. A straight up or down aim has
+/// no frame and stays as it is (ours).
+fn lifted(aim: [f32; 3], by: f32) -> Option<[f32; 3]> {
+    let way = unit(aim)?;
+    // The world's up less its part along the aim.
+    let Some(up) = unit([-way[1] * way[0], 1.0 - way[1] * way[1], -way[1] * way[2]]) else {
+        return Some(way);
+    };
+    unit([0, 1, 2].map(|axis| way[axis] + by * up[axis]))
 }
 
 /// Where along a step (0 to 1) a `gap` that is convex along it and above 0 at its start first

@@ -6324,3 +6324,224 @@ fn an_engine_bullet_that_wears_a_block_out_takes_it_away() {
     assert_eq!(drops(drain(&mut to_alice)), 1);
     assert_eq!(drops(drain(&mut to_bob)), 1);
 }
+
+/// A made-up thrower of [`wearing_bullet`] at 12 blocks a second under gravity −10, consumed,
+/// its client predicting it or not.
+fn zq_thrower(path: &str, predicted: bool) -> trove_content::tables::AbilityUse {
+    use trove_content::tables::{AbilityUse, THROWER_USE, Thrower, UseKind, prefab_key};
+    AbilityUse {
+        path: prefab_key(path),
+        components: vec![THROWER_USE],
+        kind: UseKind::Thrower(Thrower {
+            bullet: prefab_key("abilities/zq/wearing_bullet"),
+            speed: 12.0,
+            gravity: -10.0,
+            consumes: true,
+            cost: 0.0,
+            predicted,
+            cooldown: 0.0,
+            fuel: 0.0,
+            field_22: false,
+            masks: [Vec::new(), Vec::new()],
+            charges: 1,
+        }),
+        ..AbilityUse::default()
+    }
+}
+
+/// A bomb thrown from the bag (strike step B2), through the game actions and the inbox: an
+/// unpredicted thrower's begin is cancelled and draws nothing; a class's throw keeps its class's
+/// route and draws once; a throw that names a container without the bomb draws once and takes and
+/// fires nothing; the bomb's begin, throw and end draw once, take one of its 2, and fly the aim
+/// lifted 21.8° at f1 under f2, and its blast breaks the block it lands on.
+#[test]
+fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
+    use crate::world::actions::{Actions, Context, ENGINE_CLASSES, EngineAbilities, WorldClock};
+    use trove_content::tables::{AbilityUse, AbilityUses, Explosion, ItemCatalog, ItemDef};
+    use trove_content::tables::{MeleeShape, Prefab, Prefabs, Spawner, prefab_key};
+    const BOMB: &str = "item/zq/bomb";
+    const BLAST: &str = "abilities/zq/blast";
+    const GLITTER: &str = "abilities/zq/glitter";
+    let (mut f, mut to_alice, mut to_bob, _, _) = engine_fixture_with(|path, content| {
+        // The shell wears nothing itself; where it hits, a blast of its hit in a sphere of 4.
+        let mut shell = wearing_bullet();
+        let hit = shell.projectile.as_ref().unwrap().hit.clone();
+        shell.projectile.as_mut().unwrap().hit.hit.block_damage = 0;
+        let prefab = prefab_key(BLAST);
+        shell.spawner = Some(Spawner {
+            prefab,
+            ..Spawner::default()
+        });
+        let shape = Some(MeleeShape::Sphere { radius: 4.0 });
+        let explosion = Explosion {
+            hit,
+            shape,
+            offset: [0.0; 3],
+            max_targets: 100,
+        };
+        let blast = Prefab {
+            path: prefab_key(BLAST),
+            components: vec![0x2E, 0xB2],
+            explosion: Some(explosion),
+            ..Prefab::default()
+        };
+        let prefabs = content.prefabs.iter().cloned().chain([shell, blast]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        // The class's throw equips to Ability1.
+        let glitter = AbilityUse {
+            slot_type: Some(2),
+            ..zq_thrower(GLITTER, true)
+        };
+        let uses = [
+            engine_cast(path),
+            zq_thrower(BOMB, true),
+            zq_thrower("item/zq/ball", false),
+            glitter,
+        ];
+        content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+        let bomb = ItemDef {
+            category: "Items".into(),
+            stackable: true,
+            ..ItemDef::new(BOMB)
+        };
+        content.items = ItemCatalog::from_items(vec![ItemDef::new(PLAZA_ITEM), bomb]);
+    });
+    // Alice holds 2 bombs in her bag and stands beside a colour block she placed.
+    let (alice, server) = (f.host.members[&SessionId(1)].account, Actor::server());
+    let stack = [trove_world::ItemStack::new(BOMB, 2)];
+    f.host
+        .grant_items(&mut f.store, server, "test", alice, &stack, "test")
+        .unwrap();
+    let held = f.host.registry.inventory(SessionId(1)).unwrap();
+    let (.., slot) = held
+        .items()
+        .find(|(.., slot)| slot.item.prefab == BOMB)
+        .unwrap();
+    let bomb = slot.item.id.0 as i64;
+    f.step(1, [40.0, 0.0, 0.0]);
+    let (block, t0) = ([105, 85, 64], Instant::now());
+    f.host.build(&mut f.store, SessionId(1), place(block), t0);
+    wear_and_changes(&mut f, 1);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let content = Arc::clone(f.host.registry.content());
+    let engine = EngineAbilities::of(&content.abilities, &content.prefabs, &ENGINE_CLASSES);
+    let (clock, objects) = (WorldClock::new(t0), trove_world::ObjectCatalog::default());
+    let mut actions = Actions::default();
+    // Her client's begin, throw (45° down along +x, from `container`) and end of `item`, routed
+    // into her inbox as the game connection routes them; what she is told at once.
+    let bag = ContainerKind::Adventure.index();
+    let mut throw = |f: &Fixture, item: i64, counter: i64, path: &str, container: u32| {
+        let mut aim = net_event::encode_params(&[Param::Vec3f([1.0, -1.0, 0.0])]);
+        aim.push(0x00);
+        let name = Param::text(net_event::SET_AIM_DIRECTION_AND_FIRE);
+        let (item, counter) = (Param::Int64(item), Param::Int64(counter));
+        let mut own = Vec::new();
+        for (event, params, component) in [
+            (
+                net_event::BEGIN_OR_QUEUE_INTERACTION,
+                vec![item.clone(), counter.clone(), Param::text(path)],
+                None,
+            ),
+            (
+                net_event::RECEIVE_ITEM_RPC_FROM_CLIENT,
+                vec![
+                    item,
+                    name,
+                    Param::Int(57),
+                    counter.clone(),
+                    Param::text(aim),
+                ],
+                Some(container),
+            ),
+            (
+                net_event::END_OR_QUEUE_INTERACTION,
+                vec![counter, Param::text(path)],
+                None,
+            ),
+        ] {
+            let now = tokio::time::Instant::now();
+            let (clock, objects, engine) = (&clock, &objects, &engine);
+            let context = Context {
+                entity: 41,
+                clock,
+                home: None,
+                now,
+                objects,
+                engine,
+                component,
+            };
+            let answer = actions.on_event(&context, event, &params).unwrap();
+            for input in answer.draws.iter().chain(&answer.inputs) {
+                push(f, input.clone(), t0);
+            }
+            own.extend(answer.own);
+        }
+        own
+    };
+    assert_eq!(
+        throw(&f, 9_999, 1, "item/zq/ball", bag),
+        [vec![protocol::cancel_interaction(41, 1)]]
+    );
+    // The class's throw, named by no class here, keeps its route: troved does not cancel it.
+    assert!(throw(&f, 9_998, 2, GLITTER, bag).is_empty());
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    let cancel = protocol::cancel_interaction(41, 2);
+    assert!(!drain(&mut to_alice).contains(&cancel));
+    // A throw from her build bag, which does not hold the bomb, takes none.
+    let build = ContainerKind::Build.index();
+    assert!(throw(&f, bomb, 3, BOMB, build).is_empty());
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    let held = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(held.count_of(BOMB), 2);
+    assert!(throw(&f, bomb, 4, BOMB, bag).is_empty());
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    for tick in 1..=8 {
+        f.host
+            .think(&mut f.store, t0 + Duration::from_millis(40 * tick));
+    }
+    // Her one shell's form-A spawn holds her and her third draw: the ball drew nothing, the
+    // class's throw and the failed throw once each.
+    let told = drain(&mut to_alice);
+    let shell = prefab_key("abilities/zq/wearing_bullet");
+    let spawns: Vec<(wire::WorldSpawnEntity, &RawMessage)> = told
+        .iter()
+        .filter_map(|m| Some((wire::WorldSpawnEntity::from_raw(m).ok()?, m)))
+        .filter(|(spawn, _)| spawn.asset_path.as_deref() == Some(shell.as_str()))
+        .collect();
+    let [(spawn, message)] = &spawns[..] else {
+        panic!("not one shell: {told:?}");
+    };
+    let mut draws = trove_world::abilities::Prediction::new(41);
+    draws.next_u64();
+    draws.next_u64();
+    let draw = draws.next_u64() as i64;
+    assert_eq!(
+        (spawn.owner_entity_id, spawn.unknown_7),
+        (Some(41), Some(draw))
+    );
+    // At f1 along the aim lifted by atan 0.4: 12 × (0.919, −0.394, 0), under f2.
+    let (_, transform) = update_components(message)
+        .into_iter()
+        .find(|c| c.0 == 0x2E)
+        .unwrap();
+    let transform = trove_entity::ComponentView::parse_delta(0x2E, &transform).unwrap();
+    assert_eq!(transform.field(3), Some(trove_entity::Val::F32(-10.0)));
+    let velocity = transform.field(1);
+    let Some(trove_entity::Val::Floats(velocity)) = velocity else {
+        panic!("{velocity:?}");
+    };
+    let expected = [11.029_8, -4.727_0, 0.0];
+    assert!(
+        velocity
+            .iter()
+            .zip(expected)
+            .all(|(v, e)| (v - e).abs() < 1e-3),
+        "{velocity:?}"
+    );
+    // One bomb is left, as her bag's delta told her; the blast broke the block.
+    let held = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(held.count_of(BOMB), 1);
+    assert!(!deltas(&told, 41, 0x196).is_empty());
+    assert!(wear_and_changes(&mut f, 2).1.contains(&block));
+}

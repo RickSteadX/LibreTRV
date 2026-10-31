@@ -315,6 +315,7 @@ pub struct Wear {
     #[serde(rename = "regrow_after_ms", deserialize_with = "millis")]
     pub regrow_after: Duration,
     pub object_max_health: u32,
+    pub max_worn_blocks: usize,
 }
 
 /// tuning.yaml, read and checked ([`Data::tuning`]).

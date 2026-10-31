@@ -21,17 +21,14 @@
 //! hit, a block that still stands regrows ([`crate::Registry::tick`],
 //! [`crate::WorldEvent::BlockRegrown`]): OBSERVED delay, docs/research/s1-gameplay-messages.md
 //! section 6.2, where the official server sometimes split the regrowth in steps. Wear is kept in
-//! memory with its instance, at most [`MAX_WORN_BLOCKS`] blocks per world.
+//! memory with its instance, at most tuning.yaml's `wear.max_worn_blocks` blocks per world, but a
+//! hit that wears a block out is kept until its break.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::events::{EntityId, WorldEvent};
 use crate::geom::BlockPos;
-
-/// Most damaged blocks one world keeps; a hit on another block beyond them does its damage but is
-/// not kept, so that block does not regrow (ours).
-pub const MAX_WORN_BLOCKS: usize = 256;
 
 /// The block tool of a hit, as the host knows it ([`crate::Registry::hit_blocks`],
 /// [`crate::Registry::hit_objects`], [`crate::Registry::break_block`]).
@@ -53,12 +50,24 @@ struct Wear {
 }
 
 /// The damaged blocks of one world (module docs).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct BlockWear {
     blocks: HashMap<BlockPos, Wear>,
+    /// The most blocks it keeps (tuning.yaml's `wear.max_worn_blocks`): a hit on another block
+    /// beyond them does its damage but is not kept, so that block does not regrow; one that wears
+    /// the block out is kept for its break to find.
+    max_blocks: usize,
 }
 
 impl BlockWear {
+    /// No damaged block, keeping at most `max_blocks`.
+    pub(crate) fn new(max_blocks: usize) -> Self {
+        Self {
+            blocks: HashMap::new(),
+            max_blocks,
+        }
+    }
+
     /// A hit of `damage` at `now` on the block at `pos`, whose maximum health is `max`: the damage
     /// it does, at most what the block has left (0 when it is worn out already, or `damage` is 0,
     /// and then nothing is kept).
@@ -66,10 +75,11 @@ impl BlockWear {
         if damage == 0 {
             return 0;
         }
-        let full = self.blocks.len() >= MAX_WORN_BLOCKS;
+        let full = self.blocks.len() >= self.max_blocks;
         let wear = match self.blocks.get_mut(&pos) {
             Some(wear) => wear,
-            None if full => return damage.min(max),
+            // Past the cap, a hit that wears the block out is kept for its break to find.
+            None if full && damage < max => return damage,
             None => self.blocks.entry(pos).or_insert(Wear {
                 damage: 0,
                 last_hit: now,
@@ -142,6 +152,9 @@ impl BlockWear {
 mod tests {
     use super::*;
 
+    /// The most blocks a test's wear keeps (made up).
+    const KEPT: usize = 8;
+
     fn regrow() -> Duration {
         crate::data::Data::builtin().tuning().wear.regrow_after
     }
@@ -149,7 +162,7 @@ mod tests {
     #[test]
     fn worn_blocks_regrow_after_their_last_hit() {
         let start = Instant::now();
-        let mut wear = BlockWear::default();
+        let mut wear = BlockWear::new(KEPT);
         let pos = BlockPos::new(1, 2, 3);
         // Dirt: 150 (mining.md section 2.1), 60 a hit.
         let (max, hit) = (150, 60);
@@ -172,15 +185,12 @@ mod tests {
         wear.forget(pos);
         assert!(wear.regrown(start + regrow(), regrow()).is_empty());
         // Bounded: hits beyond the kept blocks do damage but are not kept.
-        for i in 0..MAX_WORN_BLOCKS as i32 + 10 {
+        for i in 0..KEPT as i32 + 10 {
             assert_eq!(wear.hit(BlockPos::new(i, 0, 0), max, hit, start), hit);
         }
-        assert_eq!(
-            wear.regrown(start + regrow(), regrow()).len(),
-            MAX_WORN_BLOCKS
-        );
+        assert_eq!(wear.regrown(start + regrow(), regrow()).len(), KEPT);
         // A grass block of 50 takes a hit of 100 as 50.
-        let mut wear = BlockWear::default();
+        let mut wear = BlockWear::new(KEPT);
         assert_eq!(wear.hit(pos, 50, 100, start), 50);
         assert_eq!(wear.damage(pos), 50);
     }
@@ -188,7 +198,7 @@ mod tests {
     #[test]
     fn regrowths_come_in_position_order() {
         let start = Instant::now();
-        let mut wear = BlockWear::default();
+        let mut wear = BlockWear::new(KEPT);
         let blocks = [
             BlockPos::new(5, 1, 0),
             BlockPos::new(-3, 9, 2),

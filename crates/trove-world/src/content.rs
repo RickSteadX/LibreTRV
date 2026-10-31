@@ -248,7 +248,8 @@ impl WorldContent {
         let power_ranks = PowerRankTable::load(install)?;
         let mastery = MasteryTable::load(install)?;
         let data = Arc::clone(crate::data::Data::builtin());
-        let (abilities, prefabs) = AbilityUses::load(install, world_prefabs(&data, &catalog))?;
+        let (abilities, prefabs) =
+            AbilityUses::load(install, &catalog, world_prefabs(&data, &catalog))?;
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let mob_kinds = crate::mobs::MobKind::all(&data, &prefabs, &attacks);
         tracing::info!(

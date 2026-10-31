@@ -27,9 +27,9 @@ mod swing;
 
 pub use abilities::{
     AbilityUse, AbilityUses, FINDER_CLASSES, IGNORED, INLINE_EFFECT_CLASSES, ITEM_COMPONENTS,
-    ITEM_EFFECTS_USE, ItemEffects, KindList, NAMED_MODIFIERS_COMPONENT, NamedModifier, PASSIVE,
-    RUN, RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, Summon,
-    UseKind,
+    ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE, NAMED_MODIFIERS_COMPONENT,
+    NamedModifier, PASSIVE, REQUIREMENTS_COMPONENT, RUN, RUN_USES, Readiness, SELF_CAST_USE,
+    SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, Thrower, UseKind,
 };
 pub use attacks::{
     ABILITY_PREFABS, BlockAttack, BlockAttacks, DAMAGE_PARAMETERS, DASH_COMPONENT, DamageInfo,

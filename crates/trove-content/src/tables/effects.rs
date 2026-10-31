@@ -1073,6 +1073,8 @@ pub struct Explosion {
     pub hit: DamageParameters,
     /// Field 2: its shape about the entity.
     pub shape: Option<MeleeShape>,
+    /// Field 3 (default zero): the shape's offset from the entity, turned with it.
+    pub offset: [f32; 3],
     /// Field 5 (default 100): the most entities it hits.
     pub max_targets: i64,
 }
@@ -1080,9 +1082,14 @@ pub struct Explosion {
 impl Explosion {
     fn read(object: &Object<'_>) -> Self {
         let empty = Object::default();
+        let mut offset = [0.0; 3];
+        for (to, item) in offset.iter_mut().zip(object.items(3).unwrap_or_default()) {
+            *to = item.as_f32().unwrap_or(0.0);
+        }
         Self {
             hit: DamageParameters::read(object.get(1).and_then(Value::as_object).unwrap_or(&empty)),
             shape: object.get(2).and_then(Value::as_object).and_then(shape),
+            offset,
             max_targets: whole(object, 5).unwrap_or(100),
         }
     }
@@ -1282,7 +1289,7 @@ fn whole_value(value: &Value<'_>) -> Option<i64> {
 }
 
 /// The integers of a list field.
-fn wholes(object: &Object<'_>, number: u64) -> Vec<i64> {
+pub(super) fn wholes(object: &Object<'_>, number: u64) -> Vec<i64> {
     object
         .items(number)
         .unwrap_or_default()
@@ -1398,6 +1405,14 @@ pub(super) mod tests {
             string(16, on_hit),
             field(32, Value::Fixed64(u64::from_le_bytes(flat.to_le_bytes()))),
         ])
+    }
+
+    /// A fixed array of the floats `items`.
+    fn reals(items: &[f32]) -> Value<'static> {
+        Value::FixedArray {
+            items: items.iter().map(|v| Value::Fixed32(v.to_bits())).collect(),
+            element: Element::Scalar(4),
+        }
     }
 
     /// A made-up `KShape` sphere.
@@ -1817,6 +1832,7 @@ pub(super) mod tests {
                 body(vec![vec![
                     field(1, hit(5, 1.0, "")),
                     field(2, sphere(2.0)),
+                    field(3, reals(&[0.0, -1.5, 0.25])),
                     int(5, 7),
                 ]]),
             ),
@@ -1827,9 +1843,15 @@ pub(super) mod tests {
             (
                 explosion.hit.hit.flat,
                 explosion.shape,
+                explosion.offset,
                 explosion.max_targets
             ),
-            (5, Some(MeleeShape::Sphere { radius: 2.0 }), 7)
+            (
+                5,
+                Some(MeleeShape::Sphere { radius: 2.0 }),
+                [0.0, -1.5, 0.25],
+                7
+            )
         );
         assert_eq!(boom.lifetime, Some(0.5));
         let forever = read(vec![

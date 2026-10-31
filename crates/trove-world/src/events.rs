@@ -64,7 +64,7 @@
 //! | a shot fired ([`crate::ability_entities`]): a player's, each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]); a mob's, at the tick (above) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits, block contacts and a fall below y −10, below) | every player present (a player's shot: the owner included) |
 //! | an ability entity's birth (a 0x11A's spawn: a self-cast's effects', a hit's effect's, a damage over time's hit's at the tick, a birth effect's; a projectile's impact; a summon) | [`WorldEvent::AbilityEntitySpawned`] with the effects it holds from its birth, then what its birth's other effects and spawns tell, then a projectile's first sweep | every player present |
 //! | a projectile's sweep (at its birth and at the tick) or an explosion's hit (the tick) | per target [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] (with [`WorldEvent::PlayerDied`], or [`WorldEvent::Knockout`] with deaths off) of [`crate::HitKind::Shot`] (a mob's bullet's, on players alone, of [`crate::HitKind::Mob`]), the projectile's and the area hit's form, or [`WorldEvent::NothingDealt`] (a chest's: [`WorldEvent::PropHit`]), nothing for a hit of damage type −1, and nothing at all, nor its effect, for a type-4 hit of a classless caster; then what its effect (f16) and that effect's spawns tell; then a kill's [`WorldEvent::ExperienceGained`]; then a mob's bullet's [`WorldEvent::BulletStopped`] where it stops, to the players told of its birth who are still present, or a projectile's impact's birth. A level up is restatted after the tick's or the input's events ([`crate::Registry::tick`], [`crate::Registry::ability_input`]: [`WorldEvent::StatsChanged`], [`WorldEvent::PowerRankChanged`]), then a broken chest's loot ([`WorldEvent::LootSpawned`]) | every player present; [`WorldEvent::NothingDealt`] as above; the restat as the rows on stats say |
-//! | a projectile's block contact (its sweep) with `DamageParameters` f31 above 0, the block tool's gates letting it ([`crate::ability_entities`]) | [`WorldEvent::BlockDamaged`]; [`WorldEvent::BlockWornOut`] when it wore the block out | every player present; the worn-out block to the hitter's player alone |
+//! | a projectile's block contact (its sweep) or an explosion's block pass (the tick, after its target hits) with `DamageParameters` f31 above 0, the block tool's gates letting it ([`crate::ability_entities`]) | [`WorldEvent::BlockDamaged`]; [`WorldEvent::BlockWornOut`] when it wore the block out | every player present; the worn-out block to the hitter's player alone |
 //! | the tick: a bullet or an ability entity goes; a projectile's sweep: it falls below y −10; its caster's leave or its mob's `!despawn` | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
@@ -565,10 +565,11 @@ pub enum WorldEvent {
         /// The player entity that hit it.
         hitter: EntityId,
     },
-    /// A projectile's block contact wore the block at `pos` out (`crate::ability_entities`): the
-    /// hitter's client, whose prediction reached the block's maximum, writes air there itself, so
-    /// the authority takes the block away from its own tally (docs/research/protocol-map/mining.md
-    /// section 1.3). troved's take of a worn-out block with `tool` does it (abilities plan step 8).
+    /// A projectile's block contact or an explosion's block pass wore the block at `pos` out
+    /// (`crate::ability_entities`): the hitter's client, whose prediction reached the block's
+    /// maximum, writes air there itself, so the authority takes the block away from its own tally
+    /// (docs/research/protocol-map/mining.md section 1.3). troved's take of a worn-out block with
+    /// `tool` does it (abilities plan step 8).
     BlockWornOut {
         /// The block.
         pos: BlockPos,
@@ -886,6 +887,8 @@ pub enum WorldEvent {
         origin: [f32; 3],
         /// Its velocity in blocks per second, 0x2E f1.
         velocity: [f32; 3],
+        /// Its gravity, 0x2E f3, when its spawn sets one over its prefab's: a throw's f2.
+        gravity: Option<f32>,
         /// The way it faces, 0x2E f6's turn about y (0 faces +z, growing towards +x).
         yaw: f32,
         /// Its life, 0xAE f2: the shooter's f1.

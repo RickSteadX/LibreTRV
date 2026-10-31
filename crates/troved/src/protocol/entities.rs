@@ -420,6 +420,9 @@ pub struct BulletSpawn<'a> {
     pub origin: [f32; 3],
     /// Its velocity, 0x2E f1.
     pub velocity: [f32; 3],
+    /// Its gravity, 0x2E f3, when it sets one over its prefab's: a throw's 0x72 f2 (OBSERVED, a
+    /// bomb's −46; docs/research/strikes.md section 6).
+    pub gravity: Option<f32>,
     /// Its facing, 0x2E f6 as [`yaw_quaternion`]'s rotation (OBSERVED: every bullet's rotation
     /// turned about y alone, 111 of 111 for the ice mage's on its main connection).
     pub yaw: f32,
@@ -433,15 +436,15 @@ pub struct BulletSpawn<'a> {
 /// bullet `spawn` of its prefab, leaving its origin at its velocity (OBSERVED, every mob bullet of
 /// S1, docs/research/s8-mob-attacks.md section 8.2; every `iceshards_bullet` of the hub-world
 /// golden, 112 of 112, docs/research/abilities-icemage.md section 4.1). The overrides over its
-/// prefab, in their order: the transform 0x2E {0: origin, 1: velocity, 6: rotation}; the
-/// projectile 0xAE {1: the world clock's seconds at the spawn, 2: the lifetime}; the team 0x0C {0:
-/// the owner, 1: its team}; and the predicted spawn 0x28 {0: true}. Field 6 names the owner, which
-/// re-keys the client's own prediction of id field 7 only when it is the client's player, and
-/// without such a prediction the client of that player drops the spawn (FACT, `FUN_1404ebb50`).
-/// Field 7 travels by the official encoder's value rule as the schema's int64: a draw above
-/// `i64::MAX` as its negative zigzag (wire 2), any other as a varint (wire 3). OBSERVED in the raw
-/// frames of the ice mage's hub-world connections: the 54 of the 112 `iceshards_bullet` draws
-/// above `i64::MAX` each wire 2, the other 58 each wire 3
+/// prefab, in their order: the transform 0x2E {0: origin, 1: velocity, 3: a throw's gravity, 6:
+/// rotation}; the projectile 0xAE {1: the world clock's seconds at the spawn, 2: the lifetime}; the
+/// team 0x0C {0: the owner, 1: its team}; and the predicted spawn 0x28 {0: true}. Field 6 names the
+/// owner, which re-keys the client's own prediction of id field 7 only when it is the client's
+/// player, and without such a prediction the client of that player drops the spawn (FACT,
+/// `FUN_1404ebb50`). Field 7 travels by the official encoder's value rule as the schema's int64: a
+/// draw above `i64::MAX` as its negative zigzag (wire 2), any other as a varint (wire 3). OBSERVED
+/// in the raw frames of the ice mage's hub-world connections: the 54 of the 112 `iceshards_bullet`
+/// draws above `i64::MAX` each wire 2, the other 58 each wire 3
 /// (`crates/trove-tools/tests/private_abilities.rs`).
 #[must_use]
 pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
@@ -449,7 +452,12 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
     transform
         .set(0, Val::Floats(spawn.origin.to_vec()))
         .and_then(|t| t.set(1, Val::Floats(spawn.velocity.to_vec())))
-        .and_then(|t| t.set(6, Val::Floats(yaw_quaternion(spawn.yaw).to_vec())))
+        .expect(IN_SCHEMA);
+    if let Some(gravity) = spawn.gravity {
+        transform.set(3, Val::F32(gravity)).expect(IN_SCHEMA);
+    }
+    transform
+        .set(6, Val::Floats(yaw_quaternion(spawn.yaw).to_vec()))
         .expect(IN_SCHEMA);
     let mut projectile = Delta::new(wires::PROJECTILE).expect(IN_SCHEMA);
     // F2 of docs/refactor.md: the client never writes 0xAE f1 (flag 0x1); the official server
