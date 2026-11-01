@@ -151,6 +151,17 @@ impl PieceSource for FilePieces {
     }
 }
 
+/// Two sources' pieces: the first's, else the second's ([`Kits::join`]); the first's error when
+/// neither has them.
+struct Joined(Arc<dyn PieceSource>, Arc<dyn PieceSource>);
+
+impl PieceSource for Joined {
+    fn cells(&self, shape: &PieceShape) -> Result<Arc<PieceCells>, WorldError> {
+        let second = |first| self.1.cells(shape).map_err(|_| first);
+        self.0.cells(shape).or_else(second)
+    }
+}
+
 /// Pieces whose cells are held in memory (troved's own lairs, tests).
 #[derive(Debug, Default)]
 pub struct MemoryPieces {
@@ -448,7 +459,10 @@ pub fn assemble(kit: &Kit, seed: u64) -> Option<Layout> {
 pub fn assemble_with_stats(kit: &Kit, seed: u64) -> (Option<Layout>, AssemblyStats) {
     let mut assembly = Assembly {
         kit,
-        bounds: Bounds::of(kit.kind),
+        bounds: kit.bounds.map_or(Bounds::of(kit.kind), |own| Bounds {
+            min: own.min,
+            max: own.max,
+        }),
         draws: Draws { state: mix(seed) },
         used: vec![0; kit.pieces.len()],
         placed: Vec::new(),
@@ -519,6 +533,36 @@ impl Kits {
             })
             .collect();
         Self::with_biomes(kits, source)
+    }
+
+    /// `kits`, captured lairs whose cells `source` gives, each in the biome its name says
+    /// ([`lair_biome`]).
+    #[must_use]
+    pub fn lairs(kits: Vec<Kit>, source: Arc<dyn PieceSource>) -> Self {
+        let kits = kits
+            .into_iter()
+            .map(|kit| {
+                let biomes = lair_biome(&kit.name).into_iter().collect();
+                (kit, biomes)
+            })
+            .collect();
+        Self::with_biomes(kits, source)
+    }
+
+    /// These kits and `other`'s, by name; a piece's cells come from this set's source, or else
+    /// from `other`'s.
+    #[must_use]
+    pub fn join(self, other: Self) -> Self {
+        let mut kits: Vec<(Arc<Kit>, Vec<Biome>)> =
+            self.kits.into_iter().zip(self.biomes).collect();
+        kits.extend(other.kits.into_iter().zip(other.biomes));
+        kits.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        let (kits, biomes) = kits.into_iter().unzip();
+        Self {
+            kits,
+            biomes,
+            source: Arc::new(Joined(self.source, other.source)),
+        }
     }
 
     /// `kits`, whose cells `source` gives, each in the biomes given.
@@ -672,6 +716,49 @@ pub fn kit_biome(name: &str) -> Option<Biome> {
         .map(|&(_, biome)| biome)
 }
 
+/// The biomes of the words captured lairs' names hold that name none of troved's (ours, as
+/// [`KIT_BIOMES`] places the download's kits of those lands): the Lost Isles, Neon City and the
+/// Forbidden Spires.
+pub const LAIR_BIOMES: &[(&str, Biome)] = &[
+    ("pirate", Biome::Peaceful),
+    ("neoncity", Biome::Radiant),
+    ("spires", Biome::Dragon),
+];
+
+/// The biome a captured lair stands in by its name, `{biome}_{number}_{letter}` (`trovecap
+/// lairs`): its first part a biome's [`Biome::name`] or a word of [`LAIR_BIOMES`]. An outpost
+/// (`outpost_...`) or a name of another form stands nowhere, placeable by name only.
+#[must_use]
+pub fn lair_biome(name: &str) -> Option<Biome> {
+    let (word, _) = lair_name(name)?;
+    let named = Biome::ALL.into_iter().find(|biome| biome.name() == word);
+    named.or_else(|| {
+        LAIR_BIOMES
+            .iter()
+            .find(|(lair, _)| *lair == word)
+            .map(|&(_, biome)| biome)
+    })
+}
+
+/// The design a kit is drawn as: a captured lair's name without its letter, so that its
+/// variations share one draw; any other kit's whole name.
+#[must_use]
+pub fn kit_design(name: &str) -> &str {
+    lair_name(name).map_or(name, |(_, design)| design)
+}
+
+/// A captured lair's biome word and design, from its kit's name, `{biome}_{number}_{letter}` in
+/// lower case.
+fn lair_name(name: &str) -> Option<(&str, &str)> {
+    let (design, letter) = name.rsplit_once('_')?;
+    let (word, number) = design.rsplit_once('_')?;
+    let letter = letter.len() == 1 && letter.bytes().all(|b| b.is_ascii_lowercase());
+    let number = !number.is_empty()
+        && !number.starts_with('0')
+        && number.bytes().all(|b| b.is_ascii_digit());
+    (letter && number && !word.is_empty()).then_some((word, design))
+}
+
 /// A tag's meaning to troved (the stub's numbers, w11 section 1, INFERRED; 5 and 6 are FACT
 /// collision volumes and mean nothing here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -807,8 +894,9 @@ impl PlacedDungeon {
         })
     }
 
-    /// Its cells in the world by block column: `Some` a block, `None` a carve's air. A later
-    /// piece's cell takes an earlier one's place; a cell takes a carve's.
+    /// Its cells in the world by block column: `Some` a block, `None` a carve's air or a spot's
+    /// (INFERRED: a mob or the boss stands at its tag). A later piece's cell takes an earlier
+    /// one's place; a cell takes a carve's.
     ///
     /// # Errors
     ///
@@ -819,7 +907,11 @@ impl PlacedDungeon {
         for placed in &self.layout.placed {
             let shape = &self.kit.pieces[placed.piece].shape;
             let cells = source.cells(shape)?;
-            for carve in &cells.carves {
+            let spots = shape
+                .tags
+                .iter()
+                .filter(|tag| Spot::of(tag.number).is_some());
+            for carve in cells.carves.iter().chain(spots.map(|tag| &tag.pos)) {
                 let [x, y, z] = self.world(placed.at(*carve));
                 columns.entry((x, z)).or_default().entry(y).or_insert(None);
             }
@@ -1002,6 +1094,7 @@ pub fn own_lair(
             quantity: 1,
             weight: 1.0,
         }],
+        bounds: None,
         skipped: Vec::new(),
     };
     Ok((kit, cells))

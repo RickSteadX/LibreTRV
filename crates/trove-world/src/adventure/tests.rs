@@ -98,7 +98,7 @@ fn adventure_ground_is_deterministic() {
     // Bare ground: the digest of no decoration, FNV-1a's start.
     assert_eq!(
         a.profile(),
-        "adventure/8 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
+        "adventure/10 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
     );
     assert_ne!(a.profile(), ground(4, 77).profile());
 }
@@ -308,13 +308,17 @@ fn the_sea_lies_on_sand_past_the_edge() {
     assert_eq!(g.cell(x, height, z), SAND);
     assert_eq!(g.cell(x, height - 1, z), SAND);
     assert_eq!(g.cell(x, height - 2, z), Biome::Sea.ground().stone);
-    // Water up to the sea level, its light fading 4 a block from 11 at the top.
+    // Water up to the sea level, its light fading 4 a block from 11 at the top, the install's
+    // deep water (value 16) under the top cell.
     assert_eq!(g.cell(x, SEA_LEVEL, z), water(0));
-    assert_eq!(water(0).light, 11);
+    assert_eq!((water(0).data, water(0).light), (0, 11));
     assert_eq!(g.cell(x, SEA_LEVEL - 1, z).light, 7);
     assert_eq!(g.cell(x, SEA_LEVEL - 2, z).light, 3);
     assert_eq!(g.cell(x, SEA_LEVEL - 3, z).light, 0);
-    assert_eq!(g.cell(x, height + 1, z).kind, WATER_KIND);
+    for y in height + 1..SEA_LEVEL {
+        let cell = g.cell(x, y, z);
+        assert_eq!((cell.kind, cell.data), (WATER_KIND, 16), "{y}");
+    }
     assert_eq!(g.cell(x, SEA_LEVEL + 1, z), AIR_CELL);
 }
 
@@ -1227,6 +1231,7 @@ fn made_up_kits() -> crate::dungeons::Kits {
                 quantity: 1,
                 weight: 1.0,
             }],
+            bounds: None,
             skipped: Vec::new(),
         });
     }
@@ -1311,6 +1316,91 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
     let _ = hex;
     let ([x0, z0], _) = dungeon.extent();
     assert_eq!(bare.height(x0 - 40, z0 - 40), g.height(x0 - 40, z0 - 40));
+}
+
+/// A made-up lair as `trovecap lairs` packs one: its plug over a room sunk under the ground, the
+/// room's air carved and the boss's tag on its floor in place of a carve, a wall `reach` blocks out
+/// along x.
+fn captured_lair(reach: i32) -> Vec<u8> {
+    use trove_content::blueprint::{Colour, Voxel, encode};
+    use trove_content::dungeon::{CARVE, PLUG, TAG};
+    let voxel = |pos, block_type, b| Voxel {
+        pos,
+        block_type,
+        colour: Colour {
+            r: 0x70,
+            g: 0x20,
+            b,
+        },
+        flags: 0,
+    };
+    let mut voxels = vec![voxel([0, 0, 0], PLUG, 0)];
+    for x in -2..=2 {
+        for z in -2..=2 {
+            voxels.push(voxel([x, -5, z], 21, 0x30));
+            voxels.extend((-4..0).map(|y| voxel([x, y, z], CARVE, 0)));
+        }
+    }
+    voxels.extend((3..=reach).map(|x| voxel([x, 0, 0], 21, 0x30)));
+    voxels.push(voxel([0, -4, 0], TAG, 4));
+    encode(&trove_content::Blueprint::from_voxels(voxels, Vec::new())).unwrap()
+}
+
+#[test]
+fn captured_lairs_stand_in_their_biomes_by_design_with_their_bosses_in_their_sunk_rooms() {
+    use crate::dungeons::{FilePieces, Kits, Spot, kit_biome, kit_design, lair_biome};
+    use trove_content::dungeon::{KitLimits, load_lairs};
+    let folder = tempfile::tempdir().unwrap();
+    let names = "highlands_1_A highlands_1_B highlands_1_C highlands_1_D highlands_2_A pirate_1_A";
+    for name in names.split(' ').chain(["outpost_1_A"]) {
+        let reach = if name == "highlands_2_A" { 26 } else { 4 };
+        let path = folder.path().join(format!("{name}.blueprint"));
+        std::fs::write(path, captured_lair(reach)).unwrap();
+    }
+    std::fs::write(folder.path().join("lairs.jsonl"), "{}\n").unwrap();
+    let (lairs, failed) = load_lairs(folder.path(), &KitLimits::DEFAULT).unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
+    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(KitLimits::DEFAULT)));
+    assert_eq!(lairs.list().len(), 7);
+    let pirate: Vec<&str> = lairs
+        .in_biome(Biome::Peaceful)
+        .map(|kit| kit.name.as_str())
+        .collect();
+    assert_eq!(pirate, ["pirate_1_a"]);
+    assert_eq!(lair_biome("frontier_1_a"), Some(Biome::Frontier));
+    let outpost = |kit: &Arc<trove_content::dungeon::Kit>| kit.name.starts_with("outpost");
+    assert!(Biome::ALL.iter().all(|&b| !lairs.in_biome(b).any(outpost)));
+    // Every hex out to 8 rings asks for a lair of its biome.
+    let hexes: Vec<Hex> = (2..=8).flat_map(|ring| Hex::ORIGIN.ring(ring)).collect();
+    let g = ground(1, 1)
+        .with_dungeons(made_up_kits().join(lairs))
+        .with_placed(hexes.iter().map(|&hex| (hex, "lair".to_owned())));
+    let mut designs: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sunk = 0;
+    for hex in hexes {
+        let Some(dungeon) = g.dungeon_of(hex) else {
+            continue;
+        };
+        let name = &dungeon.kit.name;
+        let biome = g.recipe().zones[g.zone_of(hex).unwrap()].biome;
+        assert_eq!(lair_biome(name).or(kit_biome(name)), Some(biome), "{name}");
+        *designs.entry(kit_design(name).to_owned()).or_default() += 1;
+        if !name.starts_with("highlands_") {
+            continue;
+        }
+        // The boss stands in its room's air on its floor, under the ground.
+        let (spot, [x, y, z]) = dungeon.spots()[0];
+        assert_eq!(spot, Spot::Boss);
+        assert!(y < dungeon.floor());
+        assert_eq!(g.cell(x, y, z).kind, 0, "{name} at ({x}, {y}, {z})");
+        assert_eq!(g.cell(x, y - 1, z).kind, 23);
+        sunk += 1;
+    }
+    assert!(sunk > 10, "{sunk}");
+    // A design is drawn first: highlands_1's four variations stand no more often than
+    // highlands_2, which reaches past a lair's bounds, or the castle.
+    let [one, two, castle] = ["highlands_1", "highlands_2", "castle"].map(|d| designs[d]);
+    assert!(one < 2 * two.min(castle), "{designs:?}");
 }
 
 /// Trees of a made-up blueprint under every name the biomes grow: a trunk of kind 21, five

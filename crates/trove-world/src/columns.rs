@@ -3240,7 +3240,7 @@ mod tests {
         assert!(
             terrain
                 .profile_id()
-                .contains(" beyond=adventure/8 tier=3 seed=77 recipe=3 decor="),
+                .contains(" beyond=adventure/10 tier=3 seed=77 recipe=3 decor="),
             "{}",
             terrain.profile_id()
         );

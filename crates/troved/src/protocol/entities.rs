@@ -16,6 +16,7 @@ use std::time::Duration;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage, RawValue};
 use trove_entity::{Body, Delta, Obj, UpdateBuilder, Val, wires};
+use trove_world::liquids::Liquid;
 use trove_world::mobs::sheet::{CAST_SLOW_KEY, WALK_SLOW_KEY};
 
 /// Why a body here is never refused.
@@ -583,6 +584,9 @@ pub const ON_FOOT: i64 = -1;
 /// `Mount` 0, `Cart` 1, `Wings` 2, `Boat` 3 (s7-action-content section 2.5).
 pub const WINGS_KIND: i64 = 2;
 
+/// Conveyance kind of a sailed boat: 3, the enum's `Boat` (OBSERVED: 5 of 5 boat mounts).
+pub const BOAT_KIND: i64 = 3;
+
 /// The wings' collectable slot, 13 (OBSERVED: `SetClientMounted (2, 13)`; `Wings` in the
 /// equipment-slot enum).
 pub const WINGS_SLOT: i64 = 13;
@@ -601,7 +605,7 @@ pub fn conveyance_kind(slot: i64) -> Option<i64> {
         12 => Some(0),
         22 => Some(1),
         WINGS_SLOT => Some(WINGS_KIND),
-        14 => Some(3),
+        14 => Some(BOAT_KIND),
         _ => None,
     }
 }
@@ -751,6 +755,26 @@ pub fn ground_update(own: u64, kind: i64) -> RawMessage {
     let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
     ground.set(1, Val::Int(kind)).expect(IN_SCHEMA);
     entity_update(own, &[framed(&ground)])
+}
+
+/// `WORLD_ENTITY_UPDATE {0: player, 1: 0x26 {0: effect, 1: kind, 2: data}}` with the fields that
+/// went from `was` to `now`: the player's liquid state, to it and the others (OBSERVED, the ship
+/// capture of 2026-11-01: `{f0, f1 19}` into water, f2 16 or 0 alone a layer down or up, `{f0 0,
+/// f1 0}` out; trove-world's `liquids` module).
+#[must_use]
+pub fn liquid_update(player: u64, was: Liquid, now: Liquid) -> RawMessage {
+    let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
+    if now.effect != was.effect {
+        let id = now.effect.map_or(0, |effect| effect.0.cast_signed());
+        ground.set(0, Val::I64(id)).expect(IN_SCHEMA);
+    }
+    if now.kind != was.kind {
+        ground.set(1, Val::Int(now.kind.into())).expect(IN_SCHEMA);
+    }
+    if now.data != was.data {
+        ground.set(2, Val::Int(now.data.into())).expect(IN_SCHEMA);
+    }
+    entity_update(player, &[framed(&ground)])
 }
 
 /// `WORLD_ENTITY_UPDATE {0: player, 1: <0x84 hide mask 0> <0x0A collision mask>}`: what the death

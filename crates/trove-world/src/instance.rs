@@ -54,6 +54,7 @@ use crate::events::{
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditCause, EditTarget, PlotPermit, Protection, Rules};
 use crate::inventory::Inventory;
+use crate::liquids::Liquid;
 use crate::loot::LootClock;
 use crate::mobs::{Act, MobSeed, MobView, mob_place, settle};
 use crate::motion::Blocks;
@@ -266,6 +267,8 @@ pub(crate) struct Player {
     pub(crate) worn: Vec<crate::abilities::Worn>,
     /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
     pub(crate) crafting: Crafting,
+    /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
+    pub(crate) liquid: Liquid,
 }
 
 impl Player {
@@ -1140,6 +1143,7 @@ impl Instance {
             ally: None,
             worn: Vec::new(),
             crafting: arrival.crafting,
+            liquid: Liquid::default(),
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1292,6 +1296,9 @@ impl Instance {
             }
         }
         events.extend(self.explore(session, account, position.to_array(), false));
+        if let Some(now) = moved_at.or(self.last_tick) {
+            events.extend(self.follow_liquid(session, now));
+        }
         trace!(world = %self.world.id, session = %session, "player moved");
         Ok(events)
     }
@@ -2931,9 +2938,11 @@ impl Instance {
         player.regen_at = None;
         *vitals = Vitals::full(vitals.max);
         player.position = spawn;
-        // It stands at the spawn: a throw there carries nothing of its last run.
+        // It stands at the spawn: a throw there carries nothing of its last run, and it is out of
+        // any liquid, whose effect its death ended (crate::liquids).
         player.velocity = [0.0; 3];
         player.moved_at = None;
+        player.liquid = Liquid::default();
         let event = WorldEvent::PlayerRespawned {
             entity: player.entity,
             health: vitals.max,

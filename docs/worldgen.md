@@ -316,9 +316,10 @@ that cell's zone's: parity by construction.
 - **Cells**: they follow the column's own zone, not the blend, so the surface switches on the client's border
   and nowhere else. From the top: the biome's surface; its soil down to 5 to 9 blocks (7 and a noise of ±2); its
   stone. Ground at most one block above the sea is sand (kind 20, value 1, the install's only sand), two blocks
-  deep. Water (kind 19, value 0) fills the ground's hollows up to y 60, its top cell of light 11 and each below 4
-  less. The floor: bedrock (kind 15) at y 0 and 1, at y 2 in half the columns by a hash, then one cell of kind 35,
-  then stone. Air above is `AIR_CELL`, light 15.
+  deep. Water (kind 19) fills the ground's hollows up to y 60, its top cell of value 0 and light 11, each below of
+  value 16 (the install's `deepwater`, where the client swims at gravity −4) and 4 less light. The floor: bedrock
+  (kind 15) at y 0 and 1, at y 2 in half the columns by a hash, then one cell of kind 35, then stone. Air above is
+  `AIR_CELL`, light 15.
 - **The two-level biome** (w2 section 9): its upper level, grass of value 9 over giantlands stone, lies near y 129;
   where a noise of its own falls below its threshold, and along its zones' borders, its sub-biome takes the
   ground: the lower level, giantlands stone near y 66. Measured on our noise (five Uber 12 worlds, 70,924 columns
@@ -389,8 +390,9 @@ path together; the surface is a column's highest cell of a ground kind or water:
   zones of value-1 grass in two captures are a hub's, not the cursed vale's).
 - The sea: its water's top lies at y 60 in three worlds; the capture's sea is 20 blocks deep at the median (14
   at the tenth percentile, 41 at the ninetieth), on sand two deep (97 % of its floor). Its top water cells hold
-  value 0 and light 11, and the cells below 7, 3 and then 0. Elsewhere water lies in ponds one block deep, at
-  their own heights.
+  value 0 and light 11, and the cells below value 16 and light 7, 3 and then 0; value 16 under the top holds in
+  all five worlds read, the Drowned World of 2026-11-01 among them (`adventure::water`). Elsewhere water lies in
+  ponds one block deep, at their own heights.
 - The floor, in every world: bedrock at y 0 and 1; at y 2 bedrock in 49 to 51 % of the columns and kind 35 in the
   rest; at y 3 kind 35 where y 2 is bedrock, else the biome's stone. Air two blocks above the surface holds light
   15 (some with upper bits set, U2).
@@ -667,7 +669,7 @@ biome, a depth counted from the column's highest ground cell:
 - A cave's cells are air for the instance as for the client (`AdventureGround::solid`); under an opening a
   column's top is its shaft's bottom, over surface ore its top cell (`AdventureGround::top_solid`).
 
-The ground's version is 8 (`adventure/8`).
+The ground's version is 10 (`adventure/10`).
 
 ### What stays ours
 
@@ -712,16 +714,19 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
 
 - Each hex of the layout whose zone is a biome's, outside the starting region, holds a dungeon at a chance of 0.5.
   The kit is one of its biome's: those of the owner's folder `world.dungeons`, each in the biome its name says,
-  or troved's own lairs from the install's blueprints without it. It is assembled with a seed of the hex (up to
-  three tries), with its root's plug at the hex's site, one cell above the ground there.
+  or troved's own lairs from the install's blueprints without it, and the captured lairs of `world.lairs`, each in
+  the biome its name's first word says (outposts in none), held by its own box. A design is drawn first, then one
+  of its variations. It is assembled with a seed of the hex (up to three tries), with its root's plug at the
+  hex's site, one cell above the ground there.
 - It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each
   stands in its zone. A site on the shore or in the sea, a dungeon reaching the spawn's plateau, or one past the
   world's height holds none.
 - Within its pieces' footprints the ground lies flat at its floor, the cell under the root's plug: higher ground
   is cut down to it and lower ground raised. No cave opens there, and no plant, decoration or surface ore grows
-  within 3 blocks of the pieces. The pieces' cells take their places over the ground; a carve's cell is air. A
-  colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire bit 29, as in the official
-  dungeons, so only a blast breaks a wall and it gives nothing ([research/drops.md](research/drops.md) section 1).
+  within 3 blocks of the pieces. The pieces' cells take their places over the ground; a carve's cell and a spot
+  tag's are air. A colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire bit 29,
+  as in the official dungeons, so only a blast breaks a wall and it gives nothing
+  ([research/drops.md](research/drops.md) section 1).
 - The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex.
 
 With the owner's kits, 170 of the 173 kits that read assemble, and the Novice, Adept and Master worlds of the

@@ -71,7 +71,7 @@ pub use self::built::{
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
-pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, with_secondary};
+pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, with_secondary};
 pub use self::dungeon_map::{
     DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, cell_key, dungeon_map_body, dungeon_map_body_with,
     map_type,

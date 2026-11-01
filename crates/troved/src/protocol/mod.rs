@@ -123,6 +123,7 @@ pub use crafting::{
     CRAFTING_COMPLETE, CRAFTING_COMPONENT, CraftingChange, crafting_body, crafting_complete,
     crafting_update, recipe_learnt, recipe_unlock_fail,
 };
+pub use entities::BOAT_KIND;
 pub(crate) use entities::walk_slow;
 pub use entities::{
     ACTIVATION_DELAY, ALLY_TAG, BulletSpawn, CLASS_COMPONENT, COLLISION_MASK, CONVEYANCE_COMPONENT,
@@ -132,9 +133,9 @@ pub use entities::{
     alive_update, ally_activation, ally_pace, ally_spawn, build_mode_update, bullet_spawn_of,
     cell_origin, conveyance_body, conveyance_component, conveyance_kind, conveyance_update,
     death_update, entity_update, facing_update, ground_update, health_component, health_update,
-    hide_mask_component, hide_mask_update, input_update, locomotion_state, minion_target, mob_cast,
-    mob_locomotion, mob_motion_component, mob_pace, mob_position, mob_state,
-    mob_transform_component, object_activation, object_despawn, object_spawn,
+    hide_mask_component, hide_mask_update, input_update, liquid_update, locomotion_state,
+    minion_target, mob_cast, mob_locomotion, mob_motion_component, mob_pace, mob_position,
+    mob_state, mob_transform_component, object_activation, object_despawn, object_spawn,
     placed_object_position, placed_object_spawn, placed_object_yaw, player_full_data_of,
     player_removed, prop_spawn, respawn_gate_closed, respawn_gate_open, scale_update,
     slot_hide_component, slot_hide_update, transform_component, transform_update, yaw_quaternion,

@@ -68,6 +68,7 @@ fn kit(kind: KitKind, pieces: Vec<(Arc<PieceShape>, u32, f32)>) -> Kit {
                 weight,
             })
             .collect(),
+        bounds: None,
         skipped: Vec::new(),
     }
 }

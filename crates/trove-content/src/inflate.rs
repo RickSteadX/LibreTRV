@@ -11,9 +11,12 @@
 //! backend has seen `FlushDecompress::Finish` it rejects calls made without it. So this module drives
 //! [`flate2::Decompress`] directly with [`FlushDecompress::None`] and treats "all input consumed and no
 //! further progress" as the end of the data. A finished stream is accepted too. The caller checks the
-//! length against what its container implies (index sizes, blueprint counts).
+//! length against what its container implies (index sizes, blueprint counts). [`deflate_unfinished`]
+//! writes such a stream.
 
-use flate2::{Decompress, FlushDecompress, Status};
+use flate2::{
+    Compress, CompressError, Compression, Decompress, FlushCompress, FlushDecompress, Status,
+};
 use thiserror::Error;
 
 /// Most output one input byte can yield: a deflate match codes at most 258 bytes in no fewer than
@@ -122,28 +125,32 @@ pub fn inflate_zlib(
     }
 }
 
+/// Compresses `data` into a zlib stream in the client's form: it ends in a sync flush and is never
+/// finished. Levels above 9 act as 9.
+pub fn deflate_unfinished(data: &[u8], level: u32) -> Result<Vec<u8>, CompressError> {
+    let mut compressor = Compress::new(Compression::new(level.min(9)), true);
+    let mut out = Vec::with_capacity(data.len() / 4 + 64);
+    loop {
+        if out.len() == out.capacity() {
+            out.reserve(out.capacity().max(4096));
+        }
+        let consumed = usize::try_from(compressor.total_in()).unwrap_or(usize::MAX);
+        let rest = data.get(consumed..).unwrap_or_default();
+        compressor.compress_vec(rest, &mut out, FlushCompress::Sync)?;
+        // Done once every input byte is in and the flush stopped with room to spare.
+        if usize::try_from(compressor.total_in()) == Ok(data.len()) && out.len() < out.capacity() {
+            return Ok(out);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use flate2::{Compress, Compression, FlushCompress};
 
     /// A zlib stream ending in a sync flush, never finished: the layout of every `.tfa` and v5 body.
     pub(crate) fn sync_flushed(data: &[u8], level: u32) -> Vec<u8> {
-        let mut compressor = Compress::new(Compression::new(level), true);
-        let mut out = Vec::with_capacity(data.len() + 1024);
-        loop {
-            if out.len() == out.capacity() {
-                out.reserve(4096);
-            }
-            let consumed = usize::try_from(compressor.total_in()).expect("usize");
-            compressor
-                .compress_vec(&data[consumed..], &mut out, FlushCompress::Sync)
-                .expect("compress");
-            // Done once every input byte is in and the flush stopped with room to spare.
-            if compressor.total_in() == data.len() as u64 && out.len() < out.capacity() {
-                break;
-            }
-        }
+        let out = deflate_unfinished(data, level).expect("compress");
         assert!(
             out.ends_with(&[0x00, 0x00, 0xFF, 0xFF]),
             "sync-flush marker"

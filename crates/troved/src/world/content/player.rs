@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use trove_content::tables::EffectMappings;
 use trove_world::inventory::Inventory;
 use trove_world::stats::StatSheet;
 use trove_world::{Crafting, Progress};
@@ -82,6 +83,9 @@ pub struct PlayerProfile {
     /// The launcher its conveyance puts on its bar while it rides it, at the slot type the
     /// conveyance gives it (strike step B3; `crate::world::host::WorldHost::ride`).
     pub launcher: Option<super::Equippable>,
+    /// The particle mappings the boat it sails adds after its own in 0x1CA (ship step 3,
+    /// [`super::costume::boat_mappings`]); empty off a boat.
+    pub boat: EffectMappings,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -130,6 +134,7 @@ impl PlayerProfile {
             swaps: BTreeMap::new(),
             cornerstones: HeldCornerstones::default(),
             launcher: None,
+            boat: EffectMappings::default(),
         }
     }
 
@@ -144,6 +149,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_launcher(mut self, launcher: Option<super::Equippable>) -> Self {
         self.launcher = launcher;
+        self
+    }
+
+    /// This profile sailing a boat that adds `boat` (see [`PlayerProfile::boat`]).
+    #[must_use]
+    pub fn with_boat(mut self, boat: EffectMappings) -> Self {
+        self.boat = boat;
         self
     }
 
@@ -320,6 +332,7 @@ impl fmt::Debug for PlayerProfile {
             .field("swaps", &self.swaps.len())
             .field("recipes", &self.recipes.len())
             .field("launcher", &self.launcher.as_ref().map(|item| &item.path))
+            .field("boat", &self.boat.particles.len())
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",

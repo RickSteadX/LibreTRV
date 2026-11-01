@@ -111,7 +111,7 @@ use underground::{
     SURFACE_ORE_STEP, narrowing, unit,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/8`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/10`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes.
 /// Version 2 adds the decorations, version 3 the plants, version 4 the caves and the ore, version
 /// 5 narrows the caves' mouths, version 6 gathers the caves into regions under a roof, opens them
@@ -119,8 +119,9 @@ use underground::{
 /// fire; version 7 raises hills, ridges, cliffs and dells, opens the caves where hillsides meet
 /// them in place of the passages, keeps decorations off cliffs' edges and mixes souls into the
 /// ore; version 8 gives the decorations' glass and glow and the dungeons' cells the no-item bit,
-/// and the dungeons' colour cells kind 23 ([`crate::columns::marked_cell`]).
-pub const ADVENTURE_VERSION: u32 = 8;
+/// and the dungeons' colour cells kind 23 ([`crate::columns::marked_cell`]); version 9 gives the
+/// water under the sea's top cell [`DEEP_WATER`]; version 10 opens a dungeon's spot tags' cells.
+pub const ADVENTURE_VERSION: u32 = 10;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;
@@ -208,8 +209,16 @@ pub const WATER_LIGHT: u16 = 11;
 /// the capture of 2026-10-26).
 pub const WATER_FADE: u16 = 4;
 
-/// The water cell `depth` blocks below the sea's top: value 0 (OBSERVED), the light of
-/// [`WATER_LIGHT`] less [`WATER_FADE`] per block.
+/// The value of the water under the sea's top cell (FACT, the install's `gameplay/deepwater`, type
+/// 19 value 16). The client swims slower in it than in the top cell's value 0: gravity -4 and a
+/// fall of at most 5 blocks a second, against -29 and 10 (FACT, the exe's swim modes).
+pub const DEEP_WATER: u32 = 16;
+
+/// The water cell `depth` blocks below the sea's top: value 0 at the top and [`DEEP_WATER`] under
+/// it, the light of [`WATER_LIGHT`] less [`WATER_FADE`] per block. OBSERVED, by depth under each
+/// column's top water cell, in every world read: S1's conn 254, conns 710, 723 and 727 of
+/// 2026-10-26 and the Drowned World of 2026-11-01 hold 16 in 1,418, 3,702, 2,172, 1,303,835 and
+/// 8,096,109 cells under the top, against 0, 0, 0, 0 and 2 of 0; their top cells 0 in 90 to 99 %.
 #[must_use]
 pub fn water(depth: i32) -> Cell {
     let fade = u16::try_from(depth.max(0))
@@ -217,7 +226,7 @@ pub fn water(depth: i32) -> Cell {
         .saturating_mul(WATER_FADE);
     Cell {
         kind: WATER_KIND,
-        data: 0,
+        data: if depth > 0 { DEEP_WATER } else { 0 },
         light: WATER_LIGHT.saturating_sub(fade),
     }
 }

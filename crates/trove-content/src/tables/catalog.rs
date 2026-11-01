@@ -19,7 +19,8 @@
 //! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects | [`Gear`] |
 //! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
 //! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
-//! | 0xA0 conveyance (s1) | 4 the accessories | [`MountAccessory`] |
+//! | 0xA0 conveyance (s1) | 3 the abilities its rider gets, 4 the accessories | `riding_abilities`, [`MountAccessory`] |
+//! | 0xD4 tags | 0 and 1 | `tags` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
 //! | 0x1BE collectable | 8 the collectables it unlocks, in its second section | `teaches`: the recipes among them |
@@ -27,6 +28,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::effects::TAGS_COMPONENT;
 use super::enums::collection_type;
 use super::recipes::{Collectable, Requirement, merged};
 use super::stations::INTERACTION_REQUIREMENT_COMPONENT;
@@ -308,8 +310,13 @@ pub struct ItemDef {
     pub appearance: Option<Appearance>,
     /// 0x9A field 0: an ally's NPC prefab (`collections/pet/<name>_npc`).
     pub ally_npc: Option<String>,
+    /// 0xA0 section 1 field 3: the abilities a conveyance gives its rider, prefab paths
+    /// (`abilities/equipment/mount_block_harvester` on mounts; none on most boats).
+    pub riding_abilities: Vec<String>,
     /// 0xA0 section 1 field 4: a conveyance's accessories, in file order.
     pub accessories: Vec<MountAccessory>,
+    /// 0xD4 fields 0 and 1: its tags (a hull's `galleon` or `clipper`).
+    pub tags: Vec<String>,
     /// 0x2E2: what owning the collectable grants.
     pub collection_bonus: Option<CollectionBonus>,
     /// 0x2D2: a gem's tier, colours, class and level.
@@ -342,7 +349,9 @@ impl ItemDef {
             gear: None,
             appearance: None,
             ally_npc: None,
+            riding_abilities: Vec::new(),
             accessories: Vec::new(),
+            tags: Vec::new(),
             collection_bonus: None,
             gem: None,
             teaches: Vec::new(),
@@ -382,6 +391,9 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         rarity_override: int(o, 17).unwrap_or(-1),
         ..ItemDef::new(path)
     })?;
+    let conveyance = entity
+        .component(MOUNT_DATA_COMPONENT)
+        .and_then(|body| binfab::parse_sections(body).sections.get(1).cloned());
     Some(ItemDef {
         kind: entity.kind,
         components: entity.components.iter().map(|(kind, _)| *kind).collect(),
@@ -412,9 +424,11 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         })
         .flatten(),
         ally_npc: component(&entity, 0x9a, |o| text(o, 0)),
-        accessories: entity
-            .component(MOUNT_DATA_COMPONENT)
-            .and_then(|body| binfab::parse_sections(body).sections.get(1).cloned())
+        riding_abilities: conveyance
+            .as_ref()
+            .map(|conveyance| strings(conveyance, 3))
+            .unwrap_or_default(),
+        accessories: conveyance
             .map(|conveyance| {
                 objects(&conveyance, 4)
                     .map(|part| MountAccessory {
@@ -427,6 +441,10 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                     .collect()
             })
             .unwrap_or_default(),
+        tags: component(&entity, TAGS_COMPONENT, |o| {
+            [strings(o, 0), strings(o, 1)].concat()
+        })
+        .unwrap_or_default(),
         collection_bonus: component(&entity, 0x2e2, |o| {
             let power_rank = o.get(1).and_then(Value::as_object);
             CollectionBonus {
@@ -900,14 +918,19 @@ mod tests {
 
     #[test]
     fn reads_a_conveyances_accessories() {
-        // Section 1, field 4: a sail slot with no prefab, no slot it stands in for and no kind,
-        // then a gun that works in flight.
+        // Section 1, field 3: its rider's ability; field 4: a sail slot with no prefab, no slot
+        // it stands in for and no kind, then a gun that works in flight. Its tag in 0xD4.
+        use crate::tables::effects::tests::strings_of;
         let sail = object(vec![int(0, 26), string(1, "zq_ap")]);
         let gun = object(vec![int(0, 29), string(2, "zq/Gun"), int(3, 17), int(4, 2)]);
         let f4 = field(4, list(vec![sail, gun], Element::Composite(2)));
-        let conveyance = encode_sections(&[Object::default(), Object { fields: vec![f4] }]);
-        let components = vec![(IDENTITY_COMPONENT, identity()), (0xa0, conveyance)];
+        let fields = vec![strings_of(3, &["zq/rider"]), f4];
+        let conveyance = encode_sections(&[Object::default(), Object { fields }]);
+        let mut components = vec![(IDENTITY_COMPONENT, identity()), (0xa0, conveyance)];
+        components.push((TAGS_COMPONENT, body(vec![strings_of(0, &["zqhull"])])));
         let boat = item_def("collections/boat/zq", &prefab(components)).expect("an item");
+        assert_eq!(boat.riding_abilities, ["zq/rider"]);
+        assert_eq!(boat.tags, ["zqhull"]);
         let [sail, gun] = &boat.accessories[..] else {
             panic!("{:?}", boat.accessories);
         };

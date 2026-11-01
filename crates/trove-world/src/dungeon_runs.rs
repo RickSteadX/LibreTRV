@@ -223,6 +223,7 @@ mod tests {
                 quantity: 1,
                 weight: 1.0,
             }],
+            bounds: None,
             skipped: Vec::new(),
         };
         let layout = Layout {

@@ -148,6 +148,11 @@ pub struct WorldConfig {
     /// blueprints.
     #[serde(default)]
     pub dungeons: Option<PathBuf>,
+    /// A folder of lairs `trovecap lairs` cut from captures, `{biome}_{number}_{letter}.blueprint`
+    /// each: one-piece lair kits in the biomes their names give, beside the kits of `dungeons` or
+    /// troved's own lairs. Read as untrusted data, within limits. Absent (the default), none.
+    #[serde(default)]
+    pub lairs: Option<PathBuf>,
     /// A product-book file written by `trovecap product-books`
     /// ([`crate::world::content::ProductBooks`]): read and checked, but no longer used for
     /// answers. The store sells the class page troved builds from its class table, with or without
@@ -871,6 +876,16 @@ impl Config {
             issues.push(
                 "world.dungeons",
                 "must name a folder of dungeon kits, or be left out",
+            );
+        }
+        if world
+            .lairs
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.lairs",
+                "must name a folder written by trovecap lairs, or be left out",
             );
         }
         if world

@@ -83,6 +83,7 @@ fn kits() -> Kits {
             quantity: 1,
             weight: 1.0,
         }],
+        bounds: None,
         skipped: Vec::new(),
     };
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))

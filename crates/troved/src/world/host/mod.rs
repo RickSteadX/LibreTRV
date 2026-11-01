@@ -130,7 +130,7 @@ use std::time::Instant;
 
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::{MountAccessory, UseKind, prefab_key};
+use trove_content::tables::{EffectMappings, ItemDef, UseKind, prefab_key};
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
 };
@@ -154,7 +154,9 @@ use crate::world::actions::{self, PlannedSwing, SwingHit, SwingPlan, WorldClock}
 use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
-use crate::world::content::{Equippable, HubEntry, Look, MobCatalog, OwnIds, PlayerProfile};
+use crate::world::content::{
+    Equippable, HubEntry, Look, MobCatalog, OwnIds, PlayerProfile, boat_mappings,
+};
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
@@ -377,6 +379,11 @@ pub(crate) const COSTUMES_KEY: &str = "costumes";
 /// object from the class wire number (as text) to the list of their stems (`WorldHost::costume`).
 pub(crate) const SECONDARY_SKINS_KEY: &str = "secondary_skins";
 
+/// A block converter (0x1F4), the harvester's component, which [`WorldHost::ride`] looks for
+/// (FACT, the install's `abilities/equipment/mount_block_harvester`); strike step B5 reads its mode
+/// and filter.
+const BLOCK_CONVERTER: u64 = 0x1F4;
+
 /// `profile`, whose active class is at `progress` after a level up of `levels`, as it was before:
 /// that class at the level it came from ([`HubEntry::changes`] lays both out).
 pub(crate) fn before_level_up(
@@ -551,6 +558,10 @@ struct Member {
     riding: Option<i64>,
     /// The launcher on its bar while it rides that conveyance ([`PlayerProfile::launcher`]).
     launcher: Option<Equippable>,
+    /// Whether that conveyance gives it a harvester, which tramples ([`WorldHost::ride`]).
+    harvests: bool,
+    /// The particle mappings of the boat it sails ([`PlayerProfile::boat`]).
+    boat: EffectMappings,
     /// The costume it chose per class, as the store keeps them ([`COSTUMES_KEY`]).
     costumes: BTreeMap<i64, String>,
     /// The secondary skins it put on per class, as the store keeps them
@@ -756,7 +767,8 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         WorldEvent::RespawnAllowed { entity } | WorldEvent::PlayerRespawned { entity, .. } => {
             Some(entity.0)
         }
-        WorldEvent::InventoryChanged { player, .. }
+        WorldEvent::LiquidChanged { player, .. }
+        | WorldEvent::InventoryChanged { player, .. }
         | WorldEvent::EquipmentChanged { player, .. }
         | WorldEvent::StatsChanged { player, .. }
         | WorldEvent::InteractionStarted { player, .. }
@@ -1186,6 +1198,8 @@ impl WorldHost {
                 weapon_hidden: 0,
                 riding: None,
                 launcher: None,
+                harvests: false,
+                boat: EffectMappings::default(),
                 costumes,
                 secondary,
                 look: None,
@@ -1347,6 +1361,12 @@ impl WorldHost {
                     self.members
                         .get(&session)
                         .and_then(|member| member.launcher.clone()),
+                )
+                .with_boat(
+                    self.members
+                        .get(&session)
+                        .map(|member| member.boat.clone())
+                        .unwrap_or_default(),
                 ),
         )
     }
@@ -1827,12 +1847,12 @@ impl WorldHost {
             }
         };
         let now = Instant::now();
-        // A mounted player tramples the plants it passes (`trove_world::attack`).
-        let mounted = self
+        // A rider with a harvester tramples the plants it passes (`trove_world::attack`).
+        let harvests = self
             .members
             .get(&session)
-            .is_some_and(|member| member.weapon_hidden & protocol::CONVEYANCE_HIDE_REASON != 0);
-        if mounted && velocity.is_some_and(|velocity| velocity != [0.0; 3]) {
+            .is_some_and(|member| member.harvests);
+        if harvests && velocity.is_some_and(|velocity| velocity != [0.0; 3]) {
             self.trample(session, now);
         }
         let period = self.transform_period;
@@ -2530,28 +2550,23 @@ impl WorldHost {
     }
 
     /// Whether `path` is what the conveyance `session`'s player rides attaches (0xA0 f4, strike
-    /// step B3; [`WorldHost::ridden_parts`]).
+    /// step B3; [`WorldHost::ridden`]).
     fn rides(&self, store: &mut Store, session: SessionId, path: &str) -> bool {
         let path = prefab_key(path);
-        let parts = self.ridden_parts(store, session);
-        parts.iter().any(|part| prefab_key(&part.prefab) == path)
+        let ridden = self.ridden(store, session);
+        let mut parts = ridden.iter().flat_map(|conveyance| &conveyance.accessories);
+        parts.any(|part| prefab_key(&part.prefab) == path)
     }
 
-    /// The accessories (0xA0 f4) of the conveyance `session`'s player rides
-    /// ([`WorldHost::ride`]): the one it chose of that slot type.
-    fn ridden_parts(&self, store: &mut Store, session: SessionId) -> Vec<MountAccessory> {
-        let slot = self.members.get(&session).and_then(|member| member.riding);
-        let (Some(slot), Some(profile)) = (slot, self.player_profile(store, session)) else {
-            return Vec::new();
-        };
-        let items = &self.registry.content().items;
+    /// The conveyance `session`'s player rides ([`WorldHost::ride`]): the one it chose of that
+    /// slot type.
+    fn ridden(&self, store: &mut Store, session: SessionId) -> Option<ItemDef> {
+        let slot = self.members.get(&session)?.riding?;
+        let profile = self.player_profile(store, session)?;
         let players = self.entry.players();
-        let chosen = players.chosen_on_bar(&profile).into_iter();
-        chosen
-            .filter(|(_, slot_type)| i64::try_from(*slot_type) == Ok(slot))
-            .filter_map(|(key, _)| items.get(key))
-            .flat_map(|conveyance| conveyance.accessories.clone())
-            .collect()
+        let mut chosen = players.chosen_on_bar(&profile).into_iter();
+        let (key, _) = chosen.find(|(_, slot_type)| i64::try_from(*slot_type) == Ok(slot))?;
+        self.registry.content().items.get(key).cloned()
     }
 
     /// The take a throw of `item` makes first: whether it may fire, the item a thrower held in
@@ -3098,9 +3113,13 @@ impl WorldHost {
     /// slot is kept for its launcher's begins ([`WorldHost::rides`]), and while it moves as the
     /// kind the launcher works in (its f4, −1 any), the engine-ready launcher the conveyance
     /// attaches (0xA0 f4) stands on its bar with a fresh id (OBSERVED: the dragons' cannon, kind
-    /// 2, 8 of 8 take-offs). A change of the bar comes back as the updates for the player and the
-    /// others ([`HubEntry::changes`]), with the conveyance's when `riding` joins them, in the
-    /// official order ([`class_switch_update`]).
+    /// 2, 8 of 8 take-offs). It tramples while the conveyance gives it a harvester, a block
+    /// converter in 0xA0 f3 (FACT: a galleon's or clipper's f3 is empty, 5 amphibious hulls hold
+    /// the harvester; OBSERVED: the harvester came with every raptor and dragon mount, never with a
+    /// boat), and a sailed boat's particle mappings follow its own in 0x1CA ([`boat_mappings`]). A
+    /// change of the bar or of 0x1CA comes back as the updates for the player and the others
+    /// ([`HubEntry::changes`]), with the conveyance's when `riding` joins them, in the official
+    /// order ([`class_switch_update`]).
     pub(crate) fn ride(
         &mut self,
         store: &mut Store,
@@ -3110,10 +3129,22 @@ impl WorldHost {
         let member = self.members.get_mut(&session)?;
         member.riding = riding.slot;
         let entity = member.entity;
-        let parts = self.ridden_parts(store, session);
-        let abilities = &self.registry.content().abilities;
-        let launcher = parts
+        let conveyance = self.ridden(store, session);
+        let content = Arc::clone(self.registry.content());
+        let harvests = conveyance
+            .iter()
+            .flat_map(|conveyance| &conveyance.riding_abilities)
+            .filter_map(|path| content.prefabs.get(path))
+            .any(|prefab| prefab.has(BLOCK_CONVERTER));
+        let boat = conveyance
+            .as_ref()
+            .filter(|_| riding.kind == protocol::BOAT_KIND)
+            .map(|hull| boat_mappings(&hull.tags))
+            .unwrap_or_default();
+        let abilities = &content.abilities;
+        let launcher = conveyance
             .into_iter()
+            .flat_map(|conveyance| conveyance.accessories)
             .filter(|part| part.kind == -1 || part.kind == riding.kind)
             .map(|part| (prefab_key(&part.prefab), part.slot_type))
             .find(|(path, _)| {
@@ -3126,12 +3157,15 @@ impl WorldHost {
                 path,
                 slot_type: usize::try_from(slot_type).ok(),
             });
-        if self.members.get(&session)?.launcher == launcher {
+        let member = self.members.get_mut(&session)?;
+        member.harvests = harvests;
+        if member.launcher == launcher && member.boat == boat {
             return None;
         }
         let before = self.player_profile(store, session)?;
         let before_ids = self.own_ids(entity);
-        self.members.get_mut(&session)?.launcher = launcher;
+        let member = self.members.get_mut(&session)?;
+        (member.launcher, member.boat) = (launcher, boat);
         let after = self.player_profile(store, session)?;
         self.renew(session, self.entry.renewed_roles(&before, &after));
         let changes = self

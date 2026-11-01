@@ -54,7 +54,7 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 use trove_codec::FoundOffsets;
-use trove_content::dungeon::{KitLimits, load_kits};
+use trove_content::dungeon::{KitLimits, load_kits, load_lairs};
 use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
@@ -246,6 +246,9 @@ pub enum StartupError {
     /// The dungeon kits `world.dungeons` names could not be read.
     #[error("world.dungeons: {0}")]
     Dungeons(String),
+    /// The folder `world.lairs` names could not be listed.
+    #[error("world.lairs: {0}")]
+    Lairs(String),
     /// The spawn template file could not be used.
     #[error(
         "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
@@ -606,17 +609,43 @@ pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, Sta
 
 /// Step 6 too: the dungeon kits the adventure worlds place: those of the folder `world.dungeons`
 /// names (`trove_content::dungeon::load_kits`, untrusted data read within limits), or troved's own
-/// lairs from the install's blueprints (`trove_world::dungeons::own_lairs`); `None` on the
-/// placeholder content.
+/// lairs from the install's blueprints (`trove_world::dungeons::own_lairs`), and beside them the
+/// lairs of `world.lairs` (`load_lairs`); `None` on the placeholder content.
 ///
 /// # Errors
 ///
-/// [`StartupError::Dungeons`] when the folder cannot be listed; [`StartupError::Decorations`] when
-/// the install cannot be opened.
+/// [`StartupError::Dungeons`] or [`StartupError::Lairs`] when a folder cannot be listed;
+/// [`StartupError::Decorations`] when the install cannot be opened.
 pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
     if config.world.content == ContentSource::Placeholder {
         return Ok(None);
     }
+    let kits = kits_of_dungeons(config)?;
+    let Some(folder) = &config.world.lairs else {
+        return Ok(Some(kits));
+    };
+    let limits = KitLimits::DEFAULT;
+    let (lairs, failed) = load_lairs(folder, &limits)
+        .map_err(|error| StartupError::Lairs(format!("{}: {error}", folder.display())))?;
+    for (path, error) in &failed {
+        warn!(file = %path.display(), %error, "a lair of world.lairs did not read");
+    }
+    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(limits)));
+    let placed = Biome::ALL
+        .into_iter()
+        .map(|biome| lairs.in_biome(biome).count())
+        .sum::<usize>();
+    info!(
+        lairs = lairs.list().len(),
+        unreadable = failed.len(),
+        in_a_biome = placed,
+        "the adventure worlds place the lairs of world.lairs too"
+    );
+    Ok(Some(kits.join(lairs)))
+}
+
+/// The kits of `world.dungeons`, or troved's own lairs without it.
+fn kits_of_dungeons(config: &Config) -> Result<Kits, StartupError> {
     if let Some(folder) = &config.world.dungeons {
         let limits = KitLimits::DEFAULT;
         let (kits, failed) = load_kits(folder, &limits)
@@ -634,7 +663,7 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
             in_a_biome = placed,
             "the adventure worlds place the dungeon kits of world.dungeons"
         );
-        return Ok(Some(kits));
+        return Ok(kits);
     }
     let install = Install::open(&config.install.path).map_err(|error| {
         StartupError::Decorations(format!(
@@ -647,7 +676,7 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
         kits = kits.list().len(),
         "the adventure worlds hold troved's own lairs (world.dungeons names no folder)"
     );
-    Ok(Some(kits))
+    Ok(kits)
 }
 
 /// The names of the mobs `mobs` can bring into being, for a log line: `none` when it has none.

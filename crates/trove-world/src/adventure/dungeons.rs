@@ -2,7 +2,8 @@
 //! section 9): where they stand and how the ground makes room for them. All of it is ours.
 //!
 //! - Each hex of the layout whose zone is a biome's, outside the starting region, holds a dungeon
-//!   with [`DUNGEON_CHANCE`], by a draw of its own: a kit of its biome ([`Kits::in_biome`]), assembled
+//!   with [`DUNGEON_CHANCE`], by a draw of its own: a kit of its biome ([`Kits::in_biome`]), a
+//!   design first and then one of its variations ([`kit_design`]), assembled
 //!   with a seed of the hex ([`crate::dungeons::assemble`], up to [`ASSEMBLY_TRIES`] seeds), its
 //!   root's plug at the hex's site, one cell above the ground there. It stands inside the hex's
 //!   cell, [`CLEAR_MARGIN`] around it included, so no two meet and each stands in its zone. A
@@ -17,7 +18,7 @@
 //!   `dungeon` names, whatever the hex's own draw, by the same rules of fit; a hex where it does not
 //!   fit holds none.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use trove_content::dungeon::Kit;
@@ -25,7 +26,7 @@ use trove_content::kiwi::Cell;
 
 use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, column_origin};
-use crate::dungeons::{DungeonCells, Kits, PlacedDungeon, assemble};
+use crate::dungeons::{DungeonCells, Kits, PlacedDungeon, assemble, kit_design};
 use crate::worldgen::mix;
 use crate::worlds::{Biome, ZoneRole};
 use crate::zones::Hex;
@@ -197,8 +198,16 @@ impl AdventureGround {
         if kits.is_empty() {
             return None;
         }
-        // At most a few hundred kits: the conversions are exact.
-        let kit = &kits[(draw(2) % kits.len() as u64) as usize];
+        // At most a few hundred kits: the conversions are exact. The variation's draw comes after
+        // the assembly's seeds.
+        let designs: BTreeSet<&str> = kits.iter().map(|kit| kit_design(&kit.name)).collect();
+        let pick = (draw(2) % designs.len() as u64) as usize;
+        let design = *designs.iter().nth(pick)?;
+        let variations: Vec<&Arc<Kit>> = kits
+            .iter()
+            .filter(|kit| kit_design(&kit.name) == design)
+            .collect();
+        let kit = variations[(draw(3 + ASSEMBLY_TRIES) % variations.len() as u64) as usize];
         let [sx, sz] = self.layout.site(hex);
         let (x, z) = (sx.floor() as i32, sz.floor() as i32);
         let ground = self.unpadded_height(x, z);

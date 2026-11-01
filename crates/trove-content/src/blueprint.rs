@@ -21,17 +21,20 @@
 //! ends at the last byte, a placeholder is exactly 32 zero bytes), and everything is bounds-checked,
 //! so a malformed file gives a [`BlueprintError`] rather than a panic. In build 103-455 all 73,984
 //! non-empty `.blueprint` entries decode under these rules (the other 4 are zero-length entries).
+//! [`encode`] writes v5 back as the game does.
 //!
 //! Coordinates are origin-relative in all versions: v5 stores local grid coordinates plus `pos`, the
 //! position of local (0,0,0) relative to the model origin, and this module returns `pos + local`;
 //! v3/v4 store origin-relative coordinates directly and no `pos` (doc §2.6). There is no X mirror.
+
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::inflate::{self, InflateError};
 use crate::reader::Reader;
-use crate::varint::VarintError;
+use crate::varint::{VarintError, write_uleb, zigzag32};
 
 /// The five magic bytes at the start of every blueprint.
 pub const MAGIC: &[u8; 5] = b"kiwib";
@@ -99,6 +102,37 @@ impl Blueprint {
     /// Whether the blueprint has no voxels and no entities (an empty placeholder).
     pub fn is_empty(&self) -> bool {
         self.voxels.is_empty() && self.entities.is_empty()
+    }
+
+    /// A v5 blueprint of `voxels` given in any order, a later voxel at a cell replacing an earlier
+    /// one, and of `entities` as given. The origin and box are the voxels' extent; with no voxels
+    /// it is the empty placeholder, origin (0, 0, 0).
+    pub fn from_voxels(
+        voxels: impl IntoIterator<Item = Voxel>,
+        entities: Vec<BlueprintEntity>,
+    ) -> Self {
+        // (y, z, x) order is file order.
+        let mut cells = BTreeMap::new();
+        for voxel in voxels {
+            cells.insert([voxel.pos[1], voxel.pos[2], voxel.pos[0]], voxel);
+        }
+        let voxels: Vec<Voxel> = cells.into_values().collect();
+        let mut min = [i32::MAX; 3];
+        let mut max = [i32::MIN; 3];
+        for voxel in &voxels {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(voxel.pos[axis]);
+                max[axis] = max[axis].max(voxel.pos[axis]);
+            }
+        }
+        let bounds = (!voxels.is_empty()).then_some(BoundingBox { min, max });
+        Blueprint {
+            version: 5,
+            origin: Some(bounds.map_or([0; 3], |b| b.min)),
+            bounds,
+            voxels,
+            entities,
+        }
     }
 }
 
@@ -230,6 +264,30 @@ pub enum BlueprintError {
     /// An origin-relative coordinate does not fit in 32 bits.
     #[error("coordinate outside the 32-bit range")]
     CoordinateOverflow,
+}
+
+/// Why a blueprint could not be encoded.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum EncodeError {
+    /// A version other than 5, the only one written.
+    #[error("blueprint version {0} is not written, only 5")]
+    Version(u32),
+    /// No box, a box that does not start at the origin, or one too large for the format's 32-bit
+    /// fields.
+    #[error("the box is missing, does not start at the origin or is too large")]
+    BadBox,
+    /// A voxel outside the box.
+    #[error("voxel {0} lies outside the box")]
+    OutsideBox(usize),
+    /// A voxel that does not come after the one before it in file order.
+    #[error("voxel {0} is out of file order")]
+    OutOfOrder(usize),
+    /// An entity record that stands on no voxel.
+    #[error("entity {0} stands on no voxel")]
+    Unanchored(usize),
+    /// The compressor failed.
+    #[error("deflate: {0}")]
+    Deflate(String),
 }
 
 /// Reads the version from the 9-byte header.
@@ -500,11 +558,89 @@ fn decode_entities(
     Ok(entities)
 }
 
+/// Encodes a v5 blueprint as the game writes one: the payload [`decode`] reads, compressed at
+/// level 9 into a zlib stream that ends in a sync flush and is never finished. The box must start
+/// at the origin, the voxels must lie in it in file order and every entity must stand on a voxel;
+/// [`Blueprint::from_voxels`] builds such a blueprint. No voxels give the 32-byte placeholder.
+pub fn encode(bp: &Blueprint) -> Result<Vec<u8>, EncodeError> {
+    if bp.version != 5 {
+        return Err(EncodeError::Version(bp.version));
+    }
+    let payload = encode_v5_payload(bp)?;
+    let body = inflate::deflate_unfinished(&payload, 9)
+        .map_err(|e| EncodeError::Deflate(e.to_string()))?;
+    let mut file = MAGIC.to_vec();
+    file.extend_from_slice(&5u32.to_le_bytes());
+    file.extend(body);
+    Ok(file)
+}
+
+fn encode_v5_payload(bp: &Blueprint) -> Result<Vec<u8>, EncodeError> {
+    if bp.voxels.is_empty() {
+        return if bp.entities.is_empty() {
+            Ok(vec![0; V5_PLACEHOLDER_LEN])
+        } else {
+            Err(EncodeError::Unanchored(0))
+        };
+    }
+    let (Some(origin), Some(bounds)) = (bp.origin, bp.bounds) else {
+        return Err(EncodeError::BadBox);
+    };
+    let [Ok(sx), Ok(sy), Ok(sz)] = bounds.size().map(i32::try_from) else {
+        return Err(EncodeError::BadBox);
+    };
+    let (wx, plane) = (i64::from(sx), i64::from(sx) * i64::from(sz));
+    if origin != bounds.min || plane.checked_mul(i64::from(sy)).is_none() {
+        return Err(EncodeError::BadBox);
+    }
+    let field = |value: usize| i32::try_from(value).map_err(|_| EncodeError::BadBox);
+
+    let mut out = Vec::with_capacity(V5_GAPS_START + 10 * bp.voxels.len());
+    for value in origin.iter().chain(&[sx, sy, sz]) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&field(bp.voxels.len())?.to_le_bytes());
+    // The first linear index, then the gap to each next one.
+    let mut last = 0i64;
+    for (k, voxel) in bp.voxels.iter().enumerate() {
+        if (0..3).any(|axis| !(bounds.min[axis]..=bounds.max[axis]).contains(&voxel.pos[axis])) {
+            return Err(EncodeError::OutsideBox(k));
+        }
+        let [x, y, z] = [0, 1, 2].map(|axis| i64::from(voxel.pos[axis] - origin[axis]));
+        let index = x + z * wx + y * plane;
+        if k > 0 && index <= last {
+            return Err(EncodeError::OutOfOrder(k));
+        }
+        let gap = i32::try_from(index - last).map_err(|_| EncodeError::BadBox)?;
+        out.extend_from_slice(&gap.to_le_bytes());
+        last = index;
+    }
+    for voxel in &bp.voxels {
+        out.extend_from_slice(&voxel.block_type.to_le_bytes());
+    }
+    for voxel in &bp.voxels {
+        let Colour { r, g, b } = voxel.colour;
+        out.extend_from_slice(&[b, g, r, voxel.flags]);
+    }
+    let cells: HashSet<[i32; 3]> = bp.voxels.iter().map(|v| v.pos).collect();
+    out.extend_from_slice(&field(bp.entities.len())?.to_le_bytes());
+    for (k, entity) in bp.entities.iter().enumerate() {
+        if !cells.contains(&entity.pos) {
+            return Err(EncodeError::Unanchored(k));
+        }
+        for (at, low) in entity.pos.iter().zip(origin) {
+            write_uleb(u64::from(zigzag32(at - low)), &mut out);
+        }
+        write_uleb(entity.data.len() as u64, &mut out);
+        out.extend_from_slice(&entity.data);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::inflate::tests::sync_flushed;
-    use crate::varint::{write_uleb, zigzag32};
 
     type Record = ([i32; 3], u16, [u8; 4]);
 
@@ -675,6 +811,51 @@ mod tests {
         let one = v5_payload([0, 0, 0], [1, 1, 1], &[(0, 21, [0; 4])], &[]);
         assert_eq!(one.len(), 28 + 10 + 4);
         assert_eq!(decode_v5_payload(&one).expect("one").voxels.len(), 1);
+    }
+
+    #[test]
+    fn encode_then_decode_gives_the_same_blueprint() {
+        // Out of file order, one cell given twice (the later wins), an entity on its anchor.
+        let voxel = |pos, block_type, flags| Voxel {
+            pos,
+            block_type,
+            colour: Colour { r: 9, g: 8, b: 7 },
+            flags,
+        };
+        let built = Blueprint::from_voxels(
+            [
+                voxel([2, 1, -3], 21, 0),
+                voxel([-1, 0, 4], 4, 8),
+                voxel([2, 1, -3], 55, 2),
+            ],
+            vec![BlueprintEntity {
+                pos: [-1, 0, 4],
+                data: b"\x68\x05place\x1e".to_vec(),
+            }],
+        );
+        assert_eq!(built.origin, Some([-1, 0, -3]));
+        assert_eq!(built.bounds.map(|b| b.max), Some([2, 1, 4]));
+        let file = encode(&built).expect("encode");
+        assert_eq!(&file[..HEADER_LEN], b"kiwib\x05\0\0\0");
+        assert!(file.ends_with(&[0x00, 0x00, 0xFF, 0xFF]), "never finished");
+        let back = decode(&file).expect("decode");
+        assert_eq!(back, built);
+        assert_eq!(back.voxels[1].block_type, 55);
+
+        // A file written the game's way comes back byte for byte, as does the empty placeholder.
+        let cells = [(0, 21, [1, 2, 3, 0]), (5, 4, [9, 9, 9, 24])];
+        let payload = v5_payload([4, -2, 0], [3, 2, 4], &cells, &[([2, 0, 1], b"\x1e")]);
+        let file = v5_file(&payload);
+        assert_eq!(encode(&decode(&file).expect("decode")), Ok(file));
+        let empty = Blueprint::from_voxels([], Vec::new());
+        assert_eq!(encode(&empty), Ok(v5_file(&[0; 32])));
+
+        let mut stray = built.clone();
+        stray.entities[0].pos = [0, 0, 0];
+        assert_eq!(encode(&stray), Err(EncodeError::Unanchored(0)));
+        let mut unordered = built;
+        unordered.voxels.swap(0, 1);
+        assert_eq!(encode(&unordered), Err(EncodeError::OutOfOrder(1)));
     }
 
     #[test]

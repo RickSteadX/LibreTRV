@@ -68,7 +68,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use trove_content::Install;
-use trove_content::tables::{self, ClassLook, Skin, SkinPart, slot_type};
+use trove_content::tables::{
+    self, ClassLook, EffectMappings, ParticleMapping, Skin, SkinPart, slot_type,
+};
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val, wires};
 use trove_world::combat::Sweep;
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
@@ -1913,7 +1915,15 @@ impl PlayerBuilder {
         }
         let effects = self.effects(after)?.encode();
         if self.effects(before)?.encode() != effects {
-            changes.both(costume::EFFECTS, effects);
+            // A boat's ride alone changes its mappings in part, as the official ride did.
+            let own = self.own_effects(after);
+            let change = if self.own_effects(before) == own {
+                let first = own.iter().map(|mine| mine.particles.len() as u64).sum();
+                costume::boat_change(first, &before.boat, &after.boat)?.encode()
+            } else {
+                effects
+            };
+            changes.both(costume::EFFECTS, change);
         }
         let (was, now) = (bindings(&old, before), bindings(&new, after));
         let mut equipment = Delta::new(0x84)?;
@@ -2062,12 +2072,20 @@ impl PlayerBuilder {
         costume::attachments_body(&parts, skin.head_scale, &skin.effects).map(Some)
     }
 
-    /// The effect mappings 0x1CA of `profile`'s player: its class's own, its worn skin's, its
-    /// secondary skins' (`super::costume`).
+    /// The effect mappings 0x1CA of `profile`'s player: its own, then its boat's
+    /// (`super::costume`).
     fn effects(&self, profile: &PlayerProfile) -> Result<Body, BuildError> {
+        let mut mappings = self.own_effects(profile);
+        mappings.push(&profile.boat);
+        costume::effects_body(&mappings)
+    }
+
+    /// `profile`'s player's own effect mappings: its class's, its worn skin's, its secondary
+    /// skins' (`super::costume`).
+    fn own_effects(&self, profile: &PlayerProfile) -> Vec<&EffectMappings> {
         let class = profile.active_class;
         let skin = self.worn_skin(profile, class).map(|(_, skin)| skin);
-        costume::effects_body(&self.costumes.mappings(profile, class, skin))
+        self.costumes.mappings(profile, class, skin)
     }
 
     /// The look of `profile`'s player (`super::look`): on its class's skeleton, the parts of its
@@ -2625,8 +2643,8 @@ fn synthetic_looks() -> GearLooks {
 }
 
 /// The costumes of [`PlayerBuilder::synthetic`]: for every class one costume,
-/// `<SYNTHETIC_MARK>_<stem>_costume`, its level skin's parts under made-up models of their own;
-/// no secondary skin, no class mappings.
+/// `<SYNTHETIC_MARK>_<stem>_costume`, its level skin's parts under made-up models of their own
+/// and a made-up particle mapping; no secondary skin, no class mappings.
 fn synthetic_costumes() -> Costumes {
     let skins = CLASS_NUMBERS
         .iter()
@@ -2636,6 +2654,11 @@ fn synthetic_costumes() -> Costumes {
             for part in &mut skin.parts {
                 part.model = format!("{}_costume", part.model);
             }
+            skin.effects.particles = vec![ParticleMapping {
+                name: format!("$VFX_{SYNTHETIC_MARK}_COSTUME"),
+                effect: format!("{SYNTHETIC_MARK}_{stem}_costume.pkfx"),
+                colors: None,
+            }];
             skin.class = Some(*number);
             (format!("{SYNTHETIC_MARK}_{stem}_costume"), skin)
         })

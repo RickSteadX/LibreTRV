@@ -39,7 +39,6 @@
 
 use std::fmt;
 
-use flate2::{Compress, Compression, FlushCompress};
 use thiserror::Error;
 
 use crate::inflate::{self, InflateError};
@@ -564,23 +563,7 @@ pub fn inflate_column(blob: &[u8]) -> Result<Vec<u8>, KiwiError> {
 /// Compresses a column the way the official server sends it (OBSERVED): a zlib stream ending in a
 /// sync flush, without a final block. Level 6, the `78 9c` header.
 pub fn deflate_column(column: &[u8]) -> Result<Vec<u8>, KiwiError> {
-    let mut compressor = Compress::new(Compression::default(), true);
-    let mut out = Vec::with_capacity(column.len() / 4 + 64);
-    loop {
-        if out.len() == out.capacity() {
-            out.reserve(out.capacity().max(4096));
-        }
-        let consumed = usize::try_from(compressor.total_in()).unwrap_or(usize::MAX);
-        let rest = column.get(consumed..).unwrap_or_default();
-        compressor
-            .compress_vec(rest, &mut out, FlushCompress::Sync)
-            .map_err(|e| KiwiError::Deflate(e.to_string()))?;
-        // Done once every byte is in and the flush stopped with room to spare.
-        if usize::try_from(compressor.total_in()) == Ok(column.len()) && out.len() < out.capacity()
-        {
-            return Ok(out);
-        }
-    }
+    inflate::deflate_unfinished(column, 6).map_err(|e| KiwiError::Deflate(e.to_string()))
 }
 
 impl KiwiColumn {
@@ -1511,7 +1494,7 @@ mod tests {
         // A finished stream is accepted; bytes after it are not.
         use std::io::Write;
         let bytes = empty_column().encode().expect("encode");
-        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
         enc.write_all(&bytes).expect("write");
         let mut finished = enc.finish().expect("finish");
         assert_eq!(inflate_column(&finished).expect("inflate"), bytes);

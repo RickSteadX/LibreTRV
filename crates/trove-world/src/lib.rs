@@ -242,6 +242,7 @@ mod grants;
 mod guard;
 mod instance;
 pub mod inventory;
+pub mod liquids;
 pub mod loot;
 pub mod mobs;
 pub mod motion;

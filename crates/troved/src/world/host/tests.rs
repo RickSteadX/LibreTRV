@@ -3392,16 +3392,16 @@ fn a_costume_changes_the_skin_in_place_for_everyone_and_is_stored() {
         Err(CostumeRefusal::NotForClass)
     ));
     assert!(drain(&mut to_alice).is_empty());
-    // On: the skin's parts replaced at their keys, the class's costume and the attachments, to
-    // both, every id kept.
+    // On: the skin's parts replaced at their keys, the class's costume, the attachments and the
+    // effect mappings, to both, every id kept.
     let ids = f.host.own_ids(EntityId(41)).embedded;
     f.host
         .costume(&mut f.store, SessionId(1), &costume, true)
         .unwrap();
     assert_eq!(f.host.own_ids(EntityId(41)).embedded, ids);
     let (mine, seen) = (drain(&mut to_alice), drain(&mut to_bob));
-    assert_eq!(wires(&mine[0]), [0x50, 0x1ac, 0x178]);
-    assert_eq!(wires(&seen[0]), [0x50, 0x1ac, 0x178]);
+    assert_eq!(wires(&mine[0]), [0x50, 0x1ac, 0x178, 0x1ca]);
+    assert_eq!(wires(&seen[0]), [0x50, 0x1ac, 0x178, 0x1ca]);
     let components = update_components(&mine[0]);
     let rig = ComponentView::parse_delta(0x50, &components[0].1).unwrap();
     let parts = rig.patch(0, 1).unwrap();
@@ -3419,7 +3419,7 @@ fn a_costume_changes_the_skin_in_place_for_everyone_and_is_stored() {
     f.host
         .costume(&mut f.store, SessionId(1), &costume, false)
         .unwrap();
-    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x50, 0x1ac, 0x178]);
+    assert_eq!(wires(&drain(&mut to_alice)[0]), [0x50, 0x1ac, 0x178, 0x1ca]);
     let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
     assert!(profile.costumes.is_empty());
 }
@@ -6262,6 +6262,7 @@ fn one_room_kits() -> trove_world::dungeons::Kits {
             quantity: 1,
             weight: 1.0,
         }],
+        bounds: None,
         skipped: Vec::new(),
     };
     trove_world::dungeons::Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
@@ -8391,4 +8392,300 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
     let entries = bound(&components[1].1).unwrap().entries;
     assert_eq!(entries, [(29, Change::Update(Val::Int(-1)))]);
     assert_eq!(components[2].1, protocol::conveyance_body(0, None));
+}
+
+/// Ship step 2: a swimmer's liquid state goes to her and to Bob. Into troved's sea's top cell,
+/// `{f0, f1 19}` with water's effect added to her 0x102 f1 under that id; a layer down, f2 16
+/// alone; back up, f2 0 alone; out, `{f0 0, f1 0}` with the effect removed; and no gravity.
+#[test]
+fn a_swimmers_liquid_state_and_waters_effect_go_to_her_and_the_others() {
+    use trove_content::tables::{Effect, EffectBase, EffectDetail, Prefab, Prefabs};
+    use trove_entity::{ComponentView, Val};
+    use trove_world::adventure::SEA_LEVEL;
+    use trove_world::liquids::WATER_VFX;
+    use trove_world::worlds::ZoneLevel;
+    // Water's effect under the exe's path, made up but for its component and tag.
+    let water = Prefab {
+        path: WATER_VFX.into(),
+        components: vec![0x136],
+        tags: vec!["transient".into()],
+        effect: Some(Effect {
+            component: 0x136,
+            base: EffectBase {
+                world_check: true,
+                duration: f32::MIN,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail: EffectDetail::Other,
+        }),
+        ..Prefab::default()
+    };
+    let mut content = (*tables::placeholder()).clone();
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([water]));
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let level = ZoneLevel::new(1).unwrap();
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let sea = f
+        .host
+        .create_tier_world(&mut f.store, admin, level, Some(5));
+    f.hub = sea.unwrap().world.id;
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let seat = Seat::Puppet { visible: true };
+    let (mut to_alice, _) = f.join_seat(1, alice, 41, seat);
+    let (mut to_bob, _) = f.join_seat(2, bob, 42, seat);
+    // Above the sea past the world's edge, in its top cell, a layer down, back up, out.
+    let sea_level = SEA_LEVEL as f32;
+    for y in [3.0, 0.4, -0.6, 0.4, 2.0] {
+        f.moved(1, [3_000.5, sea_level + y, 40.5]);
+    }
+    for told in [drain(&mut to_alice), drain(&mut to_bob)] {
+        let field = |state: &ComponentView<'_>, num| match state.get(0, num) {
+            Some(Val::I64(value) | Val::Int(value)) => Some(value),
+            _ => None,
+        };
+        let states: Vec<[Option<i64>; 3]> = deltas(&told, 41, 0x26)
+            .iter()
+            .map(|body| {
+                let state = ComponentView::parse_delta(0x26, body).unwrap();
+                [0, 1, 2].map(|num| field(&state, num))
+            })
+            .collect();
+        let (added, removed) = f1_changes(&told, 41);
+        let [(effect, path, ..)] = &added[..] else {
+            panic!("water's effect, once: {added:?}");
+        };
+        assert_eq!(path, WATER_VFX);
+        let id = i64::try_from(*effect).unwrap();
+        assert_eq!(
+            states,
+            [
+                [Some(id), Some(19), None],
+                [None, None, Some(16)],
+                [None, None, Some(0)],
+                [Some(0), Some(0), None],
+            ]
+        );
+        assert_eq!(removed, [*effect]);
+        let transforms = deltas(&told, 41, 0x2E);
+        let gravity = |body: &Vec<u8>| ComponentView::parse_delta(0x2E, body).unwrap().get(0, 3);
+        assert!(transforms.iter().all(|body| gravity(body).is_none()));
+    }
+}
+
+/// Ship step 3, through the game actions: Alice's galleon, whose 0xA0 f3 gives no harvester,
+/// passes a tuft that her dragon, whose f3 does, tramples. The galleon adds its 18 particle
+/// mappings after her own in 0x1CA field 2, for her and for Bob; a costume while she sails keeps
+/// them after the costume's; her dismount removes exactly them; her clipper adds 12. From her
+/// flying dragon to the galleon in one frame, slot 29 goes from the dragon's cannon to the hull's.
+#[test]
+fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
+    use crate::world::actions::{Actions, Context, ENGINE_CLASSES, EngineAbilities, WorldClock};
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_content::tables::{AbilityUse, AbilityUses, IDENTITY_COMPONENT, ItemCatalog};
+    use trove_content::tables::{ItemDef, LAUNCHER_USE, Launcher, MOUNT_DATA_COMPONENT};
+    use trove_content::tables::{MountAccessory, PlacementMaterial, Prefab, Prefabs, UseKind};
+    use trove_entity::{Change, ComponentView, Obj, Val};
+    use trove_world::{BlockCatalog, BlockKey};
+    const CANNON: &str = "abilities/zq/cannon";
+    const HULL_CANNON: &str = "collections/boat/zq_cannon";
+    const HARVESTER: &str = "abilities/zq/harvester";
+    const TUFT: &str = "placeable/block/natural/zq_tuft";
+    let (mut f, mut to_alice, _, _, _) = engine_fixture_with(|path, content| {
+        // A grass tuft (block type 8) in the palette, and a harvester: a block converter.
+        let tuft = PlacementMaterial {
+            block_type: 8,
+            flags: 0,
+            value: 0,
+        };
+        let keys = content.blocks.iter().map(|entry| entry.key.clone());
+        let keys = keys.chain([BlockKey::with_material(TUFT, tuft)]);
+        content.blocks = BlockCatalog::from_keys(keys).unwrap();
+        let harvester = Prefab {
+            path: prefab_key(HARVESTER),
+            components: vec![0x1F4],
+            ..Prefab::default()
+        };
+        let prefabs = content.prefabs.iter().cloned();
+        content.prefabs = Prefabs::from_prefabs(prefabs.chain([wearing_bullet(), harvester]));
+        let gun = |path: &str| AbilityUse {
+            path: prefab_key(path),
+            components: vec![LAUNCHER_USE],
+            kind: UseKind::Launcher(Launcher {
+                bullet: prefab_key("abilities/zq/wearing_bullet"),
+                cost: 0.0,
+                speed: 12.0,
+                gravity: -10.0,
+                cooldown: 0.5,
+                bone: String::new(),
+                lift: -0.25,
+                repeat: false,
+                life: None,
+                mask: Vec::new(),
+            }),
+            ..AbilityUse::default()
+        };
+        let uses = [engine_cast(path), gun(CANNON), gun(HULL_CANNON)];
+        content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+        // Her dragon, its cannon in flight; her galleon, its cannon in any kind; her clipper.
+        let cannon = |prefab: &str, kind| MountAccessory {
+            slot_type: 29,
+            attach_point: "AP_cannon".into(),
+            prefab: prefab.into(),
+            stands_for: 17,
+            kind,
+        };
+        let item = |kind: &str, n: u32, tags: &[&str]| ItemDef {
+            components: vec![IDENTITY_COMPONENT, MOUNT_DATA_COMPONENT],
+            tags: tags.iter().map(|&tag| tag.into()).collect(),
+            ..ItemDef::new(&format!("collections/{kind}/{SYNTHETIC_MARK}_{n}"))
+        };
+        let dragon = ItemDef {
+            riding_abilities: vec![HARVESTER.into()],
+            accessories: vec![cannon(CANNON, 2)],
+            ..item("mount", 1, &[])
+        };
+        let galleon = ItemDef {
+            accessories: vec![cannon(HULL_CANNON, -1)],
+            ..item("boat", 1, &["galleon"])
+        };
+        let items = vec![dragon, galleon, item("boat", 2, &["clipper"])];
+        content.items = ItemCatalog::from_items(items);
+    });
+    let content = Arc::clone(f.host.registry.content());
+    let (abilities, prefabs, items) = (&content.abilities, &content.prefabs, &content.items);
+    let engine = EngineAbilities::of(abilities, prefabs, items, &ENGINE_CLASSES);
+    let clock = WorldClock::new(Instant::now());
+    let objects = trove_world::ObjectCatalog::default();
+    let mut actions = Actions::default();
+    // Her client's event, through the game actions to the world host: the hide mask, then the
+    // ride, whose updates come back.
+    let mut act = |f: &mut Fixture, event: &str, params: &[Param]| {
+        let (clock, objects, engine) = (&clock, &objects, &engine);
+        let context = Context {
+            entity: 41,
+            clock,
+            home: None,
+            now: tokio::time::Instant::now(),
+            objects,
+            engine,
+            component: None,
+        };
+        let answer = actions.on_event(&context, event, params).unwrap();
+        if let Some(mask) = answer.weapon_hidden {
+            f.host.hide_weapon(SessionId(1), mask);
+        }
+        f.host.ride(&mut f.store, SessionId(1), answer.riding?)
+    };
+    let mounted = |state: u64, slot: i64| [Param::Uint(state), Param::Int(slot)];
+    let component = |update: &RawMessage, wire: u64| {
+        let mut components = update_components(update).into_iter();
+        components.find(|(found, _)| *found == wire).unwrap().1
+    };
+    // An update's 0x1CA particle mappings, whole and keyed from 0, or a delta of them; a 0x194 or
+    // 0x84 delta's field 0.
+    let mappings = |update: &RawMessage| -> Vec<Val> {
+        let body = component(update, 0x1CA);
+        let view = ComponentView::parse(0x1CA, &body).unwrap();
+        let Some(Val::Map(particles)) = view.get(0, 2) else {
+            panic!("no particles");
+        };
+        let keys = particles.iter().map(|(key, _)| *key);
+        assert!(keys.eq(0..particles.len() as u64));
+        particles.into_iter().map(|(_, mapping)| mapping).collect()
+    };
+    let changed = |update: &RawMessage| {
+        let delta = component(update, 0x1CA);
+        let view = ComponentView::parse_delta(0x1CA, &delta).unwrap();
+        view.patch(0, 2).unwrap()
+    };
+    let mapping = |name: String, file: String| {
+        Val::Obj(Obj::new().with(0, Val::Str(name)).with(1, Val::Str(file)))
+    };
+    let entries = |update: &RawMessage, wire| {
+        let delta = component(update, wire);
+        let view = ComponentView::parse_delta(wire, &delta).unwrap();
+        view.patch(0, 0).unwrap().entries
+    };
+    // A tuft beside her, past the plaza.
+    f.step(1, [40.0, 0.0, 0.0]);
+    let tuft = [0, 1, 2].map(|axis| (f.spawn[axis] + [41.0, 0.0, 0.0][axis]).floor() as i32);
+    let id = content.blocks.ids_of_path(TUFT)[0];
+    let at = BlockPos::new(tuft[0], tuft[1], tuft[2]);
+    f.host
+        .edit_block(SessionId(1), at, Block::Palette(id))
+        .unwrap();
+    wear_and_changes(&mut f, 1);
+    // Her galleon passes it, its 18 mappings added after hers, for her and for Bob.
+    let [mine, theirs] = act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2, 14)).unwrap();
+    f.step(1, [40.0, 0.0, 0.0]);
+    assert!(!wear_and_changes(&mut f, 1).1.contains(&tuft), "trampled");
+    let added = changed(&mine);
+    assert_eq!(changed(&theirs), added);
+    // A costume while she sails: the boat's after the costume's, those the mount added.
+    let class = f
+        .host
+        .player_profile(&mut f.store, SessionId(1))
+        .unwrap()
+        .active_class;
+    let (_, stem) = CLASS_NUMBERS
+        .iter()
+        .find(|(number, _)| *number == class)
+        .unwrap();
+    let costume = format!("{SYNTHETIC_MARK}_{stem}_costume");
+    drain(&mut to_alice);
+    f.host
+        .costume(&mut f.store, SessionId(1), &costume, true)
+        .unwrap();
+    let costumed = mappings(&drain(&mut to_alice)[0]);
+    let (own, sailed) = costumed.split_at(costumed.len() - 18);
+    let name = format!("$VFX_{SYNTHETIC_MARK}_COSTUME");
+    let worn = mapping(name, format!("{costume}.pkfx"));
+    assert_eq!(own.last(), Some(&worn));
+    let boat = (added.count - 18..).zip(sailed.iter().cloned().map(Change::Replace));
+    assert!(added.entries.into_iter().eq(boat) && added.removed.is_empty());
+    let wake = "Particles/character_boat_waterWake_01.pkfx";
+    assert!(sailed.contains(&mapping("$VFX_BOAT_WAKE_WATER".into(), wake.into())));
+    // Off, exactly the boat's go.
+    let [mine, _] = act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(0, 14)).unwrap();
+    let (removed, own) = (changed(&mine), own.len() as u64);
+    assert!(removed.entries.is_empty() && removed.removed.into_iter().eq(own..own + 18));
+    assert_eq!(removed.count, own);
+    // Her dragon tramples the tuft; in flight its cannon takes slot 29, and in one frame she
+    // swaps to the galleon, whose cannon takes it.
+    assert!(act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2, 12)).is_none());
+    f.step(1, [40.0, 0.0, 0.0]);
+    assert!(wear_and_changes(&mut f, 1).1.contains(&tuft));
+    let [mine, _] = act(&mut f, net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+    let flying = (entries(&mine, 0x194), entries(&mine, 0x84));
+    act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(0, 12));
+    let [mine, _] = act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2, 14)).unwrap();
+    let sailing = (entries(&mine, 0x194), entries(&mine, 0x84));
+    let holds = |entries: &[(u64, Change)]| match entries {
+        [(slot, Change::Update(Val::Obj(held)))] => match held.get(0, 0) {
+            Some(Val::Prefab { path, .. }) => Some((*slot, path.clone())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (slot, path) = holds(&flying.0).unwrap();
+    let hull = Some((slot, HULL_CANNON.to_owned()));
+    assert_eq!((path.as_str(), holds(&sailing.0)), (CANNON, hull));
+    let bound = Change::Update(Val::Int(400 + i64::try_from(slot).unwrap()));
+    assert_eq!(
+        (&flying.1, sailing.1),
+        (&vec![(29, bound)], flying.1.clone())
+    );
+    // Her clipper adds 12.
+    act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(0, 14));
+    let clipper = format!("collections/boat/{SYNTHETIC_MARK}_2");
+    f.host
+        .equip(&mut f.store, SessionId(1), 9, &clipper)
+        .unwrap();
+    let [mine, _] = act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2, 14)).unwrap();
+    let added = changed(&mine);
+    assert_eq!((added.entries.len(), added.count), (12, own + 12));
 }

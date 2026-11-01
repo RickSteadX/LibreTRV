@@ -379,6 +379,20 @@ pub fn collides(kind: u16) -> bool {
     COLLIDING.binary_search(&kind).is_ok()
 }
 
+/// The liquid kinds, whose type's second flag word (+0x1C) holds flag 0x2 (0x112 or 0x102; pain
+/// air's 0x100 does not; FACT, the registrations of `FUN_14056eca0`, and the boat's liquid test
+/// `FUN_14062f5c0` reads that flag alone): water, lava, plasma, chocolate, acid, balefire and milk
+/// with their flowing kinds, pain water and pain lava.
+const LIQUIDS: [u16; 16] = [
+    19, 65, 67, 68, 69, 70, 71, 73, 80, 81, 83, 84, 86, 87, 95, 96,
+];
+
+/// Whether a block of `kind` is a liquid, whose cell a player's 0x26 names ([`crate::liquids`]).
+#[must_use]
+pub fn liquid(kind: u16) -> bool {
+    LIQUIDS.contains(&kind)
+}
+
 /// The kinds that stop a player and not a bullet: their type flags 0x837 lack the bullets' bit 6
 /// (INFERRED, [`stops_bullets`]).
 const PLAYERS_ONLY: [u16; 4] = [109, 120, 121, 122];

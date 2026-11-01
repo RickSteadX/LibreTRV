@@ -13,6 +13,9 @@
 //! an entity anchor (a voxel an entity record stands on), which needs an object record troved does
 //! not write ([`PieceShape::cells`]).
 //!
+//! A lone blueprint holding a plug of number 0 is a one-piece lair kit ([`load_lairs`]: the lairs
+//! `trovecap lairs` cut from captures).
+//!
 //! The files are untrusted data (a folder the owner names in troved's configuration): every read is
 //! bounded ([`KitLimits`]), only regular files directly in the folder are read, a name that is not a
 //! plain file name is refused, and a malformed file is an error, never a panic.
@@ -402,6 +405,9 @@ pub struct Kit {
     pub kind: KitKind,
     /// Its pieces in the file's order; a piece two sections name is shared.
     pub pieces: Vec<KitPiece>,
+    /// The bounds its layout keeps within around the root's plug where they are its own, not its
+    /// type's ([`load_lairs`]: a lair's own box under every quarter turn).
+    pub bounds: Option<BoundingBox>,
     /// Sections whose piece could not be read, with why (the kit goes on without them).
     pub skipped: Vec<(String, String)>,
 }
@@ -564,6 +570,7 @@ fn read_kit(
         name,
         kind: KitKind::of(file.kind.as_deref()),
         pieces,
+        bounds: None,
         skipped,
     })
 }
@@ -628,6 +635,70 @@ pub fn load_kits(
         }
     }
     Ok((kits, failed))
+}
+
+/// Reads the lone lair blueprints in `folder`, in name order: each regular file directly in it
+/// whose name ends in `.blueprint` and that holds a plug of number 0 is a one-piece lair kit named
+/// by its stem, in lower case, held by its own box. A file that cannot be read is returned with why.
+///
+/// # Errors
+///
+/// [`KitError::Io`] when `folder` cannot be listed, [`KitError::TooLarge`] past `max_kits` files.
+#[allow(clippy::type_complexity)]
+pub fn load_lairs(
+    folder: &Path,
+    limits: &KitLimits,
+) -> Result<(Vec<Kit>, Vec<(PathBuf, KitError)>), KitError> {
+    let files = files_in(folder)?;
+    let lairs: Vec<(&str, &PathBuf)> = files
+        .iter()
+        .filter_map(|(name, path)| Some((name.strip_suffix(".blueprint")?, path)))
+        .collect();
+    if lairs.len() > limits.max_kits {
+        return Err(KitError::TooLarge {
+            what: "lair files",
+            size: lairs.len() as u64,
+            limit: limits.max_kits as u64,
+        });
+    }
+    let mut kits = Vec::new();
+    let mut failed = Vec::new();
+    for (name, path) in lairs {
+        let shape = read_blueprint(path, name, limits)
+            .and_then(|blueprint| piece_shape(name, path, &blueprint));
+        match shape {
+            Ok(shape) if shape.plug.number == 0 => kits.push(lair_kit(shape)),
+            Ok(_) => failed.push((path.clone(), KitError::NoRoot)),
+            Err(error) => failed.push((path.clone(), error)),
+        }
+    }
+    Ok((kits, failed))
+}
+
+/// The one-piece lair kit of `shape`, its bounds the piece's box about its plug under every
+/// quarter turn.
+fn lair_kit(shape: PieceShape) -> Kit {
+    let [px, py, pz] = shape.plug.pos;
+    let BoundingBox { min, max } = shape.bounds;
+    let r = [min[0] - px, max[0] - px, min[2] - pz, max[2] - pz]
+        .into_iter()
+        .map(i32::abs)
+        .max()
+        .unwrap_or(0);
+    Kit {
+        name: shape.name.clone(),
+        kind: KitKind::Lair,
+        pieces: vec![KitPiece {
+            shape: std::sync::Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        bounds: Some(BoundingBox {
+            min: [-r, min[1] - py, -r],
+            max: [r, max[1] - py, r],
+        }),
+        skipped: Vec::new(),
+    }
 }
 
 /// Reads a piece's cells again from its file (the kit keeps shapes only).

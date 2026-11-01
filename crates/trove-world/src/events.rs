@@ -12,6 +12,7 @@
 //! | join | [`WorldEvent::PlayerSpawned`] | every other player |
 //! | leave | [`WorldEvent::PlayerDespawned`] | every other player |
 //! | move | [`WorldEvent::PlayerMoved`] | other players within the interest radius (and the mover, for players that just came into range) |
+//! | a move into, within or out of a liquid ([`crate::liquids`]) | [`WorldEvent::LiquidChanged`], then the environment effect's [`WorldEvent::EffectRemoved`] and [`WorldEvent::EffectAdded`] | every player present, the mover included |
 //! | class switch | [`WorldEvent::ClassChanged`] | every other player |
 //! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
 //! | a hit of the block tool on blocks ([`crate::Registry::hit_blocks`]) or on placed objects ([`crate::Registry::hit_objects`]) | [`WorldEvent::BlockDamaged`] per block or object hit, player by player | every player present, the hitter included |
@@ -100,6 +101,7 @@ use crate::combat::HitKind;
 use crate::cornerstone::PlotView;
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::inventory::InventoryUpdate;
+use crate::liquids::Liquid;
 use crate::mobs::{MobState, MobView};
 use crate::objects::ObjectView;
 use crate::progress::Progress;
@@ -608,6 +610,16 @@ pub enum WorldEvent {
         health: f64,
         /// Where it lives again: the world's spawn.
         spawn: Position,
+    },
+    /// The liquid at a player's feet changed ([`crate::liquids`]): its 0x26 goes from `was` to
+    /// `now`, each field that differs.
+    LiquidChanged {
+        /// The player entity.
+        player: EntityId,
+        /// The state its 0x26 had.
+        was: Liquid,
+        /// The state it has now.
+        now: Liquid,
     },
     /// A hit of the block tool wore the block, or the placed object, at `pos` down by `amount`,
     /// never 0 (the client takes a hit of 0 as the end of the block's crack): a hit the client's

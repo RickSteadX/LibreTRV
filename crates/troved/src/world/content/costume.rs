@@ -11,6 +11,7 @@
 //! | 0x178 | field 1 the skin's parts, field 2 its head scale, field 3 its effect mappings | OBSERVED: equal in every player |
 //! | 0x1CA | fields 2 and 3, maps keyed 0, 1, ... of the particle and sound mappings: the class file's own (field 14, the dodge's sound in every class), the skin's, then each secondary skin's | FACT the adders take the highest key plus one (`FUN_140798190`, `FUN_1407981f0`) and a secondary skin's mappings go there (`FUN_14086f370`); OBSERVED dense keys in every player, one sound more than the skin's (`$SFX_DODGE`) |
 //! | 0x1AC | field 1 the worn skin's name per class, field 2 per class `{f0: the secondary skins}` | FACT `FUN_140728aa0`, `FUN_140728ee0`; OBSERVED |
+//! | a sailed boat's | after those, while it is sailed: the wading of every boat, then a `galleon`'s wake and splash or a `clipper`'s small splash ([`boat_mappings`]) | FACT the authority adds them as the boat starts and removes them as it stops (`FUN_14062e750`, `FUN_14062f270`); OBSERVED 18 added after the player's own in a delta of field 2 (op 1, the map's size after), 5 of 5 mounts, and removed (op 3) at each dismount ([`boat_change`]); troved's whole write at a costume or class change keeps them |
 //! | a secondary skin | one of `prefabs/skins/secondary` per group (`basic_bomb`, ...) and class: a new one of a group replaces the old | FACT `FUN_140728aa0` |
 //!
 //! A change of the costume replaces the skin's parts in the rig at their keys, as the official
@@ -131,6 +132,77 @@ impl Costumes {
             .chain(secondary)
             .collect()
     }
+}
+
+/// The liquids of a boat's particle mappings: the suffix of the name and the infix of the file,
+/// in the order the official boat's ran in each group (FACT the strings, the exe's
+/// `$VFX_ENVIRONMENT_WADING_*`, `$VFX_BOAT_WAKE_*`, `$VFX_ENVIRONMENT_SPLASH_*` and
+/// `Particles/character_boat_*`; OBSERVED the order, and each file's length, 5 of 5 mounts).
+const BOAT_LIQUIDS: [(&str, &str); 6] = [
+    ("BALEFIRE", "_balefire"),
+    ("CHOCOLATE", "_chocolate"),
+    ("HONEY", "_honey"),
+    ("LAVA", "_lava"),
+    ("PLASMA", "_plasma"),
+    ("WATER", ""),
+];
+
+/// The particle mappings a boat of `tags` adds while it is sailed (module docs; FACT
+/// `FUN_14062e820`, the tag test `FUN_14062f470`): every boat's wading, then a `galleon`'s wake
+/// and splash, or a `clipper`'s small splash.
+#[must_use]
+pub fn boat_mappings(tags: &[String]) -> EffectMappings {
+    // Each group's name and file stem, `*` where the liquid's infix goes.
+    let tagged = |tag: &str| tags.iter().any(|held| held == tag);
+    let mut groups = vec![("ENVIRONMENT_WADING", "wading")];
+    if tagged("galleon") {
+        groups.extend([
+            ("BOAT_WAKE", "waterWake*_01"),
+            ("ENVIRONMENT_SPLASH", "splash*_01"),
+        ]);
+    } else if tagged("clipper") {
+        groups.push(("ENVIRONMENT_SPLASH", "splash_small*_01"));
+    }
+    let particles = groups
+        .into_iter()
+        .flat_map(|(name, stem)| {
+            BOAT_LIQUIDS
+                .iter()
+                .map(move |(liquid, infix)| ParticleMapping {
+                    name: format!("$VFX_{name}_{liquid}"),
+                    effect: format!("Particles/character_boat_{}.pkfx", stem.replace('*', infix)),
+                    colors: None,
+                })
+        })
+        .collect();
+    EffectMappings {
+        particles,
+        sounds: Vec::new(),
+    }
+}
+
+/// The delta of 0x1CA that takes a sailed boat's particle mappings from `was` to `now`, after the
+/// player's own `first` (module docs): `now`'s at their keys, the keys past them to `was`'s end
+/// removed, and the map's size after; a boat adds no sound.
+///
+/// # Errors
+///
+/// [`BuildError`] when the delta does not fit the client's class, a bug here.
+pub fn boat_change(
+    first: u64,
+    was: &EffectMappings,
+    now: &EffectMappings,
+) -> Result<Delta, BuildError> {
+    let mut delta = Delta::new(EFFECTS)?;
+    let end = first + now.particles.len() as u64;
+    for (key, mapping) in (first..).zip(&now.particles) {
+        delta.insert_entry(2, key, particle(mapping))?;
+    }
+    for key in end..first + was.particles.len() as u64 {
+        delta.remove_entry(2, key)?;
+    }
+    delta.map_count(2, end)?;
+    Ok(delta)
 }
 
 /// A particle mapping as the client's `ParticleEffectMapping`.
