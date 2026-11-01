@@ -316,6 +316,12 @@ pub const SET_DIRECTION: &str = "SetDirection";
 /// The item RPC of a throw, `(vec3f aim)` in its payload, on 0x72, field 4 the container (OBSERVED,
 /// s7-net-events section 9.1; FACT `FUN_1407aaa60`).
 pub const SET_AIM_DIRECTION_AND_FIRE: &str = "SetAimDirectionAndFire";
+/// The item RPC the others get of a launcher's shot, `(vec3f aim)` in its payload, on 0x222, whose
+/// index [`LAUNCHER_COMPONENT`] is (FACT `FUN_14065a870`; OBSERVED, docs/research/strikes.md
+/// section 7).
+pub const SET_AIM_DIRECTION: &str = "SetAimDirection";
+/// The launcher 0x222's index, which its item RPCs carry (FACT, its slot table).
+pub const LAUNCHER_COMPONENT: i64 = 273;
 /// The item the player removes blocks with: its interaction carries `DamageBlocks`,
 /// `ConfirmBlockDestruction` and `SetTarget` (OBSERVED, s7-net-events section 7.1).
 pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";
@@ -388,6 +394,69 @@ pub const TELEPORT_TO: &str = "TeleportTo";
 /// The client's confirmation of a `TeleportTo`, `(vec3f position)`, no field 4 (OBSERVED).
 pub const FINISH_TELEPORT: &str = "FinishTeleport";
 
+/// The claim's effect on a plot, `()` (OBSERVED, every claim of the goldens; FACT
+/// `FUN_140756b00`, docs/research/wire-decode-server-features.md section 2).
+pub const PLAY_CLAIM_EFFECT: &str = "PlayClaimEffect";
+/// A plot's lights on or off, `(uint)`, true 2 and false 0 (OBSERVED; FACT `FUN_140756dd0`).
+pub const SET_LIGHTING_ENABLED: &str = "SetLightingEnabled";
+/// A step of a plot's lights, `(uint on, int chunk)`, true 2 and false 0 (OBSERVED; FACT
+/// `FUN_140756cf0`).
+pub const UPDATE_LIGHTING: &str = "UpdateLighting";
+/// Field 4 of the plot's three events: 73, the cornerstone component 0x92, the set's component of
+/// each.
+pub const PLOT_COMPONENT_ID: u32 = component(PLAY_CLAIM_EFFECT);
+
+/// The cornerstone window's rename of a slot, `(int slot, string name)` (FACT, `FUN_140756200`).
+pub const SET_CORNERSTONE_NAME: &str = "SetCornerstoneName";
+/// The cornerstone window's choice of a slot, `(uint slot)`; the client clears its own 0x96 f4
+/// (it may switch) before it sends it (FACT, `FUN_140756340`).
+pub const SET_CURRENT_SLOT: &str = "SetCurrentSlot";
+/// A slot cleared from the cornerstone window or `/clearcornerstone`, `(int slot)` (FACT,
+/// `FUN_140755f40`).
+pub const CLEAR_CORNERSTONE: &str = "ClearCornerstone";
+/// The damage setting from the options or `/cornerstonedamageable`, `(bool)` (FACT,
+/// `FUN_14023f310`).
+pub const SET_CAN_DAMAGE: &str = "SetCanDamage";
+/// The four slot events of the own 0x96 (`crate::world::game`). The set gives them no component
+/// and no golden holds one, so they are known by name alone.
+pub const CORNERSTONE_EVENTS: [&str; 4] = [
+    SET_CORNERSTONE_NAME,
+    SET_CURRENT_SLOT,
+    CLEAR_CORNERSTONE,
+    SET_CAN_DAMAGE,
+];
+
+/// A cornerstone slot event, read ([`slot_event`]). Slots count from 0, as 0x96 f1's keys and f2
+/// do (INFERRED).
+#[derive(Clone, PartialEq, Eq)]
+pub enum SlotEvent {
+    /// `SetCornerstoneName`: the slot and its new name, which a player chose.
+    Rename(i64, String),
+    /// `SetCurrentSlot`.
+    Select(i64),
+    /// `ClearCornerstone`.
+    Clear(i64),
+    /// `SetCanDamage`.
+    Damageable(bool),
+}
+
+/// The slot event `name` with `params`, in the forms of [`CORNERSTONE_EVENTS`]; a bool is any
+/// unsigned value, true when it is not 0. `None` for any other name or layout, and for a name
+/// that is not UTF-8.
+#[must_use]
+pub fn slot_event(name: &str, params: &[Param]) -> Option<SlotEvent> {
+    match (name, params) {
+        (SET_CORNERSTONE_NAME, [slot, Param::Text(text)]) => {
+            let text = std::str::from_utf8(text.expose()).ok()?;
+            Some(SlotEvent::Rename(slot.as_i64()?, text.to_owned()))
+        }
+        (SET_CURRENT_SLOT, [slot]) => Some(SlotEvent::Select(slot.as_i64()?)),
+        (CLEAR_CORNERSTONE, [slot]) => Some(SlotEvent::Clear(slot.as_i64()?)),
+        (SET_CAN_DAMAGE, [on]) => Some(SlotEvent::Damageable(on.as_i64()? != 0)),
+        _ => None,
+    }
+}
+
 /// An emote, `(int emote)`: the client sends it when its player emotes and shows the others' with
 /// the animation the number names (FACT, the locomotion component's handler `FUN_140777150` and
 /// its name table `FUN_1405c0c50`); the official server relayed it to the others (OBSERVED, rare,
@@ -400,6 +469,32 @@ pub const EMOTE_COMPONENT_ID: u32 = component(START_EMOTE);
 /// `FUN_1402772e0` and the authority's handler `FUN_140767070`; no golden holds one,
 /// docs/research/abilities-icemage.md section 3.7).
 pub const RESYNC_RNG: &str = "ResyncRNG";
+
+/// The crafting window's request to craft, `(string recipe, int count, i64 station)`, on the own
+/// crafting component (FACT, the signature; OBSERVED 8 of 8: the recipe's file name and the
+/// station's entity id; crafting design section 3.2).
+pub const BEGIN_CRAFTING: &str = "BeginCrafting";
+/// The crafting window's cancel, `()` (FACT). The name is generic, so it is the crafting
+/// component's only with [`CRAFTING_COMPONENT_ID`].
+pub const INTERRUPT: &str = "Interrupt";
+/// The featured bench's purchase, `(string recipe)` (FACT, `FUN_1407576e0`).
+pub const PURCHASE_FEATURED_CRAFTABLE: &str = "PurchaseFeaturedCraftable";
+/// Field 4 of the crafting events: 61, the crafting component 0x7A, the set's component of
+/// `BeginCrafting` (OBSERVED 8 of 8).
+pub const CRAFTING_COMPONENT_ID: u32 = component(BEGIN_CRAFTING);
+/// The crafting component's events (`crate::world::game`), each with [`CRAFTING_COMPONENT_ID`].
+pub const CRAFTING_EVENTS: [&str; 3] = [BEGIN_CRAFTING, INTERRUPT, PURCHASE_FEATURED_CRAFTABLE];
+
+/// A recipe item learnt, `(i64, i64)` on its collectable component (FACT, `FUN_140249cd0`; the
+/// values are UNKNOWN), or the RPC of that name in `ReceiveItemRPCFromClient`'s wrapping
+/// (OBSERVED for the dragon souls; crafting design section 5).
+pub const CONSUME: &str = "Consume";
+/// The answer to [`CONSUME`], `(i64, uint)`: the client plays its effect and sound and, for a
+/// second value of 0, shows its collection prompt (FACT, `FUN_140237640`).
+pub const ON_CONSUMED: &str = "OnConsumed";
+/// The collectable component 0x1BE's index, field 4 of [`CONSUME`] (FACT, `FUN_140249cd0`). The
+/// set's `Consume` is another component's.
+pub const COLLECTABLE_COMPONENT_ID: u32 = 223;
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
 pub const ACTION_EVENTS: [&str; 17] = [

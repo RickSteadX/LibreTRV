@@ -12,16 +12,21 @@
 //! ([`trove_world::Registry::set_granted`]). Removing the collectable that stands on the bar
 //! clears its kind's choice, so its bar slot empties in place: no id is renewed
 //! (docs/research/client-crashes.md).
+//!
+//! Recipes are kind 1: every player knows those that need no unlocking, which the builder lists,
+//! and those it unlocked are the store's [`RECIPE_COLLECTION`] rows, which an admin's
+//! `collection.grant` and `collection.remove` of kind recipe add and delete. A player in a world
+//! gets its list whole at once, in 0x1BC field 1, which goes only when its recipes change.
 
 use std::collections::BTreeSet;
 
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 use trove_content::tables::Modifier;
-use trove_store::{AccountId, Actor, AuditRecord, Store, StoreError};
+use trove_store::{AccountId, Actor, AuditRecord, RECIPE_COLLECTION, Store, StoreError};
 use trove_world::stats::Granted;
 use trove_world::{Outgoing, SessionId, WorldError};
 
-use super::{COLLECTIONS_KEY, WorldHost};
+use super::{COLLECTIONS_KEY, Member, WorldHost};
 use crate::world::content::{HubEntry, PlayerProfile};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps the collectables an admin took
@@ -49,6 +54,39 @@ pub(crate) struct CollectionsHeld {
     pub(crate) online: bool,
     /// Its power rank, for a player in a world.
     pub(crate) power_rank: Option<i64>,
+}
+
+/// What an account knows of the recipes ([`WorldHost::recipes_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecipesHeld {
+    /// How many it knows: those every player knows and those it unlocked.
+    pub(crate) known: usize,
+    /// How many the registry holds.
+    pub(crate) total: usize,
+    /// Those it unlocked, as the registry spells them.
+    pub(crate) unlocked: Vec<String>,
+}
+
+/// Audits an admin's change of `account`'s collections, `note` saying how many of what.
+fn audit_change(store: &mut Store, actor: Actor, account: AccountId, grant: bool, note: &str) {
+    let action = if grant {
+        "collection.grant"
+    } else {
+        "collection.remove"
+    };
+    let target = format!("account:{}", account.0);
+    if let Err(error) = store.audit().record(
+        actor,
+        &AuditRecord {
+            action,
+            target: Some(&target),
+            before_hash: None,
+            after_hash: None,
+            note: Some(note),
+        },
+    ) {
+        error!(%error, action, "the audit row of a collection change could not be written");
+    }
 }
 
 /// The slot type of an ally on the bar (FACT, the install's allies' 0x82 field 0).
@@ -197,25 +235,8 @@ impl WorldHost {
             }
             self.store_extra(store, account, COLLECTIONS_KEY, &chosen)?;
         }
-        let action = if grant {
-            "collection.grant"
-        } else {
-            "collection.remove"
-        };
-        let target = format!("account:{}", account.0);
         let note = format!("{} collectable(s)", changed.len());
-        if let Err(error) = store.audit().record(
-            actor,
-            &AuditRecord {
-                action,
-                target: Some(&target),
-                before_hash: None,
-                after_hash: None,
-                note: Some(&note),
-            },
-        ) {
-            error!(%error, action, "the audit row of a collection change could not be written");
-        }
+        audit_change(store, actor, account, grant, &note);
         let Some(session) = session else {
             return Ok(CollectionsChanged {
                 changed,
@@ -234,13 +255,31 @@ impl WorldHost {
 
     /// `session`'s player now owns all but `unowned`, and the kinds of `cleared` have nothing
     /// chosen: its collections and bar change in place for it and the others
-    /// ([`HubEntry::changes`]), then its stats ([`WorldHost::regrant`]).
+    /// ([`WorldHost::show_change`]), then its stats ([`WorldHost::regrant`]).
     fn show_collections(
         &mut self,
         store: &mut Store,
         session: SessionId,
         unowned: BTreeSet<String>,
         cleared: &[i64],
+    ) {
+        self.show_change(store, session, |member| {
+            member.unowned = unowned;
+            for kind in cleared {
+                member.selected.insert(*kind, String::new());
+            }
+        });
+        self.regrant(store, session);
+        self.sync_ally(store, session);
+    }
+
+    /// `session`'s player as `change` leaves its member: its own entity and the others' view of
+    /// it change in place ([`HubEntry::changes`]).
+    fn show_change(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        change: impl FnOnce(&mut Member),
     ) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
             return;
@@ -250,17 +289,115 @@ impl WorldHost {
         };
         let ids = self.own_ids(entity);
         if let Some(member) = self.members.get_mut(&session) {
-            member.unowned = unowned;
-            for kind in cleared {
-                member.selected.insert(*kind, String::new());
-            }
+            change(member);
         }
         let Some(after) = self.player_profile(store, session) else {
             return;
         };
         self.send_changes(session, &before, &ids, &after);
-        self.regrant(store, session);
-        self.sync_ally(store, session);
+    }
+
+    /// The recipes `account` unlocked, as the store keeps them ([`RECIPE_COLLECTION`] rows), each
+    /// as the registry spells it; a row of a recipe the registry lacks, or of one every player
+    /// knows, is left out.
+    pub(super) fn stored_recipes(&self, store: &mut Store, account: AccountId) -> BTreeSet<String> {
+        let book = &self.registry.content().recipes;
+        match store.profile().collection_keys(account, RECIPE_COLLECTION) {
+            Ok(keys) => keys
+                .iter()
+                .filter_map(|key| book.get(key))
+                .filter(|recipe| recipe.needs_unlock)
+                .map(|recipe| recipe.id.clone())
+                .collect(),
+            Err(error) => {
+                warn!(account = %account, %error, "the unlocked recipes could not be read");
+                BTreeSet::new()
+            }
+        }
+    }
+
+    /// The recipes an admin's change names: the one `prefab` names (`recipes/<id>`, case
+    /// ignored), or every one that needs unlocking, as the registry spells them. Refused, with
+    /// why, for a recipe the registry lacks and for one every player knows, which the official
+    /// authority gives every player back (FACT, `FUN_1407599d0`).
+    pub(crate) fn recipes_named(&self, prefab: Option<&str>) -> Result<Vec<String>, String> {
+        let book = &self.registry.content().recipes;
+        let Some(prefab) = prefab else {
+            let ids: Vec<String> = book
+                .iter()
+                .filter(|recipe| recipe.needs_unlock)
+                .map(|recipe| recipe.id.clone())
+                .collect();
+            return (!ids.is_empty())
+                .then_some(ids)
+                .ok_or_else(|| "the install has no recipe to unlock".to_owned());
+        };
+        let recipe = prefab
+            .strip_prefix("recipes/")
+            .and_then(|id| book.get(id))
+            .ok_or_else(|| format!("{prefab} is no recipe of the install"))?;
+        if !recipe.needs_unlock {
+            return Err(format!(
+                "every player knows {}: it needs no unlocking",
+                recipe.id
+            ));
+        }
+        Ok(vec![recipe.id.clone()])
+    }
+
+    /// Unlocks the recipes `keys` for `account` (`grant`) or locks them again, as an admin does
+    /// (module docs), `keys` as [`WorldHost::recipes_named`] gives them: the store adds or
+    /// deletes their rows, a player in a world gets its recipes at once, and it is audited.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store refuses a write; the rows written before it stay.
+    pub(crate) fn change_recipes(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        account: AccountId,
+        keys: &[String],
+        grant: bool,
+    ) -> Result<CollectionsChanged, StoreError> {
+        let mut changed = Vec::new();
+        for key in keys {
+            let mut profile = store.profile();
+            let done = if grant {
+                profile.grant_collection_local(account, RECIPE_COLLECTION, key)?
+            } else {
+                profile.remove_collection_local(account, RECIPE_COLLECTION, key)?
+            };
+            if done {
+                changed.push(key.clone());
+            }
+        }
+        let session = self.session_of_account(account);
+        if !changed.is_empty() {
+            let note = format!("{} recipe(s)", changed.len());
+            audit_change(store, actor, account, grant, &note);
+            if let Some(session) = session {
+                let recipes = self.stored_recipes(store, account);
+                self.show_change(store, session, |member| member.recipes = recipes);
+            }
+            debug!(account = %account, changed = changed.len(), grant, "recipes changed");
+        }
+        Ok(CollectionsChanged {
+            changed,
+            online: session.is_some(),
+            power_rank: session.and_then(|s| self.registry.power_rank(s)),
+        })
+    }
+
+    /// What `account` knows of the recipes.
+    pub(crate) fn recipes_of(&self, store: &mut Store, account: AccountId) -> RecipesHeld {
+        let book = &self.registry.content().recipes;
+        let unlocked: Vec<String> = self.stored_recipes(store, account).into_iter().collect();
+        RecipesHeld {
+            known: book.defaults().len() + unlocked.len(),
+            total: book.len(),
+            unlocked,
+        }
     }
 
     /// Brings `session`'s player's ally in line with the ally on its bar

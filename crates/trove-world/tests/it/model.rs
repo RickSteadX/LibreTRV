@@ -4,9 +4,11 @@
 //! within the interest radius, and events staying inside their instance.
 //!
 //! The model encodes this crate's documented semantics (see `trove_world::provisional`): a
-//! cornerstone holds the owner's edits inside its volume and is picked up on leave; an edit that
-//! changes nothing is not recorded; unsaved data is lost on a crash. If S7b or S7c change one of
-//! those choices, change the model with it.
+//! plot's column takes only the edits of the owner of the cornerstone standing on it, which holds
+//! them, shows the ground under the floor and air over it where they hold nothing, and is picked
+//! up on leave; a plot an area touches when the world loads is left out; an
+//! edit that changes nothing is not recorded; unsaved data is lost on a crash. If a capture
+//! changes one of those choices, change the model with it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,9 +17,8 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use trove_store::{Aabb, AccountId, AreaId, Store, WorldId};
 use trove_world::{
-    Block, BlockId, BlockPos, CornerstoneGeometry, FlatTerrain, FlatWorldPlan, FlatWorlds,
-    InitialArea, InstanceConfig, Outgoing, PlayerSeed, Registry, SessionId, WorldContent,
-    WorldEvent,
+    Block, BlockId, BlockPos, EntityId, FlatTerrain, FlatWorldPlan, FlatWorlds, InitialArea,
+    InstanceConfig, Outgoing, PlayerSeed, PlotSpec, Registry, SessionId, WorldContent, WorldEvent,
 };
 
 use crate::common::{admin, content, options};
@@ -34,20 +35,35 @@ fn small_worlds(content: &WorldContent) -> FlatWorlds {
     terrain.plaza_radius = Some(1);
     let mut config = InstanceConfig::hub();
     config.bounds = Aabb::new(LO, HI).unwrap();
-    config.cornerstones = Some(geometry());
+    config.plots = PLOTS.map(plot).to_vec();
     worlds.hub = FlatWorldPlan {
         terrain,
         config,
         initial_protection: vec![InitialArea {
-            bounds: Aabb::new([-1, 0, -1], [1, 6, 1]).unwrap(),
+            bounds: Aabb::new([-4, 0, -4], [-2, 6, -2]).unwrap(),
             label: "centre".into(),
         }],
     };
     worlds
 }
 
-fn geometry() -> CornerstoneGeometry {
-    CornerstoneGeometry::new([3, 3, 3], [1, 1, 1]).unwrap()
+/// The plots' lots, each a quarter of the model world, clear of its centre.
+const PLOTS: [[i32; 2]; 2] = [[0, 0], [-16, 0]];
+
+/// The plots' floor, on the ground.
+const FLOOR: i32 = 3;
+
+/// The plot at `origin`; its band covers the model world's height.
+fn plot(origin: [i32; 2]) -> PlotSpec {
+    PlotSpec {
+        origin,
+        floor: FLOOR,
+        facing: 0,
+    }
+}
+
+fn band(index: usize) -> Aabb {
+    plot(PLOTS[index]).band().unwrap()
 }
 
 #[derive(Clone, Debug)]
@@ -64,9 +80,10 @@ enum Op {
         off: [i32; 3],
         block: u8,
     },
+    /// On plot `plot` (2: no plot).
     Place {
         who: usize,
-        anchor: [i32; 3],
+        plot: usize,
     },
     Save(usize),
     Remove(usize),
@@ -92,9 +109,6 @@ fn pos() -> impl Strategy<Value = [i32; 3]> {
     [coord(0), coord(1), coord(2)]
 }
 
-/// Anchors whose volume fits the model world clear of its centre (one per quadrant).
-const GOOD_ANCHORS: [[i32; 3]; 4] = [[4, 2, 4], [-4, 2, 4], [4, 2, -4], [-4, 2, -4]];
-
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         8 => (0usize..2, pos(), 0u8..5).prop_map(|(who, pos, block)| Op::Edit { who, pos, block }),
@@ -104,8 +118,7 @@ fn op() -> impl Strategy<Value = Op> {
                 let target = if other == 0 { 1 - who } else { who };
                 Op::EditIn { who, target, off, block }
             }),
-        4 => (0usize..2, 0usize..4).prop_map(|(who, slot)| Op::Place { who, anchor: GOOD_ANCHORS[slot] }),
-        2 => (0usize..2, pos()).prop_map(|(who, anchor)| Op::Place { who, anchor }),
+        6 => (0usize..2, 0usize..3).prop_map(|(who, plot)| Op::Place { who, plot }),
         1 => (0usize..2).prop_map(Op::Save),
         1 => (0usize..2).prop_map(Op::Remove),
         2 => (0usize..2).prop_map(Op::LeaveRejoin),
@@ -134,8 +147,8 @@ type Voxels = BTreeMap<[i64; 3], Block>;
 struct Owner {
     saved: Option<Voxels>,
     pending: Option<Voxels>,
-    /// Volume, content, unsaved.
-    placed: Option<(Aabb, Voxels, bool)>,
+    /// Plot, content, unsaved.
+    placed: Option<(usize, Voxels, bool)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -144,6 +157,10 @@ struct Model {
     saved_world: BTreeMap<BlockPos, Block>,
     areas: Vec<(AreaId, Aabb)>,
     owners: [Owner; 2],
+    /// The plots the world loaded: those no area touched then.
+    plots: [bool; 2],
+    /// The terrain's ground block, which a cornerstone's base is solid as.
+    ground: Block,
 }
 
 fn offset(volume: &Aabb, pos: BlockPos) -> [i64; 3] {
@@ -160,16 +177,31 @@ impl Model {
         Aabb::new(LO, HI).unwrap()
     }
 
+    /// The loaded plot whose band holds `pos`.
+    fn plot_of(&self, pos: BlockPos) -> Option<usize> {
+        (0..2).find(|&plot| self.plots[plot] && pos.is_in(&band(plot)))
+    }
+
+    /// The plots load: those no area touches.
+    fn load(&mut self) {
+        self.plots = [0, 1].map(|plot| !self.areas.iter().any(|(_, a)| a.intersects(&band(plot))));
+    }
+
     fn block_at(&self, generated: &dyn Fn(BlockPos) -> Block, pos: BlockPos) -> Block {
         if !pos.is_in(&Self::bounds()) {
             return Block::Air;
         }
         for owner in &self.owners {
-            if let Some((volume, content, _)) = &owner.placed
-                && pos.is_in(volume)
-                && let Some(block) = content.get(&offset(volume, pos))
+            if let Some((plot, content, _)) = &owner.placed
+                && pos.is_in(&band(*plot))
             {
-                return *block;
+                let stored = content.get(&offset(&band(*plot), pos)).copied();
+                let base = if pos.y < FLOOR {
+                    self.ground
+                } else {
+                    Block::Air
+                };
+                return stored.unwrap_or(base);
             }
         }
         self.world
@@ -214,6 +246,7 @@ impl Model {
             owner.placed = None;
             owner.pending = None;
         }
+        self.load();
     }
 }
 
@@ -324,8 +357,8 @@ fn check(
             step,
             op
         );
-        if let (Some(view), Some((volume, content, unsaved))) = (placed, &owner.placed) {
-            prop_assert_eq!(view.volume, *volume);
+        if let (Some(view), Some((plot, content, unsaved))) = (placed, &owner.placed) {
+            prop_assert_eq!(view.band, band(*plot));
             prop_assert_eq!(view.blocks, content.len());
             prop_assert_eq!(view.unsaved, *unsaved, "step {} {:?}", step, op);
         }
@@ -365,15 +398,18 @@ proptest! {
                 .iter()
                 .map(|area| (area.id, area.bounds))
                 .collect(),
+            ground: Block::Palette(FlatTerrain::hub(&content.blocks).unwrap().ground),
             ..Model::default()
         };
+        model.load();
         for (step, op) in ops.iter().enumerate() {
             let op = &match op.clone() {
                 Op::EditIn { who, target, off, block } => {
+                    // The lot's corner in the model world.
                     let base = model.owners[target]
                         .placed
                         .as_ref()
-                        .map_or([0, 2, 3], |(volume, _, _)| volume.min());
+                        .map_or([0, 2, -3], |(plot, _, _)| [[0, 2, 0], [-3, 2, 0]][*plot]);
                     let pos = [base[0] + off[0], base[1] + off[1], base[2] + off[2]];
                     Op::Edit { who, pos, block }
                 }
@@ -387,12 +423,13 @@ proptest! {
                     let generated = |pos: BlockPos| instance.generated_block_at(pos);
                     let current = model.block_at(&generated, pos);
                     let protected = model.areas.iter().any(|(_, area)| pos.is_in(area));
+                    let lot = model.plot_of(pos);
                     let host = model.owners.iter().position(|owner| {
-                        owner.placed.as_ref().is_some_and(|(volume, _, _)| pos.is_in(volume))
+                        owner.placed.as_ref().is_some_and(|(plot, _, _)| Some(*plot) == lot)
                     });
                     let accepted = pos.is_in(&Model::bounds())
                         && !protected
-                        && host.is_none_or(|host| host == who);
+                        && (lot.is_none() || host == Some(who));
                     let result = live.registry.edit_block(SessionId(who as u64), pos, block);
                     prop_assert_eq!(result.is_ok(), accepted, "step {} {:?}: {:?}", step, op, result);
                     if let Ok(applied) = &result {
@@ -404,9 +441,9 @@ proptest! {
                     if accepted && current != block {
                         match host {
                             Some(host) => {
-                                let (volume, content, unsaved) =
+                                let (plot, content, unsaved) =
                                     model.owners[host].placed.as_mut().unwrap();
-                                content.insert(offset(volume, pos), block);
+                                content.insert(offset(&band(*plot), pos), block);
                                 *unsaved = true;
                             }
                             None => {
@@ -416,28 +453,36 @@ proptest! {
                     }
                 }
                 Op::EditIn { .. } => unreachable!("rewritten above"),
-                Op::Place { who, anchor } => {
-                    let volume = geometry().volume_at(BlockPos::from(anchor)).unwrap();
-                    let fits = (0..3).all(|axis| LO[axis] <= volume.min()[axis] && volume.max()[axis] <= HI[axis]);
-                    let clear = !model.areas.iter().any(|(_, area)| area.intersects(&volume));
+                Op::Place { who, plot } => {
+                    let loaded = plot < 2 && model.plots[plot];
+                    let clear = loaded && !model.areas.iter().any(|(_, area)| area.intersects(&band(plot)));
                     let free = !model.owners.iter().any(|owner| {
-                        owner.placed.as_ref().is_some_and(|(other, _, _)| other.intersects(&volume))
+                        owner.placed.as_ref().is_some_and(|(other, _, _)| *other == plot)
                     });
-                    let accepted = model.owners[who].placed.is_none() && fits && clear && free;
-                    let result = live.registry.place_cornerstone(
+                    // A second claim moves the cornerstone, which has risen since its last.
+                    let accepted = clear && free;
+                    let instance = live.registry.instance(live.hub).unwrap();
+                    let id = PLOTS.get(plot).and_then(|origin| {
+                        instance.plots().find(|view| view.spec.origin == *origin)
+                    });
+                    let (claimed, now) = crate::common::claimed_and_risen();
+                    let result = live.registry.claim_plot(
                         &mut live.store,
                         SessionId(who as u64),
-                        BlockPos::from(anchor),
+                        id.map_or(EntityId(u64::MAX), |view| view.id),
+                        claimed,
                     );
                     prop_assert_eq!(result.is_ok(), accepted, "step {} {:?}: {:?}", step, op, result);
                     if let Ok(placed) = &result {
                         apply(&mut views, &placed.events);
+                        apply(&mut views, &live.registry.tick(now));
+                        model.pick_up(who, true);
                         let owner = &mut model.owners[who];
                         let (content, unsaved) = match owner.pending.take() {
                             Some(pending) => (pending, true),
                             None => (owner.saved.clone().unwrap_or_default(), false),
                         };
-                        owner.placed = Some((volume, content, unsaved));
+                        owner.placed = Some((plot, content, unsaved));
                     }
                 }
                 Op::Save(who) => {
@@ -634,7 +679,8 @@ mod isolation {
     use proptest::prelude::*;
     use trove_store::{WorldId, WorldKind};
     use trove_world::{
-        BlockPos, ClassId, Outgoing, PlayerSeed, Position, Rotation, SessionId, WorldTarget,
+        BlockPos, ClassId, EntityId, Outgoing, PlayerSeed, Position, Rotation, SessionId,
+        WorldTarget,
     };
 
     use crate::common::{Harness, RED, SURFACE};
@@ -673,7 +719,7 @@ mod isolation {
         /// halves to the two worlds, and a cornerstone is only ever where its owner is.
         #[test]
         fn events_stay_in_their_instance(ops in proptest::collection::vec(op(), 1..60)) {
-            let mut t = Harness::new();
+            let mut t = Harness::plotted();
             let adventure = t
                 .registry
                 .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, None)
@@ -716,8 +762,9 @@ mod isolation {
                         prop_assert!(all_in(&t, &outcome.events, decision.to), "{:?}", op);
                     }
                     Op::Place(_, slot) => {
-                        let anchor = BlockPos::new(60 + slot * 45, SURFACE, 100);
-                        if let Ok(placed) = t.registry.place_cornerstone(&mut t.store, SessionId(s), anchor) {
+                        let plot = t.instance(world).plots().nth(slot as usize);
+                        let plot = plot.map_or(EntityId(0), |plot| plot.id);
+                        if let Ok(placed) = t.registry.claim_plot(&mut t.store, SessionId(s), plot, std::time::Instant::now()) {
                             prop_assert_eq!(placed.world, world);
                             prop_assert!(all_in(&t, &placed.events, world), "{:?}", op);
                         }

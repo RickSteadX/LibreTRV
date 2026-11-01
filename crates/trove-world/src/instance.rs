@@ -5,9 +5,9 @@
 //!
 //! Instances are created and changed only through [`crate::Registry`], which keeps the invariants
 //! that span instances (a session or an account is in one world at a time; one cornerstone per
-//! account; one counter of entity ids, [`crate::EntityIds`]). troved reads instances through
-//! [`crate::Registry::instance`], for example to send the map columns of [`Instance::column`] and
-//! the cells of [`Instance::cell_at`].
+//! account, on one of a world's plots; one counter of entity ids, [`crate::EntityIds`]). troved
+//! reads instances through [`crate::Registry::instance`], for example to send the map columns of
+//! [`Instance::column`] and the cells of [`Instance::cell_at`].
 //!
 //! The block visible at a position is, in order: air outside the world's bounds, a placed
 //! cornerstone's edit, a persisted world edit, the generated terrain. A placed object occupies the
@@ -32,7 +32,8 @@ use trove_content::tables::DamageInfo;
 use crate::abilities::{Interaction, Prediction};
 use crate::class::ClassId;
 use crate::columns::{
-    COLUMN_EDGE, ColumnTerrain, EncodedColumn, block_cell, column_index, column_origin,
+    COLUMN_CELLS, COLUMN_EDGE, ColumnTerrain, EncodedColumn, block_cell, column_origin,
+    index_in_column, is_protected_cell, pos_in_column,
 };
 use crate::combat::{
     CombatStats, Dice, HitForm, HitKind, PreferredType, RespawnRefusal, SHOT_ORIGIN_SLACK, Strike,
@@ -40,15 +41,18 @@ use crate::combat::{
 };
 use crate::content::WorldContent;
 use crate::cooldowns::Cooldowns;
-use crate::cornerstone::{CornerstoneGeometry, CornerstoneView, PlacedCornerstone};
+use crate::cornerstone::{
+    self, Content, CornerstoneView, Due, PlacedCornerstone, PlotSpec, PlotView, Plots, Shown,
+};
+use crate::crafting::Crafting;
 use crate::edits::{EditLayer, FlushPolicy};
 use crate::energy::{Energy, EnergyStats};
-use crate::error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
+use crate::error::{EditRejection, RejectReason, WorldError};
 use crate::events::{
     BlockChange, EntityId, EntityIds, Outgoing, PlayerView, SessionId, WorldEvent,
 };
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
-use crate::guard::{self, BlockPermit, EditTarget, Protection, Rules, VolumePermit};
+use crate::guard::{self, BlockPermit, EditCause, EditTarget, PlotPermit, Protection, Rules};
 use crate::inventory::Inventory;
 use crate::loot::LootClock;
 use crate::mobs::{Act, MobSeed, MobView, mob_place, settle};
@@ -78,8 +82,10 @@ pub struct InstanceConfig {
     pub bounds: Aabb,
     /// Movement reaches players within this many blocks; `None` reaches the whole instance.
     pub interest_radius: Option<f32>,
-    /// Cornerstone shape, or `None` when the world takes no cornerstones.
-    pub cornerstones: Option<CornerstoneGeometry>,
+    /// The plots cornerstones stand on (troved: the hub entry's captured plots), besides those of
+    /// an adventure ground's lots ([`crate::AdventureGround::plots`]); a world without plots takes
+    /// no cornerstones.
+    pub plots: Vec<PlotSpec>,
     /// When block edits are written.
     pub flush: FlushPolicy,
     /// How far outside the bounds a player may move (see [`provisional::MOVEMENT_MARGIN`]).
@@ -104,7 +110,7 @@ impl InstanceConfig {
             chunk: ChunkGeometry::default(),
             bounds: Aabb::from_corners(min, max),
             interest_radius: Some(provisional::DEFAULT_INTEREST_RADIUS),
-            cornerstones: provisional::HUB_ALLOWS_CORNERSTONES.then(CornerstoneGeometry::default),
+            plots: Vec::new(),
             flush: FlushPolicy::default(),
             movement_margin: provisional::MOVEMENT_MARGIN,
             column_views: true,
@@ -117,7 +123,6 @@ impl InstanceConfig {
         let (min, max) = provisional::ADVENTURE_BOUNDS;
         Self {
             bounds: Aabb::from_corners(min, max),
-            cornerstones: Some(CornerstoneGeometry::default()),
             ..Self::hub()
         }
     }
@@ -259,6 +264,8 @@ pub(crate) struct Player {
     /// The items it wears, whose effects it holds while it lives ([`crate::Registry::wear`]): none
     /// at its join, a transfer's too.
     pub(crate) worn: Vec<crate::abilities::Worn>,
+    /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
+    pub(crate) crafting: Crafting,
 }
 
 impl Player {
@@ -354,6 +361,8 @@ pub(crate) struct Arrival {
     pub(crate) unbound: BTreeSet<i64>,
     /// Whether its client is still loading the world ([`crate::PlayerSeed::loading`]).
     pub(crate) loading: bool,
+    /// Its profession skills and histories ([`crate::PlayerSeed::crafting`]), no craft.
+    pub(crate) crafting: Crafting,
 }
 
 /// The result of an accepted block edit.
@@ -437,7 +446,8 @@ pub struct Instance {
     content: Arc<WorldContent>,
     areas: Vec<Protection>,
     edits: EditLayer,
-    cornerstones: BTreeMap<AccountId, PlacedCornerstone>,
+    /// The plots and the cornerstones standing on them.
+    plots: Plots,
     /// Placed objects, by id, each with the entity id it is shown with once it was shown
     /// ([`ObjectView::entity`]), and the cell each occupies.
     objects: BTreeMap<ObjectId, ObjectView>,
@@ -471,7 +481,7 @@ impl fmt::Debug for Instance {
             .field("generator", &self.generator.profile_id())
             .field("areas", &self.areas.len())
             .field("edits", &self.edits.len())
-            .field("cornerstones", &self.cornerstones.len())
+            .field("cornerstones", &self.plots.placed().count())
             .field("objects", &self.objects.len())
             .field("players", &self.sim.players.len())
             .field("mobs", &self.mob_count())
@@ -579,6 +589,10 @@ impl Instance {
             objects = objects.len(),
             "instance loaded"
         );
+        // The config's plots, and an adventure ground's on its lots.
+        let mut specs = config.plots.clone();
+        specs.extend(ground_of(&*generator).map_or_else(Vec::new, |ground| ground.plots()));
+        let plots = Plots::new(world.id, &specs, &areas, &ids);
         let views = ColumnViews::new(config.stream);
         let spawner =
             crate::spawner::Spawner::with_buried(store.worlds().dead_residents(world.id)?);
@@ -590,7 +604,7 @@ impl Instance {
             content,
             areas,
             edits,
-            cornerstones: BTreeMap::new(),
+            plots,
             objects,
             object_cells,
             in_range: BTreeSet::new(),
@@ -703,14 +717,28 @@ impl Instance {
             .any(|player| player.account == account)
     }
 
-    /// The placed cornerstones, by owner.
+    /// The placed cornerstones, by their plots' columns.
     pub fn cornerstones(&self) -> impl Iterator<Item = CornerstoneView> + '_ {
-        self.cornerstones.values().map(PlacedCornerstone::view)
+        self.plots.placed().map(PlacedCornerstone::view)
     }
 
     /// The cornerstone of `owner`, if placed here.
     pub fn cornerstone(&self, owner: AccountId) -> Option<CornerstoneView> {
-        self.cornerstones.get(&owner).map(PlacedCornerstone::view)
+        self.cornerstones().find(|view| view.owner == owner)
+    }
+
+    /// The plots, by their lots' columns.
+    pub fn plots(&self) -> impl Iterator<Item = PlotView> + '_ {
+        self.plots.iter().map(|plot| PlotView {
+            id: plot.id,
+            spec: plot.spec,
+            state: plot.state(),
+            owner: plot.cornerstone.as_ref().map(PlacedCornerstone::owner),
+            damageable: plot
+                .cornerstone
+                .as_ref()
+                .is_some_and(PlacedCornerstone::damageable),
+        })
     }
 
     /// Every placed object, by id.
@@ -775,8 +803,8 @@ impl Instance {
             .collect()
     }
 
-    /// Whether the block visible at `pos` is the generated terrain's: no world edit and no
-    /// cornerstone edit holds it.
+    /// Whether the block visible at `pos` is the generated terrain's: no world edit holds it and
+    /// no cornerstone shows it.
     pub fn is_generated(&self, pos: BlockPos) -> bool {
         self.blocks().is_generated(pos)
     }
@@ -803,7 +831,7 @@ impl Instance {
         Blocks::new(
             &self.config.bounds,
             &*self.generator,
-            (&self.edits, &self.cornerstones),
+            (&self.edits, &self.plots),
             &self.content.blocks,
             self.is_open(),
         )
@@ -811,56 +839,104 @@ impl Instance {
 
     /// The map column at `origin` (a multiple of 16 on both axes) as the client is sent it now:
     /// the terrain's column opened when `open` ([`ColumnTerrain::encode_column`]), with the cell
-    /// of every position inside it that a world edit or a cornerstone holds baked in, as
-    /// [`Instance::cell_at`] gives it. A placed object stands on air, so its cell is air. `None`
-    /// when the world's terrain is not made of map columns.
+    /// of every position inside it that a world edit holds or a cornerstone shows baked in, as
+    /// [`Instance::cell_at`] gives it. A placed object stands on air, so its cell is air. A plot's
+    /// column has the plot's id as its owner in both variants (fields 4 and 5; OBSERVED on every
+    /// lot column of the goldens, claimed or not). `None` when the world's terrain is not made of
+    /// map columns.
     pub fn column(
         &self,
         origin: [i32; 2],
         open: bool,
     ) -> Option<Result<EncodedColumn, WorldError>> {
-        let terrain = self.generator.columns()?;
-        Some(terrain.encode_column(origin, open, &self.baked_cells(origin)))
+        self.encode_column(origin, open, &self.baked_cells(origin, true))
     }
 
-    /// The cells of the positions inside the column at `origin` that the world's edits or a
-    /// cornerstone hold, by column index ([`column_index`]), in index order.
-    fn baked_cells(&self, origin: [i32; 2]) -> Vec<(u32, Cell)> {
-        let index_of = |pos: BlockPos| -> Option<u32> {
-            let [x, y, z] = pos.to_i64();
-            column_index(
-                usize::try_from(x - i64::from(origin[0])).ok()?,
-                usize::try_from(y).ok()?,
-                usize::try_from(z - i64::from(origin[1])).ok()?,
-            )
-        };
-        let edge = i64::from(COLUMN_EDGE);
-        let [ox, oz] = origin.map(i64::from);
-        let crosses = |volume: &Aabb| {
-            let ([x0, _, z0], [x1, _, z1]) =
-                (volume.min().map(i64::from), volume.max().map(i64::from));
-            x0 < ox + edge && x1 >= ox && z0 < oz + edge && z1 >= oz
-        };
-        let cornerstones = self
-            .cornerstones
-            .values()
-            .filter(|cornerstone| crosses(&cornerstone.volume()))
-            .flat_map(|cornerstone| cornerstone.blocks().map(|(pos, _)| pos));
-        let mut cells = BTreeMap::new();
-        for pos in self
-            .edits
-            .positions_in_column(origin)
-            .into_iter()
-            .chain(cornerstones)
-        {
-            let Some(index) = index_of(pos) else {
-                continue;
-            };
-            if let Some(cell) = block_cell(&self.content.blocks, self.block_at(pos)) {
-                cells.insert(index, cell);
+    /// The map column at `origin` as the entry's map data sends it: [`Instance::column`] without
+    /// the world's edits, which follow at the join.
+    pub fn entry_column(
+        &self,
+        origin: [i32; 2],
+        open: bool,
+    ) -> Option<Result<EncodedColumn, WorldError>> {
+        self.encode_column(origin, open, &self.baked_cells(origin, false))
+    }
+
+    fn encode_column(
+        &self,
+        origin: [i32; 2],
+        open: bool,
+        baked: &[(u32, Cell)],
+    ) -> Option<Result<EncodedColumn, WorldError>> {
+        let terrain = self.generator.columns()?;
+        let lot = self.plots.at(BlockPos::new(origin[0], 0, origin[1]));
+        let encoded = terrain.encode_column(origin, open, baked);
+        Some(encoded.map(|mut column| {
+            if let Some(plot) = lot {
+                (column.owner, column.apply_owner) = (Some(plot.id.0), true);
             }
+            column
+        }))
+    }
+
+    /// The cells of the positions inside the column at `origin` that the world's edits hold, when
+    /// `edits`, or a cornerstone shows, by column index ([`index_in_column`]), in index order.
+    fn baked_cells(&self, origin: [i32; 2], edits: bool) -> Vec<(u32, Cell)> {
+        let blocks = &self.content.blocks;
+        // A lot is one column (crate::cornerstone); its cornerstone's cells come in index order.
+        let cornerstone = self
+            .plots
+            .at(BlockPos::new(origin[0], 0, origin[1]))
+            .and_then(|plot| plot.cornerstone.as_ref());
+        let shown = cornerstone
+            .into_iter()
+            .flat_map(PlacedCornerstone::shown_cells)
+            .filter_map(|(pos, shown)| Some((index_in_column(origin, pos)?, shown.cell(blocks)?)));
+        let mut cells: Vec<(u32, Cell)> = shown.collect();
+        let edited = if edits {
+            self.edits.positions_in_column(origin)
+        } else {
+            Vec::new()
+        };
+        // An edit under a cell the cornerstone shows is not seen.
+        let unseen = |index: &u32| cells.binary_search_by_key(index, |&(at, _)| at).is_err();
+        let edited: Vec<(u32, Cell)> = edited
+            .into_iter()
+            .filter_map(|pos| {
+                let index = index_in_column(origin, pos).filter(unseen)?;
+                Some((index, block_cell(blocks, self.block_at(pos))?))
+            })
+            .collect();
+        if !edited.is_empty() {
+            cells.extend(edited);
+            cells.sort_unstable_by_key(|&(index, _)| index);
         }
-        cells.into_iter().collect()
+        cells
+    }
+
+    /// The cells the world shows in the column at `origin` without its cornerstone, in the
+    /// protected variant, by column index: its edits' over the terrain's column, else over its
+    /// blocks' cells ([`Instance::cell_at`]).
+    fn world_cells(&self, origin: [i32; 2]) -> Vec<Option<Cell>> {
+        let terrain = self.generator.columns();
+        let column = terrain.and_then(|terrain| terrain.column_data(origin)?.ok());
+        let blocks = &self.content.blocks;
+        // A column's indices are under 65,536.
+        (0..COLUMN_CELLS as u32)
+            .map(|index| {
+                let pos = pos_in_column(origin, index);
+                match (self.edits.get(pos), &column) {
+                    (None, Some(column)) => {
+                        // Column-local: each is from 0 to 255.
+                        let [x, z] = [pos.x - origin[0], pos.z - origin[1]].map(|v| v as usize);
+                        column.cell(x, pos.y as usize, z)
+                    }
+                    (edit, _) => {
+                        block_cell(blocks, edit.unwrap_or_else(|| self.generated_block_at(pos)))
+                    }
+                }
+            })
+            .collect()
     }
 
     /// Whether the player of `session` holds the map column of `cell` ([`crate::stream`]): with
@@ -909,7 +985,7 @@ impl Instance {
         Rules {
             bounds: &self.config.bounds,
             areas: &self.areas,
-            cornerstones: &self.cornerstones,
+            plots: &self.plots,
         }
     }
 
@@ -1063,6 +1139,7 @@ impl Instance {
             interaction: Interaction::default(),
             ally: None,
             worn: Vec::new(),
+            crafting: arrival.crafting,
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1081,15 +1158,6 @@ impl Instance {
                 .values()
                 .map(|other| Outgoing::new(session, WorldEvent::PlayerSpawned(other.view()))),
         );
-        events.extend(self.cornerstones.values().map(|cornerstone| {
-            Outgoing::new(
-                session,
-                WorldEvent::CornerstonePlaced {
-                    owner: cornerstone.owner(),
-                    volume: cornerstone.volume(),
-                },
-            )
-        }));
         // The effects the players present hold, to the newcomer alone (crate::effects::show).
         events.extend(self.shown_player_effects(session));
         // The placed objects follow the join (`Instance::show_objects`), once the host has sent
@@ -1268,11 +1336,13 @@ impl Instance {
 
     // ----- blocks -----
 
+    /// `session`'s player changes the block at `pos` to `block`, a change of `cause`.
     pub(crate) fn edit(
         &mut self,
         session: SessionId,
         pos: BlockPos,
         block: Block,
+        cause: EditCause,
     ) -> Result<EditApplied, WorldError> {
         let editor = self.account_of(session)?;
         let current = self.block_at(pos);
@@ -1288,7 +1358,7 @@ impl Instance {
         {
             return Err(reject(RejectReason::UnknownBlock(id)));
         }
-        let permit = guard::authorize_block(&self.rules(), editor, pos).map_err(reject)?;
+        let permit = guard::authorize_block(&self.rules(), editor, pos, cause).map_err(reject)?;
         if !block.is_air() && self.object_cells.contains_key(&pos) {
             return Err(reject(RejectReason::Occupied));
         }
@@ -1303,8 +1373,9 @@ impl Instance {
         let applied = match target {
             EditTarget::World => self.edits.apply(&permit, block),
             EditTarget::Cornerstone(owner) => self
-                .cornerstones
-                .get_mut(&owner)
+                .plots
+                .of_mut(owner)
+                .and_then(|plot| plot.cornerstone.as_mut())
                 .is_some_and(|cornerstone| cornerstone.set(&permit, block)),
         };
         if !applied {
@@ -1479,15 +1550,19 @@ impl Instance {
     /// Checks that `editor` (`None` for the server) may place `spec` (crate::objects): a path and
     /// rotation that can be stored, the guard's checks, a cell that holds air and no object (nor
     /// one of `taken`, the cells of a batch before it), and room for another object besides
-    /// `taken`.
+    /// `taken`. Returns where it goes: the world's objects, or the editor's cornerstone, which
+    /// takes no community chest (its storage is the store's, crate::chests).
     pub(crate) fn check_object_site(
         &self,
         editor: Option<AccountId>,
         spec: &ObjectSpec,
         taken: &HashSet<BlockPos>,
-    ) -> Result<(), RejectReason> {
+    ) -> Result<EditTarget, RejectReason> {
         objects::check_object(&spec.path, spec.rotation)?;
-        guard::authorize_object(&self.rules(), editor, spec.cell)?;
+        let target = guard::authorize_object(&self.rules(), editor, spec.cell)?;
+        if target != EditTarget::World && crate::chests::is_community_chest(&spec.path) {
+            return Err(RejectReason::InvalidObject);
+        }
         if self.object_cells.contains_key(&spec.cell)
             || taken.contains(&spec.cell)
             || !self.block_at(spec.cell).is_air()
@@ -1497,7 +1572,7 @@ impl Instance {
         if self.objects.len() + taken.len() >= MAX_WORLD_OBJECTS {
             return Err(RejectReason::TooManyObjects);
         }
-        Ok(())
+        Ok(target)
     }
 
     /// Checks that `editor` may take the object at `pos` away: one stands there, it is the
@@ -1576,10 +1651,38 @@ impl Instance {
             .collect()
     }
 
-    /// Takes a placed object (removed from the store already) away for everyone present, with
-    /// the entity id it was shown with, if it was.
+    /// Places `spec`, checked, from `item` as a fixture of `owner`'s cornerstone
+    /// ([`crate::cornerstone`]), shown as [`Instance::add_object`] shows an object. `None` when no
+    /// cornerstone of `owner` holds its cell.
+    pub(crate) fn add_fixture(
+        &mut self,
+        owner: AccountId,
+        spec: ObjectSpec,
+        item: Option<String>,
+    ) -> Option<(ObjectView, Vec<Outgoing>)> {
+        let entity = self.sim.ids.next();
+        let cornerstone = self.plots.of_mut(owner)?.cornerstone.as_mut()?;
+        let object = cornerstone.add_fixture(spec, item, entity)?;
+        Some(self.add_object(object))
+    }
+
+    /// The item the fixture `id` was placed from, `Some` for a fixture here.
+    pub(crate) fn fixture_item(&self, id: ObjectId) -> Option<Option<String>> {
+        let owner = self.objects.get(&id).filter(|o| o.is_fixture())?.owner?;
+        let mut placed = self.plots.placed();
+        let cornerstone = placed.find(|cornerstone| cornerstone.owner() == owner)?;
+        Some(cornerstone.fixture(id)?.item.clone())
+    }
+
+    /// Takes a placed object (removed from the store already, a fixture from its cornerstone now)
+    /// away for everyone present, with the entity id it was shown with, if it was.
     pub(crate) fn take_object(&mut self, id: ObjectId) -> Option<(ObjectView, Vec<Outgoing>)> {
         let object = self.objects.remove(&id)?;
+        if let Some(owner) = object.owner.filter(|_| object.is_fixture())
+            && let Some(cornerstone) = self.cornerstone_mut(owner)
+        {
+            cornerstone.take_fixture(id);
+        }
         self.object_cells.remove(&object.cell);
         let entity = object.entity;
         debug!(world = %self.world.id, object = %id, "object removed");
@@ -1591,17 +1694,32 @@ impl Instance {
         Some((object, events))
     }
 
-    /// Takes every placed object away (after the store discarded them) for everyone present.
+    /// Takes every placed object away (after the store discarded them) for everyone present, but
+    /// the cornerstones' fixtures.
     pub(crate) fn clear_objects(&mut self) -> Vec<Outgoing> {
-        let ids: Vec<ObjectId> = self.objects.keys().copied().collect();
+        let world = self.objects.values().filter(|object| !object.is_fixture());
+        let ids: Vec<ObjectId> = world.map(|object| object.id).collect();
         ids.into_iter()
             .filter_map(|id| self.take_object(id))
             .flat_map(|(_, events)| events)
             .collect()
     }
 
-    /// The placed objects the player of `session` is shown when it enters, after its join
-    /// ([`crate::Registry::show_objects`]): those in the columns it holds.
+    /// [`WorldEvent::PlotShown`] for the player of `session` of each plot whose lot's origin
+    /// `pick` takes.
+    fn show_plots_where(
+        &self,
+        session: SessionId,
+        pick: impl Fn([i32; 2]) -> bool,
+    ) -> Vec<Outgoing> {
+        self.plots()
+            .filter(|plot| pick(plot.spec.origin))
+            .map(|plot| Outgoing::new(session, WorldEvent::PlotShown(plot)))
+            .collect()
+    }
+
+    /// The plots and placed objects the player of `session` is shown when it enters, after its
+    /// join ([`crate::Registry::show_objects`]): those in the columns it holds.
     pub(crate) fn show_objects(&mut self, session: SessionId) -> Vec<Outgoing> {
         let held: HashSet<ObjectId> = self
             .objects
@@ -1609,7 +1727,11 @@ impl Instance {
             .filter(|object| self.has_column(session, object.cell))
             .map(|object| object.id)
             .collect();
-        self.show_objects_where(session, |object| held.contains(&object.id))
+        let mut events = self.show_plots_where(session, |[x, z]| {
+            self.has_column(session, BlockPos::new(x, 0, z))
+        });
+        events.extend(self.show_objects_where(session, |object| held.contains(&object.id)));
+        events
     }
 
     // ----- map columns (crate::stream) -----
@@ -1699,7 +1821,7 @@ impl Instance {
     }
 
     /// [`WorldEvent::ColumnsDue`] of `origins` for the player of `session`, in the variant in
-    /// force, then the placed objects in them; nothing for no origins.
+    /// force, then the plots and placed objects in them; nothing for no origins.
     fn columns_shown(&mut self, session: SessionId, origins: Vec<[i32; 2]>) -> Vec<Outgoing> {
         if origins.is_empty() {
             return Vec::new();
@@ -1712,6 +1834,7 @@ impl Instance {
                 open: self.is_open(),
             },
         )];
+        events.extend(self.show_plots_where(session, |origin| due.contains(&origin)));
         events.extend(self.show_objects_where(session, |object| {
             due.contains(&column_origin(object.cell.x, object.cell.z))
         }));
@@ -2665,6 +2788,7 @@ impl Instance {
             kind,
             preferred: preferred_type(&self.content, attacker_class),
             path: HitPath::Today,
+            by: None,
         };
         let blow = Hit {
             dealer,
@@ -2705,7 +2829,8 @@ impl Instance {
     /// players are told what it does, dead mobs whose time is up go away, mobs' swings land, the
     /// spawns the damage over time's hits asked for are born and the bullets and ability entities
     /// fly, hit and go ([`crate::ability_entities`]), hurt players heal, worn blocks
-    /// regrow and dead players learn that they may respawn; last, the players' interactions run
+    /// regrow, dead players learn that they may respawn and claimed cornerstones rise
+    /// ([`Instance::raise_cornerstones`]); last, the players' interactions run
     /// their queues, the shots they let through firing their bullets, and their cooldowns tick
     /// ([`crate::abilities`]). The effects' hits and the entities' roll the instance's own dice and
     /// read its deaths switch.
@@ -2714,6 +2839,12 @@ impl Instance {
         let mut events = self.tick_dungeons(now);
         events.extend(self.tick_spawner(now));
         events.extend(self.sim.tick_effects(now));
+        // The chloromancer's steps C3 and C2: the triggers' fires queued since the last tick, then
+        // the periodic kinds due, after the ends.
+        let fired = self.sim.tick_triggers(now);
+        events.extend(fired.events);
+        let periodic = self.sim.tick_periodic(now);
+        events.extend(periodic.events);
         // docs/abilities-plan.md step 5: the damage over time's ticks and end hits, after the ends.
         let damage = self.sim.tick_damage(now);
         events.extend(damage.events);
@@ -2727,6 +2858,8 @@ impl Instance {
         // where they stand at this tick, the spawns the damage over time's f16 asked for, then the
         // entities' part, which leaves those born at this tick for the next
         // (crate::ability_entities).
+        events.extend(sim.run_spawns(&blocks, fired.spawns, now));
+        events.extend(sim.run_spawns(&blocks, periodic.spawns, now));
         events.extend(sim.run_spawns(&blocks, damage.spawns, now));
         events.extend(sim.flights(&blocks, now));
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).
@@ -2734,6 +2867,7 @@ impl Instance {
         events.extend(self.regenerate(now));
         events.extend(self.regrow(now));
         events.extend(self.allow_respawns(now));
+        events.extend(self.raise_cornerstones(now));
         let present: Vec<SessionId> = self.sim.players.keys().copied().collect();
         events.extend(
             self.loot
@@ -3031,6 +3165,7 @@ impl Sim {
             kind: HitKind::Mob,
             preferred: PreferredType::Classless,
             path: HitPath::Today,
+            by: None,
         };
         let blow = Hit {
             dealer,
@@ -3127,10 +3262,10 @@ impl Instance {
         self.sim.wear.forget(pos);
     }
 
-    /// The maximum health of the block at `pos` when the client lets the block tool of power
-    /// `power` in the hands of the player entity `hitter` hit it ([`Blocks::tool_max_health`]).
-    fn tool_max_health(&self, pos: BlockPos, hitter: EntityId, power: u32) -> Option<u32> {
-        self.blocks().tool_max_health(pos, hitter, power)
+    /// The maximum health of the block at `pos` when the client lets the block tool `tool` in the
+    /// hands of the player entity `hitter` hit it ([`Blocks::tool_max_health`]).
+    fn tool_max_health(&self, pos: BlockPos, hitter: EntityId, tool: BlockTool) -> Option<u32> {
+        self.blocks().tool_max_health(pos, hitter, tool)
     }
 
     /// `events` to every player present, player by player, each player's in their order.
@@ -3172,7 +3307,7 @@ impl Instance {
             .iter()
             .copied()
             .filter(|&pos| self.object_at(pos).is_none() && !self.block_at(pos).is_air())
-            .filter_map(|pos| Some((pos, self.tool_max_health(pos, hitter, tool.power)?)))
+            .filter_map(|pos| Some((pos, self.tool_max_health(pos, hitter, tool)?)))
             .collect();
         let mut hits = Vec::new();
         let mut worn_out = Vec::new();
@@ -3283,9 +3418,10 @@ impl Instance {
         let (hitter, _) = self.hitter(session)?;
         // What the block has left, while it still stands.
         let rest = self
-            .tool_max_health(pos, hitter, tool.power)
+            .tool_max_health(pos, hitter, tool)
             .map(|max| max.saturating_sub(self.sim.wear.damage(pos)));
-        let applied = self.edit(session, pos, Block::Air)?;
+        let cause = EditCause::Damage(tool.damage_type);
+        let applied = self.edit(session, pos, Block::Air, cause)?;
         if applied.change.is_none() {
             return Ok(applied);
         }
@@ -3305,68 +3441,158 @@ impl Instance {
 
     // ----- cornerstones -----
 
-    /// Checks where `session`'s owner would place a cornerstone anchored at `anchor`.
+    /// Checks that `session`'s player may place its cornerstone on `plot`.
     pub(crate) fn cornerstone_site(
         &self,
         session: SessionId,
-        anchor: BlockPos,
-    ) -> Result<VolumePermit, WorldError> {
-        let owner = self.account_of(session)?;
-        let geometry = self
-            .config
-            .cornerstones
-            .ok_or(CornerstoneRejection::NotAllowed(self.world.id))?;
-        let volume = geometry
-            .volume_at(anchor)
-            .ok_or(CornerstoneRejection::OutOfBounds)?;
-        Ok(guard::authorize_volume(&self.rules(), owner, volume)?)
+        plot: EntityId,
+    ) -> Result<PlotPermit, WorldError> {
+        let (entity, owner) = self.hitter(session)?;
+        Ok(guard::authorize_plot(&self.rules(), owner, entity, plot)?)
     }
 
-    /// Places a cornerstone with its saved content and shows it to everyone present. The volume
-    /// is checked again against the current state.
+    /// Places a cornerstone claimed at `now` with its saved content and tells everyone present,
+    /// then shows its fixtures as placed objects where their cells are free; its build rises from
+    /// the tick on ([`Instance::raise_cornerstones`]). The plot is checked again against the
+    /// current state.
     pub(crate) fn place_cornerstone(
         &mut self,
-        site: VolumePermit,
-        voxels: BTreeMap<u32, Block>,
-        revision: Option<u32>,
-        unsaved: bool,
+        site: PlotPermit,
+        content: Content,
+        moved_from: Option<EntityId>,
+        now: Instant,
     ) -> Result<Vec<Outgoing>, WorldError> {
-        let permit = guard::authorize_volume(&self.rules(), site.owner(), site.volume())?;
-        let cornerstone = PlacedCornerstone::new(self.world.id, permit, voxels, revision, unsaved);
-        let mut changes: Vec<BlockChange> = cornerstone
-            .blocks()
-            .filter(|&(pos, block)| self.block_at(pos) != block)
-            .map(|(pos, block)| BlockChange { pos, block })
+        let rules = self.rules();
+        let permit = guard::authorize_plot(&rules, site.owner(), site.entity(), site.plot())?;
+        let plot = permit.plot();
+        let bounds = self.config.bounds;
+        let origin = permit.lot().origin;
+        let world = self.world_cells(origin);
+        let world_at = |pos| index_in_column(origin, pos).and_then(|index| world[index as usize]);
+        let protected = |pos: BlockPos| rules.areas.iter().any(|area| pos.is_in(&area.bounds));
+        let shows = |pos: BlockPos| {
+            pos.is_in(&bounds) && !protected(pos) && !world_at(pos).is_some_and(is_protected_cell)
+        };
+        let blocks = &self.content.blocks;
+        let differs = |pos, shown: Shown| cornerstone::differs(world_at(pos), shown.cell(blocks));
+        let ground = self.generator.ground();
+        let revision = content.revision;
+        let ids = &self.sim.ids;
+        let cornerstone = PlacedCornerstone::new(permit, content, ground, ids, now, shows, differs);
+        let owner = cornerstone.owner();
+        let fixtures: Vec<ObjectView> = cornerstone
+            .fixture_views()
+            .filter(|object| shows(object.cell) && !self.object_cells.contains_key(&object.cell))
             .collect();
-        changes.sort_unstable_by_key(|change| change.pos);
-        let (owner, volume) = (cornerstone.owner(), cornerstone.volume());
-        self.cornerstones.insert(owner, cornerstone);
-        let mut events = self.to_all(&WorldEvent::CornerstonePlaced { owner, volume });
-        if !changes.is_empty() {
-            events.extend(self.to_all(&WorldEvent::BlocksChanged(changes)));
+        if let Some(plot) = self.plots.get_mut(plot) {
+            plot.cornerstone = Some(cornerstone);
         }
-        info!(world = %self.world.id, account = %owner, %volume, ?revision, "cornerstone placed");
+        let mut events = self.to_all(&WorldEvent::CornerstonePlaced {
+            plot,
+            owner,
+            moved_from,
+        });
+        for object in fixtures {
+            events.extend(self.add_object(object).1);
+        }
+        info!(world = %self.world.id, account = %owner, %plot, ?revision, "cornerstone placed");
         Ok(events)
     }
 
-    /// Removes `owner`'s cornerstone and shows the world beneath to everyone present.
+    /// The claims' replies due by `now` on tuning.yaml's `cornerstones` ([`crate::cornerstone`]),
+    /// plot by plot: the layer steps, each applied as it goes out and shown to every player
+    /// present, then the plot's turn to ready and its chunks relit, to the players who hold its
+    /// column.
+    fn raise_cornerstones(&mut self, now: Instant) -> Vec<Outgoing> {
+        let timing = self.content.data.tuning().cornerstones;
+        let ids: Vec<EntityId> = self.plots.iter().map(|plot| plot.id).collect();
+        let mut events = Vec::new();
+        for id in ids {
+            while let Some(plot) = self.plots.get(id)
+                && let Some(cornerstone) = &plot.cornerstone
+                && let Some(due) = cornerstone.due(&timing, now)
+            {
+                let [x, z] = plot.spec.origin;
+                let cell = BlockPos::new(x, plot.spec.floor, z);
+                events.extend(match due {
+                    Due::Step(step) => {
+                        let mut changes: Vec<BlockChange> = cornerstone
+                            .step_cells(step)
+                            .map(|(pos, block)| BlockChange { pos, block })
+                            .collect();
+                        changes.sort_unstable_by_key(|change| change.pos);
+                        if changes.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.to_all(&WorldEvent::BlocksChanged(changes))
+                        }
+                    }
+                    Due::Ready(_) => {
+                        info!(world = %self.world.id, plot = %id, "cornerstone ready");
+                        self.to_holders(cell, &WorldEvent::CornerstoneReady { plot: id })
+                    }
+                    Due::Lit(chunk) => {
+                        self.to_holders(cell, &WorldEvent::CornerstoneLit { plot: id, chunk })
+                    }
+                });
+                if let Some(cornerstone) = self
+                    .plots
+                    .get_mut(id)
+                    .and_then(|plot| plot.cornerstone.as_mut())
+                {
+                    cornerstone.advance(due);
+                }
+            }
+        }
+        events
+    }
+
+    /// `event` for every player present that holds the map column of `cell`.
+    fn to_holders(&self, cell: BlockPos, event: &WorldEvent) -> Vec<Outgoing> {
+        self.sim
+            .players
+            .keys()
+            .filter(|&&to| self.has_column(to, cell))
+            .map(|&to| Outgoing::new(to, event.clone()))
+            .collect()
+    }
+
+    /// Removes `owner`'s cornerstone, its plot free again, takes its fixtures away and shows the
+    /// world beneath to everyone present; `part_of_move` when a claim moves it.
     pub(crate) fn take_cornerstone(
         &mut self,
         owner: AccountId,
+        part_of_move: bool,
     ) -> Option<(PlacedCornerstone, Vec<Outgoing>)> {
-        let cornerstone = self.cornerstones.remove(&owner)?;
+        let found = self.plots.of_mut(owner)?;
+        let (plot, origin) = (found.id, found.spec.origin);
+        let cornerstone = found.cornerstone.take()?;
+        let world = self.world_cells(origin);
+        let blocks = &self.content.blocks;
         let mut changes: Vec<BlockChange> = cornerstone
-            .blocks()
-            .filter_map(|(pos, block)| {
-                let now = self.block_at(pos);
-                (now != block).then_some(BlockChange { pos, block: now })
+            .shown_cells()
+            .filter(|&(pos, shown)| {
+                let index = index_in_column(origin, pos);
+                let now = index.and_then(|index| world[index as usize]);
+                cornerstone::differs(now, shown.cell(blocks))
+            })
+            .map(|(pos, _)| BlockChange {
+                pos,
+                block: self.block_at(pos),
             })
             .collect();
         changes.sort_unstable_by_key(|change| change.pos);
         let mut events = self.to_all(&WorldEvent::CornerstoneRemoved {
+            plot,
             owner,
-            volume: cornerstone.volume(),
+            part_of_move,
         });
+        // Before the cells revert: a fixture leaves air on its cell.
+        for object in cornerstone.fixture_views() {
+            if let Some((_, gone)) = self.take_object(object.id) {
+                events.extend(gone);
+            }
+        }
         if !changes.is_empty() {
             events.extend(self.to_all(&WorldEvent::BlocksChanged(changes)));
         }
@@ -3375,11 +3601,45 @@ impl Instance {
     }
 
     pub(crate) fn cornerstone_mut(&mut self, owner: AccountId) -> Option<&mut PlacedCornerstone> {
-        self.cornerstones.get_mut(&owner)
+        self.plots.of_mut(owner)?.cornerstone.as_mut()
+    }
+
+    /// The plot `owner`'s cornerstone stands on, and the slot it saves into.
+    pub(crate) fn cornerstone_plot(&self, owner: AccountId) -> Option<(EntityId, u8)> {
+        let mut plots = self.plots.iter();
+        plots.find_map(|plot| {
+            let cornerstone = plot.cornerstone.as_ref()?;
+            (cornerstone.owner() == owner).then(|| (plot.id, cornerstone.slot()))
+        })
+    }
+
+    /// Makes `owner`'s cornerstone here damageable or not and tells every player present; nothing
+    /// when none stands here or it already is.
+    pub(crate) fn set_cornerstone_damage(
+        &mut self,
+        owner: AccountId,
+        damageable: bool,
+    ) -> Vec<Outgoing> {
+        let Some(plot) = self.plots.of_mut(owner) else {
+            return Vec::new();
+        };
+        let changed = plot
+            .cornerstone
+            .as_mut()
+            .is_some_and(|cornerstone| cornerstone.set_damageable(damageable));
+        if !changed {
+            return Vec::new();
+        }
+        let event = WorldEvent::CornerstoneDamage {
+            plot: plot.id,
+            owner,
+            damageable,
+        };
+        self.to_all(&event)
     }
 
     pub(crate) fn cornerstones_mut(&mut self) -> impl Iterator<Item = &mut PlacedCornerstone> {
-        self.cornerstones.values_mut()
+        self.plots.placed_mut()
     }
 }
 

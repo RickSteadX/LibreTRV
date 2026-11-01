@@ -23,7 +23,11 @@
 //! whatever its chain. A shooter fires every Shot of its counter, after its End too (ours: troved
 //! runs no animation, so it owes no shots), each Shot's number in its hold choosing its bullet; the
 //! bullets' rate cap bounds a client's shots. A thrower fires the first Shot of its counter, a
-//! Throw, starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per throw).
+//! Throw, spending its f11 and starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per
+//! throw); from its begin until then its thrower carries its slow (`THROWN_LABEL`). A launcher
+//! runs a shooter's loop, since its authority fires each owed shot a `SetProjectileOrigin` meets
+//! as a 0xBA does (FACT `FUN_14065a7b0` → `FUN_140819d80`; f13 owes one each f6 while held,
+//! `FUN_14065af60`), and starts its f6 cooldown at each shot (FACT `FUN_140659d10`).
 //!
 //! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
@@ -47,13 +51,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
-use trove_content::tables::{
-    AbilityUse, AbilityUses, Modifier, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind,
-};
+use trove_content::tables::{AbilityUse, AbilityUses, Modifier, Thrower, UseKind};
 
 use crate::ability_entities::ShotHit;
 use crate::cooldowns::SwitchItem;
-use crate::effects::{Outcome, SpawnRequest, Via};
+use crate::effects::{Heard, Outcome, SpawnRequest, Via};
 use crate::energy::{EnergyRule, Spend};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Player};
@@ -92,9 +94,19 @@ pub(crate) const QUEUE_HELD_LIMIT: usize = 9;
 /// can run all of it).
 pub(crate) const RELEASE_ON_END: i64 = 1;
 
-/// The charges of a shooter's f19 cooldown, which has no charges field of its own (ours; no
-/// engine-run shooter has an f19 above 0 yet).
+/// The charges of a shooter's f19 cooldown or a launcher's f6, which have no charges field of
+/// their own: a launcher's 1 is the exe's (FACT `FUN_140659d10` passes 1 to `FUN_14065ca10`), a
+/// shooter's ours (no engine-run shooter has an f19 above 0 yet).
 pub(crate) const SHOOTER_CHARGES: i32 = 1;
+
+/// The label of a thrower's slow: MovementSpeed times its f10, with the item as source and
+/// flags 0x33, from its begin until its throw, end or cancel (FACT: `FUN_1407aab30` adds it,
+/// `FUN_1407a9b70` and `FUN_1407aa770` remove it by label and source; OBSERVED on the seeds and
+/// bombs, docs/research/strikes.md section 6).
+pub(crate) const THROWN_LABEL: &str = "thrown";
+
+/// The flags of a thrower's slow ([`THROWN_LABEL`]).
+const THROWN_FLAGS: i64 = 0x33;
 
 /// Whether a cooldown the interaction starts ignores stat 18: the item's tag
 /// `nocooldownreduction` decides (FACT, `FUN_14065ca10`), which the use tables do not read, so
@@ -219,7 +231,7 @@ impl Running {
 /// A running ability's use kind and its state (module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunningKind {
-    /// A 0xBA's shot loop.
+    /// A 0xBA's shot loop, or a 0x222's (module docs).
     ShotLoop {
         /// Its cost f3, spent at each shot.
         cost: i64,
@@ -227,6 +239,8 @@ pub enum RunningKind {
         shots: u32,
         /// What its bullets' hits do, from its begin.
         hit: ShotHit,
+        /// A launcher's f6, started at each shot; a shooter starts its cooldown at its begin.
+        cooldown: Option<f64>,
     },
     /// A 0x16E's cast.
     Summon {
@@ -243,19 +257,6 @@ pub enum RunningKind {
         /// What its projectile's hits do, from its begin.
         hit: ShotHit,
     },
-}
-
-impl RunningKind {
-    /// Its use component: 0xBA, 0x16E, 0x10E or 0x72.
-    #[must_use]
-    pub fn component(&self) -> u64 {
-        match self {
-            Self::ShotLoop { .. } => SHOOTER_USE,
-            Self::Summon { .. } => SUMMON_USE,
-            Self::SelfCast => SELF_CAST_USE,
-            Self::Throw { .. } => THROWER_USE,
-        }
-    }
 }
 
 /// An item RPC in the queue.
@@ -435,6 +436,8 @@ struct Begin {
 pub(crate) struct Fire {
     /// The owner's entity.
     pub(crate) owner: EntityId,
+    /// The item its interaction began with.
+    pub(crate) item: u64,
     /// Its ability's path.
     pub(crate) path: String,
     /// The draw its Shot took from the owner's [`Prediction`] at its arrival: the bullet's f7.
@@ -482,6 +485,14 @@ pub(crate) enum Handed {
         owner: EntityId,
         /// Its ability's path.
         path: String,
+    },
+    /// A begin of an item of a bar slot type, which the owner's triggers hear
+    /// ([`crate::effects::Heard::Began`]).
+    Began {
+        /// The player's entity.
+        owner: EntityId,
+        /// The item's slot type, 0x82 f0.
+        slot_type: i64,
     },
 }
 
@@ -579,13 +590,13 @@ impl<'a> Scene<'a> {
 }
 
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
-/// shooter, a 0x72 thrower, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with
-/// f9 false and, with a finder, f20 true. Not a self-cast with f9 true, since when its effects
-/// apply is UNKNOWN (note section 4.3), nor one with a finder and f20 false, whose refresh key is
-/// unread (`FUN_1406c0560` → `FUN_1406bd950`).
+/// shooter, a 0x72 thrower, a 0x222 launcher, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a
+/// 0x10E self-cast with f9 false and, with a finder, f20 true. Not a self-cast with f9 true, since
+/// when its effects apply is UNKNOWN (note section 4.3), nor one with a finder and f20 false, whose
+/// refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
-        UseKind::Shooter(_) | UseKind::Thrower(_) => true,
+        UseKind::Shooter(_) | UseKind::Thrower(_) | UseKind::Launcher(_) => true,
         UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
         UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
         UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
@@ -595,6 +606,12 @@ pub fn engine_begins(ability: &AbilityUse) -> bool {
 /// `charges` as a cooldown's.
 fn charges(charges: i64) -> i32 {
     i32::try_from(charges).unwrap_or(i32::MAX)
+}
+
+/// The cost of `throw`, f11 through `ability`'s `useCost`.
+#[allow(clippy::cast_possible_truncation)]
+fn throw_cost(ability: &AbilityUse, throw: &Thrower) -> f32 {
+    throw.cost_with(&ability.modifiers) as f32
 }
 
 /// Whether the effect `effect` passes CanApply on `holder`, which casts it (FACT `FUN_1406bbe00`,
@@ -765,7 +782,10 @@ impl Player {
                 let cost = cast.cost_with(&ability.modifiers) as f32;
                 self.energy(now).may_begin(cost, EnergyRule::NotBelowZero)
             }
-            UseKind::Thrower(_) => true,
+            UseKind::Thrower(throw) => self
+                .energy(now)
+                .may_begin(throw_cost(ability, throw), EnergyRule::AboveZero),
+            UseKind::Launcher(_) => true,
             UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => false,
         };
         // A 0x10E's CanApply, asked of its f2 before the player was borrowed (module docs).
@@ -801,6 +821,10 @@ impl Player {
             player: self.entity,
             item: begin.item,
         });
+        if let Some(slot_type) = ability.slot_type {
+            let owner = self.entity;
+            scene.handed.push(Handed::Began { owner, slot_type });
+        }
         let kind = match &ability.kind {
             UseKind::Shooter(shooter) => {
                 self.start_cooldown(scene, path, shooter.cooldown, ("", ""), SHOOTER_CHARGES);
@@ -808,6 +832,7 @@ impl Player {
                     cost: shooter.cost,
                     shots: 0,
                     hit: begin.hit,
+                    cooldown: None,
                 }
             }
             UseKind::Summon(summon) => {
@@ -845,9 +870,21 @@ impl Player {
                 }
                 RunningKind::SelfCast
             }
-            UseKind::Thrower(_) => RunningKind::Throw {
-                thrown: false,
+            UseKind::Thrower(throw) => {
+                let slow = crate::mobs::sheet::slow(throw.slow, THROWN_LABEL, THROWN_FLAGS);
+                self.set_cast(scene, begin.item, vec![slow]);
+                RunningKind::Throw {
+                    thrown: false,
+                    hit: begin.hit,
+                }
+            }
+            // It costs nothing the engine runs (`Launcher::runs_all`); its cooldown starts at each
+            // shot (module docs).
+            UseKind::Launcher(launcher) => RunningKind::ShotLoop {
+                cost: 0,
+                shots: 0,
                 hit: begin.hit,
+                cooldown: Some(f64::from(launcher.cooldown)),
             },
             UseKind::ItemEffects(_) | UseKind::Other(_) | UseKind::None => return,
         };
@@ -912,15 +949,13 @@ impl Player {
     }
 
     /// Cancels the live ability through its kind's OnCancel, sending no cancel (module docs):
-    /// its counter when one was live. An ended ability stays.
+    /// its counter when one was live, its cast modifiers or slow removed. An ended ability stays.
     fn cancel_live(&mut self, scene: &mut Scene<'_>) -> Option<i64> {
         let running = self
             .interaction_mut()
             .running
             .take_if(|running| running.is_live())?;
-        if let RunningKind::Summon { .. } = running.kind {
-            self.set_cast(scene, running.item, Vec::new());
-        }
+        self.set_cast(scene, running.item, Vec::new());
         Some(running.counter)
     }
 
@@ -981,8 +1016,10 @@ impl Player {
             scene
                 .handed
                 .push(Handed::Release(Release { owner, path, aim }));
-            self.set_cast(scene, item, Vec::new());
         }
+        // Its cast modifiers go, and a throw's slow its throw left (ours: the exe's end throws,
+        // `FUN_1407a9b20`).
+        self.set_cast(scene, item, Vec::new());
     }
 
     /// An item RPC of `counter` for the running ability (module docs); dropped when it runs none of
@@ -1008,16 +1045,27 @@ impl Player {
                     draw,
                     arrived,
                 },
-                RunningKind::ShotLoop { cost, shots, hit },
+                RunningKind::ShotLoop {
+                    cost,
+                    shots,
+                    hit,
+                    cooldown,
+                },
             ) => {
                 let shot = *shots;
                 *shots = shots.saturating_add(1);
                 #[allow(clippy::cast_precision_loss)]
                 let cost = *cost as f32;
-                let (path, hit) = (running.path.clone(), *hit);
+                let (path, hit, cooldown) = (running.path.clone(), *hit, *cooldown);
+                let item = running.item;
                 if self.spend(scene, cost, EnergyRule::AboveZero) {
+                    // A launcher's f6 starts at each shot (module docs).
+                    if let Some(duration) = cooldown {
+                        self.start_cooldown(scene, &path, duration, ("", ""), SHOOTER_CHARGES);
+                    }
                     scene.handed.push(Handed::Fire(Fire {
                         owner: self.entity,
+                        item,
                         path,
                         draw,
                         origin,
@@ -1040,11 +1088,15 @@ impl Player {
                 RunningKind::Throw { thrown, hit },
             ) if !*thrown => {
                 *thrown = true;
-                let (path, hit) = (running.path.clone(), *hit);
+                let (path, hit, item) = (running.path.clone(), *hit, running.item);
                 let abilities = scene.abilities;
                 if let Some(ability) = abilities.get(&path)
                     && let UseKind::Thrower(throw) = &ability.kind
                 {
+                    // It throws whatever the spend gave (FACT `FUN_1407a9b70` drops
+                    // `FUN_1407a9a20`'s answer), its slow taken off.
+                    self.spend(scene, throw_cost(ability, throw), EnergyRule::AboveZero);
+                    self.set_cast(scene, item, Vec::new());
                     let duration = throw.cooldown_with(&ability.modifiers);
                     let max = charges(throw.charges);
                     self.start_cooldown(scene, &path, duration, ("", ""), max);
@@ -1052,6 +1104,7 @@ impl Player {
                 let (owner, shot) = (self.entity, 0);
                 let fire = Fire {
                     owner,
+                    item,
                     path,
                     draw,
                     origin,
@@ -1190,7 +1243,7 @@ impl Player {
     }
 
     /// Drops the interaction (a class switch, a world change; module docs): the live ability's
-    /// cast modifiers removed, the queue cleared, no cancel sent, and the items it began
+    /// cast modifiers or slow removed, the queue cleared, no cancel sent, and the items it began
     /// forgotten. What it changed of the stats.
     pub(crate) fn drop_interaction(&mut self) -> StatChange {
         let interaction = self.interaction_mut();
@@ -1199,10 +1252,7 @@ impl Player {
         let running = interaction.running.take();
         match running {
             Some(Running {
-                item,
-                ended: false,
-                kind: RunningKind::Summon { .. },
-                ..
+                item, ended: false, ..
             }) => self.stats.set(Source::Cast(item), Vec::new()),
             _ => StatChange {
                 size: self.stats.modifiers().len(),
@@ -1305,7 +1355,7 @@ impl Instance {
         else {
             return Vec::new();
         };
-        let targets = crate::ability_entities::finder::find(self, owner, finder, now);
+        let targets = crate::ability_entities::finder::find(&mut self.sim, owner, finder, now);
         let mut events = Vec::new();
         for &target in &targets {
             for effect in &cast.effects {
@@ -1347,8 +1397,9 @@ impl Instance {
 
     /// Hands off what one player's part recorded at `now`, in the order it recorded it (module
     /// docs): each shot it let through fires its bullet ([`Instance::fire`], which may fire none),
-    /// each release summons ([`Instance::summon`]), and each cast puts its effects on its finder's
-    /// targets ([`Instance::cast`]). What they tell, in order.
+    /// each release summons ([`Instance::summon`]), each cast puts its effects on its finder's
+    /// targets ([`Instance::cast`]), and each begin's slot type goes to the owner's triggers. What
+    /// they tell, in order.
     fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for handed in handed {
@@ -1356,6 +1407,9 @@ impl Instance {
                 Handed::Fire(fire) => events.extend(self.fire(fire, now)),
                 Handed::Release(release) => events.extend(self.summon(release, now)),
                 Handed::Cast { owner, path } => events.extend(self.cast(owner, &path, now)),
+                Handed::Began { owner, slot_type } => {
+                    self.sim.hear(owner, Heard::Began(slot_type));
+                }
             }
         }
         events
@@ -1689,11 +1743,11 @@ impl Registry {
     }
 
     /// What `session`'s player wears from now on, `worn`: each item's id and the path of its
-    /// 0x12A ability, as troved reads them off its bar (docs/abilities-plan.md step 8); an entry of
-    /// another use is not kept. The effects the items that left the list put on end with their
-    /// removals, and the new items' go on at `now` (a dead player's at its respawn;
-    /// `Instance::put_on_worn`); a respawn puts them all on again. What that tells every player
-    /// of its world; nothing for a player in no world.
+    /// 0x12A ability, as troved reads them off its bar (docs/abilities-plan.md step 8) and its
+    /// class gems ([`Registry::class_gems`]); an entry of another use is not kept. The effects the
+    /// items that left the list put on end with their removals, and the new items' go on at `now`
+    /// (a dead player's at its respawn; `Instance::put_on_worn`); a respawn puts them all on
+    /// again. What that tells every player of its world; nothing for a player in no world.
     pub fn wear(
         &mut self,
         session: SessionId,
@@ -1707,15 +1761,16 @@ impl Registry {
 }
 
 /// An ability's own cooldown as a class switch starts it: a 0xBA's f19, a 0x16E's f10, a 0x10E's
-/// f3 and a 0x72's f16 through their `cooldown` (INFERRED for the 0x72 from its throw's f16,
-/// `FUN_1407a9b70`); 0, so 4 s, for another use, whose own is not read (ours); none without a use,
-/// which the switch skips (FACT, `FUN_1406479d0`).
+/// f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6 (INFERRED for the 0x72 and the 0x222
+/// from what their uses start, `FUN_1407a9b70`, `FUN_140659d10`); 0, so 4 s, for another use, whose
+/// own is not read (ours); none without a use, which the switch skips (FACT, `FUN_1406479d0`).
 fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
     match &ability.kind {
         UseKind::Shooter(shooter) => Some(shooter.cooldown),
         UseKind::Summon(summon) => Some(summon.cooldown),
         UseKind::SelfCast(cast) => Some(cast.cooldown_with(&ability.modifiers)),
         UseKind::Thrower(throw) => Some(throw.cooldown_with(&ability.modifiers)),
+        UseKind::Launcher(launcher) => Some(f64::from(launcher.cooldown)),
         UseKind::ItemEffects(_) | UseKind::Other(_) => Some(0.0),
         UseKind::None => None,
     }

@@ -3,17 +3,23 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Instant;
 
-use trove_store::{AccountId, Store, WorldId};
+use serde_json::json;
+use trove_store::{AccountId, ProfileMeta, Store, WorldId};
 use trove_world::{
-    Block, BlockId, BlockPos, ClassId, CornerstoneGeometry, PlayerSeed, SessionId, WorldError,
-    WorldEvent, voxels,
+    Block, BlockId, BlockPos, ClassId, FlushPolicy, PlayerSeed, SessionId, WorldError, WorldEvent,
+    voxels,
 };
 
-use crate::common::{GLASS, Harness, RED, STONE, SURFACE, content, joined_entity, to};
+use crate::common::{EAST, GLASS, Harness, RED, STONE, SURFACE, WEST, content, joined_entity, to};
 
 fn open(path: &Path) -> Harness {
     Harness::with_store(Store::open(path).unwrap())
+}
+
+fn plotted(path: &Path) -> Harness {
+    Harness::with_plots(Store::open(path).unwrap())
 }
 
 fn glyph_account(store: &mut Store, n: u32) -> AccountId {
@@ -29,13 +35,6 @@ fn glyph_account(store: &mut Store, n: u32) -> AccountId {
 fn edits_cornerstones_and_classes_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("troved.db");
-    let east = BlockPos::new(60, SURFACE, 60);
-    let west = BlockPos::new(-100, SURFACE, -100);
-    let geometry = CornerstoneGeometry::default();
-    let (east_volume, west_volume) = (
-        geometry.volume_at(east).unwrap(),
-        geometry.volume_at(west).unwrap(),
-    );
     let world_edits = [
         (BlockPos::new(40, SURFACE + 1, 0), RED),
         (BlockPos::new(-40, SURFACE, 7), Block::Air),
@@ -48,7 +47,7 @@ fn edits_cornerstones_and_classes_survive_a_restart() {
     let unsaved_build = (BlockPos::new(63, SURFACE + 1, 63), GLASS);
     let hub;
     {
-        let mut t = open(&path);
+        let mut t = plotted(&path);
         hub = t.hub;
         let (alice, bob) = (t.account("Alice"), t.account("Bob"));
         t.join(1, alice);
@@ -59,9 +58,7 @@ fn edits_cornerstones_and_classes_survive_a_restart() {
         t.registry
             .switch_class(&mut t.store, SessionId(1), ClassId(12))
             .unwrap();
-        t.registry
-            .place_cornerstone(&mut t.store, SessionId(1), east)
-            .unwrap();
+        t.place(1, EAST).unwrap();
         for (pos, block) in saved_build {
             t.edit(1, pos, block).unwrap();
         }
@@ -71,10 +68,10 @@ fn edits_cornerstones_and_classes_survive_a_restart() {
                 .unwrap(),
             1
         );
-        // Built after the explicit save: saved on leave.
+        // Built after the explicit save: saved on leave, over the claim's revision.
         t.edit(1, unsaved_build.0, unsaved_build.1).unwrap();
         let departure = t.registry.leave(&mut t.store, SessionId(1)).unwrap();
-        assert_eq!(departure.saved.unwrap().cornerstone_revision, Some(2));
+        assert_eq!(departure.saved.unwrap().cornerstone_revision, Some(1));
         // Bob stays until shutdown.
         let report = t.registry.flush_all(&mut t.store).unwrap();
         assert_eq!(
@@ -84,7 +81,7 @@ fn edits_cornerstones_and_classes_survive_a_restart() {
     }
 
     // Restart: a new store connection and a new registry over the same file.
-    let mut t = open(&path);
+    let mut t = plotted(&path);
     assert_eq!(t.hub, hub, "the hub is reused, not created again");
     assert_eq!(t.store.worlds().list().unwrap().len(), 1);
     assert_eq!(t.hub().protected_areas().len(), 1);
@@ -111,21 +108,14 @@ fn edits_cornerstones_and_classes_survive_a_restart() {
         }
     ));
     let _ = joined_entity(&joined, 5);
-    let placed = t
-        .registry
-        .place_cornerstone(&mut t.store, SessionId(5), west)
-        .unwrap();
+    let placed = t.place(5, WEST).unwrap();
     assert_eq!(
         (placed.revision, placed.restored, placed.dropped),
-        (Some(2), 3, 0)
+        (Some(1), 3, 0)
     );
     let shift = |pos: BlockPos| {
-        let (a, b) = (east_volume.min(), west_volume.min());
-        BlockPos::new(
-            pos.x - a[0] + b[0],
-            pos.y - a[1] + b[1],
-            pos.z - a[2] + b[2],
-        )
+        let (a, b) = (EAST, WEST);
+        BlockPos::new(pos.x - a[0] + b[0], pos.y, pos.z - a[1] + b[1])
     };
     for (pos, block) in saved_build.into_iter().chain([unsaved_build]) {
         assert_eq!(t.hub().block_at(shift(pos)), block, "{pos}");
@@ -133,20 +123,71 @@ fn edits_cornerstones_and_classes_survive_a_restart() {
 }
 
 #[test]
+fn the_timer_saves_a_standing_cornerstone_and_each_claim_makes_one_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let cell = |origin: [i32; 2]| BlockPos::new(origin[0] + 5, SURFACE + 1, origin[1] + 5);
+    let saved = |t: &mut Harness, at| {
+        let report = t.registry.flush_due(&mut t.store, at).unwrap();
+        report.cornerstones_saved
+    };
+    {
+        let mut t = plotted(&path);
+        let alice = t.account("Alice");
+        t.join(1, alice);
+        for (claims, origin) in [EAST, WEST, EAST].into_iter().enumerate() {
+            t.place(1, origin).unwrap();
+            for block in [RED, GLASS] {
+                t.edit(1, cell(origin), block).unwrap();
+                let now = Instant::now();
+                assert_eq!(saved(&mut t, now), 0);
+                assert_eq!(saved(&mut t, now + FlushPolicy::default().delay), 1);
+            }
+            let revisions = t.store.cornerstones().revisions(alice).unwrap();
+            assert_eq!(revisions.len(), claims + 1);
+        }
+        // Then the server stops with no leave and no flush, as in a crash.
+    }
+    let mut t = plotted(&path);
+    let alice = glyph_account(&mut t.store, 1);
+    t.join(1, alice);
+    assert_eq!(t.place(1, WEST).unwrap().revision, Some(3));
+    assert_eq!(t.hub().block_at(cell(WEST)), GLASS);
+
+    // With slot 1 selected, a claim places that slot's build, none yet, and saves into it.
+    t.registry
+        .remove_cornerstone(&mut t.store, SessionId(1))
+        .unwrap();
+    let extra = Some(json!({ "cornerstone": { "slot": 1 } }));
+    let meta = ProfileMeta {
+        active_class_id: None,
+        extra,
+    };
+    t.store
+        .profile()
+        .upsert_profile_meta_local(alice, &meta)
+        .unwrap();
+    assert_eq!(t.place(1, EAST).unwrap().restored, 0);
+    t.edit(1, cell(EAST), RED).unwrap();
+    let departure = t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    assert_eq!(departure.saved.unwrap().cornerstone_revision, Some(4));
+    let latest = |t: &mut Harness, slot| t.store.cornerstones().latest(alice, slot).unwrap();
+    assert_eq!(latest(&mut t, 0).unwrap().revision, 3);
+    assert_eq!(latest(&mut t, 1).unwrap().revision, 4);
+}
+
+#[test]
 fn flush_all_saves_placed_cornerstones_and_unsaved_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("troved.db");
-    let anchor = BlockPos::new(-60, SURFACE, 60);
-    let inside = BlockPos::new(anchor.x + 1, SURFACE + 3, anchor.z + 1);
+    let inside = BlockPos::new(EAST[0] + 1, SURFACE + 3, EAST[1] + 1);
     let outside = BlockPos::new(120, SURFACE + 1, 120);
     {
-        let mut t = open(&path);
+        let mut t = plotted(&path);
         let alice = t.account("Alice");
         t.join(1, alice);
         t.edit(1, outside, RED).unwrap();
-        t.registry
-            .place_cornerstone(&mut t.store, SessionId(1), anchor)
-            .unwrap();
+        t.place(1, EAST).unwrap();
         t.edit(1, inside, GLASS).unwrap();
         assert_eq!(t.hub().unsaved_cells(), 1);
         // Shutdown with Alice still in the world.
@@ -160,14 +201,11 @@ fn flush_all_saves_placed_cornerstones_and_unsaved_edits() {
             trove_world::FlushReport::default()
         );
     }
-    let mut t = open(&path);
+    let mut t = plotted(&path);
     assert_eq!(t.hub().block_at(outside), RED);
     let alice = glyph_account(&mut t.store, 1);
     t.join(1, alice);
-    let placed = t
-        .registry
-        .place_cornerstone(&mut t.store, SessionId(1), anchor)
-        .unwrap();
+    let placed = t.place(1, EAST).unwrap();
     assert_eq!(placed.revision, Some(1));
     assert_eq!(t.hub().block_at(inside), GLASS);
 }

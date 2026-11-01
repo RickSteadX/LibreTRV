@@ -1,55 +1,70 @@
 # Where the mobs live: each biome's open-ground mobs, its dungeons' boss and mobs, and the dungeons'
 # props. Names are mobs.yaml's. Each value's source is the comment beside it: OBSERVED, FACT or
-# ours. Order matters: the spawner draws by index.
+# ours. Order matters: the spawner draws by index. `lots` is the share of a biome's map columns
+# that are cornerstone lots (trove_world::adventure::lots), counted per biome in the goldens'
+# adventure worlds; `starting_lots` the starting zones'.
+starting_lots: 0.092   # OBSERVED: 60 of the 654 map columns of the goldens' 5 starting zones
 biomes:
   sea:
     open_ground: []                                  # ours
     boss: boss_highlands                             # ours
     dungeon_mob: spider                              # ours
+    lots: 0.0                                        # ours: the sea around the land
   highlands:
     open_ground: [spider, mushroom, fae, skeleton]   # OBSERVED: S1's Medieval Highlands
     boss: boss_highlands                             # ours
     dungeon_mob: spider                              # ours
+    lots: 0.016                                      # OBSERVED: 47 of 2,971 map columns
   peaceful:
     open_ground: [ladybug, mushroom, bee]            # ours
     boss: boss_peaceful                              # ours
     dungeon_mob: spider                              # ours
+    lots: 0.024                                      # OBSERVED: 3 of 124 map columns, outside the start
   undead:
     open_ground: [skeleton, skeleton_knight, skeleton_noble]   # ours
     boss: boss_undead                                # ours
     dungeon_mob: spider                              # ours
+    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
   fae:
     open_ground: [wildfae, wildfae_fighter, fae_spider]        # ours
     boss: boss_fae                                   # ours
     dungeon_mob: fae                                 # ours
+    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
   frontier:
     open_ground: [scarab, spider]                    # ours
     boss: boss_frontier                              # ours
     dungeon_mob: spider                              # ours
+    lots: 0.011                                      # OBSERVED: 11 of 1,002 map columns
   tundra:
     open_ground: [frostfae, icebeetle, tundra_bee]   # ours
     boss: boss_tundra                                # ours
     dungeon_mob: spider                              # ours
+    lots: 0.011                                      # OBSERVED: 2 of 186 map columns
   candy:
     open_ground: [candy_beetle, candy_bee]           # ours
     boss: boss_candy                                 # ours
     dungeon_mob: spider                              # ours
+    lots: 0.009                                      # OBSERVED: 7 of 743 map columns
   dragon:
     open_ground: [lava_skeleton, firebug]            # ours
     boss: boss_dragon                                # ours
     dungeon_mob: spider                              # ours
+    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
   radiant:
     open_ground: [radiant_fae, crystal_spider]       # ours
     boss: boss_radiant                               # ours
     dungeon_mob: spider                              # ours
+    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
   dino:
     open_ground: [trog, jade_beetle]                 # ours
     boss: boss_dino                                  # ours
     dungeon_mob: spider                              # ours
+    lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
   giantlands:
     open_ground: [viking_skeleton, trog]             # ours
     boss: boss_giantlands                            # ours
     dungeon_mob: spider                              # ours
+    lots: 0.0                                        # OBSERVED: no cornerstones layer, none of 121
 props:
   chest: gameplay/chest_quest_standard_small         # OBSERVED: the chest S1's cleared lair left
   chest_per_hit: 1                                   # OBSERVED: S1's chest lost 1 a hit

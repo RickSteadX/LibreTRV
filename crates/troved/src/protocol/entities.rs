@@ -233,6 +233,40 @@ pub fn object_spawn(
     }
 }
 
+/// The bounds component: f0 the box's size (FACT `FUN_140569a10`).
+const BOUNDS_COMPONENT: u64 = 0x2a;
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x2E {4: scale}, 0x0A {4: {1: radius, 2: height}}, 0x2A
+/// {0: bounds}>}`: what a scale by health changed of the entity's drawn size, each part it has
+/// (OBSERVED: every plant's growth, 56 of 56, in the chloromancer golden of 2026-10-31; the
+/// capsule's f1 and f2 alone).
+#[must_use]
+pub fn scale_update(
+    entity: u64,
+    scale: f32,
+    capsule: Option<[f32; 2]>,
+    bounds: Option<[f32; 3]>,
+) -> RawMessage {
+    let mut run = UpdateBuilder::new();
+    let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    transform.set(4, Val::F32(scale)).expect(IN_SCHEMA);
+    run.push_delta(&transform);
+    if let Some([radius, height]) = capsule {
+        let shape = Obj::new()
+            .with(1, Val::F32(radius))
+            .with(2, Val::F32(height));
+        let mut body = Delta::new(wires::RIGID_BODY).expect(IN_SCHEMA);
+        body.set(4, Val::Obj(shape)).expect(IN_SCHEMA);
+        run.push_delta(&body);
+    }
+    if let Some(bounds) = bounds {
+        let mut size = Delta::new(BOUNDS_COMPONENT).expect(IN_SCHEMA);
+        size.set(0, Val::Floats(bounds.to_vec())).expect(IN_SCHEMA);
+        run.push_delta(&size);
+    }
+    entity_update(entity, &[run.bytes()])
+}
+
 /// `WORLD_ENTITY_UPDATE {0: entity id, 1: activation}`: what followed 77 of S1's 97 mob births
 /// about 40 ms later ([`ACTIVATION_DELAY`]), the components 0x58, 0x26, 0x0E and 0x76 that make the
 /// mob active (OBSERVED, s7-spawn-and-chat section 4.1).
@@ -559,13 +593,15 @@ pub const CONVEYANCE_HIDE_REASON: i64 = 1;
 
 /// The conveyance kind a collectable slot of `SetClientMounted` stands for: slot 12 (`Mount`) is
 /// kind 0, slot 22 (`Cart`, the magrider) kind 1, slot 13 (`Wings`) kind 2 (OBSERVED pairs,
-/// s7-net-events section 8). `None` for a slot S1 did not show (boats and sails among them).
+/// s7-net-events section 8), slot 14 (`Boat`) kind 3 (FACT: the enum's `Boat`, and `EquipBoat`
+/// binds slot 14; no golden shows a boat). `None` for another slot (the sail's among them).
 #[must_use]
 pub fn conveyance_kind(slot: i64) -> Option<i64> {
     match slot {
         12 => Some(0),
         22 => Some(1),
         WINGS_SLOT => Some(WINGS_KIND),
+        14 => Some(3),
         _ => None,
     }
 }
@@ -579,12 +615,22 @@ const EQUIPMENT_SLOTS: u64 = 53;
 /// conveyance, never in the rider's own (OBSERVED, s7-net-events section 8).
 #[must_use]
 pub fn conveyance_component(kind: i64, slot: Option<i64>) -> Vec<u8> {
+    framed(&conveyance(kind, slot))
+}
+
+/// [`conveyance_component`]'s body, unframed, for an update that frames it with other changes.
+#[must_use]
+pub fn conveyance_body(kind: i64, slot: Option<i64>) -> Vec<u8> {
+    conveyance(kind, slot).encode()
+}
+
+fn conveyance(kind: i64, slot: Option<i64>) -> Body {
     let mut mount = Body::new(wires::CONVEYANCE).expect(IN_SCHEMA);
     if let Some(slot) = slot {
         mount.set(1, Val::Int(slot)).expect(IN_SCHEMA);
     }
     mount.set(2, Val::Int(kind)).expect(IN_SCHEMA);
-    framed(&mount)
+    mount
 }
 
 /// A delta of the equipment component setting the hide mask, the OR of the active
@@ -1026,6 +1072,42 @@ pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
             .push_delta(&behaviour(6, &[2, 6])),
         MobState::Dead => run.push(&brain(0, None)).push_delta(&behaviour(4, &[2])),
     };
+    entity_update(entity, &[run.bytes()])
+}
+
+/// A turret's idle state `idleimmobilehostile`, by its key in 0x76's map (FACT, the turret's
+/// states, `FUN_14074f4a0`).
+pub const TURRET_IDLE: u64 = 1;
+
+/// A turret's attack state `shootattackimmobile`, by its key (FACT, as [`TURRET_IDLE`]).
+pub const TURRET_SHOOT: u64 = 2;
+
+/// `WORLD_ENTITY_UPDATE {0: minion, 1: ...}` of a turret minion's target (OBSERVED, the plants of
+/// the chloromancer golden of 2026-10-31): 0x56 f8 the target and f18 whether it has one, then
+/// 0x76 in its state, [`TURRET_SHOOT`] with one, else [`TURRET_IDLE`].
+#[must_use]
+pub fn minion_target(entity: u64, target: Option<u64>) -> RawMessage {
+    let state = if target.is_some() {
+        TURRET_SHOOT
+    } else {
+        TURRET_IDLE
+    };
+    let mut run = UpdateBuilder::new();
+    run.push(&brain(target.unwrap_or(0), Some(target.is_some())))
+        .push_delta(&behaviour(state.cast_signed(), &[]));
+    entity_update(entity, &[run.bytes()])
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x2E {6: facing}>}`: a turn of what stands, beside its
+/// `SetRotationLocal` (OBSERVED, the plants of the chloromancer golden of 2026-10-31).
+#[must_use]
+pub fn facing_update(entity: u64, yaw: f32) -> RawMessage {
+    let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    transform
+        .set(6, Val::Floats(yaw_quaternion(yaw).to_vec()))
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&transform);
     entity_update(entity, &[run.bytes()])
 }
 

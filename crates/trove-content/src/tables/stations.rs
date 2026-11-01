@@ -1,0 +1,253 @@
+//! The crafting stations and the professions (crafting design section 1).
+//!
+//! FACT, the 103-457 exe: a station is an entity with the crafting station component 0x98 (field
+//! 2, the profession whose tiers it lists, −1 for none) and the crafting component 0x7A, whose
+//! field 14 lists its categories `{0 name, 1 recipe ids}` and field 16 holds its
+//! `KFeaturedCraftingType`: a station with a profession whose field 16 is 0 lists that
+//! profession's tiers, any other its own categories (`FUN_140758490`). The client checks the
+//! station's interaction requirement, component 0x1DE, before the player may use it
+//! (`FUN_140759cb0`). The seven professions load from `prefabs/professions/{name}`, each with
+//! tiers of a required skill and recipe ids (`FUN_140815940`).
+//!
+//! OBSERVED, the 103-457 install: 214 prefabs carry 0x98, all with 0x7A, 0x98's fields in its
+//! second section; two vendors carry a 0x7A with no categories, which is no station. A profession
+//! file's root field 0 lists its tiers `{0 name key, 1 skill, 2 recipe ids}`, the skill a zigzag
+//! int as the format's ints are (INFERRED).
+
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+use super::catalog::{int, objects, strings, text};
+use super::enums::profession;
+use super::recipes::merged;
+use crate::binfab::{self, Entity};
+use crate::{Error, Install};
+
+/// The crafting station component.
+pub const STATION_COMPONENT: u64 = 0x98;
+
+/// The crafting component: a station's categories, a player's crafting state.
+pub const CRAFTING_COMPONENT: u64 = 0x7A;
+
+/// The interaction requirement component.
+pub const INTERACTION_REQUIREMENT_COMPONENT: u64 = 0x1DE;
+
+/// The folder of the profession files.
+pub const PROFESSION_DIR: &str = "prefabs/professions";
+
+/// A station's category: 0x7A field 14's entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Category {
+    /// Field 0: its name key.
+    pub name: String,
+    /// Field 1: its recipe ids, as written.
+    pub recipes: Vec<String>,
+}
+
+/// A crafting station (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Station {
+    /// 0x98 field 2, [`profession`]: the profession whose tiers it lists; −1 for none, and
+    /// without 0x98.
+    pub profession: i64,
+    /// 0x7A field 14: its categories.
+    pub categories: Vec<Category>,
+    /// 0x7A field 16: its `KFeaturedCraftingType` (−1 None, 0 MostRecent, 1 AllCurrent).
+    pub featured: i64,
+    /// Its interaction requirement, component 0x1DE's body as written; empty without one.
+    pub requirement: Vec<u8>,
+}
+
+impl Station {
+    /// The station an entity is from its own components (an install prefab, or a spawn that
+    /// carries them inline): one with 0x98, or with a 0x7A that lists categories; `None` for any
+    /// other, a vendor's empty 0x7A among them.
+    #[must_use]
+    pub fn of<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<Self> {
+        let station = entity.component(STATION_COMPONENT);
+        let crafting = merged(entity.component(CRAFTING_COMPONENT).unwrap_or_default());
+        let category = |object| Category {
+            name: text(object, 0),
+            recipes: strings(object, 1),
+        };
+        let categories: Vec<Category> = objects(&crafting, 14).map(category).collect();
+        if station.is_none() && categories.is_empty() {
+            return None;
+        }
+        let station = merged(station.unwrap_or_default());
+        Some(Self {
+            profession: int(&station, 2).unwrap_or(profession::NONE),
+            categories,
+            featured: int(&crafting, 16).unwrap_or_default(),
+            requirement: entity
+                .component(INTERACTION_REQUIREMENT_COMPONENT)
+                .unwrap_or_default()
+                .to_vec(),
+        })
+    }
+
+    /// Whether it lists its profession's tiers rather than its own categories.
+    #[must_use]
+    pub fn lists_tiers(&self) -> bool {
+        self.profession != profession::NONE && self.featured == 0
+    }
+
+    /// Whether one of its categories lists `recipe` (ASCII case ignored).
+    #[must_use]
+    pub fn lists(&self, recipe: &str) -> bool {
+        self.categories
+            .iter()
+            .flat_map(|category| &category.recipes)
+            .any(|id| id.eq_ignore_ascii_case(recipe))
+    }
+}
+
+/// The stations of the install by prefab path (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct StationBook {
+    /// The stations by lower-cased path, relative to `prefabs/` without extension.
+    stations: BTreeMap<String, Station>,
+}
+
+impl StationBook {
+    /// Reads every entity prefab under `prefabs/` that is a station ([`Station::of`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when an archive entry cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        let mut stations = BTreeMap::new();
+        for (entry, data) in install.scan(install.entries("prefabs/**.binfab")?) {
+            let data = data?;
+            let path = entry.path().strip_prefix("prefabs/");
+            let Some(path) = path.and_then(|path| path.strip_suffix(".binfab")) else {
+                continue;
+            };
+            let station = binfab::parse_entity(&data)
+                .ok()
+                .and_then(|e| Station::of(&e));
+            if let Some(station) = station {
+                stations.insert(path.to_ascii_lowercase(), station);
+            }
+        }
+        Ok(Self { stations })
+    }
+
+    /// A book of these stations by path, relative to `prefabs/` without extension.
+    #[must_use]
+    pub fn from_stations(stations: impl IntoIterator<Item = (String, Station)>) -> Self {
+        let stations = stations
+            .into_iter()
+            .map(|(path, station)| (path.to_ascii_lowercase(), station))
+            .collect();
+        Self { stations }
+    }
+
+    /// The station at `path`, relative to `prefabs/` without extension (ASCII case ignored).
+    #[must_use]
+    pub fn get(&self, path: &str) -> Option<&Station> {
+        self.stations.get(&path.to_ascii_lowercase())
+    }
+
+    /// Number of stations.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.stations.len()
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.stations.is_empty()
+    }
+}
+
+/// A profession's tier.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProfessionTier {
+    /// Field 0: its name key.
+    pub name: String,
+    /// Field 1: the skill it needs.
+    pub skill: i64,
+    /// Field 2: its recipe ids.
+    pub recipes: Vec<String>,
+}
+
+/// The professions' tiers (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Professions {
+    /// Each profession's tiers, by [`profession`] value from 0.
+    tiers: Vec<Vec<ProfessionTier>>,
+    /// The profession and tier of each recipe a tier lists, by lower-cased id.
+    by_recipe: BTreeMap<String, (usize, usize)>,
+}
+
+impl Professions {
+    /// Reads the file of each [`profession`] from [`PROFESSION_DIR`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when a file is missing or cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        let names = profession::ALL.iter().filter(|(value, _)| *value >= 0);
+        let tiers = names
+            .map(|(_, name)| {
+                let path = format!("{PROFESSION_DIR}/{}.binfab", name.to_ascii_lowercase());
+                let data = install.read(&path)?;
+                let doc = binfab::parse_sections(&data);
+                Ok(doc.root().map(read_tiers).unwrap_or_default())
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(Self::from_tiers(tiers))
+    }
+
+    /// These tiers, by [`profession`] value from 0; a recipe two tiers list is the first's.
+    #[must_use]
+    pub fn from_tiers(tiers: Vec<Vec<ProfessionTier>>) -> Self {
+        let mut by_recipe = BTreeMap::new();
+        for (at, profession) in tiers.iter().enumerate() {
+            for (level, tier) in profession.iter().enumerate() {
+                for id in &tier.recipes {
+                    by_recipe
+                        .entry(id.to_ascii_lowercase())
+                        .or_insert((at, level));
+                }
+            }
+        }
+        Self { tiers, by_recipe }
+    }
+
+    /// The level of a player of skill `skill` in `profession`: the tiers it reached (INFERRED: the
+    /// client calls a profession requirement's value a level, "{1} level {2}+", and each such
+    /// value of the install is within its profession's tiers).
+    #[must_use]
+    pub fn level(&self, profession: i64, skill: u32) -> usize {
+        let tiers = usize::try_from(profession)
+            .ok()
+            .and_then(|at| self.tiers.get(at));
+        tiers.map_or(0, |tiers| {
+            tiers
+                .iter()
+                .filter(|tier| tier.skill <= i64::from(skill))
+                .count()
+        })
+    }
+
+    /// The profession and tier that list `recipe` (ASCII case ignored), if one does.
+    #[must_use]
+    pub fn of(&self, recipe: &str) -> Option<(i64, &ProfessionTier)> {
+        let &(at, level) = self.by_recipe.get(&recipe.to_ascii_lowercase())?;
+        Some((i64::try_from(at).ok()?, self.tiers.get(at)?.get(level)?))
+    }
+}
+
+fn read_tiers(root: &binfab::Object<'_>) -> Vec<ProfessionTier> {
+    objects(root, 0)
+        .map(|tier| ProfessionTier {
+            name: text(tier, 0),
+            skill: int(tier, 1).unwrap_or_default(),
+            recipes: strings(tier, 2),
+        })
+        .collect()
+}

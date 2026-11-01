@@ -26,6 +26,9 @@ pub trait TerrainGenerator: Send + Sync {
     /// Where players appear when they join.
     fn spawn(&self) -> Position;
 
+    /// The palette block its ground is solid as.
+    fn ground(&self) -> Block;
+
     /// The map columns the terrain is made of, when it is made of them
     /// ([`crate::ColumnTerrain`]): the cells the client is shown and the columns it is sent
     /// ([`crate::Instance::cell_at`], [`crate::Instance::column`]). `None` for other terrain.
@@ -126,6 +129,10 @@ impl TerrainGenerator for FlatTerrain {
                 return Block::Palette(self.plaza);
             }
         }
+        Block::Palette(self.ground)
+    }
+
+    fn ground(&self) -> Block {
         Block::Palette(self.ground)
     }
 

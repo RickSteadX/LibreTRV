@@ -318,6 +318,27 @@ pub struct Wear {
     pub max_worn_blocks: usize,
 }
 
+/// Crafting at a station (tuning.yaml's `crafting`, [`crate::crafting`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crafting {
+    pub station_reach: f32,
+}
+
+/// A cornerstone's claim (tuning.yaml's `cornerstones`, crate::cornerstone).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cornerstones {
+    #[serde(rename = "layer_step_ms", deserialize_with = "millis")]
+    pub layer_step: Duration,
+    #[serde(rename = "ready_after_ms", deserialize_with = "millis")]
+    pub ready_after: Duration,
+    #[serde(rename = "light_step_ms", deserialize_with = "millis")]
+    pub light_step: Duration,
+}
+
 /// tuning.yaml, read and checked ([`Data::tuning`]).
 #[allow(missing_docs)] // tuning.yaml's sections
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -338,6 +359,8 @@ pub struct Tuning {
     pub xp: Xp,
     pub gear: Gear,
     pub wear: Wear,
+    pub crafting: Crafting,
+    pub cornerstones: Cornerstones,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -356,6 +379,8 @@ pub struct Data {
     pub(crate) mob_health: u32,
     birth_stats: BTreeMap<u64, f32>,
     biomes: BTreeMap<Biome, BiomeMobs>,
+    lots: BTreeMap<Biome, f64>,
+    starting_lots: f64,
     props: Props,
     boss_moves: BossMoves,
     tuning: Tuning,
@@ -398,6 +423,7 @@ struct Row {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BiomesFile {
+    starting_lots: f64,
     #[serde(deserialize_with = "unique")]
     biomes: BTreeMap<String, BiomeRow>,
     props: Props,
@@ -409,6 +435,7 @@ struct BiomeRow {
     open_ground: Vec<String>,
     boss: String,
     dungeon_mob: String,
+    lots: f64,
 }
 
 const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
@@ -465,6 +492,7 @@ impl Data {
         };
         let mut rows = biomes.biomes;
         let mut by_biome = BTreeMap::new();
+        let mut lots = BTreeMap::new();
         for biome in Biome::ALL {
             let row = rows
                 .remove(biome.name())
@@ -475,6 +503,7 @@ impl Data {
                 dungeon_mob: find(&row.dungeon_mob)?,
             };
             by_biome.insert(biome, mobs);
+            lots.insert(biome, row.lots);
         }
         if let Some(name) = rows.keys().next() {
             return Err(DataError(format!("biomes.yaml: {name} is not a biome")));
@@ -488,6 +517,8 @@ impl Data {
             mob_health: defaults.health,
             birth_stats: defaults.birth_stats,
             biomes: by_biome,
+            lots,
+            starting_lots: biomes.starting_lots,
             props: biomes.props,
             boss_moves: mobs.boss_moves,
             tuning,
@@ -499,7 +530,8 @@ impl Data {
     /// The first problem: a mob name `!spawn` could not take or that comes twice, a number not
     /// above 0, a birth stat the client lacks or that is the health, a player's base stat the
     /// client lacks, a walk speed that is not the chase speed times the walking slow, an aggro
-    /// that reaches past the spawn's clear ground, no `!spawn` offset, or no chest rarity.
+    /// that reaches past the spawn's clear ground, no `!spawn` offset, no chest rarity, or a lots
+    /// share out of 0 to 1.
     fn check(&self) -> Result<(), DataError> {
         let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         for (index, mob) in self.mobs.iter().enumerate() {
@@ -552,6 +584,19 @@ impl Data {
         }
         let chest_per_hit = f64::from(self.props.chest_per_hit);
         above_zero("biomes.yaml", "props.chest_per_hit", chest_per_hit)?;
+        let shares = self
+            .lots
+            .iter()
+            .map(|(biome, &share)| (biome.name(), share));
+        let start = std::iter::once(("starting", self.starting_lots));
+        if let Some((name, _)) = start
+            .chain(shares)
+            .find(|(_, share)| !(0.0..=1.0).contains(share))
+        {
+            return Err(DataError(format!(
+                "biomes.yaml: {name} lots is not a share"
+            )));
+        }
         let empty = [
             ("admin_spawn.offsets", tuning.admin_spawn.offsets.is_empty()),
             ("chest_rarity", tuning.chest_rarity.is_empty()),
@@ -602,6 +647,18 @@ impl Data {
     #[must_use]
     pub fn biome(&self, biome: Biome) -> &BiomeMobs {
         &self.biomes[&biome]
+    }
+
+    /// The share of `biome`'s map columns that are cornerstone lots.
+    #[must_use]
+    pub fn lots(&self, biome: Biome) -> f64 {
+        self.lots[&biome]
+    }
+
+    /// The share of the starting zones' map columns that are cornerstone lots.
+    #[must_use]
+    pub fn starting_lots(&self) -> f64 {
+        self.starting_lots
     }
 
     /// The prefab of a dungeon's prop.

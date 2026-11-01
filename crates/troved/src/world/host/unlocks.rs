@@ -1,0 +1,300 @@
+//! A player's unlocks (crafting design sections 4 and 5): a recipe item it learns, and what a
+//! craft's results grant beyond items.
+//!
+//! A recipe item's `Consume` names the item (`crate::world::game` takes both forms;
+//! [`WorldHost::consume_item`]). When the item teaches recipes the player lacks (its 0x1BE field
+//! 8, `trove_content::tables::ItemDef::teaches`), the store keeps them ([`RECIPE_COLLECTION`]
+//! rows), one of the item is taken, and the player gets `OnConsumed`
+//! ([`protocol::recipe_learnt`]), the update of its slot, then its recipes whole in 0x1BC field 1
+//! (`super::collections`). When it teaches none the player lacks, the item stays and the player
+//! gets `RECIPE_UNLOCK_FAIL`, which shows `$RecipeUnlockFail` (FACT). The forms are the dragon
+//! souls' (OBSERVED) and the exe's (FACT); the official answer to a recipe item is U2. An item's
+//! own requirement (component 0x1DE: the gardening tomes' profession) is tested first, and one
+//! not met answers nothing, as the client tests it before it sends (FACT).
+//!
+//! A craft's result that is no item may be granted here ([`granted`]): a recipe to unlock
+//! (collectable kind Recipe), a claim whose grants are all classes, by their store product (the
+//! 18 `crafting_class_*` claims), or recipes (the three `recipe_prismatic_*_knowledge` claims and
+//! a turkeytopia one; the install's `prefabs/claim`), and a collectable troved's players own
+//! (`crate::world::content::PlayerBuilder::collectable_key`), which they have unless an admin took
+//! it away. trove-world asks whether the player lacks it when it checks the craft ([`lacks`]), and
+//! names it at each tick that made items ([`WorldEvent::Crafted`]); the player then sees its
+//! recipes, classes or collections change in place (`crate::world::content::HubEntry::changes`),
+//! just before the craft's own frame, and a collectable given back adds its stats and ally as an
+//! admin's grant does.
+//!
+//! Each recipe learnt in play gives the Trove mastery the install's track gives the source
+//! Recipe, told without a source as an admin's is (2 points; source 2 INFERRED from the PS4
+//! stub's recipe grant, whose amount agrees; U2).
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use tracing::{debug, warn};
+use trove_content::tables::{RecipeBook, RecipeItem, collection_type, recipe_item_type};
+use trove_store::{RECIPE_COLLECTION, Store};
+use trove_world::{EntityId, Outgoing, SessionId, WorldContent, WorldEvent};
+
+use super::collections::UNOWNED_KEY;
+use super::{Delivery, Member, WorldHost};
+use crate::protocol;
+use crate::world::content::{PlayerBuilder, class_of_grant};
+
+/// The source of a recipe's Trove mastery in the track's field 0 (INFERRED, module docs).
+const MASTERY_SOURCE_RECIPE: i64 = 2;
+
+/// What a craft's result grants (module docs): recipes as the registry spells them, classes by
+/// file stem, collectables by key.
+#[derive(Debug, Default)]
+struct Granted {
+    recipes: Vec<String>,
+    classes: Vec<String>,
+    collectables: Vec<String>,
+}
+
+impl Granted {
+    /// Whether the player of `member`, who owns the classes `owned`, lacks any of it: a recipe it
+    /// did not unlock, a class it does not own, a collectable an admin took away.
+    fn lacked(&self, book: &RecipeBook, member: &Member, owned: &[String]) -> bool {
+        !lacking(book, &member.recipes, &self.recipes).is_empty()
+            || self.classes.iter().any(|class| !owned.contains(class))
+            || self
+                .collectables
+                .iter()
+                .any(|key| member.unowned.contains(key))
+    }
+
+    /// It with `more` added.
+    fn add(&mut self, more: Self) {
+        self.recipes.extend(more.recipes);
+        self.classes.extend(more.classes);
+        self.collectables.extend(more.collectables);
+    }
+
+    /// Whether it grants nothing.
+    fn is_empty(&self) -> bool {
+        self.recipes.is_empty() && self.classes.is_empty() && self.collectables.is_empty()
+    }
+}
+
+/// Whether the player of `member`, who owns the classes `owned`, lacks what `result` grants; `None`
+/// for a result troved does not grant ([`granted`]). The host's answer to
+/// `trove_world::CraftRequest::lacks`.
+pub(super) fn lacks(
+    content: &WorldContent,
+    players: &PlayerBuilder,
+    member: &Member,
+    owned: &[String],
+    result: &RecipeItem,
+) -> Option<bool> {
+    Some(granted(content, players, result)?.lacked(&content.recipes, member, owned))
+}
+
+/// What `result` grants (module docs); `None` for a result troved does not grant: an unknown
+/// recipe or claim, a claim that grants anything else, or a collectable troved's players do not
+/// own (a fish, a geode companion, a memento).
+fn granted(
+    content: &WorldContent,
+    players: &PlayerBuilder,
+    result: &RecipeItem,
+) -> Option<Granted> {
+    let recipe = |key: &str| content.recipes.get(key).map(|recipe| recipe.id.clone());
+    let collectable = &result.collectable;
+    match result.kind {
+        recipe_item_type::COLLECTABLE if collectable.kind == collection_type::RECIPE => {
+            Some(Granted {
+                recipes: vec![recipe(&collectable.key)?],
+                ..Granted::default()
+            })
+        }
+        recipe_item_type::COLLECTABLE => {
+            let key = players.collectable_key(collectable.kind, &collectable.key)?;
+            Some(Granted {
+                collectables: vec![key.to_owned()],
+                ..Granted::default()
+            })
+        }
+        recipe_item_type::CLAIM => {
+            let claim = content.claims.get(&result.claim)?;
+            let class = |grant: &String| {
+                let stem = class_of_grant(grant)?;
+                content.classes.by_key(stem).map(|_| stem.to_owned())
+            };
+            let classes = claim.grants.iter().map(class).collect::<Option<Vec<_>>>()?;
+            let recipes = claim
+                .collectables
+                .iter()
+                .map(|c| (c.kind == collection_type::RECIPE).then(|| recipe(&c.key))?)
+                .collect::<Option<Vec<_>>>()?;
+            let granted = Granted {
+                recipes,
+                classes,
+                ..Granted::default()
+            };
+            (!granted.is_empty()).then_some(granted)
+        }
+        _ => None,
+    }
+}
+
+/// The recipes of `keys` that need unlocking and are not in `unlocked`, as the registry spells
+/// them.
+fn lacking(book: &RecipeBook, unlocked: &BTreeSet<String>, keys: &[String]) -> Vec<String> {
+    keys.iter()
+        .filter_map(|key| book.get(key))
+        .filter(|recipe| recipe.needs_unlock && !unlocked.contains(&recipe.id))
+        .map(|recipe| recipe.id.clone())
+        .collect()
+}
+
+impl WorldHost {
+    /// `session`'s player learns `item`, a recipe item it holds (module docs); nothing for an
+    /// item it does not hold or one that teaches no recipe.
+    pub(crate) fn consume_item(&mut self, store: &mut Store, session: SessionId, item: i64) {
+        let content = Arc::clone(self.registry.content());
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (account, entity) = (member.account, member.entity);
+        let held = u64::try_from(item)
+            .ok()
+            .and_then(|id| self.registry.inventory(session)?.find(EntityId(id)))
+            .map(|(kind, at, slot)| (kind, at, slot.item.prefab.clone()));
+        let Some((kind, at, prefab)) = held else {
+            debug!(session = %session, "a consume of an item the player does not hold");
+            return;
+        };
+        let teaches = content
+            .items
+            .get(&prefab)
+            .map_or(&[][..], |def| def.teaches.as_slice());
+        let Some(first) = teaches.first() else {
+            debug!(session = %session, prefab = %prefab, "a consume of an item that teaches no recipe");
+            return;
+        };
+        let requirements = content
+            .items
+            .get(&prefab)
+            .map_or(&[][..], |def| def.requirements.as_slice());
+        let owned = store.profile().owned_classes(account).unwrap_or_default();
+        let players = self.entry.players();
+        let lacked = |result: &RecipeItem| lacks(&content, players, member, &owned, result);
+        if !self
+            .registry
+            .meets(session, requirements, &lacked, member.mastery.level)
+        {
+            debug!(session = %session, prefab = %prefab, "a recipe item's requirement not met");
+            return;
+        }
+        let new = lacking(&content.recipes, &member.recipes, teaches);
+        if new.is_empty() {
+            let known = protocol::recipe_unlock_fail(first);
+            self.deliver_frame(session, vec![known], Delivery::Reliable);
+            return;
+        }
+        let starter = self.entry.starter_items();
+        match self
+            .registry
+            .take_items(store, account, kind, at, 1, &starter)
+        {
+            Ok(change) => {
+                let learnt = protocol::recipe_learnt(entity.0, kind.index(), item);
+                self.deliver_frame(session, vec![learnt], Delivery::Reliable);
+                self.route(change.events, None);
+                let new = Granted {
+                    recipes: new,
+                    ..Granted::default()
+                };
+                self.unlock(store, session, &new);
+            }
+            Err(error) => debug!(session = %session, %error, "a recipe item not taken"),
+        }
+    }
+
+    /// Grants each player whose craft among `events` made items what its results grant (module
+    /// docs).
+    pub(super) fn grant_crafted(&mut self, store: &mut Store, events: &[Outgoing]) {
+        let content = Arc::clone(self.registry.content());
+        for outgoing in events {
+            let WorldEvent::Crafted { grants, .. } = &outgoing.event else {
+                continue;
+            };
+            let mut all = Granted::default();
+            for result in grants {
+                if let Some(granted) = granted(&content, self.entry.players(), result) {
+                    all.add(granted);
+                }
+            }
+            if !all.is_empty() {
+                self.unlock(store, outgoing.to, &all);
+            }
+        }
+    }
+
+    /// Gives `session`'s player what of `granted` it lacks (module docs): the store keeps it, its
+    /// own entity shows it in place, each recipe new to it gives its mastery, and a collectable
+    /// given back adds its stats and ally.
+    fn unlock(&mut self, store: &mut Store, session: SessionId, granted: &Granted) {
+        let content = Arc::clone(self.registry.content());
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (account, entity) = (member.account, member.entity);
+        let recipes = lacking(&content.recipes, &member.recipes, &granted.recipes);
+        let mut unowned = member.unowned.clone();
+        let given_back = granted
+            .collectables
+            .iter()
+            .filter(|key| unowned.remove(*key))
+            .count();
+        let Some(before) = self.player_profile(store, session) else {
+            return;
+        };
+        let ids = self.own_ids(entity);
+        let mut learnt = 0;
+        for key in &recipes {
+            match store
+                .profile()
+                .grant_collection_local(account, RECIPE_COLLECTION, key)
+            {
+                Ok(new) => learnt += u32::from(new),
+                Err(error) => warn!(account = %account, %error, "a recipe learnt was not stored"),
+            }
+        }
+        for class in granted
+            .classes
+            .iter()
+            .filter_map(|stem| content.classes.by_key(stem))
+        {
+            if let Err(error) = self.registry.grant_class(store, session, class.id) {
+                warn!(account = %account, %error, "a class granted was not stored");
+            }
+        }
+        let given_back = given_back > 0
+            && match self.store_extra(store, account, UNOWNED_KEY, &unowned) {
+                Ok(()) => true,
+                Err(error) => {
+                    warn!(account = %account, %error, "a collectable given back was not stored");
+                    false
+                }
+            };
+        let known = self.stored_recipes(store, account);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.recipes = known;
+            if given_back {
+                member.unowned = unowned;
+            }
+        }
+        if let Some(after) = self.player_profile(store, session) {
+            self.send_changes(session, &before, &ids, &after);
+        }
+        if given_back {
+            self.regrant(store, session);
+            self.sync_ally(store, session);
+        }
+        let points = content.mastery.points.get(&MASTERY_SOURCE_RECIPE).copied();
+        if let Some(points) = points.filter(|points| learnt > 0 && *points > 0) {
+            self.earn_mastery(store, session, learnt.saturating_mul(points));
+        }
+    }
+}

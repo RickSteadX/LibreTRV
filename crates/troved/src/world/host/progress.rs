@@ -29,7 +29,7 @@
 //! without mastery: 0x1C4 at the client's defaults, no power rank (the owner's decision 6).
 
 use serde::{Deserialize, Serialize};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use trove_store::{AccountId, Actor, AuditRecord, Store, StoreError};
 use trove_world::progress::{Mastery, Progress, ProgressChange};
 use trove_world::{ClassId, SessionId, WorldError};
@@ -64,6 +64,16 @@ struct StoredMastery {
     xp: i64,
     #[serde(default)]
     total: i64,
+}
+
+impl StoredMastery {
+    fn of(mastery: Mastery) -> Self {
+        Self {
+            level: i64::from(mastery.level),
+            xp: i64::from(mastery.xp),
+            total: i64::try_from(mastery.total).unwrap_or(i64::MAX),
+        }
+    }
 }
 
 /// What an admin's change of a player's Trove mastery did ([`WorldHost::change_mastery`]).
@@ -320,12 +330,7 @@ impl WorldHost {
         let (max_level, needed) = (table.max_level(), table.needed(after.level));
         let needed_before = table.needed(before.level);
         let power_rank = table.power_rank(after.level, &self.registry.content().power_ranks);
-        let stored = StoredMastery {
-            level: i64::from(after.level),
-            xp: i64::from(after.xp),
-            total: i64::try_from(after.total).unwrap_or(i64::MAX),
-        };
-        self.store_extra(store, account, MASTERY_KEY, &stored)?;
+        self.store_extra(store, account, MASTERY_KEY, &StoredMastery::of(after))?;
         if let Some(session) = session {
             self.mastery_told(session, before, after, gained);
         }
@@ -344,6 +349,21 @@ impl WorldHost {
             needed_before,
             needed,
         })
+    }
+
+    /// `points` of Trove mastery that `session`'s player earned in play: kept and told as an
+    /// admin's gain is ([`WorldHost::change_mastery`]), with no audit row.
+    pub(super) fn earn_mastery(&mut self, store: &mut Store, session: SessionId, points: u32) {
+        let Some((account, before)) = self.members.get(&session).map(|m| (m.account, m.mastery))
+        else {
+            return;
+        };
+        let table = &self.registry.content().mastery;
+        let (after, gained) = before.changed(ProgressChange::Gain(points), table);
+        match self.store_extra(store, account, MASTERY_KEY, &StoredMastery::of(after)) {
+            Ok(()) => self.mastery_told(session, before, after, gained),
+            Err(error) => warn!(account = %account, %error, "earned mastery not stored"),
+        }
     }
 
     /// `account`'s privilege level set to `privilege` by `actor` (`account.privilege`; ours, for
@@ -423,7 +443,7 @@ impl WorldHost {
             Err(error) => error!(%error, "the mastery's stats could not be set"),
         }
         if after.level != before.level {
-            info!(account = %account, "an admin changed a player's mastery level");
+            info!(account = %account, "a player's mastery level changed");
         }
     }
 }

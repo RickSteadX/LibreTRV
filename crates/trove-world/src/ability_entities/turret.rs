@@ -1,0 +1,291 @@
+//! A turret minion's brain (0xDE f0 [`TURRET`], the chloromancer's gatling): its attack state
+//! `shootattackimmobile` as the authority runs it (FACT `FUN_140619360`, `FUN_1406126c0`; the
+//! client runs none of it, target/agents/notes/chloro/map-exe.md section 5). At each tick once it
+//! is active it picks the nearest hostile live target within 0xDE f1 field 1 that holds no
+//! [`NO_AGGRO`], a dungeon's prop never (FACT `FUN_14077a140`; the reach INFERRED, the exe's brain
+//! field + 10 unread; the prop ours), anew every 0xDE f1 field 2 seconds or once its target is no
+//! longer one (FACT; with none at every tick, ours). It faces its target, told past tuning.yaml's
+//! `ai.steer_angle` (ours), and tries its attack: while its brain's first sequence's condition
+//! holds (the gatling's `Tags` of its held full spawner) and no use is under way, it uses that
+//! sequence's ability, its slot 0's, and leaves its attack be for its action time (0x56 f3 × stat
+//! 24; INFERRED, one burst a gatling, OBSERVED 6 of 6), else for [`RETRY_SHARE`] of it (FACT
+//! the time; that it holds the next try INFERRED).
+//!
+//! A use fires at each shot event of the shooter's animation
+//! ([`trove_content::tables::CreatureShots`]) [`VOLLEY`] bullets from the shooter's bone at the
+//! minion's scale, at the target's middle as a mob's shot aims (tuning.yaml's `ai.aim_height`) or
+//! along its facing once the target is gone, at the shooter's speed × stat 27 for its life (FACT
+//! `FUN_14078e3e0`); it ends with its animation. Their hits are the minion's, with its stats.
+//! Left out: the 0x16 first-use touch (as a mob's attack), the state's give-up and a kill's
+//! experience.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use trove_content::tables::Shooter;
+
+use super::{EntitySpawn, PROJECTILE_SPEED, SHOT_MASK, distance, shot_yaw, unit};
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::instance::Sim;
+use crate::mobs::{angle_between, yaw_to};
+use crate::motion::Blocks;
+
+/// A turret's brain class (FACT `FUN_140751020`).
+pub(crate) const TURRET: &str = "turret";
+
+/// The tag of what a turret takes for no target (FACT `FUN_14077a140`).
+pub(crate) const NO_AGGRO: &str = "noaggro";
+
+/// The bullets one shot event of a turret fires (OBSERVED: 11 volleys of 2 from one origin at one
+/// velocity in each of the 6 bursts of the chloromancer golden; why two, where a firefly's shot
+/// event fires one, is UNKNOWN).
+pub(crate) const VOLLEY: usize = 2;
+
+/// The share of its action time a turret leaves its attack be after one it could not make (FACT
+/// `FUN_1406126c0`: its timer to now + this × 0x56 f3 × stat 24).
+pub(crate) const RETRY_SHARE: f32 = 0.25;
+
+/// `ActionTimeMod`, the stat a brain's action time is multiplied by (FACT `FUN_14077a410`).
+const ACTION_TIME_MOD: usize = 24;
+
+/// A turret's use under way: when it began and how many of its shot events fired.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Burst {
+    began: Instant,
+    fired: usize,
+}
+
+/// Where `bone`, a point of a model's frame (+z its facing, +x its left), stands for a model at
+/// `at` facing `yaw` drawn at `scale` (as a throw's bone, `Sim::throw_origin`).
+fn turned(at: [f32; 3], bone: [f32; 3], yaw: f32, scale: f32) -> [f32; 3] {
+    let (sin, cos) = yaw.sin_cos();
+    [
+        at[0] + scale * (bone[0] * cos + bone[2] * sin),
+        at[1] + scale * bone[1],
+        at[2] + scale * (bone[2] * cos - bone[0] * sin),
+    ]
+}
+
+impl Sim {
+    /// The minion `id`'s brain at `now` over `blocks` (module docs): a turret's due volleys, its
+    /// pick, its turn and its attack; nothing for one not yet active or of another class.
+    pub(super) fn turret(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let turret = self
+            .ents
+            .minion
+            .get(&id)
+            .is_some_and(|minion| minion.active && minion.behaviour.is(TURRET));
+        if !turret {
+            return Vec::new();
+        }
+        let mut events = self.volleys(blocks, id, now);
+        events.extend(self.pick(id, now));
+        events.extend(self.attack(id, now));
+        events
+    }
+
+    /// The players told of `id`'s birth.
+    fn told_of(&self, id: EntityId) -> Vec<SessionId> {
+        self.ents.told.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// What the turret `id` may take at `now`, nearest first, then by id (module docs).
+    fn foes(&self, id: EntityId, now: Instant) -> Vec<EntityId> {
+        let (Some(minion), Some(place)) = (self.ents.minion.get(&id), self.ents.place.get(&id))
+        else {
+            return Vec::new();
+        };
+        let mut near: Vec<(f32, EntityId)> = self
+            .targets(id, now)
+            .into_iter()
+            .filter(|target| {
+                target.hostile
+                    && !self.ents.prop.contains_key(&target.entity)
+                    && !self.holds_tag(target.entity, NO_AGGRO)
+            })
+            .map(|target| (distance(place.at, target.feet), target.entity))
+            .filter(|&(away, _)| away <= minion.behaviour.reach)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        near.into_iter().map(|(_, entity)| entity).collect()
+    }
+
+    /// The turret `id`'s pick of its target at `now` (module docs), told when it changes.
+    fn pick(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let foes = self.foes(id, now);
+        let Some(minion) = self.ents.minion.get_mut(&id) else {
+            return Vec::new();
+        };
+        let period = Duration::try_from_secs_f64(minion.behaviour.give_up).unwrap_or_default();
+        let held = minion.target.is_some_and(|target| foes.contains(&target));
+        if held && minion.picked.is_some_and(|picked| now < picked + period) {
+            return Vec::new();
+        }
+        minion.picked = Some(now);
+        let target = foes.first().copied();
+        if target == minion.target {
+            return Vec::new();
+        }
+        minion.target = target;
+        self.to_told(
+            &self.told_of(id),
+            &WorldEvent::MinionTargeted { minion: id, target },
+        )
+    }
+
+    /// The turret `id`'s turn to its target and its attack at `now` (module docs).
+    fn attack(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let Some(target) = self.ents.minion.get(&id).and_then(|minion| minion.target) else {
+            return Vec::new();
+        };
+        let (Some(there), Some(place)) = (self.at(target, now), self.ents.place.get_mut(&id))
+        else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        let yaw = yaw_to(place.at, there);
+        let steer = self.content.data.tuning().ai.steer_angle;
+        if place
+            .yaw
+            .is_none_or(|facing| angle_between(yaw, facing) > steer)
+        {
+            place.yaw = Some(yaw);
+            let turned = WorldEvent::MinionTurned { minion: id, yaw };
+            events.extend(self.to_told(&self.told_of(id), &turned));
+        }
+        let content = Arc::clone(&self.content);
+        let prefab = self
+            .ents
+            .spawned
+            .get(&id)
+            .and_then(|spawned| content.prefabs.get(&spawned.prefab));
+        let Some(prefab) = prefab else {
+            return events;
+        };
+        let open = prefab
+            .sequences
+            .first()
+            .and_then(|sequence| sequence.condition.as_ref())
+            .is_none_or(|condition| self.meets(id, condition));
+        let pace = self
+            .ents
+            .stats
+            .get(&id)
+            .map_or(1.0, |stats| stats.stat(ACTION_TIME_MOD));
+        let time = prefab.action_time.unwrap_or(0.0) * pace;
+        let Some(minion) = self.ents.minion.get_mut(&id) else {
+            return events;
+        };
+        if minion.waits.is_some_and(|until| now < until) {
+            return events;
+        }
+        let uses = open && minion.burst.is_none() && minion.item.is_some();
+        let wait = if uses { time } else { time * RETRY_SHARE };
+        minion.waits = Some(now + Duration::try_from_secs_f32(wait).unwrap_or_default());
+        if uses {
+            minion.burst = Some(Burst {
+                began: now,
+                fired: 0,
+            });
+            let used = WorldEvent::MinionUsed {
+                minion: id,
+                slot: 0,
+            };
+            events.extend(self.to_told(&self.told_of(id), &used));
+        }
+        events
+    }
+
+    /// The shot events of the turret `id`'s use due at `now` over `blocks` (module docs), each a
+    /// volley; the use ends with its animation, or at once without a shooter or its animation.
+    fn volleys(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let Some(burst) = self.ents.minion.get(&id).and_then(|minion| minion.burst) else {
+            return Vec::new();
+        };
+        let content = Arc::clone(&self.content);
+        let creature = self
+            .ents
+            .spawned
+            .get(&id)
+            .map(|spawned| spawned.prefab.as_str());
+        let ability = creature
+            .and_then(|creature| content.prefabs.get(creature))
+            .and_then(|prefab| prefab.sequences.first())
+            .and_then(|sequence| sequence.abilities.first());
+        let shooter = ability
+            .and_then(|ability| content.prefabs.get(ability))
+            .and_then(|prefab| prefab.shooter.as_ref());
+        let times = creature
+            .zip(ability)
+            .and_then(|(creature, ability)| content.shots.get(creature, ability));
+        let elapsed = now.saturating_duration_since(burst.began).as_secs_f32();
+        let mut events = Vec::new();
+        let mut fired = burst.fired;
+        let mut lasts = false;
+        if let (Some(shooter), Some(times)) = (shooter, times) {
+            let due = times.shots.iter().skip(fired);
+            for shot in due.take_while(|shot| shot.time <= elapsed) {
+                events.extend(self.volley(blocks, id, (shooter, shot.origin, fired), now));
+                fired += 1;
+            }
+            lasts = elapsed < times.duration;
+        }
+        if let Some(minion) = self.ents.minion.get_mut(&id) {
+            minion.burst = lasts.then_some(Burst { fired, ..burst });
+        }
+        events
+    }
+
+    /// One volley of the turret `id` at `now` over `blocks` (module docs): of `shooter`, from its
+    /// bone at `bone` in the model's frame, the use's shot `number`.
+    fn volley(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        (shooter, bone, number): (&Shooter, [f32; 3], usize),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let (Some(place), Some(stats)) = (self.ents.place.get(&id), self.ents.stats.get(&id))
+        else {
+            return Vec::new();
+        };
+        let yaw = place.yaw.unwrap_or(0.0);
+        let origin = turned(place.at, bone, yaw, self.scale_of(id));
+        let speed = shooter.speed * stats.stat(PROJECTILE_SPEED);
+        let rise = self.content.data.tuning().ai.aim_height;
+        let aim = self
+            .ents
+            .minion
+            .get(&id)
+            .and_then(|minion| minion.target)
+            .filter(|&target| !self.ents.dead(target))
+            .and_then(|target| self.at(target, now));
+        let way = aim
+            .and_then(|[x, y, z]| unit([x - origin[0], y + rise - origin[1], z - origin[2]]))
+            .unwrap_or([yaw.sin(), 0.0, yaw.cos()]);
+        let velocity = way.map(|axis| axis * speed);
+        let mut events = Vec::new();
+        for k in 0..VOLLEY {
+            let turn = (number * VOLLEY + k) % shooter.bullets.len().max(1);
+            let Some(bullet) = shooter.bullets.get(turn) else {
+                break;
+            };
+            let faces_flight = self
+                .content
+                .prefabs
+                .get(bullet)
+                .and_then(|prefab| prefab.projectile.as_ref())
+                .is_some_and(|projectile| projectile.faces_flight);
+            let spawn = EntitySpawn {
+                yaw: Some(shot_yaw(faces_flight, yaw, velocity)),
+                velocity,
+                life: Some(shooter.life),
+                mask: Some(SHOT_MASK),
+                pierce: Some(shooter.pierce()),
+                ..EntitySpawn::new(bullet, origin, id)
+            };
+            events.extend(self.spawn_at(blocks, spawn, now, 0));
+        }
+        events
+    }
+}

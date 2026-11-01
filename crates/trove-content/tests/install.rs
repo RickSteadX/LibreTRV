@@ -1084,11 +1084,12 @@ fn placeable_items_carry_the_palettes_materials() {
 
 /// Every full class prefab gives a look whose skins exist and hang their parts on the class's
 /// skeleton; the starter items name prefabs the install has (docs/research/protocol-map/content-files.md
-/// section 2).
+/// section 2). The chloromancer's level skins dress its gatling plant, whose prefab hangs no parts.
 #[test]
 fn every_class_has_a_look_and_its_skins() {
     let Some(install) = install() else { return };
     let mut classes = 0;
+    let mut gatlings = 0;
     for entry in install
         .entries_in_dir(tables::CLASS_DIR)
         .filter(|e| is_ext(e, "binfab") && !e.name().contains("_ultimate"))
@@ -1110,6 +1111,10 @@ fn every_class_has_a_look_and_its_skins() {
                 skin.parts.iter().all(|p| p.attach_point.starts_with("AP_")),
                 "{path}"
             );
+            if let Some(parts) = skin.creature_parts("chloromancer_flower_gatling.skeleton.gr2") {
+                assert_eq!(parts.len(), 4, "{path}");
+                gatlings += 1;
+            }
         }
         for item in &look.starter_items {
             let stem = item.strip_suffix(".prefab").unwrap_or(item);
@@ -1119,6 +1124,7 @@ fn every_class_has_a_look_and_its_skins() {
         classes += 1;
     }
     assert_eq!(classes, 18);
+    assert!(gatlings > 0);
 }
 
 /// The item catalog reads every prefab with the identity component, and each names its own prefab

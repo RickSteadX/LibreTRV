@@ -76,22 +76,25 @@ pub use self::dungeon_map::{
     DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, cell_key, dungeon_map_body, dungeon_map_body_with,
     map_type,
 };
-pub use self::entry::{HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity};
+pub(crate) use self::entry::captured_plot;
+pub use self::entry::{
+    CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity,
+};
 pub use self::look::{
     GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, Part, Restyle, STYLE_SLOTS, Style, Worn,
     default_appearance_type,
 };
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_SLOTS, MOB_STATS,
-    MobCatalog, MobPrefab, MobRefusal,
+    MinionBirth, MobCatalog, MobPrefab, MobRefusal, minion_birth,
 };
 pub use self::player::{MasteryShown, OwnIds, PlayerProfile};
 pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};
 pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 pub use self::store::{
     CLASS_PAGE, ClassPage, ClassProduct, IMAGE_NAMES, PAYMENT_METHODS, PRICE_CURRENCY,
-    PRODUCT_NAMES, empty_book, image_name, product_name, purchase_granted, purchase_refused,
-    transaction_id,
+    PRODUCT_NAMES, class_of_grant, empty_book, image_name, product_name, purchase_granted,
+    purchase_refused, transaction_id,
 };
 use crate::protocol;
 

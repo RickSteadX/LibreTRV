@@ -59,24 +59,46 @@ pub fn purchase_update(own: u64, update: Vec<u8>) -> RawMessage {
     store_event(own, crate::world::shop::HANDLE_PURCHASE_UPDATE, update)
 }
 
-/// `ReceiveItemRPC {0: own, 1: (i64 item, "OnGrantComplete", int component, string payload·00),
-/// 4: 203}` with the payload `(uint 2)`: what the class coin's grant got (OBSERVED, S1 15:56:00;
-/// the reply named the request's item and component). A store purchase has no item: troved names
-/// item 0 and component 0 (INFERRED, capture shot D14).
+/// `ReceiveItemRPC {0: own, 1: (i64 item, string rpc, int component, string payload·00), 4:
+/// container}` with the payload `params`: the answer to an RPC of an item in `container`, named
+/// with the request's item and component (OBSERVED: the class coin's `OnGrantComplete` and the
+/// dragon souls' `OnConsumed`, each with the request's field 4).
 #[must_use]
-pub fn grant_complete(own: u64, item: i64, component: i64) -> RawMessage {
-    let mut payload = net_event::encode_params(&[Param::Uint(GRANT_COMPLETE_STATUS)]);
+pub fn item_rpc_reply(
+    own: u64,
+    container: u32,
+    item: i64,
+    rpc: &str,
+    component: i64,
+    params: &[Param],
+) -> RawMessage {
+    let mut payload = net_event::encode_params(params);
     payload.push(0x00);
     net_event_message(
         own,
         crate::world::shop::RECEIVE_ITEM_RPC,
         &[
             Param::Int64(item),
-            Param::text(crate::world::shop::ON_GRANT_COMPLETE),
+            Param::text(rpc),
             Param::Int(component),
             Param::text(payload),
         ],
+        container,
+    )
+}
+
+/// `OnGrantComplete (uint 2)` ([`item_rpc_reply`]): what the class coin's grant got (OBSERVED, S1
+/// 15:56:00). A store purchase has no item: troved names item 0 and component 0 (INFERRED,
+/// capture shot D14).
+#[must_use]
+pub fn grant_complete(own: u64, item: i64, component: i64) -> RawMessage {
+    item_rpc_reply(
+        own,
         GRANT_CONTAINER_ID,
+        item,
+        crate::world::shop::ON_GRANT_COMPLETE,
+        component,
+        &[Param::Uint(GRANT_COMPLETE_STATUS)],
     )
 }
 

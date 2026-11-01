@@ -18,6 +18,7 @@
 //! | [`Inventory::swap_within`] | `SwapItemsWithinInventory` | `FUN_1408d0c20`: part of a stack, or a stack onto a filled slot, goes there when it may (an empty slot, or the same stackable item with room) as a clone, a merge keeping the target's entity; anything else swaps the two slots, each keeping its entity, and the quick slots follow |
 //! | [`Inventory::give_to`] | `GiveTo`, `TakeFrom` | `FUN_14074b920`: the count moves to the target slot, or with −1 to where it goes (`Container::add_anywhere`), as a clone under a new id or onto a stack of it |
 //! | [`Inventory::add`] | (the server's grants and loot) | `FUN_140744150`: where it goes, by its category's container (`FUN_1408d4bd0`) |
+//! | [`Inventory::take_prefab`] | (a craft's ingredients, [`crate::crafting`]) | `FUN_1407ec9c0`: counted over PlayerInventory and the personal chests ([`ContainerKind::CRAFTING`]; which bags, and the order taken, INFERRED) |
 //! | [`Inventory::trash`] | `TrashItem` | `FUN_140749ea0`: the count goes; equipment above Resplendent, or a geode companion, waits in the Deleted list (`FUN_140706860`) |
 //! | [`Inventory::sort`] | `ReorderAndCleanUp` | `FUN_140746080`: at most once a second, the client's order, then the stacks merged and the range compacted |
 //! | [`Inventory::set_quick_slot`] | `SetQuickSlot` | `FUN_1407896f0`: −1 clears; else the same global slot leaves the mode's other indices first |
@@ -746,17 +747,8 @@ impl Inventory {
         items: &ItemCatalog,
         ids: &EntityIds,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
-        let def = items
-            .get(&stack.prefab)
-            .ok_or(InventoryRefusal::UnknownItem)?;
-        if stack.count < 1 {
-            return Err(InventoryRefusal::BadCount);
-        }
+        let def = self.fitting(stack, items)?;
         let kind = ContainerKind::for_category(&def.category);
-        self.containers
-            .get(&kind)
-            .ok_or(InventoryRefusal::NoContainer)?
-            .fits(&def.path, &stack.data, def.stackable, stack.count)?;
         let item = Item {
             id: ids.next(),
             prefab: def.path.clone(),
@@ -769,6 +761,101 @@ impl Inventory {
             .ok_or(InventoryRefusal::NoContainer)?;
         for slot in container.add_anywhere(item, def.stackable, stack.count, ids) {
             touched.slot(kind, slot);
+        }
+        Ok(touched.finish(self))
+    }
+
+    /// Whether [`Inventory::add`] would take `stack`, with its refusals.
+    ///
+    /// # Errors
+    ///
+    /// As [`Inventory::add`].
+    pub fn fits(&self, stack: &ItemStack, items: &ItemCatalog) -> Result<(), InventoryRefusal> {
+        self.fitting(stack, items).map(|_| ())
+    }
+
+    fn fitting<'a>(
+        &self,
+        stack: &ItemStack,
+        items: &'a ItemCatalog,
+    ) -> Result<&'a ItemDef, InventoryRefusal> {
+        let def = items
+            .get(&stack.prefab)
+            .ok_or(InventoryRefusal::UnknownItem)?;
+        if stack.count < 1 {
+            return Err(InventoryRefusal::BadCount);
+        }
+        self.containers
+            .get(&ContainerKind::for_category(&def.category))
+            .ok_or(InventoryRefusal::NoContainer)?
+            .fits(&def.path, &stack.data, def.stackable, stack.count)?;
+        Ok(def)
+    }
+
+    /// How many of the prefab `prefab` (ASCII case ignored) a craft may take: those in the open
+    /// containers of [`ContainerKind::CRAFTING`].
+    #[must_use]
+    pub fn crafting_count(&self, prefab: &str) -> u64 {
+        ContainerKind::CRAFTING
+            .iter()
+            .filter_map(|kind| self.containers.get(kind))
+            .filter(|container| container.is_open())
+            .flat_map(Container::slots)
+            .flatten()
+            .filter(|slot| slot.item.prefab.eq_ignore_ascii_case(prefab))
+            .map(|slot| u64::from(slot.count))
+            .sum()
+    }
+
+    /// Takes `count` of the prefab `prefab` (ASCII case ignored) for a craft, all of it or nothing,
+    /// from the open containers of [`ContainerKind::CRAFTING`]: the one its category names first,
+    /// then the others in their order, each from its first slot (INFERRED, crafting design U6).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoItem`] when they hold fewer ([`Inventory::crafting_count`]).
+    pub fn take_prefab(
+        &mut self,
+        prefab: &str,
+        count: u64,
+        items: &ItemCatalog,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        if self.crafting_count(prefab) < count {
+            return Err(InventoryRefusal::NoItem);
+        }
+        let first = items
+            .get(prefab)
+            .map(|def| ContainerKind::for_category(&def.category))
+            .filter(|kind| ContainerKind::CRAFTING.contains(kind));
+        let order = first.into_iter().chain(
+            ContainerKind::CRAFTING
+                .into_iter()
+                .filter(|kind| Some(*kind) != first),
+        );
+        let mut touched = Touched::of(self);
+        let mut left = count;
+        for kind in order {
+            let Some(container) = self.containers.get_mut(&kind) else {
+                continue;
+            };
+            if !container.is_open() {
+                continue;
+            }
+            for at in 0..container.len() {
+                if left == 0 {
+                    break;
+                }
+                let Some(held) = container.get(at) else {
+                    continue;
+                };
+                if !held.item.prefab.eq_ignore_ascii_case(prefab) {
+                    continue;
+                }
+                let taken = held.count.min(u32::try_from(left).unwrap_or(u32::MAX));
+                container.remove(at, taken);
+                touched.slot(kind, at);
+                left -= u64::from(taken);
+            }
         }
         Ok(touched.finish(self))
     }

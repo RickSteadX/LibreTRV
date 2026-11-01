@@ -733,5 +733,24 @@ Tests: the assembler's rules (`crates/trove-world/src/dungeons/tests.rs`); a gro
 floor in their footprints, the column agreeing with a cell read alone, the boss's spot in the room's air over a
 carve, nothing growing on it, the same dungeons each time, and a ground without kits unchanged
 (`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); a wall and a tree's cells as the client is
-sent them (`a_dungeon_wall_reaches_the_client_with_the_no_item_bit_and_a_leaf_does_not`); troved's own lairs from
+sent them (`a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not`); troved's own lairs from
 the install standing in a world.
+
+## 10. Cornerstone lots
+
+The plots of an adventure world stand on lots of its ground (`trove_world::adventure::lots`), counted per biome in
+the goldens' seven adventure worlds (144 lots, counts only):
+
+- A share of each zone's map columns are lots, the starting zones' or the biome's of data/biomes.yaml: some 9 % in
+  the starting zones, 0.9 to 2.4 % in the biomes, none in Sundered Uplands (OBSERVED, each zone's `cornerstones`
+  layer). Two lots never share an edge (5 pairs of the 144 do), which spaces the starting zones' lots as the
+  goldens do and the biomes' only roughly (INFERRED there; the counts are in `lots`' docs). None lies on the
+  spawn's plateau, near a dungeon, on the shore or in the sea.
+- A lot is 51 cells of the cornerstone base (kind 6) under its floor (OBSERVED, every lot) and air over it, but for
+  the decorations standing beside it that reach over it (OBSERVED in 25 of 81 free lots, 15 of 23 in the
+  highlands). Its floor lies at the median of its ground, its base a block under the ground around it (OBSERVED,
+  the median over 82 plots). Its plot stands on the edge over the lowest ground outside (OBSERVED: 58 of 79
+  plots), and the instance takes the plots with the ground.
+
+The ground's profile names the shares' digest. Tests: `adventure::tests::a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot`
+and, a claim there end to end, `a_plot_of_a_generated_world_takes_a_claim_and_its_lot_comes_back_at_the_pick_up`.

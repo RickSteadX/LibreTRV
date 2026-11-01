@@ -12,23 +12,27 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    AbilityUse, AbilityUses, ApplyEffects, AtSpawn, BlockPalette, ClassGear, ClassInfo, DamageInfo,
-    DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
-    FINDER_COMPONENT, Finder, InlineEffect, MeleeShape, PaletteEntry, Prefab, Prefabs, Projectile,
-    SELF_CAST_USE, SUMMON_USE, SWAP_COMPONENT, SelfCast, Shield, Shooter, SpawnPrefabs, Spawner,
-    StatEffect, Summon, THROWER_USE, ThrowPoint, Thrower, UseKind, prefab_key,
+    AbilityUse, AbilityUses, Applies, ApplyEffects, AreaCap, AtSpawn, Behaviour, BlockPalette,
+    BodyCapsule, ClassGear, ClassInfo, Clip, Condition, DamageInfo, DamageOverTime,
+    DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion, FINDER_COMPONENT,
+    Finder, GRAPH_MODE, GrowthScale, HealingParameters, InlineEffect, KeyTimes, LAUNCHER_USE,
+    Launcher, MeleeShape, PaletteEntry, Periodic, PlayAnimation, Prefab, Prefabs, Projectile,
+    Pulse, RigidBody, SELF_CAST_USE, SLOT_SWAP_COMPONENT, SUMMON_USE, SWAP_COMPONENT, SelfCast,
+    Sequence, Shield, Shooter, ShotEvent, ShotTimes, SpawnPrefabs, Spawner, StatEffect, Summon,
+    Swap, THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
 use super::finder::{self, CHUNK, FRIENDLY, HOSTILE, HURTABLE, NONE, RANDOM, SET_ALL};
 use super::*;
 use crate::abilities::{AbilityInput, Aim, Prediction};
-use crate::combat::{DOUBLE_HIT_CHANCE, Dice, HitKind, PHYSICAL_DAMAGE, SPELL_DAMAGE};
+use crate::combat::{DOUBLE_HIT_CHANCE, Dice, HitKind, PHYSICAL_DAMAGE, SPELL_DAMAGE, Strike};
 use crate::content::WorldContent;
 use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
 use crate::mobs::{MobSeed, TICK};
 use crate::progress::Progress;
 use crate::registry::Registry;
+use crate::stats::{ENERGY_REGEN, MAX_ENERGY, Source, StatChange};
 use crate::wear::BlockTool;
 use crate::{
     Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EntityIds, FlatWorlds, Instance,
@@ -254,6 +258,7 @@ fn spawner(path: &str, spawns: &str, immunity: &[&str]) -> Prefab {
             spawn_type: 0,
             rank: 0,
             place: "Basic".to_owned(),
+            random: None,
             prefabs: vec![prefab_key(spawns)],
             stats: vec![1],
             field_14: Vec::new(),
@@ -531,7 +536,7 @@ impl Rig {
     /// The entities `finder` picks about `caster` at `ms`.
     fn find(&mut self, caster: EntityId, finder: &Finder, ms: u64) -> Vec<EntityId> {
         self.outside(ms, |instance, now| {
-            finder::find(instance, caster, finder, now)
+            finder::find(&mut instance.sim, caster, finder, now)
         })
     }
 }
@@ -546,6 +551,7 @@ fn shot(
 ) -> Fire {
     Fire {
         owner,
+        item: 0,
         path: prefab_key(path),
         draw,
         origin,
@@ -1645,7 +1651,7 @@ fn big_chill_rig() -> Rig {
     };
     let list = EffectDetail::Apply(ApplyEffects {
         effects: vec![prefab_key(FROST)],
-        field_7: Vec::new(),
+        ..ApplyEffects::default()
     });
     let frost = EffectDetail::Damage(Box::new(DamageOverTime {
         start: hit(10, FREEZE),
@@ -2705,6 +2711,7 @@ fn a_bullet_passes_a_plant_wearing_it_out_and_stops_at_the_stone_behind_it() {
         tool: BlockTool {
             power: 200,
             damage: 20,
+            damage_type: 0,
         },
     };
     // After the BulletFired, its sweep's block contacts.
@@ -2768,7 +2775,7 @@ fn a_damage_only_begin_flies_its_bullets_without_their_effect() {
     chilling.spawner = icicle().spawner;
     chilling.hits = vec![(0xAE, 3, hit(100, CHILL))];
     let mut chill = bare(CHILL, 2.0);
-    chill.components.push(SWAP_COMPONENT);
+    chill.components.push(SLOT_SWAP_COMPONENT);
     let uses = vec![shooter(30.0, 1.0), item_burst(CHILL)];
     let mut rig = Rig::new(uses, vec![chilling, chill, impact(1.0, None)]);
     let alice = rig.join(1);
@@ -2859,6 +2866,7 @@ fn bomb_rig(speed: f32, gravity: f32, points: Option<ThrowPoint>) -> Rig {
             speed,
             gravity,
             consumes: true,
+            slow: 1.0,
             cost: 0.0,
             predicted: true,
             cooldown: 0.0,
@@ -3030,4 +3038,1528 @@ fn a_throw_leaves_the_class_bone_turned_to_the_aim_at_the_players_scale_out_of_a
         let (origin, _) = throw(&mut rig, moved, heading(42.48), times);
         assert!(distance(origin, expected) < 2e-4, "{origin:?} {expected:?}");
     }
+}
+
+// ----- heals (the chloromancer's step C1) -----
+
+/// The tag of the healing bullet and of a plant's, which Mini Bloom's trigger hears.
+const BASIC_TAG: &str = "test_basic";
+
+/// [`BULLET`] whose f17 heals a friend by 6 % of its most and puts [`MARK`] on it.
+fn mending_bullet() -> Prefab {
+    let mut mending = bullet(0.25, "");
+    mending.tags = vec![BASIC_TAG.into()];
+    if let Some(projectile) = &mut mending.projectile {
+        projectile.heal = HealingParameters {
+            health_share: 0.06,
+            on_target: prefab_key(MARK),
+            ..HealingParameters::default()
+        };
+    }
+    mending
+}
+
+/// The heals among `events` to session 1: (healed, healer, amount).
+fn heals(events: &[Outgoing]) -> Vec<(EntityId, EntityId, f64)> {
+    to(events, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::Healed {
+                target,
+                healer,
+                amount,
+                ..
+            } => Some((*target, *healer, *amount)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_healing_bullet_passes_a_hurt_friend_heals_it_once_up_to_its_most_and_hits_the_mob_behind() {
+    let mut rig = Rig::new(
+        vec![shooter(30.0, 1.0)],
+        vec![mending_bullet(), bare(MARK, 0.1)],
+    );
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let mob = rig.mob(1);
+    rig.place(2, 1.8, 0.5);
+    // In a PvP world each shoots the other for 100, then they are friends again.
+    rig.pvp();
+    let from = |x| [x, 33.2, 0.5];
+    rig.fire(bob, from(1.8), [-1.0, 0.0, 0.0], 1, 0);
+    rig.fire(alice, from(0.5), [1.0, 0.0, 0.0], 2, 0);
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    let world = rig.world;
+    rig.registry
+        .set_pvp(&mut rig.store, admin, world, false, None)
+        .unwrap();
+    let most = rig.registry.player_health(SessionId(2)).unwrap().max;
+    let share = f64::from(0.06f32) * most;
+    assert!(rig.registry.player_health(SessionId(1)).unwrap().now < most);
+    // Alice's next shot leaves inside her own body and meets Bob's at its birth: the mark, then
+    // 6 % of his most, never her own; it flies on to the mob, which it hits at the next tick.
+    let shot = rig.fire(alice, from(0.5), [1.0, 0.0, 0.0], 3, 100);
+    let told = to(&shot, 1);
+    let mark = told
+        .iter()
+        .position(|event| matches!(event, WorldEvent::EffectAdded { holder, map: EffectMap::F0, caster, .. } if *holder == bob && *caster == alice))
+        .unwrap();
+    assert!(matches!(told[mark + 1], WorldEvent::Healed { target, .. } if *target == bob));
+    assert_eq!(heals(&shot), [(bob, alice, share)]);
+    assert!(mobs_hit(&shot).is_empty());
+    assert_eq!(mobs_hit(&rig.tick(140)), [mob]);
+    // The next heals Bob up to his most, and the one after that heals nothing.
+    let second = rig.fire(alice, from(0.5), [1.0, 0.0, 0.0], 4, 300);
+    assert_eq!(heals(&second), [(bob, alice, 100.0 - share)]);
+    let health = rig.registry.player_health(SessionId(2)).unwrap();
+    assert_eq!(health.now, health.max);
+    assert!(heals(&rig.fire(alice, from(0.5), [1.0, 0.0, 0.0], 5, 500)).is_empty());
+}
+
+// ----- minions (the chloromancer's step C4) -----
+
+const SEEDLING: &str = "item/test/seedling";
+const SEED: &str = "abilities/test/seed";
+const SEEDLING_PLANT: &str = "abilities/test/plant";
+const PLANT_TIMER: &str = "abilities/test/plant_timer";
+const PLANT_SPLIT: &str = "abilities/test/plant_split";
+const PLANT_HEAL: &str = "abilities/test/plant_heal";
+const PLANT_GROWTH: &str = "abilities/test/plant_growth";
+
+/// A rig whose thrower throws a seed that spawns [`SEEDLING_PLANT`] where it lands: a turret at 1 of 100,
+/// drawn at 0.15 in a box of 0.5 and a capsule of radius 1 and height 1, that heals itself 20 % of
+/// its most every 0.33 s through a 0x5C, grows from 1 to 3 times with its health, goes after 45 s
+/// and stands at most 3 of an owner's within 10; its brain's ability shoots bullets of 100 damage
+/// at 25 blocks/s for 0.7 s. Beside its thrower, [`shooter`] fires [`mending_bullet`].
+fn plant_rig() -> Rig {
+    garden(|_| Vec::new(), |content| content)
+}
+
+/// [`plant_rig`] with its plant changed by `change`, which gives the prefabs it adds, and its
+/// content by `content`.
+fn garden(
+    change: impl FnOnce(&mut Prefab) -> Vec<Prefab>,
+    content: impl FnOnce(WorldContent) -> WorldContent,
+) -> Rig {
+    let thrower = AbilityUse {
+        path: prefab_key(SEEDLING),
+        components: vec![THROWER_USE],
+        kind: UseKind::Thrower(Thrower {
+            bullet: prefab_key(SEED),
+            speed: 10.0,
+            gravity: -20.0,
+            consumes: false,
+            slow: 0.5,
+            cost: 60.0,
+            predicted: true,
+            cooldown: 0.0,
+            fuel: 0.0,
+            field_22: false,
+            masks: [Vec::new(), Vec::new()],
+            charges: 1,
+        }),
+        ..AbilityUse::default()
+    };
+    let mut seed = icicle();
+    seed.path = prefab_key(SEED);
+    if let Some(spawner) = &mut seed.spawner {
+        spawner.prefab = prefab_key(SEEDLING_PLANT);
+    }
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 100.0;
+    let mut plant = Prefab {
+        path: prefab_key(SEEDLING_PLANT),
+        kind: 0x58,
+        components: vec![
+            0x02, 0x0A, 0x0E, 0x16, 0x2A, 0x2E, 0x56, 0x140, 0x142, 0x162, 0xDE,
+        ],
+        scale: Some(0.15),
+        health: Some(1.0),
+        stats: Some(stats),
+        bounds: Some([0.5; 3]),
+        rigid_body: Some(RigidBody {
+            mask: 208,
+            group: 4,
+            capsule: Some(BodyCapsule {
+                radius: 1.0,
+                height: 1.0,
+            }),
+        }),
+        behaviour: Some(Behaviour {
+            class: "turret".into(),
+            ..Behaviour::DEFAULT
+        }),
+        slots: Some(16),
+        sequences: vec![Sequence {
+            abilities: vec!["abilities/test/plant_shoot".into()],
+            weight: 1,
+            condition: None,
+        }],
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: vec![prefab_key(PLANT_TIMER), prefab_key(PLANT_GROWTH)],
+        }),
+        lifetime: Some(45.0),
+        area_cap: Some(AreaCap {
+            count: 3,
+            radius: 10.0,
+            same_owner: true,
+            tag: String::new(),
+        }),
+        ..Prefab::default()
+    };
+    let more = change(&mut plant);
+    let timer = EffectDetail::Periodic(Periodic {
+        applies: Applies {
+            effect: prefab_key(PLANT_SPLIT),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period: 0.33,
+        always: true,
+        at_once: false,
+    });
+    let split = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(PLANT_HEAL)],
+        field_7: Vec::new(),
+        held: false,
+        ends_children: false,
+        icon: String::new(),
+    });
+    let heal = EffectDetail::Heal(HealingParameters {
+        health_share: 0.2,
+        ..HealingParameters::default()
+    });
+    let growth = EffectDetail::Scale(GrowthScale {
+        scale: [1.0, 3.0],
+        share: [0.0, 1.0],
+        factor: 1.0,
+    });
+    let shoot = Prefab {
+        path: prefab_key(PLANT_SHOOT),
+        components: vec![0xBA],
+        shooter: Some(Shooter {
+            speed: 25.0,
+            life: 0.7,
+            bullets: vec![prefab_key(PLANT_BULLET)],
+            ..Shooter::default()
+        }),
+        ..Prefab::default()
+    };
+    let mut prefabs = vec![
+        seed,
+        plant,
+        effect(PLANT_TIMER, 0x13C, -1.0, &[], timer),
+        effect(PLANT_SPLIT, 0x5C, f32::MIN, &[], split),
+        effect(PLANT_HEAL, 0x1D6, 0.1, &[], heal),
+        effect(PLANT_GROWTH, 0x2BC, -1.0, &[], growth),
+        shoot,
+        Prefab {
+            tags: vec![BASIC_TAG.into()],
+            ..projectile(PLANT_BULLET, 0x40F, None, hit(100, ""), 0.0)
+        },
+        mending_bullet(),
+        bare(MARK, 0.1),
+    ];
+    prefabs.extend(more);
+    // The throw begins on the engine: its whole chain is listed, beside [`shooter`].
+    let listed = AbilityUses::from_uses([thrower.clone(), shooter(30.0, 1.0)])
+        .with_readiness(&Prefabs::from_prefabs(prefabs.clone()));
+    assert!(listed.engine_ready(SEEDLING));
+    Rig::with_content(vec![thrower], prefabs, |world| {
+        content(world.with_abilities(listed))
+    })
+}
+
+/// `session`'s player, moved to `x`, throws a seed along `aim` at `ms`.
+fn sow(rig: &mut Rig, session: u64, x: f32, aim: [f32; 3], ms: u64) -> Vec<Outgoing> {
+    rig.place(session, x, 0.5);
+    let owner = rig.registry.player(SessionId(session)).unwrap().entity;
+    let aim = ([x, 33.5, 0.5], aim);
+    rig.outside(ms, |instance, now| {
+        instance.fire(shot(owner, SEEDLING, ms, aim, now), now)
+    })
+}
+
+/// The minions born among `events` to session 1.
+fn sown(events: &[Outgoing]) -> Vec<&MinionView> {
+    to(events, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::MinionSpawned(view) => Some(view),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_seeds_plant_stands_on_the_ground_grows_to_full_by_itself_and_a_fourth_of_one_owner_takes_the_oldest()
+ {
+    let mut rig = plant_rig();
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let down = [0.0, -1.0, 0.0];
+    let mut ticks: Vec<(u64, Vec<Outgoing>)> = vec![(0, sow(&mut rig, 2, 4.5, down, 0))];
+    // Alice's hits the side of a wall 0.74 above the ground.
+    rig.wall(&[[0, 32, 2], [0, 33, 2], [0, 34, 2]]);
+    ticks[0].1.extend(sow(&mut rig, 1, 0.5, [0.0, 0.0, 1.0], 0));
+    for ms in (40..=2_000).step_by(40) {
+        ticks.push((ms, rig.tick(ms)));
+    }
+    let (born, plant) = ticks
+        .iter()
+        .find_map(|(ms, events)| {
+            let view = sown(events).into_iter().find(|view| view.owner == alice)?;
+            Some((*ms, view.clone()))
+        })
+        .unwrap();
+    // Below where its seed rests, 0.001 above the ground block's top; its slot 0 its brain's
+    // ability.
+    let [x, y, z] = plant.position;
+    assert!(
+        near(x, 0.5) && y == GROUND + 0.001 && near(z, 1.999),
+        "{y} {z}"
+    );
+    assert_eq!(
+        plant.item.map(|(_, path)| path).unwrap(),
+        "abilities/test/plant_shoot"
+    );
+    let id = plant.entity;
+    // Activated at the next tick.
+    let activated: Vec<u64> = ticks
+        .iter()
+        .filter(|(_, events)| {
+            to(events, 1).iter().any(
+                |event| matches!(event, WorldEvent::MinionActivated { minion } if *minion == id),
+            )
+        })
+        .map(|(ms, _)| ms - born)
+        .collect();
+    assert_eq!(activated, [40]);
+    // Its own timer heals it every 0.36 s from 1 of 100 to full at the fifth, each heal's entry in
+    // 0x102 f1, and each heal grows it: 0.15 × (1 + 2 × its health share).
+    let mut heals = Vec::new();
+    let mut scales = Vec::new();
+    for (ms, events) in &ticks {
+        for event in to(events, 1) {
+            match event {
+                WorldEvent::Healed {
+                    target,
+                    healer,
+                    amount,
+                    ..
+                } if *target == id => heals.push((ms - born, *healer, amount.round())),
+                WorldEvent::EffectAdded {
+                    holder,
+                    map,
+                    prefab,
+                    ..
+                } if *holder == id && *prefab == prefab_key(PLANT_HEAL) => {
+                    assert_eq!(*map, EffectMap::F1);
+                }
+                WorldEvent::Scaled {
+                    entity,
+                    scale,
+                    capsule,
+                    bounds,
+                } if *entity == id => scales.push((*scale, *capsule, *bounds)),
+                _ => {}
+            }
+        }
+    }
+    let heal = |after, amount| (after, alice, amount);
+    assert_eq!(
+        heals,
+        [
+            heal(360, 20.0),
+            heal(720, 20.0),
+            heal(1_080, 20.0),
+            heal(1_440, 20.0),
+            heal(1_800, 19.0)
+        ]
+    );
+    let grown: Vec<f32> = scales.iter().map(|(scale, _, _)| *scale).collect();
+    let expected = [0.213, 0.273, 0.333, 0.393, 0.45];
+    assert!(
+        grown.len() == 5 && grown.iter().zip(expected).all(|(a, b)| near(*a, b)),
+        "{grown:?}"
+    );
+    assert_eq!(scales[4].1, Some([3.0, 6.0]));
+    assert_eq!(scales[4].2, Some([1.5; 3]));
+    // Three more of Alice's beside it: the third of them takes her first away; Bob's stays.
+    let mut later = Vec::new();
+    for (k, x) in [2.5f32, 6.5, 8.5].into_iter().enumerate() {
+        let ms = 2_000 + 200 * k as u64;
+        later.extend(sow(&mut rig, 1, x, down, ms));
+        later.extend(rig.tick(ms + 40));
+        later.extend(rig.tick(ms + 80));
+    }
+    let all: Vec<Outgoing> = ticks
+        .into_iter()
+        .flat_map(|(_, events)| events)
+        .chain(later.iter().cloned())
+        .collect();
+    let owners: Vec<EntityId> = sown(&all).iter().map(|view| view.owner).collect();
+    assert_eq!(owners, [bob, alice, alice, alice, alice]);
+    let plants: Vec<EntityId> = sown(&all).iter().map(|view| view.entity).collect();
+    let removed: Vec<EntityId> = gone(&later)
+        .into_iter()
+        .map(|(entity, _)| entity)
+        .filter(|entity| plants.contains(entity))
+        .collect();
+    assert_eq!(removed, [id]);
+}
+
+#[test]
+fn a_healing_bullet_heals_its_casters_own_plant_in_a_pvp_world_or_not_and_never_anothers() {
+    use trove_content::tables::{Intercept, InterceptEntry};
+
+    // The plant's intercept (0x1B4, mode 1) turns the bullet's mark into a heal of 22 % of its
+    // most, which lands before the bullet's own 6 % (OBSERVED 12 of 12).
+    const CATCH: &str = "abilities/test/plant_catch";
+    const BOOST: &str = "abilities/test/plant_boost";
+    let mut rig = garden(
+        |plant| {
+            if let Some(at_spawn) = &mut plant.at_spawn {
+                at_spawn.effects.push(prefab_key(CATCH));
+            }
+            let catch = EffectDetail::Intercept(Intercept {
+                mode: 1,
+                field_3: false,
+                field_6: false,
+                entries: vec![InterceptEntry {
+                    into: prefab_key(BOOST),
+                    intercepts: vec![prefab_key(MARK)],
+                }],
+                field_9: true,
+                field_10: false,
+            });
+            let boost = EffectDetail::Heal(HealingParameters {
+                health_share: 0.22,
+                ..HealingParameters::default()
+            });
+            vec![
+                effect(CATCH, 0x1B4, -1.0, &[], catch),
+                effect(BOOST, 0x1D6, 0.1, &[], boost),
+            ]
+        },
+        |content| content,
+    );
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let mut events = sow(&mut rig, 1, 4.5, [0.0, -1.0, 0.0], 0);
+    let mut ms = 0;
+    while sown(&events).is_empty() {
+        ms += 40;
+        events = rig.tick(ms);
+    }
+    let plant = sown(&events)[0].entity;
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 8.5, 0.5);
+    // Each shoots through Alice's plant, born at 1 of 100, which stands between them, before its
+    // timer's first heal: with PvP off, then on.
+    let mut healed = Vec::new();
+    for round in 0..2u64 {
+        let start = ms + 160 * round;
+        if round == 1 {
+            rig.pvp();
+        }
+        let mut events = rig.fire(alice, [0.5, 32.5, 0.5], [1.0, 0.0, 0.0], 1 + round, start);
+        events.extend(rig.fire(bob, [8.5, 32.5, 0.5], [-1.0, 0.0, 0.0], 1 + round, start));
+        for at in (start + 40..start + 160).step_by(40) {
+            events.extend(rig.tick(at));
+        }
+        let mut on_plant = heals(&events);
+        on_plant.retain(|(target, ..)| *target == plant);
+        healed.push(on_plant);
+    }
+    // 22 then 6 of its 100 each time from Alice's, nothing from Bob's.
+    let (boost, share) = (f64::from(0.22f32) * 100.0, f64::from(0.06f32) * 100.0);
+    let alices = [(plant, alice, boost), (plant, alice, share)];
+    assert_eq!(healed, [alices, alices]);
+}
+
+#[test]
+fn a_seed_throw_slows_its_thrower_until_it_throws_spends_its_cost_there_and_plants_where_it_lands()
+{
+    const ITEM: u64 = 9_000;
+    let mut rig = plant_rig();
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[MAX_ENERGY] = 120.0;
+        seed.base_stats[ENERGY_REGEN] = 0.0;
+        seed
+    });
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let begin = |counter| AbilityInput::Begin {
+        item: ITEM,
+        counter,
+        path: SEEDLING.into(),
+        hit: ShotHit::Full,
+    };
+    let throw = |counter| AbilityInput::Throw {
+        item: ITEM,
+        counter,
+        direction: [0.0, -1.0, 0.0],
+        container: 0,
+    };
+    let stats = |events: &[Outgoing], session| -> Vec<StatChange> {
+        to(events, session)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::StatsChanged { player, change } if *player == alice => {
+                    Some(change.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let energy = |events: &[Outgoing], session| -> Vec<i32> {
+        to(events, session)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::EnergySet { energy, .. } => Some(*energy),
+                _ => None,
+            })
+            .collect()
+    };
+    // Her begin slows her, MovementSpeed × f10 from the item, and both players are told.
+    let events = rig.input(1, 0, begin(1));
+    let slowed = stats(&events, 1);
+    let [StatChange { added, .. }] = &slowed[..] else {
+        panic!("{events:?}");
+    };
+    let [(key, slow)] = &added[..] else {
+        panic!("{added:?}");
+    };
+    let shape = (slow.stat, slow.op, slow.amount, slow.flags);
+    assert_eq!((shape, slow.label.as_str()), ((8, 4, 0.5, 0x33), "thrown"));
+    let sheet = &rig.registry.player(SessionId(1)).unwrap().stats;
+    assert_eq!(sheet.source_of(*key), Some(Source::Cast(ITEM)));
+    assert_eq!(stats(&events, 2), slowed);
+    // Her throw spends 60 of her 120 and takes the slow off as the seed flies, in one input's
+    // events: one frame on the wire.
+    let mut events = rig.input(1, 80, throw(1));
+    assert_eq!((energy(&events, 1), energy(&events, 2)), (vec![60], vec![]));
+    for session in [1, 2] {
+        let changes = stats(&events, session);
+        assert!(
+            matches!(&changes[..], [change] if change.removed == [*key] && change.added.is_empty()),
+            "{changes:?}"
+        );
+    }
+    let seed = to(&events, 1)
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::BulletFired { bullet, .. } => Some(*bullet),
+            _ => None,
+        })
+        .unwrap();
+    for ms in (120..=600).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    // Its plant stands where it lands.
+    let landed = gone(&events)
+        .into_iter()
+        .find_map(|(entity, at)| (entity == seed).then_some(at))
+        .unwrap();
+    let plants = sown(&events);
+    let [plant] = &plants[..] else {
+        panic!("{plants:?}");
+    };
+    let [x, y, z] = plant.position;
+    assert!(
+        near(x, landed[0]) && y == GROUND + 0.001 && near(z, landed[2]),
+        "{:?} {landed:?}",
+        plant.position
+    );
+    // A begin with 60 left spends all of it; one at none is refused at its deadline, unslowed.
+    rig.input(1, 640, begin(2));
+    let events = rig.input(1, 700, throw(2));
+    assert_eq!(energy(&events, 1), [0]);
+    let mut events = rig.input(1, 720, begin(3));
+    assert!(stats(&events, 1).is_empty());
+    for ms in (760..=960).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    let cancelled = WorldEvent::InteractionCancelled {
+        player: alice,
+        counter: 3,
+        to: crate::abilities::CancelTo::Owner,
+    };
+    assert!(to(&events, 1).contains(&&cancelled), "{events:?}");
+}
+
+// ----- the turret (the chloromancer's step C6) -----
+
+const PLANT_SHOOT: &str = "abilities/test/plant_shoot";
+const PLANT_BULLET: &str = "abilities/test/plant_bullet";
+const PLANT_FULL: &str = "abilities/test/plant_full";
+const PLANT_FULL_SPAWNER: &str = "abilities/test/plant_full_spawner";
+const PLANT_LIFE: &str = "abilities/test/plant_life";
+const FULL_TAG: &str = "test_fullheal";
+const PLANT_TAG: &str = "test_plant";
+
+/// [`plant_rig`]'s plant made a turret tagged [`PLANT_TAG`]: full, it holds [`FULL_TAG`], which
+/// its shot needs, and goes 5.5 s later; it takes a foe within 12, anew every 2 s, and its action
+/// time is 6 s. A use lasts 1.5 s and fires a volley at 0.6 s and at 1 s from 1 up and 2 ahead of
+/// its model, bullets of 100 damage at 25 blocks/s for 0.7 s.
+fn turret_rig() -> Rig {
+    turret_garden(Vec::new(), Vec::new())
+}
+
+/// [`turret_rig`] with the prefabs `more` and the abilities `uses` beside.
+fn turret_garden(more: Vec<Prefab>, uses: Vec<AbilityUse>) -> Rig {
+    let held = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(PLANT_LIFE)],
+        field_7: Vec::new(),
+        held: true,
+        ends_children: false,
+        icon: String::new(),
+    });
+    let mut spawner = effect(PLANT_FULL_SPAWNER, 0x5C, f32::MIN, &[], held);
+    spawner.tags = vec![FULL_TAG.into()];
+    let life = Prefab {
+        path: prefab_key(PLANT_LIFE),
+        components: vec![0x220],
+        sets_removal: Some(5.5),
+        ..Prefab::default()
+    };
+    let volley = |time| ShotEvent {
+        time,
+        origin: [0.0, 1.0, 2.0],
+    };
+    let times = ShotTimes {
+        duration: 1.5,
+        shots: vec![volley(0.6), volley(1.0)],
+    };
+    garden(
+        |plant| {
+            // Its factors at 1, as every plant's.
+            if let Some(stats) = &mut plant.stats {
+                for stat in [11, 12, 24, 27] {
+                    stats[stat] = 1.0;
+                }
+            }
+            plant.behaviour = Some(Behaviour {
+                class: "turret".into(),
+                reach: 12.0,
+                give_up: 2.0,
+                ..Behaviour::DEFAULT
+            });
+            plant.action_time = Some(6.0);
+            plant.tags = vec![PLANT_TAG.into()];
+            plant.sequences[0].condition = Some(Condition::Tags(vec![FULL_TAG.into()]));
+            if let Some(at_spawn) = &mut plant.at_spawn {
+                at_spawn.effects.push(prefab_key(PLANT_FULL));
+            }
+            let full = full_trigger(PLANT_FULL, PLANT_FULL_SPAWNER);
+            [vec![full, spawner, life], more].concat()
+        },
+        |mut content| {
+            let plant = (SEEDLING_PLANT.to_owned(), PLANT_SHOOT.to_owned());
+            content.shots = [(plant, times)].into_iter().collect();
+            let uses = content.abilities.iter().cloned().chain(uses);
+            content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+            content
+        },
+    )
+}
+
+/// A plant's full trigger at `path`, which puts `spawner` on it once a heal fills it.
+fn full_trigger(path: &str, spawner: &str) -> Prefab {
+    let trigger = Trigger {
+        applies: Applies {
+            effect: prefab_key(spawner),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_dealt: false,
+        dealt_tag: String::new(),
+        on_healed: true,
+        health_share: 1.0,
+        on_begin: -1,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    };
+    effect(path, 0x12C, -1.0, &[], EffectDetail::Trigger(trigger))
+}
+
+#[test]
+fn a_full_turret_fires_one_burst_at_the_mob_in_reach_and_one_with_none_fires_nothing_both_going_5_5_s_after_full()
+ {
+    let mut rig = turret_rig();
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let mob = rig.mob_at(testmob(), 8.5, 0.5);
+    let down = [0.0, -1.0, 0.0];
+    // Alice's plant stands 8 from the mob, Bob's 22; both players go far from it, which stays.
+    let mut ticks: Vec<(u64, Vec<Outgoing>)> = vec![(0, sow(&mut rig, 1, 0.5, down, 0))];
+    ticks[0].1.extend(sow(&mut rig, 2, 30.5, down, 0));
+    rig.place(1, 0.5, 60.5);
+    rig.place(2, 30.5, 60.5);
+    for ms in (40..=8_000).step_by(40) {
+        ticks.push((ms, rig.tick(ms)));
+    }
+    let plants: Vec<(u64, EntityId)> = ticks
+        .iter()
+        .flat_map(|(ms, events)| sown(events).into_iter().map(|view| (*ms, view.entity)))
+        .collect();
+    let [(born, near), (later, far)] = plants[..] else {
+        panic!("{plants:?}");
+    };
+    assert_eq!(born, later);
+    // What each plant's brain did, by when after its birth.
+    let did = |plant: EntityId| -> Vec<(u64, String)> {
+        let mut did = Vec::new();
+        for (ms, events) in &ticks {
+            for event in to(events, 1) {
+                let what = match event {
+                    WorldEvent::MinionTargeted { minion, target } if *minion == plant => {
+                        format!("target {:?}", target.map(|target| target == mob))
+                    }
+                    WorldEvent::MinionUsed { minion, slot } if *minion == plant => {
+                        format!("use {slot}")
+                    }
+                    WorldEvent::BulletFired { owner, .. } if *owner == plant => "bullet".into(),
+                    WorldEvent::MobHit {
+                        mob: hit,
+                        attacker,
+                        owner,
+                        ..
+                    } if *attacker == plant && *hit == mob && *owner == Some(alice) => "hit".into(),
+                    WorldEvent::AbilityEntityGone { entity, .. } if *entity == plant => {
+                        "gone".into()
+                    }
+                    _ => continue,
+                };
+                did.push((ms - born, what));
+            }
+        }
+        did
+    };
+    // The near one takes the mob at its first think; full at 1.80 s, it shoots at its first try
+    // past full, a quarter of 6 s after the last; its two volleys hit the mob as Alice's minion's.
+    let near_did = did(near);
+    let at = |what: &str| -> Vec<u64> {
+        near_did
+            .iter()
+            .filter(|(_, did)| did == what)
+            .map(|(after, _)| *after)
+            .collect()
+    };
+    assert_eq!(at("target Some(true)"), [80], "{near_did:?}");
+    assert_eq!(at("use 0"), [3_120]);
+    assert_eq!(at("bullet"), [3_720, 3_720, 4_120, 4_120]);
+    assert_eq!(at("hit").len(), 4, "{near_did:?}");
+    // Both go 5.5 s after the full trigger, at the tick after the heal to full.
+    assert_eq!(at("gone"), [7_360]);
+    assert_eq!(did(far), [(7_360, "gone".to_owned())]);
+}
+
+// ----- the lasher's spin (the chloromancer's step C7) -----
+
+const BULB_FULL: &str = "abilities/test/bulb_full";
+const BULB_FULL_SPAWNER: &str = "abilities/test/bulb_full_spawner";
+const BULB_SPIN: &str = "abilities/test/bulb_spin";
+const BULB_LIFE: &str = "abilities/test/bulb_life";
+const BULB_AURA: &str = "abilities/test/bulb_aura";
+const BULB_LASH: &str = "abilities/test/bulb_lash";
+const BULB_SNARE: &str = "abilities/test/bulb_snare";
+
+/// [`plant_rig`]'s plant made a lasher: full, it plays its `spin`, 0.3 s, then its `cycle`, 0.3 s
+/// looping, whose `lash` at 0.05 s puts its 2 s aura on it, and it goes 5 s later. The aura lashes
+/// every foe within 5 every 0.8 s from its start, cast by the plant's owner, for 100 and a 0.5 s
+/// snare.
+fn lasher_rig() -> Rig {
+    let spawner = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(BULB_SPIN), prefab_key(BULB_LIFE)],
+        ..ApplyEffects::default()
+    });
+    let spin = EffectDetail::Animation(PlayAnimation {
+        mode: GRAPH_MODE,
+        state: "spin".into(),
+    });
+    let life = Prefab {
+        path: prefab_key(BULB_LIFE),
+        components: vec![0x220],
+        sets_removal: Some(5.0),
+        ..Prefab::default()
+    };
+    let pulse = Pulse {
+        applies: Applies {
+            effect: prefab_key(BULB_LASH),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period: 0.8,
+        at_holder: false,
+        delay: 0.0,
+    };
+    let aura = Prefab {
+        finder: Some(Finder {
+            count: 16,
+            source: "Chunk".into(),
+            shape: Some(MeleeShape::Sphere { radius: 5.0 }),
+            filter: "Hostile".into(),
+            filter_set: Vec::new(),
+            sort: "None".into(),
+        }),
+        ..effect(BULB_AURA, 0x108, 2.0, &[], EffectDetail::Pulse(pulse))
+    };
+    let none = DamageParameters {
+        hit: DamageInfo::DEFAULT,
+        ..hit(0, "")
+    };
+    let lash = EffectDetail::Damage(Box::new(DamageOverTime {
+        start: hit(100, BULB_SNARE),
+        end: none.clone(),
+        tick: none,
+        interval: 1.0,
+    }));
+    let snare = EffectDetail::Stats(StatEffect {
+        modifiers: Vec::new(),
+        holder_is_source: false,
+    });
+    let clip = |duration, keys: &[f32]| Clip {
+        duration,
+        keys: keys.iter().map(|&at| (at, "lash".to_owned())).collect(),
+    };
+    let spins = KeyTimes {
+        clips: vec![clip(0.3, &[]), clip(0.3, &[0.05])],
+    };
+    garden(
+        |plant| {
+            plant.behaviour = Some(Behaviour {
+                class: "immobile".into(),
+                ..Behaviour::DEFAULT
+            });
+            plant.text_keys = vec![TextKey {
+                key: "lash".into(),
+                effect: prefab_key(BULB_AURA),
+            }];
+            if let Some(at_spawn) = &mut plant.at_spawn {
+                at_spawn.effects.push(prefab_key(BULB_FULL));
+            }
+            vec![
+                full_trigger(BULB_FULL, BULB_FULL_SPAWNER),
+                effect(BULB_FULL_SPAWNER, 0x5C, f32::MIN, &[], spawner),
+                effect(BULB_SPIN, 0x2BA, f32::MIN, &[], spin),
+                life,
+                aura,
+                effect(BULB_LASH, 0x138, 0.1, &[], lash),
+                effect(BULB_SNARE, 0x110, 0.5, &[], snare),
+            ]
+        },
+        |mut content| {
+            let spin = (SEEDLING_PLANT.to_owned(), "spin".to_owned());
+            content.keys = [(spin, spins)].into_iter().collect();
+            content
+        },
+    )
+}
+
+#[test]
+fn a_full_lashers_spin_puts_its_aura_on_at_its_first_key_and_each_later_key_refreshes_it_without_moving_its_lashes()
+ {
+    let mut rig = lasher_rig();
+    let alice = rig.join(1);
+    rig.join(2);
+    // Mobs that stand still: three within 5 of where Alice's plant will stand, one 9 away.
+    let still = MobSeed {
+        boss: true,
+        ..MobSeed::new("testmob", Data::builtin(), 1e9)
+    };
+    let near = [(3.5, 0.5), (0.5, 4.0), (-3.5, 0.5)].map(|(x, z)| rig.mob_at(still.clone(), x, z));
+    let far = rig.mob_at(still, 0.5, 9.5);
+    let mut ticks = vec![(0, sow(&mut rig, 1, 0.5, [0.0, -1.0, 0.0], 0))];
+    rig.place(1, 0.5, 60.5);
+    rig.place(2, 30.5, 60.5);
+    for ms in (40..=8_000).step_by(40) {
+        ticks.push((ms, rig.tick(ms)));
+    }
+    let (born, plant) = ticks
+        .iter()
+        .find_map(|(ms, events)| Some((*ms, sown(events).first()?.entity)))
+        .unwrap();
+    // What Alice is told, by when after the plant's birth.
+    let told: Vec<(u64, &WorldEvent)> = ticks
+        .iter()
+        .flat_map(|(ms, events)| {
+            to(events, 1)
+                .into_iter()
+                .map(move |event| (ms - born, event))
+        })
+        .collect();
+    let when = |what: &dyn Fn(&WorldEvent) -> bool| -> Vec<u64> {
+        told.iter()
+            .filter(|(_, event)| what(event))
+            .map(|(after, _)| *after)
+            .collect()
+    };
+    let added = |path: &str, on: EntityId, into: EffectMap| {
+        when(
+            &|event| matches!(event, WorldEvent::EffectAdded { holder, prefab, map, .. } if *holder == on && prefab == path && *map == into),
+        )
+    };
+    // Full at 1.80 s, its trigger at the next tick plays its spin, which goes at the tick after.
+    assert_eq!(added(BULB_SPIN, plant, EffectMap::F1), [1_840]);
+    let ended = when(
+        &|event| matches!(event, WorldEvent::EffectRemoved { holder, map: EffectMap::F1, .. } if *holder == plant),
+    );
+    assert!(ended.contains(&1_880), "{ended:?}");
+    // Its first key, 0.35 s into the spin, puts the aura on as a hit's f16, which lashes the three
+    // near mobs at once and every 0.8 s after, each lash Alice's through her minion, with a snare.
+    assert_eq!(added(BULB_AURA, plant, EffectMap::F0), [2_200]);
+    let lashes = [2_200, 3_000, 3_800, 4_600, 5_400, 6_200];
+    for mob in near {
+        let hits = when(
+            &|event| matches!(event, WorldEvent::MobHit { mob: hit, attacker, owner: Some(by), provoked: false, .. } if *hit == mob && *attacker == alice && *by == alice),
+        );
+        assert_eq!(hits, lashes);
+        assert_eq!(added(BULB_SNARE, mob, EffectMap::F0), lashes);
+    }
+    assert!(
+        when(&|event| matches!(event, WorldEvent::MobHit { mob, .. } if *mob == far)).is_empty()
+    );
+    // Each later key, every 0.3 s, refreshes the 2 s aura and moves no lash, until the plant goes
+    // 5 s after its trigger.
+    let refreshed = when(
+        &|event| matches!(event, WorldEvent::EffectRefreshed { holder, .. } if *holder == plant),
+    );
+    assert_eq!(
+        (&refreshed[..3], refreshed.len()),
+        (&[2_520, 2_800, 3_120][..], 15)
+    );
+    let gone = when(
+        &|event| matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == plant),
+    );
+    assert_eq!(gone, [6_880]);
+}
+
+// ----- Empowered Growth and the big plants (the chloromancer's step C9) -----
+
+#[test]
+fn empowered_growth_swaps_its_seed_until_its_end_at_20_s_and_a_big_seeds_plant_is_full_at_0_6_s() {
+    // As the install's: the self-cast holds a 20 s 0x5C, told for its icon, whose 24 s swap goes
+    // at its end, and the big plant's own timer heals it 20 % of its most every 0.1 s.
+    const EMPOWER: &str = "abilities/test/empower";
+    const BIG_SWAP: &str = "abilities/test/big_swap";
+    const BIG_TIMER: &str = "abilities/test/big_timer";
+    let mut rig = garden(
+        |plant| {
+            if let Some(at_spawn) = &mut plant.at_spawn {
+                at_spawn.effects[0] = prefab_key(BIG_TIMER);
+            }
+            let timer = EffectDetail::Periodic(Periodic {
+                applies: Applies {
+                    effect: prefab_key(PLANT_HEAL),
+                    by_holder: true,
+                    ..Applies::default()
+                },
+                period: 0.1,
+                always: true,
+                at_once: false,
+            });
+            let empower = EffectDetail::Apply(ApplyEffects {
+                effects: vec![prefab_key(BIG_SWAP)],
+                field_7: Vec::new(),
+                held: true,
+                ends_children: true,
+                icon: "ui/test/empower.png".into(),
+            });
+            let swap = EffectDetail::Swap(vec![Swap {
+                from: prefab_key("item/test/small_seedling"),
+                to: prefab_key(SEEDLING),
+            }]);
+            vec![
+                effect(BIG_TIMER, 0x13C, -1.0, &[], timer),
+                effect(EMPOWER, 0x5C, 20.0, &[], empower),
+                effect(BIG_SWAP, SWAP_COMPONENT, 24.0, &[], swap),
+            ]
+        },
+        |mut content| {
+            let uses = content
+                .abilities
+                .iter()
+                .cloned()
+                .chain([item_burst(EMPOWER)]);
+            content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+            content
+        },
+    );
+    let alice = rig.join(1);
+    rig.join(2);
+    let mut ticks = vec![(0, burst(&mut rig, 1, 0))];
+    ticks[0]
+        .1
+        .extend(sow(&mut rig, 1, 0.5, [0.0, -1.0, 0.0], 0));
+    let swapped = rig.registry.swaps(SessionId(1));
+    assert_eq!(
+        swapped
+            .iter()
+            .map(|swap| swap.to.as_str())
+            .collect::<Vec<_>>(),
+        [SEEDLING]
+    );
+    let mut last = Vec::new();
+    for ms in (40..=20_080).step_by(40) {
+        ticks.push((ms, rig.tick(ms)));
+        if ms == 19_960 {
+            last = rig.registry.swaps(SessionId(1));
+        }
+    }
+    assert_eq!(last, swapped);
+    assert!(rig.registry.swaps(SessionId(1)).is_empty());
+    // Bob is told both on Alice at the cast and both gone at the first tick past 20 s.
+    let when = |what: &dyn Fn(&WorldEvent) -> bool| -> Vec<u64> {
+        let told = ticks
+            .iter()
+            .flat_map(|(ms, events)| to(events, 2).into_iter().map(move |event| (*ms, event)));
+        told.filter(|(_, event)| what(event))
+            .map(|(ms, _)| ms)
+            .collect()
+    };
+    for path in [EMPOWER, BIG_SWAP] {
+        let added = when(
+            &|event| matches!(event, WorldEvent::EffectAdded { holder, prefab, map: EffectMap::F1, .. } if *holder == alice && *prefab == prefab_key(path)),
+        );
+        assert_eq!(added, [0], "{path}");
+    }
+    let removed = when(
+        &|event| matches!(event, WorldEvent::EffectRemoved { holder, .. } if *holder == alice),
+    );
+    assert_eq!(removed, [20_040, 20_040]);
+    // The big plant is full at its fifth heal, 0.60 s after its birth.
+    let (born, plant) = ticks
+        .iter()
+        .find_map(|(ms, events)| Some((*ms, sown(events).first()?.entity)))
+        .unwrap();
+    let healed: Vec<u64> = ticks
+        .iter()
+        .flat_map(|(ms, events)| {
+            let on_plant = heals(events)
+                .into_iter()
+                .filter(|(target, ..)| *target == plant);
+            on_plant.map(move |_| ms - born)
+        })
+        .collect();
+    assert_eq!(healed, [120, 240, 360, 480, 600]);
+}
+
+// ----- Mini Bloom (the chloromancer's step C10) -----
+
+const BLOOM: &str = "abilities/test/bloom";
+const BLOOM_SEED: &str = "abilities/test/bloom_seed";
+const FLOWER: &str = "abilities/test/flower";
+const FLOWER_BLAST: &str = "abilities/test/flower_blast";
+
+/// [`turret_garden`] with Mini Bloom's made-up chain beside, as the install's: a worn item whose
+/// trigger, on each hit tagged [`BASIC_TAG`] its wearer deals, at most once a second, throws
+/// [`BLOOM_SEED`] from 2 above its wearer at (0, 2.75, 1.75) turned by 0 to 360° and times 1 to
+/// 1.5. The seed grows [`FLOWER`] where it lands, at 1 of 100, whose intercept makes a healing
+/// bullet's mark a whole heal. Once full it bursts: [`FLOWER_BLAST`] (a sphere of 5) and one heal
+/// of friends within 5, whole for one tagged [`PLANT_TAG`] and an eighth for any other, then a
+/// hit of its whole health cast by no one.
+fn bloom_rig() -> Rig {
+    use trove_content::tables::{
+        Intercept, InterceptEntry, ItemEffects, RandomVelocity, Requirements,
+    };
+    let path = |name: &str| prefab_key(&format!("abilities/test/{name}"));
+    // The victim of a hit tagged BASIC_TAG its wearer deals gets the seeding, at most once a
+    // second.
+    let throws = EffectDetail::Trigger(Trigger {
+        applies: Applies {
+            effect: path("bloom_seeding"),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_dealt: true,
+        dealt_tag: BASIC_TAG.into(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        chance: 1.0,
+        cooldown: 1.0,
+        on_holder: false,
+        unread: Vec::new(),
+    });
+    // The flower's death, at full too, is cast by no one.
+    let mut end = full_trigger(&path("flower_end"), &path("flower_death"));
+    if let Some(Component {
+        detail: EffectDetail::Trigger(kills),
+        ..
+    }) = &mut end.effect
+    {
+        kills.applies.by_holder = false;
+    }
+    let heal = |share| {
+        EffectDetail::Heal(HealingParameters {
+            health_share: share,
+            ..HealingParameters::default()
+        })
+    };
+    let apply = |names: &[&str]| {
+        EffectDetail::Apply(ApplyEffects {
+            effects: names.iter().map(|name| path(name)).collect(),
+            ..ApplyEffects::default()
+        })
+    };
+    let seeding = EffectDetail::Spawn(SpawnPrefabs {
+        spawn_type: 0,
+        rank: 0,
+        place: "RandomVelocity".into(),
+        random: Some(RandomVelocity {
+            offset: [0.0, 2.0, 0.0],
+            velocity: [0.0, 2.75, 1.75],
+            factor: [1.0, 1.5],
+            yaw: [0.0, 360.0],
+        }),
+        prefabs: vec![prefab_key(BLOOM_SEED)],
+        stats: Vec::new(),
+        field_14: Vec::new(),
+        field_18: Vec::new(),
+        flags: [true, false, true, false, false, false],
+    });
+    let mut seed = icicle();
+    seed.path = prefab_key(BLOOM_SEED);
+    if let Some(spawner) = &mut seed.spawner {
+        spawner.prefab = prefab_key(FLOWER);
+    }
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 100.0;
+    stats[crate::combat::INCOMING_DAMAGE] = 1.0;
+    let flower = Prefab {
+        path: prefab_key(FLOWER),
+        kind: 0x58,
+        components: vec![0x02, 0x0A, 0x0E, 0x2E, 0x140, 0xDE],
+        health: Some(1.0),
+        stats: Some(stats),
+        rigid_body: Some(RigidBody {
+            mask: 208,
+            group: 4,
+            capsule: Some(BodyCapsule {
+                radius: 0.5,
+                height: 0.5,
+            }),
+        }),
+        behaviour: Some(Behaviour {
+            class: "immobile".into(),
+            ..Behaviour::DEFAULT
+        }),
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: ["flower_catch", "flower_full", "flower_end"]
+                .map(path)
+                .to_vec(),
+        }),
+        ..Prefab::default()
+    };
+    let catch = EffectDetail::Intercept(Intercept {
+        mode: 1,
+        field_3: false,
+        field_6: false,
+        entries: vec![InterceptEntry {
+            into: path("flower_boost"),
+            intercepts: vec![prefab_key(MARK)],
+        }],
+        field_9: true,
+        field_10: false,
+    });
+    let pulse = EffectDetail::Pulse(Pulse {
+        applies: Applies {
+            effect: path("flower_heals"),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period: 1.0,
+        at_holder: false,
+        delay: 0.0,
+    });
+    let aura = Prefab {
+        finder: Some(finder_of(16, 5.0, &[FRIENDLY], NONE)),
+        ..effect(&path("flower_aura"), 0x108, 0.01, &[], pulse)
+    };
+    let whole = Prefab {
+        requirements: Some(Requirements {
+            conditions: vec![Condition::Tags(vec![PLANT_TAG.into()])],
+            of_controller: false,
+        }),
+        ..effect(&path("flower_whole"), 0x1D6, 0.1, &[], heal(1.0))
+    };
+    let none = DamageParameters {
+        hit: DamageInfo::DEFAULT,
+        ..hit(0, "")
+    };
+    let mut death = hit(0, "");
+    death.hit.health_share = 1.0;
+    let death = EffectDetail::Damage(Box::new(DamageOverTime {
+        start: death,
+        end: none.clone(),
+        tick: none,
+        interval: 1.0,
+    }));
+    let burst = apply(&["flower_blasting", "flower_aura"]);
+    let heals = apply(&["flower_whole", "flower_eighth"]);
+    let made =
+        |name: &str, kind, duration, detail| effect(&path(name), kind, duration, &[], detail);
+    let prefabs = vec![
+        made("bloom_trigger", 0x12C, -1.0, throws),
+        made("bloom_seeding", 0x11A, f32::MIN, seeding),
+        seed,
+        flower,
+        made("flower_catch", 0x1B4, -1.0, catch),
+        made("flower_boost", 0x1D6, 0.1, heal(1.0)),
+        full_trigger(&path("flower_full"), &path("flower_burst")),
+        made("flower_burst", 0x5C, f32::MIN, burst),
+        spawner(&path("flower_blasting"), FLOWER_BLAST, &[]),
+        blast(FLOWER_BLAST, 5.0, 100),
+        aura,
+        made("flower_heals", 0x5C, f32::MIN, heals),
+        whole,
+        made("flower_eighth", 0x1D6, 0.1, heal(0.125)),
+        end,
+        made("flower_death", 0x138, 0.1, death),
+    ];
+    let worn = AbilityUse {
+        path: prefab_key(BLOOM),
+        components: vec![0x12A],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![path("bloom_trigger")],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    turret_garden(prefabs, vec![worn])
+}
+
+/// When session 1 was told what `what` takes among `ticks`, each tick's time with its events.
+fn when(ticks: &[(u64, Vec<Outgoing>)], what: impl Fn(&WorldEvent) -> bool) -> Vec<u64> {
+    let told = ticks
+        .iter()
+        .flat_map(|(ms, events)| to(events, 1).into_iter().map(move |event| (*ms, event)));
+    told.filter(|(_, event)| what(event))
+        .map(|(ms, _)| ms)
+        .collect()
+}
+
+/// A mob that stands still and never dies.
+fn still_mob() -> MobSeed {
+    MobSeed {
+        boss: true,
+        ..MobSeed::new("testmob", Data::builtin(), 1e9)
+    }
+}
+
+#[test]
+fn a_basic_hit_throws_a_seed_from_its_wearer_that_grows_a_flower_where_it_lands_and_a_plants_hit_throws_none()
+ {
+    let mut rig = bloom_rig();
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    });
+    rig.join(2);
+    let mob = rig.mob_at(still_mob(), 8.5, 0.5);
+    rig.place(2, 30.5, 60.5);
+    // Alice wears Mini Bloom and sows a turret between her and the mob; her shots heal it as they
+    // pass and hit the mob, at 0, 0.6 s and 4.6 s.
+    let worn = vec![(7, prefab_key(BLOOM))];
+    let mut ticks = vec![(0, rig.registry.wear(SessionId(1), worn, rig.at(0)))];
+    ticks[0]
+        .1
+        .extend(sow(&mut rig, 1, 4.5, [0.0, -1.0, 0.0], 0));
+    rig.place(1, 0.5, 0.5);
+    let shoot =
+        |rig: &mut Rig, draw, ms| rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], draw, ms);
+    ticks[0].1.extend(shoot(&mut rig, 1, 0));
+    for ms in (40..=6_000).step_by(40) {
+        let mut events = rig.tick(ms);
+        match ms {
+            600 => events.extend(shoot(&mut rig, 2, ms)),
+            4_600 => events.extend(shoot(&mut rig, 3, ms)),
+            _ => {}
+        }
+        ticks.push((ms, events));
+    }
+    let hits = when(
+        &ticks,
+        |event| matches!(event, WorldEvent::MobHit { mob: m, attacker, .. } if *m == mob && *attacker == alice),
+    );
+    let plants = when(
+        &ticks,
+        |event| matches!(event, WorldEvent::MobHit { mob: m, owner: Some(_), .. } if *m == mob),
+    );
+    let seeds: Vec<(u64, &AbilityEntityView)> = ticks
+        .iter()
+        .flat_map(|(ms, events)| born(events).into_iter().map(move |view| (*ms, view)))
+        .filter(|(_, view)| view.prefab == prefab_key(BLOOM_SEED))
+        .collect();
+    // A seed at the tick after the first hit, none for the second within the cooldown nor for the
+    // plant's after it, and one for the third.
+    assert_eq!(hits.len(), 3, "{hits:?}");
+    let times: Vec<u64> = seeds.iter().map(|(ms, _)| *ms).collect();
+    assert_eq!(times, [hits[0] + 40, hits[2] + 40]);
+    assert!(
+        plants
+            .iter()
+            .any(|&ms| ms > times[0] + 1_000 && ms < hits[2]),
+        "{plants:?}"
+    );
+    for (ms, seed) in seeds {
+        // Alice's, from 2 above her, thrown 2.75 up for each 1.75 ahead, times 1 to 1.5.
+        assert_eq!((seed.caster, seed.parent), (alice, Some(alice)));
+        assert_eq!(seed.position, [0.5, GROUND + 2.0, 0.5]);
+        let [x, up, z] = seed.velocity.unwrap();
+        assert!((2.75..=4.125).contains(&up) && near(up * 1.75, x.hypot(z) * 2.75));
+        // Its flower stands where it came to rest.
+        let rest = ticks
+            .iter()
+            .flat_map(|(_, events)| gone(events))
+            .find(|(entity, _)| *entity == seed.entity)
+            .map(|(_, at)| at)
+            .unwrap();
+        let flower = ticks
+            .iter()
+            .filter(|(at, _)| *at > ms)
+            .flat_map(|(_, events)| sown(events))
+            .find(|view| view.prefab == prefab_key(FLOWER))
+            .unwrap();
+        let at = flower.position;
+        assert!(near(at[0], rest[0]) && near(at[2], rest[2]) && near(at[1], GROUND + 0.001));
+    }
+}
+
+#[test]
+fn a_healing_hit_on_a_flower_bursts_it_on_the_foes_within_5_heals_a_tagged_plant_whole_a_hurt_friend_an_eighth_and_kills_it()
+ {
+    let mut rig = bloom_rig();
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    // Alice's strike hurts Bob in a moment of PvP.
+    rig.pvp();
+    let blow = DamageInfo {
+        flat: 300,
+        ..DamageInfo::DEFAULT
+    };
+    let now = rig.at(0);
+    rig.registry
+        .strike(SessionId(1), Strike::Ability, Some(&blow), now, &|_| true)
+        .unwrap();
+    let (admin, world) = (Actor::Admin { uid: 1000, pid: 1 }, rig.world);
+    rig.registry
+        .set_pvp(&mut rig.store, admin, world, false, None)
+        .unwrap();
+    let most = rig.registry.player_health(SessionId(2)).unwrap().max;
+    let near_mob = rig.mob_at(still_mob(), 4.5, 4.5);
+    let far_mob = rig.mob_at(still_mob(), 8.5, 4.5);
+    // Alice's flower at (0.5, 4.5), Bob and his plant 4.5 from it.
+    let spawned = rig.spawn(EntitySpawn::new(FLOWER, [0.5, GROUND, 4.5], alice), 0);
+    let flower = sown(&spawned)[0].entity;
+    let mut ticks = vec![(0, sow(&mut rig, 2, 2.5, [0.0, -1.0, 0.0], 0))];
+    rig.place(1, 0.5, 5.5);
+    for ms in (40..=1_000).step_by(40) {
+        let mut events = rig.tick(ms);
+        if ms == 400 {
+            events.extend(rig.fire(alice, [0.5, 33.2, 4.5], [0.0, -1.0, 0.0], 1, ms));
+        }
+        ticks.push((ms, events));
+    }
+    let plant = ticks
+        .iter()
+        .flat_map(|(_, events)| sown(events))
+        .find(|view| view.owner == bob)
+        .unwrap()
+        .entity;
+    // Alice's shot makes it whole; at the next tick it bursts and a hit cast by no one kills it.
+    let whole = when(
+        &ticks,
+        |event| matches!(event, WorldEvent::Healed { target, health_after, .. } if *target == flower && *health_after == 100.0),
+    );
+    let [full] = whole[..] else {
+        panic!("{whole:?}")
+    };
+    let burst = full + 40;
+    let healed = when(
+        &ticks,
+        |event| matches!(event, WorldEvent::Healed { target, healer, health_after, .. } if *target == plant && *healer == alice && *health_after == 100.0),
+    );
+    assert_eq!(healed, [burst]);
+    // Bob, untagged, gets an eighth of his most, once.
+    let bobs: Vec<(u64, f64)> = ticks
+        .iter()
+        .flat_map(|(ms, events)| {
+            to(events, 1)
+                .into_iter()
+                .filter_map(move |event| match event {
+                    WorldEvent::Healed { target, amount, .. } if *target == bob => {
+                        Some((*ms, *amount))
+                    }
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(bobs, [(burst, most / 8.0)]);
+    let died = when(
+        &ticks,
+        |event| matches!(event, WorldEvent::MobHit { mob, attacker: EntityId(0), died: true, form: HitForm::Effect { names_holder: true, .. }, .. } if *mob == flower),
+    );
+    assert_eq!(died, [burst]);
+    let blast = when(
+        &ticks,
+        |event| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.prefab == prefab_key(FLOWER_BLAST) && view.caster == alice && view.parent == Some(flower)),
+    );
+    assert_eq!(blast, [burst]);
+    // The blast hits the mob within 5 of it a tick later, the other none; the flower goes the
+    // tick after.
+    let hit = |mob: EntityId| {
+        when(
+            &ticks,
+            |event| matches!(event, WorldEvent::MobHit { mob: m, attacker, .. } if *m == mob && *attacker == alice),
+        )
+    };
+    assert_eq!(
+        (hit(near_mob), hit(far_mob)),
+        (vec![burst + 40], Vec::new())
+    );
+    let gone_at = when(
+        &ticks,
+        |event| matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == flower),
+    );
+    assert_eq!(gone_at, [burst + 80]);
+}
+
+// ----- launchers (strike step B3) -----
+
+#[test]
+fn a_launchers_shell_flies_its_lifted_aim_under_f4_and_its_blast_wears_the_ground() {
+    const LAUNCHER: &str = "abilities/test/Cannon";
+    const SHELL: &str = "abilities/test/cannon_projectile";
+    const SHELL_BLAST: &str = "abilities/test/cannon_explosion";
+    // A launcher of f3 10, f4 −20, f6 1.2, f11 −0.25 and f16 1.5. Its shell falls at 0 and lives
+    // 9 s of its own, and spawns a blast of power 500 and 300 a block in a sphere of 2 where it
+    // lands.
+    let launcher = AbilityUse {
+        path: prefab_key(LAUNCHER),
+        components: vec![LAUNCHER_USE],
+        kind: UseKind::Launcher(Launcher {
+            bullet: prefab_key(SHELL),
+            cost: 0.0,
+            speed: 10.0,
+            gravity: -20.0,
+            cooldown: 1.2,
+            bone: String::new(),
+            lift: -0.25,
+            repeat: false,
+            life: Some(1.5),
+            mask: Vec::new(),
+        }),
+        ..AbilityUse::default()
+    };
+    let mut shell = icicle();
+    shell.path = prefab_key(SHELL);
+    shell.gravity = Some(0.0);
+    if let Some(spawner) = &mut shell.spawner {
+        spawner.prefab = prefab_key(SHELL_BLAST);
+    }
+    let mut boom = blast(SHELL_BLAST, 2.0, 100);
+    if let Some(explosion) = &mut boom.explosion {
+        explosion.hit.hit.power = Some(500);
+        explosion.hit.hit.block_damage = 300;
+    }
+    let mut rig = Rig::new(vec![launcher], vec![shell, boom]);
+    let alice = rig.join(1);
+    // A tap, then its SetProjectileOrigin from 6.5 blocks over her stand-in, which a shooter's
+    // √10 would replace, aimed 36.87° down along +x.
+    let path = LAUNCHER.to_owned();
+    let (item, counter, hit) = (77, 1, ShotHit::Full);
+    let begin = AbilityInput::Begin {
+        item,
+        counter,
+        path: path.clone(),
+        hit,
+    };
+    assert!(rig.input(1, 0, begin).is_empty(), "no other player");
+    let end = AbilityInput::End { counter, path };
+    assert!(rig.input(1, 0, end).is_empty());
+    let aim = [4.0, -3.0, 0.0];
+    let origin = [0.5, 39.5, 0.5];
+    let shot = AbilityInput::Shot {
+        counter,
+        origin,
+        direction: aim,
+    };
+    let mut events = rig.input(1, 10, shot);
+    // Its f6 starts, and the shell flies with the one draw its shot took.
+    let told = to(&events, 1);
+    let draw = Prediction::new(alice.0).next_u64();
+    let [
+        WorldEvent::CooldownStarted { started, .. },
+        WorldEvent::BulletFired {
+            owner,
+            draw: d,
+            origin: from,
+            velocity,
+            gravity,
+            life,
+            ..
+        },
+    ] = told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert_eq!(
+        (started.path.as_str(), started.cooldown.duration),
+        (prefab_key(LAUNCHER).as_str(), f64::from(1.2f32))
+    );
+    assert_eq!((*owner, *d, *from), (alice, draw, origin));
+    let lasts = Duration::from_millis(1500);
+    assert_eq!((*gravity, *life), (Some(-20.0), lasts));
+    // At f3, its pitch the aim's less atan 0.25 and its yaw the aim's.
+    let velocity = *velocity;
+    let pitch = |way: [f32; 3]| way[1].atan2(way[0].hypot(way[2])).to_degrees();
+    assert!(
+        near(distance([0.0; 3], velocity), 10.0) && velocity[2] == 0.0,
+        "{velocity:?}"
+    );
+    assert!(
+        near(pitch(velocity) - pitch(aim), -14.036_243),
+        "{velocity:?}"
+    );
+    // f4's −20 brings it onto the ground's top at x 3.975; its prefab's 0 would take it on to
+    // x 6.59. It explodes there, and at the next tick the blast wears the cell below.
+    for ms in (40..=720).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    let blasts: Vec<[f32; 3]> = born(&events)
+        .iter()
+        .filter(|view| view.prefab == prefab_key(SHELL_BLAST))
+        .map(|view| view.position)
+        .collect();
+    let [at] = blasts[..] else {
+        panic!("{events:?}");
+    };
+    assert!(
+        near(at[0], 3.974_95) && near(at[1], GROUND) && at[2] == 0.5,
+        "{at:?}"
+    );
+    let below = BlockPos::new(3, 31, 0);
+    let worn = to(&events, 1).into_iter().any(|event| {
+        matches!(event, WorldEvent::BlockDamaged { pos, power: 500, hitter, .. }
+            if *pos == below && *hitter == alice)
+    });
+    assert!(worn, "{events:?}");
+    // A later shot's origin 12 blocks over her stand-in, past the reach and troved's allowance,
+    // gives way to the stand-in.
+    let far = AbilityInput::Shot {
+        counter,
+        origin: [0.5, GROUND + BONE_HEIGHT + 12.0, 0.5],
+        direction: aim,
+    };
+    let fired = to(&rig.input(1, 800, far), 1)
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::BulletFired { origin, .. } => Some(*origin),
+            _ => None,
+        });
+    assert_eq!(fired, Some([0.5, GROUND + BONE_HEIGHT, 0.5]));
 }

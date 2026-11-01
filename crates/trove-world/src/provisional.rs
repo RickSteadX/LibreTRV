@@ -12,7 +12,7 @@
 //!
 //! # Conventions the code relies on (not constants)
 //!
-//! - **Y is up**, and arrays of blocks (chunks, cornerstone volumes, persisted edit cells) are
+//! - **Y is up**, and arrays of blocks (chunks, cornerstone lots, persisted edit cells) are
 //!   linearised with **X fastest, then Z, then Y**: `index = x + z * size_x + y * size_x * size_z`.
 //!   INFERRED from the kiwib v5 blueprint layout (docs/research/p4-content-formats.md §2.6) under
 //!   hypothesis H12, that chunk payloads share the blueprint encoding
@@ -36,12 +36,11 @@
 //!   stem from 0 (see [`crate::ClassCatalog`]), and the same number is stored in trove-store's
 //!   `profile_meta.active_class_id`. Ours: the client's class numbers are not table positions
 //!   (s1-gameplay-messages section 4.2), and troved translates between the two.
-//! - **A cornerstone holds the edits made inside its volume**, relative to the volume's minimum
-//!   corner; positions it never edited show the host world. When its owner leaves the world it is
-//!   picked up (saved if changed, then removed). INFERRED: the documents only say that cornerstone
-//!   voxels may arrive as map data when a cornerstone is placed or visited (H9,
-//!   docs/03-investigation-answers.md §2.7); the rest is our choice, modelled on the game as
-//!   played. S7c.
+//! - **A cornerstone holds the edits made inside its band**, in its lot's own frame
+//!   ([`crate::LOT_DIMS`]); while it stands, a position it never edited shows the lot's base under
+//!   the floor and air over it (`crate::cornerstone`). When its owner leaves the world it is
+//!   picked up (saved if changed, then removed). INFERRED: the install says a cornerstone stays
+//!   where it is placed (UNKNOWN until a capture shows a leave).
 //! - **Players spawn instance-wide, move within a radius**: spawns and despawns reach every player
 //!   of the instance, movement only those within [`DEFAULT_INTEREST_RADIUS`]. Ours. S1 shows the
 //!   official server replicating players' movement at any distance and other entities within
@@ -69,22 +68,6 @@ pub const DEFAULT_INTEREST_RADIUS: f32 = 128.0;
 /// How far, in blocks, a player position may lie outside the world's bounds (falling below the
 /// ground layer, jumping above the build height) before a move is refused. Ours.
 pub const MOVEMENT_MARGIN: f32 = 64.0;
-
-/// Size of a cornerstone volume in blocks (x, y, z). X and Z are FACT: the client's
-/// `PlayClaimEffect` plays `gameplay_cornerstone_spawn_lot_16x16_01.pkfx` centred at the plot plus
-/// (8, 0, 8) (docs/research/wire-decode-server-features.md section 2.2). The height is an INFERRED
-/// placeholder until a capture or `prefabs/cornerstone.binfab` component 0x92 gives it; S7c.
-pub const CORNERSTONE_SIZE: [u32; 3] = [16, 40, 16];
-
-/// Position of the anchor block (where the player places the cornerstone) inside the volume,
-/// counted from its minimum corner. X and Z are FACT: the plot sits at the lot's minimum corner
-/// (same section). The 8 layers below the anchor are an INFERRED placeholder; S7c.
-pub const CORNERSTONE_ANCHOR: [u32; 3] = [0, 8, 0];
-
-/// Whether hub instances accept cornerstones. In the game as played, cornerstones go on plots in
-/// adventure worlds (INFERRED, not in the documents; S7c); the hub accepts them here so MVP 3 can
-/// be met with the hub alone.
-pub const HUB_ALLOWS_CORNERSTONES: bool = true;
 
 /// Name of the hub world in the store (`trovectl world list`). Ours.
 pub const HUB_WORLD_NAME: &str = "hub";

@@ -24,16 +24,19 @@
 //! ours) or its hardness is a plant's (`FUN_1407842c0`), up to [`MAX_PIERCED`]; else the
 //! projectile stops, its impact at the contact.
 //!
-//! Left out: heals (0xAE f17, the chloromancer's class step); bounce (f11 to f13, 0 in all 484
-//! ability prefabs); f19 (−1 in 483 of 484, and iceshards' 1 names a 0x0C f2 no shot spawn
-//! carries); the wear of a projectile no player's chain owns (the manager's actor 0, a mob's
-//! bullets).
+//! A friend (`FUN_140784200`), met only by a projectile whose f17 heals: healed once, its f17's
+//! effects first, its caster the healer (`FUN_140784a00`), and the projectile flies on.
+//!
+//! Left out: bounce (f11 to f13, 0 in all 484 ability prefabs); f19 (−1 in 483 of 484, and
+//! iceshards' 1 names a 0x0C f2 no shot spawn carries); the wear of a projectile no player's chain
+//! owns (the manager's actor 0, a mob's bullets).
 
 use std::time::Instant;
 
 use trove_content::tables::{BlockAttack, DamageParameters, MeleeShape, Prefab, Projectile};
 
 use crate::block_kinds::PLANT_HARDNESS;
+use crate::effects::Via;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Sim;
@@ -72,12 +75,21 @@ pub(crate) struct Walk<'a> {
     pub(crate) now: Instant,
     /// The world's blocks.
     pub(crate) blocks: &'a Blocks<'a>,
-    /// The bodies it may meet: the hostile targets with a body.
+    /// The bodies it may meet: the hostile targets with a body, and its friends when it heals.
     pub(crate) targets: &'a [Target],
+    /// Whether it heals its friends (module docs).
+    pub(crate) heals: bool,
     /// Its prefab.
     pub(crate) prefab: &'a Prefab,
     /// Its prefab's 0xAE.
     pub(crate) projectile: &'a Projectile,
+}
+
+impl Walk<'_> {
+    /// Whether `target` is a friend it heals (module docs).
+    fn heals_friend(&self, target: &Target) -> bool {
+        self.heals && !target.hostile
+    }
 }
 
 /// Where a projectile stopped (module docs).
@@ -163,6 +175,12 @@ impl Sim {
         target: Target,
         body: Body,
     ) -> (Vec<Outgoing>, Option<Stop>) {
+        if walk.heals_friend(&target) {
+            if !flight.touched.bodies.insert(target.entity) {
+                return (Vec::new(), None);
+            }
+            return (self.heal_friend(walk, target.entity), None);
+        }
         // Asked before the hit lands (module docs).
         let pierces = flight.pierce & body.group != 0 || self.holds_tag(target.entity, PIERCE_TAG);
         // Hit already: no second hit, and a bare stop unless it pierces.
@@ -193,6 +211,29 @@ impl Sim {
             projectile.impact_at_contact.then_some(contact.point)
         };
         (events, Some(stop_at(contact, impact_at)))
+    }
+
+    /// The heal of the projectile of `walk` on its friend `target` (module docs): the effect its
+    /// f17 puts on the target, then the healer's, as a hit's f16 with its source, then the health.
+    fn heal_friend(&mut self, walk: &Walk<'_>, target: EntityId) -> Vec<Outgoing> {
+        let heal = &walk.projectile.heal;
+        let mut events = Vec::new();
+        for (holder, path) in [(target, &heal.on_target), (walk.caster, &heal.on_healer)] {
+            if path.is_empty() {
+                continue;
+            }
+            let who = (holder, walk.caster, spare_of(walk.id));
+            let applied = self.apply(who, path, Via::Hit, walk.now);
+            events.extend(applied.events);
+            events.extend(self.run_spawns_at(
+                walk.blocks,
+                applied.spawns,
+                walk.now,
+                walk.depth + 1,
+            ));
+        }
+        events.extend(self.heal(target, walk.caster, heal, walk.now));
+        events
     }
 
     /// A contact with the block `cell` of `hardness` (module docs).
@@ -244,9 +285,10 @@ impl Sim {
         let tool = BlockTool {
             power: attack.power,
             damage: attack.hit(f64::from(player.stats.value(MINING_STAT))),
+            damage_type: attack.damage_type,
         };
-        // Not modelled: the type's +0xD0 damage gate and f11 31's owner skip; no strike has 31.
-        let Some(max) = blocks.tool_max_health(pos, hitter, tool.power) else {
+        // Not modelled: the type's +0xD0 damage gate.
+        let Some(max) = blocks.tool_max_health(pos, hitter, tool) else {
             return Vec::new();
         };
         let Some((damaged, worn)) = self.wear.strike(pos, max, tool, hitter, now) else {
@@ -273,10 +315,11 @@ fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Targe
     walk.targets
         .iter()
         .filter(|target| {
-            target.body.is_some_and(|body| {
-                body.meets(flight.mask, flight.group)
-                    && body.capsule.gap(target.feet, centre) <= radius
-            })
+            !walk.heals_friend(target)
+                && target.body.is_some_and(|body| {
+                    body.meets(flight.mask, flight.group)
+                        && body.capsule.gap(target.feet, centre) <= radius
+                })
         })
         .take(MAX_AREA_TARGETS)
         .filter(|target| !flight.touched.bodies.contains(&target.entity))

@@ -193,17 +193,23 @@ impl WorldHost {
         let Some(open) = self.registry.entry_columns(world, entity) else {
             return messages;
         };
-        let Some(terrain) = self
-            .registry
-            .instance(world)
-            .and_then(trove_world::Instance::column_terrain)
-        else {
+        let Some(instance) = self.registry.instance(world) else {
+            return messages;
+        };
+        let Some(terrain) = instance.column_terrain() else {
             return messages;
         };
         if open {
             debug!("the hub's protection is off: its entry columns go out opened");
         }
-        columns::entry_map_data(terrain, self.block_entities_of(world), open, messages)
+        let encode = |origin| instance.entry_column(origin, open);
+        columns::entry_map_data(
+            terrain,
+            encode,
+            self.block_entities_of(world),
+            open,
+            messages,
+        )
     }
 
     /// The map-data connection of `entity`'s player in `world` sent the entry's map data in the

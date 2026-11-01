@@ -19,20 +19,20 @@
 //! ([`WorldHost::shown_to`]): a hidden puppet, its hits and its health stay among the puppets. A
 //! puppet has no map-data connection: what the table sends there does not reach it.
 //!
-//! Cornerstones are reachable as domain operations ([`WorldHost::place_cornerstone`] and the
-//! methods next to it, exposed through [`crate::world::ops::WorldOps`]) without a wire binding:
-//! their messages are unknown until S7c (docs/flows.md section 8).
+//! A cornerstone's claim and what it shows are on the wire (the `plots` module); saving it and
+//! picking it up are domain operations without a message ([`WorldHost::save_cornerstone`] and the
+//! methods next to it, exposed through [`crate::world::ops::WorldOps`]; docs/flows.md section 8).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
 use trove_entity::UpdateBuilder;
-use trove_world::ability_entities::{AbilityEntityView, BirthEffect};
+use trove_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
 use trove_world::mobs::sheet::MobModifier;
 use trove_world::stats::Source;
 use trove_world::{
-    EntityId, HitForm, MobView, ObjectView, PlayerView, Progress, SessionId, WorldEvent,
+    EntityId, HitForm, MobView, ObjectView, PlayerView, PlotView, Progress, SessionId, WorldEvent,
 };
 
 use super::mapdata::column_message;
@@ -43,8 +43,10 @@ use super::{Delivery, Member, WorldHost};
 /// the equip's events are encoded for their recipients.
 pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
-use crate::protocol;
-use crate::world::content::{HUB_TAG, MobCatalog, OwnIds, PlayerProfile};
+use crate::protocol::{self, PlotInfo};
+use crate::world::content::{
+    HUB_TAG, MinionBirth, MobCatalog, OwnIds, PlayerProfile, minion_birth,
+};
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
 /// player's world connection or on its map-data connection, each as [`Delivery`] says.
@@ -89,9 +91,9 @@ fn damage_received(
     match form {
         HitForm::Direct => protocol::damage_received(target, attacker, wire_kind(kind)),
         HitForm::Effect {
-            names_attacker,
+            names_holder,
             flags,
-        } => protocol::effect_damage_received(target, attacker, names_attacker, flags),
+        } => protocol::effect_damage_received(target, attacker, names_holder, flags),
     }
 }
 
@@ -104,7 +106,7 @@ fn opens_hit_window(form: HitForm) -> bool {
     matches!(
         form,
         HitForm::Effect {
-            names_attacker: false,
+            names_holder: false,
             ..
         }
     )
@@ -114,8 +116,9 @@ fn opens_hit_window(form: HitForm) -> bool {
 /// to every player `SetHealthLocal` and `DamageReceived` on the mob (an effect's with
 /// `SetHitInvincibility`, [`opens_hit_window`]), at its death `PlayDyingEffects` and, for a mob
 /// that was moving, its stop; then its updates (its state, or its health bar). The attacker's own
-/// client (`own`) gets the numbers between the two, `QueueCombatText` and `OnDamageDealt`
-/// (OBSERVED forms and receivers, s8-combat sections 4, 5 and 8).
+/// client, or its owner's for a minion's, gets the numbers between the two, `QueueCombatText` of
+/// `text` and `OnDamageDealt` (OBSERVED forms and receivers, s8-combat sections 4, 5 and 8; a
+/// minion's, the chloromancer golden of 2026-10-31).
 #[allow(clippy::too_many_arguments)]
 fn mob_hit_frame(
     mob: u64,
@@ -126,10 +129,9 @@ fn mob_hit_frame(
     died: bool,
     provoked: bool,
     amount: f64,
-    critical: bool,
     yaw: f32,
     stopped: Option<[f32; 3]>,
-    own: bool,
+    text: Option<protocol::CombatText>,
 ) -> Vec<RawMessage> {
     let mut frame = vec![
         protocol::set_health_local(mob, health_after.round() as i64),
@@ -156,9 +158,9 @@ fn mob_hit_frame(
         }
         updates.push(protocol::health_update(mob, health_after));
     }
-    if own {
+    if let Some(text) = text {
         let amount = amount.round() as i64;
-        frame.push(protocol::queue_combat_text(attacker, mob, amount, critical));
+        frame.push(protocol::queue_combat_text(attacker, mob, amount, text));
         frame.push(protocol::on_damage_dealt(attacker, mob, amount));
     }
     frame.extend(updates);
@@ -219,9 +221,8 @@ fn player_hurt_frame(
             frame.push(protocol::on_damage_dealt(attacker, victim, amount));
         }
     } else if own_attacker {
-        frame.push(protocol::queue_combat_text(
-            attacker, victim, amount, critical,
-        ));
+        let text = protocol::CombatText::hit(critical);
+        frame.push(protocol::queue_combat_text(attacker, victim, amount, text));
         frame.push(protocol::on_damage_dealt(attacker, victim, amount));
     }
     frame
@@ -248,8 +249,8 @@ fn in_class_change_order(mut components: Vec<(u64, Vec<u8>)>) -> Vec<(u64, Vec<u
 
 /// `WORLD_ENTITY_UPDATE` of `entity` with the `(wire, body)` pairs of a class switch, framed in
 /// the order of the official update ([`CLASS_CHANGE_ORDER`]): what the others get of a switch
-/// ([`WorldHost::class_change`]), and the update a built player's own entity gets with it
-/// (`crate::world::game`).
+/// ([`WorldHost::class_change`]), the update a built player's own entity gets with it
+/// (`crate::world::game`), and a ride's change of the bar ([`WorldHost::ride`]).
 pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) -> RawMessage {
     let mut run = UpdateBuilder::new();
     for (component, body) in in_class_change_order(components) {
@@ -272,6 +273,24 @@ fn object_spawn(object: &ObjectView) -> Option<RawMessage> {
 }
 
 impl WorldHost {
+    /// The spawn of `plot` for the player of `to` ([`protocol::plot_spawn`]): the cornerstone's
+    /// owner on it by the name the others know it by, the sign the entry's plot on its lot shows
+    /// in the hub ([`HubEntry::plots`]).
+    fn plot_spawn(&self, plot: &PlotView, to: SessionId) -> RawMessage {
+        let owner = plot.owner.and_then(|account| self.shown_owner(account));
+        let sign = self.plot_sign(to, &plot.spec);
+        let info = PlotInfo {
+            id: plot.id.0,
+            spec: plot.spec,
+            state: plot.state,
+            owner: owner
+                .as_ref()
+                .map(|(entity, name)| (*entity, name.as_str())),
+            damageable: plot.damageable,
+        };
+        protocol::plot_spawn(&info, sign)
+    }
+
     /// The encode table: the frames that tell the player of `to` of `event`, in order, each with
     /// the connection it takes and how it is delivered; none for an event without a wire form.
     /// The numbers of a hit go to the attacker's own client, a mob's damage dealt and what only a
@@ -288,10 +307,15 @@ impl WorldHost {
     /// | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk ([`crate::world::build::block_changes`]), the cells as the world shows them ([`WorldHost::cells_at`]), several in a frame of up to [`crate::world::build::MAP_FRAME_BYTES`] | map data, reliable | OBSERVED message; the lists INFERRED (H-A) |
     /// | `BlockDamaged` | `MAPDATA_BLOCK_DAMAGE` with the amount, the power of what hit (the block tool's [`crate::world::build::BLOCK_TOOL_POWER`], an attack's, a mount's) and the hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED form (s1-gameplay-messages section 6; mining.md section 1.5) |
     /// | `BlockRegrown` | `MAPDATA_BLOCK_DAMAGE` with the negative damage, without power or hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED (s1-gameplay-messages section 6.2) |
-    /// | `CornerstonePlaced`, `CornerstoneRemoved` | nothing yet | | S7c |
+    /// | `CornerstonePlaced` | to a player who holds the plot's column `PlayClaimEffect` and three `SetLightingEnabled` on the plot ([`protocol::claim_effects`]); to every player the owner's update, its own fields' f0 and f1 and 0x96 f0 with op 3 for the plot a move leaves and op 1 for the plot's `CornerstoneInfo` ([`protocol::owner_update`]); to the holder the plot's 0x92 with the owner and state 2 and its sign ([`protocol::plot_update`]); in one frame | world, reliable | OBSERVED forms, order and receivers (every claim of the goldens) |
+    /// | `CornerstoneReady` | `UpdateLighting (true, 0)` and `SetLightingEnabled (true)` on the plot ([`protocol::ready_lights`]), then its 0x92 state 1 and its sign ([`protocol::plot_update`]), in one frame; trove-world sends it to the players who hold the plot's column | world, reliable | OBSERVED |
+    /// | `CornerstoneLit` | `UpdateLighting (false, chunk)` on the plot ([`protocol::chunk_lit`]), to the holders | world, reliable | OBSERVED |
+    /// | `CornerstoneDamage` | to every player the owner's 0x96 f0 entry with f9 ([`protocol::owner_damage`]); to a player who holds the plot's column its 0x92 f9 ([`protocol::plot_damage`]); in one frame | world, reliable | INFERRED (no golden) |
+    /// | `CornerstoneRemoved` | unless a claim moves it, the owner's 0x96 f0 op 3 ([`protocol::owner_update`]), to every player while the owner is in the world; to a player who holds the plot's column its 0x92 free, state 0 ([`protocol::plot_update`]); in one frame | world, reliable | INFERRED (no pick-up in the goldens) |
+    /// | `PlotShown` | the form-A `WORLD_SPAWN_ENTITY` of the plot over `cornerstone` ([`protocol::plot_spawn`]): where it stands, its 0x92 with its lot, state and owner, and in the hub the sign of the entry's plot on its lot ([`HubEntry::plots`]); trove-world sends it to the players who hold its map column | world, reliable | OBSERVED components; the official spawn is form B, form A ours (103-459) |
     /// | `ObjectPlaced` | the form-A `WORLD_SPAWN_ENTITY` of a placed object, its transform alone ([`protocol::placed_object_spawn`]), with the entity id trove-world gave it the first time it showed it ([`trove_world::ObjectView::entity`]); trove-world sends it to the players who hold its map column ([`trove_world::Instance::has_column`]) | world, reliable | OBSERVED form (one placement in S1); the prefab rule, docs/research/s9-map-columns.md section 14 |
     /// | `ObjectRemoved` | the cell as air, as `BlocksChanged` shows it; then `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]) and the entity id it was shown with, nothing for an object nobody was shown | map data, reliable; then world, reliable | OBSERVED form for mobs; INFERRED for objects (D5) |
-    /// | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`trove_world::Instance::column`]) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the placed objects in them follow as `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
+    /// | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`trove_world::Instance::column`], a lot owned by its plot) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the plots and placed objects in them follow as `PlotShown` and `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
     /// | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
     /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]) | world, reliable | OBSERVED (section 4.1) |
     /// | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1); the states FACT and OBSERVED (`mob_locomotion`) |
@@ -302,9 +326,9 @@ impl WorldHost {
     /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's | world, reliable | OBSERVED (each of the firefly's shots in S1) |
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
     /// | `MobState` | the AI state's update ([`protocol::mob_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
-    /// | `MobAttack` | `UseItemInSlot (0)` ([`protocol::mob_attack`]) | world, reliable | OBSERVED (s8-mob-attacks section 2.1) |
+    /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a minion's without the 0x16 first-use touch, as a mob's | world, reliable | OBSERVED (s8-mob-attacks section 2.1; the chloromancer golden of 2026-10-31, 6 of 6 plants that fired) |
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
-    /// | `MobHit` | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` and `OnDamageDealt`, then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
+    /// | `MobHit` (a minion's death too) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` and `OnDamageDealt` (a minion's owner's, of kind 4 or 3 when critical, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
     /// | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
     /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone) and `CancelFishing` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours |
     /// | `PlayerHurt` that kills | the same, led for the victim's own client by `OnDeathSave` | world, reliable | the PS4 server stub's death capture (docs/research/ps4-stub.md section 4), INFERRED for PC |
@@ -315,8 +339,11 @@ impl WorldHost {
     /// | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours |
     /// | `HealthRegenerated` | the health bar's update | world, lossy; reliable for the step to full health, which ends the updates | OBSERVED cadence (s8-mob-attacks section 5) |
     /// | `EquipmentChanged` | `WORLD_ENTITY_UPDATE` of the player with the changed containers' slots, the quick slots that followed, 0x84 field 0's elements of the slot types bound anew and the stats' delta ([`protocol::equipment_change`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED order of the others' equips (docs/research/gear-items.md section 3.4); the own form INFERRED the same until capture shot 1 |
-    /// | `StatsChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of its stats 0x0E: the modifier keys that went, the entries that came and the map's size, the context when it changed, a summon's cast modifiers in the effect form with their item as source ([`protocol::stats_update_sourced`]), to every player present | world, reliable | FACT fields, OBSERVED delta form (the `protocol::stats` module's docs) |
+    /// | `StatsChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of its stats 0x0E: the modifier keys that went, the entries that came and the map's size, the context when it changed, a summon's cast modifiers and a throw's slow in the effect form with their item as source ([`protocol::stats_update_sourced`]), to every player present | world, reliable | FACT fields, OBSERVED delta form (the `protocol::stats` module's docs) |
     /// | `InventoryChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container that changed, its size and the slots trove-world named, then the quick slots that followed ([`protocol::inventory_update`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED forms (docs/research/gear-inventory.md sections 2.6 and 3.1) |
+    /// | `CraftStarted` | `WORLD_ENTITY_UPDATE` of the player with its crafting component 0x7A's delta {f3 the recipe, f6 true, f7 the items after the first, f8 0} ([`protocol::crafting_update`]), to the owner | world, reliable | OBSERVED (8 of 8 crafts, 93 to 129 ms after `BeginCrafting`; crafting design section 3.4), without f5 and f15 (the `crafting` module's docs) |
+    /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
+    /// | `CraftingReset` | `WORLD_ENTITY_UPDATE` of the player with 0x7A's {18: each history reset, whole, at entry k − 1 of its kind k}, to the owner | world, reliable | FACT fields (`FUN_140758d60`: the authority resets them); a renewed entry's timepoint OBSERVED (s1, 16:00 UTC); the whole entry INFERRED (U17) |
     /// | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
     /// | `LootCollected` | in one frame, the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 at where the loot fell ([`protocol::loot_cube_spawn`]), its toss `SetVelocity` ([`protocol::set_velocity`]) and its collection by its owner, a `WORLD_ENTITY_UPDATE` of its own section's collector and flight time ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED forms (every cube of a mined ore in the capture of 2026-10-26; docs/research/gear-inventory.md section 5.5); one toss where the official server streamed a few, ours |
     /// | `ChestChanged` | `WORLD_ENTITY_UPDATE` of the chest with its FlatInventory's (0x16) changed slots ([`protocol::chest_update`]) | world, reliable | ours (no golden holds a community chest; the slot form is a player container's, OBSERVED) |
@@ -331,13 +358,19 @@ impl WorldHost {
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
     /// | `CooldownStarted`, `CooldownCompleted` | 0x112 op 1 with the whole entry ([`protocol::cooldowns_update`]); `CooldownComplete (path, vfx, sound)` then op 3, in one frame; to the owner, the count what its client was told ([`Told`]) | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.5); op 3 with the completion, ours |
-    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told; a refresh adds `ResetActivationTime` on a mob, or to the holder's own client | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
+    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told; a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
     /// | `EffectStatsChanged`, `MobSheetChanged` | `WORLD_ENTITY_UPDATE` with the 0x0E delta: a player's with the effect's entries in the effect form, its source in f4 ([`protocol::stats_update_sourced`]); a mob's sheet's ([`protocol::modifiers_update`]), the event's count | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6) |
     /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), in an update of its own, where the official server put it in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1); its own update ours |
+    /// | `Healed` | `SetHealthLocal` on the target; for the healer's own client `QueueCombatText` of kind 5 after it, in one frame | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 72 of 72 heals of plants; S1's heals of players) |
     /// | `NothingDealt` | `OnDamageDealt (target, 0)` alone ([`protocol::nothing_dealt`]), to the attacker's own client | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.8) |
-    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds, a throw's gravity in 0x2E f3; a mob's with team 2 and a number of its own | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2; a throw's, docs/research/strikes.md section 6) |
-    /// | `AbilityEntitySpawned` | its form-A spawn, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7) |
-    /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2) |
+    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds, a throw's or a launcher's gravity in 0x2E f3; a mob's with team 2 and a number of its own; for the others a launcher's led by its `SetAimDirection` ([`protocol::aim_direction`]) in one frame | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2; a throw's and a launcher's, docs/research/strikes.md sections 6 and 7) |
+    /// | `AbilityEntitySpawned` | its form-A spawn, a thrown one's velocity in 0x2E f1, its team in 0x0C f1 where its prefab holds another, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; the team, S1's Mini Bloom seed) |
+    /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2; a minion's, 12 of 12 plants in the chloromancer golden of 2026-10-31) |
+    /// | `MinionSpawned` | its form-A spawn with the overrides of [`crate::world::content::minion_birth`], its stats the listed ones, 0x162 f5 its birth in the recipient's world clock and the parts its owner's worn skin hangs on its skeleton | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 12 of 12 plants) |
+    /// | `MinionActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::minion_activation`] ([`protocol::object_activation`]) | world, reliable | OBSERVED (same golden, 12 of 12) |
+    /// | `Scaled` | `WORLD_ENTITY_UPDATE` of 0x2E f4, 0x0A f4 and 0x2A f0 ([`protocol::scale_update`]) | world, reliable | OBSERVED (same golden, 56 of 56) |
+    /// | `MinionTargeted` | `WORLD_ENTITY_UPDATE` of 0x56 f8 and f18 and 0x76's state ([`protocol::minion_target`]) | world, reliable | OBSERVED (same golden); the state FACT |
+    /// | `MinionTurned` | `SetRotationLocal` and `WORLD_ENTITY_UPDATE` of 0x2E f6 ([`protocol::facing_update`]), in one frame | world, reliable: a minion stands, so nothing later carries a lost turn, where a mob's next motion does (`MobTurned`, lossy) | OBSERVED (same golden, 15 of each) |
     pub(super) fn encode(
         &self,
         event: &WorldEvent,
@@ -421,6 +454,13 @@ impl WorldHost {
                     None => object_spawn(object).map_or_else(Vec::new, |spawn| one(spawn, world)),
                 }
             }
+            // A plot as troved spawns it, to the players who hold its column.
+            WorldEvent::PlotShown(plot) => one(self.plot_spawn(plot, to), world),
+            WorldEvent::CornerstonePlaced { .. }
+            | WorldEvent::CornerstoneReady { .. }
+            | WorldEvent::CornerstoneLit { .. }
+            | WorldEvent::CornerstoneDamage { .. }
+            | WorldEvent::CornerstoneRemoved { .. } => self.cornerstone_frames(event, to),
             // On the chest service's entity, to the players who have the chest open; on the
             // chest's own entity where the entry has no chest service.
             WorldEvent::ChestChanged { chest, change } => {
@@ -553,7 +593,8 @@ impl WorldHost {
                 let state = wire_state(*state, data.tuning().ai.walk_slow);
                 one(protocol::mob_state(mob.0, state), world)
             }
-            WorldEvent::MobAttack { mob, slot, .. } => {
+            WorldEvent::MobAttack { mob, slot, .. }
+            | WorldEvent::MinionUsed { minion: mob, slot } => {
                 one(protocol::mob_attack(mob.0, u64::from(*slot)), world)
             }
             WorldEvent::MobHealed { mob, health } | WorldEvent::MobHealth { mob, health } => {
@@ -571,23 +612,29 @@ impl WorldHost {
                 yaw,
                 stopped,
                 form,
-            } => vec![(
-                mob_hit_frame(
-                    mob.0,
-                    attacker.0,
-                    *kind,
-                    *form,
-                    *health_after,
-                    *died,
-                    *provoked,
-                    *amount,
-                    *critical,
-                    *yaw,
-                    *stopped,
-                    own(*attacker),
-                ),
-                world,
-            )],
+                owner,
+            } => {
+                let text = match owner.filter(|&owner| own(owner)) {
+                    Some(_) => Some(protocol::CombatText::minion(*critical)),
+                    None => own(*attacker).then(|| protocol::CombatText::hit(*critical)),
+                };
+                vec![(
+                    mob_hit_frame(
+                        mob.0,
+                        attacker.0,
+                        *kind,
+                        *form,
+                        *health_after,
+                        *died,
+                        *provoked,
+                        *amount,
+                        *yaw,
+                        *stopped,
+                        text,
+                    ),
+                    world,
+                )]
+            }
             WorldEvent::MobRemoved { mob, position } => {
                 one(protocol::object_despawn(mob.0, *position), world)
             }
@@ -837,7 +884,8 @@ impl WorldHost {
                 }
             }
             // The modifiers that changed, by their keys, and the context when it changed; a
-            // summon's cast modifiers in the effect form with their item as source.
+            // summon's cast modifiers and a throw's slow in the effect form with their item as
+            // source.
             WorldEvent::StatsChanged { player, change } => {
                 let sheet = self
                     .session_of_entity(*player)
@@ -856,9 +904,14 @@ impl WorldHost {
                     }
                 }
             }
+            WorldEvent::CraftStarted { .. }
+            | WorldEvent::Crafted { .. }
+            | WorldEvent::CraftingReset { .. } => {
+                super::crafting::frame(event).map_or_else(Vec::new, |frame| vec![(frame, world)])
+            }
             // Deliberately unsent: `PowerRankChanged`, whose number the client computes from the
             // stats (0x0E) the change that raised it sends. Without a wire form: `Joined` (the
-            // entry sends `WORLD_LOCAL_PLAYER_LOADED`) and the cornerstones (S7c).
+            // entry sends `WORLD_LOCAL_PLAYER_LOADED`).
             _ => Vec::new(),
         }
     }
@@ -969,9 +1022,10 @@ impl WorldHost {
     /// and faces, its current health, trove-world's ([`Registry::player_health`]), its classes'
     /// progress, the collectables it chose, what it holds ([`Registry::inventory`], of which the
     /// others' view keeps the slots of the containers they are shown), its stats sheet
-    /// ([`Registry::stats`], as its own entity's; OBSERVED, S1) and its gems' swaps
-    /// ([`WorldHost::swap_ins`]). Of the classes it owns the profile names the active one: the
-    /// host does not read them here, and only their owner gets them.
+    /// ([`Registry::stats`], as its own entity's; OBSERVED, S1), its gems' swaps
+    /// ([`WorldHost::swap_ins`]) and the cornerstones it placed in its world. Of the classes it
+    /// owns the profile names the active one, and of its cornerstones' slots none: the host does
+    /// not read them here, and only their owner gets them.
     pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let session = self.session_of_entity(view.entity);
@@ -1035,6 +1089,10 @@ impl WorldHost {
             )
             .with_mastery(member.and_then(|member| self.shown_mastery(member.mastery)))
             .with_swaps(swaps)
+            .with_cornerstones(protocol::HeldCornerstones {
+                placed: self.placed_plots(view.account),
+                ..Default::default()
+            })
     }
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the
@@ -1219,7 +1277,7 @@ impl WorldHost {
                 .inspect_err(|error| error!(%error, "an effect's change could not be built"))
                 .ok()
         };
-        let frames = match event {
+        let mut frames = match event {
             WorldEvent::InteractionStarted { player, item } if !own(*player) => {
                 // The id's eight bytes as they are.
                 one(protocol::begin_interaction(player.0, *item as i64))
@@ -1385,6 +1443,25 @@ impl WorldHost {
                 one(protocol::nothing_dealt(attacker.0, target.0))
             }
             WorldEvent::NothingDealt { .. } => Vec::new(),
+            WorldEvent::Healed {
+                target,
+                healer,
+                amount,
+                health_after,
+            } => {
+                let mut frame = vec![protocol::set_health_local(
+                    target.0,
+                    health_after.round() as i64,
+                )];
+                if own(*healer) {
+                    let text = protocol::CombatText::Heal;
+                    let amount = amount.round() as i64;
+                    frame.push(protocol::queue_combat_text(
+                        healer.0, target.0, amount, text,
+                    ));
+                }
+                vec![(frame, world)]
+            }
             WorldEvent::MobAiFlags { mob, flags } => one(protocol::mob_ai_flags(mob.0, *flags)),
             WorldEvent::BulletFired {
                 bullet,
@@ -1398,6 +1475,7 @@ impl WorldHost {
                 yaw,
                 life,
                 start,
+                ..
             } => one(protocol::bullet_spawn_of(&protocol::BulletSpawn {
                 bullet: bullet.0,
                 owner: owner.0,
@@ -1417,8 +1495,42 @@ impl WorldHost {
             WorldEvent::AbilityEntityGone { entity, position } => {
                 one(protocol::object_despawn(entity.0, *position))
             }
+            WorldEvent::MinionSpawned(view) => one(self.minion_birth(view, to)),
+            WorldEvent::MinionActivated { minion } => one(protocol::object_activation(
+                minion.0,
+                MobCatalog::minion_activation(),
+            )),
+            WorldEvent::Scaled {
+                entity,
+                scale,
+                capsule,
+                bounds,
+            } => one(protocol::scale_update(entity.0, *scale, *capsule, *bounds)),
+            WorldEvent::MinionTargeted { minion, target } => one(protocol::minion_target(
+                minion.0,
+                target.map(|target| target.0),
+            )),
+            WorldEvent::MinionTurned { minion, yaw } => vec![(
+                vec![
+                    protocol::rotation_local(minion.0, *yaw),
+                    protocol::facing_update(minion.0, *yaw),
+                ],
+                world,
+            )],
             _ => return None,
         };
+        // A launcher's shot leads its spawn's frame for the others with its aim.
+        if let WorldEvent::BulletFired {
+            owner,
+            aim: Some((item, aim)),
+            ..
+        } = event
+            && !own(*owner)
+            && let Some((frame, _)) = frames.first_mut()
+        {
+            // The id's eight bytes as they are.
+            frame.insert(0, protocol::aim_direction(owner.0, *item as i64, *aim));
+        }
         Some(frames)
     }
 
@@ -1453,14 +1565,20 @@ impl WorldHost {
             .iter()
             .map(|effect| self.effect_add(to, view.entity, effect))
             .collect();
+        // Its team where its prefab holds another (OBSERVED: S1's seed, team 1 over its prefab's
+        // 0; the icicle and the bloom's explosion, whose prefabs hold 1, have none).
+        let prefabs = &self.registry.content().prefabs;
+        let held = prefabs.get(&view.prefab).and_then(|prefab| prefab.team);
         let spawn = protocol::AbilityEntitySpawn {
             entity: view.entity.0,
             prefab: &view.prefab,
             position: view.position,
             yaw: view.yaw,
             world_time: view.flies.then(|| self.world_time_at(to, view.start)),
+            velocity: view.velocity,
             model: None,
             caster: view.caster.0,
+            team: (view.team != held.unwrap_or(0)).then_some(view.team),
             parent: view.parent.map(|parent| parent.0),
             stats,
             effects: &effects,
@@ -1470,6 +1588,52 @@ impl WorldHost {
         protocol::ability_entity_spawn(&spawn)
             .inspect_err(|error| error!(%error, "an ability entity's birth could not be built"))
             .ok()
+    }
+
+    /// The birth of the minion `view`, as `to` is told it ([`crate::world::content::minion_birth`]).
+    fn minion_birth(&self, view: &MinionView, to: SessionId) -> RawMessage {
+        let listed: Vec<(u64, f32)> = view
+            .stats
+            .iter()
+            .flat_map(|stats| {
+                stats.listed.iter().filter_map(|&stat| {
+                    let value = *stats.values.get(usize::try_from(stat).ok()?)?;
+                    Some((u64::try_from(stat).ok()?, value))
+                })
+            })
+            .collect();
+        // Its owner's skin dresses its skeleton (`MinionBirth::parts`).
+        let parts = view
+            .skeleton
+            .as_deref()
+            .and_then(|skeleton| {
+                let owner = self.view_of(view.owner)?;
+                let class = self.classes.wire(owner.class)?;
+                let profile = self.shown_profile(&owner, class);
+                Some(self.entry.players().creature_parts(&profile, skeleton))
+            })
+            .unwrap_or_default();
+        let birth = MinionBirth {
+            position: view.position,
+            yaw: view.yaw,
+            item: view
+                .item
+                .as_ref()
+                .map(|(id, path)| (path.as_str(), id.0, view.slots as u64)),
+            home: view.home,
+            owner: view.owner.0,
+            team: view.team,
+            stats: &listed,
+            brain: &view.brain,
+            born: self.world_time_at(to, view.start),
+            parts: &parts,
+        };
+        protocol::object_spawn(
+            view.entity.0,
+            &view.prefab,
+            minion_birth(&birth),
+            view.position,
+        )
     }
 
     /// The 0x102 add of `effect` on `holder` ([`protocol::effects_update`]), its times in `to`'s

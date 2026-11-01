@@ -11,7 +11,7 @@ mod render;
 
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 
 use clap::Parser;
 use serde::Deserialize;
@@ -24,21 +24,21 @@ use trove_admin::results::{
 use trove_admin::{
     Aabb, AccountAllowParams, AccountParams, AccountRef, AccountResetProfileParams, AdminClient,
     AllowPendingParams, AuditTailParams, ClientError, CollectionListParams, CollectionParams,
-    GearGrantParams, GemAbility, GemElement, GemGrantParams, GemShorthand, ITEM_SEARCH_MAX,
-    ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams, ItemQuery,
-    ItemSearchKind, ItemSearchParams, LevelSetParams, MasteryGrantParams, MasterySetParams,
-    PrefabPath, PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request,
-    WorldAssignParams, WorldCreateParams, WorldDungeonPlaceParams, WorldKind, WorldParams,
-    WorldPlaceObjectParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
-    WorldRegenParams, WorldResetParams, WorldTpParams, WorldUnprotectParams, WorldZoneParams,
-    XpGrantParams,
+    CornerstoneImportParams, GearGrantParams, GemAbility, GemElement, GemGrantParams, GemShorthand,
+    ITEM_SEARCH_MAX, ImportApplyParams, ImportSkipParams, InventoryGrantParams,
+    InventoryRemoveParams, ItemQuery, ItemSearchKind, ItemSearchParams, LevelSetParams,
+    MAX_LINE_BYTES, MasteryGrantParams, MasterySetParams, PrefabPath, PuppetActParams,
+    PuppetAction, PuppetAddParams, PuppetParams, Request, WorldAssignParams, WorldCreateParams,
+    WorldDungeonPlaceParams, WorldKind, WorldParams, WorldPlaceObjectParams, WorldProtectParams,
+    WorldProtectionParams, WorldPvpParams, WorldRegenParams, WorldResetParams, WorldTpParams,
+    WorldUnprotectParams, WorldZoneParams, XpGrantParams,
 };
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, CollectionCommand, Command, DungeonCommand, GearCommand,
-    GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand, OnOff,
-    PuppetCommand, WorldCommand, XpCommand,
+    AccountCommand, AuditCommand, CollectionCommand, Command, CornerstoneCommand, DungeonCommand,
+    GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand,
+    OnOff, PuppetCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -498,6 +498,27 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         },
         Command::Puppet(PuppetCommand::Remove { puppet }) => {
             Request::PuppetRemove(PuppetParams { puppet })
+        }
+        Command::Cornerstone(CornerstoneCommand::Import {
+            account,
+            file,
+            slot,
+        }) => {
+            // Read here and sent as text: troved never opens a path it is sent. A file longer than
+            // an admin request takes is refused before it is sent (AdminClient::call).
+            let (mut text, limit) = (String::new(), MAX_LINE_BYTES as u64 + 1);
+            std::fs::File::open(&file)
+                .and_then(|opened| opened.take(limit).read_to_string(&mut text))
+                .map_err(|error| {
+                    Failure::Usage(format!("cannot read {}: {error}", file.display()))
+                })?;
+            let name = file.file_name().unwrap_or_default();
+            Request::CornerstoneImport(CornerstoneImportParams {
+                account,
+                name: name.to_string_lossy().into_owned(),
+                text,
+                slot,
+            })
         }
         Command::Audit(AuditCommand::Tail { n, action }) => Request::AuditTail(AuditTailParams {
             n,
@@ -1039,6 +1060,7 @@ fn print_result(
         | Request::ImportCancel(_)
         | Request::ImportSkip(_) => show(out, err, value, render::import_status),
         Request::ImportApply(_) => show(out, err, value, render::apply_report),
+        Request::CornerstoneImport(_) => show(out, err, value, render::cornerstone_imported),
         // Not yet rendered as tables (the admin GUI's methods): the JSON.
         Request::MobList
         | Request::MobSpawn(_)

@@ -62,7 +62,7 @@ use tracing::{debug, info};
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_content::tables::{SHOOTER_USE, SUMMON_USE, UseKind, prefab_key};
+use trove_content::tables::{SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key};
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
 use trove_world::{EntityId, MobState, ObjectCatalog, SessionId};
@@ -452,6 +452,7 @@ impl Puppets {
         let engine = EngineAbilities::of(
             &shared.world_content.abilities,
             &shared.world_content.prefabs,
+            &shared.world_content.items,
             &actions::ENGINE_CLASSES,
         );
         let view = Arc::new(Mutex::new(View::new(position, max_health)));
@@ -1095,6 +1096,8 @@ enum UseRpc {
         direction: [f32; 3],
         target: [f32; 3],
     },
+    /// A thrower's (0x72): `SetAimDirectionAndFire (vec3f aim)`.
+    Throw { direction: [f32; 3] },
 }
 
 impl Routing {
@@ -1202,7 +1205,8 @@ impl Routing {
 /// payload·00)` on the component's index (its type halved), then `EndOrQueueInteraction (i64
 /// counter, string path)` (OBSERVED, s7-net-events sections 3.1, 7.1 and 9.1;
 /// docs/research/abilities-icemage.md section 3.3). Field 4 (none, none, 202 for the bar) is not
-/// among the parameters the routing reads.
+/// among the parameters the routing reads: a throw comes from no container, which the world host
+/// takes as the bar.
 fn use_events(
     item: i64,
     counter: i64,
@@ -1229,6 +1233,11 @@ fn use_events(
                 SUMMON_USE / 2,
                 vec![Param::Vec3f(direction), Param::Vec3f(target)],
             ),
+            UseRpc::Throw { direction } => (
+                net_event::SET_AIM_DIRECTION_AND_FIRE,
+                THROWER_USE / 2,
+                vec![Param::Vec3f(direction)],
+            ),
         };
         let mut payload = net_event::encode_params(&params);
         payload.push(0x00);
@@ -1251,20 +1260,24 @@ fn use_events(
 }
 
 /// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
-/// shooter's shot from [`SHOT_HEIGHT`], along its facing or towards `aim`; a summon's aim, its
-/// facing or the way to `aim` on the ground plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its
-/// feet's height; none for another use.
+/// shooter's shot from [`SHOT_HEIGHT`], along its facing or towards `aim`, and a thrower's throw
+/// the same way; a summon's aim, its facing or the way to `aim` on the ground plane, at `aim` or
+/// [`AIM_AHEAD`] blocks ahead at its feet's height; none for another use.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
+    let origin = [x, y + SHOT_HEIGHT, z];
+    let towards_aim = aim
+        .and_then(|[ax, ay, az]| normalized([ax - x, ay - origin[1], az - z]))
+        .unwrap_or(facing);
     match kind {
-        UseKind::Shooter(_) => {
-            let origin = [x, y + SHOT_HEIGHT, z];
-            let direction = aim
-                .and_then(|[ax, ay, az]| normalized([ax - x, ay - origin[1], az - z]))
-                .unwrap_or(facing);
-            Some(UseRpc::Shot { origin, direction })
-        }
+        UseKind::Shooter(_) => Some(UseRpc::Shot {
+            origin,
+            direction: towards_aim,
+        }),
+        UseKind::Thrower(_) => Some(UseRpc::Throw {
+            direction: towards_aim,
+        }),
         UseKind::Summon(_) => {
             let direction = aim
                 .and_then(|[ax, _, az]| normalized([ax - x, 0.0, az - z]))
@@ -2046,23 +2059,30 @@ mod tests {
         view.perceive(&spawn, 41, now);
     }
 
-    /// With the engine running both (injected: production keeps `ENGINE_CLASSES`), the routing
-    /// answers a shooter's use by path with the begin, the shot and the end for the inbox on one
-    /// counter, and a summon's with the begin, the aim and the end on the next. A path not on the
-    /// bar is refused, and a use the engine does not run strikes where the last `SetInput` faced.
+    /// With the engine running all three (injected: production keeps `ENGINE_CLASSES`), the
+    /// routing answers a shooter's use by path with the begin, the shot and the end for the inbox
+    /// on one counter, a summon's with the begin, the aim and the end on the next, and a thrower's
+    /// with the begin, the throw and the end on the third. A path not on the bar is refused, and a
+    /// use the engine does not run strikes where the last `SetInput` faced.
     #[test]
     fn an_ability_by_path_is_routed_as_a_clients_inputs_on_one_counter() {
         use trove_world::abilities::AbilityInput;
         use trove_world::ability_entities::ShotHit;
         const SHARDS: &str = "abilities/test/engine_shards";
         const CRASH: &str = "abilities/test/engine_crash";
+        const SEEDS: &str = "abilities/test/engine_seeds";
         const BASIC: &str = "abilities/test/basic_attack";
         let bar = vec![
             (SHARDS.to_owned(), 4_242),
             (CRASH.to_owned(), 4_243),
+            (SEEDS.to_owned(), 4_245),
             (BASIC.to_owned(), 4_244),
         ];
-        let engine = EngineAbilities::from_paths([(SHARDS, ShotHit::Full), (CRASH, ShotHit::Full)]);
+        let engine = EngineAbilities::from_paths([
+            (SHARDS, ShotHit::Full),
+            (CRASH, ShotHit::Full),
+            (SEEDS, ShotHit::Full),
+        ]);
         let mut routing = Routing::new(41, engine, None);
         let objects = ObjectCatalog::default();
         let now = Instant::now();
@@ -2110,6 +2130,26 @@ mod tests {
                 AbilityInput::End { counter: 2, path },
             ]
         );
+        let direction = [0.0, -0.6, 0.8];
+        let path = SEEDS.to_owned();
+        assert_eq!(
+            inputs(SEEDS, UseRpc::Throw { direction }),
+            [
+                AbilityInput::Begin {
+                    item: 4_245,
+                    counter: 3,
+                    path: path.clone(),
+                    hit: ShotHit::Full,
+                },
+                AbilityInput::Throw {
+                    item: 4_245,
+                    counter: 3,
+                    direction,
+                    container: 0,
+                },
+                AbilityInput::End { counter: 3, path },
+            ]
+        );
         let refused = routing.use_ability(&bar, "abilities/test/other", None, &objects, now);
         assert_eq!(
             refused.err().as_deref(),
@@ -2119,7 +2159,7 @@ mod tests {
         let (counter, _) = routing
             .use_ability(&bar, BASIC, None, &objects, now)
             .unwrap();
-        assert_eq!(counter, 3, "a refused use takes no counter");
+        assert_eq!(counter, 4, "a refused use takes no counter");
         assert_eq!(
             routing.actions.strikes(now + FIRST_SWING),
             [Strike::Swing { yaw: Some(1.25) }]

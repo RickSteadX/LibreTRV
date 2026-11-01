@@ -13,13 +13,14 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x282, 0x12E | base 3, 4, 7, 10, 11, 25; each kind's s1 | [`Effect`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C); each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`] |
 //! | 0xAE projectile, 0xB2 explosion, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
-//! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::lifetime`], [`Prefab::tags`] |
+//! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
+//! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
 //! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
 //! | 0x56 brain, 0xDE behaviour host | 19 sequences; 0 the behaviour | [`Sequence`], [`Behaviour`] |
-//! | 0xBA shooter use, 0x6C melee | s1; its volume | [`super::Shooter`], [`super::MeleeVolume`] |
+//! | 0xBA shooter use, 0x6C melee, 0x11E brain use | s1; its volume; 0's class | [`super::Shooter`], [`super::MeleeVolume`], [`Prefab::brain_use`] |
 //!
 //! Every hit's `DamageParameters` ([`super::DAMAGE_PARAMETERS`]) is read whole; its f16 is the
 //! effect each target gets, its f20 a second one. A kind not read in detail keeps its component
@@ -37,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::catalog::{float, objects, strings, text};
 use super::melee::{MeleeShape, shape};
-use super::{DAMAGE_PARAMETERS, DamageParameters, Modifier};
+use super::{DAMAGE_PARAMETERS, DamageParameters, HealingParameters, Modifier};
 use crate::binfab::{self, Document, Object, Value};
 
 /// The 96 component classes whose first section is the effect base (FACT, the schema: the same
@@ -69,10 +70,40 @@ pub const INTERCEPT_COMPONENT: u64 = 0x1B4;
 pub const SPAWN_PREFABS_COMPONENT: u64 = 0x11A;
 /// The bare effect, its base alone (index 233; the note's section 2.1: the ice mage's passive).
 pub const BARE_EFFECT_COMPONENT: u64 = 0x1D2;
+/// The heal (index 235; FACT `FUN_1406e5e90`, target/agents/notes/census/exe.md section 9).
+pub const HEAL_COMPONENT: u64 = 0x1D6;
 /// The ability swap (index 321; FACT, the install: the class gems' effects, the note's section 2).
 pub const SWAP_COMPONENT: u64 = 0x282;
 /// The slot swap (index 151; FACT, the install: it names slot types, [`EffectDetail::SlotSwap`]).
 pub const SLOT_SWAP_COMPONENT: u64 = 0x12E;
+/// The periodic self-apply (index 158; FACT `FUN_140705870`, `FUN_140705690`,
+/// target/agents/notes/census/exe.md section 22).
+pub const PERIODIC_COMPONENT: u64 = 0x13C;
+/// The combat-event trigger (index 150; FACT `FUN_140655ec0`, census exe section 1).
+pub const TRIGGER_COMPONENT: u64 = 0x12C;
+/// The periodic spawner, which applies its effect to what its finder picks (index 132; FACT
+/// `FUN_1405fc500`, census exe section 6).
+pub const PULSE_COMPONENT: u64 = 0x108;
+/// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
+/// section 18): one field, no effect base, so not one of [`EFFECT_COMPONENTS`].
+pub const SET_REMOVAL_COMPONENT: u64 = 0x220;
+/// The cap on how many of a kind stand near each other (index 177; FACT `FUN_1406f4960`, census
+/// exe section 7).
+pub const AREA_CAP_COMPONENT: u64 = 0x162;
+/// The scale by health (index 350; FACT `FUN_14072cfe0`, target/agents/notes/chloro/map-exe.md
+/// section 4).
+pub const SCALE_COMPONENT: u64 = 0x2BC;
+/// The played animation (index 349; FACT `FUN_1405fba90`, map-exe section 6): it removes itself at
+/// its start.
+pub const ANIMATION_COMPONENT: u64 = 0x2BA;
+/// The 0x2BA mode that asks its holder's animation graph for its node (FACT `FUN_1405fab00`).
+pub const GRAPH_MODE: i64 = 1;
+/// The effects a creature's text keys apply (index 145; FACT `FUN_1405f38c0`, map-exe section 6).
+pub const TEXT_KEYS_COMPONENT: u64 = 0x122;
+/// How a brain uses an ability of its sequences (index 143): a `polymorphicobject` (FACT, the
+/// schema) whose class names it (`Shoot`, `Throw`, `AreaPhysics`, `finder`, `NoTarget` in the
+/// install, on NPC abilities alone; what each decides UNKNOWN, census exe section 4).
+pub const BRAIN_USE_COMPONENT: u64 = 0x11E;
 /// The transform; field 3 is its gravity (INFERRED: −24 on the ice mage's icicle, 0 on its
 /// bullets, the default −10 elsewhere; the note's section 4.2).
 pub const TRANSFORM_COMPONENT: u64 = 0x2E;
@@ -296,10 +327,20 @@ pub struct Prefab {
     pub projectile: Option<Projectile>,
     /// 0x2E f3, when it has the transform (default −10).
     pub gravity: Option<f32>,
+    /// 0x2E f4, when it has the transform (default 1): the scale it is drawn at.
+    pub scale: Option<f32>,
     /// 0xB2.
     pub explosion: Option<Explosion>,
     /// 0x142 f0: the seconds after which it removes itself (default −1, never).
     pub lifetime: Option<f64>,
+    /// 0x220 f0: the seconds after which it has its holder removed (default −1, never).
+    pub sets_removal: Option<f64>,
+    /// 0x1DE, which an effect's CanApply checks of its holder.
+    pub requirements: Option<Requirements>,
+    /// 0x162.
+    pub area_cap: Option<AreaCap>,
+    /// 0x122 f0.
+    pub text_keys: Vec<TextKey>,
     /// 0x140.
     pub at_spawn: Option<AtSpawn>,
     /// 0x146: what it spawns; on a projectile, its impact entity, spawned where it hits or lands
@@ -321,17 +362,119 @@ pub struct Prefab {
     pub rigid_body: Option<RigidBody>,
     /// 0x56 f19: its brain's ability sequences, at most [`MAX_SEQUENCES`].
     pub sequences: Vec<Sequence>,
+    /// 0x56 f3 (default 5): its brain's action time in seconds, times its stat 24
+    /// (`ActionTimeMod`; FACT `FUN_14077a410`).
+    pub action_time: Option<f32>,
+    /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
+    pub rig: Option<(String, String)>,
     /// 0xDE f0.
     pub behaviour: Option<Behaviour>,
     /// 0x16 f0: how many slots it holds, a mob's ability slots or a chest's.
     pub slots: Option<usize>,
     /// 0xBA s1: its use, a shooter's.
     pub shooter: Option<super::Shooter>,
+    /// 0x11E f0's class: how a brain uses it ([`BRAIN_USE_COMPONENT`]).
+    pub brain_use: Option<String>,
     /// 0x6C: the volume its melee hit covers.
     pub melee: Option<super::MeleeVolume>,
     /// Every `abilities/` path its file names anywhere, folded, in file order: a byte harvest,
     /// which finds what an ability's use spawns or applies too ([`super::BlockAttacks::of`]).
     pub names: Vec<String>,
+}
+
+/// The requirements 0x1DE (FACT `FUN_1407354b0`): conditions tested against an actor, all of
+/// which must hold (INFERRED: `setany` and `setnone` are classes of their own).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Requirements {
+    /// Fields 0 and 1: its conditions.
+    pub conditions: Vec<Condition>,
+    /// Field 2: tested against the actor's controlling entity instead.
+    pub of_controller: bool,
+}
+
+impl Requirements {
+    fn read(object: &Object<'_>) -> Self {
+        let conditions = [0, 1]
+            .into_iter()
+            .flat_map(|number| object.items(number).unwrap_or_default())
+            .map(|item| {
+                item.as_sections()
+                    .and_then(<[_]>::first)
+                    .map_or(Condition::Other(String::new()), Condition::read)
+            })
+            .collect();
+        Self {
+            conditions,
+            of_controller: boolean(object, 2, false),
+        }
+    }
+}
+
+/// The cap 0x162 (FACT `FUN_1406f4960`, census exe section 7): at its entity's birth, while
+/// `count` or more others that match stand within `radius`, the oldest goes. f4's modifier tags,
+/// which raise the cap by a tag the owner holds, are not read (empty in every chloromancer plant,
+/// OBSERVED); f2 has no reader.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AreaCap {
+    /// Field 0: the cap.
+    pub count: i64,
+    /// Field 1: the radius, in blocks.
+    pub radius: f32,
+    /// Field 3: only those of the same owner match.
+    pub same_owner: bool,
+    /// Field 6: those holding this tag match; empty, those of the same prefab.
+    pub tag: String,
+}
+
+/// One condition: a `polymorphicobject` whose f0 names its class and whose own fields follow its
+/// f1, the held object's first section (module docs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Condition {
+    /// `PowerRank`: the actor's power rank against f0 and f1 by the mode f2, 0 at least f0, 1 at
+    /// most f1, 2 between them (FACT `FUN_1408592a0`).
+    PowerRank {
+        /// Field 0.
+        low: i64,
+        /// Field 1.
+        high: i64,
+        /// Field 2.
+        mode: i64,
+    },
+    /// `Tags`: the actor holds every tag of f0 (INFERRED: all, from the install's pairs of a
+    /// weekday's tag and its event's).
+    Tags(Vec<String>),
+    /// `none`: it always holds (INFERRED: the lasher bulb's empty brain sequence).
+    Always,
+    /// Any other class, not read: it never holds (ours).
+    Other(String),
+}
+
+impl Condition {
+    fn read(object: &Object<'_>) -> Self {
+        let class = text(object, 0);
+        let own = Object {
+            fields: object
+                .fields
+                .iter()
+                .skip_while(|field| field.number != 1)
+                .skip(1)
+                .cloned()
+                .collect(),
+        };
+        if class.eq_ignore_ascii_case("PowerRank") {
+            Self::PowerRank {
+                low: whole(&own, 0).unwrap_or(0),
+                high: whole(&own, 1).unwrap_or(0),
+                mode: whole(&own, 2).unwrap_or(0),
+            }
+        } else if class.eq_ignore_ascii_case("Tags") {
+            Self::Tags(strings(&own, 0))
+        } else if class.eq_ignore_ascii_case("none") {
+            Self::Always
+        } else {
+            Self::Other(class)
+        }
+    }
 }
 
 /// The rigid body 0x0A, each field at the schema's default when left out.
@@ -364,6 +507,8 @@ pub struct Sequence {
     pub abilities: Vec<String>,
     /// Field 2 (default 1).
     pub weight: u32,
+    /// Field 4: what must hold for it to be used (the gatling's `Tags` of its full spawner).
+    pub condition: Option<Condition>,
 }
 
 /// The most sequences a brain is read for (ours).
@@ -380,9 +525,11 @@ pub struct Behaviour {
     /// Field 0 (default 0): the attack state's near distance; a `shooterBasic` may back away
     /// from a target nearer.
     pub near: f32,
-    /// Field 1 (default 2): the attack state's reach, a `shooterBasic`'s range.
+    /// Field 1 (default 2): the attack state's reach, a `shooterBasic`'s range; a `turret`'s
+    /// search reach (INFERRED).
     pub reach: f32,
-    /// Field 2 (default 5): the chase's give-up, in seconds.
+    /// Field 2 (default 5): the chase's give-up, in seconds; a `turret`'s time between its picks
+    /// (INFERRED).
     pub give_up: f64,
     /// Field 3 (default 0.2): a `shooterBasic`'s chance to back away.
     pub back_away: f32,
@@ -457,9 +604,30 @@ impl Prefab {
             projectile: first_of(PROJECTILE).map(|object| Projectile::read(&object)),
             gravity: first_of(TRANSFORM_COMPONENT)
                 .map(|object| float(&object, 3).unwrap_or(DEFAULT_GRAVITY)),
+            scale: first_of(TRANSFORM_COMPONENT).map(|object| float(&object, 4).unwrap_or(1.0)),
             explosion: first_of(EXPLOSION).map(|object| Explosion::read(&object)),
             lifetime: first_of(TIMED_REMOVAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
+            sets_removal: first_of(SET_REMOVAL_COMPONENT)
+                .map(|object| double(&object, 0).unwrap_or(-1.0)),
+            requirements: first_of(super::REQUIREMENTS_COMPONENT)
+                .map(|object| Requirements::read(&object)),
+            area_cap: first_of(AREA_CAP_COMPONENT).map(|object| AreaCap {
+                count: whole(&object, 0).unwrap_or(0),
+                radius: float(&object, 1).unwrap_or(0.0),
+                same_owner: boolean(&object, 3, false),
+                tag: text(&object, 6),
+            }),
+            text_keys: first_of(TEXT_KEYS_COMPONENT)
+                .map(|object| {
+                    objects(&object, 0)
+                        .map(|entry| TextKey {
+                            key: text(entry, 0),
+                            effect: entry.str(1).map(prefab_key).unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             at_spawn: first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object)),
             spawner: first_of(SPAWNER_COMPONENT).map(|object| Spawner::read(&object)),
             finder: first_of(FINDER_COMPONENT).map(|object| Finder::read(&object)),
@@ -476,11 +644,17 @@ impl Prefab {
             sequences: first_of(BRAIN)
                 .map(|object| sequences(&object))
                 .unwrap_or_default(),
+            action_time: first_of(BRAIN).map(|object| float(&object, 3).unwrap_or(5.0)),
+            rig: first_of(RIG)
+                .zip(first_of(ANIMATION_SET))
+                .map(|(rig, set)| (text(&rig, 0), text(&set, 0))),
             behaviour: first_of(BEHAVIOUR_HOST)
                 .and_then(|object| object.get(0)?.as_object().map(Behaviour::read)),
             slots: first_of(ABILITY_SLOTS).map(|object| object.items(0).map_or(0, <[_]>::len)),
             shooter: doc(super::SHOOTER_USE)
                 .map(|doc| super::Shooter::read(doc.sections.get(1).unwrap_or(&Object::default()))),
+            brain_use: first_of(BRAIN_USE_COMPONENT)
+                .and_then(|object| object.get(0)?.as_object().map(|class| text(class, 0))),
             melee: super::melee::volume_of(&entity),
             names,
         })
@@ -498,9 +672,16 @@ impl Prefab {
         self.components.contains(&kind)
     }
 
+    /// Whether a spawn of it is a player's minion: it holds a behaviour (0xDE) and health (0x02).
+    #[must_use]
+    pub fn is_minion(&self) -> bool {
+        self.behaviour.is_some() && self.health.is_some()
+    }
+
     /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
-    /// lists and entries, what it spawns and applies at spawn. Not the abilities a swap puts on
-    /// the bar ([`Swap`]), which are abilities of their own.
+    /// lists and entries, what it spawns and applies at spawn, its brain's abilities and a
+    /// shooter's bullets. Not the abilities a swap puts on the bar ([`Swap`]), which are abilities
+    /// of their own.
     #[must_use]
     pub fn reaches(&self) -> Vec<&str> {
         let mut out: Vec<&str> = self
@@ -520,9 +701,22 @@ impl Prefab {
             );
             out.extend(at_spawn.effects.iter().map(String::as_str));
         }
+        out.extend(self.text_keys.iter().map(|key| key.effect.as_str()));
         if let Some(spawner) = &self.spawner {
             out.push(&spawner.prefab);
             out.extend(spawner.field_9.iter().map(String::as_str));
+        }
+        if let Some(projectile) = &self.projectile {
+            out.push(&projectile.heal.on_target);
+            out.push(&projectile.heal.on_healer);
+        }
+        out.extend(
+            self.sequences
+                .iter()
+                .flat_map(|sequence| sequence.abilities.iter().map(String::as_str)),
+        );
+        if let Some(shooter) = &self.shooter {
+            out.extend(shooter.bullets.iter().map(String::as_str));
         }
         out.retain(|path| !path.is_empty());
         out
@@ -569,14 +763,16 @@ const EXPLOSION: u64 = super::EXPLOSION_COMPONENT;
 const DEFAULT_GRAVITY: f32 = -10.0;
 
 // The components of a mob's or a prop's body (FACT, the schema).
-const HEALTH: u64 = 0x02;
+pub(super) const HEALTH: u64 = 0x02;
 const RIGID_BODY: u64 = 0x0A;
 const TEAM: u64 = 0x0C;
 const STATS: u64 = 0x0E;
 const ABILITY_SLOTS: u64 = 0x16;
 const BOUNDS: u64 = 0x2A;
-const BRAIN: u64 = 0x56;
-const BEHAVIOUR_HOST: u64 = 0xDE;
+pub(super) const BRAIN: u64 = 0x56;
+pub(super) const BEHAVIOUR_HOST: u64 = 0xDE;
+const RIG: u64 = 0x50;
+const ANIMATION_SET: u64 = 0x52;
 
 /// The ability sequences of a brain's first section, f19 ([`Sequence`]): of the first
 /// [`MAX_SEQUENCES`], each with an ability path of at most 128 bytes (ours).
@@ -592,7 +788,15 @@ fn sequences(brain: &Object<'_>) -> Vec<Sequence> {
                 .filter(|path| path.len() <= 128)
                 .collect();
             let weight = whole(sequence, 2).map_or(1, |weight| u32::try_from(weight).unwrap_or(0));
-            (!abilities.is_empty()).then_some(Sequence { abilities, weight })
+            let condition = sequence
+                .get(4)
+                .and_then(Value::as_object)
+                .map(Condition::read);
+            (!abilities.is_empty()).then_some(Sequence {
+                abilities,
+                weight,
+                condition,
+            })
         })
         .collect()
 }
@@ -639,10 +843,42 @@ impl Effect {
             APPLY_EFFECTS_COMPONENT => EffectDetail::Apply(ApplyEffects {
                 effects: paths(section(1), 0),
                 field_7: paths(section(1), 7),
+                held: !boolean(section(1), 2, true),
+                ends_children: boolean(section(1), 3, false),
+                icon: text(section(0), 16),
             }),
             INTERCEPT_COMPONENT => EffectDetail::Intercept(Intercept::read(section(1))),
             SPAWN_PREFABS_COMPONENT => EffectDetail::Spawn(SpawnPrefabs::read(section(1))),
             BARE_EFFECT_COMPONENT => EffectDetail::Bare,
+            PERIODIC_COMPONENT => EffectDetail::Periodic(Periodic {
+                applies: Applies::read(section(1)),
+                period: float(section(2), 0).unwrap_or(10.0),
+                always: boolean(section(2), 1, false),
+                at_once: boolean(section(2), 2, false),
+            }),
+            TRIGGER_COMPONENT => EffectDetail::Trigger(Trigger::read(section(1), section(2))),
+            PULSE_COMPONENT => EffectDetail::Pulse(Pulse {
+                applies: Applies::read(section(1)),
+                period: double(section(2), 1).unwrap_or(1.0),
+                at_holder: boolean(section(2), 3, false),
+                delay: double(section(2), 6).unwrap_or(0.0),
+            }),
+            SCALE_COMPONENT => EffectDetail::Scale(GrowthScale {
+                scale: floats(section(2), 0, [1.0, 1.0]),
+                share: floats(section(2), 1, [0.0, 1.0]),
+                factor: float(section(1), 3).unwrap_or(1.0),
+            }),
+            HEAL_COMPONENT => EffectDetail::Heal(
+                section(1)
+                    .get(9)
+                    .and_then(Value::as_object)
+                    .map(HealingParameters::read)
+                    .unwrap_or_default(),
+            ),
+            ANIMATION_COMPONENT => EffectDetail::Animation(PlayAnimation {
+                mode: whole(section(1), 0).unwrap_or(0),
+                state: text(section(1), 2),
+            }),
             SLOT_SWAP_COMPONENT => EffectDetail::SlotSwap {
                 field_8: whole(section(1), 8).unwrap_or(0),
                 field_9: whole(section(1), 9).unwrap_or(0),
@@ -688,10 +924,19 @@ impl Effect {
                 out.extend(spawn.field_14.iter().map(String::as_str));
                 out.extend(spawn.field_18.iter().map(String::as_str));
             }
+            EffectDetail::Heal(heal) => {
+                out.push(&heal.on_target);
+                out.push(&heal.on_healer);
+            }
+            EffectDetail::Periodic(Periodic { applies, .. })
+            | EffectDetail::Trigger(Trigger { applies, .. })
+            | EffectDetail::Pulse(Pulse { applies, .. }) => out.push(&applies.effect),
             EffectDetail::Stats(_)
             | EffectDetail::Shield { .. }
             | EffectDetail::Stun(_)
             | EffectDetail::Bare
+            | EffectDetail::Scale(_)
+            | EffectDetail::Animation(_)
             | EffectDetail::Swap(_)
             | EffectDetail::SlotSwap { .. }
             | EffectDetail::Other => {}
@@ -755,6 +1000,18 @@ pub enum EffectDetail {
     Spawn(SpawnPrefabs),
     /// 0x1D2: the base alone.
     Bare,
+    /// 0x1D6: its s1.f9.
+    Heal(HealingParameters),
+    /// 0x13C.
+    Periodic(Periodic),
+    /// 0x12C.
+    Trigger(Trigger),
+    /// 0x108.
+    Pulse(Pulse),
+    /// 0x2BC.
+    Scale(GrowthScale),
+    /// 0x2BA.
+    Animation(PlayAnimation),
     /// 0x282: the abilities it swaps.
     Swap(Vec<Swap>),
     /// 0x12E: a swap of slot types, which names no prefab and so adds no ability. FACT,
@@ -875,7 +1132,7 @@ pub struct DamageOverTime {
     pub interval: f64,
 }
 
-/// The effects 0x5C applies (s1).
+/// The effects 0x5C applies (s1; FACT `FUN_140792c10`, `FUN_140792900`, census exe section 10).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ApplyEffects {
     /// Field 0: the effects it applies, in order.
@@ -883,6 +1140,169 @@ pub struct ApplyEffects {
     /// Field 7: a second list of prefabs (UNKNOWN; empty in every ice mage effect). The engine
     /// does not run it, so a chain with one is not engine-ready ([`super::Readiness::unread`]).
     pub field_7: Vec<String>,
+    /// Not field 2 (default true, gone once it applied): it is held, as any effect.
+    pub held: bool,
+    /// Field 3: its end removes its children, the effects it applied.
+    pub ends_children: bool,
+    /// Its base's HUD icon, s0 f16: a held one with an icon is told (INFERRED: Empowered Growth's
+    /// is, the gatling's full spawner without one is not).
+    pub icon: String,
+}
+
+/// The periodic self-apply of 0x13C (FACT `FUN_140705870`, `FUN_140705690`, census exe section
+/// 22).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Periodic {
+    /// s1: what it applies to its holder.
+    pub applies: Applies,
+    /// s2 f0 (default 10): seconds between applies.
+    pub period: f32,
+    /// s2 f1 (default false): active whatever its holder; else a holder with a brain is active only
+    /// in its brain state 2.
+    pub always: bool,
+    /// s2 f2 (default false): the first apply at once, else after one period.
+    pub at_once: bool,
+}
+
+/// The scale by health of 0x2BC (FACT `FUN_14072cfe0`, `FUN_14072cf00`; map-exe section 4): its
+/// holder's health share, mapped from `share` onto `scale`, is the factor of its drawn size.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrowthScale {
+    /// s2 f0: the factors at the two ends.
+    pub scale: [f32; 2],
+    /// s2 f1: the health shares at the two ends.
+    pub share: [f32; 2],
+    /// s1 f3 (default 1): the factor it starts at.
+    pub factor: f32,
+}
+
+/// The played animation 0x2BA's s1 (FACT `FUN_1405fba90`); f1, the graph's layer, is not read
+/// ([`super::CreatureKeys`] finds the state under `Ability` first), nor f4, mode 2's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayAnimation {
+    /// Field 0: how it plays, [`GRAPH_MODE`] its node in the holder's animation graph.
+    pub mode: i64,
+    /// Field 2: the node, a state of the holder's animation set.
+    pub state: String,
+}
+
+/// One entry of 0x122, which its start registers by its key (FACT `FUN_1405f38c0`): the effect a
+/// key of its entity's animation applies to it on the authority ([`super::CreatureKeys`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextKey {
+    /// Field 0: the animation's text event (`hit_begin`).
+    pub key: String,
+    /// Field 1: the effect ([`prefab_key`]).
+    pub effect: String,
+}
+
+/// What a 0x12C, a 0x108 or a 0x13C applies, their one s1 (FACT, its visitor `FUN_1406c1860`;
+/// census exe sections 1 and 6; the schema gives 0x13C's s1 the same four fields, types, flags and
+/// defaults).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Applies {
+    /// Field 0: the effect.
+    pub effect: String,
+    /// Field 6 (default true): cast by its holder's owner, or by the holder without one (FACT
+    /// `FUN_1406c22a0`); else by no one.
+    pub by_holder: bool,
+    /// Field 9: built with `transient`, so in map f1.
+    pub transient: bool,
+    /// Field 11: a 0x108's end removes what it applied.
+    pub removed_at_end: bool,
+}
+
+impl Applies {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            effect: object.str(0).map(prefab_key).unwrap_or_default(),
+            by_holder: boolean(object, 6, true),
+            transient: boolean(object, 9, false),
+            removed_at_end: boolean(object, 11, false),
+        }
+    }
+}
+
+/// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
+/// f1, f14 and f15, and f14's removals f20 and f21.
+const UNRUN_EVENTS: [u64; 21] = [
+    0, 2, 3, 8, 9, 10, 11, 12, 13, 17, 18, 20, 21, 26, 28, 32, 35, 36, 37, 38, 39,
+];
+
+/// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
+/// section 1), each field at the schema's default when left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trigger {
+    /// s1: what it applies.
+    pub applies: Applies,
+    /// Field 1: its holder deals damage.
+    pub on_dealt: bool,
+    /// Field 16: the tag such a hit must carry; empty for any.
+    pub dealt_tag: String,
+    /// Field 15: a heal takes its holder's health from below f7 × its most to at least that.
+    pub on_healed: bool,
+    /// Field 7 (default 0): that share.
+    pub health_share: f64,
+    /// Field 14 (default −1): the slot type whose item its holder begins.
+    pub on_begin: i64,
+    /// Field 5 (default 1): the chance, which a draw in [0, 1) must not pass.
+    pub chance: f64,
+    /// Field 4 (default 0): its holder's cooldown in seconds, keyed by the effect's path.
+    pub cooldown: f64,
+    /// Field 6 (default true): the effect goes on its holder, else on the event's other side,
+    /// the victim of a hit, the healer of a heal.
+    pub on_holder: bool,
+    /// Its fields set away from their defaults that the engine does not run: every other event,
+    /// f14's removals f20 and f21, the every-Nth f23 and the tag gates f22 and f30.
+    pub unread: Vec<u64>,
+}
+
+impl Trigger {
+    fn read(s1: &Object<'_>, s2: &Object<'_>) -> Self {
+        let mut unread: Vec<u64> = UNRUN_EVENTS
+            .into_iter()
+            .filter(|&field| boolean(s2, field, false))
+            .collect();
+        let set = [
+            (31, whole(s2, 31).unwrap_or(-1) >= 0),
+            (33, float(s2, 33).unwrap_or(-1.0) >= 0.0),
+            (34, float(s2, 34).unwrap_or(-1.0) >= 0.0),
+            (23, whole(s2, 23).unwrap_or(1) != 1),
+            (22, !text(s2, 22).is_empty()),
+            (30, !strings(s2, 30).is_empty()),
+        ];
+        unread.extend(
+            set.into_iter()
+                .filter_map(|(field, set)| set.then_some(field)),
+        );
+        Self {
+            applies: Applies::read(s1),
+            on_dealt: boolean(s2, 1, false),
+            dealt_tag: text(s2, 16),
+            on_healed: boolean(s2, 15, false),
+            health_share: double(s2, 7).unwrap_or(0.0),
+            on_begin: whole(s2, 14).unwrap_or(-1),
+            chance: double(s2, 5).unwrap_or(1.0),
+            cooldown: double(s2, 4).unwrap_or(0.0),
+            on_holder: boolean(s2, 6, true),
+            unread,
+        }
+    }
+}
+
+/// The periodic spawner of 0x108 (s2; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section
+/// 6). Its targets are its own prefab's finder's ([`Prefab::finder`]); s2's own shape f2, bone f0
+/// and offset f7, for one without, are not read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pulse {
+    /// s1: what it applies to each target.
+    pub applies: Applies,
+    /// Field 1 (default 1): seconds between fires.
+    pub period: f64,
+    /// Field 3: it applies to its holder instead, once, when it found any.
+    pub at_holder: bool,
+    /// Field 6 (default 0): seconds to its first fire; at its start when 0 or less.
+    pub delay: f64,
 }
 
 /// The intercept of 0x1B4 (s1). FACT, the install, in the ice mage's (the note's section 2.1):
@@ -943,8 +1363,11 @@ pub struct SpawnPrefabs {
     pub spawn_type: i64,
     /// Field 2: the rank.
     pub rank: i64,
-    /// Field 15's class: where it spawns (`Basic` in the ice mage's).
+    /// Field 15's class: where it spawns (`Basic` in the ice mage's, `RandomVelocity` in Mini
+    /// Bloom's).
     pub place: String,
+    /// A `RandomVelocity` place's numbers, f15.f1; `None` for another place.
+    pub random: Option<RandomVelocity>,
     /// Field 16: the prefabs it spawns.
     pub prefabs: Vec<String>,
     /// Field 17: the stats the spawned prefabs take from the caster.
@@ -960,14 +1383,15 @@ pub struct SpawnPrefabs {
 
 impl SpawnPrefabs {
     fn read(object: &Object<'_>) -> Self {
+        let place = object.get(15).and_then(Value::as_object);
+        let class = place.map(|place| text(place, 0)).unwrap_or_default();
+        let numbers = place.and_then(|place| place.get(1)?.as_object());
+        let random = numbers.filter(|_| class.eq_ignore_ascii_case(RANDOM_VELOCITY));
         Self {
             spawn_type: whole(object, 1).unwrap_or(0),
             rank: whole(object, 2).unwrap_or(0),
-            place: object
-                .get(15)
-                .and_then(Value::as_object)
-                .map(|place| text(place, 0))
-                .unwrap_or_default(),
+            place: class,
+            random: random.map(RandomVelocity::read),
             prefabs: paths(object, 16),
             stats: wholes(object, 17),
             field_14: paths(object, 14),
@@ -980,6 +1404,37 @@ impl SpawnPrefabs {
                 boolean(object, 19, false),
                 boolean(object, 20, false),
             ],
+        }
+    }
+}
+
+/// The 0x11A place that throws its spawns (FACT, the install: Mini Bloom's seed).
+pub const RANDOM_VELOCITY: &str = "RandomVelocity";
+
+/// The numbers of a 0x11A's `RandomVelocity` place, f15.f1 (FACT: its visitor `FUN_14086e6c0`
+/// reads f4's f0 a vec3 and f1 and f2 vec2s; INFERRED their meanings from Mini Bloom's, which fit
+/// S1's one seed at a factor of 1.2; chloromancer design section 2.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RandomVelocity {
+    /// f3: where the spawn starts from the holder's feet.
+    pub offset: [f32; 3],
+    /// f4.f0: its velocity, up and ahead, before the turn and the factor.
+    pub velocity: [f32; 3],
+    /// f4.f1: the range of the factor on that velocity.
+    pub factor: [f32; 2],
+    /// f4.f2: the range of the yaw it is turned by, in degrees.
+    pub yaw: [f32; 2],
+}
+
+impl RandomVelocity {
+    fn read(numbers: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let ranges = numbers.get(4).and_then(Value::as_object).unwrap_or(&empty);
+        Self {
+            offset: floats(numbers, 3, [0.0; 3]),
+            velocity: floats(ranges, 0, [0.0; 3]),
+            factor: floats(ranges, 1, [1.0; 2]),
+            yaw: floats(ranges, 2, [0.0; 2]),
         }
     }
 }
@@ -1025,6 +1480,8 @@ pub struct Projectile {
     /// Field 16: its impact goes at the body it stops on, else at the contact (FACT
     /// `FUN_1407851a0`).
     pub impact_at_target: bool,
+    /// Field 17: its heal of a friend it meets (FACT `FUN_140784200`, `FUN_140784a00`).
+    pub heal: HealingParameters,
     /// Field 18: its hit shape, the area hit about a contact with a body; `None` for kind 0 (the
     /// ice mage's icicle).
     pub shape: Option<MeleeShape>,
@@ -1051,6 +1508,11 @@ impl Projectile {
             group: whole(object, 10).unwrap_or(0x40),
             faces_flight: boolean(object, 14, false),
             impact_at_target: boolean(object, 16, false),
+            heal: object
+                .get(17)
+                .and_then(Value::as_object)
+                .map(HealingParameters::read)
+                .unwrap_or_default(),
             shape: object.get(18).and_then(Value::as_object).and_then(shape),
             field_19: whole(object, 19).unwrap_or(-1),
             impact_at_end: boolean(object, 20, false),
@@ -1305,6 +1767,13 @@ pub(super) fn paths(object: &Object<'_>, number: u64) -> Vec<String> {
         .map(|path| prefab_key(path))
         .filter(|path| !path.is_empty())
         .collect()
+}
+
+/// A list field of `N` floats, `default` when it holds another count.
+fn floats<const N: usize>(object: &Object<'_>, number: u64, default: [f32; N]) -> [f32; N] {
+    let items = object.items(number).unwrap_or_default();
+    let floats: Vec<f32> = items.iter().filter_map(Value::as_f32).collect();
+    floats.try_into().unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -1632,7 +2101,51 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn an_applier_an_intercept_and_a_spawner_name_what_they_reach() {
+    fn a_trigger_and_a_pulse_read_their_second_sections_and_name_what_they_apply() {
+        let trigger = read(vec![(
+            TRIGGER_COMPONENT,
+            body(vec![
+                base(-1.0),
+                vec![string(0, "abilities/zq/Seed"), int(6, 0)],
+                vec![
+                    int(1, 1),
+                    long(5, 0.25),
+                    int(6, 0),
+                    int(13, 1),
+                    string(16, "zqshot"),
+                    int(23, 2),
+                ],
+            ]),
+        )]);
+        let EffectDetail::Trigger(on_hit) = &trigger.effect.as_ref().unwrap().detail else {
+            panic!("not a trigger")
+        };
+        let flags = (on_hit.on_dealt, on_hit.on_holder, on_hit.applies.by_holder);
+        assert_eq!(flags, (true, false, false));
+        assert_eq!((on_hit.dealt_tag.as_str(), on_hit.chance), ("zqshot", 0.25));
+        // Left out: no heal, no begin, no cooldown; its crit event and every-Nth are not run.
+        let rest = (on_hit.on_healed, on_hit.on_begin, on_hit.cooldown);
+        assert_eq!(rest, (false, -1, 0.0));
+        assert_eq!(on_hit.unread, [13, 23]);
+        assert_eq!(trigger.reaches(), ["abilities/zq/seed"]);
+        let pulse = read(vec![(
+            PULSE_COMPONENT,
+            body(vec![
+                base(10.0),
+                vec![string(0, "abilities/zq/Burn")],
+                vec![long(1, 0.8)],
+            ]),
+        )]);
+        let EffectDetail::Pulse(aura) = &pulse.effect.as_ref().unwrap().detail else {
+            panic!("not a pulse")
+        };
+        let timing = (aura.period, aura.delay, aura.at_holder);
+        assert_eq!((timing, aura.applies.by_holder), ((0.8, 0.0, false), true));
+        assert_eq!(pulse.reaches(), ["abilities/zq/burn"]);
+    }
+
+    #[test]
+    fn an_applier_an_intercept_a_spawner_and_a_heal_name_what_they_reach() {
         let applier = read(vec![(
             APPLY_EFFECTS_COMPONENT,
             body(vec![
@@ -1701,6 +2214,29 @@ pub(super) mod tests {
         assert_eq!(spawn.stats, [3, 9]);
         assert_eq!(spawn.flags, [true, true, true, true, false, false]);
         assert_eq!(spawner.reaches(), ["abilities/zq/boom"]);
+        let heal = object(vec![
+            real(1, 0.25),
+            int(2, 3),
+            string(6, "abilities/zq/Glow"),
+            field(7, Value::Fixed64(9)),
+        ]);
+        let healer = read(vec![(
+            HEAL_COMPONENT,
+            body(vec![base(-1.0), vec![field(9, heal)]]),
+        )]);
+        let EffectDetail::Heal(heal) = &healer.effect.as_ref().unwrap().detail else {
+            panic!("not a heal")
+        };
+        assert_eq!(
+            (
+                heal.health_share,
+                heal.health,
+                heal.energy_share,
+                heal.energy
+            ),
+            (0.25, 9, 0.0, 3)
+        );
+        assert_eq!(healer.reaches(), ["abilities/zq/glow"]);
     }
 
     #[test]
@@ -1763,6 +2299,10 @@ pub(super) mod tests {
                     string(4, "$ZQ_SPLASH"),
                     string(5, "$ZQ_THUD"),
                     int(6, 1),
+                    field(
+                        17,
+                        object(vec![real(1, 0.5), string(5, "abilities/zq/Mark")]),
+                    ),
                     field(18, sphere(0.25)),
                     int(19, 1),
                 ]]),
@@ -1813,9 +2353,14 @@ pub(super) mod tests {
                 scale: 0.5,
             })
         );
+        assert_eq!(projectile.heal.health_share, 0.5);
         assert_eq!(
             shot.reaches(),
-            ["abilities/zq/chill", "abilities/zq/impact"]
+            [
+                "abilities/zq/chill",
+                "abilities/zq/impact",
+                "abilities/zq/mark"
+            ]
         );
         // A projectile left empty: ten seconds, mask 0x40F, a sphere of 1 (the KShape's own
         // defaults), no relation, no hit.
@@ -1826,6 +2371,7 @@ pub(super) mod tests {
             (10.0, 0x40F, -1)
         );
         assert_eq!(projectile.hit.hit, crate::tables::DamageInfo::DEFAULT);
+        assert!(!projectile.heal.heals());
         let boom = read(vec![
             (
                 EXPLOSION,

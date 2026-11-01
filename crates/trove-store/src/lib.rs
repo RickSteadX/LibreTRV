@@ -157,7 +157,9 @@ pub mod worlds;
 pub use accounts::{Account, Accounts, mask_glyph_id};
 pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
 pub use chunks::{ChunkEdit, ChunkEdits};
-pub use cornerstones::{Cornerstone, CornerstoneRevision, Cornerstones, StagedCornerstone};
+pub use cornerstones::{
+    Cornerstone, CornerstoneRevision, Cornerstones, SLOT_NAME_MAX, StagedCornerstone,
+};
 pub use error::{ErrorClass, Result, StoreError};
 pub use ids::{AccountId, AreaId, ObjectId, WorldId};
 pub use import::{
@@ -168,7 +170,7 @@ pub use items::{ChestItems, ChestRow, ItemRow, Items, MAX_ITEM_PREFAB};
 pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
 pub use profile::{
     CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile, ProfileMeta,
-    ProfileSnapshot, Profiles, RESET_ACTION, ResetReport, Tracked,
+    ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport, Tracked,
 };
 pub use worlds::{
     Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, World, WorldKind,
@@ -182,7 +184,7 @@ pub struct StoreOptions {
     /// How long a statement waits for a lock held by another connection (for example a backup)
     /// before failing with `SQLITE_BUSY`. Default: 5 s.
     pub busy_timeout: Duration,
-    /// Cornerstone revisions kept per account after each gameplay save. Default: 20.
+    /// Cornerstone revisions kept per account and slot after each gameplay save. Default: 20.
     pub cornerstone_revisions_kept: NonZeroU32,
 }
 

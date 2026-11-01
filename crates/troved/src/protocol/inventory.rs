@@ -414,6 +414,26 @@ pub fn inventory_update(
     update: &InventoryUpdate,
 ) -> Result<Option<RawMessage>, BuildError> {
     let mut run = UpdateBuilder::new();
+    let any = push_inventory(&mut run, update)?;
+    Ok(any.then(|| entity_update(entity, &[run.bytes()])))
+}
+
+/// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update` as
+/// [`inventory_update`] gives them, then `last` (a craft's 0x7A, [`super::crafting_update`]).
+pub(super) fn inventory_update_then(
+    entity: u64,
+    update: &InventoryUpdate,
+    last: &Delta,
+) -> Result<RawMessage, BuildError> {
+    let mut run = UpdateBuilder::new();
+    push_inventory(&mut run, update)?;
+    run.push_delta(last);
+    Ok(entity_update(entity, &[run.bytes()]))
+}
+
+/// Pushes the deltas of `update` onto `run`, in container order, then the quick slots; whether
+/// any went.
+fn push_inventory(run: &mut UpdateBuilder, update: &InventoryUpdate) -> Result<bool, BuildError> {
     let mut any = false;
     for change in &update.changes {
         if let Some(delta) = container_delta(change)? {
@@ -425,7 +445,7 @@ pub fn inventory_update(
         run.push_delta(&quick_slots_delta(&update.quick_slots)?);
         any = true;
     }
-    Ok(any.then(|| entity_update(entity, &[run.bytes()])))
+    Ok(any)
 }
 
 /// `WORLD_ENTITY_UPDATE` of the community chest `chest` with the delta of its ServiceInventory's

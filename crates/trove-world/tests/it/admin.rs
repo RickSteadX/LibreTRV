@@ -9,7 +9,7 @@ use trove_world::{
     provisional,
 };
 
-use crate::common::{GLASS, Harness, RED, STONE, SURFACE, admin, server};
+use crate::common::{EAST, GLASS, Harness, RED, STONE, SURFACE, admin, server};
 
 #[test]
 fn the_hub_is_created_once_with_its_protected_centre() {
@@ -219,7 +219,7 @@ fn admin_protect_and_unprotect_take_effect_on_a_live_instance() {
 
 #[test]
 fn admin_reset_reverts_a_live_instance() {
-    let mut t = Harness::new();
+    let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
     t.join(2, bob);
@@ -236,11 +236,8 @@ fn admin_reset_reverts_a_live_instance() {
     assert_eq!(t.hub().unsaved_cells(), 1);
 
     // A placed cornerstone is not part of the world's edits and survives the reset.
-    let anchor = BlockPos::new(150, SURFACE, 150);
-    t.registry
-        .place_cornerstone(&mut t.store, SessionId(1), anchor)
-        .unwrap();
-    let in_cornerstone = BlockPos::new(151, SURFACE + 1, 151);
+    t.place(1, EAST).unwrap();
+    let in_cornerstone = BlockPos::new(EAST[0] + 1, SURFACE + 1, EAST[1] + 1);
     t.edit(1, in_cornerstone, GLASS).unwrap();
 
     let outcome = t

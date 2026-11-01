@@ -200,8 +200,9 @@ pub enum HitForm {
     /// `SetHitInvincibility (uint 2)` (OBSERVED (0, P, 0, 1) 61 times, each with
     /// `SetHitInvincibility` on its target).
     Effect {
-        /// Whether +0x38 names the attacker: only on an effect its caster holds itself.
-        names_attacker: bool,
+        /// Whether +0x38 names the holder: on an effect its caster holds itself, or one cast by no
+        /// one (OBSERVED S1: (0, 0, H, 1) on the bloom its death killed).
+        names_holder: bool,
         /// The 4th parameter, the record's flags: the hit's f18 with the effect path's 1 or'd
         /// in (OBSERVED 1 in the ice mage's 61, and 3 in the `damage_shield` mob affix's, the
         /// note's sections 3.8 and 4.4).

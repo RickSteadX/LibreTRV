@@ -25,9 +25,10 @@
 //! a chest's INFERRED, an object's capsule read as a creature's), or the commonest roster body
 //! for a mob without one ([`Body::MOB`], ours); a player's [`Body::PLAYER`], from its birth. The
 //! install's chest has no body: its shape is of kind 4, which no reader reads. The candidates
-//! are the hostile live ones where troved holds them at the sweep (`Sim::targets`): the exe's
-//! once-a-tick broadphase box leaves out at most what gravity drops in a tick, about 0.02 blocks.
-//! Whether a dead mob keeps its body is UNKNOWN; troved's has none.
+//! are the hostile live ones, and a healing projectile's friends, where troved holds them at the
+//! sweep (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at most what gravity
+//! drops in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's has
+//! none.
 //!
 //! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; the
 //! convex sweep of 0xAE f22 and f23 (off for the firefly's bullet); bounce (f11 to f13, 0 in every

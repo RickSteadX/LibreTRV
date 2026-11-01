@@ -1,0 +1,282 @@
+//! A player's craft (crafting design section 3): the crafting window's requests, the station they
+//! name, and what the player is told and the store keeps.
+//!
+//! The client opens a station's window itself (FACT `FUN_14026e5a0`) and the official server
+//! answered the interaction with nothing (OBSERVED), so a station's interaction stays unanswered,
+//! as a chest's does ([`WorldHost::world_interaction`]). Its `BeginCrafting (recipe, count,
+//! station)` names the station by its entity id, which [`WorldHost::station_at`] resolves in the
+//! player's world: a placed object, by its prefab in the install's stations, or a spawn of the
+//! hub entry, by its own 0x98 and 0x7A where it carries them inline (the entry's form B, whose
+//! lists can differ from the install's: the featured bench) and by its prefab otherwise (form A).
+//! trove-world checks the craft and runs it on its tick ([`trove_world::Registry::begin_craft`]);
+//! a refusal answers nothing, as the client has no message for one (FACT), and is logged by its
+//! reason.
+//!
+//! The player alone is told, at its tick, through the encode table ([`frame`]): its start, each
+//! tick that made items (their containers' deltas with 0x7A's), and its end, a completed craft's
+//! led by `$Crafting_Complete` ([`protocol::crafting_update`]). `Interrupt ()` ends the craft
+//! after the items due ([`trove_world::Registry::interrupt_craft`]). `PurchaseFeaturedCraftable`
+//! buys nothing, its price and the official answer being UNKNOWN (U18), and is answered with
+//! 0x7A's field 17 cleared, which the client set itself and would otherwise wait on (FACT
+//! `FUN_1407576e0`).
+//!
+//! The skills and the histories of the limited crafts are the store's (`profile_meta`'s `extra`,
+//! [`CRAFTING_KEY`]): read at the join into the player's seed, written when a craft ends or its
+//! player leaves during one, never per item; its entry's 0x7A shows them (fields 13 and 18), and
+//! a history's reset goes to its player in 0x7A at the tick.
+
+use std::sync::Arc;
+
+use tracing::{debug, error, warn};
+use trove_codec::RawMessage;
+use trove_content::binfab;
+use trove_content::tables::{RecipeItem, Station, StationBook};
+use trove_entity::{ComponentView, UpdateView, Val};
+use trove_store::{AccountId, Store};
+use trove_world::inventory::InventoryUpdate;
+use trove_world::{CraftEnd, CraftProgress, CraftRequest, Crafting, EntityId, Outgoing, Position};
+
+use super::{Delivery, SessionId, WorldEvent, WorldHost, unlocks};
+use crate::protocol::{self, CraftingChange, messages as wire};
+
+/// The key of `profile_meta`'s `extra` under which troved keeps a player's crafting.
+pub(crate) const CRAFTING_KEY: &str = "crafting";
+
+impl WorldHost {
+    /// The station `subject` names in `session`'s player's world, where it stands and what it
+    /// lists (module docs); `None` for anything else.
+    pub(super) fn station_at(
+        &self,
+        session: SessionId,
+        subject: i64,
+    ) -> Option<(Position, Station)> {
+        let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        let subject = EntityId(u64::try_from(subject).ok()?);
+        let stations = &self.registry.content().stations;
+        if let Some(object) = instance
+            .objects()
+            .find(|object| object.entity == Some(subject))
+        {
+            let [x, y, z] = protocol::placed_object_position(object.cell.to_array());
+            return Some((Position::new(x, y, z), stations.get(&object.path)?.clone()));
+        }
+        // The hub entry's spawns are in every world whose entry is the hub's: all but a tier's.
+        if instance.adventure_ground().is_some() {
+            return None;
+        }
+        let spawn = self
+            .entry
+            .spawn_burst()
+            .find(|spawn| spawn.entity_id == Some(subject.0))?;
+        entry_station(spawn, stations)
+    }
+
+    /// `session`'s player's `BeginCrafting (recipe, count, station)` at `now` (module docs),
+    /// checked with the recipes it unlocked and what it lacks of the grants
+    /// (`super::unlocks`); its start goes out at the next tick.
+    pub(crate) fn begin_craft(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        recipe: &str,
+        count: i64,
+        station: i64,
+        now: std::time::Instant,
+    ) {
+        let station = self.station_at(session, station);
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let owned = store
+            .profile()
+            .owned_classes(member.account)
+            .unwrap_or_default();
+        let (content, players) = (Arc::clone(self.registry.content()), self.entry.players());
+        let lacks = |result: &RecipeItem| unlocks::lacks(&content, players, member, &owned, result);
+        let request = CraftRequest {
+            recipe,
+            count,
+            station: station.as_ref().map(|(at, station)| (*at, station)),
+            unlocked: &member.recipes,
+            mastery: member.mastery.level,
+            lacks: &lacks,
+        };
+        match self.registry.begin_craft(session, &request, now) {
+            Ok(count) => debug!(session = %session, recipe, count, "a craft begins"),
+            Err(refusal) => {
+                debug!(session = %session, recipe, %refusal, "a craft refused; nothing answers it");
+            }
+        }
+    }
+
+    /// `session`'s player's `Interrupt ()` at `now`: its craft ends after the items due
+    /// ([`trove_world::Registry::interrupt_craft`]), and the player is told.
+    pub(crate) fn interrupt_craft(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        now: std::time::Instant,
+    ) {
+        let events = self.registry.interrupt_craft(session, now);
+        self.route_with_progress(store, events);
+    }
+
+    /// `session`'s player's `PurchaseFeaturedCraftable`: nothing bought, 0x7A's field 17 cleared
+    /// (module docs).
+    pub(crate) fn refuse_featured(&mut self, session: SessionId) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
+            return;
+        };
+        let change = CraftingChange {
+            featured: Some(String::new()),
+            ..CraftingChange::default()
+        };
+        match protocol::crafting_update(entity.0, &InventoryUpdate::default(), &change) {
+            Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
+            Err(error) => error!(%error, "the featured craft's answer could not be built"),
+        }
+    }
+
+    /// The crafting the store keeps for `account` (module docs).
+    pub(super) fn stored_crafting(&self, store: &mut Store, account: AccountId) -> Crafting {
+        self.stored_extra(store, account, CRAFTING_KEY)
+    }
+
+    /// Writes the crafting of each player whose craft among `events` ended, and grants what the
+    /// items made grant ([`WorldHost::grant_crafted`]).
+    pub(super) fn keep_crafts(&mut self, store: &mut Store, events: &[Outgoing]) {
+        for outgoing in events {
+            if let WorldEvent::Crafted {
+                progress: CraftProgress { end: Some(_), .. },
+                ..
+            } = &outgoing.event
+                && let Some(member) = self.members.get(&outgoing.to)
+            {
+                self.keep_crafting(store, outgoing.to, member.account);
+            }
+        }
+        self.grant_crafted(store, events);
+    }
+
+    /// Writes the crafting of `session`'s player, `account`'s, when it leaves during a craft,
+    /// which ends with the leave (`trove_world::crafting`).
+    pub(super) fn keep_crafting_at_leave(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+        account: AccountId,
+    ) {
+        if self
+            .registry
+            .crafting(session)
+            .is_some_and(Crafting::is_crafting)
+        {
+            self.keep_crafting(store, session, account);
+        }
+    }
+
+    /// Writes the crafting of `session`'s player, `account`'s, as it is now.
+    fn keep_crafting(&self, store: &mut Store, session: SessionId, account: AccountId) {
+        let Some(crafting) = self.registry.crafting(session) else {
+            return;
+        };
+        if let Err(error) = self.store_extra(store, account, CRAFTING_KEY, crafting) {
+            warn!(account = %account, %error, "the crafting was not stored");
+        }
+    }
+}
+
+/// The station a spawn of the hub entry is, and where it stands (module docs): a spawn with a path
+/// (form A) is its prefab over a bare component list, one without (form B) a whole entity.
+fn entry_station(
+    spawn: &wire::WorldSpawnEntity,
+    stations: &StationBook,
+) -> Option<(Position, Station)> {
+    const TRANSFORM: u64 = protocol::TRANSFORM_COMPONENT;
+    let (station, at) = match spawn.asset_path.as_deref() {
+        Some(path) => {
+            let overrides = UpdateView::parse_lenient(&spawn.entity).ok()?;
+            let at = overrides.component(TRANSFORM).and_then(|t| t.get(0, 0));
+            (stations.get(path)?.clone(), at)
+        }
+        None => {
+            let entity = binfab::parse_entity(&spawn.entity).ok()?;
+            let at = entity
+                .component(TRANSFORM)
+                .and_then(|body| ComponentView::parse(TRANSFORM, body).ok()?.get(0, 0));
+            (Station::of(&entity)?, at)
+        }
+    };
+    let cell = [spawn.cell_x, spawn.cell_y, spawn.cell_z].map(|v| v.unwrap_or(0) as f32);
+    let [x, y, z] = match at {
+        Some(Val::Floats(at)) if at.len() == 3 => [at[0], at[1], at[2]],
+        _ => cell,
+    };
+    Some((Position::new(x, y, z), station))
+}
+
+/// The frame that tells a player's own client of its craft's `event` (the encode table's
+/// `CraftStarted`, `Crafted` and `CraftingReset` rows, module docs); `None` for any other event.
+pub(super) fn frame(event: &WorldEvent) -> Option<Vec<RawMessage>> {
+    let none = InventoryUpdate::default();
+    let (player, update, change, completed) = match event {
+        WorldEvent::CraftStarted {
+            player,
+            recipe,
+            count,
+        } => {
+            let change = CraftingChange {
+                recipe: Some(recipe.clone()),
+                crafting: Some(true),
+                left: Some(i64::from(*count) - 1),
+                done: Some(0),
+                ..CraftingChange::default()
+            };
+            (player, &none, change, false)
+        }
+        WorldEvent::Crafted {
+            player,
+            update,
+            progress,
+            ..
+        } => {
+            let (count, done) = (i64::from(progress.count), i64::from(progress.done));
+            let ended = progress.end.is_some();
+            let change = CraftingChange {
+                crafting: ended.then_some(false),
+                left: Some(if ended { -1 } else { count - 1 - done }),
+                done: Some(done),
+                skills: progress.skills.map(|skills| skills.to_vec()),
+                histories: progress.histories.clone(),
+                ..CraftingChange::default()
+            };
+            (
+                player,
+                update,
+                change,
+                progress.end == Some(CraftEnd::Completed),
+            )
+        }
+        WorldEvent::CraftingReset { player, histories } => {
+            let change = CraftingChange {
+                histories: histories.clone(),
+                ..CraftingChange::default()
+            };
+            (player, &none, change, false)
+        }
+        _ => return None,
+    };
+    let built = match protocol::crafting_update(player.0, update, &change) {
+        Ok(built) => built,
+        Err(error) => {
+            // The deltas are checked by the host's tests; this is a bug.
+            error!(%error, "a craft's update could not be built");
+            return None;
+        }
+    };
+    Some(if completed {
+        vec![protocol::crafting_complete(), built]
+    } else {
+        vec![built]
+    })
+}

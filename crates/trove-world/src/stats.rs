@@ -22,7 +22,7 @@
 //! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: troved's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
 //! | [`Source::Chosen`] | the slot type's name (`Flask`, `Pet`, ...) | the collectables the player chose for its bar: their 0x82 field 1 and power rank key ([`chosen_modifiers`], the host's, [`Granted::Chosen`]) | gear-items.md section 6.1 |
 //! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level ([`mastery_modifiers`]; step 9c, the mastery's stat rewards not yet) | `FUN_1406f6200`, `FUN_1406f63c0` |
-//! | [`Source::Cast`] | the install's own | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`], docs/abilities-plan.md step 3) | `FUN_14079f120` |
+//! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`], docs/abilities-plan.md step 3), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`], docs/abilities-plan.md step 4), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
 //! The context is the world's bits, 1 in every troved world (no combat mode, not a Discovery nor
@@ -77,6 +77,10 @@ pub const ENERGY_REGEN: usize = 5;
 /// The cooldowns' rate stat, `CooldownSpeed`: a cooldown runs at it × 0.01, so 100 is the base
 /// rate (FACT, the stat names of `FUN_140873600`, `FUN_14065ce70`; [`crate::cooldowns`]).
 pub const COOLDOWN_SPEED: usize = 18;
+
+/// The crafting rate stat, `CraftingSpeed`: an item takes its recipe's seconds over it × 0.01, at
+/// least 1 (FACT, the stat names of `FUN_140873600`, `FUN_1407578d0`; [`crate::crafting`]).
+pub const CRAFTING_SPEED: usize = 17;
 
 /// The Trove mastery's label (FACT, the 0x1C4 class's vtable name, `FUN_140227100`; OBSERVED on
 /// the official entities).
@@ -155,7 +159,8 @@ pub enum Source {
     // docs/abilities-plan.md step 3, the interaction:
     /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
     /// authority adds them at the begin with the item as source and removes them at the end or
-    /// the cancel (FACT `FUN_14079f120`, note section 4.2; [`crate::abilities`]).
+    /// the cancel (FACT `FUN_14079f120`, note section 4.2; [`crate::abilities`]); a thrower's slow
+    /// the same way, until its throw.
     Cast(u64),
     /// The 0x110 or 0x106 mods of the effect of this id while it holds ([`crate::effects`];
     /// docs/abilities-plan.md step 4), each with a source entity (the effect, or the holder), so

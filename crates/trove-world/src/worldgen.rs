@@ -92,8 +92,8 @@ use std::sync::Arc;
 use trove_content::kiwi::Cell;
 
 use crate::columns::{
-    AIR_CELL, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, FNV_START, HARD_PLAZA_KIND, KiwiShell,
-    PROTECTED_CELL_BIT, SKY_LIGHT, SOLID_LIGHT, ShellTemplate, column_origin, fnv,
+    AIR_CELL, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, FNV_START, KiwiShell, SKY_LIGHT, SOLID_LIGHT,
+    ShellTemplate, column_origin, fnv, is_protected_cell,
 };
 use crate::error::WorldError;
 
@@ -216,12 +216,6 @@ fn noise(seed: u64, x: i32, z: i32) -> f64 {
 pub(crate) fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-/// Whether the client damages a cell no tool can: wire bit 30 in its data word or the plaza's
-/// kind 23 (FACT, docs/research/protocol-map/mining.md section 2.2).
-fn is_protected_cell(cell: Cell) -> bool {
-    cell.kind == HARD_PLAZA_KIND || cell.data & PROTECTED_CELL_BIT != 0
 }
 
 /// A solid cell as the recipe holds it: its material bits, light 0.
@@ -1315,6 +1309,7 @@ pub(crate) mod tests {
     use trove_content::kiwi::{self, ChunkCells, KiwiChunk, KiwiColumn};
 
     use super::*;
+    use crate::columns::{HARD_PLAZA_KIND, PROTECTED_CELL_BIT};
 
     /// A fixed part like the observed ones, its floats from `seed` and its cell count `cells`.
     pub(crate) fn fixed(seed: usize, cells: usize) -> [u8; kiwi::CHUNK_FIXED_LEN] {

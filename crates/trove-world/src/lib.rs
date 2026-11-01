@@ -29,21 +29,22 @@
 //!   revisions (the store keeps 20), `profile_meta.active_class_id` and the audit log.
 //! - The hub's spawn point is the official hub's (S1); with [`ColumnTerrain`] it is taken from the
 //!   map columns of the entry troved replays. The chunk edge of 16 blocks holds for x
-//!   and z (S1). The cornerstone volume and the replication radius are
-//!   placeholders, and the class ids and rotations are ours; [`provisional`] lists each.
+//!   and z (S1). The replication radius is a
+//!   placeholder, and the class ids and rotations are ours; [`provisional`] lists each.
 //!
 //! # Rules the crate enforces
 //!
 //! - A block edit must name air or a palette block and pass one check (module `guard`): inside the
-//!   world's bounds, outside every protected area, and inside a cornerstone only for its owner.
+//!   world's bounds, outside every protected area, and in a plot's column only as the client's
+//!   policy lets it (the owner of the cornerstone on it, inside its band; [`PlotSpec`]).
 //!   The persisted edit layer and a cornerstone's blocks can only be written with a permit from that
-//!   check, and placing a cornerstone checks its whole volume against the same bounds, areas and
-//!   other cornerstones. No method bypasses it.
+//!   check, and claiming a plot checks that it is free and clear of protected areas. No
+//!   method bypasses it.
 //! - Admin operations ([`Registry::admin_protect`], [`Registry::admin_unprotect`],
 //!   [`Registry::admin_reset`], [`Registry::admin_create_world`]) require an [`trove_store::Actor::Admin`],
 //!   are audited by the store, and take effect on a loaded instance at once.
 //! - A blueprint stamp ([`Registry::admin_stamp`], at most [`MAX_STAMP_CELLS`] blocks) passes
-//!   each block through the same check as an edit, refusing every placed cornerstone, and writes
+//!   each block through the same check as an edit, refusing every plot's column, and writes
 //!   the world's own edits; taking it back ([`Registry::admin_unstamp`]) restores only blocks
 //!   nobody changed since. Each writes one audit row with the actor its caller vouches for
 //!   (troved's chat commands act as the server, naming the account in the note).
@@ -60,9 +61,10 @@
 //! # Persistence
 //!
 //! Block edits are batched per 32-block cell and written by [`Registry::flush_due`] (troved's
-//! timer), on leave and by [`Registry::flush_all`] (shutdown). Cornerstones are saved explicitly
-//! ([`Registry::save_cornerstone`]), when their owner leaves the world and on shutdown, and the
-//! latest revision is restored when the owner places the cornerstone again. Both use the
+//! timer), on leave and by [`Registry::flush_all`] (shutdown). Cornerstones are saved by that
+//! timer once changed, explicitly ([`Registry::save_cornerstone`]), when their owner leaves the
+//! world or moves them, and on shutdown, one revision a claim in the owner's selected slot, and
+//! the slot's latest revision is restored at the owner's next claim. Both use the
 //! [`voxels`] format, which names blocks by palette path so saved builds survive a palette
 //! reorder. Placed objects are written when they are placed or removed (trove-store's
 //! `placed_objects`) and loaded with their instance. The current class is stored in
@@ -219,6 +221,8 @@ pub mod combat;
 mod content;
 pub mod cooldowns;
 mod cornerstone;
+pub mod cornerstone_file;
+pub mod crafting;
 pub mod data;
 pub mod drops;
 pub mod dungeon_runs;
@@ -246,6 +250,7 @@ mod objects;
 pub mod progress;
 pub mod provisional;
 mod registry;
+mod requirements;
 pub mod sockets;
 pub mod spawner;
 pub mod stats;
@@ -273,7 +278,11 @@ pub use columns::{
 };
 pub use combat::{HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::WorldContent;
-pub use cornerstone::{CornerstoneGeometry, CornerstoneView, MAX_CORNERSTONE_EDGE};
+pub use cornerstone::{
+    BAND_ABOVE, BAND_BELOW, CornerstoneSettings, CornerstoneView, LOT_DIMS, LOT_EDGE, PlotSpec,
+    PlotState, PlotView, SETTINGS_KEY, SLOTS,
+};
+pub use crafting::{CraftEnd, CraftProgress, CraftRefusal, CraftRequest, Crafting, History};
 pub use edits::FlushPolicy;
 pub use effects::{MOB_TEAM, PLAYER_TEAM};
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
@@ -283,7 +292,7 @@ pub use geom::{
     BlockPos, ChunkGeometry, ChunkPos, InvalidChunkGeometry, MAX_CHUNK_EDGE, Position, Rotation,
 };
 pub use grants::{GrantError, HeldChange};
-pub use guard::{EditTarget, Protection};
+pub use guard::{EditCause, EditTarget, PLACE_DAMAGE_TYPE, Protection};
 pub use instance::{
     EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };

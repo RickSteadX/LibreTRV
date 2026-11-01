@@ -7,11 +7,15 @@
 //! and in field 7 a map keyed by level, 1 to 30, whose entries name a skin in their field 4 at the
 //! levels where the look changes (`knight_lvl1` at 1, `knight_lvl2` at 10, ...) and `""` elsewhere.
 //!
-//! A skin file's root has in field 2 one object: field 0 the skeleton and field 1 the parts, each a
-//! `PartAttachment` (field 0 the part's model, 1 the attach point, 2 a string, 3 the scale, 5 a bool,
-//! 6 an object of three ints), the layout the player's model rig 0x50 carries (FACT, components.md;
-//! the rig adds the owner-only field 4). FACT from the class switch (entities.md section 7): the
-//! authority writes the class definition's skeleton into 0x50 and its animation set into 0x52.
+//! A skin file's root has in field 2 one object per rig: field 0 the skeleton and field 1 the parts,
+//! each a `PartAttachment` (field 0 the part's model, 1 the attach point, 2 a string, 3 the scale, 5
+//! a bool, 6 an object of three ints), the layout the player's model rig 0x50 carries (FACT,
+//! components.md; the rig adds the owner-only field 4). The first is the player's; the others
+//! dress the creatures the class's abilities spawn, whose prefabs hang no parts of their own on
+//! those skeletons (OBSERVED: `chloromancer_flower_gatling.skeleton.gr2` in 38 chloromancer skins
+//! and an empty 0x50 field 1 in its plant's prefab). FACT from the class switch (entities.md
+//! section 7): the authority writes the class definition's skeleton into 0x50 and its animation set
+//! into 0x52.
 //!
 //! A skin is also a costume (FACT, the install; docs/gear-plan.md step 10): its root's field 0 is
 //! its class, field 1 is 1 for the class's own level skins and 0 for the costumes, field 5 its name
@@ -135,6 +139,20 @@ pub struct Skin {
     pub name_key: String,
     /// Field 3 of the skin's object: its effect mappings.
     pub effects: EffectMappings,
+    /// The rigs of the root's field 2 after the first: each creature skeleton the skin dresses
+    /// and its parts, in file order (module docs).
+    pub creatures: Vec<(String, Vec<SkinPart>)>,
+}
+
+impl Skin {
+    /// The parts the skin hangs on a creature of `skeleton`, when it dresses one.
+    #[must_use]
+    pub fn creature_parts(&self, skeleton: &str) -> Option<&[SkinPart]> {
+        self.creatures
+            .iter()
+            .find(|(own, _)| own.eq_ignore_ascii_case(skeleton))
+            .map(|(_, parts)| parts.as_slice())
+    }
 }
 
 /// The effect mappings of a skin, a secondary skin or a class (`SpecialEffectMappings`, module
@@ -318,10 +336,42 @@ pub struct SkinPart {
 pub fn skin(data: &[u8]) -> Option<Skin> {
     let doc = binfab::parse_sections(data);
     let root = doc.root()?;
-    let body = root.items(2)?.first().and_then(first_section)?;
+    let rigs = root.items(2)?;
+    let body = rigs.first().and_then(first_section)?;
     let skeleton = body.str(0).filter(|s| !s.is_empty())?.to_owned();
-    let parts = body
-        .items(1)
+    let parts = skin_parts(body);
+    let creatures = rigs
+        .iter()
+        .skip(1)
+        .filter_map(first_section)
+        .filter_map(|rig| {
+            let skeleton = rig.str(0).filter(|s| !s.is_empty())?;
+            Some((skeleton.to_owned(), skin_parts(rig)))
+        })
+        .collect();
+    let head_scale = match body.get(2) {
+        Some(Value::Fixed32(bits)) => Some(f32::from_bits(*bits)),
+        _ => None,
+    };
+    let effects = match body.get(3) {
+        Some(Value::Object(object)) => effect_mappings(object),
+        _ => EffectMappings::default(),
+    };
+    Some(Skin {
+        skeleton,
+        parts,
+        head_scale,
+        class: root.get(0).and_then(Value::as_zigzag),
+        level_skin: root.get(1).and_then(Value::as_zigzag) == Some(1),
+        name_key: root.str(5).unwrap_or_default().to_owned(),
+        effects,
+        creatures,
+    })
+}
+
+/// The parts of a skin's rig object, its field 1.
+fn skin_parts(rig: &Object<'_>) -> Vec<SkinPart> {
+    rig.items(1)
         .unwrap_or_default()
         .iter()
         .filter_map(first_section)
@@ -348,24 +398,7 @@ pub fn skin(data: &[u8]) -> Option<Skin> {
                 },
             })
         })
-        .collect();
-    let head_scale = match body.get(2) {
-        Some(Value::Fixed32(bits)) => Some(f32::from_bits(*bits)),
-        _ => None,
-    };
-    let effects = match body.get(3) {
-        Some(Value::Object(object)) => effect_mappings(object),
-        _ => EffectMappings::default(),
-    };
-    Some(Skin {
-        skeleton,
-        parts,
-        head_scale,
-        class: root.get(0).and_then(Value::as_zigzag),
-        level_skin: root.get(1).and_then(Value::as_zigzag) == Some(1),
-        name_key: root.str(5).unwrap_or_default().to_owned(),
-        effects,
-    })
+        .collect()
 }
 
 /// An object element: an object, or the first of its sections.
@@ -481,6 +514,18 @@ mod tests {
             field(2, Value::Fixed32(0.5f32.to_bits())),
             field(3, mappings("$VFX_ZQ_SWORD")),
         ]));
+        // A creature's rig after the player's.
+        let flower = Value::Object(object(vec![
+            field(0, Value::Bytes(b"zq_flower.skeleton.gr2")),
+            field(
+                1,
+                Value::Vector {
+                    items: vec![part("C_P_zq_flower_top", "AP_top")],
+                    element: Element::Composite(2),
+                    header_extra: 0,
+                },
+            ),
+        ]));
         let file = encode_sections(&[object(vec![
             field(0, Value::Varint(6)),
             field(1, Value::Varint(2)),
@@ -488,7 +533,7 @@ mod tests {
             field(
                 2,
                 Value::Vector {
-                    items: vec![body],
+                    items: vec![body, flower],
                     element: Element::Composite(2),
                     header_extra: 0,
                 },
@@ -506,6 +551,12 @@ mod tests {
         );
         assert_eq!((torso.scale, torso.flag), (1.0, true));
         assert_eq!(torso.priorities, [(0, 2), (1, 2), (2, 3)]);
+        let flower = skin
+            .creature_parts("zq_flower.skeleton.gr2")
+            .expect("the flower's");
+        assert_eq!(flower.len(), 1);
+        assert_eq!(flower[0].model, "C_P_zq_flower_top");
+        assert_eq!(skin.creature_parts("zq_medium.skeleton.gr2"), None);
         // Of class 3, a level skin, with its name key and its effect mappings.
         assert_eq!(
             (skin.class, skin.level_skin, skin.name_key.as_str()),

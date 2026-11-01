@@ -6,19 +6,18 @@
 //! by them with its own ([`crate::mobs`]), both over the cells a world shows its players
 //! ([`crate::Instance::blocks`]).
 
-use std::collections::BTreeMap;
-
 use trove_content::kiwi::Cell;
-use trove_store::AccountId;
 
 use crate::block::{Block, BlockCatalog};
 use crate::block_kinds;
 use crate::columns::{ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin};
-use crate::cornerstone::PlacedCornerstone;
+use crate::cornerstone::Plots;
 use crate::edits::EditLayer;
 use crate::events::EntityId;
 use crate::geom::BlockPos;
+use crate::guard::{self, EditCause, PLACE_DAMAGE_TYPE};
 use crate::terrain::TerrainGenerator;
+use crate::wear::BlockTool;
 
 /// How high a step a box climbs as it moves into it, in blocks: the client lifts the box by
 /// 1.00001, moves it on and sets it down on what it finds (FACT, `FUN_1408d8420`).
@@ -157,7 +156,7 @@ pub struct Blocks<'a> {
     bounds: &'a trove_store::Aabb,
     generator: &'a dyn TerrainGenerator,
     edits: &'a EditLayer,
-    cornerstones: &'a BTreeMap<AccountId, PlacedCornerstone>,
+    plots: &'a Plots,
     catalog: &'a BlockCatalog,
     /// Whether the open variant of the map columns is in force (the protection switch is off): the
     /// variant [`Terrain::solid`] collides with, while [`Blocks::cell_at`] is told its own.
@@ -166,20 +165,21 @@ pub struct Blocks<'a> {
 
 impl<'a> Blocks<'a> {
     /// The blocks of the world within `bounds` that `generator` makes and `placed`, its edits and
-    /// its cornerstones, change, their cells from `catalog`, the open variant when `open`.
+    /// the cornerstones on its plots, change, their cells from `catalog`, the open variant when
+    /// `open`.
     pub(crate) fn new(
         bounds: &'a trove_store::Aabb,
         generator: &'a dyn TerrainGenerator,
-        placed: (&'a EditLayer, &'a BTreeMap<AccountId, PlacedCornerstone>),
+        placed: (&'a EditLayer, &'a Plots),
         catalog: &'a BlockCatalog,
         open: bool,
     ) -> Self {
-        let (edits, cornerstones) = placed;
+        let (edits, plots) = placed;
         Self {
             bounds,
             generator,
             edits,
-            cornerstones,
+            plots,
             catalog,
             open,
         }
@@ -190,11 +190,7 @@ impl<'a> Blocks<'a> {
         if !pos.is_in(self.bounds) {
             return Block::Air;
         }
-        if let Some(block) = self
-            .cornerstones
-            .values()
-            .find_map(|cornerstone| cornerstone.get(pos))
-        {
+        if let Some(block) = self.plots.block_at(pos) {
             return block;
         }
         self.world_block_at(pos)
@@ -210,17 +206,18 @@ impl<'a> Blocks<'a> {
     /// Whether the block visible at `pos` is the generated terrain's
     /// ([`crate::Instance::is_generated`]).
     pub(crate) fn is_generated(&self, pos: BlockPos) -> bool {
-        self.edits.get(pos).is_none()
-            && self
-                .cornerstones
-                .values()
-                .all(|cornerstone| cornerstone.get(pos).is_none())
+        self.edits.get(pos).is_none() && self.plots.block_at(pos).is_none()
     }
 
     /// The cell the client is shown at `pos`, the open variant when `open`, whichever variant
-    /// these blocks hold in force ([`crate::Instance::cell_at`]).
+    /// these blocks hold in force ([`crate::Instance::cell_at`]): a standing cornerstone's in its
+    /// column.
     pub(crate) fn cell_at(&self, pos: BlockPos, open: bool) -> Option<Cell> {
-        if self.is_generated(pos)
+        if let Some(shown) = self.plots.shown_at(pos) {
+            return shown.cell(self.catalog);
+        }
+        // No cornerstone shows it: the generated terrain's but for an edit.
+        if self.edits.get(pos).is_none()
             && let Some(cell) = self
                 .generator
                 .columns()
@@ -244,37 +241,45 @@ impl<'a> Blocks<'a> {
             .then(|| block_kinds::hardness(cell.kind, block_kinds::variant(cell.data)))
     }
 
-    /// The maximum health of the block at `pos` when the client lets a hit of power `power` by
-    /// the player entity `hitter` damage it, `None` when one of its gates refuses (FACT,
+    /// The maximum health of the block at `pos` when the client lets a hit of `tool` by the
+    /// player entity `hitter` damage it, `None` when one of its gates refuses (FACT,
     /// docs/research/protocol-map/mining.md section 2.2): the cell the client is shown there, in
-    /// the variant in force, holds a block whose hardness the power reaches, its data word lacks
-    /// wire bit 30 ([`PROTECTED_CELL_BIT`]), and its column is owned by no entity or by `hitter`
-    /// (the open variant releases every owner). The maximum is its kind's
-    /// ([`block_kinds::max_health`]). The block tool's hits and a projectile's block contacts
-    /// share these gates (`crate::wear`).
+    /// the variant in force, holds a block whose hardness the tool's power reaches, its data word
+    /// lacks wire bit 30 ([`PROTECTED_CELL_BIT`]), and its column's policy allows the hit: in a
+    /// plot's column the plot's ([`guard::plot_allows`], in both variants), elsewhere an owner of
+    /// no entity or `hitter` (the open variant releases every owner); a hit of type 31 skips the
+    /// policy. The maximum is its kind's ([`block_kinds::max_health`]). The block tool's hits and
+    /// a projectile's block contacts share these gates (`crate::wear`).
     pub(crate) fn tool_max_health(
         &self,
         pos: BlockPos,
         hitter: EntityId,
-        power: u32,
+        tool: BlockTool,
     ) -> Option<u32> {
         let cell = self.cell_at(pos, self.open)?;
         let variant = block_kinds::variant(cell.data);
-        let hard = block_kinds::hardness(cell.kind, variant) > power;
+        let hard = block_kinds::hardness(cell.kind, variant) > tool.power;
         if !cell.is_solid() || hard || cell.data & PROTECTED_CELL_BIT != 0 {
             return None;
         }
-        let owner = self
-            .generator
-            .columns()
-            .and_then(ColumnTerrain::set)
-            .and_then(|set| set.column(column_origin(pos.x, pos.z)))
-            .filter(|column| column.applies_owner())
-            .map_or(0, |column| column.owner().unwrap_or(0));
-        if !self.open && owner != 0 && owner != hitter.0 {
-            return None;
-        }
-        Some(block_kinds::max_health(cell.kind, variant))
+        let allowed = match self.plots.at(pos) {
+            Some(plot) => {
+                let cause = EditCause::Damage(tool.damage_type);
+                guard::plot_allows(plot, |c| c.entity() == hitter, pos, cause)
+            }
+            None => {
+                let owner = self
+                    .generator
+                    .columns()
+                    .and_then(ColumnTerrain::set)
+                    .and_then(|set| set.column(column_origin(pos.x, pos.z)))
+                    .filter(|column| column.applies_owner())
+                    .map_or(0, |column| column.owner().unwrap_or(0));
+                let skips = tool.damage_type == PLACE_DAMAGE_TYPE;
+                skips || self.open || owner == 0 || owner == hitter.0
+            }
+        };
+        allowed.then(|| block_kinds::max_health(cell.kind, variant))
     }
 }
 

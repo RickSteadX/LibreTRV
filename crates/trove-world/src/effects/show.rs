@@ -12,9 +12,9 @@
 //! refresh's, which the refresh's 0x102 patch gave them), its map, caster, source, `transient` and
 //! next tick where set as they stand now (ours: the effect store keeps no other copy of them). The
 //! caster's team is the caster's now, so a caster gone counts as a player's (ours; the add of its
-//! time gave a mob's). The server-only kinds (`SERVER_ONLY`) are shown nothing, as they were told
-//! nothing. An ability entity's effects go with its spawn, which is step 6's (plan step 7: its
-//! 0x102 f1, the effects it holds from its birth). How troved's host sends these to the newcomer
+//! time gave a mob's). An effect the players were not told of (`SERVER_ONLY`) is shown nothing. An
+//! ability entity's effects go with its spawn, which is step 6's (plan step 7: its 0x102 f1, the
+//! effects it holds from its birth). How troved's host sends these to the newcomer
 //! is plan step 8's.
 //!
 //! A player's [`WorldEvent::EffectStatsChanged`] carries the size of the player's whole sheet
@@ -37,7 +37,7 @@ use crate::mobs::Mind;
 use crate::mobs::sheet::{MobModifier, SheetChange};
 use crate::stats::{Source, StatChange};
 
-use super::{Effect, EffectStore, SERVER_ONLY, mods_source, stat_effect};
+use super::{Effect, EffectStore, mods_source, stat_effect};
 
 /// The add of the held `effect` as a newcomer is told it (module docs).
 fn added(ents: &Entities, effect: &Effect) -> WorldEvent {
@@ -61,9 +61,7 @@ fn added(ents: &Entities, effect: &Effect) -> WorldEvent {
 
 /// The effects `holder` holds that the players were told of, in id order.
 fn told(store: &EffectStore, holder: EntityId) -> impl Iterator<Item = &Effect> {
-    store
-        .on(holder)
-        .filter(|effect| !SERVER_ONLY.contains(&effect.component))
+    store.on(holder).filter(|effect| effect.told)
 }
 
 impl Instance {

@@ -26,7 +26,13 @@ fn reopening_a_file_database_preserves_everything() {
         for fill in 2..=4u8 {
             store
                 .cornerstones()
-                .save(account, &[fill; 128], Some(&json!({ "fill": fill })))
+                .save(
+                    account,
+                    0,
+                    None,
+                    &[fill; 128],
+                    Some(&json!({ "fill": fill })),
+                )
                 .unwrap();
         }
         let hub = store
@@ -74,7 +80,7 @@ fn reopening_a_file_database_preserves_everything() {
             hub,
             store.accounts().list().unwrap(),
             store.profile().canonical_json(account).unwrap(),
-            store.cornerstones().latest(account).unwrap(),
+            store.cornerstones().latest(account, 0).unwrap(),
             store.cornerstones().revisions(account).unwrap(),
             store.chunk_edits().load_all(hub).unwrap(),
             store.worlds().protected_areas(hub).unwrap(),
@@ -110,7 +116,7 @@ fn reopening_a_file_database_preserves_everything() {
     );
     assert!(store.profile().load(account).unwrap().characters[0].modified_locally);
 
-    let reopened_latest = store.cornerstones().latest(account).unwrap();
+    let reopened_latest = store.cornerstones().latest(account, 0).unwrap();
     assert_eq!(reopened_latest, latest);
     let reopened_latest = reopened_latest.unwrap();
     assert_eq!(

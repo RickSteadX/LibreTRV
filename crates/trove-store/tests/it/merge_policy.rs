@@ -37,7 +37,7 @@ fn played_and_restaged() -> (Store, AccountId) {
     assert_eq!(
         store
             .cornerstones()
-            .save(account, &[2; 64], Some(&json!({ "chest": 2 })))
+            .save(account, 0, None, &[2; 64], Some(&json!({ "chest": 2 })))
             .unwrap(),
         2
     );
@@ -299,7 +299,7 @@ fn merge_and_remote_wins_follow_the_policy_and_dry_runs_predict_them() {
             (Some(2), false)
         );
 
-        let latest = store.cornerstones().latest(account).unwrap().unwrap();
+        let latest = store.cornerstones().latest(account, 0).unwrap().unwrap();
         assert_eq!(
             latest.voxel_blob,
             vec![case.latest_cornerstone_fill; 64],
@@ -343,7 +343,7 @@ fn including_the_cornerstone_requires_remote_wins() {
     assert_eq!(
         store
             .cornerstones()
-            .latest(account)
+            .latest(account, 0)
             .unwrap()
             .unwrap()
             .revision,
@@ -379,14 +379,14 @@ fn first_import_fills_an_empty_profile_and_snapshots_it_first() {
     assert_eq!(snapshots.len(), 1);
     assert_eq!(
         snapshots[0].snapshot_json,
-        r#"{"characters":[],"collections":[],"cornerstone":null,"format":2,"inventory":[],"items":[],"profile_meta":null}"#
+        r#"{"characters":[],"collections":[],"cornerstone":null,"format":3,"inventory":[],"items":[],"profile_meta":null}"#
     );
     assert_eq!(snapshots[0].reason, "before import.apply_first");
 
     let profile = store.profile().load(account).unwrap();
     assert!(profile.characters.iter().all(|row| !row.modified_locally));
     assert_eq!(profile.characters[0].value, character(1, 10));
-    let cornerstone = store.cornerstones().latest(account).unwrap().unwrap();
+    let cornerstone = store.cornerstones().latest(account, 0).unwrap().unwrap();
     assert_eq!(
         (cornerstone.revision, cornerstone.voxel_blob),
         (1, vec![1; 64])
@@ -575,7 +575,7 @@ fn json_floats_and_nulls_read_back_exactly_so_identical_restages_change_nothing(
     assert_eq!(
         store
             .cornerstones()
-            .latest(account)
+            .latest(account, 0)
             .unwrap()
             .unwrap()
             .fixtures,

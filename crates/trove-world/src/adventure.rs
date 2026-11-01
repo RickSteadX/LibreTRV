@@ -54,6 +54,10 @@
 //!    light, and no plant, decoration or surface ore grows on them; a surface cluster takes a
 //!    plant's place, a decoration's cell its.
 //!
+//! 8. With its lots ([`AdventureGround::with_lots`], [`lots`]), a share of each zone's map columns
+//!    by its biome are cornerstone lots: [`LOT_DEPTH`] cells of [`LOT_BASE`] under a plot's
+//!    floor, air over it but for the decorations beside it that reach over it.
+//!
 //! The heights are kept between [`MIN_GROUND`] and [`MAX_GROUND`]; a cave that opens to the sky
 //! lowers a column's top below its height.
 //!
@@ -92,9 +96,11 @@ use crate::zones::{Hex, Placement, ZoneLayout};
 
 pub mod decorations;
 pub mod dungeons;
+pub mod lots;
 pub mod underground;
 
 pub use decorations::{Decoration, Decorations, Growth, PLANT_BODY, Plant};
+pub use lots::{LOT_BASE, LOT_DEPTH};
 pub use underground::{CAVE_AIR, ORE_KIND, ore_cell, ore_name};
 
 use underground::{
@@ -801,6 +807,8 @@ pub struct AdventureGround {
     read_alone: Arc<CaveMemo>,
     /// Its dungeons ([`dungeons`]).
     dungeons: Arc<dungeons::DungeonPlan>,
+    /// Its cornerstone lots ([`lots`]).
+    lots: Arc<lots::Lots>,
 }
 
 /// The caves of block columns and the lowest `y` of their openings, by column.
@@ -1033,6 +1041,7 @@ impl AdventureGround {
             rise: 0,
             read_alone: Arc::default(),
             dungeons: Arc::default(),
+            lots: Arc::default(),
         };
         // Whole numbers within the column's height: the conversion is exact.
         let spawn_column = ground.spawn_column();
@@ -1117,7 +1126,7 @@ impl AdventureGround {
             (0, 0),
         ]
         .into_iter()
-        .any(|(dx, dz)| self.cleared(x + dx, z + dz))
+        .any(|(dx, dz)| self.near_dungeon(x + dx, z + dz))
         {
             return None;
         }
@@ -1131,12 +1140,21 @@ impl AdventureGround {
         }
         // Two bits: the conversion is exact.
         let turns = (draw(5) & 3) as u8;
+        let base: Vec<(i32, i32)> = chosen
+            .base()
+            .iter()
+            .map(|&(bx, bz)| turned(bx, bz, turns))
+            .collect();
+        // None stands in a cornerstone lot, though one may reach over it ([`lots`]).
+        let in_lot = |(ox, oz): (i32, i32)| self.lot_of(x + ox, z + oz).is_some();
+        if in_lot((0, 0)) || base.iter().copied().any(in_lot) {
+            return None;
+        }
         // The ground under its lowest cells at most a block below its origin's: none hangs over
         // a cliff's edge.
-        let hangs = chosen.base().iter().any(|&(bx, bz)| {
-            let (ox, oz) = turned(bx, bz, turns);
-            self.height(x + ox, z + oz) < height - 1
-        });
+        let hangs = base
+            .iter()
+            .any(|&(ox, oz)| self.height(x + ox, z + oz) < height - 1);
         if hangs {
             return None;
         }
@@ -2026,6 +2044,9 @@ impl AdventureGround {
     /// ([`AdventureGround::column`]).
     #[must_use]
     pub fn cell(&self, x: i32, y: i32, z: i32) -> Cell {
+        if let Some(cell) = self.lot_cell(x, y, z) {
+            return cell;
+        }
         if let Some(cell) = self.dungeon_cell(x, y, z) {
             if cell.kind == 0 && y <= self.height(x, z) {
                 return CAVE_AIR;
@@ -2246,9 +2267,14 @@ impl AdventureGround {
                 }
             }
         }
+        let in_lot = self.lot_of(origin[0], origin[1]).is_some();
         let mut column =
             ColumnData::generated(origin, &self.template, Some(&self.tint), |x, y, z| {
                 let y = i32::try_from(y).unwrap_or(i32::MAX);
+                let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+                if in_lot && let Some(base) = self.lot_cell(wx, y, wz) {
+                    return base;
+                }
                 if let Some(cell) = built.get(&(x, z, y)) {
                     return *cell;
                 }
@@ -2320,7 +2346,8 @@ impl AdventureGround {
     }
 
     /// The ground's part of the terrain's profile id: its version, the world's tier, seed and
-    /// recipe version, and a digest of its decorations ([`Decorations::digest`]).
+    /// recipe version, and a digest of its decorations ([`Decorations::digest`]), its dungeons'
+    /// kits and its lots' shares.
     #[must_use]
     pub fn profile(&self) -> String {
         let mut profile = format!(
@@ -2332,6 +2359,9 @@ impl AdventureGround {
         );
         if !self.dungeons.is_empty() {
             profile.push_str(&format!(" dungeons={:016x}", self.dungeons.digest()));
+        }
+        if let Some(lots) = self.lots.digest() {
+            profile.push_str(&format!(" lots={lots:016x}"));
         }
         profile
     }

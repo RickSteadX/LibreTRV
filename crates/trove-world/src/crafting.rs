@@ -1,0 +1,815 @@
+//! Crafting: a player's craft, checked and run by the server on its tick (crafting design
+//! sections 3 and 4).
+//!
+//! The client's `BeginCrafting (recipe, count, station)` ([`Registry::begin_craft`]) is checked
+//! as the client's own CanCraft checks it (FACT, `FUN_140757520`), the station as its usable check
+//! does (`FUN_140759cb0`, `FUN_140758490`), and a refusal names the client's reason
+//! ([`CraftRefusal`]). The host resolves the station the request names (troved: a spawn of its
+//! hub entry, a placed bench) and gives it with the recipes the player unlocked; every player
+//! knows the recipes that need no unlocking.
+//!
+//! The server runs its own clock from the request. An item takes its recipe's seconds over the
+//! player's CraftingSpeed × 0.01, at least 1 ([`CRAFTING_SPEED`], FACT `FUN_1407578d0`; all 8
+//! golden crafts fit it), and each tick makes every item due since the last
+//! ([`Registry::tick`]). An item takes its ingredients when it is made, not at the start
+//! (OBSERVED 8 of 8), from the containers the client counts ([`ContainerKind::CRAFTING`]), and
+//! its results go where [`Inventory::add`] puts them. The batch ends at an item it cannot make,
+//! its ingredients gone or its results no room (INFERRED, U3), at `Interrupt`
+//! ([`Registry::interrupt_craft`]) and when the player leaves its world (U5), the items made so
+//! far kept: nothing was taken for an item not made, so nothing is refunded. Each item of a
+//! profession recipe adds 1 to the player's skill in it (OBSERVED once, U11), kept with the player
+//! ([`Crafting::skills`]) for the host to store.
+//!
+//! What troved delivers (section 4): prefab results, auto-donation items (`auto_*`), consumed as
+//! they are given (OBSERVED: never put in a bag; what they grant is UNKNOWN, U7), and what the
+//! host gives, which the request says whether the player lacks ([`CraftRequest::lacks`]; troved:
+//! a collectable of a kind its players own, all of them unless an admin took one away, the
+//! owner's decision 3; a recipe to unlock; a claim of classes or recipes). One the player has gives
+//! nothing, and each tick that made items names the others to the host. A recipe with a result
+//! the host does not give (a title, a memento, a fish, another claim) is refused, never delivered
+//! in part. So is one that needs a live event (the owner's decision 1: troved lists none).
+//!
+//! Limits, scaling and requirements (section 6): a recipe's requirement, and its station's
+//! interaction requirement, are tested as `crate::requirements` says. A recipe with a reset kind
+//! (field 13) counts its items in the player's history of that kind ([`History`]), which troved
+//! keeps with the skills; a limit (field 14) refuses a craft once reached, and caps its count, and
+//! a scaling ingredient takes more with each item counted ([`RecipeItem::needed`]). A history
+//! resets at its timepoint ([`next_reset`]): every 11:00 UTC for a day, Monday's for a week, the
+//! 1st of December, March, June and September's for a season (OBSERVED, the s1 and c1 logins'
+//! timepoints; whether 11:00 moves with US daylight time is U8). The resets run on the server
+//! alone (FACT), for every kind the recipes use, empty or not: at the join, which the entry shows,
+//! then at the tick, which the player is told ([`WorldEvent::CraftingReset`]); a limited craft's
+//! history goes with its items. The clock is the host's ([`Registry::set_wall_clock`]).
+//!
+//! The player is told [`WorldEvent::CraftStarted`] at the tick after the request, then
+//! [`WorldEvent::Crafted`] at each tick that made items, with the slots they changed, and at the
+//! end; the others are told the slots of the containers they are shown, as of any change of its
+//! items.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use tracing::debug;
+use trove_content::tables::{
+    ItemCatalog, Recipe, RecipeItem, Requirement, Station, profession, recipe_item_type,
+};
+
+use crate::events::{EntityIds, Outgoing, SessionId, WorldEvent};
+use crate::geom::Position;
+use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate};
+use crate::loot::ItemStack;
+use crate::registry::Registry;
+use crate::requirements::Subject;
+use crate::stats::CRAFTING_SPEED;
+
+/// The professions a player has a skill in: the crafting component's field 13, one per
+/// [`profession`] value from 0 (FACT, `FUN_140758020`).
+pub const PROFESSIONS: usize = profession::ALL.len() - 1;
+
+/// Why a craft was refused; nothing changed. Each names the client's own reason (FACT, the
+/// tooltip's list in `FUN_14026df60`), but for the three of ours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CraftRefusal {
+    /// The player is in no world (ours).
+    #[error("the player is in no world")]
+    NotInWorld,
+    /// A craft of the player's runs (ours: the client sends none while one does).
+    #[error("a craft runs")]
+    Busy,
+    /// No recipe of that id.
+    #[error("NotFound: no such recipe")]
+    NotFound,
+    /// A recipe that needs a station, without one that lists it within reach.
+    #[error("NotAllowed: no station within reach that lists it")]
+    NotAllowed,
+    /// A recipe the player does not know, or one whose live event troved does not list.
+    #[error("Unavailable: not known, or its event is not live")]
+    Unavailable,
+    /// A profession recipe whose tier needs more skill than the player has.
+    #[error("InsufficientSkill")]
+    InsufficientSkill,
+    /// A result the player cannot collect: none it lacks, or one troved does not deliver.
+    #[error("CannotCollect")]
+    CannotCollect,
+    /// No room for one of a prefab result.
+    #[error("InsufficientInventorySpace")]
+    InsufficientInventorySpace,
+    /// A requirement of the recipe or the station the player does not meet.
+    #[error("RequirementsNotMet")]
+    RequirementsNotMet,
+    /// The crafts the recipe allows in its period, all made (ours: the client hides the recipe).
+    #[error("the period's limit is reached")]
+    LimitReached,
+    /// Not the ingredients of one item.
+    #[error("InsufficientMaterials")]
+    InsufficientMaterials,
+}
+
+/// A craft as the client asks for it (`BeginCrafting`), with what the host knows of it.
+#[derive(Clone, Copy)]
+pub struct CraftRequest<'a> {
+    /// The recipe's id (ASCII case ignored).
+    pub recipe: &'a str,
+    /// How many items.
+    pub count: i64,
+    /// The station the request names, where it stands and what it lists; `None` when the entity
+    /// is none.
+    pub station: Option<(Position, &'a Station)>,
+    /// The recipes the player unlocked (troved: its stored rows).
+    pub unlocked: &'a BTreeSet<String>,
+    /// The player's Trove mastery level, which a requirement may test.
+    pub mastery: u32,
+    /// Of a result that is no item, whether the player lacks what it gives, for one the host
+    /// gives; `None` for one it does not.
+    pub lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
+}
+
+/// Where a craft stands ([`WorldEvent::Crafted`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CraftProgress {
+    /// The items it makes.
+    pub count: u32,
+    /// The items made so far.
+    pub done: u32,
+    /// The player's skill in each profession, for a profession recipe.
+    pub skills: Option<[u32; PROFESSIONS]>,
+    /// The history of a recipe with a reset kind, by its kind, when items were made.
+    pub histories: BTreeMap<i64, History>,
+    /// How it ended, once it has.
+    pub end: Option<CraftEnd>,
+}
+
+/// How a craft ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CraftEnd {
+    /// Its last item was made (troved tells the player `$Crafting_Complete`).
+    Completed,
+    /// It stopped before: an interrupt, or an item it could not make.
+    Stopped,
+}
+
+/// A player's crafting: its skill in each profession, its histories and the craft it runs. Its
+/// skills and histories are what the host keeps (serde); a craft ends with its world.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Crafting {
+    skills: [u32; PROFESSIONS],
+    /// Its histories by reset kind (module docs).
+    histories: BTreeMap<i64, History>,
+    #[serde(skip)]
+    batch: Option<Batch>,
+}
+
+/// The crafts of a reset kind counted until its next reset (0x7A field 18's entries): the
+/// client's history counts and steps, which troved counts alike, one per item (INFERRED).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct History {
+    /// When it resets next, Unix milliseconds; 0 for never.
+    pub next: i64,
+    /// The items counted per recipe, by its id as the collection spells it.
+    pub crafts: BTreeMap<String, u32>,
+}
+
+impl History {
+    /// Whether, as a history of reset kind `kind`, it passed its timepoint at `now`.
+    fn passed(&self, kind: i64, now: i64) -> bool {
+        self.next <= now && next_reset(kind, now).is_some()
+    }
+}
+
+impl Crafting {
+    /// It without its craft, which ends with its world.
+    #[must_use]
+    pub(crate) fn kept(self) -> Self {
+        Self {
+            batch: None,
+            ..self
+        }
+    }
+
+    /// Its history of reset kind `kind`, if it has one.
+    #[must_use]
+    pub fn history(&self, kind: i64) -> Option<&History> {
+        self.histories.get(&kind)
+    }
+
+    /// The items of `recipe` counted at `now` in its history of `kind`; 0 once that has passed.
+    fn counted(&self, kind: i64, recipe: &str, now: i64) -> u32 {
+        self.histories
+            .get(&kind)
+            .filter(|history| !history.passed(kind, now))
+            .and_then(|history| history.crafts.get(recipe).copied())
+            .unwrap_or(0)
+    }
+
+    /// Its history of `kind` at `now`, begun anew when it lacked it or its timepoint passed.
+    fn history_at(&mut self, kind: i64, now: i64) -> &mut History {
+        let history = self.histories.entry(kind).or_default();
+        if let Some(next) = next_reset(kind, now).filter(|_| history.next <= now) {
+            *history = History {
+                next,
+                ..History::default()
+            };
+        }
+        history
+    }
+
+    /// Renews at `now` those of its histories of `kinds` that reset and that passed or that it
+    /// lacks; returns them.
+    pub(crate) fn renew(&mut self, kinds: &[i64], now: i64) -> BTreeMap<i64, History> {
+        let none = History::default();
+        let due: Vec<i64> = kinds
+            .iter()
+            .copied()
+            .filter(|kind| self.histories.get(kind).unwrap_or(&none).passed(*kind, now))
+            .collect();
+        due.into_iter()
+            .map(|kind| (kind, self.history_at(kind, now).clone()))
+            .collect()
+    }
+
+    /// Its skill in each profession, by [`profession`] value from 0.
+    #[must_use]
+    pub fn skills(&self) -> [u32; PROFESSIONS] {
+        self.skills
+    }
+
+    /// Whether a craft of its runs.
+    #[must_use]
+    pub fn is_crafting(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    /// Its skill in `profession`; 0 for a value past them.
+    pub(crate) fn skill(&self, profession: i64) -> u32 {
+        usize::try_from(profession)
+            .ok()
+            .and_then(|at| self.skills.get(at))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// A running craft.
+#[derive(Clone, Debug, PartialEq)]
+struct Batch {
+    /// The recipe's id, as the collection spells it.
+    recipe: String,
+    count: u32,
+    done: u32,
+    started: Instant,
+    /// The seconds an item takes, after the crafting speed.
+    seconds: f64,
+    /// The profession of a profession recipe.
+    profession: Option<usize>,
+    /// Whether its start went out.
+    announced: bool,
+    /// The results the host grants each item.
+    grants: Vec<RecipeItem>,
+}
+
+impl Batch {
+    /// The items due at `now`: all of them when an item takes no time.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // below `count`
+    fn due(&self, now: Instant) -> u32 {
+        if self.seconds <= 0.0 {
+            return self.count;
+        }
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f64();
+        let due = (elapsed / self.seconds).floor();
+        if due >= f64::from(self.count) {
+            self.count
+        } else {
+            due as u32
+        }
+    }
+}
+
+/// What troved does with a result (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    /// A prefab, into the container its category names.
+    Bag,
+    /// An auto-donation item, consumed as it is given.
+    Consumed,
+    /// What the host gives and the player has: nothing to give.
+    Owned,
+    /// What the host gives and the player lacks ([`CraftRequest::lacks`]).
+    Grant,
+}
+
+/// How troved delivers `result`, an item; `None` for an item it does not and for a result that
+/// is no item, which is the host's ([`CraftRequest::lacks`]).
+fn delivery(result: &RecipeItem, items: &ItemCatalog) -> Option<Delivery> {
+    match result.kind {
+        recipe_item_type::PREFAB if is_auto(&result.prefab) => Some(Delivery::Consumed),
+        recipe_item_type::PREFAB => items
+            .get(&result.prefab)
+            .filter(|def| ContainerKind::for_category(&def.category) != ContainerKind::Bar)
+            .map(|_| Delivery::Bag),
+        _ => None,
+    }
+}
+
+/// Whether `prefab` is an auto-donation item, a file named `auto_*` (OBSERVED, the 47 recipe
+/// results under `item/consumable/donation` and `item/quest`).
+fn is_auto(prefab: &str) -> bool {
+    let name = prefab.rsplit('/').next().unwrap_or(prefab);
+    name.get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case("auto_"))
+}
+
+/// The count of a row, 0 for none.
+fn row_count(item: &RecipeItem) -> u32 {
+    u32::try_from(item.count).unwrap_or(0)
+}
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+/// The resets' time of day, 11:00 UTC (OBSERVED, module docs).
+const RESET_TIME: i64 = 11 * HOUR;
+
+/// When a history of reset kind `kind` counting at `now` (Unix milliseconds) resets next; `None`
+/// for one that never does (FACT the kinds, `FUN_140758d60`: 1 daily, 2 weekly, 3 monthly, 4 a
+/// season, 5 never, 6 hourly, 7 every three hours, 8 every six; the times OBSERVED, module docs:
+/// hourly on the hour, three and six hours from 11:00).
+#[must_use]
+pub fn next_reset(kind: i64, now: i64) -> Option<i64> {
+    let every = |period: i64, from: i64| now - (now - from).rem_euclid(period) + period;
+    match kind {
+        1 => Some(every(DAY, RESET_TIME)),
+        // 1970-01-05 was a Monday.
+        2 => Some(every(7 * DAY, 4 * DAY + RESET_TIME)),
+        3 => Some(first_of(now, 1)),
+        4 => Some(first_of(now, 3)),
+        6 => Some(every(HOUR, 0)),
+        7 => Some(every(3 * HOUR, RESET_TIME)),
+        8 => Some(every(6 * HOUR, RESET_TIME)),
+        _ => None,
+    }
+}
+
+/// The first 11:00 UTC after `now` on the 1st of a month whose number `step` divides.
+fn first_of(now: i64, step: i64) -> i64 {
+    // A year early at most, a year being 365 days or more.
+    let year = 1969 + now.div_euclid(365 * DAY);
+    (year..year + 3)
+        .flat_map(|year| (1..=12).map(move |month| (year, month)))
+        .filter(|(_, month)| month % step == 0)
+        .map(|(year, month)| days_from_civil(year, month) * DAY + RESET_TIME)
+        .find(|&at| at > now)
+        .unwrap_or_default()
+}
+
+/// The days from 1970-01-01 to the 1st of `month` of `year`, Gregorian (H. Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i64, month: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5;
+    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+impl Registry {
+    /// `session`'s player asks to craft (`BeginCrafting`, module docs) at `now`: checked as the
+    /// client checks it, in the design's order (section 3.2), then accepted for the next tick.
+    /// Returns the items it makes: the count asked for, at least 1 and at most the recipe's
+    /// field 17, or 1 for a recipe without a prefab result or with a scaling ingredient (FACT,
+    /// `FUN_140757290`), and at most what its period's limit has left. A refusal answers nothing
+    /// (the client has no failure message for crafting, FACT); troved logs it.
+    ///
+    /// # Errors
+    ///
+    /// The [`CraftRefusal`] of the first check that fails.
+    pub fn begin_craft(
+        &mut self,
+        session: SessionId,
+        request: &CraftRequest<'_>,
+        now: Instant,
+    ) -> Result<u32, CraftRefusal> {
+        let wall = self.wall_ms(now);
+        let checked = self.with_subject(session, request.lacks, request.mastery, |subject| {
+            check(subject, request, now, wall)
+        });
+        let batch = checked.ok_or(CraftRefusal::NotInWorld)??;
+        let count = batch.count;
+        if let Some(player) = self.player_mut(session) {
+            player.crafting.batch = Some(batch);
+        }
+        Ok(count)
+    }
+
+    /// `session`'s player's `Interrupt` at `now`: the items due are made, then its craft ends,
+    /// the item it was making not made. Nothing when no craft of its runs.
+    pub fn interrupt_craft(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        self.craft_step(session, now, true)
+    }
+
+    /// The crafting of `session`'s player; `None` when it is in no world.
+    #[must_use]
+    pub fn crafting(&self, session: SessionId) -> Option<&Crafting> {
+        self.player(session).map(|player| &player.crafting)
+    }
+
+    /// Whether `session`'s player meets every one of `requirements` (`crate::requirements`;
+    /// troved: a tome's), at Trove mastery level `mastery` and with `lacks` saying what of the
+    /// collectables it lacks, as [`CraftRequest::lacks`] does; false when it is in no world.
+    #[must_use]
+    pub fn meets(
+        &self,
+        session: SessionId,
+        requirements: &[Requirement],
+        lacks: &dyn Fn(&RecipeItem) -> Option<bool>,
+        mastery: u32,
+    ) -> bool {
+        self.with_subject(session, lacks, mastery, |subject| {
+            subject.meets_all(requirements)
+        })
+        .unwrap_or(false)
+    }
+
+    /// `test` of `session`'s player as its requirements see it, with the zone it stands in;
+    /// `None` when it is in no world.
+    fn with_subject<T>(
+        &self,
+        session: SessionId,
+        lacks: &dyn Fn(&RecipeItem) -> Option<bool>,
+        mastery: u32,
+        test: impl FnOnce(&Subject<'_>) -> T,
+    ) -> Option<T> {
+        let (_, instance) = self.located(session).ok()?;
+        let player = instance.player_state(session)?;
+        let ground = instance.adventure_ground();
+        #[allow(clippy::cast_possible_truncation)] // a block column
+        let zone = ground.as_deref().and_then(|ground| {
+            let at = player.position;
+            let zone = ground.zone_at(at.x.floor() as i32, at.z.floor() as i32)?;
+            ground.recipe().zones.get(zone)
+        });
+        Some(test(&Subject {
+            player,
+            content: self.content(),
+            class: i64::try_from(self.class_block(player.class)).unwrap_or(-1),
+            zone,
+            lacks,
+            mastery,
+        }))
+    }
+
+    /// Every player's crafting histories whose timepoint passed at `now`, renewed (the tick,
+    /// module docs).
+    pub(crate) fn craft_resets(&mut self, now: Instant) -> Vec<Outgoing> {
+        let (wall, content) = (self.wall_ms(now), Arc::clone(self.content()));
+        let sessions: Vec<SessionId> = self.instances().flat_map(|i| i.sessions()).collect();
+        let mut events = Vec::new();
+        for session in sessions {
+            let Some(player) = self.player_mut(session) else {
+                continue;
+            };
+            let histories = player.crafting.renew(content.recipes.resets(), wall);
+            if !histories.is_empty() {
+                let player = player.entity;
+                events.push(Outgoing::new(
+                    session,
+                    WorldEvent::CraftingReset { player, histories },
+                ));
+            }
+        }
+        events
+    }
+
+    /// Every running craft's items due at `now`, player by player (the tick).
+    pub(crate) fn craft_due(&mut self, now: Instant) -> Vec<Outgoing> {
+        let mut crafting: Vec<SessionId> = self
+            .instances()
+            .flat_map(|instance| {
+                instance.sessions().filter(|&session| {
+                    instance
+                        .player_state(session)
+                        .is_some_and(|player| player.crafting.is_crafting())
+                })
+            })
+            .collect();
+        crafting.sort_unstable();
+        crafting
+            .into_iter()
+            .flat_map(|session| self.craft_step(session, now, false))
+            .collect()
+    }
+
+    /// Makes `session`'s player's items due at `now`, and ends its craft after its last, at one
+    /// it cannot make, or with `stop`.
+    fn craft_step(&mut self, session: SessionId, now: Instant, stop: bool) -> Vec<Outgoing> {
+        let (content, wall) = (Arc::clone(self.content()), self.wall_ms(now));
+        let ids = self.entity_ids().clone();
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let others: Vec<SessionId> = instance.sessions().filter(|&to| to != session).collect();
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let (account, entity) = (player.account, player.entity);
+        let crafting = &mut player.crafting;
+        let recipe = crafting
+            .batch
+            .as_ref()
+            .and_then(|batch| content.recipes.get(&batch.recipe));
+        let steps = recipe.map_or(0, |recipe| crafting.counted(recipe.reset, &recipe.id, wall));
+        let Some(batch) = crafting.batch.as_mut() else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        if !batch.announced {
+            batch.announced = true;
+            events.push(Outgoing::new(
+                session,
+                WorldEvent::CraftStarted {
+                    player: entity,
+                    recipe: batch.recipe.clone(),
+                    count: batch.count,
+                },
+            ));
+        }
+        // An interrupt's clock may be behind the last tick's: nothing more is due then.
+        let wanted = batch.due(now).saturating_sub(batch.done);
+        let steps = steps..steps + wanted;
+        let (made, update) = match recipe {
+            Some(recipe) => make(&mut player.inventory, recipe, steps, &content.items, &ids),
+            None => (0, InventoryUpdate::default()),
+        };
+        batch.done += made;
+        let end = if batch.done == batch.count {
+            Some(CraftEnd::Completed)
+        } else if made < wanted || stop {
+            Some(CraftEnd::Stopped)
+        } else {
+            None
+        };
+        if made == 0 && end.is_none() {
+            return events;
+        }
+        let (count, done, profession) = (batch.count, batch.done, batch.profession);
+        let grants = if made > 0 {
+            batch.grants.clone()
+        } else {
+            Vec::new()
+        };
+        if let Some(skill) = profession.and_then(|at| crafting.skills.get_mut(at)) {
+            *skill = skill.saturating_add(made);
+        }
+        let mut histories = BTreeMap::new();
+        if let Some(recipe) = recipe.filter(|recipe| recipe.reset != 0 && made > 0) {
+            let history = crafting.history_at(recipe.reset, wall);
+            *history.crafts.entry(recipe.id.clone()).or_default() += made;
+            histories.insert(recipe.reset, history.clone());
+        }
+        let progress = CraftProgress {
+            count,
+            done,
+            skills: profession.map(|_| crafting.skills),
+            histories,
+            end,
+        };
+        if end.is_some() {
+            crafting.batch = None;
+        }
+        self.note_inventory(account, &update, None);
+        let shown = update.for_others();
+        events.push(Outgoing::new(
+            session,
+            WorldEvent::Crafted {
+                player: entity,
+                update,
+                progress,
+                grants,
+            },
+        ));
+        if !shown.is_empty() {
+            events.extend(others.into_iter().map(|to| {
+                Outgoing::new(
+                    to,
+                    WorldEvent::InventoryChanged {
+                        player: entity,
+                        update: shown.clone(),
+                    },
+                )
+            }));
+        }
+        events
+    }
+}
+
+/// The craft `request` of `subject`'s player would run from `now`, `wall` on the host's clock,
+/// checked (section 3.2).
+fn check(
+    subject: &Subject<'_>,
+    request: &CraftRequest<'_>,
+    now: Instant,
+    wall: i64,
+) -> Result<Batch, CraftRefusal> {
+    let (player, content) = (subject.player, subject.content);
+    if player.crafting.is_crafting() {
+        return Err(CraftRefusal::Busy);
+    }
+    let recipe = content
+        .recipes
+        .get(request.recipe)
+        .ok_or(CraftRefusal::NotFound)?;
+    let known = !recipe.needs_unlock
+        || request
+            .unlocked
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&recipe.id));
+    if !known {
+        return Err(CraftRefusal::Unavailable);
+    }
+    let profession = content.professions.of(&recipe.id);
+    if recipe.needs_station || profession.is_some() {
+        station_allows(subject, recipe, profession.map(|(of, _)| of), request)?;
+    }
+    if let Some((of, tier)) = profession
+        && i64::from(player.crafting.skill(of)) < tier.skill
+    {
+        return Err(CraftRefusal::InsufficientSkill);
+    }
+    if !recipe.event.is_empty() {
+        return Err(CraftRefusal::Unavailable);
+    }
+    if let Some(requirement) = &recipe.requirement
+        && !subject.meets(requirement)
+    {
+        return Err(CraftRefusal::RequirementsNotMet);
+    }
+    let counted = player.crafting.counted(recipe.reset, &recipe.id, wall);
+    let remaining = if recipe.reset != 0 && recipe.limit > 0 {
+        recipe.limit - i64::from(counted)
+    } else {
+        i64::MAX
+    };
+    if remaining <= 0 {
+        return Err(CraftRefusal::LimitReached);
+    }
+    let prefab_result = recipe
+        .results
+        .iter()
+        .any(|result| result.kind == recipe_item_type::PREFAB);
+    let most = if prefab_result && !recipe.scales() {
+        recipe.batch_max.max(1)
+    } else {
+        1
+    };
+    let count = u32::try_from(request.count.clamp(1, most.min(remaining))).unwrap_or(1);
+    // The ingredients of one item, as the client checks (FACT, `FUN_1407582a0`).
+    let mut needed: BTreeMap<String, u64> = BTreeMap::new();
+    for input in &recipe.inputs {
+        *needed.entry(input.prefab.to_ascii_lowercase()).or_default() +=
+            u64::try_from(input.needed(counted)).unwrap_or(0);
+    }
+    if needed
+        .iter()
+        .any(|(prefab, &n)| player.inventory.crafting_count(prefab) < n)
+    {
+        return Err(CraftRefusal::InsufficientMaterials);
+    }
+    // Every result one troved delivers, one the player lacks among them, and room for one of
+    // each prefab (FACT, `FUN_140757390`, `FUN_140758150`).
+    let lacks = |result: &RecipeItem| {
+        (request.lacks)(result).map(|lacks| {
+            if lacks {
+                Delivery::Grant
+            } else {
+                Delivery::Owned
+            }
+        })
+    };
+    let deliveries = recipe
+        .results
+        .iter()
+        .map(|result| {
+            let how = delivery(result, &content.items).or_else(|| lacks(result));
+            how.map(|how| (result, how))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(CraftRefusal::CannotCollect)?;
+    if deliveries.iter().all(|(_, how)| *how == Delivery::Owned) {
+        return Err(CraftRefusal::CannotCollect);
+    }
+    for (result, _) in deliveries.iter().filter(|(_, how)| *how == Delivery::Bag) {
+        player
+            .inventory
+            .fits(&ItemStack::new(result.prefab.clone(), 1), &content.items)
+            .map_err(|_| CraftRefusal::InsufficientInventorySpace)?;
+    }
+    let speed = (f64::from(player.stats.value(CRAFTING_SPEED)) / 100.0).max(1.0);
+    Ok(Batch {
+        recipe: recipe.id.clone(),
+        count,
+        done: 0,
+        started: now,
+        seconds: f64::from(recipe.seconds) / speed,
+        profession: profession.and_then(|(of, _)| usize::try_from(of).ok()),
+        announced: false,
+        grants: deliveries
+            .into_iter()
+            .filter(|(_, how)| *how == Delivery::Grant)
+            .map(|(result, _)| result.clone())
+            .collect(),
+    })
+}
+
+/// Whether the request's station lets `player` craft `recipe` (FACT, `FUN_140759cb0`,
+/// `FUN_140758490`): within reach, twice tuning.yaml's `crafting.station_reach` and logged
+/// beyond it (the client's own range is U9), its interaction requirement met, and listing it: a
+/// station of a profession's tiers lists its profession's recipes, any other its own categories'.
+fn station_allows(
+    subject: &Subject<'_>,
+    recipe: &Recipe,
+    profession: Option<i64>,
+    request: &CraftRequest<'_>,
+) -> Result<(), CraftRefusal> {
+    let (player, content) = (subject.player, subject.content);
+    let (at, station) = request.station.ok_or(CraftRefusal::NotAllowed)?;
+    let reach = f64::from(content.data.tuning().crafting.station_reach);
+    let distance = player.position.distance_squared(at).sqrt();
+    if distance > 2.0 * reach {
+        return Err(CraftRefusal::NotAllowed);
+    }
+    if distance > reach {
+        debug!(distance, recipe = %recipe.id, "a craft beyond the station reach, allowed");
+    }
+    if !subject.meets_all(&Requirement::list(&station.requirement)) {
+        return Err(CraftRefusal::NotAllowed);
+    }
+    let lists = if station.lists_tiers() {
+        profession == Some(station.profession)
+    } else {
+        station.lists(&recipe.id)
+    };
+    if lists {
+        Ok(())
+    } else {
+        Err(CraftRefusal::NotAllowed)
+    }
+}
+
+/// Makes the items of `recipe` that would be counted at `steps` in `inventory`, each its
+/// ingredients taken and its results given, all of it or nothing, and stops at the first it
+/// cannot make. Returns the items made and the slots they changed.
+fn make(
+    inventory: &mut Inventory,
+    recipe: &Recipe,
+    steps: Range<u32>,
+    items: &ItemCatalog,
+    ids: &EntityIds,
+) -> (u32, InventoryUpdate) {
+    if steps.is_empty() {
+        return (0, InventoryUpdate::default());
+    }
+    let mut tried = inventory.clone();
+    let mut update = InventoryUpdate::default();
+    for step in steps.clone() {
+        match make_one(&mut tried, recipe, step, items, ids) {
+            Ok(change) => update.merge(change),
+            // The item that failed may have changed part of the copy: the ones before it are
+            // made again on a fresh one, where they cannot fail.
+            Err(_) if step > steps.start => {
+                return make(inventory, recipe, steps.start..step, items, ids);
+            }
+            Err(_) => return (0, InventoryUpdate::default()),
+        }
+    }
+    *inventory = tried;
+    (steps.end - steps.start, update)
+}
+
+/// One item of `recipe` in `inventory`, `steps` counted before it: its ingredients taken, then
+/// its prefab results given.
+fn make_one(
+    inventory: &mut Inventory,
+    recipe: &Recipe,
+    steps: u32,
+    items: &ItemCatalog,
+    ids: &EntityIds,
+) -> Result<InventoryUpdate, InventoryRefusal> {
+    let mut update = InventoryUpdate::default();
+    for input in &recipe.inputs {
+        let count = u64::try_from(input.needed(steps)).unwrap_or(0);
+        if count > 0 {
+            update.merge(inventory.take_prefab(&input.prefab, count, items)?);
+        }
+    }
+    for result in &recipe.results {
+        let count = row_count(result);
+        if count > 0 && delivery(result, items) == Some(Delivery::Bag) {
+            let stack = ItemStack::new(result.prefab.clone(), count);
+            update.merge(inventory.add(&stack, items, ids)?);
+        }
+    }
+    Ok(update)
+}

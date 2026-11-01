@@ -796,6 +796,19 @@ impl ServerBuilder {
         // each is encoded once ahead (crate::world::columns).
         let messages = entry.map_columns();
         let stubs = entry.map_stubs();
+        // The hub's plots past the entry's spawn burst come with the captured columns.
+        let entry = match &self.map_columns {
+            Some(captured) if !captured.plots().is_empty() => {
+                let (with, taken) = entry.with_plots(captured.plots());
+                info!(
+                    taken,
+                    "the hub's plots past the entry's taken from world.map_columns"
+                );
+                Arc::new(with)
+            }
+            _ => entry,
+        };
+        let plots = entry.plots().to_vec();
         let mut hub_protection = None;
         let map = if messages.is_empty() && self.map_stream.is_none() {
             None
@@ -805,7 +818,7 @@ impl ServerBuilder {
             let beyond = self.map_beyond;
             let radius = self.map_stream.map(|settings| settings.radius);
             let model = tokio::task::spawn_blocking(move || {
-                let model = match beyond {
+                let mut model = match beyond {
                     MapBeyond::Captured => {
                         let mut model = HubModel::from_entry(&messages)?;
                         if let Some(captured) = &captured {
@@ -817,6 +830,13 @@ impl ServerBuilder {
                         HubModel::with_plaza(&messages, &stubs, captured.as_deref(), settings)?
                     }
                 };
+                let released = model.clear_lots(&plots);
+                info!(
+                    plots = plots.len(),
+                    lots_released = released,
+                    "the hub's captured lots cleared: the entry's plots are troved's, other lots \
+                     plain terrain"
+                );
                 let (summary, protection) = (model.summary(), model.protection());
                 let block_entities = model.block_entities();
                 let terrain = model

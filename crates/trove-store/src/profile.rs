@@ -25,8 +25,8 @@ use crate::items::{self, ItemRow};
 use crate::ts::{self, Ts};
 
 /// Version of the canonical profile JSON used for snapshots and profile hashes: 2 since it holds
-/// the held items.
-const CANONICAL_FORMAT: u32 = 2;
+/// the held items, 3 since its cornerstone names its slot.
+const CANONICAL_FORMAT: u32 = 3;
 
 /// Progress of one class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -328,10 +328,11 @@ fn tracked_value<T: Serialize>(row: &Tracked<T>) -> Result<Value> {
 }
 
 /// Canonical JSON of the account's live profile rows plus a reference to its latest cornerstone
-/// revision (revision, size, SHA-256 and fixtures; voxels are versioned in `cornerstones`).
+/// revision in any slot (revision, slot, size, SHA-256 and fixtures; voxels are versioned in
+/// `cornerstones`).
 pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<String> {
     let profile = load(conn, account)?;
-    let cornerstone = cornerstones::latest(conn, account)?;
+    let cornerstone = cornerstones::latest(conn, account, None)?;
     canonical_json_of(&profile, cornerstone.as_ref())
 }
 
@@ -347,6 +348,7 @@ fn canonical_json_of(profile: &Profile, cornerstone: Option<&Cornerstone>) -> Re
             .map_err(|err| StoreError::Corrupt(format!("an item row does not serialise: {err}")))?,
         "cornerstone": cornerstone.map(|c| json!({
             "revision": c.revision,
+            "slot": c.slot,
             "voxel_len": c.voxel_blob.len(),
             "voxel_sha256": encoding::sha256_hex(&c.voxel_blob),
             "fixtures": c.fixtures,
@@ -391,6 +393,10 @@ pub struct Profiles<'s> {
 /// The collection kind owned classes are kept under: one row per class, its key the class file
 /// stem (e.g. `gunslinger`), written when a class is granted (docs/showcase.md, P3 and P6).
 pub const CLASS_COLLECTION: &str = "class";
+
+/// The collection kind unlocked recipes are kept under: one row per recipe a player unlocked,
+/// its key the recipe id. The recipes every player knows have no row.
+pub const RECIPE_COLLECTION: &str = "recipe";
 
 /// The audit action of [`Profiles::reset`].
 pub const RESET_ACTION: &str = "account.reset_profile";
@@ -515,34 +521,70 @@ impl Profiles<'_> {
 
     /// The classes `account` owns: the keys of its [`CLASS_COLLECTION`] rows, sorted.
     pub fn owned_classes(&self, account: AccountId) -> Result<Vec<String>> {
-        let mut statement = self.store.conn.prepare(
+        self.collection_keys(account, CLASS_COLLECTION)
+    }
+
+    /// Gameplay grant of the class `key` ([`Profiles::grant_collection_local`]).
+    pub fn grant_class_local(&mut self, account: AccountId, key: &str) -> Result<bool> {
+        self.grant_collection_local(account, CLASS_COLLECTION, key)
+    }
+
+    /// The keys of `account`'s collection rows of kind `kind`, sorted.
+    pub fn collection_keys(&self, account: AccountId, kind: &str) -> Result<Vec<String>> {
+        let mut statement = self.store.conn.prepare_cached(
             "SELECT key FROM collections WHERE account_id = ?1 AND kind = ?2 ORDER BY key",
         )?;
         let keys = statement
-            .query_map(params![account, CLASS_COLLECTION], |row| row.get(0))?
+            .query_map(params![account, kind], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         Ok(keys)
     }
 
-    /// Gameplay grant of the class `key`: a [`CLASS_COLLECTION`] row unlocked now, marked
-    /// modified locally. Returns whether the account did not own it before.
-    pub fn grant_class_local(&mut self, account: AccountId, key: &str) -> Result<bool> {
-        if self
-            .owned_classes(account)?
-            .iter()
-            .any(|owned| owned == key)
-        {
+    /// Gameplay grant of `key` of collection kind `kind`: a row unlocked now, marked modified
+    /// locally. Returns whether the account did not have it before.
+    pub fn grant_collection_local(
+        &mut self,
+        account: AccountId,
+        kind: &str,
+        key: &str,
+    ) -> Result<bool> {
+        let held: bool = self
+            .store
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM collections
+                 WHERE account_id = ?1 AND kind = ?2 AND key = ?3)",
+            )?
+            .query_row(params![account, kind, key], |row| row.get(0))?;
+        if held {
             return Ok(false);
         }
         self.upsert_collection_local(
             account,
             &CollectionEntry {
-                kind: CLASS_COLLECTION.to_owned(),
+                kind: kind.to_owned(),
                 key: key.to_owned(),
                 unlocked_at: Some(ts::now()),
             },
         )?;
         Ok(true)
+    }
+
+    /// Gameplay removal of `key` of collection kind `kind`. Returns whether the account had it.
+    pub fn remove_collection_local(
+        &mut self,
+        account: AccountId,
+        kind: &str,
+        key: &str,
+    ) -> Result<bool> {
+        let removed = self
+            .store
+            .conn
+            .prepare_cached(
+                "DELETE FROM collections WHERE account_id = ?1 AND kind = ?2 AND key = ?3",
+            )?
+            .execute(params![account, kind, key])?;
+        Ok(removed > 0)
     }
 
     /// Wipes the account's profile in one transaction: snapshots it into `profile_snapshots`

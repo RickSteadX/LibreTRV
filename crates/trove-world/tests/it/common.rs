@@ -6,13 +6,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use trove_content::tables::{BlockPalette, ClassInfo, PaletteEntry, Prefabs};
 use trove_store::{AccountId, Actor, Store, WorldId};
 use trove_world::{
-    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, EditApplied, EntityId, EntityIds,
-    FlatWorlds, Instance, Outgoing, PlayerSeed, Registry, RegistryOptions, SessionId, WorldContent,
-    WorldError, WorldEvent, WorldFactory,
+    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, CornerstonePlacement, EditApplied,
+    EntityId, EntityIds, FlatWorlds, Instance, Outgoing, PlayerSeed, PlotSpec, Registry,
+    RegistryOptions, SessionId, WorldContent, WorldError, WorldEvent, WorldFactory,
 };
 
 /// The 20 class file stems of build 103-455 (docs/research/s6-content-census.md §4).
@@ -81,6 +82,58 @@ pub fn flat_worlds(blocks: &BlockCatalog) -> FlatWorlds {
     let (min, max) = HUB_CENTRE;
     worlds.hub.initial_protection[0].bounds = trove_store::Aabb::from_corners(min, max);
     worlds
+}
+
+/// Longer than any claim's reply on the built-in timing: the tallest build's 150 layer steps,
+/// then 16 chunks relit.
+pub const RAISED: Duration = Duration::from_secs(25);
+
+/// A claim's time, [`RAISED`] ago, and now: a claim then has risen at a tick now, and the clock
+/// of later calls runs on from there.
+pub fn claimed_and_risen() -> (Instant, Instant) {
+    let now = Instant::now();
+    let claimed = now.checked_sub(RAISED);
+    (
+        claimed.expect("the clock runs longer than a claim's reply"),
+        now,
+    )
+}
+
+/// The lots of the hub's plots in [`plotted_worlds`]: east and west on the ground, and high, its
+/// floor 60, so its band starts above the ground's bottom.
+pub const EAST: [i32; 2] = [48, 48];
+pub const WEST: [i32; 2] = [-112, -112];
+pub const HIGH: [i32; 2] = [-64, -112];
+/// The lots of the adventure worlds' plots in [`plotted_worlds`], on the ground: one facing 0, one
+/// facing 1.
+pub const FAR: [i32; 2] = [496, 496];
+pub const TURNED: [i32; 2] = [-512, -512];
+
+/// [`flat_worlds`] with plots ([`EAST`] and the others).
+pub fn plotted_worlds(blocks: &BlockCatalog) -> FlatWorlds {
+    let mut worlds = flat_worlds(blocks);
+    let plot = |origin, floor, facing| PlotSpec {
+        origin,
+        floor,
+        facing,
+    };
+    let floor = SURFACE + 1;
+    worlds.hub.config.plots = vec![
+        plot(EAST, floor, 0),
+        plot(WEST, floor, 0),
+        plot(HIGH, 60, 0),
+    ];
+    worlds.adventure.config.plots = vec![plot(FAR, floor, 0), plot(TURNED, floor, 1)];
+    worlds
+}
+
+/// The id of the plot whose lot is the column at `origin` in `instance`.
+pub fn plot_at(instance: &Instance, origin: [i32; 2]) -> EntityId {
+    let mut plots = instance.plots();
+    plots
+        .find(|plot| plot.spec.origin == origin)
+        .expect("a plot")
+        .id
 }
 
 pub fn admin() -> Actor {
@@ -169,6 +222,17 @@ impl Harness {
         Self::with_factory(store, content, Box::new(factory))
     }
 
+    /// In-memory store, [`plotted_worlds`].
+    pub fn plotted() -> Self {
+        Self::with_plots(Store::open_in_memory().unwrap())
+    }
+
+    pub fn with_plots(store: Store) -> Self {
+        let content = content();
+        let factory = plotted_worlds(&content.blocks);
+        Self::with_factory(store, content, Box::new(factory))
+    }
+
     pub fn with_factory(
         store: Store,
         content: Arc<WorldContent>,
@@ -222,6 +286,23 @@ impl Harness {
         block: Block,
     ) -> Result<EditApplied, WorldError> {
         self.registry.edit_block(SessionId(session), pos, block)
+    }
+
+    /// `session`'s claim of the plot at `origin` in its world, its build risen and the plot ready
+    /// before this returns (the tick's events are dropped).
+    pub fn place(
+        &mut self,
+        session: u64,
+        origin: [i32; 2],
+    ) -> Result<CornerstonePlacement, WorldError> {
+        let world = self.registry.world_of(SessionId(session)).unwrap();
+        let plot = plot_at(self.instance(world), origin);
+        let (claimed, now) = claimed_and_risen();
+        let placed =
+            self.registry
+                .claim_plot(&mut self.store, SessionId(session), plot, claimed)?;
+        self.registry.tick(now);
+        Ok(placed)
     }
 
     pub fn hub(&self) -> &Instance {

@@ -9,11 +9,12 @@ use std::io::{self, Write};
 
 use trove_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
-    CollectionListReport, CollectionReport, DungeonList, DungeonPlaced, DungeonSummary, Given,
-    HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress,
-    MasteryReport, MessageCount, ObjectPlaced, PendingLogin, ProfileResetReport, ProtectedArea,
-    PuppetStatus, ServerStatus, WorldAssignment, WorldProtectionReport, WorldPvpReport,
-    WorldRegenReport, WorldResetReport, WorldSummary, WorldTravel, ZoneReport,
+    CollectionListReport, CollectionReport, CornerstoneImported, DungeonList, DungeonPlaced,
+    DungeonSummary, Given, HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches,
+    MadeItem, MasteryProgress, MasteryReport, MessageCount, ObjectPlaced, PendingLogin,
+    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldAssignment,
+    WorldProtectionReport, WorldPvpReport, WorldRegenReport, WorldResetReport, WorldSummary,
+    WorldTravel, ZoneReport,
 };
 
 /// Message names `puppet status` lists, most received first.
@@ -256,6 +257,26 @@ pub(crate) fn profile_reset(out: &mut dyn Write, report: &ProfileResetReport) ->
             removed.join(", ")
         },
         report.snapshot
+    )
+}
+
+/// `cornerstone import`.
+pub(crate) fn cornerstone_imported(
+    out: &mut dyn Write,
+    report: &CornerstoneImported,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "account {} slot {}: revision {}, {} cells ({} of a stand-in kind, colours off by {} at \
+         most), {} objects ({} items from the install); the slot's next claim raises it",
+        clean(&report.account.to_string()),
+        report.slot,
+        report.revision,
+        report.cells,
+        report.stand_ins,
+        report.farthest_colour,
+        report.fixtures,
+        report.items_found
     )
 }
 
@@ -852,7 +873,8 @@ pub(crate) fn collections_changed(
     Ok(())
 }
 
-/// `collection list`: per kind, how many the player owns of how many, and those it lacks.
+/// `collection list`: per kind, how many the player owns of how many, and those it lacks (for
+/// recipes, those it unlocked).
 pub(crate) fn collections_held(
     out: &mut dyn Write,
     report: &CollectionListReport,
@@ -876,6 +898,9 @@ pub(crate) fn collections_held(
         )?;
         for key in &kind.missing {
             writeln!(out, "    missing {}", clean(key))?;
+        }
+        for key in &kind.unlocked {
+            writeln!(out, "    unlocked {}", clean(key))?;
         }
     }
     Ok(())

@@ -42,6 +42,8 @@ use crate::wear::BlockTool;
 pub const TRAMPLE: BlockTool = BlockTool {
     power: 1000,
     damage: 1,
+    // UNKNOWN; ours, not mining's, so a lot's plants go only when its cornerstone is damageable.
+    damage_type: 0,
 };
 
 /// How near a mounted player's feet a plant is trampled, on the ground plane, in blocks

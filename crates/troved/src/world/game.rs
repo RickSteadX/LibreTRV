@@ -304,6 +304,7 @@ async fn in_game(
         engine: EngineAbilities::of(
             &shared.world_content.abilities,
             &shared.world_content.prefabs,
+            &shared.world_content.items,
             &actions::ENGINE_CLASSES,
         ),
         ..Entry::default()
@@ -547,8 +548,10 @@ async fn enter(
 }
 
 /// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
-/// its class, the inventory requests go to the world host ([`inventory_event`]), the game actions
-/// to [`super::actions`], anything else is logged by name and parameter kinds and ignored.
+/// its class, the inventory, crafting and cornerstone requests and a recipe item learnt go to the
+/// world host ([`inventory_event`], [`crafting_event`], [`cornerstone_event`],
+/// [`consume_event`]), the game actions to
+/// [`super::actions`], anything else is logged by name and parameter kinds and ignored.
 /// Parameter values are never logged: they can hold player names.
 async fn net_event(
     player: &Player<'_>,
@@ -572,6 +575,10 @@ async fn net_event(
             return Ok(());
         }
     };
+    if let Some(item) = consumed_item(&event) {
+        consume_event(player, entry, item, &name).await;
+        return Ok(());
+    }
     match event.event_name.as_str() {
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
         net_event::ASSIGN_TO_HUB_WORLD => {
@@ -619,8 +626,19 @@ async fn net_event(
         store if shop::STORE_EVENTS.contains(&store) => {
             store_event(player, conn, entry, &event, &name).await
         }
+        craft
+            if event.event_constant == Some(net_event::CRAFTING_COMPONENT_ID)
+                && net_event::CRAFTING_EVENTS.contains(&craft) =>
+        {
+            crafting_event(player, entry, &event, &name).await;
+            Ok(())
+        }
         action if net_event::ACTION_EVENTS.contains(&action) => {
             game_action(player, conn, entry, &event, &name).await
+        }
+        slot if net_event::CORNERSTONE_EVENTS.contains(&slot) => {
+            cornerstone_event(player, entry, &event, &name).await;
+            Ok(())
         }
         _ => {
             note_unhandled(entry, &name, &event.params.bytes);
@@ -1040,6 +1058,128 @@ async fn inventory_event(
             debug!(event = %name, %error, "inventory request refused; nothing changed")
         }
         Err(gone) => debug!(%gone, "the world host is gone"),
+    }
+}
+
+/// A request of the crafting window on the own crafting component (crafting design section 3):
+/// `BeginCrafting (recipe, count, station)` and `Interrupt ()` go to the world host
+/// ([`host::WorldHost::begin_craft`], [`host::WorldHost::interrupt_craft`]), which tells the
+/// player at its tick; `PurchaseFeaturedCraftable (recipe)` is answered at once, nothing bought
+/// ([`host::WorldHost::refuse_featured`]).
+async fn crafting_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "crafting event before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let (session, now) = (player.session, std::time::Instant::now());
+    let world = &player.shared.store;
+    let done = match event.event_name.as_str() {
+        net_event::BEGIN_CRAFTING => {
+            let (Some(recipe), Some(count), Some(station)) = (
+                params.first().and_then(text_param),
+                params.get(1).and_then(net_event::Param::as_i64),
+                params.get(2).and_then(net_event::Param::as_i64),
+            ) else {
+                note_event(entry, name, "BeginCrafting in another layout; ignored");
+                return;
+            };
+            world
+                .call_world(move |store, world| {
+                    world.begin_craft(store, session, &recipe, count, station, now)
+                })
+                .await
+        }
+        net_event::INTERRUPT => {
+            // Its time is taken on the host, so that no tick has run after it.
+            world
+                .call_world(move |store, world| {
+                    world.interrupt_craft(store, session, std::time::Instant::now())
+                })
+                .await
+        }
+        _ => {
+            world
+                .call_world(move |_, world| world.refuse_featured(session))
+                .await
+        }
+    };
+    if let Err(gone) = done {
+        debug!(%gone, "the world host is gone");
+    }
+}
+
+/// A cornerstone slot event ([`net_event::slot_event`]), carried out by the world host.
+async fn cornerstone_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "cornerstone event before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(slot_event) = net_event::slot_event(&event.event_name, &params) else {
+        note_event(entry, name, "cornerstone event in another layout; ignored");
+        return;
+    };
+    let session = player.session;
+    let done = player
+        .shared
+        .store
+        .call_world(move |store, world| {
+            world.slot_event(store, session, slot_event, std::time::Instant::now());
+        })
+        .await;
+    if let Err(gone) = done {
+        debug!(%gone, "the world host is gone");
+    }
+}
+
+/// The item a recipe item's `Consume` names (crafting design section 5): of the bare event on
+/// the collectable component, the entity that sends it, the item (FACT, `FUN_140249cd0`); of
+/// the RPC in `ReceiveItemRPCFromClient`'s wrapping, its item (OBSERVED for the dragon souls,
+/// with their own component). Which form a recipe item sends is U2.
+fn consumed_item(event: &wire::WorldNetEvent) -> Option<i64> {
+    let collectable = net_event::COLLECTABLE_COMPONENT_ID;
+    match event.event_name.as_str() {
+        net_event::CONSUME if event.event_constant == Some(collectable) => {
+            i64::try_from(event.entity_id).ok()
+        }
+        net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => {
+            let params = net_event::parse_params(&event.params.bytes).ok()?;
+            let [item, rpc, component, ..] = params.as_slice() else {
+                return None;
+            };
+            let consume = rpc.as_text()?[..] == *net_event::CONSUME.as_bytes();
+            (consume && component.as_i64() == Some(collectable.into())).then(|| item.as_i64())?
+        }
+        _ => None,
+    }
+}
+
+/// A recipe item's `Consume` ([`consumed_item`]): the world host teaches the player what it
+/// teaches ([`host::WorldHost::consume_item`]).
+async fn consume_event(player: &Player<'_>, entry: &Entry, item: i64, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "a consume before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    let done = player
+        .shared
+        .store
+        .call_world(move |store, world| world.consume_item(store, session, item))
+        .await;
+    if let Err(gone) = done {
+        debug!(%gone, "the world host is gone");
     }
 }
 

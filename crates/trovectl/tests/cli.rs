@@ -12,9 +12,10 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
-    Given, HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MadeStat,
-    MasteryProgress, MasteryReport, MessageCount, PendingLogin, ProfileResetReport, ProtectedArea,
-    PuppetStatus, SeenMob, ServerStatus, TableChanges, WorldResetReport, WorldSummary,
+    CornerstoneImported, Given, HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches,
+    MadeItem, MadeStat, MasteryProgress, MasteryReport, MessageCount, PendingLogin,
+    ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus, TableChanges,
+    WorldResetReport, WorldSummary,
 };
 use trove_admin::{
     AccessPolicy, AccountId, Actor, AdminBackend, AdminError, AreaId, ContainerName,
@@ -193,6 +194,19 @@ impl AdminBackend for Fake {
                 imported_from_build: None,
                 staged_rows: Default::default(),
             }),
+            Request::CornerstoneImport(params) => to_result(&CornerstoneImported {
+                account: AccountLabel {
+                    id: params.account.id().unwrap_or(AccountId(3)),
+                    label: Some("Tester".to_owned()),
+                },
+                slot: params.slot.unwrap_or(0),
+                revision: 7,
+                cells: 9,
+                stand_ins: 2,
+                farthest_colour: 31,
+                fixtures: 1,
+                items_found: 1,
+            }),
             Request::AccountResetProfile(params) => to_result(&ProfileResetReport {
                 account: AccountLabel {
                     id: params.account.id().unwrap_or(AccountId(3)),
@@ -286,6 +300,7 @@ impl AdminBackend for Fake {
                     owned: 1_199,
                     total: 1_200,
                     missing: vec!["collections/mount/dragon_zq".to_owned()],
+                    unlocked: Vec::new(),
                 }],
             }),
             Request::MasteryGrant(_) | Request::MasterySet(_) => to_result(&MasteryReport {
@@ -772,6 +787,43 @@ async fn account_reset_profile_needs_yes() {
     };
     assert_eq!(params.account.id(), Some(AccountId(5)));
     assert!(params.confirm);
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn cornerstone_import_sends_the_files_text_and_the_slot() {
+    let h = Harness::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("zq.jsonl");
+    std::fs::write(&file, "{\"type\":\"zq\"}\n").unwrap();
+    let file = file.to_str().unwrap();
+    let imported = h
+        .run(&["cornerstone", "import", "Tester", file, "--slot", "2"])
+        .await;
+    assert_eq!(imported.code, EXIT_OK, "{}", imported.err);
+    assert_eq!(
+        imported.out,
+        "account #3 (Tester) slot 2: revision 7, 9 cells (2 of a stand-in kind, colours off by 31 \
+         at most), 1 objects (1 items from the install); the slot's next claim raises it\n"
+    );
+    let Request::CornerstoneImport(params) = &h.seen()[0] else {
+        panic!("expected cornerstone.import");
+    };
+    let sent = (params.name.as_str(), params.text.as_str(), params.slot);
+    assert_eq!(sent, ("zq.jsonl", "{\"type\":\"zq\"}\n", Some(2)));
+
+    // Nothing is sent for slot 4 or a file that does not read.
+    let no_slot = h
+        .run(&["cornerstone", "import", "3", file, "--slot", "4"])
+        .await;
+    assert_eq!(no_slot.code, EXIT_USAGE);
+    let missing = dir.path().join("gone.jsonl");
+    let no_file = h
+        .run(&["cornerstone", "import", "3", missing.to_str().unwrap()])
+        .await;
+    assert_eq!(no_file.code, EXIT_USAGE);
+    assert!(no_file.err.contains("cannot read"), "{}", no_file.err);
+    assert_eq!(h.seen().len(), 1);
     h.stop().await;
 }
 

@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    ApplyEffects, AtSpawn, BlockPalette, ClassInfo, DamageInfo, Effect as Component, EffectBase,
-    EffectDetail, Intercept, InterceptEntry, Modifier, PaletteEntry, Prefab, Prefabs, Shield,
-    SpawnPrefabs, StatEffect, Stun, prefab_key,
+    Applies, ApplyEffects, AtSpawn, BlockPalette, ClassInfo, Condition, DamageInfo,
+    Effect as Component, EffectBase, EffectDetail, HealingParameters, Intercept, InterceptEntry,
+    Modifier, PaletteEntry, Periodic, Prefab, Prefabs, Requirements, Shield, SpawnPrefabs,
+    StatEffect, Stun, Trigger, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId, WorldKind};
 
@@ -128,7 +129,7 @@ fn applier(path: &str, list: &[&str]) -> Prefab {
         base(NEVER),
         EffectDetail::Apply(ApplyEffects {
             effects: list.iter().map(|path| prefab_key(path)).collect(),
-            field_7: Vec::new(),
+            ..ApplyEffects::default()
         }),
     )
 }
@@ -178,6 +179,7 @@ fn spawner(path: &str) -> Prefab {
             spawn_type: 0,
             rank: 0,
             place: "Basic".to_owned(),
+            random: None,
             prefabs: vec![prefab_key("abilities/test/blast")],
             stats: vec![1],
             field_14: Vec::new(),
@@ -323,21 +325,59 @@ impl Rig {
         self.instance().sim.tick_effects(now)
     }
 
+    /// Bob's (session 2's) strike for 300 at `ms` in the hub made PvP, which hurts Alice.
+    fn hurt_by_bob(&mut self, ms: u64) {
+        let admin = Actor::Admin { uid: 1000, pid: 1 };
+        let world = self.world;
+        self.registry
+            .set_pvp(&mut self.store, admin, world, true, None)
+            .unwrap();
+        let blow = DamageInfo {
+            flat: 300,
+            ..DamageInfo::DEFAULT
+        };
+        let now = self.at(ms);
+        self.registry
+            .strike(SessionId(2), Strike::Ability, Some(&blow), now, &|_| true)
+            .unwrap();
+    }
+
+    /// The effects' part of the instance's tick at `ms`: the ends, then the periodic self-applies.
+    fn tick_timers(&mut self, ms: u64) -> Vec<Outgoing> {
+        let now = self.at(ms);
+        let sim = &mut self.instance().sim;
+        let mut events = sim.tick_effects(now);
+        events.extend(sim.tick_periodic(now).events);
+        events
+    }
+
     /// Makes `entity`, whose id the test drew, an ability entity that holds effects, as the birth
     /// of a 0x140 prefab does: no id drawn and no one told (rule 3 of `entities.rs`).
     fn hold(&mut self, entity: EntityId) {
+        self.hold_told(entity, entity, None, Vec::new());
+    }
+
+    /// [`Rig::hold`] cast by `caster`, gone after `lifetime` seconds (0x142), told to `told`.
+    fn hold_told(
+        &mut self,
+        entity: EntityId,
+        caster: EntityId,
+        lifetime: Option<f64>,
+        told: Vec<SessionId>,
+    ) {
         let prefab = Prefab {
             path: prefab_key("abilities/test/holder"),
             components: vec![0x140],
             at_spawn: Some(AtSpawn::default()),
+            lifetime,
             ..Prefab::default()
         };
-        let spawn = EntitySpawn::new(&prefab.path, [0.0; 3], entity);
+        let spawn = EntitySpawn::new(&prefab.path, [0.0; 3], caster);
         let birth = Birth::Ability {
             prefab: &prefab,
             spawn: &spawn,
             stats: None,
-            told: Vec::new(),
+            told,
             born: self.at(0),
         };
         self.instance().sim.ents.spawn(entity, birth);
@@ -1694,4 +1734,391 @@ fn an_effects_events_carry_its_start_on_the_instances_clock_and_its_casters_team
     assert_eq!((*start, *team, *next_tick), (rig.at(2_500), MOB_TEAM, None));
     let id = added(applied.outcome());
     assert_eq!(rig.effects().get(id).unwrap().start, rig.at(2_500));
+}
+
+// ----- the heal (the chloromancer's step C1) -----
+
+#[test]
+fn each_heal_heals_once_up_to_the_most_by_its_caster_and_goes_at_the_next_tick() {
+    let heal = HealingParameters {
+        health_share: 0.25,
+        ..HealingParameters::default()
+    };
+    let mut rig = Rig::new([prefab(MARK, 0x1D6, base(NEVER), EffectDetail::Heal(heal))]);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    rig.hurt_by_bob(10);
+    let hurt = rig.registry.player_health(SessionId(1)).unwrap();
+    let quarter = f64::from(0.25f32) * hurt.max;
+    assert!((quarter..2.0 * quarter).contains(&(hurt.max - hurt.now)));
+    // Three in one tick: each is added and told, the first heals a quarter, the second the rest,
+    // the third nothing; the caster heals.
+    let mut ids = Vec::new();
+    let mut healed = Vec::new();
+    for ms in [20, 20, 20] {
+        let applied = rig.apply(alice, bob, None, MARK, Via::Applier, ms);
+        ids.push(added(applied.outcome()));
+        let told = to(&applied.events, 1);
+        assert!(matches!(
+            told[0],
+            WorldEvent::EffectAdded {
+                map: EffectMap::F1,
+                ..
+            }
+        ));
+        healed.extend(told[1..].iter().map(|event| match event {
+            WorldEvent::Healed {
+                target,
+                healer,
+                amount,
+                ..
+            } => (*target, *healer, *amount),
+            other => panic!("{other:?}"),
+        }));
+    }
+    let rest = hurt.max - hurt.now - quarter;
+    assert_eq!(healed, [(alice, bob, quarter), (alice, bob, rest)]);
+    let health = rig.registry.player_health(SessionId(1)).unwrap();
+    assert_eq!(health.now, health.max);
+    let gone: Vec<EntityId> = to(&rig.tick_effects(60), 1)
+        .into_iter()
+        .map(|event| match event {
+            WorldEvent::EffectRemoved { effect, .. } => *effect,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(gone, ids);
+}
+
+// ----- timers, requirements, held effects (the chloromancer's step C2) -----
+
+/// A heal (0x1D6) of `share` of its target's most.
+fn heal(path: &str, share: f32) -> Prefab {
+    let heal = HealingParameters {
+        health_share: share,
+        ..HealingParameters::default()
+    };
+    prefab(path, 0x1D6, base(NEVER), EffectDetail::Heal(heal))
+}
+
+/// `prefab` for a holder whose power rank is between `low` and `high` by `mode` (0x1DE).
+fn banded(mut prefab: Prefab, low: i64, high: i64, mode: i64) -> Prefab {
+    prefab.requirements = Some(Requirements {
+        conditions: vec![Condition::PowerRank { low, high, mode }],
+        of_controller: false,
+    });
+    prefab
+}
+
+/// A periodic self-apply (0x13C) of `effect` every `period` seconds, first after one.
+fn timer(path: &str, effect: &str, period: f32) -> Prefab {
+    let periodic = Periodic {
+        applies: Applies {
+            effect: prefab_key(effect),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period,
+        always: true,
+        at_once: false,
+    };
+    prefab(path, 0x13C, base(NEVER), EffectDetail::Periodic(periodic))
+}
+
+/// [`applier`] held for `duration`, its children removed at its end with `ends_children`, told
+/// with an `icon`.
+fn held_applier(
+    path: &str,
+    list: &[&str],
+    duration: f32,
+    ends_children: bool,
+    icon: &str,
+) -> Prefab {
+    let mut held = applier(path, list);
+    if let Some(Component {
+        base,
+        detail: EffectDetail::Apply(apply),
+        ..
+    }) = &mut held.effect
+    {
+        base.duration = duration;
+        apply.held = true;
+        apply.ends_children = ends_children;
+        icon.clone_into(&mut apply.icon);
+    }
+    held
+}
+
+/// The adds among `events` to session 1 at `ms`: (ms, holder, prefab, map).
+fn adds_at(ms: u64, events: &[Outgoing]) -> Vec<(u64, EntityId, String, EffectMap)> {
+    to(events, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::EffectAdded {
+                holder,
+                prefab,
+                map,
+                ..
+            } => Some((ms, *holder, prefab.clone(), *map)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_heal_timer_fires_a_period_after_the_tick_it_fired_on_by_the_band_its_holders_rank_meets() {
+    const TIMER: &str = "abilities/test/timer";
+    const SPLITTER: &str = "abilities/test/splitter";
+    const LOW: &str = "abilities/test/heal_low";
+    const HIGH: &str = "abilities/test/heal_high";
+    const BIG: &str = "abilities/test/big_timer";
+    const SWIFT: &str = "abilities/test/swift";
+    const RANK: &str = "abilities/test/rank";
+    let rank = vec![modifier(25, op::ADD, 100_000.0, "testrank")];
+    let mut rig = Rig::new([
+        timer(TIMER, SPLITTER, 0.33),
+        applier(SPLITTER, &[LOW, HIGH]),
+        banded(heal(LOW, 0.2), 0, 9_999, 2),
+        banded(heal(HIGH, 0.4), 100_000, 0, 0),
+        timer(BIG, SWIFT, 0.1),
+        heal(SWIFT, 0.2),
+        stats(RANK, NEVER, rank, false),
+    ]);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    rig.hurt_by_bob(0);
+    let hurt = rig.registry.player_health(SessionId(1)).unwrap();
+    // Bob's timer heals Alice through the low band's 0x5C; Bob's own, at a rank of 100,000, the
+    // high band's, and his big timer heals him itself.
+    rig.apply(alice, bob, None, TIMER, Via::Applier, 0);
+    rig.apply(bob, bob, None, RANK, Via::Applier, 0);
+    rig.apply(bob, bob, None, TIMER, Via::Applier, 0);
+    rig.apply(bob, bob, None, BIG, Via::Applier, 0);
+    let mut adds = Vec::new();
+    let mut healed = Vec::new();
+    for ms in (40..=2_520).step_by(40) {
+        let events = rig.tick_timers(ms);
+        adds.extend(adds_at(ms, &events));
+        healed.extend(to(&events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::Healed {
+                target,
+                healer,
+                amount,
+                health_after,
+            } => Some((ms, *target, *healer, *amount, *health_after)),
+            _ => None,
+        }));
+    }
+    // 0.33 s is nine ticks, 0.1 s three: each fire a period after the tick it fired on, the
+    // 0x5C's heal in map f1 and the timer's own in f0.
+    let (low, high, swift) = (prefab_key(LOW), prefab_key(HIGH), prefab_key(SWIFT));
+    let first: Vec<_> = adds.iter().filter(|add| add.0 <= 720).cloned().collect();
+    let small = |ms, holder, prefab: &String| (ms, holder, prefab.clone(), EffectMap::F1);
+    let big = |ms| (ms, bob, swift.clone(), EffectMap::F0);
+    assert_eq!(
+        first,
+        [
+            big(120),
+            big(240),
+            small(360, alice, &low),
+            small(360, bob, &high),
+            big(360),
+            big(480),
+            big(600),
+            small(720, alice, &low),
+            small(720, bob, &high),
+            big(720),
+        ]
+    );
+    // A fifth of Alice's most at each, healed by herself as the timer's s1 casts, until she is
+    // whole; then they heal nothing.
+    let fifth = f64::from(0.2f32) * hurt.max;
+    let (mut health, mut expected) = (hurt.now, Vec::new());
+    while health < hurt.max {
+        let after = (health + fifth).min(hurt.max);
+        expected.push((
+            360 * (expected.len() as u64 + 1),
+            alice,
+            alice,
+            after - health,
+            after,
+        ));
+        health = after;
+    }
+    assert_eq!(healed, expected);
+    assert!(adds.iter().any(|add| add.0 == 2_520 && add.1 == alice));
+}
+
+#[test]
+fn a_held_0x5c_with_an_icon_is_told_and_its_end_takes_its_children_with_it() {
+    const GROWTH: &str = "abilities/test/growth";
+    const SWAP: &str = "abilities/test/swap";
+    let mut rig = Rig::new([
+        held_applier(GROWTH, &[SWAP], 20.0, true, "ui/test_icon.png"),
+        bare(SWAP, 24.0),
+    ]);
+    let alice = rig.join(1);
+    let applied = rig.apply(alice, alice, None, GROWTH, Via::Applier, 0);
+    let growth = added(applied.outcome());
+    assert_eq!(
+        adds_at(0, &applied.events),
+        [
+            (0, alice, prefab_key(GROWTH), EffectMap::F1),
+            (0, alice, prefab_key(SWAP), EffectMap::F1)
+        ]
+    );
+    assert!(rig.tick_effects(20_000).is_empty());
+    // At its 20 s end its 24 s child goes with it.
+    let gone: Vec<EntityId> = to(&rig.tick_effects(20_040), 1)
+        .into_iter()
+        .map(|event| match event {
+            WorldEvent::EffectRemoved { effect, .. } => *effect,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(gone.len(), 2);
+    assert_eq!(gone[0], growth);
+    assert!(rig.held(alice).is_empty());
+}
+
+#[test]
+fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_its_0x220_has_its_holder_go_once() {
+    const FULL: &str = "abilities/test/full";
+    const LIFE: &str = "abilities/test/life";
+    const LATER: &str = "abilities/test/later";
+    const WARY: &str = "abilities/test/wary";
+    let removal = |path: &str, seconds| Prefab {
+        path: prefab_key(path),
+        components: vec![0x220],
+        sets_removal: Some(seconds),
+        ..Prefab::default()
+    };
+    let mut rig = Rig::new([
+        tagged(held_applier(FULL, &[LIFE], NEVER, false, ""), &["testfull"]),
+        removal(LIFE, 2.0),
+        removal(LATER, 0.5),
+        immune(bare(WARY, 1.0), &["testfull"]),
+    ]);
+    let alice = rig.join(1);
+    let plant = rig.instance().ids().next();
+    rig.hold_told(plant, alice, Some(10.0), vec![SessionId(1)]);
+    let full = rig.apply(plant, alice, None, FULL, Via::Applier, 0);
+    added(full.outcome());
+    assert_eq!(full.steps[1].outcome, Outcome::Timed);
+    assert!(full.events.is_empty());
+    assert_eq!(
+        rig.apply(plant, alice, None, WARY, Via::Hit, 100).outcome(),
+        Some(&Outcome::Refused(Refusal::Immune("testfull".into())))
+    );
+    // A second 0x220 leaves the first one's time, and the 0x142's 10 s give way to it.
+    rig.apply(plant, alice, None, LATER, Via::Applier, 1_000);
+    let gone = |events: &[Outgoing]| {
+        to(events, 1).iter().any(|event| {
+            matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == plant)
+        })
+    };
+    for ms in [1_520, 2_000] {
+        assert!(!gone(&rig.registry.tick(rig.at(ms))));
+    }
+    assert!(gone(&rig.registry.tick(rig.at(2_040))));
+    assert!(rig.held(plant).is_empty());
+}
+
+// ----- triggers (the chloromancer's step C3) -----
+
+/// A trigger (0x12C) of `effect` on its holder, cast by it, its event set by `hears`.
+fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab {
+    let mut trigger = Trigger {
+        applies: Applies {
+            effect: prefab_key(effect),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_dealt: false,
+        dealt_tag: String::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    };
+    hears(&mut trigger);
+    prefab(path, 0x12C, base(NEVER), EffectDetail::Trigger(trigger))
+}
+
+#[test]
+fn a_trigger_fires_at_the_tick_after_its_event_once_per_crossing_and_not_within_its_cooldown() {
+    const FULL: &str = "abilities/test/full_trigger";
+    const ON_HIT: &str = "abilities/test/hit_trigger";
+    const ON_SHOT: &str = "abilities/test/shot_trigger";
+    const MEND: &str = "abilities/test/mend";
+    const BLOOM: &str = "abilities/test/bloom";
+    const MARK: &str = "abilities/test/hit_mark";
+    const SHOT: &str = "abilities/test/shot_mark";
+    const SPEED: &str = "abilities/test/speed";
+    let speed = vec![modifier(18, op::ADD, 100.0, "testspeed")];
+    let mut rig = Rig::new([
+        trigger(FULL, BLOOM, |full| {
+            full.on_healed = true;
+            full.health_share = 1.0;
+        }),
+        trigger(ON_HIT, MARK, |dealt| {
+            dealt.on_dealt = true;
+            dealt.cooldown = 2.5;
+        }),
+        trigger(ON_SHOT, SHOT, |shot| {
+            shot.on_dealt = true;
+            shot.dealt_tag = "testshot".into();
+        }),
+        heal(MEND, 0.25),
+        bare(BLOOM, NEVER),
+        bare(MARK, 0.2),
+        bare(SHOT, 0.2),
+        stats(SPEED, NEVER, speed, false),
+    ]);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    // Her cooldowns run at CooldownSpeed 100, one second a second.
+    for path in [SPEED, FULL, ON_HIT, ON_SHOT] {
+        rig.apply(alice, alice, None, path, Via::Applier, 0);
+    }
+    // Bob's 300 take Alice below her most by more than a quarter and less than a half.
+    rig.hurt_by_bob(10);
+    let (mut adds, mut cooled) = (Vec::new(), Vec::new());
+    for ms in (20..=4_200).step_by(20) {
+        let now = rig.at(ms);
+        let events = match ms {
+            _ if ms % 40 == 0 => rig.registry.tick(now),
+            500 => {
+                rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1e9), 1);
+                Vec::new()
+            }
+            60 | 100 | 140 => rig.apply(alice, bob, None, MEND, Via::Applier, ms).events,
+            1_020 | 2_020 | 4_020 => {
+                let strike = rig
+                    .registry
+                    .strike(SessionId(1), Strike::Ability, None, now, &|_| true);
+                strike.unwrap().events
+            }
+            _ => Vec::new(),
+        };
+        let marks = [prefab_key(BLOOM), prefab_key(MARK), prefab_key(SHOT)];
+        adds.extend(
+            adds_at(ms, &events)
+                .into_iter()
+                .filter(|add| marks.contains(&add.2)),
+        );
+        cooled.extend(to(&events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::CooldownStarted { player, started } if *player == alice => {
+                Some((ms, started.path.clone(), started.cooldown.duration))
+            }
+            _ => None,
+        }));
+    }
+    // The second heal fills her: the bloom at the next tick, not again at the third. Her hits
+    // put the mark on at the next tick and start its cooldown, which keeps the one at 2.02 s off;
+    // a strike carries no shot's tag.
+    let add = |ms, path: &str| (ms, alice, prefab_key(path), EffectMap::F0);
+    assert_eq!(adds, [add(120, BLOOM), add(1_040, MARK), add(4_040, MARK)]);
+    let cooldown = |ms| (ms, prefab_key(MARK), 2.5);
+    assert_eq!(cooled, [cooldown(1_040), cooldown(4_040)]);
 }

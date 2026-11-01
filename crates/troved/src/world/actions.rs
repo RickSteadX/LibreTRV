@@ -14,13 +14,13 @@
 //! | `SetInput (f32, f32 yaw, int keys, f32, f32)` | nothing | `SetRotationLocal (quaternion about y)` when the yaw changed, at most every [`FACING_INTERVAL`]; when the keys changed, an update of the input 0x24 with them and the locomotion state 0x58 they select ([`protocol::input_update`]), reliably |
 //! | `BeginJumpWithId (n)` | nothing | `DisableWingsMovement` and `BeginJumpWithId (n)` in one frame |
 //! | `EndJumpWithId (n)` | nothing | `EndJumpWithId (n)` |
-//! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 and the mask |
+//! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 from foot, without a slot from a conveyance, and the mask |
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, a thrown item's) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance: `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names | `EndInteraction ()`, but for an engine-run counter |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability: a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -31,7 +31,8 @@
 //! with its ends, shots and aims in the client's order; the world host checks its item against the
 //! bar and tells everyone what the engine does. Every other ability keeps today's swings and
 //! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
-//! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]).
+//! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
+//! chloromancer's ready kit since its step C8.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -48,7 +49,10 @@ use bytes::Bytes;
 use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
-use trove_content::tables::{AbilityUse, AbilityUses, Prefabs, UseKind, prefab_key, slot_type};
+use trove_content::tables::{
+    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, UseKind, prefab_key,
+    slot_type,
+};
 use trove_store::WorldKind;
 use trove_world::abilities::{AbilityInput, engine_begins};
 use trove_world::ability_entities::ShotHit;
@@ -138,7 +142,7 @@ pub(crate) const SHOTS_PER_SECOND: u32 = 12;
 /// map holds the key it begins at, 0 (FACT `FUN_1406422e0`, `FUN_140642460`; the install-gated
 /// route check asserts it of every 0xBE on a damage-only bar), and the 0x222's (FACT
 /// `FUN_14065aa60`, `FUN_140659d10`).
-const DRAWING_COMPONENTS: [i64; 3] = [93, 95, 273];
+const DRAWING_COMPONENTS: [i64; 3] = [93, 95, net_event::LAUNCHER_COMPONENT];
 
 /// The thrower 0x72's index, which its `SetAimDirectionAndFire (vec3f aim)` carries (FACT
 /// `FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
@@ -152,14 +156,6 @@ const THROWER_RPC_COMPONENT: i64 = 57;
 /// A class whose own bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]),
 /// since a draw troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
 const UNFOLLOWED_DRAWS: [u64; 5] = [0x2FC, 0x198, 0x27C, 0x2F8, 0xC8];
-
-/// Path prefixes of the conveyance items, whose use `SetClientMounted` serves (OBSERVED: mounts,
-/// magriders and wings, s7-net-events sections 7.1 and 8).
-const CONVEYANCE_PATHS: [&[u8]; 3] = [
-    b"collections/mount/",
-    b"collections/magrider/",
-    b"collections/wings/",
-];
 
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
 /// section 7.1; its form, section 7.3).
@@ -186,30 +182,42 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 // ----- the abilities trove-world's engine runs ---------------------------------------------------
 
 /// The classes whose abilities go to trove-world's engine, by class file stem: the ice mage since
-/// step 9, the one class whose whole kit the engine runs (docs/abilities-plan.md, "Rules for every
-/// step" and step 9). Every class not listed keeps today's path, but for a basic shot
-/// [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 1] = ["icemage"];
+/// step 9 (docs/abilities-plan.md, "Rules for every step" and step 9) and the chloromancer since
+/// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10. Every class not listed
+/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 2] = ["icemage", "chloromancer"];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
 /// shots hit, the begins trove-world takes as its own rather than as an `Other`:
 /// - [`ShotHit::Full`]: those of the listed classes the engine can run in full
-///   (`AbilityUses::engine_ready`) and begins ([`engine_begins`]), and every engine-ready thrower
-///   that never equips, a bag item (strike step B2);
+///   (`AbilityUses::engine_ready`) and begins ([`engine_begins`]), every engine-ready thrower
+///   that never equips, a bag item (strike step B2), and every engine-ready launcher a conveyance
+///   attaches (0xA0 f4), whose begin the world host lets through on that conveyance alone
+///   (`WorldHost::rides`, strike step B3);
 /// - [`ShotHit::DamageOnly`]: every other class's basic shot ([`damage_only`]; the owner,
 ///   docs/abilities-plan.md step 8). Full wins on an overlap.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct EngineAbilities(
-    BTreeMap<String, ShotHit>,
+pub(crate) struct EngineAbilities {
+    /// The abilities the engine runs, with how their shots hit.
+    runs: BTreeMap<String, ShotHit>,
     /// Every thrower whose client predicts its throw (0x72 f12), whose `SetAimDirectionAndFire`
     /// draws whatever route its begin took (FACT `FUN_1407a9b70`).
-    BTreeSet<String>,
-);
+    predicted: BTreeSet<String>,
+    /// The conveyances, every item holding 0xA0, whose use `SetClientMounted` serves.
+    conveyances: BTreeSet<String>,
+    /// Every launcher a conveyance attaches, which never takes a class ability's route.
+    launchers: BTreeSet<String>,
+}
 
 impl EngineAbilities {
-    /// The engine-run abilities of `abilities`, with `prefabs` what they reach, when `classes`
-    /// are listed (the game connection's are [`ENGINE_CLASSES`]).
-    pub(crate) fn of(abilities: &AbilityUses, prefabs: &Prefabs, classes: &[&str]) -> Self {
+    /// The engine-run abilities of `abilities`, with `prefabs` what they reach and `items` the
+    /// conveyances, when `classes` are listed (the game connection's are [`ENGINE_CLASSES`]).
+    pub(crate) fn of(
+        abilities: &AbilityUses,
+        prefabs: &Prefabs,
+        items: &ItemCatalog,
+        classes: &[&str],
+    ) -> Self {
         let mut runs: BTreeMap<String, ShotHit> = classes
             .iter()
             .flat_map(|stem| abilities.class_abilities(stem))
@@ -233,19 +241,45 @@ impl EngineAbilities {
                 predicted.insert(ability.path.clone());
             }
         }
-        Self(runs, predicted)
+        let (mut conveyances, mut launchers) = (BTreeSet::new(), BTreeSet::new());
+        for item in &items.items {
+            if item.has(MOUNT_DATA_COMPONENT) {
+                conveyances.insert(prefab_key(&item.path));
+            }
+            for path in item.accessories.iter().map(|part| prefab_key(&part.prefab)) {
+                if let Some(UseKind::Launcher(_)) = abilities.get(&path).map(|use_| &use_.kind) {
+                    if abilities.engine_ready(&path) {
+                        runs.entry(path.clone()).or_insert(ShotHit::Full);
+                    }
+                    launchers.insert(path);
+                }
+            }
+        }
+        Self {
+            runs,
+            predicted,
+            conveyances,
+            launchers,
+        }
     }
 
     /// These abilities with their modes, for tests.
     #[cfg(test)]
     pub(crate) fn from_paths<'a>(paths: impl IntoIterator<Item = (&'a str, ShotHit)>) -> Self {
-        Self(
-            paths
+        Self {
+            runs: paths
                 .into_iter()
                 .map(|(path, hit)| (prefab_key(path), hit))
                 .collect(),
-            BTreeSet::new(),
-        )
+            ..Self::default()
+        }
+    }
+
+    /// These abilities with the conveyances at `paths`, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_conveyances<'a>(mut self, paths: impl IntoIterator<Item = &'a str>) -> Self {
+        self.conveyances.extend(paths.into_iter().map(prefab_key));
+        self
     }
 
     /// How the ability at `path`, as a begin names it, runs on the engine; `None` when it does
@@ -254,12 +288,22 @@ impl EngineAbilities {
         let path = std::str::from_utf8(path)
             .ok()
             .filter(|path| path.len() <= MAX_PATH)?;
-        self.0.get(&prefab_key(path)).copied()
+        self.runs.get(&prefab_key(path)).copied()
     }
 
     /// Whether the item at `path`, as a begin names it, is a thrower its client predicts.
     fn predicts(&self, path: &[u8]) -> bool {
-        std::str::from_utf8(path).is_ok_and(|path| self.1.contains(&prefab_key(path)))
+        std::str::from_utf8(path).is_ok_and(|path| self.predicted.contains(&prefab_key(path)))
+    }
+
+    /// Whether the item at `path`, as a begin names it, is a conveyance.
+    fn conveys(&self, path: &[u8]) -> bool {
+        std::str::from_utf8(path).is_ok_and(|path| self.conveyances.contains(&prefab_key(path)))
+    }
+
+    /// Whether the item at `path`, as a begin names it, is a launcher a conveyance attaches.
+    fn launches(&self, path: &[u8]) -> bool {
+        std::str::from_utf8(path).is_ok_and(|path| self.launchers.contains(&prefab_key(path)))
     }
 }
 
@@ -419,6 +463,21 @@ impl Default for Ride {
     }
 }
 
+/// What a player rides after a change, for the world host ([`super::host::WorldHost::ride`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Riding {
+    /// The slot of the conveyance, through a glide the one ridden before it (`None` on foot):
+    /// the one whose launcher it begins.
+    pub(crate) slot: Option<i64>,
+    /// The conveyance's kind.
+    pub(crate) kind: i64,
+    /// The slot the others are told: none through a glide from a conveyance.
+    pub(crate) shown: Option<i64>,
+    /// Whether a change of the bar joins the conveyance's update: when that leaves the hide mask
+    /// as it was. Otherwise the two go one after the other ([`ride_frames`]).
+    pub(crate) joins: bool,
+}
+
 /// An answer due later.
 #[derive(Debug)]
 enum Due {
@@ -472,6 +531,9 @@ pub(super) struct Answer {
     /// The weapon slot's hide mask after a change, for the world host to take the weapon off the
     /// model or put it back.
     pub(super) weapon_hidden: Option<i64>,
+    /// What the player rides after a change, for the world host ([`Actions::carry_out`]); the
+    /// conveyance's updates ([`Actions::ride_on`]) are then the last of `own` and `others`.
+    pub(super) riding: Option<Riding>,
     /// An interaction with a world entity (its subject and counter), for the world host to let
     /// stand when the entity is a chest and to cancel otherwise
     /// ([`super::host::WorldHost::world_interaction`]).
@@ -509,6 +571,7 @@ impl Answer {
         self.facing = other.facing.or(self.facing);
         self.respawn |= other.respawn;
         self.weapon_hidden = other.weapon_hidden.or(self.weapon_hidden);
+        self.riding = other.riding.or(self.riding);
         self.interactive = other.interactive.or(self.interactive);
         self.swing_begin = other.swing_begin.or(self.swing_begin.take());
         self.inputs.extend(other.inputs);
@@ -882,7 +945,7 @@ impl Actions {
         params: &[Param],
     ) -> Option<Answer> {
         let entity = context.entity;
-        let hidden = self.hide_mask;
+        let (hidden, ridden) = (self.hide_mask, self.riding());
         let answer = match name {
             net_event::PING => {
                 let [Param::F64(time), ..] = params else {
@@ -937,13 +1000,30 @@ impl Actions {
             _ => Some(Answer::default()),
         };
         // A changed hide mask takes the weapon off the model or puts it back: the world host's
-        // (`super::host::WorldHost::hide_weapon`).
+        // (`super::host::WorldHost::hide_weapon`); it also keeps what the player rides.
         answer.map(|mut answer| {
             if self.hide_mask != hidden {
                 answer.weapon_hidden = Some(self.hide_mask);
             }
+            if self.riding() != ridden {
+                let joins = self.hide_mask == hidden;
+                answer.riding = Some(Riding {
+                    joins,
+                    ..self.riding()
+                });
+            }
             answer
         })
+    }
+
+    /// What the player rides, for the world host.
+    fn riding(&self) -> Riding {
+        Riding {
+            slot: self.before_glide.unwrap_or(self.ride).slot,
+            kind: self.ride.kind,
+            shown: self.ride.slot,
+            joins: true,
+        }
     }
 
     /// `SetInput`: its yaw, when it changed and [`FACING_INTERVAL`] has passed since the last one
@@ -990,18 +1070,18 @@ impl Actions {
     /// `EnableWingsMovement`: the player glides, conveyance kind 2, until the next
     /// `DisableWingsMovement` (s7-net-events section 15 item 1).
     fn enable_wings(&mut self, entity: u64) -> Answer {
-        if self.before_glide.is_none() {
-            self.before_glide = Some(self.ride);
-        }
+        let before = *self.before_glide.get_or_insert(self.ride);
         let mut answer = Answer::for_others(
             vec![protocol::wings_movement(entity, true)],
             Delivery::Lossy,
         );
+        // From a conveyance the others keep its slot (OBSERVED: kind 2 alone in every dragon
+        // take-off's update); from foot they get the wings' 13.
         answer.extend(self.ride_on(
             entity,
             Ride {
                 kind: protocol::WINGS_KIND,
-                slot: Some(protocol::WINGS_SLOT),
+                slot: before.slot.is_none().then_some(protocol::WINGS_SLOT),
             },
         ));
         answer
@@ -1190,7 +1270,7 @@ impl Actions {
             // section 4.1), and cancels the rest.
             answer.interactive = Some((subject, counter));
             true
-        } else if is_conveyance(path) {
+        } else if context.engine.conveys(path) {
             // SetClientMounted, in the same frame, does the mounting.
             self.schedule(
                 context.now + COOLDOWN_AFTER_USE,
@@ -1217,6 +1297,9 @@ impl Actions {
         } else if path[..] == *net_event::DELETE_BLOCK_ITEM.as_bytes() {
             self.hold(counter, Held::BlockTool);
             true
+        } else if context.engine.launches(path) {
+            // A conveyance's launcher the engine cannot run, a dragon's under abilities/ too.
+            false
         } else if path.starts_with(CLASS_ABILITY_PREFIX) && path.len() <= MAX_PATH {
             // Mining abilities hit blocks as the block tool does (s7-action-content section 2.3).
             self.hold(counter, Held::BlockTool);
@@ -1343,8 +1426,8 @@ impl Actions {
     /// vec3f target)` of an ability the engine runs ([`Actions::engine_item`]) goes to the inbox
     /// instead, as a shot or an aim, and never strikes. Any other `SetProjectileOrigin` on one of
     /// [`DRAWING_COMPONENTS`] also goes to the inbox as a shot, past the cap and outside an ability
-    /// too, for the draw the client made ([`Answer::draws`]). Every other RPC gets nothing, its
-    /// name logged once.
+    /// too, for the draw the client made ([`Answer::draws`]), and a launcher's (273) does nothing
+    /// more. Every other RPC gets nothing, its name logged once.
     fn item_rpc(&mut self, context: &Context<'_>, params: &[Param]) -> Answer {
         let [item, rpc, component, counter, payload, ..] = params else {
             return Answer::default();
@@ -1396,6 +1479,13 @@ impl Actions {
                 }],
                 _ => Vec::new(),
             };
+            // A launcher's shot runs on the engine or not at all, never as a class ability's.
+            if component.as_i64() == Some(net_event::LAUNCHER_COMPONENT) {
+                return Answer {
+                    draws,
+                    ..Answer::default()
+                };
+            }
             if let Some((origin, direction)) = vectors
                 && self.take_shot(context.now)
             {
@@ -1761,8 +1851,8 @@ impl Actions {
 
     /// Carries out `answer`, to an event of `session`'s player arrived at `at`: asks the world
     /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the draws and inputs
-    /// in its `inbox` and posts the relays, strikes, builds, respawn, world interaction and
-    /// weapon's hide mask. The player's own frames come back, for its client.
+    /// in its `inbox` and posts the relays, strikes, builds, respawn, world interaction, weapon's
+    /// hide mask, after the ride's change of the bar. The player's own frames come back.
     pub(super) async fn carry_out(
         &mut self,
         shared: &Shared,
@@ -1772,13 +1862,14 @@ impl Actions {
         at: Instant,
     ) -> Vec<Vec<RawMessage>> {
         let Answer {
-            own,
-            others,
+            mut own,
+            mut others,
             strikes,
             builds,
             facing,
             respawn,
             weapon_hidden,
+            riding,
             interactive,
             swing_begin,
             inputs,
@@ -1795,6 +1886,19 @@ impl Actions {
                 .ok()
                 .flatten();
             self.set_plan(counter, plan);
+        }
+        if let Some(riding) = riding {
+            // The world host keeps the ride for the launcher's begins; a change of the bar it
+            // makes comes back as updates that go with the conveyance's.
+            let bar = shared
+                .store
+                .call_world(move |store, world| world.ride(store, session, riding))
+                .await
+                .ok()
+                .flatten();
+            if let Some(bar) = bar {
+                ride_frames(&mut own, &mut others, riding, bar);
+            }
         }
         if let Some(inbox) = inbox {
             // A draw takes no slot of the bound, which the strikes need.
@@ -2025,6 +2129,30 @@ impl Actions {
     }
 }
 
+/// Puts a ride's change of the bar ([`super::host::WorldHost::ride`]), `mine` and `theirs`, among
+/// `own` and `others`, whose last are the conveyance's updates: in their place when `riding` joins
+/// them; else before them on foot, where the change can only take the launcher off (OBSERVED: the
+/// official dismount's update emptied the slot ahead of 0xA2), and after them otherwise.
+fn ride_frames(
+    own: &mut Vec<Vec<RawMessage>>,
+    others: &mut Vec<Relay>,
+    riding: Riding,
+    [mine, theirs]: [RawMessage; 2],
+) {
+    if riding.joins
+        && let (Some(frame), Some((relay, _))) = (own.last_mut(), others.last_mut())
+    {
+        (*frame, *relay) = (vec![mine], vec![theirs]);
+        return;
+    }
+    let ahead = usize::from(riding.slot.is_none());
+    own.insert(own.len().saturating_sub(ahead), vec![mine]);
+    others.insert(
+        others.len().saturating_sub(ahead),
+        (vec![theirs], Delivery::Reliable),
+    );
+}
+
 /// The two vectors an item RPC's payload leads with, `(vec3f, vec3f, ..)`: a shot's origin and
 /// direction, an aim's direction and target; `None` for another layout. The payload is parameters
 /// of its own, then one 0x00 (s7-net-events section 3.1).
@@ -2041,14 +2169,6 @@ fn two_vectors(payload: &[u8]) -> Option<([f32; 3], [f32; 3])> {
 fn is_basic_attack(path: &[u8]) -> bool {
     path.windows(b"basic_".len())
         .any(|window| window == b"basic_")
-}
-
-/// Whether `path` names a conveyance item (mount, magrider, wings).
-fn is_conveyance(path: &[u8]) -> bool {
-    path.len() <= MAX_PATH
-        && CONVEYANCE_PATHS
-            .iter()
-            .any(|prefix| path.len() > prefix.len() && path.starts_with(prefix))
 }
 
 /// One of a connection's [`RELAYS_IN_FLIGHT`], held until its relay ran.
@@ -2357,7 +2477,8 @@ mod tests {
                     STATION_ITEM.to_owned(),
                     format!("{STATION_ITEM}_interactive"),
                 )]),
-                engine: EngineAbilities::from_paths([(ENGINE_ABILITY, ShotHit::Full)]),
+                engine: EngineAbilities::from_paths([(ENGINE_ABILITY, ShotHit::Full)])
+                    .with_conveyances(["collections/mount/x", "collections/wings/x"]),
             }
         }
 
@@ -2548,7 +2669,7 @@ mod tests {
             mounted.others,
             [(vec![update(0, Some(12), 1)], Delivery::Reliable)]
         );
-        // Gliding: kind 2, slot 13; the others see the wing event first.
+        // Gliding: kind 2, the mount's slot kept; the others see the wing event first.
         let glide = f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
         assert_eq!(glide.own, own(update(2, None, 1)));
         assert_eq!(
@@ -2558,7 +2679,7 @@ mod tests {
                     vec![protocol::wings_movement(ENTITY, true)],
                     Delivery::Lossy
                 ),
-                (vec![update(2, Some(13), 1)], Delivery::Reliable),
+                (vec![update(2, None, 1)], Delivery::Reliable),
             ]
         );
         // Enabled twice, the glide still ends on the mount.
@@ -2586,9 +2707,15 @@ mod tests {
         f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
         let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
         assert_eq!(landed.own, own(update(-1, None, 0)));
-        // The magrider (slot 22) is kind 1; a slot S1 did not show changes nothing.
+        // The magrider (slot 22) is kind 1, the boat (14) kind 3, the slot ridden kept by the
+        // world host; a slot S1 did not show changes nothing.
         let cart = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 22)).unwrap();
         assert_eq!(cart.own, own(update(1, None, 1)));
+        let boat = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 14)).unwrap();
+        assert_eq!(
+            (boat.own, boat.riding.map(|riding| riding.slot)),
+            (own(update(3, None, 1)), Some(Some(14)))
+        );
         let unknown = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 99)).unwrap();
         assert!(unknown.own.is_empty() && unknown.others.is_empty());
         assert!(
@@ -2599,6 +2726,46 @@ mod tests {
             f.on(net_event::SET_CLIENT_MOUNTED, &[Param::Uint(2), text("12")])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_rides_change_of_the_bar_goes_with_the_conveyances_update() {
+        let mut f = Fixture::new();
+        let update = |kind, slot, mask| protocol::conveyance_update(ENTITY, kind, slot, mask);
+        let made_up = |type_id| RawMessage {
+            type_id,
+            fields: Vec::new(),
+        };
+        let (mine, theirs) = (made_up(1), made_up(2));
+        let place = |answer: &mut Answer| {
+            let riding = answer.riding.unwrap();
+            let bar = [mine.clone(), theirs.clone()];
+            ride_frames(&mut answer.own, &mut answer.others, riding, bar);
+        };
+        let reliable = |message: &RawMessage| (vec![message.clone()], Delivery::Reliable);
+        // A mount changes the hide mask: a launcher it puts on comes after.
+        let mut mounted = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)).unwrap();
+        place(&mut mounted);
+        assert_eq!(mounted.own, [vec![update(0, None, 1)], vec![mine.clone()]]);
+        let others = [reliable(&update(0, Some(12), 1)), reliable(&theirs)];
+        assert_eq!(mounted.others, others);
+        // A take-off leaves the mask as it was: the bar's update takes the conveyance's place,
+        // after the others' wing event.
+        let mut glide = f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+        place(&mut glide);
+        assert_eq!(glide.own, [vec![mine.clone()]]);
+        let wings = (
+            vec![protocol::wings_movement(ENTITY, true)],
+            Delivery::Lossy,
+        );
+        assert_eq!(glide.others, [wings, reliable(&theirs)]);
+        // A dismount takes the launcher off before the conveyance goes.
+        f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
+        let mut off = f.on(net_event::SET_CLIENT_MOUNTED, &mount(0, 12)).unwrap();
+        place(&mut off);
+        assert_eq!(off.own, [vec![mine.clone()], vec![update(-1, None, 0)]]);
+        let others = [reliable(&theirs), reliable(&update(-1, None, 0))];
+        assert_eq!(off.others, others);
     }
 
     #[test]
@@ -2709,7 +2876,7 @@ mod tests {
             protocol::cooldown_complete(ENTITY, Bytes::from_static(path.as_bytes()), "", "");
         assert_eq!(f.due(), own(cooldown));
         assert_eq!(f.actions.next_due(), None);
-        // A bare prefix, another collection, or a path too long is no conveyance.
+        // An item without 0xA0 is no conveyance, whatever its path.
         for path in ["collections/mount/", "collections/pet/x"] {
             let answer = f.on(begin, &interaction(77, 4, path)).unwrap();
             assert_eq!(answer.own.len(), 1, "{path}: cancelled");
@@ -2862,17 +3029,17 @@ mod tests {
         assert_eq!(answer.inputs, [begun]);
     }
 
-    /// Install-gated, counts only. With [`ENGINE_CLASSES`], every `Full` class ability is the ice
-    /// mage's alone (docs/abilities-plan.md, "Rules for every step"): its five begun abilities; its
-    /// worn list is the passive alone. The other `Full` ones are the bag throwers (strike step
-    /// B2); the class throws equip, and the rest are unpredicted or not engine-ready. Every
-    /// `DamageOnly` one is another class's basic shot: on its own bar at slot type 17 and a 0xBA,
-    /// so no melee class's basic attack, and not the shadow hunter's arrow, whose hit deals
-    /// nothing, nor a shot of a bar with an [`UNFOLLOWED_DRAWS`] component (the gunslinger's 0xC8,
-    /// the dino tamer's 0x2F8). On 103-457 that is the chloromancer's alone, since troved follows
-    /// its throws' (0x72) draws (strike step B2). Each 0xBE on such a bar draws for its
-    /// `SetProjectileOrigin` ([`DRAWING_COMPONENTS`]): its charge map holds key 0. With none listed
-    /// (step 8), the ice mage's basic shot is damage only.
+    /// Install-gated, counts only. With [`ENGINE_CLASSES`], every `Full` class ability is a listed
+    /// class's alone (docs/abilities-plan.md, "Rules for every step"): the ice mage's five begun
+    /// abilities, and the chloromancer's basic shot, its four seeds and Empowered Growth
+    /// (chloromancer steps C8 and C9); each class's worn list is its passive, the chloromancer's
+    /// Mini Bloom since step C10. The other `Full` ones are the bag throwers (strike step B2); the
+    /// class throws equip, and the rest are unpredicted or not engine-ready. A `DamageOnly` one
+    /// would be another class's basic shot: on its own bar at slot type 17 and a 0xBA, so no melee
+    /// class's basic attack, and not the shadow hunter's arrow, whose hit deals nothing, nor a shot
+    /// of a bar with an [`UNFOLLOWED_DRAWS`] component (the gunslinger's 0xC8, the dino tamer's
+    /// 0x2F8). On 103-457 there is none since the chloromancer is listed. With none listed (step
+    /// 8), the ice mage's basic shot is damage only.
     #[test]
     fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -2889,7 +3056,7 @@ mod tests {
         let (abilities, prefabs) =
             AbilityUses::load(&install, &catalog, Vec::new()).expect("the abilities load");
         let listed = ENGINE_CLASSES;
-        let engine = EngineAbilities::of(&abilities, &prefabs, &listed);
+        let engine = EngineAbilities::of(&abilities, &prefabs, &catalog, &listed);
         let paths = |of_listed: bool| -> BTreeSet<String> {
             abilities
                 .classes()
@@ -2898,20 +3065,34 @@ mod tests {
                 .map(prefab_key)
                 .collect()
         };
-        let (icemage, others) = (paths(true), paths(false));
+        let (kits, others) = (paths(true), paths(false));
         let (full, thrown): (Vec<&String>, Vec<&String>) = engine
-            .0
+            .runs
             .iter()
             .filter(|(_, hit)| **hit == ShotHit::Full)
             .map(|(path, _)| path)
-            .partition(|path| icemage.contains(*path) || others.contains(*path));
-        let alone = |path: &&String| icemage.contains(*path) && !others.contains(*path);
+            .partition(|path| kits.contains(*path) || others.contains(*path));
+        let alone = |path: &&String| kits.contains(*path) && !others.contains(*path);
         assert!(full.iter().all(alone));
-        let kit = "basic_attack freezeblast iceshards iceward icicledrop".split(' ');
-        let kit: Vec<String> = kit
-            .map(|name| format!("abilities/icemage/{name}"))
-            .collect();
+        let kit: Vec<String> = [
+            "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
+            "chloromancer/spawn_random_seedlings",
+            "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
+            "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
+            "icemage/icicledrop",
+        ]
+        .iter()
+        .flat_map(|names| names.split(' '))
+        .map(|name| format!("abilities/{name}"))
+        .collect();
         assert_eq!(full, kit.iter().collect::<Vec<_>>());
+        // The launchers the conveyances attach, a dragon's under abilities/ among them.
+        let (launched, thrown): (Vec<&String>, Vec<&String>) = thrown
+            .into_iter()
+            .partition(|path| engine.launchers.contains(*path));
+        let dragon = "abilities/dragon/pirate_cannon".to_owned();
+        assert!(launched.contains(&&dragon));
+        assert_eq!((launched.len(), engine.launchers.len()), (113, 122));
         // The bag throwers: engine-ready 0x72s that never equip. Why the other throwers are not.
         let bag = |ability: &AbilityUse| ability.slot_type.is_none_or(|slot| slot <= 0);
         for path in &thrown {
@@ -2921,7 +3102,10 @@ mod tests {
         }
         assert!(thrown.contains(&&"item/bomb".to_owned()) && thrown.len() == 20);
         let mut why: BTreeMap<String, usize> = BTreeMap::new();
-        for ability in abilities.iter().filter(|a| !engine.0.contains_key(&a.path)) {
+        for ability in abilities
+            .iter()
+            .filter(|a| !engine.runs.contains_key(&a.path))
+        {
             if let UseKind::Thrower(throw) = &ability.kind {
                 let reason = if !bag(ability) {
                     "equips".to_owned()
@@ -2937,14 +3121,18 @@ mod tests {
                 *why.entry(reason).or_default() += 1;
             }
         }
-        // The worn list's rule (`WorldHost::worn`) over the ice mage's own bar: Coldhearted alone.
-        let worn: Vec<&str> = own_bar(&abilities, "icemage")
-            .into_iter()
-            .filter(|ability| matches!(ability.kind, UseKind::ItemEffects(_)))
-            .filter(|ability| abilities.engine_ready(&ability.path))
-            .map(|ability| ability.path.as_str())
-            .collect();
-        assert_eq!(worn, ["abilities/icemage/passive_icewalking"]);
+        // The worn list's rule (`WorldHost::worn`) over each listed class's own bar: Coldhearted
+        // and Mini Bloom.
+        let worn = |class| -> Vec<&str> {
+            own_bar(&abilities, class)
+                .into_iter()
+                .filter(|ability| matches!(ability.kind, UseKind::ItemEffects(_)))
+                .filter(|ability| abilities.engine_ready(&ability.path))
+                .map(|ability| ability.path.as_str())
+                .collect()
+        };
+        assert_eq!(worn("icemage"), ["abilities/icemage/passive_icewalking"]);
+        assert_eq!(worn("chloromancer"), ["abilities/chloromancer/passive"]);
         // The keys of a 0xBE's charge map, s1.f0.
         let charge_keys = |path: &str| -> Vec<u64> {
             use trove_content::binfab::{self, Value};
@@ -2966,7 +3154,7 @@ mod tests {
                 let kinds = kinds.filter(|kind| UNFOLLOWED_DRAWS.contains(kind));
                 held.push((class, kinds.collect::<BTreeSet<_>>()));
             }
-            for shot in bar.iter().filter(|a| engine.0.contains_key(&a.path)) {
+            for shot in bar.iter().filter(|a| engine.runs.contains_key(&a.path)) {
                 let shooter = matches!(shot.kind, UseKind::Shooter(_));
                 let basic = shot.slot_type == Some(slot_type::BASIC_ABILITY);
                 assert!(basic && shooter, "{}", shot.path);
@@ -2980,23 +3168,21 @@ mod tests {
             }
         }
         assert!(held.iter().all(|(class, _)| !taken.contains_key(class)));
-        let damage_only_count = engine.0.len() - full.len() - thrown.len();
+        let damage_only_count = engine.runs.len() - full.len() - thrown.len() - launched.len();
         assert_eq!(taken.values().sum::<usize>(), damage_only_count);
-        assert_eq!(taken, BTreeMap::from([("chloromancer", 1)]));
-        let chloromancer = engine.0.get("abilities/chloromancer/basic_attack");
-        assert_eq!(chloromancer, Some(&ShotHit::DamageOnly));
+        assert!(taken.is_empty(), "{taken:?}");
         for shot in [
             "abilities/gunslinger/revamp/basic_shoot",
             "abilities/shadowhunter/revamp/basic_attack",
         ] {
-            assert_eq!(engine.0.get(shot), None, "{shot}");
+            assert_eq!(engine.runs.get(shot), None, "{shot}");
         }
-        let step_8 = EngineAbilities::of(&abilities, &prefabs, &[]);
-        let ice = step_8.0.get("abilities/icemage/basic_attack");
+        let step_8 = EngineAbilities::of(&abilities, &prefabs, &catalog, &[]);
+        let ice = step_8.runs.get("abilities/icemage/basic_attack");
         assert_eq!(ice, Some(&ShotHit::DamageOnly));
         eprintln!(
-            "full: {} of the ice mage's, {} bag throwers; the other throwers: {why:?}; damage \
-             only: {taken:?}; held out by their bars' unfollowed draws: {held:x?}",
+            "full: {} of the listed classes', {} bag throwers; the other throwers: {why:?}; \
+             damage only: {taken:?}; held out by their bars' unfollowed draws: {held:x?}",
             full.len(),
             thrown.len()
         );
@@ -3548,6 +3734,12 @@ mod tests {
         ];
         f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &begin).unwrap();
         assert_eq!(f.actions.next_due(), Some(f.now + FIRST_SWING));
+        // A launcher's (273) only draws, a class ability open or not.
+        let mut launched = rpc("SetProjectileOrigin", payload.clone());
+        launched[2] = Param::Int(net_event::LAUNCHER_COMPONENT);
+        let answer = f.on(name, &launched).unwrap();
+        assert!(answer.strikes.is_empty());
+        assert_eq!(answer.draws, drawn);
         let answer = f
             .on(name, &rpc("SetProjectileOrigin", payload.clone()))
             .unwrap();

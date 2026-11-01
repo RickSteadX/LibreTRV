@@ -1,0 +1,200 @@
+//! The combat-event trigger (0x12C; FACT `FUN_140656ae0`, `FUN_140655ec0`, `FUN_140654cb0`,
+//! census exe section 1). Its holder's events queue a fire ([`Heard`]): a hit it deals that takes
+//! health, with f16's tag among its entity's prefab tags (INFERRED: a hit carries its bullet's
+//! tags; a strike, of no entity, none), a heal that takes it from below f7 × its most to at least
+//! that, and its begin of an engine-run item of the slot type f14, none at f14's −1 (FACT: no
+//! listener on the combat input then).
+//!
+//! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
+//! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
+//! holder's cooldown for its effect's path runs, whose effect CanApply refuses on its target, or
+//! whose draw from the instance's dice passes f5 does nothing (FACT; ours: no draw at f5 1 or
+//! more). Its effect goes on its holder, or with s2.f6 false on the event's other side, cast and
+//! mapped as its s1 says ([`trove_content::tables::Applies`]); what it throws from a
+//! `RandomVelocity` place starts from its holder all the same, while a `Basic` spawn starts at the
+//! effect's holder (INFERRED from S1's one Mini Bloom seed, its 0x11A on the victim by s2.f6
+//! false, born at its player and naming it as its parent; the counter-case for the next exe read
+//! is `npcdeath_explosion_spawner`, a `Basic` one whose gem has killed enemies explode). Once it
+//! is added, refreshed or asks for a spawn (INFERRED: the exe asks whether its target holds it), a
+//! player holder's cooldown of f4 seconds starts, keyed by the effect's path, its owner told.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use trove_content::tables::EffectDetail;
+
+use super::{Outcome, SpawnRequest, Via, has_tag};
+use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::instance::{Landed, Sim};
+
+/// A fire a trigger's event queued for the next tick (module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fire {
+    /// The trigger.
+    trigger: EntityId,
+    /// What its effect goes on.
+    target: EntityId,
+}
+
+/// An event a holder's triggers hear (module docs).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Heard {
+    /// It dealt `victim` a hit that took health, through the ability entity `by` if any.
+    Dealt {
+        victim: EntityId,
+        by: Option<EntityId>,
+    },
+    /// `healer`'s heal took it from `before` to `after` of its most `max`.
+    Healed {
+        healer: EntityId,
+        before: f64,
+        after: f64,
+        max: f64,
+    },
+    /// It began an item of this slot type.
+    Began(i64),
+}
+
+impl Sim {
+    /// Queues the fires of `holder`'s triggers that `event` sets off (module docs).
+    pub(crate) fn hear(&mut self, holder: EntityId, event: Heard) {
+        if self.effects.is_empty() {
+            return;
+        }
+        let content = &self.content;
+        let tags = match event {
+            Heard::Dealt { by: Some(by), .. } => {
+                self.ents.tags.get(&by).map_or(&[][..], Vec::as_slice)
+            }
+            _ => &[],
+        };
+        let fires: Vec<Fire> = self
+            .effects
+            .on(holder)
+            .filter_map(|held| {
+                let found = content.prefabs.get(&held.prefab)?;
+                let EffectDetail::Trigger(trigger) = &found.effect.as_ref()?.detail else {
+                    return None;
+                };
+                let (fires, other) = match event {
+                    Heard::Dealt { victim, .. } => {
+                        let tagged =
+                            trigger.dealt_tag.is_empty() || has_tag(tags, &trigger.dealt_tag);
+                        (trigger.on_dealt && tagged, victim)
+                    }
+                    Heard::Healed {
+                        healer,
+                        before,
+                        after,
+                        max,
+                    } => {
+                        let at = trigger.health_share * max;
+                        (trigger.on_healed && before < at && after >= at, healer)
+                    }
+                    Heard::Began(slot_type) => (
+                        trigger.on_begin != -1 && trigger.on_begin == slot_type,
+                        holder,
+                    ),
+                };
+                let target = if trigger.on_holder { holder } else { other };
+                fires.then_some(Fire {
+                    trigger: held.id,
+                    target,
+                })
+            })
+            .collect();
+        self.effects.fires.extend(fires);
+    }
+
+    /// The triggers' part of the tick at `now`, before the periodic kinds: the fires queued since
+    /// the last, in order (module docs); what the players are told and the spawns asked for. The
+    /// damage over time's hits they queue land with the tick's own ([`Sim::tick_damage`]).
+    pub(crate) fn tick_triggers(&mut self, now: Instant) -> Landed {
+        let mut landed = Landed::default();
+        let content = Arc::clone(&self.content);
+        for fire in std::mem::take(&mut self.effects.fires) {
+            let Some(held) = self.effects.get(fire.trigger) else {
+                continue;
+            };
+            let holder = held.holder;
+            let detail = content
+                .prefabs
+                .get(&held.prefab)
+                .and_then(|found| Some(&found.effect.as_ref()?.detail));
+            let Some(EffectDetail::Trigger(trigger)) = detail else {
+                continue;
+            };
+            let path = &trigger.applies.effect;
+            let Some(effect) = content.prefabs.get(path) else {
+                continue;
+            };
+            let cooling = self
+                .player_of(holder)
+                .is_some_and(|(_, player)| player.cooldowns().remaining(path) > 0.0);
+            let target = fire.target;
+            if cooling || !self.live(holder) || !self.live(target) {
+                continue;
+            }
+            if self.check(target, path, effect).is_err()
+                || (trigger.chance < 1.0 && f64::from(self.dice.unit()) > trigger.chance)
+            {
+                continue;
+            }
+            let who = (target, self.cast_by(holder, &trigger.applies), None);
+            let applied = self.apply_queued(who, path, Via::of(&trigger.applies), now);
+            let took = matches!(
+                applied.outcome(),
+                Some(Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Spawn)
+            );
+            landed.events.extend(applied.events);
+            // A throw starts from the trigger's holder (module docs).
+            let thrown = |spawn: &SpawnRequest| {
+                let detail = content
+                    .prefabs
+                    .get(&spawn.prefab)
+                    .and_then(|found| Some(&found.effect.as_ref()?.detail));
+                matches!(detail, Some(EffectDetail::Spawn(made)) if made.random.is_some())
+            };
+            let spawns = applied.spawns.into_iter().map(|spawn| {
+                if thrown(&spawn) {
+                    SpawnRequest { holder, ..spawn }
+                } else {
+                    spawn
+                }
+            });
+            landed.spawns.extend(spawns);
+            if took {
+                landed
+                    .events
+                    .extend(self.cool_down(holder, path, trigger.cooldown));
+            }
+        }
+        landed
+    }
+
+    /// The player `holder`'s cooldown of `seconds` for `path`, its owner told; nothing for a holder
+    /// that is no player (module docs).
+    fn cool_down(&mut self, holder: EntityId, path: &str, seconds: f64) -> Vec<Outgoing> {
+        let Some(&session) = self.ents.session.get(&holder) else {
+            return Vec::new();
+        };
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        // One charge, no ready VFX or sound, at the holder's CooldownSpeed (FACT `FUN_140655ec0`
+        // → `FUN_14065ca10`).
+        let started = player
+            .cooldowns_mut()
+            .start(path, seconds, "", "", 1, false);
+        started
+            .map(|started| {
+                let event = WorldEvent::CooldownStarted {
+                    player: holder,
+                    started,
+                };
+                Outgoing::new(session, event)
+            })
+            .into_iter()
+            .collect()
+    }
+}

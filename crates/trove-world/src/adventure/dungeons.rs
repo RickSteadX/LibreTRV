@@ -297,9 +297,12 @@ impl AdventureGround {
             .collect()
     }
 
-    /// The height at `(x, z)` with the dungeons' floors: a dungeon's floor within its pieces'
-    /// footprints, `height` elsewhere.
+    /// The height at `(x, z)` with the floors: under a lot's floor in its column
+    /// ([`super::lots`]), a dungeon's floor within its pieces' footprints, `height` elsewhere.
     pub(super) fn padded(&self, x: i32, z: i32, height: i32) -> i32 {
+        if let Some(lot) = self.lot_of(x, z) {
+            return lot.floor - 1;
+        }
         if self.dungeons.is_empty() {
             return height;
         }
@@ -308,8 +311,13 @@ impl AdventureGround {
             .map_or(height, |dungeon| dungeon.floor())
     }
 
-    /// Whether nothing grows at `(x, z)`: within [`CLEAR_MARGIN`] of a dungeon's pieces.
+    /// Whether nothing grows at `(x, z)`: in a lot, or [`AdventureGround::near_dungeon`].
     pub(super) fn cleared(&self, x: i32, z: i32) -> bool {
+        self.lot_of(x, z).is_some() || self.near_dungeon(x, z)
+    }
+
+    /// Whether `(x, z)` lies within [`CLEAR_MARGIN`] of a dungeon's pieces.
+    pub(super) fn near_dungeon(&self, x: i32, z: i32) -> bool {
         !self.dungeons.is_empty() && !self.dungeons_covering(x, z, CLEAR_MARGIN).is_empty()
     }
 

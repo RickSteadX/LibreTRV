@@ -165,11 +165,12 @@ pub struct WorldConfig {
     #[serde(default = "default_map_stream_radius")]
     pub map_stream_radius: u32,
     /// A map-column file written by `trovecap map-columns`: the official columns a capture's walk
-    /// around the hub received ([`crate::world::columns::CapturedColumns`]). With generated ground
-    /// it brings the plaza's columns past the entry's, and its other columns are left out; with
-    /// `map_beyond: captured`, streaming sends them where the file has a column, the flat column
-    /// only where it has none, and the hub's terrain takes their cells. Needs `map_stream: true`.
-    /// Absent (the default), every column past the entry's plaza is generated (or flat).
+    /// around the hub received, and the plots on them ([`crate::world::columns::CapturedColumns`]).
+    /// With generated ground it brings the plaza's columns past the entry's, and its other columns
+    /// are left out; with `map_beyond: captured`, streaming sends them where the file has a column,
+    /// the flat column only where it has none, and the hub's terrain takes their cells. Needs
+    /// `map_stream: true`. Absent (the default), every column past the entry's plaza is generated
+    /// (or flat).
     #[serde(default)]
     pub map_columns: Option<PathBuf>,
     /// What lies past the hub's plaza ([`crate::world::columns::MapBeyond`]): `generated`, the

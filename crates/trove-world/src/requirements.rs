@@ -1,0 +1,185 @@
+//! Requirements: what a player must meet to craft a recipe (its field 10), to use a station and
+//! to learn a tome (their interaction requirements, component 0x1DE), crafting design section 6.
+//!
+//! A requirement is a tree of typed nodes (`trove_content::tables::Requirement`), tested against
+//! the player as the client tests it (FACT, `FUN_140758870`, `FUN_1407354b0`):
+//! - `setall` (and `all`), `setany` and `setnone` combine their children;
+//! - `activeclass` lists class numbers, the client's; `classlevel`, `metalevel` (the Trove
+//!   mastery), `powerrank`, `highestpowerlevel` (the power rank now, troved keeps no highest) and
+//!   `zonelevel` (the zone the player stands in) bound a number by fields 0 and 1 with field 2's
+//!   mode; `profession` and `stat` name their profession or stat in field 0, then the bounds and
+//!   the mode. The modes are INFERRED from the exe's texts, in that order: 0 at least the first
+//!   bound, 1 at most the second, 2 between them, inclusive. A profession's number is its level,
+//!   the tiers the player reached (INFERRED, `Professions::level`);
+//! - `zonetag` holds when the zone the player stands in carries one of its tags;
+//! - `hascollection`, `hastitle` and `hastitleequipped` list what they test in field 0 and check
+//!   it by field 1: 0 any held, 1 all, 2 none (INFERRED: the exe's `HasAny`, `HasAll`, `HasNone`
+//!   in that order, and the 186 recipes whose title-not-owned test fails with
+//!   "already owned" are mode 2). A player holds a collectable the host gives and it does not
+//!   lack ([`crate::CraftRequest::lacks`]; troved: the recipes it knows, and every collectable of
+//!   the kinds its players own unless an admin took it away, the owner's decision 3, but no fish,
+//!   geode companion or memento); troved gives no titles;
+//! - `tags` and `personalobjective` do not hold: troved gives a player none. What a
+//!   `personalobjective`'s fields 2 and 3 mean is UNKNOWN (0 or 1 in the install; field 3 is 1 in
+//!   the 10 January Renewus recipes, on their `renewus_exercise_*` objectives, and on some
+//!   stations): if field 3 asks for an objective not completed, those are refused wrongly;
+//! - `permission` holds for the bits of a world's default permission record, 0x107 (INFERRED,
+//!   components.md 0xE4, the bits every official player had), troved having no clubs; 120 of the
+//!   install's 214 stations ask for one, 117 for 256 and 3 for 2;
+//! - `recipe` tests its child against the player when its field 0 is 1 (4 recipes of the
+//!   install); one for the station (field 1, 18 recipes) would test the station's own entity,
+//!   which troved does not, and fails closed.
+//!
+//! Any other type, or a mode not listed, fails closed and is logged once; 103-457 has no other
+//! type.
+
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+use tracing::debug;
+use trove_content::tables::{Collectable, Param, RecipeItem, Requirement, recipe_item_type};
+
+use crate::content::WorldContent;
+use crate::instance::Player;
+use crate::worlds::ZoneRecipe;
+
+/// The permission bits of a world's default permission record (INFERRED, module docs).
+const DEFAULT_PERMISSIONS: i64 = 0x107;
+
+/// A player as its requirements are tested (module docs).
+pub(crate) struct Subject<'a> {
+    pub(crate) player: &'a Player,
+    pub(crate) content: &'a WorldContent,
+    /// Its class's number, the client's.
+    pub(crate) class: i64,
+    /// The zone it stands in, in an adventure world.
+    pub(crate) zone: Option<&'a ZoneRecipe>,
+    /// What of the collectables it lacks, as the host says ([`crate::CraftRequest::lacks`]).
+    pub(crate) lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
+    /// Its Trove mastery level, the host's.
+    pub(crate) mastery: u32,
+}
+
+impl Subject<'_> {
+    /// Whether it meets every one of `requirements`.
+    pub(crate) fn meets_all(&self, requirements: &[Requirement]) -> bool {
+        requirements.iter().all(|node| self.meets(node))
+    }
+
+    /// Whether it meets `node` (module docs).
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss
+    )] // indexes, levels and power ranks, far below 2^52
+    pub(crate) fn meets(&self, node: &Requirement) -> bool {
+        let mut children = node.children.iter();
+        match node.kind.as_str() {
+            "setall" | "all" => children.all(|child| self.meets(child)),
+            "setany" => children.any(|child| self.meets(child)),
+            "setnone" => !children.any(|child| self.meets(child)),
+            "recipe" if int(node, 0) == Some(1) => children.all(|child| self.meets(child)),
+            "activeclass" => {
+                matches!(node.param(0), Some(Param::Ints(classes)) if classes.contains(&self.class))
+            }
+            "classlevel" => {
+                let progress = self.player.progress.get(&self.player.class);
+                bounded(node, 0, f64::from(progress.map_or(1, |p| p.level)))
+            }
+            "metalevel" => bounded(node, 0, f64::from(self.mastery)),
+            "powerrank" | "highestpowerlevel" => {
+                bounded(node, 0, self.player.stats.power_rank() as f64)
+            }
+            "zonelevel" => self
+                .zone
+                .is_some_and(|zone| bounded(node, 0, f64::from(zone.level.get()))),
+            "zonetag" => match (node.param(0), self.zone) {
+                (Some(Param::Texts(tags)), Some(zone)) => tags
+                    .iter()
+                    .any(|tag| zone.tags.iter().any(|own| own.eq_ignore_ascii_case(tag))),
+                _ => false,
+            },
+            "profession" => int(node, 0).is_some_and(|of| {
+                let level = self
+                    .content
+                    .professions
+                    .level(of, self.player.crafting.skill(of));
+                bounded(node, 1, level as f64)
+            }),
+            "stat" => int(node, 0).is_some_and(|stat| {
+                let value = self.player.stats.value(stat as usize);
+                bounded(node, 1, f64::from(value))
+            }),
+            "hascollection" => match node.param(0) {
+                Some(Param::Collectables(listed)) => {
+                    check(node, listed.iter().map(|listed| self.holds(listed)))
+                }
+                _ => unknown(node),
+            },
+            "hastitle" | "hastitleequipped" => match node.param(0) {
+                Some(Param::Texts(titles)) => check(node, titles.iter().map(|_| false)),
+                _ => unknown(node),
+            },
+            "tags" | "personalobjective" => false,
+            "permission" => int(node, 0).is_some_and(|bits| bits & !DEFAULT_PERMISSIONS == 0),
+            _ => unknown(node),
+        }
+    }
+
+    /// Whether it holds `collectable`: the host gives it, and it does not lack it (module docs).
+    fn holds(&self, collectable: &Collectable) -> bool {
+        let result = RecipeItem {
+            collectable: collectable.clone(),
+            kind: recipe_item_type::COLLECTABLE,
+            ..RecipeItem::default()
+        };
+        (self.lacks)(&result) == Some(false)
+    }
+}
+
+/// Field `at` of `node` as a whole number.
+fn int(node: &Requirement, at: u64) -> Option<i64> {
+    match node.param(at)? {
+        Param::Int(value) => Some(*value),
+        _ => None,
+    }
+}
+
+/// Whether `value` is within the bounds of `node`'s fields `at` and `at + 1` by the mode of field
+/// `at + 2` (module docs).
+fn bounded(node: &Requirement, at: u64, value: f64) -> bool {
+    #[allow(clippy::cast_precision_loss)] // the install's bounds are small
+    let bound = |at| match node.param(at)? {
+        Param::Int(bound) => Some(*bound as f64),
+        Param::Float(bound) => Some(f64::from(*bound)),
+        _ => None,
+    };
+    match (int(node, at + 2), bound(at), bound(at + 1)) {
+        (Some(0) | None, Some(low), _) => value >= low,
+        (Some(1), _, Some(high)) => value <= high,
+        (Some(2), Some(low), Some(high)) => (low..=high).contains(&value),
+        _ => unknown(node),
+    }
+}
+
+/// Whether what `node` lists is held, by its field 1 (module docs), `held` saying of each.
+fn check(node: &Requirement, mut held: impl Iterator<Item = bool>) -> bool {
+    match int(node, 1) {
+        Some(0) => held.any(|held| held),
+        Some(1) => held.all(|held| held),
+        Some(2) => !held.any(|held| held),
+        _ => unknown(node),
+    }
+}
+
+/// A node troved does not test: it fails, and its type is logged the first time.
+fn unknown(node: &Requirement) -> bool {
+    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if LOGGED
+        .lock()
+        .is_ok_and(|mut logged| logged.insert(node.kind.clone()))
+    {
+        debug!(kind = %node.kind, "a requirement troved does not test; it fails");
+    }
+    false
+}

@@ -28,7 +28,7 @@ use trove_content::dungeon::{
     load_piece_cells,
 };
 
-use crate::columns::{HARD_PLAZA_KIND, SOLID_LIGHT, marked_cell};
+use crate::columns::{HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, SOLID_LIGHT};
 use crate::error::WorldError;
 use crate::worldgen::mix;
 use crate::worlds::Biome;
@@ -851,19 +851,22 @@ impl PlacedDungeon {
 }
 
 /// The cell a piece's voxel writes in the world: a colour voxel (21, 24) as a structure, kind 23,
-/// so that only a blast breaks it, and the no-item bit on the kinds the official worlds mark
-/// ([`marked_cell`]). OBSERVED: the official dungeons hold kind-23 cells, all with the bit, and no
-/// kind 24, where the kits hold types 21 and 24 and no 23 (docs/research/drops.md section 1).
+/// so that only a blast breaks it, and every cell with the no-item bit, whatever its kind.
+/// OBSERVED: the official dungeons hold kind-23 cells, all with the bit, and no kind 24, where the
+/// kits hold types 21 and 24 and no 23; inside the dungeons' boxes 66 to 96 % of the grass carries
+/// the bit against 0.7 % outside, and snow and ice carry it inside the tundra boxes
+/// (docs/research/drops.md section 1). A kit's dirt and stone get it too (INFERRED: the boxes'
+/// dirt and stone never carry it, but the terrain's mixes in, so their official form is UNKNOWN).
 fn world_cell(cell: &PieceCell) -> trove_content::kiwi::Cell {
     let kind = match cell.kind {
         21 | 24 => HARD_PLAZA_KIND,
         kind => kind,
     };
-    marked_cell(trove_content::kiwi::Cell {
+    trove_content::kiwi::Cell {
         kind,
-        data: cell.data,
+        data: cell.data | NO_ITEM_CELL_BIT,
         light: SOLID_LIGHT,
-    })
+    }
 }
 
 /// A block column of a dungeon's cells, rising: `Some` a block, `None` a carve's air.

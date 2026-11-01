@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::*;
+use crate::PlotSpec;
 use crate::worldgen::tests::{captured, layered};
-use crate::worlds::ZoneLevel;
+use crate::worlds::{ZoneLevel, ZoneRole};
 
 /// Fixed parts from a synthetic captured column: chunks with cells up to its ground, without
 /// above.
@@ -1174,7 +1175,7 @@ fn made_up_kits() -> crate::dungeons::Kits {
             for z in 0..9 {
                 cells.push(PieceCell {
                     pos: [x, 0, z],
-                    kind: 21,
+                    kind: 2,
                     data: 0x40_5060,
                 });
                 if x == 0 || z == 0 || x == 8 || z == 8 {
@@ -1285,7 +1286,11 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
             0,
             "the boss stands in the room's air"
         );
-        assert_eq!(g.cell(at[0], at[1] - 1, at[2]).kind, 23, "on its floor");
+        assert_eq!(
+            g.cell(at[0], at[1] - 1, at[2]).kind,
+            2,
+            "on its grass floor"
+        );
         assert_eq!(g.cell(at[0], at[1] - 2, at[2]), CAVE_AIR, "over the carve");
     }
     // The same ground places the same dungeons; a ground without kits has none, and its
@@ -1338,7 +1343,7 @@ fn glass_topped_trees() -> Arc<Decorations> {
 }
 
 #[test]
-fn a_dungeon_wall_reaches_the_client_with_the_no_item_bit_and_a_leaf_does_not() {
+fn a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not() {
     use crate::block::{BlockCatalog, BlockKey};
     use crate::columns::{ColumnSet, ColumnTerrain, NO_ITEM_CELL_BIT};
     use crate::geom::BlockPos;
@@ -1372,6 +1377,10 @@ fn a_dungeon_wall_reaches_the_client_with_the_no_item_bit_and_a_leaf_does_not() 
     let wall = sent([x0, dungeon.floor() + 2, z0]);
     assert_eq!((wall.kind, wall.data & 0x00FF_FFFF), (23, 0x70_8090));
     assert!(marked(wall));
+    // Its grass floor, under the boss's spot, stays grass, with the bit too.
+    let (_, [bx, by, bz]) = dungeon.spots()[0];
+    let floor = sent([bx, by - 1, bz]);
+    assert_eq!((floor.kind, marked(floor)), (2, true));
     // A tree's kind-21 trunk is clear, its glass marked.
     let [x, y, z] = g
         .decorations_in([-1_200, -1_200], [1_200, 1_200])
@@ -1383,4 +1392,82 @@ fn a_dungeon_wall_reaches_the_client_with_the_no_item_bit_and_a_leaf_does_not() 
     assert_eq!((leaf.kind, marked(leaf)), (21, false));
     let glass = sent([x, y + 5, z]);
     assert_eq!((glass.kind, marked(glass)), (18, true));
+}
+
+#[test]
+fn a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot() {
+    let data = crate::data::Data::builtin();
+    let g = decorated(0, 31)
+        .with_dungeons(made_up_kits())
+        .with_lots(data);
+    let plots = g.plots();
+    let zone = |plot: &PlotSpec| {
+        let zone = g.zone_at(plot.origin[0] + 8, plot.origin[1] + 8).unwrap();
+        &g.recipe().zones[zone]
+    };
+    let start: Vec<&PlotSpec> = plots
+        .iter()
+        .filter(|p| zone(p).role == ZoneRole::Start)
+        .collect();
+    assert!(start.len() >= 10, "{} of {}", start.len(), plots.len());
+    assert!(plots.len() > start.len(), "the biomes hold lots too");
+    let lots: std::collections::BTreeSet<[i32; 2]> = plots.iter().map(|p| p.origin).collect();
+    for plot in &plots {
+        let [x, z] = plot.origin;
+        let beside = [[x - 16, z], [x + 16, z], [x, z - 16], [x, z + 16]];
+        assert!(
+            !beside.iter().any(|n| lots.contains(n)),
+            "{plot:?} shares an edge"
+        );
+        assert!(plot.floor > SEA_LEVEL + 2 && plot.facing < 4, "{plot:?}");
+        // None in a zone without a share, as the sea ring.
+        let zone = zone(plot);
+        assert!(
+            zone.role == ZoneRole::Start || data.lots(zone.biome) > 0.0,
+            "{plot:?} in {:?}",
+            zone.biome
+        );
+    }
+    // Under the floor the base, 51 deep; over it air where no tree reaches, and no tree stands
+    // in it; the plot's lot.
+    let reaching = |plot: &PlotSpec| {
+        let [x0, z0] = plot.origin;
+        g.decorations_in(plot.origin, [x0 + 15, z0 + 15])
+    };
+    for plot in start.iter().take(3) {
+        let [x0, z0] = plot.origin;
+        let inside = |x: i32, z: i32| (x0..x0 + 16).contains(&x) && (z0..z0 + 16).contains(&z);
+        assert!(
+            reaching(plot)
+                .iter()
+                .all(|tree| !inside(tree.origin[0], tree.origin[2]))
+        );
+        let column = g.column(plot.origin).unwrap();
+        for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+            let cell = |y: i32| column.cell(x, y as usize, z).unwrap();
+            for y in plot.floor - LOT_DEPTH..plot.floor {
+                assert_eq!(cell(y), LOT_BASE, "{plot:?} ({x}, {y}, {z})");
+            }
+            assert_ne!(cell(plot.floor - LOT_DEPTH - 1).kind, LOT_BASE.kind);
+            let (wx, wz) = (x0 + x as i32, z0 + z as i32);
+            assert_eq!(g.cell(wx, plot.floor - 1, wz), LOT_BASE);
+            if g.decorations_in([wx, wz], [wx, wz]).is_empty() {
+                assert!((plot.floor..256).all(|y| cell(y).kind == 0), "{plot:?}");
+                assert_eq!(g.top_solid(wx, wz), plot.floor - 1);
+            }
+        }
+    }
+    // A tree beside a lot reaches over it.
+    let reached = plots
+        .iter()
+        .find(|plot| !reaching(plot).is_empty())
+        .unwrap();
+    let column = g.column(reached.origin).unwrap();
+    let over = |(x, z): (usize, usize)| {
+        (reached.floor..256).any(|y| column.cell(x, y as usize, z).unwrap().kind == 21)
+    };
+    assert!((0..16).flat_map(|x| (0..16).map(move |z| (x, z))).any(over));
+    // The lots name the ground's profile, and a ground without them stays as it was.
+    assert!(g.profile().contains(" lots="));
+    assert!(!decorated(0, 31).profile().contains(" lots="));
 }

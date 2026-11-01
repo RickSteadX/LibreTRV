@@ -5,11 +5,13 @@ use std::time::Instant;
 
 use trove_store::{Store, WorldId};
 use trove_world::{
-    BlockPos, CornerstoneGeometry, EntityId, ObjectId, ObjectSpec, ObjectView, RejectReason,
-    SessionId, WorldError, WorldEvent,
+    BlockPos, EntityId, ObjectId, ObjectSpec, ObjectView, RejectReason, SessionId, WorldError,
+    WorldEvent,
 };
 
-use crate::common::{BLUE, Harness, SURFACE, admin, joined_entity, recipients, server, to};
+use crate::common::{
+    BLUE, EAST, Harness, SURFACE, WEST, admin, joined_entity, plot_at, recipients, server, to,
+};
 
 const STATION: &str = "placeable/crafting/forge_interactive";
 const DECO: &str = "placeable/deco/plant";
@@ -57,7 +59,7 @@ fn audit_actions(store: &mut Store) -> Vec<(String, Option<String>)> {
 
 #[test]
 fn a_placed_object_reaches_every_player_and_occupies_its_cell() {
-    let mut t = Harness::new();
+    let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
     let bob_entity = joined_entity(&t.join(2, bob), 2);
@@ -109,7 +111,7 @@ fn a_placed_object_reaches_every_player_and_occupies_its_cell() {
         reason(place(&mut t, 1, DECO, BlockPos::new(41, SURFACE, 40), 0)),
         RejectReason::Occupied
     );
-    // The guard as for a block: the protected centre, the bounds, another's cornerstone.
+    // The guard as for a block: the protected centre, the bounds, another's plot.
     assert!(matches!(
         reason(place(&mut t, 1, DECO, spot(0, 0), 0)),
         RejectReason::Protected(_)
@@ -118,15 +120,11 @@ fn a_placed_object_reaches_every_player_and_occupies_its_cell() {
         reason(place(&mut t, 1, DECO, BlockPos::new(100_000, 90, 0), 0)),
         RejectReason::OutOfBounds
     );
-    let anchor = BlockPos::new(-80, SURFACE, -80);
-    t.registry
-        .place_cornerstone(&mut t.store, SessionId(2), anchor)
-        .unwrap();
-    let volume = CornerstoneGeometry::default().volume_at(anchor).unwrap();
-    let inside = BlockPos::new(volume.min()[0], SURFACE + 1, volume.min()[2]);
+    t.place(2, WEST).unwrap();
+    let inside = BlockPos::new(WEST[0], SURFACE + 1, WEST[1]);
     assert_eq!(
         reason(place(&mut t, 1, DECO, inside, 0)),
-        RejectReason::ForeignCornerstone(bob)
+        RejectReason::Lot(plot_at(t.hub(), WEST))
     );
     // Paths and rotations that cannot be stored.
     for (path, rotation) in [("", 0), (DECO, 4), ("bad\npath", 0)] {
@@ -217,23 +215,19 @@ fn the_owner_takes_its_object_away_and_an_admin_any() {
 
 #[test]
 fn an_admins_objects_pass_the_guard_and_one_row_audits_them() {
-    let mut t = Harness::new();
+    let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
     t.join(2, bob);
-    let anchor = BlockPos::new(60, SURFACE, 60);
-    t.registry
-        .place_cornerstone(&mut t.store, SessionId(2), anchor)
-        .unwrap();
-    let volume = CornerstoneGeometry::default().volume_at(anchor).unwrap();
-    let in_cornerstone = BlockPos::new(volume.min()[0], SURFACE + 1, volume.min()[2]);
+    t.place(2, EAST).unwrap();
+    let in_cornerstone = BlockPos::new(EAST[0], SURFACE + 1, EAST[1]);
     t.edit(1, spot(100, 101), BLUE).unwrap();
 
     let specs = [
         spec(DECO, spot(100, 100), 3),    // placed
         spec(STATION, spot(100, 100), 0), // the same cell again
         spec(DECO, spot(0, 0), 0),        // the protected centre
-        spec(DECO, in_cornerstone, 0),    // any cornerstone
+        spec(DECO, in_cornerstone, 0),    // any plot's column
         spec(DECO, spot(100, 101), 0),    // a block there
         spec(STATION, spot(102, 100), 1), // placed
         spec(DECO, spot(104, 100), 7),    // a rotation out of range

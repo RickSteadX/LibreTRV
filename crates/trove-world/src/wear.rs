@@ -40,6 +40,9 @@ pub struct BlockTool {
     /// What one hit does (troved: the client's amount from the hitter's stat 14, mining.md section
     /// 1.1, 100 at troved's base stats). A hit of 0 does nothing.
     pub damage: u32,
+    /// The hit's damage type (`DamageParameters` f11), which a plot's policy reads
+    /// ([`crate::EditCause::Damage`]; troved: the block tool's 3, FACT, mining.md).
+    pub damage_type: i64,
 }
 
 /// One damaged block.

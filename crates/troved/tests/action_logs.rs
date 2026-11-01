@@ -67,7 +67,11 @@ async fn unknown_events_are_logged_by_their_kinds_and_no_value_is_logged() {
         )
         .init();
 
-    let harness = Harness::start().await;
+    let harness = Harness::start_with(Options {
+        world_content: Some(conveyance(PATH_MARKER)),
+        ..Options::default()
+    })
+    .await;
     let glyph = 900_000_000_000_351;
     harness.allow_and_skip(glyph, "Logger").await;
     let mut player = enter(&harness, glyph, "logger@example.invalid", 51).await;

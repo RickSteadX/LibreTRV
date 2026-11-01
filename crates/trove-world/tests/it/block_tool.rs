@@ -36,6 +36,7 @@ use crate::common::*;
 const TOOL: BlockTool = BlockTool {
     power: 300,
     damage: 100,
+    damage_type: 3,
 };
 
 /// Stone in the entry's column (32, 32), at the ground's top.
@@ -312,6 +313,7 @@ fn blast_harness() -> Harness {
         spawn_type: 0,
         rank: 0,
         place: "Basic".into(),
+        random: None,
         prefabs: vec![blast.path.clone()],
         stats: Vec::new(),
         field_14: Vec::new(),
@@ -429,7 +431,11 @@ fn an_explosion_wears_its_spheres_cells_by_the_exes_falloff_in_f32_with_the_tabl
         };
         expected.extend([1, 2].map(|session| Outgoing::new(SessionId(session), damaged.clone())));
         if damage >= left(pos) {
-            let tool = BlockTool { power: 500, damage };
+            let tool = BlockTool {
+                power: 500,
+                damage,
+                damage_type: -1,
+            };
             let worn = WorldEvent::BlockWornOut { pos, tool };
             expected.push(Outgoing::new(SessionId(1), worn));
         }
@@ -669,6 +675,7 @@ fn an_ore_wears_out_at_its_model_s_maximum_and_a_basic_attack_does_not_touch_it(
     let basic = BlockTool {
         power: 100,
         damage: 12,
+        damage_type: 0,
     };
     let hits = t
         .registry
@@ -680,6 +687,7 @@ fn an_ore_wears_out_at_its_model_s_maximum_and_a_basic_attack_does_not_touch_it(
     let smash = BlockTool {
         power: 200,
         damage: 10,
+        damage_type: 0,
     };
     for hit in 1..=8 {
         let hits = t

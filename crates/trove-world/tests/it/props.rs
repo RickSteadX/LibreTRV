@@ -4,34 +4,47 @@
 use proptest::prelude::*;
 use trove_store::{Aabb, Store};
 use trove_world::{
-    Block, BlockPos, CornerstoneGeometry, CornerstoneRejection, InstanceSetup, Position, Registry,
-    RejectReason, Rotation, SessionId, WorldError, WorldFactory, WorldSpec,
+    Block, BlockPos, COLUMN_HEIGHT, CornerstoneRejection, InstanceSetup, PlotSpec, Position,
+    Registry, RejectReason, Rotation, SessionId, WorldError, WorldFactory, WorldSpec,
+    column_origin,
 };
 
 use crate::common::{GLASS, Harness, RED, admin, content, ids, options};
 
-/// A hub spanning the whole `i32` range, without a protected centre, with small cornerstones.
-fn full_range_factory() -> Box<dyn WorldFactory> {
+/// A hub spanning the whole `i32` range, without a protected centre, with the plots `plots`.
+fn full_range_factory(plots: Vec<PlotSpec>) -> Box<dyn WorldFactory> {
     let content = content();
     let flat = crate::common::flat_worlds(&content.blocks);
     Box::new(
         move |spec: &WorldSpec<'_>| -> Result<InstanceSetup, WorldError> {
             let mut setup = WorldFactory::setup(&flat, spec)?;
             setup.config.bounds = Aabb::new([i32::MIN; 3], [i32::MAX; 3]).unwrap();
-            setup.config.cornerstones =
-                Some(CornerstoneGeometry::new([4, 4, 4], [1, 1, 1]).unwrap());
+            setup.config.plots = plots.clone();
             setup.initial_protection.clear();
             Ok(setup)
         },
     )
 }
 
-fn full_range() -> Harness {
+fn full_range(plots: Vec<PlotSpec>) -> Harness {
     Harness::with_factory(
         Store::open_in_memory().unwrap(),
         content(),
-        full_range_factory(),
+        full_range_factory(plots),
     )
+}
+
+/// The plot on the column `dx` columns east of `pos`, its floor at `pos`, if that column exists.
+fn plot_by(pos: BlockPos, dx: i64) -> Vec<PlotSpec> {
+    let Some(at) = pos.offset(dx * 16, 0, 0) else {
+        return Vec::new();
+    };
+    let (origin, floor, facing) = (column_origin(at.x, at.z), at.y, 0);
+    vec![PlotSpec {
+        origin,
+        floor,
+        facing,
+    }]
 }
 
 fn coordinate() -> impl Strategy<Value = i32> {
@@ -58,17 +71,10 @@ proptest! {
         offset in [-1i64..=1, -1i64..=1, -1i64..=1],
         at_max in [any::<bool>(), any::<bool>(), any::<bool>()],
     ) {
-        let mut t = full_range();
-        let alice = t.account("Alice");
-        t.join(1, alice);
         let max = [0, 1, 2].map(|axis| {
             (i64::from(min[axis]) + i64::from(span[axis])).min(i64::from(i32::MAX)) as i32
         });
         let bounds = Aabb::new(min, max).unwrap();
-        let area = t
-            .registry
-            .admin_protect(&mut t.store, admin(), t.hub, bounds, None)
-            .unwrap();
         let mut point = [0i64; 3];
         for axis in 0..3 {
             let face = if at_max[axis] { max[axis] } else { min[axis] };
@@ -77,6 +83,14 @@ proptest! {
         let Some(pos) = BlockPos::from_i64(point[0], point[1], point[2]) else {
             return Ok(());
         };
+        let beside = plot_by(pos, 1);
+        let mut t = full_range(beside.clone());
+        let alice = t.account("Alice");
+        t.join(1, alice);
+        let area = t
+            .registry
+            .admin_protect(&mut t.store, admin(), t.hub, bounds, None)
+            .unwrap();
         let before = t.hub().block_at(pos);
         let result = t.edit(1, pos, if before == RED { GLASS } else { RED });
         if pos.is_in(&bounds) {
@@ -91,19 +105,23 @@ proptest! {
         } else {
             prop_assert!(result.is_ok(), "{} should be editable: {:?}", pos, result);
         }
-        // A cornerstone anchored there is refused iff its volume touches the area.
-        let geometry = CornerstoneGeometry::new([4, 4, 4], [1, 1, 1]).unwrap();
-        let placed = t.registry.place_cornerstone(&mut t.store, SessionId(1), pos);
-        match geometry.volume_at(pos) {
-            None => prop_assert!(matches!(
-                placed,
-                Err(WorldError::Cornerstone(CornerstoneRejection::OutOfBounds))
-            )),
-            Some(volume) if volume.intersects(&bounds) => prop_assert!(matches!(
-                placed,
-                Err(WorldError::Cornerstone(CornerstoneRejection::Protected(id))) if id == area
-            )),
-            Some(_) => prop_assert!(placed.is_ok(), "{:?}", placed),
+        // A cornerstone on the plot beside it is refused iff its band touches the area; a plot
+        // whose band leaves the range or whose floor lies off its column never loads.
+        let plot = t.hub().plots().next();
+        let on_column = |spec: &&PlotSpec| (0..COLUMN_HEIGHT).contains(&spec.floor);
+        match (beside.first().filter(on_column).and_then(PlotSpec::band), plot) {
+            (Some(band), Some(plot)) => {
+                let placed = t.registry.claim_plot(&mut t.store, SessionId(1), plot.id, std::time::Instant::now());
+                if band.intersects(&bounds) {
+                    prop_assert!(matches!(
+                        placed,
+                        Err(WorldError::Cornerstone(CornerstoneRejection::Protected(id))) if id == area
+                    ));
+                } else {
+                    prop_assert!(placed.is_ok(), "{:?}", placed);
+                }
+            }
+            (band, plot) => prop_assert!(band.is_none() && plot.is_none()),
         }
     }
 
@@ -118,16 +136,21 @@ proptest! {
         fy in any::<f32>(),
         fz in any::<f32>(),
     ) {
-        let mut t = full_range();
+        let pos = BlockPos::new(x, y, z);
+        let mut t = full_range(plot_by(pos, 0));
         let alice = t.account("Alice");
         t.join(1, alice);
-        let pos = BlockPos::new(x, y, z);
+        let plot = t.hub().plots().next();
+        if let Some(plot) = plot {
+            let now = std::time::Instant::now();
+            t.registry.claim_plot(&mut t.store, SessionId(1), plot.id, now).unwrap();
+            t.registry.tick(now + crate::common::RAISED);
+        }
         t.edit(1, pos, RED).unwrap();
         prop_assert_eq!(t.hub().block_at(pos), RED);
         let geometry = t.hub().config().chunk;
         let (chunk, index) = geometry.locate(pos);
         prop_assert_eq!(t.hub().chunk_blocks(chunk)[index as usize], RED);
-        let _ = t.registry.place_cornerstone(&mut t.store, SessionId(1), pos);
         let _ = t.edit(1, pos.offset(1, 1, 1).unwrap_or(pos), Block::Air);
         let moved = t.registry.move_player(SessionId(1), Position::new(fx, fy, fz), Rotation::new(fx, fy), [0.0; 3]);
         if !(fx.is_finite() && fy.is_finite() && fz.is_finite()) {
@@ -139,7 +162,7 @@ proptest! {
 
 #[test]
 fn edits_at_the_corners_of_the_coordinate_range_survive_a_reload() {
-    let mut t = full_range();
+    let mut t = full_range(Vec::new());
     let alice = t.account("Alice");
     t.join(1, alice);
     let corners: Vec<BlockPos> = (0..8)
@@ -165,7 +188,7 @@ fn edits_at_the_corners_of_the_coordinate_range_survive_a_reload() {
     assert_eq!(t.store.chunk_edits().load_all(t.hub).unwrap().len(), 8);
 
     let content = content();
-    let mut registry = Registry::new(content, full_range_factory(), options(), ids());
+    let mut registry = Registry::new(content, full_range_factory(Vec::new()), options(), ids());
     let hub = registry.ensure_hub(&mut t.store).unwrap();
     let instance = registry.instance(hub).unwrap();
     for pos in corners {

@@ -64,7 +64,8 @@
 //! What this server never does: send `WORLD_XC_CHALLENGE` (docs/03 §2.5), invent a type id the
 //! schema does not have. Known gaps, documented instead of filled:
 //!
-//! - **Cornerstones have no wire binding.** trove-world handles them, reachable through
+//! - **Cornerstones have their plots and the claim on the wire** (the `cornerstones` module).
+//!   The rest, the slots and saving, is trove-world's, reachable through
 //!   [`crate::world::ops::WorldOps`] (docs/flows.md section 8).
 //! - **Entities come from troved's builder.** The own player's `WORLD_LOCAL_PLAYER_LOADED` field
 //!   2 and the other players' entities are built by troved (`crate::world::content::PlayerBuilder`)
@@ -72,16 +73,19 @@
 //!
 //! The builders are grouped by connection phase: the AS (the `auth` module), the world login
 //! (`world_login`), the world data (`world_data`), the map-data connection (`mapdata`), entities
-//! and their updates (`entities`), a player's containers (`inventory`), net events (`events`), the
-//! forms of class abilities (`abilities`) and the store (`store`). Every one of them is
-//! re-exported here. How troved's own clients (the puppets) and its tests read the messages
-//! these builders make is [`crate::reading`], this module's counterpart.
+//! and their updates (`entities`), the plots (`cornerstones`), a player's containers
+//! (`inventory`), net events (`events`), the forms of class abilities (`abilities`), the store
+//! (`store`) and a player's craft (`crafting`). Every one of them is re-exported here. How
+//! troved's own clients (the puppets) and its tests read the messages these builders make is
+//! [`crate::reading`], this module's counterpart.
 
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, ParseLimits, RawMessage};
 
 mod abilities;
 mod auth;
+mod cornerstones;
+mod crafting;
 mod entities;
 mod events;
 mod inventory;
@@ -110,24 +114,35 @@ pub use auth::{
     keepalive, login_notices, logout_reason, net_nm, player_line, system_line, world_address,
     world_channel_name, world_info, world_kind_number,
 };
+pub use cornerstones::{
+    CORNERSTONES_COMPONENT, HeldCornerstones, PLOT_COMPONENT, PLOT_PREFAB, PlotInfo,
+    SIGN_COMPONENT, SlotAnswer, chunk_lit, claim_effects, cornerstones_body, owner_damage,
+    owner_update, plot_damage, plot_spawn, plot_update, ready_lights, slot_answer,
+};
+pub use crafting::{
+    CRAFTING_COMPLETE, CRAFTING_COMPONENT, CraftingChange, crafting_body, crafting_complete,
+    crafting_update, recipe_learnt, recipe_unlock_fail,
+};
 pub(crate) use entities::walk_slow;
 pub use entities::{
     ACTIVATION_DELAY, ALLY_TAG, BulletSpawn, CLASS_COMPONENT, COLLISION_MASK, CONVEYANCE_COMPONENT,
     CONVEYANCE_HIDE_REASON, DEAD_COLLISION_MASK, DEAD_HIDE_MASK, EQUIPMENT_COMPONENT,
     HEALTH_COMPONENT, MOB_MOTION_COMPONENT, MOB_TEAM, MobState, ON_FOOT, QUICK_SLOT_COMPONENT,
-    RESPAWN_GROUND_KIND, TRANSFORM_COMPONENT, WINGS_KIND, WINGS_SLOT, alive_update,
-    ally_activation, ally_pace, ally_spawn, build_mode_update, bullet_spawn_of, cell_origin,
-    conveyance_component, conveyance_kind, conveyance_update, death_update, entity_update,
-    ground_update, health_component, health_update, hide_mask_component, hide_mask_update,
-    input_update, locomotion_state, mob_cast, mob_locomotion, mob_motion_component, mob_pace,
-    mob_position, mob_state, mob_transform_component, object_activation, object_despawn,
-    object_spawn, placed_object_position, placed_object_spawn, placed_object_yaw,
-    player_full_data_of, player_removed, prop_spawn, respawn_gate_closed, respawn_gate_open,
+    RESPAWN_GROUND_KIND, TRANSFORM_COMPONENT, TURRET_IDLE, TURRET_SHOOT, WINGS_KIND, WINGS_SLOT,
+    alive_update, ally_activation, ally_pace, ally_spawn, build_mode_update, bullet_spawn_of,
+    cell_origin, conveyance_body, conveyance_component, conveyance_kind, conveyance_update,
+    death_update, entity_update, facing_update, ground_update, health_component, health_update,
+    hide_mask_component, hide_mask_update, input_update, locomotion_state, minion_target, mob_cast,
+    mob_locomotion, mob_motion_component, mob_pace, mob_position, mob_state,
+    mob_transform_component, object_activation, object_despawn, object_spawn,
+    placed_object_position, placed_object_spawn, placed_object_yaw, player_full_data_of,
+    player_removed, prop_spawn, respawn_gate_closed, respawn_gate_open, scale_update,
     slot_hide_component, slot_hide_update, transform_component, transform_update, yaw_quaternion,
     zlib_unfinished,
 };
+pub use events::aim_direction;
 pub use events::{
-    COMBAT_TEXT_COMPONENT_ID, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
+    COMBAT_TEXT_COMPONENT_ID, CombatText, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
     HEALTH_COMPONENT_ID, HitKind, MASTERY_NO_SOURCE, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
     ally_motion, apply_level_up_effects, begin_interaction, cancel_fishing, cancel_interaction,
     class_switch_reply, confirm_event, cooldown_complete, damage_received, end_interaction,
@@ -158,8 +173,8 @@ pub use stats::{
 };
 pub use store::{
     ABILITY_BAR_COMPONENT, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID, STORE_COMPONENT_ID,
-    class_grant_reply, grant_complete, payment_methods, product_book_response, purchase_update,
-    store_event,
+    class_grant_reply, grant_complete, item_rpc_reply, payment_methods, product_book_response,
+    purchase_update, store_event,
 };
 pub use travel::{
     TRANSFER_KIND, WORLD_ACCESS_DENIED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,

@@ -48,6 +48,15 @@ pub struct ObjectView {
     pub entity: Option<EntityId>,
 }
 
+impl ObjectView {
+    /// Whether it is a fixture of a cornerstone (crate::cornerstone), which the store does not
+    /// hold: its id is then the negative of its entity id.
+    #[must_use]
+    pub fn is_fixture(&self) -> bool {
+        self.id.0 < 0
+    }
+}
+
 impl From<PlacedObject> for ObjectView {
     fn from(object: PlacedObject) -> Self {
         let [x, y, z] = object.pos;
@@ -138,6 +147,16 @@ impl ObjectCatalog {
     /// The object the held item at `path` places (ASCII case ignored), if it places one.
     pub fn item(&self, path: &str) -> Option<&ObjectItem> {
         self.by_item.get(&path.to_ascii_lowercase())
+    }
+
+    /// The item that places the object prefab `spawn` (ASCII case ignored), the first by its path
+    /// when several do: [`ObjectCatalog::item`] the other way round, for a fixture that names no
+    /// item ([`crate::cornerstone_file`]).
+    pub fn placing(&self, spawn: &str) -> Option<&ObjectItem> {
+        self.by_item
+            .values()
+            .filter(|item| item.spawn.eq_ignore_ascii_case(spawn))
+            .min_by(|a, b| a.item.cmp(&b.item))
     }
 
     /// The object prefab `path` names (ASCII case ignored) as the install spells it, when some

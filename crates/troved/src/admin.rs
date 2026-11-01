@@ -30,6 +30,10 @@
 //! sees its class's experience and level, or its Trove mastery, change as the official server
 //! shows them, an account in no world has them stored; each is audited after it.
 //!
+//! `cornerstone.import` reads the text of a `troveps-cornerstone/1` file the caller sends and
+//! saves it as a new revision of an account's slot through trove-world's registry, which refuses
+//! while that slot's cornerstone stands in a world ([`trove_world::Registry::import_cornerstone`]).
+//!
 //! The puppet methods (`puppet.add`, `puppet.list`, `puppet.status`, `puppet.act`,
 //! `puppet.remove`) go to [`crate::world::puppets::Puppets`]. Puppets live in memory, so the audit
 //! row of a change to one is written after the change, not in its transaction; they are logged by
@@ -43,11 +47,11 @@ use serde_json::Value;
 use tracing::{error, info};
 use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
-    CollectionKindHeld, CollectionListReport, CollectionReport, HeldItem, ImportStatus,
-    InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress, MasteryReport,
-    MessageCount, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus,
-    SessionInfo, TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport,
-    WorldSummary,
+    CollectionKindHeld, CollectionListReport, CollectionReport, CornerstoneImported, HeldItem,
+    ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress,
+    MasteryReport, MessageCount, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob,
+    ServerStatus, SessionInfo, TableChanges, WorldProtectionReport, WorldPvpReport,
+    WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{
@@ -59,6 +63,7 @@ use trove_store::{
     Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ErrorClass, ImportState,
     ProfileTable, Store, StoreError, World, WorldId, WorldKind,
 };
+use trove_world::cornerstone_file::{CornerstoneFile, FORMAT as CORNERSTONE_FORMAT};
 use trove_world::finder::ItemKind;
 use trove_world::inventory::{ContainerKind, InventoryRefusal};
 use trove_world::progress::{Progress, ProgressChange};
@@ -190,7 +195,8 @@ impl Backend {
         to_result(&report)
     }
 
-    /// `collection.grant` (`grant`) or `collection.remove` ([`WorldHost::change_collections`]).
+    /// `collection.grant` (`grant`) or `collection.remove` ([`WorldHost::change_collections`];
+    /// of recipes, a prefab under `recipes/` or the kind, [`WorldHost::change_recipes`]).
     async fn change_collections(
         &self,
         actor: Actor,
@@ -199,18 +205,31 @@ impl Backend {
     ) -> Result<Value, AdminError> {
         let id = self.account_id(params.account).await?;
         let key = params.prefab.map(|prefab| prefab.as_str().to_owned());
+        let recipes = match params.kind {
+            Some(kind) => kind == CollectionKindName::Recipe,
+            None => key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("recipes/")),
+        };
         let kind = params.kind.map(CollectionKindName::kind);
         let report = self
             .world(move |store, host| {
                 let account = existing(store, id)?;
-                let keys = host
-                    .collectables_named(key.as_deref(), kind)
-                    .ok_or_else(|| {
-                        JobError::Refused(
-                            "troved gives no such collectable, or none of that kind".into(),
-                        )
-                    })?;
-                let made = host.change_collections(store, actor, id, &keys, grant)?;
+                let made = if recipes {
+                    let keys = host
+                        .recipes_named(key.as_deref())
+                        .map_err(JobError::Refused)?;
+                    host.change_recipes(store, actor, id, &keys, grant)?
+                } else {
+                    let keys = host
+                        .collectables_named(key.as_deref(), kind)
+                        .ok_or_else(|| {
+                            JobError::Refused(
+                                "troved gives no such collectable, or none of that kind".into(),
+                            )
+                        })?;
+                    host.change_collections(store, actor, id, &keys, grant)?
+                };
                 Ok(CollectionReport {
                     account: label(&account),
                     online: made.online,
@@ -1481,7 +1500,7 @@ impl Backend {
                     .world(move |store, host| {
                         let account = existing(store, id)?;
                         let held = host.collections_of(store, id, kind)?;
-                        Ok(CollectionListReport {
+                        let mut report = CollectionListReport {
                             account: label(&account),
                             online: held.online,
                             power_rank: held.power_rank,
@@ -1498,10 +1517,24 @@ impl Backend {
                                             .filter(|(_, owned)| !owned)
                                             .map(|(key, _)| key)
                                             .collect(),
+                                        unlocked: Vec::new(),
                                     })
                                 })
                                 .collect(),
-                        })
+                        };
+                        let recipes = host.recipes_of(store, id);
+                        let recipe = CollectionKindName::Recipe;
+                        if params.kind.is_none_or(|kind| kind == recipe) && recipes.total > 0 {
+                            let held = CollectionKindHeld {
+                                kind: recipe,
+                                owned: recipes.known,
+                                total: recipes.total,
+                                missing: Vec::new(),
+                                unlocked: recipes.unlocked,
+                            };
+                            report.kinds.insert(0, held);
+                        }
+                        Ok(report)
                     })
                     .await?;
                 to_result(&report)
@@ -1650,7 +1683,45 @@ impl Backend {
                     mobs: u32::try_from(found.objects).unwrap_or(u32::MAX),
                 })
             }
+            Request::CornerstoneImport(params) => self.import_cornerstone(actor, params).await,
         }
+    }
+
+    /// `cornerstone.import`: the file's text read and checked here, its build made in the
+    /// install's terms, then saved as a new revision of the slot (`Registry::import_cornerstone`,
+    /// which refuses while that slot's cornerstone stands), audited with the file's name.
+    async fn import_cornerstone(
+        &self,
+        actor: Actor,
+        params: trove_admin::CornerstoneImportParams,
+    ) -> Result<Value, AdminError> {
+        let id = self.account_id(params.account).await?;
+        let file = CornerstoneFile::read(&params.text).map_err(|error| {
+            AdminError::invalid_params(format!("not a {CORNERSTONE_FORMAT} file: {error}"))
+        })?;
+        let report = self
+            .world(move |store, host| {
+                let account = existing(store, id)?;
+                let build = file
+                    .build(host.registry().content())
+                    .map_err(|error| JobError::Refused(error.to_string()))?;
+                let note = format!("from {}", params.name);
+                let (slot, revision) =
+                    host.import_cornerstone(store, actor, id, params.slot, &build, &note)?;
+                let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                Ok(CornerstoneImported {
+                    account: label(&account),
+                    slot,
+                    revision,
+                    cells: count(build.voxels.len()),
+                    stand_ins: count(build.stand_ins),
+                    farthest_colour: build.farthest_colour.round() as u32,
+                    fixtures: count(build.fixtures.len()),
+                    items_found: count(build.items_found),
+                })
+            })
+            .await?;
+        to_result(&report)
     }
 
     /// The local id and label of the existing account `account` names.

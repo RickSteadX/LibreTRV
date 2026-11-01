@@ -1780,6 +1780,335 @@ fn set_health(message: &RawMessage) -> Option<(u64, i64)> {
     Some((event.entity_id, health))
 }
 
+#[test]
+fn a_heal_shows_the_targets_health_to_everyone_and_its_number_of_kind_5_to_its_healer() {
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    // Made-up values: Alice heals Bob's entity 42 by 59.6 to 640.4.
+    let healed = WorldEvent::Healed {
+        target: EntityId(42),
+        healer: EntityId(41),
+        amount: 59.6,
+        health_after: 640.4,
+    };
+    let encode = |to| {
+        f.host
+            .encode(&healed, SessionId(to), &Default::default(), None)
+    };
+    let (own, seen) = (encode(1), encode(2));
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].1, Via::World(Delivery::Reliable));
+    assert_eq!(names(&own[0].0), ["SetHealthLocal", "QueueCombatText"]);
+    assert_eq!(set_health(&own[0].0[0]), Some((42, 640)));
+    let text = wire::WorldNetEvent::from_raw(&own[0].0[1]).unwrap();
+    assert_eq!(text.entity_id, 41);
+    assert_eq!(
+        net_event::parse_params(&text.params.bytes).unwrap(),
+        [
+            Param::Int64(41),
+            Param::Int64(42),
+            Param::Int64(60),
+            Param::Int(5)
+        ]
+    );
+    assert_eq!(seen.len(), 1);
+    assert_eq!(names(&seen[0].0), ["SetHealthLocal"]);
+}
+
+/// The components of an update's or a spawn's run, each with its fields by section.
+fn forms(run: &[u8]) -> Vec<(u64, Vec<(usize, u64)>)> {
+    let update = trove_entity::UpdateView::parse(run).unwrap();
+    let fields = |view: &trove_entity::ComponentView<'_>| {
+        (0..view.sections().len())
+            .flat_map(|section| view.fields(section).into_iter().map(move |f| (section, f)))
+            .collect()
+    };
+    update
+        .components()
+        .iter()
+        .map(|view| (view.wire(), fields(view)))
+        .collect()
+}
+
+#[test]
+fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_forms() {
+    use trove_world::ability_entities::{InheritedStats, MinionView};
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    // Made-up values: Alice's turret 900 with its slot's ability 902, two stats of hers.
+    let birth = WorldEvent::MinionSpawned(MinionView {
+        entity: EntityId(900),
+        prefab: "abilities/test/plant".into(),
+        skeleton: None,
+        position: [1.5, 32.001, 2.25],
+        yaw: Some(0.5),
+        owner: EntityId(41),
+        team: 1,
+        home: [1, 32, 2],
+        brain: "turret".into(),
+        item: Some((EntityId(902), "abilities/test/plant_shoot".into())),
+        slots: 16,
+        stats: Some(InheritedStats {
+            values: Box::new([3.0; trove_world::stats::STAT_COUNT]),
+            listed: vec![1, 25],
+            whole: false,
+        }),
+        start: Instant::now(),
+    });
+    let encode = |event: &WorldEvent| {
+        let mut frames = f
+            .host
+            .encode(event, SessionId(1), &Default::default(), None);
+        assert_eq!(frames.len(), 1);
+        let (mut frame, via) = frames.remove(0);
+        assert_eq!((frame.len(), via), (1, Via::World(Delivery::Reliable)));
+        frame.remove(0)
+    };
+    // A form-A spawn without fields 6 and 7, its overrides those of the official plants, in their
+    // order: 0x2E, the gatling's 0x16, 0x56, 0x0C, 0x0E, 0x50, 0xDE, 0x162 and 0x76.
+    let spawn = encode(&birth);
+    assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
+    assert!(spawn.field(6).is_none() && spawn.field(7).is_none());
+    let run = spawn.field(1).unwrap().value.as_bytes().unwrap();
+    let expected: [(u64, &[(usize, u64)]); 9] = [
+        (0x2E, &[(0, 0), (0, 6)]),
+        (0x16, &[(0, 0)]),
+        (0x56, &[(0, 10), (0, 15), (0, 26)]),
+        (0x0C, &[(0, 0), (0, 1)]),
+        (0x0E, &[(0, 0)]),
+        (0x50, &[(0, 3)]),
+        (0xDE, &[(0, 1)]),
+        (0x162, &[(0, 5)]),
+        (0x76, &[(1, 0)]),
+    ];
+    let expected: Vec<(u64, Vec<(usize, u64)>)> = expected
+        .iter()
+        .map(|(wire, fields)| (*wire, fields.to_vec()))
+        .collect();
+    assert_eq!(forms(run), expected);
+    // Its activation: the mobs' without 0x0E.
+    let activation = encode(&WorldEvent::MinionActivated {
+        minion: EntityId(900),
+    });
+    let run = activation.field(1).unwrap().value.as_bytes().unwrap();
+    let wires: Vec<u64> = forms(run).into_iter().map(|(wire, _)| wire).collect();
+    assert_eq!(wires, [0x58, 0x26, 0x76]);
+    // A growth: its scale, its capsule's radius and height, its box, in one update.
+    let scaled = encode(&WorldEvent::Scaled {
+        entity: EntityId(900),
+        scale: 0.45,
+        capsule: Some([3.0, 6.0]),
+        bounds: Some([1.5; 3]),
+    });
+    let run = scaled.field(1).unwrap().value.as_bytes().unwrap();
+    assert_eq!(
+        forms(run),
+        [
+            (0x2E, vec![(0, 4)]),
+            (0x0A, vec![(0, 4)]),
+            (0x2A, vec![(0, 0)])
+        ]
+    );
+}
+
+#[test]
+fn a_minion_wears_the_parts_its_owners_skin_hangs_on_its_skeleton() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_entity::{Change, Patch, UpdateView, Val};
+    use trove_world::ability_entities::MinionView;
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    // Made-up values: Alice's plant 900 on the flower skeleton the level skin of her class (the
+    // adventurer) dresses, as the gatling's prefab hangs no parts of its own on its skeleton.
+    let born = |skeleton: &str| {
+        WorldEvent::MinionSpawned(MinionView {
+            entity: EntityId(900),
+            prefab: "abilities/test/plant".into(),
+            skeleton: Some(skeleton.to_owned()),
+            position: [1.5, 32.001, 2.25],
+            yaw: None,
+            owner: EntityId(41),
+            team: 1,
+            home: [1, 32, 2],
+            brain: "immobile".into(),
+            item: None,
+            slots: 0,
+            stats: None,
+            start: Instant::now(),
+        })
+    };
+    let run = |event: &WorldEvent, to| {
+        let frames = f
+            .host
+            .encode(event, SessionId(to), &Default::default(), None);
+        let [(frame, _)] = &frames[..] else {
+            panic!("{frames:?}");
+        };
+        frame[0]
+            .field(1)
+            .unwrap()
+            .value
+            .as_bytes()
+            .unwrap()
+            .to_vec()
+    };
+    let part = |piece: &str, point: &str| {
+        let blueprint = format!("C_P_{SYNTHETIC_MARK}_adventurer_{piece}");
+        Val::Obj(
+            trove_entity::Obj::new()
+                .with(0, Val::Str(blueprint))
+                .with(1, Val::Str(point.into())),
+        )
+    };
+    let parts = [part("flower_bot", "AP_bot"), part("flower_top", "AP_top")];
+    let flower = born(&format!("{SYNTHETIC_MARK}_adventurer_flower.skeleton.gr2"));
+    // Its owner and the others see its parts: entries 0 and 1 of the rig's map, and the same
+    // parts in 0x178 f1.
+    for to in [1, 2] {
+        let bytes = run(&flower, to);
+        let update = UpdateView::parse(&bytes).unwrap();
+        let rig = update.component(0x50).unwrap();
+        let Some(Patch { count, entries, .. }) = rig.patch(0, 1) else {
+            panic!("no parts in the rig");
+        };
+        assert_eq!(count, 2);
+        let inserted: Vec<(u64, Val)> = entries
+            .into_iter()
+            .map(|(key, change)| match change {
+                Change::Replace(value) => (key, value),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(inserted, [(0, parts[0].clone()), (1, parts[1].clone())]);
+        assert_eq!(
+            update.component(0x178).unwrap().get(0, 1),
+            Some(Val::List(parts.to_vec()))
+        );
+    }
+    // A skeleton the skin does not dress keeps its prefab's parts: nothing of them is sent.
+    let bytes = run(&born("zq_bulb.skeleton.gr2"), 1);
+    let update = UpdateView::parse(&bytes).unwrap();
+    assert_eq!(update.component(0x50).unwrap().fields(0), [3]);
+    assert!(update.component(0x178).is_none());
+}
+
+#[test]
+fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows_kind_4_to_its_owner()
+ {
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    let encode = |event: &WorldEvent, to| {
+        let frames = f
+            .host
+            .encode(event, SessionId(to), &Default::default(), None);
+        let [(frame, via)] = &frames[..] else {
+            panic!("{frames:?}");
+        };
+        assert_eq!(*via, Via::World(Delivery::Reliable));
+        frame.clone()
+    };
+    let run = |message: &RawMessage| forms(message.field(1).unwrap().value.as_bytes().unwrap());
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    // Made-up values: Alice's turret 900 takes the mob 950, turns to it and uses its slot 0.
+    let (turret, mob) = (EntityId(900), EntityId(950));
+    let target = encode(
+        &WorldEvent::MinionTargeted {
+            minion: turret,
+            target: Some(mob),
+        },
+        1,
+    );
+    assert_eq!(
+        run(&target[0]),
+        [(0x56, vec![(0, 8), (0, 18)]), (0x76, vec![(0, 0)])]
+    );
+    let turn = encode(
+        &WorldEvent::MinionTurned {
+            minion: turret,
+            yaw: 0.5,
+        },
+        1,
+    );
+    assert_eq!(names(&turn), ["SetRotationLocal", update.as_str()]);
+    assert_eq!(run(&turn[1]), [(0x2E, vec![(0, 6)])]);
+    let used = encode(
+        &WorldEvent::MinionUsed {
+            minion: turret,
+            slot: 0,
+        },
+        1,
+    );
+    assert_eq!(names(&used), ["UseItemInSlot"]);
+    // Its bullet's hit: Alice's client gets its number of kind 4 and `OnDamageDealt` on it; Bob's
+    // neither.
+    let hit = WorldEvent::MobHit {
+        mob,
+        attacker: turret,
+        kind: trove_world::HitKind::Shot,
+        health_after: 700.0,
+        died: false,
+        provoked: false,
+        amount: 300.4,
+        critical: false,
+        yaw: 0.0,
+        stopped: None,
+        form: trove_world::HitForm::Direct,
+        owner: Some(EntityId(41)),
+    };
+    let (own, seen) = (encode(&hit, 1), encode(&hit, 2));
+    let shown = [
+        "SetHealthLocal",
+        "DamageReceived",
+        "QueueCombatText",
+        "OnDamageDealt",
+        update.as_str(),
+    ];
+    assert_eq!(names(&own), shown);
+    let text = wire::WorldNetEvent::from_raw(&own[2]).unwrap();
+    assert_eq!(
+        net_event::parse_params(&text.params.bytes).unwrap(),
+        [
+            Param::Int64(900),
+            Param::Int64(950),
+            Param::Int64(300),
+            Param::Int(4)
+        ]
+    );
+    assert_eq!(
+        names(&seen),
+        ["SetHealthLocal", "DamageReceived", update.as_str()]
+    );
+    // A hit of her minion's effect names Alice herself: kind 4 all the same, 3 when critical.
+    let kind = |critical| {
+        let mut through = hit.clone();
+        if let WorldEvent::MobHit {
+            attacker,
+            critical: crit,
+            ..
+        } = &mut through
+        {
+            (*attacker, *crit) = (EntityId(41), critical);
+        }
+        let own = encode(&through, 1);
+        let text = wire::WorldNetEvent::from_raw(&own[2]).unwrap();
+        net_event::parse_params(&text.params.bytes)
+            .unwrap()
+            .into_iter()
+            .nth(3)
+    };
+    assert_eq!(
+        (kind(false), kind(true)),
+        (Some(Param::Int(4)), Some(Param::Int(3)))
+    );
+}
+
 /// A fae spawned beside Alice (session 1, entity 41) and where it stands: the world's first
 /// entity of its own, so its id is [`FIRST_ID`].
 fn fae_beside(f: &mut Fixture, alice: AccountId) -> [f32; 3] {
@@ -1979,6 +2308,727 @@ fn a_collectable_taken_away_empties_its_bar_slot_in_place_and_is_stored() {
     f.join(3, carol, 43);
     let profile = f.host.player_profile(&mut f.store, SessionId(3)).unwrap();
     assert!(profile.unowned.contains(&second));
+}
+
+/// A host whose content has three made-up recipes: two every player knows and one to unlock,
+/// spelled in mixed case as the collection spells some ids.
+fn recipe_fixture() -> Fixture {
+    use trove_content::tables::{Recipe, RecipeBook};
+
+    let recipe = |id: &str, needs_unlock| Recipe {
+        id: id.to_owned(),
+        needs_unlock,
+        ..Recipe::default()
+    };
+    let book = RecipeBook::from_recipes([
+        recipe("recipe_zq_a", false),
+        recipe("recipe_zq_b", false),
+        recipe("recipe_zq_Locked", true),
+    ]);
+    let players = crate::world::content::PlayerBuilder::synthetic().with_recipes(book.defaults());
+    let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let mut content = (*tables::placeholder()).clone();
+    content.recipes = book;
+    Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content))
+}
+
+/// The recipe ids in 0x1BC field 1 of `body`, `None` when it leaves the field out.
+fn known_recipes(body: &[u8]) -> Option<Vec<String>> {
+    use trove_entity::{ComponentView, Val};
+
+    let Val::Obj(recipes) = ComponentView::parse(0x1bc, body).unwrap().get(0, 1)? else {
+        panic!("field 1 is an object");
+    };
+    let Some(Val::List(ids)) = recipes.get(0, 0) else {
+        panic!("its field 0 is a list: {recipes:?}");
+    };
+    let id = |id: &Val| match id {
+        Val::Str(id) => id.clone(),
+        other => panic!("a recipe id: {other:?}"),
+    };
+    Some(ids.iter().map(id).collect())
+}
+
+/// A player knows every default recipe from its entry; an admin's unlock reaches it at once with
+/// its whole list, and a later 0x1BC change leaves the list out.
+#[test]
+fn unlocked_recipes_go_whole_and_only_when_they_change() {
+    use crate::world::content::SYNTHETIC_MARK;
+
+    let mut f = recipe_fixture();
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+    let defaults = ["recipe_zq_a", "recipe_zq_b"];
+    let entry = f.host.entry.collections(&profile).unwrap();
+    assert_eq!(known_recipes(&entry).unwrap(), defaults);
+    // Named in any case; the registry's spelling is kept.
+    let keys = f
+        .host
+        .recipes_named(Some("recipes/RECIPE_ZQ_LOCKED"))
+        .unwrap();
+    let made = f
+        .host
+        .change_recipes(&mut f.store, Actor::server(), alice, &keys, true)
+        .unwrap();
+    assert_eq!(
+        (made.changed, made.online),
+        (vec!["recipe_zq_Locked".into()], true)
+    );
+    let own = drain_frames(&mut to_alice);
+    let components = update_components(&own[0][0]);
+    assert_eq!(components.len(), 1);
+    assert_eq!(
+        known_recipes(&components[0].1).unwrap(),
+        ["recipe_zq_a", "recipe_zq_b", "recipe_zq_Locked"]
+    );
+    // A mount chosen: 0x1BC changes without the recipes.
+    let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    f.host.equip(&mut f.store, SessionId(1), 2, &mount).unwrap();
+    let own = drain_frames(&mut to_alice);
+    let (wire, collections) = update_components(&own[0][0]).pop().unwrap();
+    assert_eq!((wire, known_recipes(&collections)), (0x1bc, None));
+    // Locked again: the list goes whole once more.
+    f.host
+        .change_recipes(&mut f.store, Actor::server(), alice, &keys, false)
+        .unwrap();
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(
+        known_recipes(&update_components(&own[0][0])[0].1).unwrap(),
+        defaults
+    );
+}
+
+/// An account in no world finds its unlock at its next entry; a recipe every player knows, or one
+/// the registry lacks, cannot be unlocked or locked.
+#[test]
+fn an_offline_unlock_waits_for_the_entry_and_a_default_is_refused() {
+    let mut f = recipe_fixture();
+    let bob = f.account("Bob");
+    assert!(f.host.recipes_named(Some("recipes/recipe_zq_a")).is_err());
+    assert!(
+        f.host
+            .recipes_named(Some("recipes/recipe_zq_nope"))
+            .is_err()
+    );
+    let every = f.host.recipes_named(None).unwrap();
+    assert_eq!(every, ["recipe_zq_Locked"]);
+    let made = f
+        .host
+        .change_recipes(&mut f.store, Actor::server(), bob, &every, true)
+        .unwrap();
+    assert!(!made.online);
+    let held = f.host.recipes_of(&mut f.store, bob);
+    assert_eq!((held.known, held.total), (3, 3));
+    f.join(2, bob, 42);
+    let profile = f.host.player_profile(&mut f.store, SessionId(2)).unwrap();
+    assert_eq!(
+        known_recipes(&f.host.entry.collections(&profile).unwrap()).unwrap(),
+        ["recipe_zq_a", "recipe_zq_b", "recipe_zq_Locked"]
+    );
+}
+
+const ZQ_ORE: &str = "item/zq_ore";
+const ZQ_PORTAL: &str = "placeable/zq_portal";
+const ZQ_RING: &str = "item/zq_ring";
+const ZQ_LESSON: &str = "item/zq_lesson";
+
+/// A host whose placeholder station is `station`, with made-up recipes: S1's portal craft under
+/// made-up names, 15 ore for a portal in 3 s; a ring of profession 1's first tier, 2 ore at once;
+/// and, each for 1 ore at once, a lamp (a ring) to unlock, which a lesson item teaches, one
+/// teaching the lamp, one whose claim grants the ice mage, one giving the second synthetic mount
+/// and one a ring and a fish. A recipe learnt gives 2 mastery.
+fn crafting_fixture(station: trove_content::tables::Station) -> Fixture {
+    crafting_fixture_with(station, Vec::new())
+}
+
+/// [`crafting_fixture`] with the recipes `more` too.
+fn crafting_fixture_with(
+    station: trove_content::tables::Station,
+    more: Vec<trove_content::tables::Recipe>,
+) -> Fixture {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_content::tables::{
+        Claim, Claims, Collectable, ItemCatalog, ItemDef, MasteryTable, ProfessionTier,
+        Professions, Recipe, RecipeBook, RecipeItem, StationBook, collection_type,
+        recipe_item_type,
+    };
+
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let row = |prefab: &str, count| RecipeItem {
+        prefab: prefab.into(),
+        count,
+        kind: recipe_item_type::PREFAB,
+        ..RecipeItem::default()
+    };
+    let recipe = |id: &str, input, result, seconds| Recipe {
+        id: id.into(),
+        inputs: vec![row(ZQ_ORE, input)],
+        results: vec![row(result, 1)],
+        seconds,
+        needs_station: true,
+        batch_max: 999,
+        ..Recipe::default()
+    };
+    let grant = |id: &str, result| Recipe {
+        results: vec![result],
+        ..recipe(id, 1, ZQ_RING, 0.0)
+    };
+    let collectable = |kind, key: String| RecipeItem {
+        collectable: Collectable { kind, key },
+        kind: recipe_item_type::COLLECTABLE,
+        ..RecipeItem::default()
+    };
+    let lesson = ItemDef {
+        teaches: vec!["recipe_zq_lamp".into()],
+        ..item(ZQ_LESSON, "Items")
+    };
+    let items = ItemCatalog::from_items(vec![
+        item(ZQ_ORE, "Crafting"),
+        item(ZQ_PORTAL, "Building"),
+        item(ZQ_RING, "Items"),
+        lesson,
+    ]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    content.recipes = RecipeBook::from_recipes([
+        recipe("recipe_zq_Portal", 15, ZQ_PORTAL, 3.0),
+        recipe("recipe_zq_ring", 2, ZQ_RING, 0.0),
+        Recipe {
+            needs_unlock: true,
+            ..recipe("recipe_zq_lamp", 1, ZQ_RING, 0.0)
+        },
+        grant(
+            "recipe_zq_teach",
+            collectable(collection_type::RECIPE, "recipe_zq_lamp".into()),
+        ),
+        grant(
+            "recipe_zq_mount",
+            collectable(
+                collection_type::MOUNT,
+                format!("collections/mount/{SYNTHETIC_MARK}_2"),
+            ),
+        ),
+        Recipe {
+            results: vec![
+                row(ZQ_RING, 1),
+                collectable(collection_type::FISH, "zq_fish".into()),
+            ],
+            ..recipe("recipe_zq_fish", 1, ZQ_RING, 0.0)
+        },
+        grant(
+            "recipe_zq_mage",
+            RecipeItem {
+                claim: "crafting_class_zq".into(),
+                kind: recipe_item_type::CLAIM,
+                ..RecipeItem::default()
+            },
+        ),
+    ]);
+    let recipes = content.recipes.iter().cloned().chain(more);
+    content.recipes = RecipeBook::from_recipes(recipes.collect::<Vec<_>>());
+    let mage = Claim {
+        grants: vec!["PLAYERCLASS_ICESAGE".into()],
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([("crafting_class_zq".to_owned(), mage)]);
+    content.mastery = MasteryTable {
+        deltas: vec![0, 0, 25],
+        level_rewards: vec![Vec::new(); 3],
+        points: BTreeMap::from([(2, 2)]),
+        ..MasteryTable::default()
+    };
+    content.stations = StationBook::from_stations([(STATION.to_owned(), station)]);
+    let mut tiers = vec![Vec::new(); 7];
+    tiers[1] = vec![ProfessionTier {
+        recipes: vec!["recipe_zq_ring".into()],
+        ..ProfessionTier::default()
+    }];
+    content.professions = Professions::from_tiers(tiers);
+    Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content))
+}
+
+/// Alice (session 1) and Bob (2) beside the placeholder station an admin placed, which Alice holds
+/// `ore` of the made-up ore beside; the station's entity id, both outboxes drained.
+fn at_station(f: &mut Fixture, ore: u32) -> (u64, OutboxReader, OutboxReader) {
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(1, [40.0, 0.0, 0.0]);
+    let cell = [f.spawn[0] as i32 + 41, 85, f.spawn[2] as i32];
+    let hub = f.hub;
+    f.host
+        .place_object_for_admin(&mut f.store, Actor::server(), hub, STATION_ITEM, cell, 0)
+        .unwrap();
+    let station = objects_in(&drain(&mut to_alice)).0[0].entity;
+    let stack = [trove_world::ItemStack::new(ZQ_ORE, ore)];
+    f.host
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test")
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    (station, to_alice, to_bob)
+}
+
+/// The fields 0x7A's delta sets in an update's last component, which must be 0x7A.
+fn crafting_fields(update: &RawMessage) -> Vec<(u64, trove_entity::Val)> {
+    let (wire, body) = update_components(update).pop().unwrap();
+    assert_eq!(wire, 0x7a);
+    let delta = trove_entity::ComponentView::parse_delta(0x7a, &body).unwrap();
+    let fields = delta.fields(0);
+    fields
+        .into_iter()
+        .map(|num| (num, delta.get(0, num).unwrap()))
+        .collect()
+}
+
+/// S1's portal craft: its start in 0x7A at the next tick, then at 3 s `$Crafting_Complete` just
+/// before the update with the ore taken, the portal given and 0x7A's end, to its player alone;
+/// an interrupt ends a craft after the items due, and a featured purchase is answered with field
+/// 17 cleared.
+#[test]
+fn a_craft_starts_at_the_next_tick_and_ends_with_its_notice() {
+    use trove_entity::Val;
+
+    let bench = trove_content::tables::Station {
+        profession: -1,
+        categories: vec![trove_content::tables::Category {
+            name: "zq".into(),
+            recipes: vec!["recipe_zq_portal".into()],
+        }],
+        ..trove_content::tables::Station::default()
+    };
+    let mut f = crafting_fixture(bench);
+    let (station, mut to_alice, mut to_bob) = at_station(&mut f, 15);
+    let held = |f: &Fixture| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        (inventory.count_of(ZQ_ORE), inventory.count_of(ZQ_PORTAL))
+    };
+    let ms = Duration::from_millis;
+    let start = Instant::now();
+    f.host.begin_craft(
+        &mut f.store,
+        SessionId(1),
+        "RECIPE_ZQ_PORTAL",
+        1,
+        station as i64,
+        start,
+    );
+    assert!(drain(&mut to_alice).is_empty(), "nothing before the tick");
+    f.host.think(&mut f.store, start + ms(40));
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(own.len(), 1);
+    assert_eq!(
+        crafting_fields(&own[0][0]),
+        [
+            (3, Val::Str("recipe_zq_Portal".into())),
+            (6, Val::Bool(true)),
+            (7, Val::Int(0)),
+            (8, Val::Int(0)),
+        ]
+    );
+    f.host.think(&mut f.store, start + ms(2_000));
+    assert!(drain(&mut to_alice).is_empty());
+    assert_eq!(held(&f), (15, 0), "an item takes its ore when it is made");
+    f.host.think(&mut f.store, start + ms(3_040));
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(own.len(), 1);
+    let notice = wire::WorldLocNotification::from_raw(&own[0][0]).unwrap();
+    assert_eq!(
+        (notice.key.as_str(), notice.unknown_3),
+        ("$Crafting_Complete", Some(-65_536))
+    );
+    let mut wires: Vec<u64> = update_components(&own[0][1]).iter().map(|c| c.0).collect();
+    assert_eq!(wires.pop(), Some(0x7a));
+    wires.sort_unstable();
+    assert_eq!(
+        wires,
+        [0x120, 0x192],
+        "the ore's and the portal's containers"
+    );
+    assert_eq!(
+        crafting_fields(&own[0][1]),
+        [(6, Val::Bool(false)), (7, Val::Int(-1)), (8, Val::Int(1))]
+    );
+    assert_eq!(held(&f), (0, 1));
+    assert!(drain(&mut to_bob).is_empty(), "the others see nothing");
+
+    // Two more from 5 s: the first made 3 s later, then the interrupt; the second's ore stays.
+    let stack = [trove_world::ItemStack::new(ZQ_ORE, 30)];
+    let alice = f.host.members[&SessionId(1)].account;
+    f.host
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test")
+        .unwrap();
+    drain(&mut to_alice);
+    f.host.begin_craft(
+        &mut f.store,
+        SessionId(1),
+        "recipe_zq_portal",
+        2,
+        station as i64,
+        start + ms(5_000),
+    );
+    f.host.think(&mut f.store, start + ms(5_040));
+    f.host.think(&mut f.store, start + ms(8_040));
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(
+        (own.len(), own[1].len()),
+        (2, 1),
+        "no notice before the end"
+    );
+    assert_eq!(
+        crafting_fields(&own[1][0]),
+        [(7, Val::Int(0)), (8, Val::Int(1))]
+    );
+    f.host
+        .interrupt_craft(&mut f.store, SessionId(1), start + ms(9_000));
+    let own = drain_frames(&mut to_alice);
+    assert_eq!((own.len(), own[0].len()), (1, 1));
+    assert_eq!(
+        crafting_fields(&own[0][0]),
+        [(6, Val::Bool(false)), (7, Val::Int(-1)), (8, Val::Int(1))]
+    );
+    assert_eq!(held(&f), (15, 2));
+
+    f.host.refuse_featured(SessionId(1));
+    let own = drain(&mut to_alice);
+    assert_eq!(crafting_fields(&own[0]), [(17, Val::Str(String::new()))]);
+}
+
+/// A station's interaction is left to the client's window while another object's is cancelled; a
+/// profession recipe's items raise its skill, shown when the craft ends, stored and in 0x7A at the
+/// next entry.
+#[test]
+fn a_station_is_left_to_its_window_and_a_profession_skill_is_kept() {
+    use trove_entity::Val;
+
+    let ring_bench = trove_content::tables::Station {
+        profession: 1,
+        ..trove_content::tables::Station::default()
+    };
+    let mut f = crafting_fixture(ring_bench);
+    let (station, mut to_alice, mut to_bob) = at_station(&mut f, 6);
+    let cell = [f.spawn[0] as i32 + 43, 85, f.spawn[2] as i32];
+    let (hub, plant) = (f.hub, tables::PLACEHOLDER_OBJECTS[1].0);
+    f.host
+        .place_object_for_admin(&mut f.store, Actor::server(), hub, plant, cell, 0)
+        .unwrap();
+    let plant = objects_in(&drain(&mut to_alice)).0[0].entity;
+    drain(&mut to_bob);
+    let cancelled =
+        |messages: Vec<RawMessage>| names(&messages).contains(&"CancelInteractionRPC".into());
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), station as i64, 7);
+    assert!(!cancelled(drain(&mut to_alice)) && !cancelled(drain(&mut to_bob)));
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), plant as i64, 8);
+    assert!(cancelled(drain(&mut to_alice)) && cancelled(drain(&mut to_bob)));
+
+    // Three rings of no time: all made at the first tick, each +1 to profession 1.
+    let start = Instant::now();
+    f.host.begin_craft(
+        &mut f.store,
+        SessionId(1),
+        "recipe_zq_ring",
+        3,
+        station as i64,
+        start,
+    );
+    f.host.think(&mut f.store, start);
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(own.len(), 1, "the start and the end, in one frame");
+    let skills = Val::List([0, 3, 0, 0, 0, 0, 0].map(Val::Int).to_vec());
+    assert_eq!(
+        crafting_fields(own[0].last().unwrap()),
+        [
+            (6, Val::Bool(false)),
+            (7, Val::Int(-1)),
+            (8, Val::Int(3)),
+            (13, skills.clone()),
+        ]
+    );
+    let alice = f.host.members[&SessionId(1)].account;
+    f.host.leave(&mut f.store, SessionId(1));
+    f.join(3, alice, 43);
+    let profile = f.host.player_profile(&mut f.store, SessionId(3)).unwrap();
+    let ids = OwnIds {
+        entity: 43,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = trove_entity::EntityView::parse(&blob).unwrap();
+    assert_eq!(entity.component(0x7a).unwrap().get(0, 13), Some(skills));
+}
+
+/// A bench listing `recipes`.
+fn bench(recipes: &[&str]) -> trove_content::tables::Station {
+    trove_content::tables::Station {
+        profession: -1,
+        categories: vec![trove_content::tables::Category {
+            name: "zq".into(),
+            recipes: recipes.iter().map(|id| (*id).to_owned()).collect(),
+        }],
+        ..trove_content::tables::Station::default()
+    }
+}
+
+/// 0x7A field 18 with the history of reset kind `kind`: `crafts` counted, its reset at `next`.
+fn history(kind: u64, next: i64, crafts: &[(&str, i64)]) -> trove_entity::Val {
+    use trove_entity::{Obj, Val};
+    let keys = crafts
+        .iter()
+        .map(|(id, _)| Val::Str((*id).into()))
+        .collect();
+    let counts: Vec<Val> = crafts.iter().map(|(_, count)| Val::Int(*count)).collect();
+    let entry = Obj::new()
+        .with(0, Val::List(keys))
+        .with(1, Val::List(counts.clone()))
+        .with(2, Val::Obj(Obj::new().with(0, Val::I64(next))))
+        .with(3, Val::List(counts));
+    Val::Obj(Obj::new().with(kind - 1, Val::Obj(entry)))
+}
+
+/// A weekly recipe whose 2 ore grow by 3 with each item counted: the first craft takes 2 ore and
+/// the second 5, each end carrying the week's history in 0x7A field 18, and a third is refused;
+/// the next entry's 0x7A shows the history kept, and Monday's reset is sent at the tick.
+#[test]
+fn a_weekly_recipe_takes_more_with_each_craft_and_its_history_is_kept() {
+    use trove_content::tables::{Recipe, RecipeItem, recipe_item_type, repeat_increase_type};
+    use trove_entity::Val;
+
+    let row = |prefab: &str, count, op, factor| RecipeItem {
+        prefab: prefab.into(),
+        count,
+        kind: recipe_item_type::PREFAB,
+        op,
+        factor,
+        ..RecipeItem::default()
+    };
+    let weekly = Recipe {
+        id: "recipe_zq_Weekly".into(),
+        inputs: vec![row(ZQ_ORE, 2, repeat_increase_type::SUM, 3.0)],
+        results: vec![row(ZQ_RING, 1, 0, 0.0)],
+        needs_station: true,
+        reset: 2,
+        batch_max: 999,
+        ..Recipe::default()
+    };
+    let mut f = crafting_fixture_with(bench(&["recipe_zq_weekly"]), vec![weekly]);
+    // Wednesday 2026-11-04 12:00 UTC: the week resets on Monday the 9th at 11:00.
+    const MONDAY: i64 = 1_794_222_000_000;
+    let start = Instant::now();
+    f.host.registry.set_wall_clock(start, 1_793_793_600_000);
+    let (station, mut to_alice, _) = at_station(&mut f, 7);
+
+    let held = |f: &Fixture| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        (inventory.count_of(ZQ_ORE), inventory.count_of(ZQ_RING))
+    };
+    let craft = |f: &mut Fixture, at| {
+        let (station, at) = (station as i64, start + Duration::from_millis(at));
+        f.host.begin_craft(
+            &mut f.store,
+            SessionId(1),
+            "recipe_zq_weekly",
+            3,
+            station,
+            at,
+        );
+        f.host.think(&mut f.store, at);
+    };
+    for (n, at, ore) in [(1, 100, 5), (2, 200, 0)] {
+        craft(&mut f, at);
+        let own = drain_frames(&mut to_alice);
+        assert_eq!(own.len(), 1, "the start and the end, in one frame");
+        let week = history(2, MONDAY, &[("recipe_zq_Weekly", n)]);
+        assert_eq!(
+            crafting_fields(own[0].last().unwrap()),
+            [
+                (6, Val::Bool(false)),
+                (7, Val::Int(-1)),
+                (8, Val::Int(1)),
+                (18, week),
+            ]
+        );
+        assert_eq!(held(&f), (ore, n as u64));
+    }
+    craft(&mut f, 300);
+    assert!(drain(&mut to_alice).is_empty(), "8 ore needed, none held");
+
+    let alice = f.host.members[&SessionId(1)].account;
+    f.host.leave(&mut f.store, SessionId(1));
+    let (mut to_alice, _) = f.join(3, alice, 43);
+    let profile = f.host.player_profile(&mut f.store, SessionId(3)).unwrap();
+    let ids = OwnIds {
+        entity: 43,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = trove_entity::EntityView::parse(&blob).unwrap();
+    let Some(Val::Obj(kept)) = entity.component(0x7a).unwrap().get(0, 18) else {
+        panic!("0x7A field 18 at the entry");
+    };
+    let (Val::Obj(week), Val::Obj(day)) = (
+        history(2, MONDAY, &[("recipe_zq_Weekly", 2)]),
+        history(1, 0, &[]),
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(
+        (kept.get(0, 1), kept.get(0, 0)),
+        (week.get(0, 1), day.get(0, 0))
+    );
+    assert!(kept.get(0, 7).is_some(), "all eight entries");
+
+    // Monday 11:00 passes: the week's history goes out renewed, empty.
+    drain(&mut to_alice);
+    let monday = start + Duration::from_millis(400);
+    f.host.registry.set_wall_clock(monday, MONDAY);
+    f.host.think(&mut f.store, monday);
+    let own = drain(&mut to_alice);
+    let reset = own
+        .iter()
+        .find(|m| update_components(m).last().is_some_and(|c| c.0 == 0x7a));
+    let next_week = history(2, MONDAY + 7 * 86_400_000, &[]);
+    assert_eq!(crafting_fields(reset.unwrap()), [(18, next_week)]);
+}
+
+/// A lesson given to Alice (session 1), and its item id.
+fn give_lesson(f: &mut Fixture) -> i64 {
+    let alice = f.host.members[&SessionId(1)].account;
+    let stack = [trove_world::ItemStack::new(ZQ_LESSON, 1)];
+    f.host
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test")
+        .unwrap();
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    let (.., slot) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == ZQ_LESSON)
+        .unwrap();
+    slot.item.id.0 as i64
+}
+
+/// A recipe item teaches its recipe: `OnConsumed`, its emptied slot, the recipes whole in 0x1BC
+/// and the mastery, after which the recipe crafts; a second, its recipe known, gets
+/// `RECIPE_UNLOCK_FAIL` and stays.
+#[test]
+fn a_recipe_item_teaches_its_recipe_and_a_known_one_stays() {
+    let mut f = crafting_fixture(bench(&["recipe_zq_lamp"]));
+    let (station, mut to_alice, _) = at_station(&mut f, 1);
+    let held = |f: &Fixture, prefab| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        inventory.count_of(prefab)
+    };
+    let lamp = |f: &mut Fixture, at| {
+        let station = station as i64;
+        f.host
+            .begin_craft(&mut f.store, SessionId(1), "recipe_zq_lamp", 1, station, at);
+        f.host.think(&mut f.store, at);
+    };
+    let start = Instant::now();
+    lamp(&mut f, start);
+    assert_eq!(held(&f, ZQ_RING), 0, "not known yet");
+    let item = give_lesson(&mut f);
+    drain(&mut to_alice);
+    f.host.consume_item(&mut f.store, SessionId(1), item);
+    let own = drain(&mut to_alice);
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    assert_eq!(
+        names(&own)[..4],
+        ["ReceiveItemRPC", &update, &update, "GrantExperience"]
+    );
+    let reply = wire::WorldNetEvent::from_raw(&own[0]).unwrap();
+    let params = net_event::parse_params(&reply.params.bytes).unwrap();
+    let consumed = [
+        Param::Int64(item),
+        Param::text("OnConsumed"),
+        Param::Int(223),
+    ];
+    let in_bag = Some(203);
+    assert_eq!(
+        (&params[..3], reply.event_constant),
+        (&consumed[..], in_bag)
+    );
+    assert_eq!(update_components(&own[1])[0].0, 0x196, "the emptied slot");
+    let collections = update_components(&own[2]).pop().unwrap().1;
+    assert_eq!(known_recipes(&collections).unwrap(), ["recipe_zq_lamp"]);
+    assert_eq!(held(&f, ZQ_LESSON), 0);
+    lamp(&mut f, start + Duration::from_secs(1));
+    assert_eq!(held(&f, ZQ_RING), 1, "known now");
+
+    let item = give_lesson(&mut f);
+    drain(&mut to_alice);
+    f.host.consume_item(&mut f.store, SessionId(1), item);
+    let own = drain(&mut to_alice);
+    let fail = wire::RecipeUnlockFail::from_raw(&own[0]).unwrap();
+    let recipe = fail.unknown_1.as_ref().map(|key| key.expose().as_str());
+    assert_eq!(
+        (own.len(), fail.unknown_0, recipe),
+        (1, Some(false), Some("recipe_zq_lamp"))
+    );
+    assert_eq!(held(&f, ZQ_LESSON), 1);
+}
+
+/// A craft whose result is a recipe unlocks it, one whose claim grants a class grants it, and one
+/// whose collectable an admin took away gives it back, each shown in place before the craft's
+/// frame; once the player has it, the craft is refused, as is one with a fish, which troved's
+/// players never own.
+#[test]
+fn a_crafted_recipe_class_or_collectable_is_granted_once() {
+    use crate::world::content::SYNTHETIC_MARK;
+
+    let recipes = [
+        "recipe_zq_teach",
+        "recipe_zq_mage",
+        "recipe_zq_mount",
+        "recipe_zq_fish",
+    ];
+    let mut f = crafting_fixture(bench(&recipes));
+    let (station, mut to_alice, _) = at_station(&mut f, 4);
+    let alice = f.host.members[&SessionId(1)].account;
+    let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    let taken = std::slice::from_ref(&mount);
+    f.host
+        .change_collections(&mut f.store, Actor::server(), alice, taken, false)
+        .unwrap();
+    drain(&mut to_alice);
+    let start = Instant::now();
+    let mut craft = |f: &mut Fixture, recipe, seconds| {
+        let at = start + Duration::from_secs(seconds);
+        f.host
+            .begin_craft(&mut f.store, SessionId(1), recipe, 1, station as i64, at);
+        f.host.think(&mut f.store, at);
+        drain_frames(&mut to_alice)
+    };
+    let own = craft(&mut f, "recipe_zq_teach", 0);
+    let collections = update_components(&own[0][0]).pop().unwrap().1;
+    assert_eq!(known_recipes(&collections).unwrap(), ["recipe_zq_lamp"]);
+    assert!(craft(&mut f, "recipe_zq_teach", 1).is_empty(), "known");
+
+    let own = craft(&mut f, "recipe_zq_mage", 2);
+    let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
+    assert_eq!(wires, [0x14], "the class progression, the ice mage owned");
+    let owned = f.store.profile().owned_classes(alice).unwrap();
+    assert!(owned.iter().any(|class| class == "icemage"));
+    assert!(craft(&mut f, "recipe_zq_mage", 3).is_empty(), "owned");
+
+    let own = craft(&mut f, "recipe_zq_mount", 4);
+    let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
+    assert_eq!(wires, [0x1bc], "the collections, the mount owned again");
+    assert!(!f.host.stored_unowned(&mut f.store, alice).contains(&mount));
+    assert!(craft(&mut f, "recipe_zq_mount", 5).is_empty(), "owned");
+    assert!(craft(&mut f, "recipe_zq_fish", 6).is_empty(), "no fish");
+    let ore = f
+        .host
+        .registry
+        .inventory(SessionId(1))
+        .unwrap()
+        .count_of(ZQ_ORE);
+    assert_eq!(ore, 1, "the four refused took nothing");
 }
 
 /// The fastest a client lets `ally` move after the spawn and updates among `messages`: its stat 8,
@@ -4735,6 +5785,7 @@ fn attacks_wear_blocks_with_their_abilitys_power_and_damage() {
         power,
         damage,
         mining_factor: None,
+        damage_type: 0,
     };
     let players = crate::world::content::PlayerBuilder::synthetic().with_attacks(
         BlockAttacks::from_entries([
@@ -6187,9 +7238,10 @@ fn an_ice_mages_locked_begin_is_cancelled_and_its_switches_move_its_cooldowns_an
 
 /// A made-up class gem's swap (docs/abilities-plan.md step 11, in place): its 0x282 swaps the
 /// ice mage's shot for `shards` and its passive for `passive_hl`, both shooters firing
-/// [`engine_shooter`]'s bullet and both passives wearing the same effect. Its socket and its
-/// removal each change the bar in one update to Alice and Bob, move the passive's effect once and
-/// cancel the live ability whose item left the bar; troved then begins the bar's items alone.
+/// [`engine_shooter`]'s bullet and both passives wearing the same effect; the gem is worn, so it
+/// holds its 0x282 too (chloromancer step C9). Its socket and its removal each change the bar in
+/// one update to Alice and Bob, move the passive's effect once, put the gem's on or take it off,
+/// and cancel the live ability whose item left the bar; troved then begins the bar's items alone.
 #[test]
 fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     use trove_content::tables::{
@@ -6216,6 +7268,15 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
                 casts: false,
             }),
             slot_type: Some(15),
+            ..AbilityUse::default()
+        });
+        uses.push(AbilityUse {
+            path: prefab_key(GEM),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![prefab_key(AUGMENT)],
+                casts: false,
+            }),
             ..AbilityUse::default()
         });
         let pairs = [(shot, shards), (passive, passive_hl)].map(|(from, to)| Swap {
@@ -6249,7 +7310,8 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
         let gem = Gem {
             tier: 3,
             colours: Vec::new(),
-            class: -1,
+            // Bound to the ice mage, wire 6: a class gem, which is worn.
+            class: 6,
             level: -1,
             pool: Vec::new(),
             augments: vec![AUGMENT.into()],
@@ -6330,8 +7392,8 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     f.host
         .gem_request(&mut f.store, SessionId(1), socket)
         .unwrap();
-    // Each gets the bar and its bindings in one update, then the passive's effect moved.
-    let swapped = |told: &[RawMessage], seen: &[RawMessage], worn: u64| -> u64 {
+    // Each gets the bar and its bindings in one update, and the same effects added and removed.
+    let swapped = |told: &[RawMessage], seen: &[RawMessage]| {
         for messages in [told, seen] {
             let bars: Vec<Vec<u64>> = messages
                 .iter()
@@ -6343,13 +7405,21 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
         }
         let (added, removed) = f1_changes(told, 41);
         assert_eq!(f1_changes(seen, 41), (added.clone(), removed.clone()));
-        assert_eq!(removed, [worn]);
-        let [(moved, ..)] = added[..] else {
-            panic!("not one add: {added:?}");
-        };
-        moved
+        let added: Vec<(u64, String)> =
+            added.into_iter().map(|(id, path, ..)| (id, path)).collect();
+        (added, removed)
     };
-    let worn = swapped(&drain(&mut to_alice), &drain(&mut to_bob), worn);
+    // The passive's effect moves, and the gem's goes on.
+    let passive_effect = prefab_key(&format!("{passive}_effect"));
+    let (added, removed) = swapped(&drain(&mut to_alice), &drain(&mut to_bob));
+    assert_eq!(removed, [worn]);
+    let [(moved, ref moved_path), (augment, ref augment_path)] = added[..] else {
+        panic!("not two adds: {added:?}");
+    };
+    assert_eq!(
+        [moved_path, augment_path],
+        [&passive_effect, &prefab_key(AUGMENT)]
+    );
     // The live basic attack's next shot fires nothing; `shards` begins and fires, and the
     // basic attack's begin is troved's to cancel.
     let usable = f.host.usable_bar(SessionId(1)).unwrap();
@@ -6383,7 +7453,12 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     f.host
         .gem_request(&mut f.store, SessionId(1), remove)
         .unwrap();
-    swapped(&drain(&mut to_alice), &drain(&mut to_bob), worn);
+    let (added, removed) = swapped(&drain(&mut to_alice), &drain(&mut to_bob));
+    assert_eq!(removed, [augment, moved]);
+    let [(_, ref back)] = added[..] else {
+        panic!("not one add: {added:?}");
+    };
+    assert_eq!(back, &passive_effect);
     let (_, basic_id) = f.host.usable_bar(SessionId(1)).unwrap()[0].clone();
     let shards_begin = begin(shards_id, 4, shards);
     let basic_begin = begin(basic_id, 5, &basic);
@@ -6395,6 +7470,256 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     assert_eq!(fired(&seen), 0);
     assert!(told.contains(&protocol::cancel_interaction(41, 4)));
     assert!(seen.contains(&protocol::begin_interaction(41, basic_id as i64)));
+}
+
+/// A made-up Empowered Growth (chloromancer step C9): the ice mage's summon becomes a self-cast
+/// that holds a 2 s 0x5C, whose 3 s 0x282 child swaps its shot for `shards` until the 0x5C's end,
+/// and a class gem whose trigger puts a heal aura on at that begin: 10 % of a friend's most within
+/// 7, first 1 s after it goes on, then every 1.5 s. The swap and its end each change the bar in
+/// place, as a gem's socket does, and the socketed gem's trigger is worn.
+#[test]
+fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_heals_a_friend() {
+    use trove_content::tables::{
+        AbilityUse, Applies, ApplyEffects, Effect, EffectBase, EffectDetail, Finder, Gem, GemSlot,
+        GemSlots, HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef, ItemEffects,
+        MeleeShape, Prefab, Prefabs, Pulse, SWAP_COMPONENT, SelfCast, Swap, Trigger, UseKind,
+        prefab_key,
+    };
+    const GEM: &str = "item/gem/zq_growth_gem";
+    const EMPOWER: &str = "abilities/zqmage/empower";
+    const SWAP: &str = "abilities/zqmage/empower_swap";
+    const TRIGGER: &str = "abilities/gems/zq_growth_trigger";
+    const AURA: &str = "abilities/gems/zq_growth_aura";
+    const HEAL: &str = "abilities/gems/zq_growth_heal";
+    let [shot, crash, ..] = ICE_MAGE_BAR.map(|(_, path, _)| path);
+    let shards = "abilities/zqmage/shards";
+    let effect = |path: &str, component, duration, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let applies = |path: &str| Applies {
+        effect: prefab_key(path),
+        by_holder: true,
+        ..Applies::default()
+    };
+    let fixture = ice_mage_fixture_with(|uses, content| {
+        let mut grow = engine_cast(crash);
+        if let UseKind::SelfCast(cast) = &mut grow.kind {
+            *cast = SelfCast {
+                effects: vec![prefab_key(EMPOWER)],
+                cost: 0,
+                ..cast.clone()
+            };
+        }
+        uses[0] = AbilityUse {
+            slot_type: Some(1),
+            ..grow
+        };
+        uses.push(AbilityUse {
+            slot_type: Some(17),
+            ..engine_shooter(shards)
+        });
+        uses.push(AbilityUse {
+            path: prefab_key(GEM),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![prefab_key(TRIGGER)],
+                casts: false,
+            }),
+            ..AbilityUse::default()
+        });
+        let empower = EffectDetail::Apply(ApplyEffects {
+            effects: vec![prefab_key(SWAP)],
+            field_7: Vec::new(),
+            held: true,
+            ends_children: true,
+            icon: "ui/zq/empower.png".into(),
+        });
+        let swap = EffectDetail::Swap(vec![Swap {
+            from: prefab_key(shot),
+            to: prefab_key(shards),
+        }]);
+        let trigger = EffectDetail::Trigger(Trigger {
+            applies: applies(AURA),
+            on_dealt: false,
+            dealt_tag: String::new(),
+            on_healed: false,
+            health_share: 0.0,
+            on_begin: 1,
+            chance: 1.0,
+            cooldown: 40.0,
+            on_holder: true,
+            unread: Vec::new(),
+        });
+        let aura = EffectDetail::Pulse(Pulse {
+            applies: applies(HEAL),
+            period: 1.5,
+            at_holder: false,
+            delay: 1.0,
+        });
+        let heal = EffectDetail::Heal(HealingParameters {
+            health_share: 0.1,
+            ..HealingParameters::default()
+        });
+        let mut aura = effect(AURA, 0x108, 12.0, aura);
+        aura.components.push(0x1B0);
+        aura.finder = Some(Finder {
+            count: 5,
+            source: "Chunk".into(),
+            shape: Some(MeleeShape::Sphere { radius: 7.0 }),
+            filter: "Friendly".into(),
+            filter_set: Vec::new(),
+            sort: "None".into(),
+        });
+        let prefabs = content.prefabs.iter().cloned().chain([
+            wearing_bullet(),
+            effect(EMPOWER, 0x5C, 2.0, empower),
+            effect(SWAP, SWAP_COMPONENT, 3.0, swap),
+            effect(TRIGGER, 0x12C, -1.0, trigger),
+            aura,
+            effect(HEAL, 0x1D6, 0.1, heal),
+        ]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        let gem = Gem {
+            tier: 3,
+            colours: Vec::new(),
+            // Bound to the ice mage, wire 6: a class gem, which is worn.
+            class: 6,
+            level: -1,
+            pool: Vec::new(),
+            augments: vec![TRIGGER.into()],
+        };
+        content.items = ItemCatalog::from_items(vec![ItemDef {
+            category: "Items".into(),
+            gem: Some(gem),
+            ..ItemDef::new(GEM)
+        }]);
+        let slot = GemSlot {
+            min_tier: 0,
+            max_tier: 99,
+            unlock_level: 1,
+            needs_unlock: false,
+            colour: -1,
+        };
+        content.gem_slots = GemSlots {
+            groups: vec![vec![slot]],
+        };
+    });
+    let (mut f, mut to_alice, mut to_bob, bar, _) = fixture;
+    // Alice sockets the gem; Bob, 2 away, is hurt in a moment of PvP.
+    let alice = f.host.members[&SessionId(1)].account;
+    let stack = trove_world::ItemStack::new(GEM, 1);
+    let actor = Actor::server();
+    f.host
+        .grant_items(
+            &mut f.store,
+            actor,
+            "inventory.grant",
+            alice,
+            &[stack],
+            "test",
+        )
+        .unwrap();
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    let (kind, at, _) = inventory
+        .items()
+        .find(|(.., held)| held.item.prefab == GEM)
+        .unwrap();
+    let socket = GemRequest::Socket {
+        index: 0,
+        slot: at as i64,
+        container: i64::from(kind.index()),
+    };
+    f.host
+        .gem_request(&mut f.store, SessionId(1), socket)
+        .unwrap();
+    f.step(2, [2.0, 0.0, 0.0]);
+    let hub = f.hub;
+    for on in [true, false] {
+        f.host
+            .set_pvp(&mut f.store, actor, hub, on, Some("test"))
+            .unwrap();
+        if on {
+            let now = Instant::now();
+            assert_eq!(
+                f.host
+                    .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
+                1
+            );
+        }
+    }
+    let most = f.host.registry.player_health(SessionId(2)).unwrap().max;
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // The ids of the shot and `shards` on Alice's bar, and the bar updates among messages.
+    let shot_key = prefab_key(shot);
+    let ids = |f: &Fixture| {
+        let usable = f.host.usable_bar(SessionId(1)).unwrap();
+        let id = |path: &str| usable.iter().find(|(p, _)| *p == path).map(|(_, id)| *id);
+        (id(&shot_key), id(shards))
+    };
+    let bars = |messages: &[RawMessage]| {
+        let updates = messages
+            .iter()
+            .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let wires = updates.map(|m| update_components(m).into_iter().map(|(w, _)| w).collect());
+        wires
+            .filter(|wires: &Vec<u64>| wires.contains(&0x194))
+            .collect::<Vec<_>>()
+    };
+    // Its begin swaps the shot for `shards` under a fresh id, in one update to each.
+    let (shot_id, _) = ids(&f);
+    let t0 = Instant::now();
+    let (grow, item) = bar[1].clone();
+    push(&f, begin(item, 1, &grow), t0);
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(
+        (bars(&told), bars(&seen)),
+        (vec![vec![0x194, 0x84]], vec![vec![0x194, 0x84]])
+    );
+    let (none, shards_id) = ids(&f);
+    assert!(none.is_none() && shards_id.is_some_and(|id| Some(id) != shot_id));
+    // The aura heals Bob by 10 % of his most 1 s after it went on, at the tick after the begin,
+    // and 1.5 s later; the swap goes back at the first tick past 2 s.
+    let mut heals = Vec::new();
+    let mut back = Vec::new();
+    for ms in (40..=3_000).step_by(40) {
+        f.host.think(&mut f.store, t0 + Duration::from_millis(ms));
+        let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+        for event in told
+            .iter()
+            .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok())
+        {
+            if event.event_name == "QueueCombatText" {
+                let params = net_event::parse_params(&event.params.bytes).unwrap();
+                heals.push((ms, params));
+            }
+        }
+        if !bars(&told).is_empty() {
+            back.push((ms, bars(&told), bars(&seen)));
+        }
+    }
+    let amount = Param::Int64((most / 10.0).round() as i64);
+    let text = vec![Param::Int64(41), Param::Int64(42), amount, Param::Int(5)];
+    assert_eq!(heals, [(1_040, text.clone()), (2_560, text)]);
+    let one = vec![vec![0x194, 0x84]];
+    assert_eq!(back, [(2_040, one.clone(), one)]);
+    let (again, gone) = ids(&f);
+    assert!(gone.is_none() && again.is_some_and(|id| Some(id) != shot_id));
 }
 
 /// A shooter of `abilities/zq/wearing_bullet` at 30 blocks a second for 1 s, free.
@@ -6532,6 +7857,7 @@ fn a_blast_of_a_thousand_blocks_reaches_its_hitter_whole() {
     let tool = BlockTool {
         power: 300,
         damage: 1000,
+        damage_type: 3,
     };
     let cube: Vec<[i32; 3]> = (98..109)
         .flat_map(|x| (74..85).flat_map(move |y| (59..70).map(move |z| [x, y, z])))
@@ -6568,6 +7894,7 @@ fn zq_thrower(path: &str, predicted: bool) -> trove_content::tables::AbilityUse 
             speed: 12.0,
             gravity: -10.0,
             consumes: true,
+            slow: 1.0,
             cost: 0.0,
             predicted,
             cooldown: 0.0,
@@ -6658,7 +7985,8 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
     drain(&mut to_alice);
     drain(&mut to_bob);
     let content = Arc::clone(f.host.registry.content());
-    let engine = EngineAbilities::of(&content.abilities, &content.prefabs, &ENGINE_CLASSES);
+    let (abilities, prefabs, items) = (&content.abilities, &content.prefabs, &content.items);
+    let engine = EngineAbilities::of(abilities, prefabs, items, &ENGINE_CLASSES);
     let (clock, objects) = (WorldClock::new(t0), trove_world::ObjectCatalog::default());
     let mut actions = Actions::default();
     // Her client's begin, throw (45° down along +x, from `container`) and end of `item`, routed
@@ -6807,4 +8135,260 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
         let (damage, changes) = one_frame(&mut f, session);
         assert!(damage.len() > 1 && damage.iter().all(|d| d.1 < 0) && changes.is_empty());
     }
+}
+
+/// A conveyance's launcher (strike step B3) through the inbox: on foot its begin is cancelled and
+/// its shot only draws; riding the mount she chose, whose 0xA0 f4 attaches it, it fires on her
+/// next draw, Bob sees her aim lead the shell's frame, the shell wears the block it hits (as a
+/// laser mount's does) and f6 completes after it; on her boat the mount's launcher is cancelled
+/// and the boat's own fires.
+#[test]
+fn a_ridden_conveyances_launcher_fires_and_wears_a_block() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_content::tables::{AbilityUse, AbilityUses, IDENTITY_COMPONENT, ItemCatalog};
+    use trove_content::tables::{ItemDef, LAUNCHER_USE, Launcher, MOUNT_DATA_COMPONENT};
+    use trove_content::tables::{MountAccessory, Prefabs, UseKind, prefab_key};
+    use trove_world::abilities::{AbilityInput, Prediction};
+    const CANNON: &str = "abilities/zq/cannon";
+    const HULL_CANNON: &str = "collections/boat/zq_cannon";
+    let (mut f, mut to_alice, mut to_bob, _, _) = engine_fixture_with(|path, content| {
+        let prefabs = content.prefabs.iter().cloned().chain([wearing_bullet()]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        let launcher = Launcher {
+            bullet: prefab_key("abilities/zq/wearing_bullet"),
+            cost: 0.0,
+            speed: 12.0,
+            gravity: -10.0,
+            cooldown: 0.5,
+            bone: String::new(),
+            lift: -0.25,
+            repeat: false,
+            life: None,
+            mask: Vec::new(),
+        };
+        let gun = |path: &str| AbilityUse {
+            path: prefab_key(path),
+            components: vec![LAUNCHER_USE],
+            kind: UseKind::Launcher(launcher.clone()),
+            ..AbilityUse::default()
+        };
+        let uses = [engine_cast(path), gun(CANNON), gun(HULL_CANNON)];
+        content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+        // The conveyances she has chosen, each attaching its gun at slot 29 for 17, in any kind.
+        let conveyance = |kind: &str, gun: &str| ItemDef {
+            components: vec![IDENTITY_COMPONENT, MOUNT_DATA_COMPONENT],
+            accessories: vec![MountAccessory {
+                slot_type: 29,
+                attach_point: "AP_head".into(),
+                prefab: gun.into(),
+                stands_for: 17,
+                kind: -1,
+            }],
+            ..ItemDef::new(&format!("collections/{kind}/{SYNTHETIC_MARK}_1"))
+        };
+        let items = vec![conveyance("mount", CANNON), conveyance("boat", HULL_CANNON)];
+        content.items = ItemCatalog::from_items(items);
+    });
+    // Alice stands beside a colour block she placed; her taps aim at it.
+    f.step(1, [40.0, 0.0, 0.0]);
+    let (block, t0) = ([105, 85, 64], Instant::now());
+    f.host.build(&mut f.store, SessionId(1), place(block), t0);
+    wear_and_changes(&mut f, 1);
+    let mut tap = |f: &mut Fixture, gun: &str, counter: i64, at: Instant| {
+        let (origin, direction) = ([103.5, 86.0, 64.5], [1.0, 0.0, 0.0]);
+        push(f, begin(7, counter, gun), at);
+        push(
+            f,
+            AbilityInput::Shot {
+                counter,
+                origin,
+                direction,
+            },
+            at,
+        );
+        f.host.drain_inbox(&mut f.store, SessionId(1));
+        f.host.think(&mut f.store, at + Duration::from_millis(40));
+        drain(&mut to_alice)
+    };
+    let shell = prefab_key("abilities/zq/wearing_bullet");
+    let shells = |messages: &[RawMessage]| -> Vec<wire::WorldSpawnEntity> {
+        let spawns = messages
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        spawns
+            .filter(|spawn| spawn.asset_path.as_deref() == Some(&shell))
+            .collect()
+    };
+    let mut draws = Prediction::new(41);
+    let told = tap(&mut f, CANNON, 1, t0);
+    draws.next_u64();
+    assert!(told.contains(&protocol::cancel_interaction(41, 1)) && shells(&told).is_empty());
+    drain(&mut to_bob);
+    let riding = |slot, kind| crate::world::actions::Riding {
+        slot: Some(slot),
+        kind,
+        shown: Some(slot),
+        joins: true,
+    };
+    // Its gun works in any kind, so the mount puts it on her bar.
+    let mounted = f.host.ride(&mut f.store, SessionId(1), riding(12, 0));
+    assert!(mounted.is_some());
+    let told = tap(&mut f, CANNON, 2, t0);
+    let ready = protocol::cooldown_complete(41, bytes::Bytes::from(prefab_key(CANNON)), "", "");
+    let [spawn] = &shells(&told)[..] else {
+        panic!("not one shell: {told:?}");
+    };
+    assert!(!told.contains(&ready));
+    let draw = Some(draws.next_u64() as i64);
+    assert_eq!((spawn.owner_entity_id, spawn.unknown_7), (Some(41), draw));
+    let frames = drain_frames(&mut to_bob);
+    let frame = frames.iter().find(|frame| !shells(frame).is_empty());
+    let relay = protocol::aim_direction(41, 7, [1.0, 0.0, 0.0]);
+    assert_eq!(
+        frame.map(|frame| (frame.len(), &frame[0])),
+        Some((2, &relay))
+    );
+    assert!(wear_and_changes(&mut f, 2).1.contains(&block));
+    f.host.ride(&mut f.store, SessionId(1), riding(14, 3));
+    let told = tap(&mut f, CANNON, 3, t0 + Duration::from_millis(600));
+    assert!(told.contains(&protocol::cancel_interaction(41, 3)) && told.contains(&ready));
+    let told = tap(&mut f, HULL_CANNON, 4, t0 + Duration::from_millis(600));
+    assert_eq!(shells(&told).len(), 1);
+}
+
+/// A flying conveyance's launcher (strike step B3), through the game actions: on the mount she
+/// chose, whose 0xA0 f4 attaches it in flight (kind 2), her take-off answers one update for her
+/// and one for the others that put it on her bar with a fresh id, bind the slot type the
+/// conveyance gives it there and glide; its begin and shot then fire; her landing empties the
+/// slot and unbinds it.
+#[test]
+fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing() {
+    use crate::world::actions::{Actions, Context, ENGINE_CLASSES, EngineAbilities, WorldClock};
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_content::tables::{AbilityUse, AbilityUses, IDENTITY_COMPONENT, ItemCatalog};
+    use trove_content::tables::{ItemDef, LAUNCHER_USE, Launcher, MOUNT_DATA_COMPONENT};
+    use trove_content::tables::{MountAccessory, Prefabs, UseKind, prefab_key};
+    use trove_entity::{Change, ComponentView, Val};
+    use trove_world::abilities::AbilityInput;
+    const CANNON: &str = "abilities/zq/cannon";
+    let (mut f, mut to_alice, _, _, _) = engine_fixture_with(|path, content| {
+        let prefabs = content.prefabs.iter().cloned().chain([wearing_bullet()]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        let cannon = AbilityUse {
+            path: prefab_key(CANNON),
+            components: vec![LAUNCHER_USE],
+            kind: UseKind::Launcher(Launcher {
+                bullet: prefab_key("abilities/zq/wearing_bullet"),
+                cost: 0.0,
+                speed: 12.0,
+                gravity: -10.0,
+                cooldown: 0.5,
+                bone: String::new(),
+                lift: -0.25,
+                repeat: false,
+                life: None,
+                mask: Vec::new(),
+            }),
+            ..AbilityUse::default()
+        };
+        let uses = [engine_cast(path), cannon];
+        content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+        let mount = ItemDef {
+            components: vec![IDENTITY_COMPONENT, MOUNT_DATA_COMPONENT],
+            accessories: vec![MountAccessory {
+                slot_type: 29,
+                attach_point: "AP_head".into(),
+                prefab: CANNON.into(),
+                stands_for: 17,
+                kind: protocol::WINGS_KIND,
+            }],
+            ..ItemDef::new(&format!("collections/mount/{SYNTHETIC_MARK}_1"))
+        };
+        content.items = ItemCatalog::from_items(vec![mount]);
+    });
+    f.step(1, [40.0, 0.0, 0.0]);
+    let t0 = Instant::now();
+    let content = Arc::clone(f.host.registry.content());
+    let (abilities, prefabs, items) = (&content.abilities, &content.prefabs, &content.items);
+    let engine = EngineAbilities::of(abilities, prefabs, items, &ENGINE_CLASSES);
+    let (clock, objects) = (WorldClock::new(t0), trove_world::ObjectCatalog::default());
+    let mut actions = Actions::default();
+    // Her client's event, through the game actions to the world host as the game connection
+    // carries it; the updates of a change of her bar back.
+    let mut act = |f: &mut Fixture, event: &str, params: &[Param]| {
+        let now = tokio::time::Instant::now();
+        let (clock, objects, engine) = (&clock, &objects, &engine);
+        let context = Context {
+            entity: 41,
+            clock,
+            home: None,
+            now,
+            objects,
+            engine,
+            component: None,
+        };
+        let riding = actions.on_event(&context, event, params).unwrap().riding;
+        f.host.ride(&mut f.store, SessionId(1), riding.unwrap())
+    };
+    let mounted = [Param::Uint(2), Param::Int(12)];
+    assert!(act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted).is_none());
+    let before = f.host.own_ids(EntityId(41)).embedded;
+    let [mine, theirs] = act(&mut f, net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
+    let components = update_components(&mine);
+    let wires = |components: &[(u64, Vec<u8>)]| -> Vec<u64> {
+        components.iter().map(|(wire, _)| *wire).collect()
+    };
+    assert_eq!(
+        wires(&components),
+        [0x194, 0x84, protocol::CONVEYANCE_COMPONENT]
+    );
+    // The others get the same, gliding without a slot: they keep the mount.
+    let gliding = protocol::conveyance_body(protocol::WINGS_KIND, None);
+    let told = update_components(&theirs);
+    assert_eq!(wires(&told), wires(&components));
+    assert_eq!(told[2].1, gliding);
+    let bar = ComponentView::parse_delta(0x194, &components[0].1).unwrap();
+    let [(slot, Change::Update(Val::Obj(held)))] = &bar.patch(0, 0).unwrap().entries[..] else {
+        panic!("one slot changes: {bar:?}");
+    };
+    let Some(Val::Prefab { path, id, .. }) = held.get(0, 0) else {
+        panic!("the slot holds an item: {held:?}");
+    };
+    let cannon = u64::try_from(*id).unwrap();
+    assert_eq!((path.as_str(), before.contains(&cannon)), (CANNON, false));
+    let bound = |body: &[u8]| ComponentView::parse_delta(0x84, body).unwrap().patch(0, 0);
+    let global = 400 + i64::try_from(*slot).unwrap();
+    let entries = bound(&components[1].1).unwrap().entries;
+    assert_eq!(entries, [(29, Change::Update(Val::Int(global)))]);
+    assert_eq!(components[2].1, gliding);
+    // While she flies, the launcher's begin and shot fire.
+    push(&f, begin(cannon, 1, CANNON), t0);
+    let (origin, direction) = ([103.5, 86.0, 64.5], [1.0, 0.0, 0.0]);
+    let shot = AbilityInput::Shot {
+        counter: 1,
+        origin,
+        direction,
+    };
+    push(&f, shot, t0);
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    f.host.think(&mut f.store, t0 + Duration::from_millis(40));
+    let told = drain(&mut to_alice);
+    let shell = prefab_key("abilities/zq/wearing_bullet");
+    let spawns = told
+        .iter()
+        .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+    let fired = spawns.filter(|spawn| spawn.asset_path.as_deref() == Some(&shell));
+    assert!(!told.contains(&protocol::cancel_interaction(41, 1)));
+    assert_eq!(fired.count(), 1);
+    // Her landing empties the slot and unbinds it, back on the mount.
+    let [mine, theirs] = act(&mut f, net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
+    let told = update_components(&theirs);
+    assert_eq!(told[2].1, protocol::conveyance_body(0, Some(12)));
+    let components = update_components(&mine);
+    let bar = ComponentView::parse_delta(0x194, &components[0].1).unwrap();
+    let empty = Change::Update(protocol::empty_slot());
+    assert_eq!(bar.patch(0, 0).unwrap().entries, [(*slot, empty)]);
+    let entries = bound(&components[1].1).unwrap().entries;
+    assert_eq!(entries, [(29, Change::Update(Val::Int(-1)))]);
+    assert_eq!(components[2].1, protocol::conveyance_body(0, None));
 }

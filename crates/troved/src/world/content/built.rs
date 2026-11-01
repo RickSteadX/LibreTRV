@@ -17,11 +17,13 @@
 //! | 0x52 animation player | 0 animation set | the class prefab's field 5 |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
 //! | 0x14 class progression | 0 level per class, 1 its experience, 2 active class, 3 starter class chosen, 4 owned per class, 9 Paragon levels per class, 10 experience at the cap | troved's records (`trove_world::progress`) |
-//! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes | the install's collectables (their 0x82 slot type) and troved's records of the choices |
+//! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes; the recipes (f1): 0 those every player knows, then those it unlocked | the install's collectables (their 0x82 slot type) and recipe registry, and troved's records of the choices and unlocks |
+//! | 0x7A crafting | 13 the skill in each profession, 18 the histories of the limited crafts, then the empty second section the official one had | troved's records (`trove_world::crafting`, [`crate::protocol::crafting_body`]) |
+//! | 0x96 cornerstones | 0 those standing in its world, 1 to 5 its slots (names, the selected one, all enabled, damage setting) | trove-world's plots and troved's records ([`crate::protocol::cornerstones_body`]) |
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables, each built by the client from its prefab with the item component's field 22 at 1 | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, each built by the client from its prefab with the item component's field 22 at 1 | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
 //! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots |
@@ -510,6 +512,9 @@ pub struct PlayerBuilder {
     /// The players' scale, 0x2E field 4: the world content's, which its throws are worked out at
     /// ([`PlayerBuilder::with_world`]).
     scale: f32,
+    /// The ids of the recipes every player knows, as the registry spells them
+    /// ([`tables::RecipeBook::defaults`]).
+    recipes: Vec<String>,
 }
 
 /// The swings of one melee ability ([`PlayerBuilder::swing_set`]): its variants, in
@@ -824,6 +829,7 @@ impl PlayerBuilder {
             attacks: tables::BlockAttacks::default(),
             swings,
             scale: trove_world::data::Data::builtin().player_scale(),
+            recipes: Vec::new(),
         })
     }
 
@@ -847,6 +853,7 @@ impl PlayerBuilder {
             attacks: tables::BlockAttacks::default(),
             swings: BTreeMap::new(),
             scale: trove_world::data::Data::builtin().player_scale(),
+            recipes: Vec::new(),
         }
     }
 
@@ -858,13 +865,16 @@ impl PlayerBuilder {
         self
     }
 
-    /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]) and
-    /// player scale, so that a player is drawn at the scale its throws are worked out at.
+    /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]), player
+    /// scale, so that a player is drawn at the scale its throws are worked out at, and the recipes
+    /// every player knows ([`PlayerBuilder::with_recipes`]).
     #[must_use]
     pub fn with_world(self, content: &trove_world::WorldContent) -> Self {
         Self {
             scale: content.data.player_scale(),
-            ..self.with_attacks(content.attacks.clone())
+            ..self
+                .with_attacks(content.attacks.clone())
+                .with_recipes(content.recipes.defaults())
         }
     }
 
@@ -872,6 +882,14 @@ impl PlayerBuilder {
     #[must_use]
     pub fn attacks(&self) -> &tables::BlockAttacks {
         &self.attacks
+    }
+
+    /// This builder with `defaults` as the ids of the recipes every player knows (the world
+    /// content's, [`tables::RecipeBook::defaults`]), which 0x1BC lists before a player's own.
+    #[must_use]
+    pub fn with_recipes(mut self, defaults: &[String]) -> Self {
+        self.recipes = defaults.to_vec();
+        self
     }
 
     /// This builder with `swings` as its melee abilities' swings, for tests.
@@ -1017,6 +1035,23 @@ impl PlayerBuilder {
         bar.chain(owned).collect()
     }
 
+    /// The key under which a built player owns the collectable of the `KCollectionType` `kind`
+    /// keyed `key` (ASCII case ignored), unless an admin took it away: a style, a costume, a
+    /// secondary skin, or one of [`COLLECTION_KINDS`] and [`OWNED_KINDS`]; `None` for any other,
+    /// and for every collectable of the kinds troved gives none of (fish, geode companions,
+    /// mementos).
+    #[must_use]
+    pub fn collectable_key(&self, kind: i64, key: &str) -> Option<&str> {
+        use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
+        let named = |name: &&str| name.eq_ignore_ascii_case(key);
+        match kind {
+            EQUIPMENT_APPEARANCE => self.looks.style(key).map(look::Style::name),
+            SKIN => self.costumes.skin_names().find(named),
+            SECONDARY_SKIN => self.costumes.secondary_names().find(named),
+            _ => self.collectables_of(kind).into_iter().find(named),
+        }
+    }
+
     /// The `KCollectionType` of the collectable keyed `key`, when a built player may own it.
     #[must_use]
     pub fn kind_of(&self, key: &str) -> Option<i64> {
@@ -1066,11 +1101,13 @@ impl PlayerBuilder {
 
     /// The collectables a player holds on its bar, one place per kind of [`COLLECTION_KINDS`]
     /// the builder holds any of, in order: `profile`'s choices, the kinds' firsts without one,
-    /// none where it has none. Each kind keeps the same bar slot and binding whatever stands there.
-    fn chosen(&self, profile: Option<&PlayerProfile>) -> Vec<Option<&Equippable>> {
+    /// none where it has none; then its [`PlayerProfile::launcher`]. Each kind keeps the same bar
+    /// slot and binding whatever stands there.
+    fn chosen<'a>(&'a self, profile: Option<&'a PlayerProfile>) -> Vec<Option<&'a Equippable>> {
         (0..COLLECTION_KINDS.len())
             .filter(|index| !self.collections[*index].is_empty())
             .map(|index| self.selected(profile, index))
+            .chain([profile.and_then(|profile| profile.launcher.as_ref())])
             .collect()
     }
 
@@ -1088,17 +1125,43 @@ impl PlayerBuilder {
 
     /// The collections component's body (0x1BC) of the player of `profile`: per kind of
     /// [`COLLECTION_KINDS`], every collectable owned (field 0) and the chosen one for each of the
-    /// 18 classes (field 1), the other kinds at the client's defaults.
+    /// 18 classes (field 1), the recipes it knows (kind 1), the other kinds at the client's
+    /// defaults.
     ///
     /// # Errors
     ///
     /// [`BuildError`] when the body does not fit the client's class, a bug here.
     pub fn collections_body(&self, profile: &PlayerProfile) -> Result<Vec<u8>, BuildError> {
-        Ok(self.collections(profile)?.encode())
+        Ok(self
+            .collections(profile, self.knows_recipes(profile))?
+            .encode())
     }
 
-    fn collections(&self, profile: &PlayerProfile) -> Result<Body, BuildError> {
+    /// Whether the player of `profile` knows any recipe: field 1 of its 0x1BC is written then.
+    fn knows_recipes(&self, profile: &PlayerProfile) -> bool {
+        !self.recipes.is_empty() || !profile.recipes.is_empty()
+    }
+
+    /// 0x1BC of `profile`; with `recipes`, the recipes it knows in field 1 (kind 1): the defaults,
+    /// then those it unlocked, none chosen.
+    fn collections(&self, profile: &PlayerProfile, recipes: bool) -> Result<Body, BuildError> {
         let mut body = Body::new(0x1bc)?;
+        if recipes {
+            let known = self
+                .recipes
+                .iter()
+                .chain(&profile.recipes)
+                .map(|id| Val::Str(id.clone()))
+                .collect();
+            body.set(
+                1,
+                Val::Obj(
+                    Obj::new()
+                        .with(0, Val::List(known))
+                        .with(1, Val::List(vec![Val::Str(String::new()); SELECTION_SLOTS])),
+                ),
+            )?;
+        }
         // The styles, kind 0 at field 0: every one owned (decision 3), none chosen there, since a
         // style is put on at its class and item type in 0x1B6 (OBSERVED: the official own
         // entities' field 1 held 18 empty names).
@@ -1375,11 +1438,11 @@ impl PlayerBuilder {
     }
 
     /// The most entities a built player's bar embeds, one per role (`PlayerBuilder::layout`): as
-    /// many abilities as the largest class has, the generic abilities and one collectable per
-    /// kind. The items it holds have trove-world's ids.
+    /// many abilities as the largest class has, the generic abilities, one collectable per kind
+    /// and a ridden conveyance's launcher. The items it holds have trove-world's ids.
     #[must_use]
     pub fn max_embedded(&self) -> usize {
-        self.ability_roles() + self.generic.len() + self.collection_roles()
+        self.ability_roles() + self.generic.len() + self.collection_roles() + 1
     }
 
     /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order,
@@ -1573,7 +1636,17 @@ impl PlayerBuilder {
                     );
                 }
                 0x1bc => {
-                    entity.push(&self.collections(profile)?);
+                    entity.push(&self.collections(profile, self.knows_recipes(profile))?);
+                }
+                protocol::CRAFTING_COMPONENT => {
+                    entity.push_raw(wire, protocol::crafting_body(&profile.crafting)?);
+                }
+                protocol::CORNERSTONES_COMPONENT => {
+                    entity.push(&protocol::cornerstones_body(
+                        ids.entity,
+                        &profile.name,
+                        &profile.cornerstones,
+                    )?);
                 }
                 MASTERY => match &profile.mastery {
                     Some(mastery) => {
@@ -1727,7 +1800,7 @@ impl PlayerBuilder {
     ///   did;
     /// - 0x14 whole when the class progression changed, for the own entity, and for the others
     ///   as their view of it (the active class alone) when the active class did; 0x1BC whole,
-    ///   owner-only, when the collections did.
+    ///   owner-only, when the collections did, with the recipes (field 1) only when they did.
     ///
     /// # Errors
     ///
@@ -1866,8 +1939,11 @@ impl PlayerBuilder {
         if let Some(head) = look.head {
             changes.both(look::HEAD, head);
         }
-        let collections = self.collections(after)?.encode();
-        if self.collections(before)?.encode() != collections {
+        // The recipes go only when they changed: over 4,000 ids, which the client keeps while a
+        // 0x1BC change leaves field 1 out (OBSERVED: no official 0x1BC update carried it).
+        let recipes = before.recipes != after.recipes;
+        let collections = self.collections(after, recipes)?.encode();
+        if recipes || self.collections(before, false)?.encode() != collections {
             changes.own.push((0x1bc, collections));
         }
         Ok(changes)
@@ -2011,6 +2087,23 @@ impl PlayerBuilder {
             self.looks
                 .look(profile, &body.look.skeleton, &parts, head_scale),
         )
+    }
+
+    /// The parts the skin `profile`'s player wears in its class hangs on a creature of
+    /// `skeleton` (its abilities' minions, `trove_content::tables::Skin::creature_parts`), empty
+    /// when it dresses none; without the priorities, as the official plants' births (OBSERVED 9
+    /// of 9 in golden C).
+    #[must_use]
+    pub fn creature_parts(&self, profile: &PlayerProfile, skeleton: &str) -> Vec<Part> {
+        self.worn_skin(profile, profile.active_class)
+            .and_then(|(_, skin)| skin.creature_parts(skeleton))
+            .into_iter()
+            .flatten()
+            .map(|part| Part {
+                priorities: Vec::new(),
+                ..skin_part(part)
+            })
+            .collect()
     }
 
     /// The class inventory of `profile`'s player with every class's styled pieces showing their
@@ -2464,6 +2557,10 @@ fn synthetic_class(stem: &str) -> ClassBody {
                 skeleton,
                 parts: vec![part("torso", "AP_chest"), part("L_hand", "AP_l_hand")],
                 head_scale: Some(0.5),
+                creatures: vec![(
+                    format!("{name}_flower.skeleton.gr2"),
+                    vec![part("flower_bot", "AP_bot"), part("flower_top", "AP_top")],
+                )],
                 ..Skin::default()
             },
         )]
@@ -2672,11 +2769,12 @@ mod tests {
     }
 
     /// The components the others' view of a built player holds less of than its own entity: the
-    /// private containers troved fills (the twelve but the auction's), the quick slots, the class
-    /// progression, the objectives, the collections and the health, in the entity's order.
-    const OWNER_ONLY: [u64; 16] = [
-        0x192, 0x120, 0x5e, 0x14, 0x23a, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa, 0x1bc, 0x150,
-        0x2d8, 0x02,
+    /// private containers troved fills (the twelve but the auction's), the quick slots, the
+    /// crafting skills, the cornerstone slots, the class progression, the objectives, the
+    /// collections and the health, in the entity's order.
+    const OWNER_ONLY: [u64; 18] = [
+        0x192, 0x120, 0x5e, 0x7a, 0x96, 0x14, 0x23a, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa,
+        0x1bc, 0x150, 0x2d8, 0x02,
     ];
 
     /// [`OWNER_ONLY`] for a builder without collectables, whose 0x1BC stays at the defaults.
@@ -2866,11 +2964,11 @@ mod tests {
         // players with it).
         let players = PlayerBuilder::synthetic();
         assert_eq!(players.classes.len(), CLASS_NUMBERS.len());
-        // Per player's bar: the class's two abilities, the six generic abilities and the chosen
-        // mount, magrider and wings. The items it holds have trove-world's ids.
+        // Per player's bar: the class's two abilities, the six generic abilities, the chosen
+        // mount, magrider and wings, and a launcher. The items it holds have trove-world's ids.
         assert_eq!(
             players.max_embedded(),
-            2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len()
+            2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len() + 1
         );
         let contains = |haystack: &[u8], needle: &str| {
             haystack

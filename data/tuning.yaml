@@ -150,3 +150,13 @@ wear:
   regrow_after_ms: 5000       # a worn block regrows this long after its last hit; OBSERVED about 5 s
   object_max_health: 200      # a placed object's health against the block tool; ours, until capture D5
   max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours
+
+# Crafting at a station (trove_world::crafting).
+crafting:
+  station_reach: 12.0         # a player this near a station crafts at it, troved's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN (crafting U9); ours
+
+# A cornerstone's claim (trove_world::cornerstone).
+cornerstones:
+  layer_step_ms: 122          # a claim's build rises a pair of layers this often; OBSERVED 0.117 to 0.124 s
+  ready_after_ms: 6000        # its plot turns ready no sooner than this after the claim; OBSERVED 5.99 to 6.22 s
+  light_step_ms: 122          # then the lot's chunks are relit one this often; OBSERVED

@@ -1,5 +1,6 @@
-//! The exe's enums that items and equipment hold, as named constants: `KItemType`, `KItemRarity`,
-//! the appearance types, `KCollectionType` and the equipment slot types.
+//! The exe's enums that items, equipment and recipes hold, as named constants: `KItemType`,
+//! `KItemRarity`, the appearance types, `KCollectionType`, the equipment slot types, the recipes'
+//! item types and count increases, and the professions.
 //!
 //! FACT: each is a reflected table of the 103-457 exe, entries of `{name pointer, value, 0}` ending
 //! in `None` = −1 (docs/research/gear-items.md section 2.2; docs/research/s7-action-content.md
@@ -209,6 +210,42 @@ exe_enum! {
     }
 }
 
+exe_enum! {
+    /// `KRecipeItemType`, a recipe item's field 4 (FACT, the table at `0x141361760`).
+    recipe_item_type {
+        PREFAB = 0 "Prefab",
+        CLAIM = 1 "Claim",
+        COLLECTABLE = 2 "Collectable",
+        TITLE = 3 "Title",
+    }
+}
+
+exe_enum! {
+    /// `KRepeatIncreaseType`, a recipe item's field 7: how its count grows with the crafts counted
+    /// (FACT, the table at `0x1413617e0`).
+    repeat_increase_type {
+        NONE = 0 "None",
+        SUM = 1 "Sum",
+        SUBSTRACT = 2 "Substract",
+        MULTIPLY = 3 "Multiply",
+    }
+}
+
+exe_enum! {
+    /// `KProfession`, a crafting station's 0x98 field 2 and the index of the crafting component's
+    /// field 13 (FACT, the table at `0x14135b530`); each loads from `prefabs/professions/{name}`.
+    profession {
+        NONE = -1 "None",
+        GARDENING = 0 "Gardening",
+        RINGCRAFTING = 1 "Ringcrafting",
+        RUNECRAFTING = 2 "Runecrafting",
+        CRYSTALLOGY = 3 "Crystallogy",
+        MYSTICISM = 4 "Mysticism",
+        MARTIAL_ARTS = 5 "MartialArts",
+        GEARCRAFTING = 6 "Gearcrafting",
+    }
+}
+
 /// The slot types: [`slot_type::ALL`] without `None` (FACT; troved's `SLOT_TYPES`, the length of
 /// 0x84 field 0).
 pub const SLOT_TYPE_COUNT: usize = 53;
@@ -225,6 +262,7 @@ mod tests {
             appearance_type::ALL,
             collection_type::ALL,
             slot_type::ALL,
+            profession::ALL,
         ] {
             for pair in all.windows(2) {
                 assert!(pair[0].0 < pair[1].0, "value order: {pair:?}");

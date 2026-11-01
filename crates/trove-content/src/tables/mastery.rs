@@ -68,6 +68,8 @@ pub struct MasteryTable {
     pub after_cap: Vec<MasteryReward>,
     /// The last level of [`MasteryTable::recurring`].
     pub cap: u32,
+    /// The experience each source grants, by source (field 0).
+    pub points: BTreeMap<i64, u32>,
 }
 
 /// The object of a vector element or map value, of one section or the first of several.
@@ -141,10 +143,21 @@ impl MasteryTable {
                 _ => None,
             })
             .collect();
+        let points = root
+            .items(0)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(object)
+            .filter_map(|entry| {
+                let points = entry.get(1).and_then(Value::as_zigzag)?;
+                Some((entry.get(0)?.as_zigzag()?, u32::try_from(points).ok()?))
+            })
+            .collect();
         Some(Self {
             deltas,
             level_rewards,
             rewards,
+            points,
             recurring: reward_list(root.items(2)),
             after_cap: reward_list(root.items(6)),
             cap: root

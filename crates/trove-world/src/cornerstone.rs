@@ -1,84 +1,463 @@
-//! Cornerstones: a player's own build volume.
+//! Cornerstones: a player's own build, standing on a plot.
 //!
-//! A cornerstone is placed at an anchor block; its volume is a box of
-//! [`CornerstoneGeometry::size`] blocks from the anchor (16 × 16 in x and z with the anchor at the
-//! minimum corner, FACT; the height and the layers below the anchor INFERRED,
-//! [`crate::provisional`]). Placement is refused when the volume leaves the world's bounds,
-//! touches a protected area or touches another player's cornerstone ([`crate::guard`]). Inside the
-//! volume only the owner can edit, and its edits are kept with the cornerstone, not with the world:
-//! they are saved as a trove-store cornerstone revision (explicitly, when the owner leaves the
-//! world, and on shutdown; the store keeps the newest 20), and the latest revision is pasted back,
-//! relative to the volume's minimum corner, wherever the owner places the cornerstone next, after a
-//! restart too. Positions the owner never edited show the host world.
+//! A plot is an entity that owns one map column, its lot (FACT, `FUN_14092bfb0`); it stands at the
+//! middle of one edge and faces into the lot (OBSERVED, every plot of the goldens). Inside a plot's
+//! column the client lets only the owner of the cornerstone standing on it build or mine, only in
+//! the band from [`BAND_BELOW`] under the plot's floor to [`BAND_ABOVE`] over it, and only once the
+//! plot is ready ([`crate::guard`]; FACT, `FUN_140754bb0`). The owner's edits are kept with the
+//! cornerstone, not with the world, in the lot's own frame ([`LOT_DIMS`]: facing 0, the floor at
+//! y 50), and a plot facing another way turns them with it ([`crate::dungeons::turn`] and an
+//! offset; OBSERVED, 217 of 219 cells: a facing-1 lot holds the facing-0 cell `(x, z)` at
+//! `(z, 15 - x)`). So are the objects the owner places in the lot, its fixtures (shown as placed
+//! objects while it stands, [`crate::ObjectView::is_fixture`]; their rotation loses the facing,
+//! as a station's yaw gains 90° a facing, OBSERVED on the goldens' 19 lots with stations, and a
+//! rotation's quarter turn is −90°). They are saved in the owner's selected slot
+//! ([`CornerstoneSettings`]) as a trove-store cornerstone revision: a claim's first save makes a
+//! new revision and its later saves write over it (ours; the store keeps a slot's newest 20). A changed cornerstone saves once
+//! [`crate::FlushPolicy::delay`] has passed, when the owner leaves the world or claims another
+//! plot, and on shutdown; the slot's latest revision comes back on whichever plot the owner claims
+//! next, after a restart too. While it stands it owns its lot's column from the base up: a cell
+//! the owner never edited shows the lot's [`LOT_DEPTH`] cells of [`LOT_BASE`] under the floor and
+//! air over it, to the column's top (the owner's rule, 2026-11-01; OBSERVED: the goldens' lots are
+//! such pits on the ground's terrain, which no claim wrote under, and a claim writes air over
+//! terrain and trees and the base into gaps). Only the owner's own cells are saved.
 //!
-//! The voxel blob uses [`crate::voxels`] with the volume's size as its box; the fixtures column is
-//! left empty until S7c shows what placed objects look like.
+//! A claim raises the build layer by layer, paced by tuning.yaml's `cornerstones` (OBSERVED, every
+//! own claim of the goldens; the owner kept it on 2026-11-01): step k shows the layers k over the
+//! floor and k + 1 under it, a step with nothing to change keeps its time, and the steps end at the
+//! outermost layer with a cell that differs from the world's ([`differs`]). Its
+//! cells over a cell the client protects (wire bit 30 or the plaza's kind 23) are not shown on
+//! that lot, a stored one staying stored (INFERRED, the claims' one write rule), nor those in a
+//! protected area (ours). The plot turns ready one step later, but no sooner than `ready_after`
+//! after the claim (INFERRED, 8 short builds and 1 tall one); then the lot's [`LIT_CHUNKS`] chunks
+//! are relit one by one.
+//!
+//! troved's blocks carry no quarter-turn bits, so the turn moves cells only. The voxel blob uses
+//! [`crate::voxels`] with [`LOT_DIMS`] as its box, and the fixtures go in the fixtures column as
+//! `[{path, cell, turn, item}]`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::time::{Duration, Instant};
 
-use trove_store::{Aabb, AccountId, WorldId};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tracing::warn;
+use trove_content::kiwi::Cell;
+use trove_store::{Aabb, AccountId, OBJECT_ROTATIONS, ObjectId, Store, StoreError, WorldId};
 
+use crate::adventure::{LOT_BASE, LOT_DEPTH};
 use crate::block::{Block, BlockCatalog};
-use crate::error::WorldError;
+use crate::columns::{
+    COLUMN_EDGE, COLUMN_HEIGHT, block_cell, column_origin, index_in_column, pos_in_column,
+};
+use crate::data::Cornerstones;
+use crate::dungeons::{inverse, turn};
+use crate::events::{EntityId, EntityIds};
 use crate::geom::{BlockPos, box_at, linear_index, local_of_index};
-use crate::guard::{BlockPermit, EditTarget, VolumePermit};
-use crate::provisional;
+use crate::guard::{BlockPermit, EditTarget, PlotPermit, Protection};
+use crate::objects::{ObjectSpec, ObjectView, check_object};
 use crate::voxels::{self, BlobError, VoxelSet};
 
-/// Largest cornerstone edge [`CornerstoneGeometry::new`] accepts.
-pub const MAX_CORNERSTONE_EDGE: u32 = 256;
+/// A lot's edge in blocks: one map column (FACT, `FUN_14092bfb0`).
+pub const LOT_EDGE: i32 = COLUMN_EDGE;
 
-/// The shape of a cornerstone volume.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CornerstoneGeometry {
-    size: [u32; 3],
-    anchor: [u32; 3],
+/// The owner builds from this many layers under the plot's floor (FACT, `FUN_140754bb0`:
+/// `floor - 50 <= y`).
+pub const BAND_BELOW: i32 = 50;
+
+/// ... to below this many over it (FACT, the same: `y < floor + 150`).
+pub const BAND_ABOVE: i32 = 150;
+
+/// A stored build's box (x, y, z) in the lot's frame: the lot by the band, the floor at y
+/// [`BAND_BELOW`].
+pub const LOT_DIMS: [u32; 3] = [
+    LOT_EDGE as u32,
+    (BAND_BELOW + BAND_ABOVE) as u32,
+    LOT_EDGE as u32,
+];
+
+/// The cornerstone slots a player has (FACT: component 0x96 f3 holds four flags,
+/// `FUN_140756080`).
+pub const SLOTS: usize = 4;
+
+/// The chunks of a lot's column, each relit once its plot is ready (FACT, `FUN_140755390`).
+pub const LIT_CHUNKS: u32 = (COLUMN_HEIGHT / COLUMN_EDGE) as u32;
+
+/// The key of a player's cornerstone settings in its profile's `extra` (troved's structure).
+pub const SETTINGS_KEY: &str = "cornerstone";
+
+/// A player's cornerstone settings, kept in its profile's `extra` under [`SETTINGS_KEY`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CornerstoneSettings {
+    /// The selected slot, below [`SLOTS`] (0x96 f2): a claim places its build and saves into it.
+    pub slot: u8,
+    /// Whether the owner's hits of every damage type pass in its lot (0x96 f5; off by default).
+    pub damageable: bool,
 }
 
-impl CornerstoneGeometry {
-    /// A volume of `size` blocks per axis (each in `1..=MAX_CORNERSTONE_EDGE`) whose anchor block
-    /// sits at `anchor` from the minimum corner (inside the volume).
-    pub fn new(size: [u32; 3], anchor: [u32; 3]) -> Result<Self, WorldError> {
-        let fits = (0..3).all(|axis| {
-            (1..=MAX_CORNERSTONE_EDGE).contains(&size[axis]) && anchor[axis] < size[axis]
-        });
-        if fits {
-            Ok(Self { size, anchor })
-        } else {
-            Err(WorldError::InvalidConfig(format!(
-                "cornerstone size {size:?} must be 1..={MAX_CORNERSTONE_EDGE} per axis with the anchor {anchor:?} inside it"
-            )))
-        }
+impl CornerstoneSettings {
+    /// `account`'s settings, the defaults where none are stored or they are unreadable.
+    pub fn load(store: &mut Store, account: AccountId) -> Result<Self, StoreError> {
+        let meta = store.profile().load(account)?.meta;
+        let stored = meta.and_then(|meta| meta.value.extra?.get(SETTINGS_KEY).cloned());
+        let settings = stored.map_or(Ok(Self::default()), Self::deserialize);
+        Ok(settings
+            .ok()
+            .filter(|settings| usize::from(settings.slot) < SLOTS)
+            .unwrap_or_default())
+    }
+}
+
+/// An object standing in a lot, kept with its cornerstone in the lot's frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fixture {
+    /// The prefab it is spawned from.
+    pub path: String,
+    /// Its cell in the lot's frame.
+    pub cell: [u32; 3],
+    /// Its quarter turns in the lot's frame.
+    pub turn: u8,
+    /// The held item it was placed from, which its owner gets back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+}
+
+impl Fixture {
+    /// Whether it fits a lot: a valid object ([`check_object`]) on a cell inside [`LOT_DIMS`].
+    pub(crate) fn fits(&self) -> bool {
+        check_object(&self.path, self.turn).is_ok()
+            && (0..3).all(|axis| self.cell[axis] < LOT_DIMS[axis])
+    }
+}
+
+/// The fixtures of a save's fixtures column, and how many of its entries were left out:
+/// unreadable, or not fitting the lot.
+pub(crate) fn fixtures_of(saved: Option<&Value>) -> (Vec<Fixture>, usize) {
+    let entries = saved
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let fixtures: Vec<Fixture> = entries
+        .iter()
+        .filter_map(|entry| Fixture::deserialize(entry).ok())
+        .filter(Fixture::fits)
+        .collect();
+    let dropped = entries.len() - fixtures.len();
+    (fixtures, dropped)
+}
+
+/// The id of the fixture shown as `entity`: its negative ([`ObjectView::is_fixture`]).
+fn fixture_id(entity: EntityId) -> ObjectId {
+    ObjectId(-(entity.0 as i64))
+}
+
+/// What a claim places: a slot's content.
+#[derive(Debug, Default)]
+pub(crate) struct Content {
+    /// The cells by index in [`LOT_DIMS`].
+    pub(crate) voxels: BTreeMap<u32, Block>,
+    /// The objects standing in the lot.
+    pub(crate) fixtures: Vec<Fixture>,
+    /// The slot it saves into, and whether it is damageable.
+    pub(crate) settings: CornerstoneSettings,
+    /// The revision it comes from.
+    pub(crate) revision: Option<u32>,
+    /// Whether it changed since.
+    pub(crate) unsaved: bool,
+    /// How many saved cells and fixtures could not be restored.
+    pub(crate) dropped: usize,
+}
+
+/// A cornerstone's save, as [`trove_store::Cornerstones::save`] writes it.
+#[derive(Debug)]
+pub(crate) struct Saving {
+    pub(crate) slot: u8,
+    /// The claim's own revision, written over in place.
+    pub(crate) over: Option<u32>,
+    pub(crate) blob: Vec<u8>,
+    pub(crate) fixtures: Option<Value>,
+}
+
+impl Saving {
+    /// Writes it for `owner`; returns the revision written.
+    pub(crate) fn write(&self, store: &mut Store, owner: AccountId) -> Result<u32, StoreError> {
+        let fixtures = self.fixtures.as_ref();
+        let mut cornerstones = store.cornerstones();
+        cornerstones.save(owner, self.slot, self.over, &self.blob, fixtures)
+    }
+}
+
+/// Where a facing's turn puts a lot's cells back over its column, (x, z) (OBSERVED for 1 and 3,
+/// INFERRED for 2).
+const TURN_OFFSET: [[i32; 2]; 4] = [[0, 0], [0, 15], [15, 15], [15, 0]];
+
+/// Where a plot of each facing stands over its lot's column, (x, z) (OBSERVED: 118 plot spawns of
+/// the goldens, one of the 2026-10-21 hub's at facing 2).
+const STAND: [[f32; 2]; 4] = [[8.0, 0.1], [0.1, 8.0], [8.0, 15.9], [15.9, 8.0]];
+
+/// Where a plot stands (troved: the hub entry's captured plots).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlotSpec {
+    /// Its lot's column, the minimum x and z: multiples of [`LOT_EDGE`].
+    pub origin: [i32; 2],
+    /// The first air layer over the lot's ground, the plot's own y (OBSERVED; `CornerstoneInfo`
+    /// f2, FACT the band's base).
+    pub floor: i32,
+    /// Quarter turns, 0 to 3 (`CornerstoneInfo` f3): the plot stands on the lot's z-min edge at
+    /// 0, x-min at 1, z-max at 2 and x-max at 3, facing in (OBSERVED).
+    pub facing: u8,
+}
+
+impl PlotSpec {
+    /// The band's box in the world, `None` when it leaves the `i32` range.
+    pub fn band(&self) -> Option<Aabb> {
+        let [x, z] = self.origin.map(i64::from);
+        let bottom = i64::from(self.floor) - i64::from(BAND_BELOW);
+        box_at([x, bottom, z], LOT_DIMS)
     }
 
-    /// Blocks per axis.
-    pub fn size(&self) -> [u32; 3] {
-        self.size
+    /// Where the plot stands: on its floor at the middle of its lot's edge, 0.1 inside.
+    pub fn stand(&self) -> [f32; 3] {
+        let [x, z] = STAND[usize::from(self.facing & 3)];
+        let [ox, oz] = self.origin.map(|v| v as f32);
+        [ox + x, self.floor as f32, oz + z]
     }
 
-    /// The anchor's offset from the minimum corner.
-    pub fn anchor(&self) -> [u32; 3] {
-        self.anchor
+    /// The heights of its column a cornerstone on it shows: from its base's bottom to the column's
+    /// top.
+    fn heights(&self) -> Range<i32> {
+        let bottom = self.floor.saturating_sub(LOT_DEPTH).clamp(0, COLUMN_HEIGHT);
+        bottom..COLUMN_HEIGHT
     }
 
-    /// The volume when the anchor block is at `anchor`, or `None` when it would leave the `i32`
-    /// coordinate range.
-    pub fn volume_at(&self, anchor: BlockPos) -> Option<Aabb> {
-        let at = anchor.to_i64();
-        box_at(
-            [0, 1, 2].map(|axis| at[axis] - i64::from(self.anchor[axis])),
-            self.size,
+    /// The layer step that shows height `y`: k for the layer k over the floor and for the layer
+    /// k + 1 under it.
+    fn step_of(&self, y: i32) -> u32 {
+        let over = i64::from(y) - i64::from(self.floor);
+        u32::try_from(if over >= 0 { over } else { -1 - over }).unwrap_or(u32::MAX)
+    }
+
+    /// The heights of its column layer step `step` shows ([`PlotSpec::step_of`]): the layer over
+    /// the floor and the one under it, those within the column.
+    fn step_heights(&self, step: u32) -> impl Iterator<Item = i32> {
+        let heights = self.heights();
+        let step = i64::from(step);
+        let floor = i64::from(self.floor);
+        [floor + step, floor - 1 - step]
+            .into_iter()
+            .filter_map(|y| i32::try_from(y).ok())
+            .filter(move |y| heights.contains(y))
+    }
+
+    /// The world cell of the lot-frame cell `local`.
+    fn world_of(&self, local: [u32; 3]) -> Option<BlockPos> {
+        let [x, y, z] = local.map(i64::from);
+        let [tx, _, tz] = turn([x as i32, 0, z as i32], self.facing);
+        let [ox, oz] = TURN_OFFSET[usize::from(self.facing & 3)];
+        BlockPos::from_i64(
+            i64::from(self.origin[0]) + i64::from(tx + ox),
+            i64::from(self.floor) - i64::from(BAND_BELOW) + y,
+            i64::from(self.origin[1]) + i64::from(tz + oz),
         )
     }
+
+    /// The quarter turns in the lot's frame of an object turned `rotation` in the world: a turn
+    /// gains the facing, as a station's yaw gains 90° a facing and a rotation is −90° (OBSERVED).
+    pub fn local_turn(&self, rotation: u8) -> u8 {
+        (rotation + self.facing) % OBJECT_ROTATIONS
+    }
+
+    /// The lot-frame cell of the world cell `pos`, `None` outside the band.
+    pub fn local_of(&self, pos: BlockPos) -> Option<[u32; 3]> {
+        let [x, y, z] = pos.to_i64();
+        let rel = [
+            x - i64::from(self.origin[0]),
+            y - i64::from(self.floor) + i64::from(BAND_BELOW),
+            z - i64::from(self.origin[1]),
+        ];
+        let inside = (0..3).all(|axis| (0..i64::from(LOT_DIMS[axis])).contains(&rel[axis]));
+        if !inside {
+            return None;
+        }
+        // Inside the band, each offset fits an i32 and a u32.
+        let [ox, oz] = TURN_OFFSET[usize::from(self.facing & 3)];
+        let back = [rel[0] as i32 - ox, 0, rel[2] as i32 - oz];
+        let [lx, _, lz] = turn(back, inverse(self.facing));
+        Some([lx as u32, rel[1] as u32, lz as u32])
+    }
 }
 
-impl Default for CornerstoneGeometry {
-    fn default() -> Self {
-        Self {
-            size: provisional::CORNERSTONE_SIZE,
-            anchor: provisional::CORNERSTONE_ANCHOR,
+/// A plot's state (`KCornerstoneState`, FACT).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlotState {
+    /// Unclaimed (0).
+    Free,
+    /// Claimed, its build still rising (2).
+    Building,
+    /// Its cornerstone stands, and the owner may build (1).
+    Ready,
+}
+
+/// What troved and tests can see of a plot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlotView {
+    /// The entity id it is shown with, fixed for the instance's life.
+    pub id: EntityId,
+    /// Where it stands.
+    pub spec: PlotSpec,
+    /// Its state.
+    pub state: PlotState,
+    /// The owner of the cornerstone standing on it.
+    pub owner: Option<AccountId>,
+    /// Whether that cornerstone is damageable ([`CornerstoneSettings::damageable`]).
+    pub damageable: bool,
+}
+
+/// One plot of an instance, with the cornerstone standing on it.
+#[derive(Debug)]
+pub(crate) struct Plot {
+    pub(crate) id: EntityId,
+    pub(crate) spec: PlotSpec,
+    pub(crate) cornerstone: Option<PlacedCornerstone>,
+}
+
+impl Plot {
+    pub(crate) fn state(&self) -> PlotState {
+        let state = |cornerstone: &PlacedCornerstone| match cornerstone.stage {
+            Stage::Building { .. } => PlotState::Building,
+            Stage::Ready { .. } => PlotState::Ready,
+        };
+        self.cornerstone.as_ref().map_or(PlotState::Free, state)
+    }
+}
+
+/// The plots of an instance, by their lot's column.
+#[derive(Debug, Default)]
+pub(crate) struct Plots(BTreeMap<[i32; 2], Plot>);
+
+impl Plots {
+    /// The plots of `specs` in `world`, with ids from `ids`. A plot out of the `i32` range, off
+    /// the grid, facing no edge, with its floor off its column's heights, in an earlier plot's
+    /// column or touching one of `areas` is left out and logged.
+    pub(crate) fn new(
+        world: WorldId,
+        specs: &[PlotSpec],
+        areas: &[Protection],
+        ids: &EntityIds,
+    ) -> Self {
+        let mut plots = BTreeMap::new();
+        for &spec in specs {
+            let off_grid = spec.origin.iter().any(|v| v.rem_euclid(LOT_EDGE) != 0);
+            let refusal = match spec.band() {
+                None => Some("out of range"),
+                Some(_) if off_grid => Some("off the grid"),
+                Some(_) if spec.facing > 3 => Some("facing no edge"),
+                Some(_) if !(0..COLUMN_HEIGHT).contains(&spec.floor) => {
+                    Some("its floor off the column")
+                }
+                Some(_) if plots.contains_key(&spec.origin) => Some("in another plot's column"),
+                Some(band) if areas.iter().any(|area| area.bounds.intersects(&band)) => {
+                    Some("touching a protected area")
+                }
+                Some(_) => None,
+            };
+            if let Some(refusal) = refusal {
+                warn!(%world, ?spec, refusal, "a plot is left out");
+                continue;
+            }
+            let (id, cornerstone) = (ids.next(), None);
+            plots.insert(
+                spec.origin,
+                Plot {
+                    id,
+                    spec,
+                    cornerstone,
+                },
+            );
+        }
+        Self(plots)
+    }
+
+    /// The plot whose column holds `pos`.
+    pub(crate) fn at(&self, pos: BlockPos) -> Option<&Plot> {
+        self.0.get(&column_origin(pos.x, pos.z))
+    }
+
+    pub(crate) fn get(&self, id: EntityId) -> Option<&Plot> {
+        self.0.values().find(|plot| plot.id == id)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: EntityId) -> Option<&mut Plot> {
+        self.0.values_mut().find(|plot| plot.id == id)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Plot> {
+        self.0.values()
+    }
+
+    /// The cornerstones standing on them.
+    pub(crate) fn placed(&self) -> impl Iterator<Item = &PlacedCornerstone> {
+        self.0.values().filter_map(|plot| plot.cornerstone.as_ref())
+    }
+
+    pub(crate) fn placed_mut(&mut self) -> impl Iterator<Item = &mut PlacedCornerstone> {
+        self.0
+            .values_mut()
+            .filter_map(|plot| plot.cornerstone.as_mut())
+    }
+
+    /// The plot `owner`'s cornerstone stands on.
+    pub(crate) fn of_mut(&mut self, owner: AccountId) -> Option<&mut Plot> {
+        self.0.values_mut().find(|plot| {
+            plot.cornerstone
+                .as_ref()
+                .is_some_and(|cornerstone| cornerstone.owner == owner)
+        })
+    }
+
+    /// What the cornerstone standing in the column of `pos` shows there, if it shows it.
+    pub(crate) fn shown_at(&self, pos: BlockPos) -> Option<Shown> {
+        self.at(pos)?.cornerstone.as_ref()?.shown(pos)
+    }
+
+    /// The block of [`Plots::shown_at`].
+    pub(crate) fn block_at(&self, pos: BlockPos) -> Option<Block> {
+        self.shown_at(pos).map(Shown::block)
+    }
+}
+
+/// What a standing cornerstone shows at a cell of its column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// A block the owner stored there, or the air over the floor.
+    Block(Block),
+    /// The lot's base under the floor, [`LOT_BASE`], solid as this block, the terrain's ground
+    /// ([`crate::TerrainGenerator::ground`]).
+    Base(Block),
+}
+
+impl Shown {
+    pub(crate) fn block(self) -> Block {
+        match self {
+            Shown::Block(block) | Shown::Base(block) => block,
         }
     }
+
+    /// Its map cell, `None` for a block without a material ([`block_cell`]).
+    pub(crate) fn cell(self, blocks: &BlockCatalog) -> Option<Cell> {
+        match self {
+            Shown::Block(block) => block_cell(blocks, block),
+            Shown::Base(_) => Some(LOT_BASE),
+        }
+    }
+}
+
+/// Whether a cornerstone's cell `shown` differs from the world's cell `world` there, as the client
+/// holds them: in kind or data (ours; the light is left out).
+pub(crate) fn differs(world: Option<Cell>, shown: Option<Cell>) -> bool {
+    let key = |cell: Option<Cell>| cell.map(|cell| (cell.kind, cell.data));
+    key(world) != key(shown)
 }
 
 /// What troved and tests can see of a placed cornerstone.
@@ -86,8 +465,8 @@ impl Default for CornerstoneGeometry {
 pub struct CornerstoneView {
     /// Owner.
     pub owner: AccountId,
-    /// Its volume.
-    pub volume: Aabb,
+    /// Its band ([`PlotSpec::band`]).
+    pub band: Aabb,
     /// Number of edited positions it holds.
     pub blocks: usize,
     /// Whether it changed since it was last saved or loaded.
@@ -96,59 +475,233 @@ pub struct CornerstoneView {
     pub revision: Option<u32>,
 }
 
-/// A cornerstone placed in an instance.
+/// Where a claim's reply stands.
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    /// `sent` layer steps went out of the `steps` the build needs.
+    Building { sent: u32, steps: u32 },
+    /// Ready since `at` on the claim's clock, `lit` chunks relit.
+    Ready { at: Instant, lit: u32 },
+}
+
+/// What a claim's reply sends next ([`PlacedCornerstone::due`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Due {
+    /// This layer step.
+    Step(u32),
+    /// The plot turns ready, at this time on the claim's clock.
+    Ready(Instant),
+    /// This chunk of the lot's column is relit.
+    Lit(u32),
+}
+
+/// The cells of one layer of a column.
+const LAYER: u32 = (COLUMN_EDGE * COLUMN_EDGE) as u32;
+
+/// A cornerstone standing on a plot.
 #[derive(Debug)]
 pub(crate) struct PlacedCornerstone {
-    world: WorldId,
     owner: AccountId,
-    volume: Aabb,
-    size: [u32; 3],
-    /// Edited positions by index in the volume.
+    /// The owner's player entity, the actor the client's policy compares.
+    entity: EntityId,
+    lot: PlotSpec,
+    /// Edited cells by index in the lot's frame ([`LOT_DIMS`]).
     voxels: BTreeMap<u32, Block>,
+    /// The block the base is solid as ([`Shown::Base`]).
+    ground: Block,
+    /// The cells of its column, by column index ([`index_in_column`]), this lot does not show:
+    /// outside the world, in a protected area, or over a cell the client protects at the claim.
+    hidden: BTreeSet<u32>,
+    /// The cells of its column, by column index, its claim's raise writes: those that differ from
+    /// the world's at the claim.
+    writes: BTreeSet<u32>,
+    /// The objects standing in the lot, by the ids they are shown with.
+    fixtures: BTreeMap<ObjectId, Fixture>,
+    /// The slot it saves into.
+    slot: u8,
+    /// Whether the owner's hits of every damage type pass ([`CornerstoneSettings::damageable`]).
+    damageable: bool,
     unsaved: bool,
+    /// When a flush first saw it unsaved ([`PlacedCornerstone::save_due`]).
+    unsaved_seen: Option<Instant>,
     revision: Option<u32>,
+    /// Whether `revision` is this claim's own, which its saves write over.
+    own_revision: bool,
+    /// When it was claimed.
+    claimed: Instant,
+    stage: Stage,
 }
 
 impl PlacedCornerstone {
-    /// A cornerstone over a checked volume, holding `voxels` (indices inside the permit's size).
+    /// A cornerstone claimed at `claimed` on a checked plot, holding `content` (its fixtures shown
+    /// with ids drawn from `ids`, its base solid as `ground`) and showing its column's cells at the
+    /// positions `shows` takes, its build to rise with the shown cells that `differs` from the
+    /// world's.
     pub(crate) fn new(
-        world: WorldId,
-        permit: VolumePermit,
-        voxels: BTreeMap<u32, Block>,
-        revision: Option<u32>,
-        unsaved: bool,
+        permit: PlotPermit,
+        content: Content,
+        ground: Block,
+        ids: &EntityIds,
+        claimed: Instant,
+        shows: impl Fn(BlockPos) -> bool,
+        differs: impl Fn(BlockPos, Shown) -> bool,
     ) -> Self {
-        Self {
-            world,
+        let fixtures = content
+            .fixtures
+            .into_iter()
+            .map(|fixture| (fixture_id(ids.next()), fixture));
+        let mut cornerstone = Self {
             owner: permit.owner(),
-            volume: permit.volume(),
-            size: permit.size(),
-            voxels,
-            unsaved,
-            revision,
-        }
-    }
-
-    pub(crate) fn world(&self) -> WorldId {
-        self.world
+            entity: permit.entity(),
+            lot: permit.lot(),
+            voxels: content.voxels,
+            ground,
+            hidden: BTreeSet::new(),
+            writes: BTreeSet::new(),
+            fixtures: fixtures.collect(),
+            slot: content.settings.slot,
+            damageable: content.settings.damageable,
+            unsaved: content.unsaved,
+            unsaved_seen: None,
+            revision: content.revision,
+            own_revision: false,
+            claimed,
+            stage: Stage::Building { sent: 0, steps: 0 },
+        };
+        let hidden = cornerstone.column().filter(|&(_, pos)| !shows(pos));
+        cornerstone.hidden = hidden.map(|(index, _)| index).collect();
+        let writes: Vec<(u32, BlockPos)> = cornerstone
+            .cells()
+            .filter(|&(_, pos, shown)| differs(pos, shown))
+            .map(|(index, pos, _)| (index, pos))
+            .collect();
+        let steps = writes
+            .iter()
+            .map(|&(_, pos)| cornerstone.lot.step_of(pos.y) + 1);
+        let steps = steps.max().unwrap_or(0);
+        cornerstone.writes = writes.into_iter().map(|(index, _)| index).collect();
+        cornerstone.stage = Stage::Building { sent: 0, steps };
+        cornerstone
     }
 
     pub(crate) fn owner(&self) -> AccountId {
         self.owner
     }
 
+    pub(crate) fn entity(&self) -> EntityId {
+        self.entity
+    }
+
+    pub(crate) fn damageable(&self) -> bool {
+        self.damageable
+    }
+
+    /// Makes it damageable or not; whether that changed it.
+    pub(crate) fn set_damageable(&mut self, damageable: bool) -> bool {
+        std::mem::replace(&mut self.damageable, damageable) != damageable
+    }
+
+    pub(crate) fn slot(&self) -> u8 {
+        self.slot
+    }
+
+    /// Its band ([`PlotSpec::band`]), in range since its plot was checked.
     pub(crate) fn volume(&self) -> Aabb {
-        self.volume
+        self.lot
+            .band()
+            .expect("a placed cornerstone's plot is checked")
     }
 
     pub(crate) fn is_unsaved(&self) -> bool {
         self.unsaved
     }
 
+    pub(crate) fn revision(&self) -> Option<u32> {
+        self.revision
+    }
+
+    /// Its content, which a move takes along.
+    pub(crate) fn into_content(self) -> Content {
+        let settings = CornerstoneSettings {
+            slot: self.slot,
+            damageable: self.damageable,
+        };
+        Content {
+            voxels: self.voxels,
+            fixtures: self.fixtures.into_values().collect(),
+            settings,
+            revision: self.revision,
+            unsaved: self.unsaved,
+            dropped: 0,
+        }
+    }
+
+    /// Its fixtures as placed objects in the world, each with the entity id its id names.
+    pub(crate) fn fixture_views(&self) -> impl Iterator<Item = ObjectView> + '_ {
+        self.fixtures.iter().filter_map(|(&id, fixture)| {
+            Some(ObjectView {
+                id,
+                path: fixture.path.clone(),
+                cell: self.lot.world_of(fixture.cell)?,
+                rotation: (fixture.turn + OBJECT_ROTATIONS - self.lot.facing) % OBJECT_ROTATIONS,
+                owner: Some(self.owner),
+                entity: Some(EntityId(id.0.unsigned_abs())),
+            })
+        })
+    }
+
+    pub(crate) fn fixture(&self, id: ObjectId) -> Option<&Fixture> {
+        self.fixtures.get(&id)
+    }
+
+    /// Keeps the object `spec`, placed in its band from `item`, as a fixture shown as `entity`, its
+    /// cell air in the build so that it stays clear on any plot (ours). `None` (and nothing
+    /// changes) outside the band.
+    pub(crate) fn add_fixture(
+        &mut self,
+        spec: ObjectSpec,
+        item: Option<String>,
+        entity: EntityId,
+    ) -> Option<ObjectView> {
+        let cell = self.lot.local_of(spec.cell)?;
+        let fixture = Fixture {
+            path: spec.path.clone(),
+            cell,
+            turn: self.lot.local_turn(spec.rotation),
+            item,
+        };
+        self.voxels
+            .entry(linear_index(cell, LOT_DIMS))
+            .or_insert(Block::Air);
+        let id = fixture_id(entity);
+        self.fixtures.insert(id, fixture);
+        self.unsaved = true;
+        Some(ObjectView {
+            id,
+            path: spec.path,
+            cell: spec.cell,
+            rotation: spec.rotation,
+            owner: Some(self.owner),
+            entity: Some(entity),
+        })
+    }
+
+    /// Takes the fixture `id` away.
+    pub(crate) fn take_fixture(&mut self, id: ObjectId) -> Option<Fixture> {
+        let fixture = self.fixtures.remove(&id)?;
+        self.unsaved = true;
+        Some(fixture)
+    }
+
+    /// Whether `pos` lies in its band.
+    pub(crate) fn holds(&self, pos: BlockPos) -> bool {
+        self.lot.local_of(pos).is_some()
+    }
+
     pub(crate) fn view(&self) -> CornerstoneView {
         CornerstoneView {
             owner: self.owner,
-            volume: self.volume,
+            band: self.volume(),
             blocks: self.voxels.len(),
             unsaved: self.unsaved,
             revision: self.revision,
@@ -156,20 +709,47 @@ impl PlacedCornerstone {
     }
 
     fn index_of(&self, pos: BlockPos) -> Option<u32> {
-        if !pos.is_in(&self.volume) {
-            return None;
-        }
-        let min = self.volume.min();
-        let local = [0, 1, 2].map(|axis| {
-            // pos is inside the volume, so the difference is in 0..size.
-            (i64::from(pos.to_array()[axis]) - i64::from(min[axis])) as u32
-        });
-        Some(linear_index(local, self.size))
+        Some(linear_index(self.lot.local_of(pos)?, LOT_DIMS))
     }
 
-    /// The edited block at `pos`, if the owner edited it.
-    pub(crate) fn get(&self, pos: BlockPos) -> Option<Block> {
-        self.voxels.get(&self.index_of(pos)?).copied()
+    /// The layer steps shown: every one once the plot is ready.
+    fn steps_shown(&self) -> u32 {
+        match self.stage {
+            Stage::Building { sent, .. } => sent,
+            Stage::Ready { .. } => u32::MAX,
+        }
+    }
+
+    /// The column index of `pos`, if its column holds `pos` at a height it shows.
+    fn column_index_of(&self, pos: BlockPos) -> Option<u32> {
+        let index = index_in_column(self.lot.origin, pos)?;
+        self.lot.heights().contains(&pos.y).then_some(index)
+    }
+
+    /// Every cell of its column at the heights it shows, by column index, in index order.
+    fn column(&self) -> impl Iterator<Item = (u32, BlockPos)> + '_ {
+        let heights = self.lot.heights();
+        // From 0 to 256: each fits a u32.
+        let indices = heights.start as u32 * LAYER..heights.end as u32 * LAYER;
+        indices.map(|index| (index, pos_in_column(self.lot.origin, index)))
+    }
+
+    /// What it holds at `pos` of its column: the owner's block, else the base under the floor and
+    /// air over it.
+    fn content_at(&self, pos: BlockPos) -> Shown {
+        let stored = self.index_of(pos).and_then(|index| self.voxels.get(&index));
+        match stored {
+            Some(&block) => Shown::Block(block),
+            None if pos.y < self.lot.floor => Shown::Base(self.ground),
+            None => Shown::Block(Block::Air),
+        }
+    }
+
+    /// What it shows at `pos`, if its column holds `pos`, this lot shows it and its layer is shown.
+    pub(crate) fn shown(&self, pos: BlockPos) -> Option<Shown> {
+        let index = self.column_index_of(pos)?;
+        let visible = self.lot.step_of(pos.y) < self.steps_shown() && !self.hidden.contains(&index);
+        visible.then(|| self.content_at(pos))
     }
 
     /// Records an owner's edit. Returns false (and changes nothing) for a permit that is not for
@@ -182,37 +762,105 @@ impl PlacedCornerstone {
             return false;
         };
         self.voxels.insert(index, block);
+        if let Some(index) = self.column_index_of(permit.pos()) {
+            self.hidden.remove(&index);
+        }
         self.unsaved = true;
         true
     }
 
-    /// Every edited position and its block, in index order.
-    pub(crate) fn blocks(&self) -> impl Iterator<Item = (BlockPos, Block)> + '_ {
-        let min = self.volume.min().map(i64::from);
-        self.voxels.iter().filter_map(move |(&index, &block)| {
-            let local = local_of_index(index, self.size)?;
-            let pos = BlockPos::from_i64(
-                min[0] + i64::from(local[0]),
-                min[1] + i64::from(local[1]),
-                min[2] + i64::from(local[2]),
-            )?;
-            Some((pos, block))
+    /// Every cell of its column this lot shows, by column index, with what it holds there, in
+    /// index order.
+    fn cells(&self) -> impl Iterator<Item = (u32, BlockPos, Shown)> + '_ {
+        let shown = self
+            .column()
+            .filter(|(index, _)| !self.hidden.contains(index));
+        shown.map(|(index, pos)| (index, pos, self.content_at(pos)))
+    }
+
+    /// Every cell of its column shown in the world and what it shows there, in index order.
+    pub(crate) fn shown_cells(&self) -> impl Iterator<Item = (BlockPos, Shown)> + '_ {
+        let steps = self.steps_shown();
+        self.cells()
+            .filter(move |&(_, pos, _)| self.lot.step_of(pos.y) < steps)
+            .map(|(_, pos, shown)| (pos, shown))
+    }
+
+    /// The cells layer step `step` writes, and their blocks.
+    pub(crate) fn step_cells(&self, step: u32) -> impl Iterator<Item = (BlockPos, Block)> + '_ {
+        // From 0 to 256: each fits a u32.
+        let layers = self.lot.step_heights(step).map(|y| y as u32);
+        let indices = layers.flat_map(|y| self.writes.range(y * LAYER..(y + 1) * LAYER));
+        indices.map(|&index| {
+            let pos = pos_in_column(self.lot.origin, index);
+            (pos, self.content_at(pos).block())
         })
     }
 
-    /// The voxel blob of the current content.
-    pub(crate) fn encode(&self, blocks: &BlockCatalog) -> Result<Vec<u8>, BlobError> {
-        voxels::encode(self.size, &self.voxels, blocks)
+    /// What its claim's reply sends next, if that is due by `now` on `timing`.
+    pub(crate) fn due(&self, timing: &Cornerstones, now: Instant) -> Option<Due> {
+        let step_at = |step: u32| self.claimed + timing.layer_step * step;
+        let (at, due) = match self.stage {
+            Stage::Building { sent, steps } if sent < steps => (step_at(sent), Due::Step(sent)),
+            Stage::Building { steps, .. } => {
+                let ready = step_at(steps).max(self.claimed + timing.ready_after);
+                (ready, Due::Ready(ready))
+            }
+            Stage::Ready { at, lit } if lit < LIT_CHUNKS => {
+                (at + timing.light_step * (lit + 1), Due::Lit(lit))
+            }
+            Stage::Ready { .. } => return None,
+        };
+        (at <= now).then_some(due)
     }
 
-    /// Records a successful save.
+    /// Records that `due` went out.
+    pub(crate) fn advance(&mut self, due: Due) {
+        self.stage = match (self.stage, due) {
+            (Stage::Building { sent, steps }, Due::Step(_)) => Stage::Building {
+                sent: sent + 1,
+                steps,
+            },
+            (_, Due::Ready(at)) => Stage::Ready { at, lit: 0 },
+            (Stage::Ready { at, lit }, Due::Lit(_)) => Stage::Ready { at, lit: lit + 1 },
+            (stage, _) => stage,
+        };
+        if matches!(due, Due::Ready(_)) {
+            self.writes.clear();
+        }
+    }
+
+    /// Its save: the voxel blob in the lot's frame and the fixtures, into its slot and over this
+    /// claim's own revision once it has one.
+    pub(crate) fn saving(&self, blocks: &BlockCatalog) -> Result<Saving, BlobError> {
+        let fixtures = self.fixtures.values().collect::<Vec<_>>();
+        Ok(Saving {
+            slot: self.slot,
+            over: self.revision.filter(|_| self.own_revision),
+            blob: voxels::encode(LOT_DIMS, &self.voxels, blocks)?,
+            fixtures: (!fixtures.is_empty()).then(|| json!(fixtures)),
+        })
+    }
+
+    /// Whether it is due a save at `now`: unsaved since a flush first saw it `delay` ago.
+    pub(crate) fn save_due(&mut self, delay: Duration, now: Instant) -> bool {
+        if !self.unsaved {
+            return false;
+        }
+        let seen = *self.unsaved_seen.get_or_insert(now);
+        now.saturating_duration_since(seen) >= delay
+    }
+
+    /// Records a successful save as `revision`, this claim's own from now on.
     pub(crate) fn mark_saved(&mut self, revision: u32) {
         self.revision = Some(revision);
+        self.own_revision = true;
         self.unsaved = false;
+        self.unsaved_seen = None;
     }
 }
 
-/// Fits decoded content into a volume of `size`: content saved with another size keeps the
+/// Fits decoded content into a box of `size`: content saved with another size keeps the
 /// positions that still fit (relative to the minimum corner). Returns the voxels and how many were
 /// left out.
 pub(crate) fn fit(content: VoxelSet, size: [u32; 3]) -> (BTreeMap<u32, Block>, usize) {
@@ -235,94 +883,7 @@ pub(crate) fn fit(content: VoxelSet, size: [u32; 3]) -> (BTreeMap<u32, Block>, u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{BlockId, BlockKey};
-    use crate::guard::{Rules, authorize_block, authorize_volume};
-
-    fn place(owner: i64, volume: Aabb) -> PlacedCornerstone {
-        let bounds = Aabb::new([i32::MIN; 3], [i32::MAX; 3]).unwrap();
-        let rules = Rules {
-            bounds: &bounds,
-            areas: &[],
-            cornerstones: &BTreeMap::new(),
-        };
-        let permit = authorize_volume(&rules, AccountId(owner), volume).unwrap();
-        PlacedCornerstone::new(WorldId(1), permit, BTreeMap::new(), None, false)
-    }
-
-    #[test]
-    fn geometry_places_the_anchor_inside() {
-        let geometry = CornerstoneGeometry::new([4, 3, 2], [2, 1, 0]).unwrap();
-        let volume = geometry.volume_at(BlockPos::new(10, 5, -3)).unwrap();
-        assert_eq!((volume.min(), volume.max()), ([8, 4, -3], [11, 6, -2]));
-        assert!(BlockPos::new(10, 5, -3).is_in(&volume));
-        assert!(CornerstoneGeometry::new([4, 3, 2], [4, 0, 0]).is_err());
-        assert!(CornerstoneGeometry::new([0, 3, 2], [0, 0, 0]).is_err());
-        assert!(CornerstoneGeometry::new([MAX_CORNERSTONE_EDGE + 1, 1, 1], [0, 0, 0]).is_err());
-        let default = CornerstoneGeometry::default();
-        assert_eq!(default.size(), provisional::CORNERSTONE_SIZE);
-        assert!(CornerstoneGeometry::new(default.size(), default.anchor()).is_ok());
-    }
-
-    #[test]
-    fn geometry_reports_volumes_outside_the_i32_range() {
-        let geometry = CornerstoneGeometry::new([4, 4, 4], [1, 1, 1]).unwrap();
-        assert!(geometry.volume_at(BlockPos::new(i32::MAX, 0, 0)).is_none());
-        assert!(geometry.volume_at(BlockPos::new(i32::MIN, 0, 0)).is_none());
-        assert!(
-            geometry
-                .volume_at(BlockPos::new(i32::MAX - 2, 0, 0))
-                .is_some()
-        );
-        assert!(
-            geometry
-                .volume_at(BlockPos::new(i32::MIN + 1, 0, 0))
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn owner_edits_are_kept_relative_to_the_volume() {
-        let volume = Aabb::new([10, 0, 10], [13, 3, 13]).unwrap();
-        let mut cornerstone = place(5, volume);
-        let cornerstones = BTreeMap::new();
-        let rules = Rules {
-            bounds: &Aabb::new([i32::MIN; 3], [i32::MAX; 3]).unwrap(),
-            areas: &[],
-            cornerstones: &cornerstones,
-        };
-        // A world permit is not a cornerstone permit.
-        let world_permit = authorize_block(&rules, AccountId(5), BlockPos::new(11, 1, 12)).unwrap();
-        assert!(!cornerstone.set(&world_permit, Block::Air));
-        assert!(!cornerstone.is_unsaved());
-
-        let cornerstones = BTreeMap::from([(AccountId(5), place(5, volume))]);
-        let rules = Rules {
-            bounds: rules.bounds,
-            areas: &[],
-            cornerstones: &cornerstones,
-        };
-        let permit = authorize_block(&rules, AccountId(5), BlockPos::new(11, 1, 12)).unwrap();
-        assert!(cornerstone.set(&permit, Block::Palette(BlockId(0))));
-        assert!(cornerstone.is_unsaved());
-        assert_eq!(
-            cornerstone.get(BlockPos::new(11, 1, 12)),
-            Some(Block::Palette(BlockId(0)))
-        );
-        assert_eq!(cornerstone.get(BlockPos::new(11, 1, 11)), None);
-        assert_eq!(cornerstone.get(BlockPos::new(9, 1, 12)), None);
-        assert_eq!(
-            cornerstone.blocks().collect::<Vec<_>>(),
-            [(BlockPos::new(11, 1, 12), Block::Palette(BlockId(0)))]
-        );
-
-        let catalog = BlockCatalog::from_keys([BlockKey::path("placeable/block/a")]).unwrap();
-        let blob = cornerstone.encode(&catalog).unwrap();
-        let content = voxels::decode(&blob, &catalog).unwrap();
-        assert_eq!(content.dims, [4, 4, 4]);
-        cornerstone.mark_saved(3);
-        assert_eq!(cornerstone.view().revision, Some(3));
-        assert!(!cornerstone.view().unsaved);
-    }
+    use crate::block::BlockId;
 
     #[test]
     fn fit_keeps_what_still_fits() {

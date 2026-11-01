@@ -797,6 +797,7 @@ fn attacks_wear_an_adventure_worlds_ground() {
     let tool = BlockTool {
         power: 200,
         damage: 100,
+        damage_type: 0,
     };
     let hits = t
         .registry

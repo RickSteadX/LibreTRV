@@ -1,0 +1,378 @@
+//! A player's minions: the creatures its abilities spawn, the chloromancer's plants among them. A
+//! spawn of a prefab that holds a brain (0xDE) and health (0x02) is a minion's, chosen by those
+//! components and never by name (`Sim::spawn_at`). A minion is an ability entity, cast by its
+//! spawn's caster and gone as one goes (its 0x142, a 0x220, its owner's leave; never its owner's
+//! death or class switch, ours), with a creature's stores beside: vitals at its 0x02 f22 of the
+//! MaxHealth of the 0x0E its birth sends, which is its prefab's with its spawner's listed stats
+//! its caster's (OBSERVED: a plant starts at 1 of 100); those stats; its 0x0A's body, unscaled as a
+//! mob's; and the minion store's brain. It stands on the first block at or below where its spawn
+//! lands (a projectile's impact: where the projectile rests, off the face it met),
+//! [`GROUND_LIFT`] above the block's top (OBSERVED; the snap of one that lands in the air is ours,
+//! the owner's D1: the official one fell). Slot 0 of its 0x16 holds its brain's first sequence's
+//! ability under an id of its own, drawn after its own two (as a mob's). Its 0x140 effects are
+//! cast by its owner from its spare id, its id + 1, as every ability entity's birth effects are
+//! (OBSERVED, the lava converter's), where the design had the minion itself as their source.
+//!
+//! At its birth its 0x162 takes away the oldest of the others that match it while as many as its
+//! cap stand within its radius, so that it stays (FACT `FUN_1406f4960`, census exe section 7). A
+//! hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant; why is
+//! UNKNOWN), a hit cast by no one does, and at 0 it dies with a mob's death tail and goes
+//! [`DEATH_LINGER`] later (OBSERVED S1: the bloom's death effect, `crate::instance`'s hits). A
+//! 0x2BC grows it with its health ([`crate::effects`]). Its activation goes out at its first tick
+//! (OBSERVED 12 of 12 in the frame after its birth), and a turret's brain acts from the tick after
+//! (`turret`). Left out: the fall, and a player who comes later, who is neither shown the minions
+//! present nor told of them.
+//!
+//! A played animation (0x2BA) plays its state on it ([`trove_content::tables::CreatureKeys`]). At
+//! the first tick at or past each 0x122 key the state reaches, the key's effect goes on it from
+//! its owner and its spare id, as its 0x140's do, and as a hit's f16 puts one on (map f0, OBSERVED
+//! the lasher's aura in golden C): the first adds it, each later one refreshes it (INFERRED,
+//! map-exe section 6).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tracing::debug;
+use trove_content::tables::{Behaviour, Prefab};
+
+use super::turret::Burst;
+use super::{EntitySpawn, InheritedStats, distance};
+use crate::effects::Via;
+use crate::entities::Birth;
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::instance::{Sim, Vitals};
+use crate::mobs::TICK;
+use crate::motion::{Blocks, Terrain};
+use crate::stats::STAT_COUNT;
+
+/// How far above the top of the block it stands on a minion is born, in blocks (OBSERVED: 0.001,
+/// 12 of 12 plants in golden C).
+pub(crate) const GROUND_LIFT: f32 = 0.001;
+
+/// How far below where its spawn lands a minion's block is looked for, in blocks (ours); with none
+/// it stands where it landed.
+pub(crate) const MAX_DROP: i32 = 256;
+
+/// How long a dead minion stands: it goes at the first tick past it, the second after its death
+/// (OBSERVED S1: the bloom's removal 0.08 s after its death).
+pub(crate) const DEATH_LINGER: Duration = TICK;
+
+/// How many keys one minion's state fires at one tick at most (ours, against a loop shorter than a
+/// tick).
+const MAX_KEYS: usize = 8;
+
+/// A minion's brain (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Minion {
+    /// Its behaviour, 0xDE f0.
+    pub(crate) behaviour: Behaviour,
+    /// Its home block, 0x56 f15: the block its feet are in.
+    pub(crate) home: [i32; 3],
+    /// Its slot 0's ability's id, when its brain has a sequence.
+    pub(crate) item: Option<EntityId>,
+    /// Whether its activation went out.
+    pub(crate) active: bool,
+    /// A turret's target.
+    pub(crate) target: Option<EntityId>,
+    /// When a turret last picked its target.
+    pub(crate) picked: Option<Instant>,
+    /// Until when a turret leaves its attack be.
+    pub(crate) waits: Option<Instant>,
+    /// A turret's use under way.
+    pub(crate) burst: Option<Burst>,
+    /// The state it plays.
+    pub(crate) playing: Option<Playing>,
+}
+
+/// A state a minion plays (module docs): which, since when, and how many of its keys fired.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Playing {
+    state: String,
+    started: Instant,
+    fired: usize,
+}
+
+impl Minion {
+    /// A minion of `behaviour` at `home`, its slot 0's ability `item`, not yet active.
+    pub(crate) fn new(behaviour: Behaviour, home: [i32; 3], item: Option<EntityId>) -> Self {
+        Self {
+            behaviour,
+            home,
+            item,
+            active: false,
+            target: None,
+            picked: None,
+            waits: None,
+            burst: None,
+            playing: None,
+        }
+    }
+}
+
+/// A minion's birth as the players are told it ([`WorldEvent::MinionSpawned`]): a form-A spawn of
+/// its prefab without fields 6 and 7 (module docs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MinionView {
+    /// Its id.
+    pub entity: EntityId,
+    /// Its prefab, short form.
+    pub prefab: String,
+    /// Its prefab's skeleton, 0x50 f0, which its owner's skin may dress.
+    pub skeleton: Option<String>,
+    /// Where it stands.
+    pub position: [f32; 3],
+    /// Its facing; `None` leaves it out.
+    pub yaw: Option<f32>,
+    /// Its owner, 0x0C f0.
+    pub owner: EntityId,
+    /// Its team, 0x0C f1.
+    pub team: i64,
+    /// Its home block, 0x56 f15.
+    pub home: [i32; 3],
+    /// Its brain's class, 0xDE f0's.
+    pub brain: String,
+    /// Its slot 0's ability: its id and its prefab, as the install writes it.
+    pub item: Option<(EntityId, String)>,
+    /// How many slots its 0x16 f0 holds, its prefab's.
+    pub slots: usize,
+    /// The stats it took from its owner.
+    pub stats: Option<InheritedStats>,
+    /// Its birth on the instance's clock, 0x162 f5.
+    pub start: Instant,
+}
+
+/// Where a minion whose spawn lands at `at` stands over `blocks` (module docs).
+fn standing(blocks: &Blocks, at: [f32; 3]) -> [f32; 3] {
+    let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
+    let from = at[1].floor() as i32;
+    (0..=MAX_DROP)
+        .map(|drop| from.saturating_sub(drop))
+        .find(|&y| blocks.solid([x, y, z]))
+        .map_or(at, |y| [at[0], y as f32 + 1.0 + GROUND_LIFT, at[2]])
+}
+
+impl Sim {
+    /// Spawns at `now` over `blocks` the minion of `prefab` that `spawn` asks for, `depth` spawns
+    /// deep (module docs): its birth to every player present, then what its 0x162 took away, then
+    /// what its birth's effects tell and their spawns.
+    pub(super) fn spawn_minion(
+        &mut self,
+        blocks: &Blocks,
+        spawn: EntitySpawn,
+        prefab: &Prefab,
+        now: Instant,
+        depth: u8,
+    ) -> Vec<Outgoing> {
+        let caster = self.combat_stats(spawn.caster);
+        let stats = spawn.inherit.as_ref().zip(caster).map(|(listed, stats)| {
+            let values = Box::new(std::array::from_fn(|stat| stats.stat(stat)));
+            InheritedStats {
+                values,
+                listed: listed.clone(),
+                whole: prefab.stats.is_none(),
+            }
+        });
+        // The 0x0E its birth sends: its prefab's, its listed stats its caster's.
+        let mut sheet = [0.0; STAT_COUNT];
+        for (value, own) in sheet.iter_mut().zip(prefab.stats.iter().flatten()) {
+            *value = *own;
+        }
+        if let Some(stats) = &stats {
+            let listed = stats
+                .listed
+                .iter()
+                .filter_map(|&stat| usize::try_from(stat).ok());
+            for at in listed.filter(|&at| at < STAT_COUNT) {
+                sheet[at] = stats.values[at];
+            }
+        }
+        let max = f64::from(sheet[2]);
+        let Some(vitals) = prefab.health.and_then(|health| Vitals::born(health, max)) else {
+            debug!(prefab = %prefab.path, "a minion born dead or of no MaxHealth; not spawned");
+            return Vec::new();
+        };
+        let id = if prefab.at_spawn.is_some() {
+            self.ids.next_with_spare()
+        } else {
+            self.ids.next()
+        };
+        let slots = prefab.slots.unwrap_or(0);
+        let ability = prefab
+            .sequences
+            .first()
+            .and_then(|sequence| sequence.abilities.first())
+            .filter(|_| slots > 0);
+        let item = ability.map(|path| (self.ids.next(), path.clone()));
+        let position = standing(blocks, spawn.position);
+        let home = position.map(|axis| axis.floor() as i32);
+        let team = spawn.team.unwrap_or_else(|| self.ents.team(spawn.caster));
+        let spawn = EntitySpawn {
+            position,
+            team: Some(team),
+            ..spawn
+        };
+        let behaviour = prefab.behaviour.clone().unwrap_or(Behaviour::DEFAULT);
+        let brain = behaviour.class.clone();
+        let minion = super::Minion::new(behaviour, home, item.as_ref().map(|(id, _)| *id));
+        let told: Vec<SessionId> = self.players.keys().copied().collect();
+        let birth = Birth::Minion {
+            prefab,
+            spawn: &spawn,
+            sheet: Box::new(sheet),
+            vitals,
+            minion,
+            told: told.clone(),
+            born: now,
+        };
+        self.ents.spawn(id, birth);
+        let view = MinionView {
+            entity: id,
+            prefab: prefab.path.clone(),
+            skeleton: prefab.rig.as_ref().map(|(skeleton, _)| skeleton.clone()),
+            position,
+            yaw: spawn.yaw,
+            owner: spawn.caster,
+            team,
+            home,
+            brain,
+            item,
+            slots,
+            stats,
+            start: now,
+        };
+        debug!(entity = %id, prefab = %prefab.path, "minion spawned");
+        let event = WorldEvent::MinionSpawned(view);
+        let mut events: Vec<Outgoing> = told
+            .iter()
+            .map(|&to| Outgoing::new(to, event.clone()))
+            .collect();
+        events.extend(self.cap(id, prefab));
+        let (later, spawns) = self.birth_effects(id, spawn.caster, prefab, now);
+        events.extend(later);
+        events.extend(self.run_spawns_at(blocks, spawns, now, depth + 1));
+        events
+    }
+
+    /// The 0x162 of the new minion `id` of `prefab` (module docs): the oldest others that match,
+    /// born first and then by id, each told gone, until fewer than its cap stand within its
+    /// radius.
+    fn cap(&mut self, id: EntityId, prefab: &Prefab) -> Vec<Outgoing> {
+        let ents = &self.ents;
+        let (Some(cap), Some(at)) = (&prefab.area_cap, ents.place.get(&id).map(|place| place.at))
+        else {
+            return Vec::new();
+        };
+        let owner = ents.owner.get(&id);
+        let mut near: Vec<(Instant, EntityId)> = ents
+            .spawned
+            .iter()
+            .filter(|&(&other, spawned)| {
+                let matches = if cap.tag.is_empty() {
+                    spawned.prefab == prefab.path
+                } else {
+                    self.holds_tag(other, &cap.tag)
+                };
+                other != id
+                    && matches
+                    && (!cap.same_owner || ents.owner.get(&other) == owner)
+                    && ents
+                        .place
+                        .get(&other)
+                        .is_some_and(|place| distance(place.at, at) <= cap.radius)
+            })
+            .map(|(&other, spawned)| (spawned.born, other))
+            .collect();
+        near.sort_unstable();
+        let keep = usize::try_from(cap.count.saturating_sub(1)).unwrap_or(0);
+        let oldest: Vec<EntityId> = near
+            .iter()
+            .take(near.len().saturating_sub(keep))
+            .map(|&(_, other)| other)
+            .collect();
+        let mut events = Vec::new();
+        for other in oldest {
+            debug!(entity = %other, "a minion over its cap; removed");
+            events.extend(self.despawn(other));
+        }
+        events
+    }
+
+    /// The minion `id`'s activation at its first tick (module docs): to the players told of its
+    /// birth who are still present, once.
+    pub(super) fn activate_minion(&mut self, id: EntityId) -> Vec<Outgoing> {
+        let Some(minion) = self
+            .ents
+            .minion
+            .get_mut(&id)
+            .filter(|minion| !minion.active)
+        else {
+            return Vec::new();
+        };
+        minion.active = true;
+        let told = self.ents.told.get(&id).cloned().unwrap_or_default();
+        self.to_told(&told, &WorldEvent::MinionActivated { minion: id })
+    }
+
+    /// Plays `state` on the minion `id` from `now` (module docs); nothing on another holder.
+    pub(crate) fn play(&mut self, id: EntityId, state: &str, now: Instant) {
+        if let Some(minion) = self.ents.minion.get_mut(&id) {
+            minion.playing = Some(Playing {
+                state: state.to_owned(),
+                started: now,
+                fired: 0,
+            });
+        }
+    }
+
+    /// The keys of the state the minion `id` plays that `now` reached, over `blocks` (module
+    /// docs): what each key's effect tells, then its spawns.
+    pub(super) fn text_keys(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let ents = &self.ents;
+        let playing = ents
+            .minion
+            .get(&id)
+            .and_then(|minion| minion.playing.clone());
+        let (Some(playing), Some(spawned), Some(&owner)) =
+            (playing, ents.spawned.get(&id), ents.owner.get(&id))
+        else {
+            return Vec::new();
+        };
+        let content = Arc::clone(&self.content);
+        let (Some(prefab), Some(times)) = (
+            content.prefabs.get(&spawned.prefab),
+            content.keys.get(&spawned.prefab, &playing.state),
+        ) else {
+            return Vec::new();
+        };
+        let elapsed = now.saturating_duration_since(playing.started).as_secs_f32();
+        let mut fired = playing.fired;
+        let (mut events, mut spawns) = (Vec::new(), Vec::new());
+        // Cast by its owner with its spare id as source, as its birth's effects.
+        let who = (id, owner, super::spare_of(id));
+        let due = |fired: usize, at: f32| at <= elapsed && fired < playing.fired + MAX_KEYS;
+        while let Some((_, key)) = times.nth(fired).filter(|&(at, _)| due(fired, at)) {
+            fired += 1;
+            let effects = prefab
+                .text_keys
+                .iter()
+                .filter(|entry| entry.key.eq_ignore_ascii_case(key));
+            for entry in effects {
+                let applied = self.apply(who, &entry.effect, Via::Hit, now);
+                events.extend(applied.events);
+                spawns.extend(applied.spawns);
+            }
+        }
+        if let Some(minion) = self.ents.minion.get_mut(&id)
+            && let Some(playing) = &mut minion.playing
+        {
+            playing.fired = fired;
+        }
+        events.extend(self.run_spawns_at(blocks, spawns, now, 1));
+        events
+    }
+}

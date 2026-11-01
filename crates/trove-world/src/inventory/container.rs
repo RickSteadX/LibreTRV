@@ -90,6 +90,22 @@ impl ContainerKind {
         Self::PersonalChest6,
     ];
 
+    /// The containers a craft counts and takes its ingredients from: the client counts its
+    /// PlayerInventory and the six personal chests (FACT, `FUN_1407ec9c0`), and PlayerInventory
+    /// is taken to be the currency bag, the build bag and the bag (INFERRED). The Deleted list,
+    /// the overflow, the class inventory and the gems are left out (INFERRED).
+    pub const CRAFTING: [Self; 9] = [
+        Self::Currency,
+        Self::Build,
+        Self::Adventure,
+        Self::PersonalChest1,
+        Self::PersonalChest2,
+        Self::PersonalChest3,
+        Self::PersonalChest4,
+        Self::PersonalChest5,
+        Self::PersonalChest6,
+    ];
+
     /// The component's registry index, by which the client's requests name a container
     /// (`SwapItemsWithinInventory`'s and `GiveTo`'s container index; FACT). Its wire id is twice
     /// it.

@@ -591,7 +591,7 @@ impl Part {
     /// The part as an inserted entry carries it: the fields that are not the client's defaults,
     /// the attach point always (OBSERVED: fields 0 and 1, 3 for a hat or face, 4 for a weapon's
     /// mode, 2 for effects, 1 alone for an effects point without any).
-    fn inserted(&self) -> Val {
+    pub(super) fn inserted(&self) -> Val {
         let mut obj = Obj::new();
         if !self.blueprint.is_empty() {
             obj.put(0, 0, Val::Str(self.blueprint.clone()));

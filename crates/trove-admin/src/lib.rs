@@ -38,8 +38,8 @@ pub use grants::{
 pub use request::{
     AUDIT_TAIL_MAX, AccountAllowParams, AccountParams, AccountPrivilegeParams,
     AccountResetProfileParams, AllowPendingParams, AuditTailParams, CLASS_LEVEL_MAX,
-    CollectionListParams, CollectionParams, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX,
-    GIVEN_STATS_MAX, GRANT_MAX, GearGrantParams, GemGrantParams, ITEM_SEARCH_MAX,
+    CollectionListParams, CollectionParams, CornerstoneImportParams, GEAR_LEVEL_MAX, GEM_LEVEL_MAX,
+    GEM_TIER_MAX, GIVEN_STATS_MAX, GRANT_MAX, GearGrantParams, GemGrantParams, ITEM_SEARCH_MAX,
     ImportApplyParams, ImportSkipParams, InventoryGrantParams, InventoryRemoveParams,
     ItemSearchKind, ItemSearchParams, KIT_NAME_MAX, LevelSetParams, MASTERY_GRANT_MAX,
     MASTERY_LEVEL_MAX, METHODS, MOB_SPAWN_MAX, MasteryGrantParams, MasterySetParams,

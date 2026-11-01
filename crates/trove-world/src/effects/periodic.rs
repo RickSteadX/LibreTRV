@@ -1,0 +1,155 @@
+//! The periodic self-apply (0x13C; FACT `FUN_140705870`, `FUN_140705690`, census exe section 22):
+//! it applies its s1.f0 to its holder with its own source, cast and mapped as its s1 says
+//! ([`trove_content::tables::Applies`]): every install timer's s1.f9 is false, so a big plant's
+//! heal, which its timer applies itself, lands in map f0, and a small plant's, through a 0x5C, in
+//! f1 (OBSERVED S1). It fires one period after its add, or at its add with
+//! s2.f2, then one period after the tick it fired on, at the first tick at or past that (OBSERVED:
+//! a plant's heals 0.36 s apart at the 0.33 s period, golden C), not on the damage over time's
+//! grid. A holder with a brain, a mob or a minion, fires only with s2.f1 (ours: the exe's brain
+//! state 2, in which it fires too, is not followed).
+//!
+//! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section 6)
+//! fires at its add, or s2.f6 seconds later, then on the same rule. Each fire runs its prefab's
+//! finder about its holder anew ([`crate::ability_entities::finder`]; one without finds none,
+//! ours), and its s1.f0 goes on each entity found, or with s2.f3 on its holder once, cast and
+//! mapped as its s1 says ([`trove_content::tables::Applies`]), each its child, which its end
+//! removes with s1.f11. A refresh moves neither kind's fires.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tracing::debug;
+use trove_content::tables::{EffectDetail, Periodic, Pulse};
+
+use super::{Application, Ask, Refresh, Via};
+use crate::events::EntityId;
+use crate::instance::{Landed, Sim};
+
+/// `seconds` as a period; `None` for one that is not finite and above 0, which never fires again
+/// (ours).
+fn period(seconds: f64) -> Option<Duration> {
+    (seconds.is_finite() && seconds > 0.0)
+        .then(|| Duration::try_from_secs_f64(seconds).ok())
+        .flatten()
+}
+
+/// The first apply of `periodic` added at `start` (module docs).
+pub(super) fn first_fire(periodic: &Periodic, start: Instant) -> Option<Instant> {
+    if periodic.at_once {
+        return Some(start);
+    }
+    period(f64::from(periodic.period)).and_then(|step| start.checked_add(step))
+}
+
+/// The first fire of `pulse` added at `start`: then, or its delay later (module docs).
+pub(super) fn first_pulse(pulse: &Pulse, start: Instant) -> Option<Instant> {
+    match period(pulse.delay) {
+        Some(delay) => start.checked_add(delay),
+        None => Some(start),
+    }
+}
+
+impl Sim {
+    /// Whether the held effect `id` is due to fire at `now`.
+    pub(super) fn due(&self, id: EntityId, now: Instant) -> bool {
+        self.effects
+            .get(id)
+            .and_then(|effect| effect.state.next_fire)
+            .is_some_and(|at| at <= now)
+    }
+
+    /// The periodic kinds' part of the tick at `now`, after the effects' ends: each held 0x13C or
+    /// 0x108 whose next fire `now` reached fires, in id order (module docs); what the players are
+    /// told and the spawns asked for. The damage over time's hits these queue land with the tick's
+    /// own ([`Sim::tick_damage`]).
+    pub(crate) fn tick_periodic(&mut self, now: Instant) -> Landed {
+        let mut landed = Landed::default();
+        let due: Vec<EntityId> = self
+            .effects
+            .iter()
+            .filter(|effect| effect.state.next_fire.is_some_and(|at| at <= now))
+            .map(|effect| effect.id)
+            .collect();
+        let content = Arc::clone(&self.content);
+        for id in due {
+            // An apply before it may have ended it.
+            let Some(effect) = self.effects.get_mut(id) else {
+                continue;
+            };
+            let detail = content
+                .prefabs
+                .get(&effect.prefab)
+                .and_then(|found| Some(&found.effect.as_ref()?.detail));
+            let periodic = match detail {
+                Some(EffectDetail::Periodic(periodic)) => periodic,
+                Some(EffectDetail::Pulse(_)) => {
+                    let mut out = Application::default();
+                    self.pulse(id, now, 0, &mut out);
+                    landed.events.extend(out.events);
+                    landed.spawns.extend(out.spawns);
+                    continue;
+                }
+                _ => continue,
+            };
+            effect.state.next_fire =
+                period(f64::from(periodic.period)).and_then(|step| now.checked_add(step));
+            let (holder, source) = (effect.holder, effect.source);
+            let brain =
+                self.ents.brain.contains_key(&holder) || self.ents.minion.contains_key(&holder);
+            if !periodic.always && brain {
+                continue;
+            }
+            let who = (holder, self.cast_by(holder, &periodic.applies), source);
+            let via = Via::of(&periodic.applies);
+            let applied = self.apply_queued(who, &periodic.applies.effect, via, now);
+            landed.events.extend(applied.events);
+            landed.spawns.extend(applied.spawns);
+        }
+        landed
+    }
+
+    /// The fire at `now` of the held 0x108 `id` into `out`, its applies `depth` deep, its next one
+    /// a period on (module docs).
+    pub(super) fn pulse(&mut self, id: EntityId, now: Instant, depth: u8, out: &mut Application) {
+        let content = Arc::clone(&self.content);
+        let Some(effect) = self.effects.get_mut(id) else {
+            return;
+        };
+        let Some(found) = content.prefabs.get(&effect.prefab) else {
+            return;
+        };
+        let Some(EffectDetail::Pulse(pulse)) = found.effect.as_ref().map(|effect| &effect.detail)
+        else {
+            return;
+        };
+        effect.state.next_fire = period(pulse.period).and_then(|step| now.checked_add(step));
+        let holder = effect.holder;
+        let found = match &found.finder {
+            Some(finder) => crate::ability_entities::finder::find(self, holder, finder, now),
+            None => {
+                debug!(prefab = %found.path, "a periodic spawner without a finder finds none");
+                Vec::new()
+            }
+        };
+        let targets = match (pulse.at_holder, found.is_empty()) {
+            (true, false) => vec![holder],
+            (true, true) => Vec::new(),
+            (false, _) => found,
+        };
+        let ask = Ask {
+            holder,
+            caster: self.cast_by(holder, &pulse.applies),
+            source: None,
+            refresh: Refresh::Caster,
+            parent: Some(id),
+        };
+        let via = Via::of(&pulse.applies);
+        for target in targets {
+            let ask = Ask {
+                holder: target,
+                ..ask
+            };
+            self.apply_step(ask, &pulse.applies.effect, via, now, depth, out);
+        }
+    }
+}

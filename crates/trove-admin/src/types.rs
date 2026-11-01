@@ -584,6 +584,8 @@ impl fmt::Display for PrefabPath {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionKindName {
+    /// Recipes (1): those a player unlocked, beyond the ones every player knows.
+    Recipe,
     /// Mounts (2).
     Mount,
     /// Allies (3).
@@ -612,7 +614,8 @@ pub enum CollectionKindName {
 
 impl CollectionKindName {
     /// Every kind, in this order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
+        Self::Recipe,
         Self::Mount,
         Self::Ally,
         Self::Magrider,
@@ -631,6 +634,7 @@ impl CollectionKindName {
     #[must_use]
     pub fn kind(self) -> i64 {
         match self {
+            Self::Recipe => 1,
             Self::Mount => 2,
             Self::Ally => 3,
             Self::Magrider => 5,
@@ -656,6 +660,7 @@ impl CollectionKindName {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Recipe => "recipe",
             Self::Mount => "mount",
             Self::Ally => "ally",
             Self::Magrider => "magrider",

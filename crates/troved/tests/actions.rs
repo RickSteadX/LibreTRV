@@ -178,18 +178,24 @@ async fn the_world_ping_is_answered_and_the_world_clock_resent() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
-    let harness = Harness::start().await;
-    let (mut a, mut b) = two_players(&harness, (900_000_000_000_302, 900_000_000_000_303)).await;
+    use troved::world::content::SYNTHETIC_MARK;
 
-    // The real client's mount, all in one frame: the interaction on the mount item, then
-    // SetClientMounted (2, slot 12) and HideEquipmentSlot (0, 2, reason 1).
-    let path = "collections/mount/mount_basic";
+    // The real client's mount, all in one frame: the interaction on the mount item (the one the
+    // rider chose, the first), then SetClientMounted (2, slot 12) and HideEquipmentSlot (0, 2,
+    // reason 1).
+    let path = format!("collections/mount/{SYNTHETIC_MARK}_1");
+    let harness = Harness::start_with(Options {
+        world_content: Some(conveyance(&path)),
+        ..Options::default()
+    })
+    .await;
+    let (mut a, mut b) = two_players(&harness, (900_000_000_000_302, 900_000_000_000_303)).await;
     let used = Instant::now();
     for message in [
         client_event(
             a.entity,
             net_event::BEGIN_OR_QUEUE_INTERACTION,
-            &[Param::Int64(4242), Param::Int64(1), text(path)],
+            &[Param::Int64(4242), Param::Int64(1), text(&path)],
             None,
         ),
         client_event(
@@ -226,7 +232,7 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
         (actor, name.as_str(), component),
         (a.entity, "CooldownComplete", Some(137))
     );
-    assert_eq!(params, [text(path), text(""), text("")]);
+    assert_eq!(params, [text(&path), text(""), text("")]);
     assert!(
         used.elapsed() >= Duration::from_millis(550),
         "{:?}",
@@ -254,6 +260,27 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
     );
     assert_eq!(updates[1].hide_mask, Some(1));
     assert_eq!(rigs, [(vec![0], vec![])]);
+
+    // Riding, the mount's launcher begins on the engine, which tells the other player; the rider
+    // gets no cancel.
+    let begin = [Param::Int64(4343), Param::Int64(2), text(LAUNCHER)];
+    a.world
+        .send(&client_event(
+            a.entity,
+            net_event::BEGIN_OR_QUEUE_INTERACTION,
+            &begin,
+            None,
+        ))
+        .await;
+    assert_eq!(
+        expect_event(&mut b.world).await,
+        (
+            a.entity,
+            "BeginInteraction".to_owned(),
+            None,
+            vec![Param::Int64(4343)]
+        )
+    );
 
     // Dismounting: on foot (-1), the mask cleared, to both, and the sword back at its key.
     a.world

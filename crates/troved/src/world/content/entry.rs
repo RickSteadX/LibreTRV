@@ -74,8 +74,9 @@ use bytes::Bytes;
 use tracing::{error, warn};
 use trove_codec::typed::Message;
 use trove_codec::{Blob, RawMessage};
-use trove_world::ItemStack;
+use trove_entity::{ComponentView, EntityView, UpdateView, Val};
 use trove_world::inventory::ContainerKind;
+use trove_world::{ItemStack, PlotSpec};
 
 use super::captured::{
     Captured, CapturedEntryContent, Ids, MAP_DATA, OWN_ENTITY_FIELD, PLAYER_LOADED, Subst,
@@ -442,6 +443,80 @@ fn with_component(
     Some(ours)
 }
 
+/// A plot of the entry's spawn burst (`trove_world::cornerstone`), which troved spawns itself
+/// with its own id ([`crate::protocol::plot_spawn`]): the captured 0x92 names the plot's
+/// captured id, so the spawn is not replayed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CapturedPlot {
+    /// Where it stands: its 0x92's lot origin (f1), floor (f2) and facing (f3).
+    pub spec: PlotSpec,
+    /// The path of the sign it shows, its 0x4A f0.
+    pub sign: Option<String>,
+    /// Whether the capture holds a cornerstone on it (an owner in f5, or a state other than 0):
+    /// troved serves its lot without the build (air from the floor up, the owner's decision of
+    /// 2026-10-31).
+    pub claimed: bool,
+}
+
+/// The plot `spawn` brings: `None` for a spawn of anything else, an error for a plot whose 0x92
+/// does not read or whose transform does not stand where its 0x92 puts it ([`PlotSpec::stand`]).
+/// A plot comes as the entity of a form-B spawn, or over [`crate::protocol::PLOT_PREFAB`] in
+/// form A.
+pub(crate) fn captured_plot(
+    spawn: &wire::WorldSpawnEntity,
+) -> Option<Result<CapturedPlot, &'static str>> {
+    let components: Vec<ComponentView<'_>> = match spawn.asset_path.as_deref() {
+        None => EntityView::parse_lenient(&spawn.entity)
+            .ok()?
+            .components()
+            .to_vec(),
+        Some(crate::protocol::PLOT_PREFAB) => UpdateView::parse_lenient(&spawn.entity)
+            .ok()?
+            .components()
+            .to_vec(),
+        Some(_) => return None,
+    };
+    let find = |wire| components.iter().find(|view| view.wire() == wire);
+    let plot = find(crate::protocol::PLOT_COMPONENT)?;
+    let (origin, floor, facing) = match trove_entity::plot_lot(plot) {
+        Ok(lot) => lot,
+        Err(error) => return Some(Err(error)),
+    };
+    let spec = PlotSpec {
+        origin,
+        floor,
+        facing,
+    };
+    let stands = match find(trove_entity::wires::TRANSFORM).and_then(|view| view.get(0, 0)) {
+        Some(Val::Floats(at)) => {
+            at.len() == 3
+                && at
+                    .iter()
+                    .zip(spec.stand())
+                    .all(|(a, b)| (a - b).abs() < 0.05)
+        }
+        _ => false,
+    };
+    if !stands {
+        return Some(Err("its transform stands elsewhere than its lot's edge"));
+    }
+    let sign = match find(crate::protocol::SIGN_COMPONENT).and_then(|view| view.get(0, 0)) {
+        Some(Val::Str(path)) => Some(path),
+        _ => None,
+    };
+    let owned = match plot.get(1, 0) {
+        Some(Val::Obj(info)) => !matches!(info.get(0, 5), None | Some(Val::Int(0) | Val::I64(0))),
+        _ => false,
+    };
+    let state = plot.get(1, 1);
+    let claimed = owned || state.is_some_and(|state| state != Val::Int(0));
+    Some(Ok(CapturedPlot {
+        spec,
+        sign,
+        claimed,
+    }))
+}
+
 /// Where each message of a phase comes from, in the order the entry sends them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Slot {
@@ -470,6 +545,8 @@ pub struct HubEntrySummary {
     pub permission: bool,
     /// The spawns held as their struct.
     pub spawns: usize,
+    /// Of those, the plots troved spawns itself ([`HubEntry::plots`]).
+    pub plots: usize,
     /// The messages held as captured.
     pub captured: usize,
     /// Of those, the messages of the typed kinds (module docs) that do not read as their struct:
@@ -481,8 +558,8 @@ impl fmt::Display for HubEntrySummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}, {} services ({}), {} notices, {}, {} spawns held typed; {} messages as captured \
-             ({} of a typed kind)",
+            "{}, {} services ({}), {} notices, {}, {} spawns held typed ({} plots); {} messages \
+             as captured ({} of a typed kind)",
             if self.descriptor {
                 "the descriptor"
             } else {
@@ -501,6 +578,7 @@ impl fmt::Display for HubEntrySummary {
                 "no permission state"
             },
             self.spawns,
+            self.plots,
             self.captured,
             self.untyped
         )
@@ -518,6 +596,8 @@ pub struct HubEntry {
     /// `WORLD_PERMISSION_STATE`, when the file's first one reads typed.
     permission: Option<Part<wire::WorldPermissionState>>,
     spawn_burst: Vec<Part<wire::WorldSpawnEntity>>,
+    /// The plots of the spawn burst, which the script leaves out.
+    plots: Vec<CapturedPlot>,
     /// The messages no part holds, as captured.
     captured: Vec<Captured>,
     /// The own `WORLD_LOCAL_PLAYER_LOADED`, without field 2.
@@ -668,6 +748,24 @@ impl HubEntry {
                 atlas = true;
             }
         }
+        let mut plots = Vec::new();
+        for phase in &mut script {
+            phase.retain(|slot| {
+                let Slot::Spawn(at) = *slot else {
+                    return true;
+                };
+                match parts
+                    .spawn_burst
+                    .get(at)
+                    .and_then(|part| captured_plot(&part.part))
+                {
+                    None => return true,
+                    Some(Ok(plot)) => plots.push(plot),
+                    Some(Err(reason)) => warn!(reason, "an entry's plot is left out"),
+                }
+                false
+            });
+        }
         let summary = HubEntrySummary {
             descriptor: parts.descriptor.is_some(),
             atlas,
@@ -675,6 +773,7 @@ impl HubEntry {
             notices: parts.notices.len(),
             permission: parts.permission.is_some(),
             spawns: parts.spawn_burst.len(),
+            plots: plots.len(),
             captured: parts.captured.len(),
             untyped: parts.untyped,
         };
@@ -684,6 +783,7 @@ impl HubEntry {
             notices: parts.notices,
             permission: parts.permission,
             spawn_burst: parts.spawn_burst,
+            plots,
             captured: parts.captured,
             own,
             script,
@@ -755,7 +855,7 @@ impl HubEntry {
     /// hub capture's 385, OBSERVED with `private_plaza_measurements`). An entity's column is that
     /// of its cell, `WORLD_SPAWN_ENTITY` fields 3 and 5, each 0 when left out (OBSERVED: the cell
     /// is the 16-block cell of the entity's position, docs/research/s7-spawn-and-chat.md section
-    /// 3.1). Every other message stays where it is.
+    /// 3.1). Every other message stays where it is; so do the plots in kept columns.
     #[must_use]
     pub fn without_spawns_outside(&self, keep: impl Fn([i32; 2]) -> bool) -> (Self, usize) {
         let mut entry = self.clone();
@@ -776,6 +876,7 @@ impl HubEntry {
                 kept
             });
         }
+        entry.plots.retain(|plot| keep(plot.spec.origin));
         (entry, left_out)
     }
 
@@ -881,6 +982,7 @@ impl HubEntry {
             notices: self.notices.len(),
             permission: self.permission.is_some(),
             spawns: 0,
+            plots: 0,
             captured: captured.len(),
             untyped: 0,
         };
@@ -893,6 +995,7 @@ impl HubEntry {
             notices: self.notices.clone(),
             permission: self.permission.clone(),
             spawn_burst: Vec::new(),
+            plots: Vec::new(),
             captured,
             own: self.own.clone(),
             script,
@@ -953,6 +1056,31 @@ impl HubEntry {
     /// The spawn burst, in the order sent, as the capture holds it.
     pub fn spawn_burst(&self) -> impl Iterator<Item = &wire::WorldSpawnEntity> {
         self.spawn_burst.iter().map(|part| &part.part)
+    }
+
+    /// The plots of the spawn burst, which troved spawns itself; the entry sends none of their
+    /// spawns. With [`HubEntry::with_plots`], those past it too.
+    #[must_use]
+    pub fn plots(&self) -> &[CapturedPlot] {
+        &self.plots
+    }
+
+    /// This entry with the captured plots `plots` past its spawn burst (`world.map_columns`,
+    /// [`crate::CapturedColumns::plots`]) whose lots its own plots lack, and how many it took.
+    #[must_use]
+    pub fn with_plots(&self, plots: &[CapturedPlot]) -> (Self, usize) {
+        let mut entry = self.clone();
+        for plot in plots {
+            if self
+                .plots
+                .iter()
+                .all(|own| own.spec.origin != plot.spec.origin)
+            {
+                entry.plots.push(plot.clone());
+            }
+        }
+        let taken = entry.plots.len() - self.plots.len();
+        (entry, taken)
     }
 
     /// The highest entity id at a place the file names. troved numbers its players, and every
@@ -1055,7 +1183,8 @@ impl HubEntry {
     }
 
     /// How many fresh entity ids each entry's own entity needs besides the player's: the
-    /// abilities and chosen collectables its ability bar embeds ([`PlayerBuilder::max_embedded`]).
+    /// abilities, chosen collectables and a ridden conveyance's launcher its ability bar embeds
+    /// ([`PlayerBuilder::max_embedded`]).
     /// troved hands them out from its entity counter ([`EntryContext::embedded_ids`]); the items
     /// a player holds have trove-world's ids.
     #[must_use]
@@ -1700,6 +1829,7 @@ mod tests {
                 notices: 2,
                 permission: true,
                 spawns: 3,
+                plots: 0,
                 captured: 5,
                 untyped: 0,
             }
@@ -1707,7 +1837,7 @@ mod tests {
         assert_eq!(
             summary.to_string(),
             "the descriptor, 3 services (no atlas), 2 notices, the permission state, 3 spawns held \
-             typed; 5 messages as captured (0 of a typed kind)"
+             typed (0 plots); 5 messages as captured (0 of a typed kind)"
         );
         assert_eq!(hub.highest_entity_id(), OWN);
         // The model, as the capture holds it.
@@ -1945,6 +2075,7 @@ mod tests {
                 notices: 2,
                 permission: true,
                 spawns: 0,
+                plots: 0,
                 captured: 6,
                 untyped: 0,
             }

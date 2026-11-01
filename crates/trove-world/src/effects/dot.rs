@@ -136,6 +136,7 @@ impl Sim {
             caster,
             source,
             refresh: Refresh::Caster,
+            parent: None,
         };
         self.apply_step(ask, prefab, via, now, 0, &mut application);
         application

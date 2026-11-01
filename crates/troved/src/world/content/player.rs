@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use trove_world::Progress;
 use trove_world::inventory::Inventory;
 use trove_world::stats::StatSheet;
+use trove_world::{Crafting, Progress};
+
+use crate::protocol::HeldCornerstones;
 
 /// A player as its own entity shows it ([`super::HubEntry::player_loaded_messages`]), and as the
 /// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name, the health,
@@ -59,6 +61,12 @@ pub struct PlayerProfile {
     /// The collectables an admin took away from its account (`collection.remove`): every other one
     /// of [`super::COLLECTION_KINDS`] and [`super::OWNED_KINDS`] it owns (decision 3).
     pub unowned: BTreeSet<String>,
+    /// The recipes it unlocked, as the registry spells their ids; it knows the ones every player
+    /// knows as well, which the builder holds ([`super::PlayerBuilder::with_recipes`]).
+    pub recipes: BTreeSet<String>,
+    /// Its profession skills and crafting histories (`trove_world::crafting`), which its entry's
+    /// crafting component shows.
+    pub crafting: Crafting,
     /// Its loot-all rarity, the own section's field 28 (`SetMinLootAllRarity`; 0 the client's
     /// default, every rarity).
     pub loot_all_rarity: i64,
@@ -69,6 +77,11 @@ pub struct PlayerProfile {
     /// The class abilities its socketed gems swap, by prefab key, each to the item that takes its
     /// bar slot (`super::PlayerBuilder::layout`, docs/abilities-plan.md step 11).
     pub swaps: BTreeMap<String, super::Equippable>,
+    /// Its cornerstones as its 0x96 shows them: those standing in its world, and its slots.
+    pub cornerstones: HeldCornerstones,
+    /// The launcher its conveyance puts on its bar while it rides it, at the slot type the
+    /// conveyance gives it (strike step B3; `crate::world::host::WorldHost::ride`).
+    pub launcher: Option<super::Equippable>,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -111,8 +124,12 @@ impl PlayerProfile {
             mastery: None,
             loot_all_rarity: 0,
             unowned: BTreeSet::new(),
+            recipes: BTreeSet::new(),
+            crafting: Crafting::default(),
             privilege: 0,
             swaps: BTreeMap::new(),
+            cornerstones: HeldCornerstones::default(),
+            launcher: None,
         }
     }
 
@@ -123,10 +140,31 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with `launcher` on its bar (see [`PlayerProfile::launcher`]).
+    #[must_use]
+    pub fn with_launcher(mut self, launcher: Option<super::Equippable>) -> Self {
+        self.launcher = launcher;
+        self
+    }
+
     /// This profile without the collectables `unowned` (see [`PlayerProfile::unowned`]).
     #[must_use]
     pub fn with_unowned(mut self, unowned: BTreeSet<String>) -> Self {
         self.unowned = unowned;
+        self
+    }
+
+    /// This profile with the recipes `recipes` unlocked (see [`PlayerProfile::recipes`]).
+    #[must_use]
+    pub fn with_recipes(mut self, recipes: BTreeSet<String>) -> Self {
+        self.recipes = recipes;
+        self
+    }
+
+    /// This profile with its crafting (see [`PlayerProfile::crafting`]).
+    #[must_use]
+    pub fn with_crafting(mut self, crafting: Crafting) -> Self {
+        self.crafting = crafting;
         self
     }
 
@@ -141,6 +179,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_privilege(mut self, privilege: i64) -> Self {
         self.privilege = privilege;
+        self
+    }
+
+    /// This profile with `cornerstones` (see [`PlayerProfile::cornerstones`]).
+    #[must_use]
+    pub fn with_cornerstones(mut self, cornerstones: HeldCornerstones) -> Self {
+        self.cornerstones = cornerstones;
         self
     }
 
@@ -273,6 +318,8 @@ impl fmt::Debug for PlayerProfile {
             )
             .field("mastery", &self.mastery.as_ref().map(|_| "given"))
             .field("swaps", &self.swaps.len())
+            .field("recipes", &self.recipes.len())
+            .field("launcher", &self.launcher.as_ref().map(|item| &item.path))
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",

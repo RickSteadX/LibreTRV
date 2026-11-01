@@ -2,13 +2,16 @@
 //! ([`Instance::cell_at`]) once its world has edits, a cornerstone's blocks and placed objects.
 //! The columns are made up here; nothing comes from a capture.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use trove_content::kiwi::{self, Cell, ChunkCells, KiwiChunk, KiwiColumn};
 use trove_store::{Store, WorldKind};
 use trove_world::{
-    AIR_CELL, Block, BlockPos, ColumnData, ColumnSet, ColumnTerrain, HARD_PLAZA_KIND,
-    PROTECTED_CELL_BIT, ProtectionSwitch, SessionId, WorldFactory, WorldSpec, open_cell,
+    AIR_CELL, BAND_BELOW, Block, BlockPos, ColumnData, ColumnSet, ColumnTerrain, HARD_PLAZA_KIND,
+    LOT_DIMS, PROTECTED_CELL_BIT, PlotSpec, ProtectionSwitch, SessionId, WorldEvent, WorldFactory,
+    WorldSpec, adventure::LOT_BASE, open_cell,
 };
 
 use crate::common::*;
@@ -47,7 +50,8 @@ fn ground_column_with(extra: &[([usize; 3], Cell)]) -> KiwiColumn {
     let chunks = (0..kiwi::COLUMN_CHUNKS)
         .map(|k| {
             let low = k * kiwi::CHUNK_EDGE;
-            if low > GROUND {
+            let heights = low..low + kiwi::CHUNK_EDGE;
+            if low > GROUND && !extra.iter().any(|(at, _)| heights.contains(&at[1])) {
                 return KiwiChunk::empty(fixed(0));
             }
             let mut cells = ChunkCells::filled(AIR_CELL);
@@ -101,14 +105,29 @@ pub fn terrain_with(extra: &[([usize; 3], Cell)]) -> ColumnTerrain {
     ColumnTerrain::from_set(set, &content().blocks, [40, 40]).unwrap()
 }
 
-/// A harness whose hub's terrain is `terrain`.
+/// The lot of the plot on the flat ground east of the columns.
+const LOT: [i32; 2] = [96, 96];
+
+/// A harness whose hub's terrain is `terrain`, with a plot at [`LOT`].
 fn harness(terrain: ColumnTerrain) -> Harness {
+    harness_on(terrain, LOT)
+}
+
+/// [`harness`] with the plot's lot at `lot`.
+fn harness_on(terrain: ColumnTerrain, lot: [i32; 2]) -> Harness {
     let content = content();
     let flat = flat_worlds(&content.blocks);
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
         let mut setup = flat.setup(spec)?;
         if spec.kind == WorldKind::Hub {
             setup.generator = Box::new(terrain.clone());
+            let (origin, floor) = (lot, GROUND as i32 + 1);
+            let facing = 0;
+            setup.config.plots = vec![PlotSpec {
+                origin,
+                floor,
+                facing,
+            }];
         }
         Ok(setup)
     });
@@ -127,6 +146,123 @@ fn cell_in(column: &KiwiColumn, origin: [i32; 2], pos: [i32; 3]) -> Option<Cell>
         y as usize,
         (z - origin[1]) as usize,
     )
+}
+
+#[test]
+fn a_cornerstone_holds_its_lots_whole_column_but_the_cells_the_client_protects() {
+    // A plot on an entry column, whose plaza cell the client protects, a tree's crown over its
+    // floor and leaves 179 over it, past the band's top.
+    let lot = ENTRY[0];
+    let (crown, high) = ([3, GROUND + 6, 4], [12, GROUND + 180, 9]);
+    let leaves = Cell {
+        kind: 21,
+        data: 0x0000_0005,
+        light: 0,
+    };
+    let extra = [(crown, leaves), (high, leaves)];
+    let mut t = harness_on(terrain_with(&extra), lot);
+    let alice = t.account("Alice");
+    // The saved build: a block over the plaza cell and one beside it, the layer under the floor.
+    let under = (BAND_BELOW - 1) as u32;
+    let index = |x, z| x + LOT_DIMS[0] * (z + LOT_DIMS[2] * under);
+    let build = BTreeMap::from([(index(1, 1), RED), (index(2, 1), RED)]);
+    let blocks = &t.registry.content().blocks;
+    let blob = trove_world::voxels::encode(LOT_DIMS, &build, blocks).unwrap();
+    let red = trove_world::block_cell(blocks, RED);
+    t.store
+        .cornerstones()
+        .save(alice, 0, None, &blob, None)
+        .unwrap();
+    t.join(1, alice);
+    let t0 = Instant::now();
+    let plot = plot_at(t.hub(), lot);
+    t.registry
+        .claim_plot(&mut t.store, SessionId(1), plot, t0)
+        .unwrap();
+
+    // Step k writes the layer k over the floor and the one k + 1 under it: step 0 the layer
+    // under the floor but the plaza cell, step 5 the crown and a layer of the base, step 179 the
+    // leaves over the band.
+    let [x, z] = lot;
+    let at = |[cx, cy, cz]: [usize; 3]| BlockPos::new(x + cx as i32, cy as i32, z + cz as i32);
+    let changed = |events: &[WorldEvent]| -> Vec<BTreeSet<BlockPos>> {
+        let changes = events.iter().filter_map(|event| match event {
+            WorldEvent::BlocksChanged(changes) => Some(changes.iter().map(|c| c.pos).collect()),
+            _ => None,
+        });
+        changes.collect()
+    };
+    let cells = (0..256).flat_map(|y| (0..16).flat_map(move |z| (0..16).map(move |x| [x, y, z])));
+    let plaza = [1, GROUND, 1];
+    let under: BTreeSet<BlockPos> = cells
+        .clone()
+        .filter(|&cell| cell[1] <= GROUND && cell != plaza)
+        .map(at)
+        .collect();
+    let layer = |y: usize| -> BTreeSet<BlockPos> {
+        under
+            .iter()
+            .copied()
+            .filter(|pos| pos.y == y as i32)
+            .collect()
+    };
+    let first = changed(&to(&t.registry.tick(t0), 1));
+    assert_eq!(first, [layer(GROUND)]);
+    let step = tuning().cornerstones.layer_step;
+    // A tick sends every step due by then, each in its own change.
+    let fifth = changed(&to(&t.registry.tick(t0 + step * 5), 1));
+    let mut expected: Vec<BTreeSet<BlockPos>> = (1..=5).map(|k| layer(GROUND - k)).collect();
+    expected[4].insert(at(crown));
+    assert_eq!(fifth, expected);
+    let base = changed(&to(&t.registry.tick(t0 + step * GROUND as u32), 1));
+    let expected: Vec<BTreeSet<BlockPos>> = (6..=GROUND).map(|k| layer(GROUND - k)).collect();
+    assert_eq!(base, expected);
+    let top = changed(&to(&t.registry.tick(t0 + step * 179), 1));
+    assert_eq!(top, [BTreeSet::from([at(high)])]);
+    t.registry.tick(t0 + RAISED);
+
+    // Risen: the base under the floor, the build's block beside the plaza cell, air over the
+    // floor to the column's top, in the column it sends, the entry's too, and the cells it shows.
+    let shown = |[cx, cy, cz]: [usize; 3]| match (cx, cy, cz) {
+        (1, GROUND, 1) => Some(PLAZA_CELL),
+        (2, GROUND, 1) => red,
+        (_, cy, _) if cy <= GROUND => Some(LOT_BASE),
+        _ => Some(AIR_CELL),
+    };
+    let hub = t.hub();
+    let sent = decoded(&hub.column(lot, false).unwrap().unwrap().column);
+    let entry = decoded(&hub.entry_column(lot, false).unwrap().unwrap().column);
+    for cell in cells.clone() {
+        let [cx, cy, cz] = cell;
+        let expected = shown(cell);
+        // A chunk without cells holds air.
+        let held = |column: &KiwiColumn| column.cell(cx, cy, cz).or(Some(AIR_CELL));
+        assert_eq!(
+            (held(&sent), held(&entry)),
+            (expected, expected),
+            "{cell:?}"
+        );
+        assert_eq!(hub.cell_at(at(cell), false), expected, "{cell:?}");
+    }
+
+    // Picked up, the cells shown are the world's again: under the floor but the plaza cell, the
+    // crown and the leaves change back.
+    let removal = t
+        .registry
+        .remove_cornerstone(&mut t.store, SessionId(1))
+        .unwrap();
+    let mut back = under;
+    back.extend([at(crown), at(high)]);
+    assert_eq!(changed(&to(&removal.events, 1)), [back]);
+    let terrain = terrain_with(&extra);
+    for cell in cells {
+        let pos = at(cell);
+        assert_eq!(
+            t.hub().cell_at(pos, false),
+            terrain.cell_at(pos),
+            "{cell:?}"
+        );
+    }
 }
 
 #[test]
@@ -168,13 +304,7 @@ fn edits_and_objects_are_baked_into_the_encoded_column() {
         .unwrap();
     t.edit(1, BlockPos::new(50, 21, 40), RED).unwrap();
     // A cornerstone out on the flat column, its owner's block inside it.
-    t.registry
-        .place_cornerstone(
-            &mut t.store,
-            SessionId(1),
-            BlockPos::new(100, GROUND as i32, 100),
-        )
-        .unwrap();
+    t.place(1, LOT).unwrap();
     let kept = [105, 21, 105];
     t.edit(1, BlockPos::from(kept), RED).unwrap();
     assert_eq!(
@@ -221,13 +351,17 @@ fn edits_and_objects_are_baked_into_the_encoded_column() {
     let first = hub.column(origin, false).unwrap().unwrap();
     let second = hub.column(origin, false).unwrap().unwrap();
     assert!(Arc::ptr_eq(&first.column, &second.column));
-    // Off the columns: the flat column's cells, a cornerstone's block baked into its column.
+    // Off the columns: the flat column's cells, a cornerstone's block baked into its column,
+    // which its plot owns.
     assert_eq!(
         hub.cell_at(BlockPos::new(400, GROUND as i32, 400), false),
         Some(STONE_CELL)
     );
-    let flat = hub.column([96, 96], false).unwrap().unwrap();
-    assert_eq!((flat.owner, flat.apply_owner), (None, false));
+    let flat = hub.column(LOT, false).unwrap().unwrap();
+    assert_eq!(
+        (flat.owner, flat.apply_owner),
+        (Some(plot_at(hub, LOT).0), true)
+    );
     assert_eq!(cell_in(&decoded(&flat.column), [96, 96], kept), Some(red));
     assert_eq!(hub.cell_at(BlockPos::from(kept), false), Some(red));
     let elsewhere = hub.column([160, 160], false).unwrap().unwrap();

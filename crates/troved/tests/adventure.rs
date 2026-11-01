@@ -4,8 +4,9 @@
 //! world, `WORLD_DATA` carries the world's definition from its recipe, the column manifest lists
 //! the 64 columns around the spawn and the map data sends each from the world's ground, and a walk
 //! across a border between two biomes' zones is sent the columns along the way, the surface
-//! switching where the client's layout puts the border. The world, its seed and its account are made up; the ground
-//! is troved's own (no install: no decorations, blank fixed parts).
+//! switching where the client's layout puts the border, and the plots of the lots among them. The
+//! world, its seed and its account are made up; the ground is troved's own (no install: no
+//! decorations, blank fixed parts).
 
 mod support;
 
@@ -29,7 +30,24 @@ use support::*;
 /// The made-up world's seed.
 const SEED: u32 = 77;
 
-/// The map columns `events` carry: whether each was the entry's, its origin and its cells.
+/// Where the plots `events` spawn stand, in tenths of a block.
+fn plots_in(events: &[Event]) -> Vec<[i32; 3]> {
+    let stand = |at: &Vec3| [at.x, at.y, at.z].map(|v| (v * 10.0).round() as i32);
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::EntitySpawned {
+                asset_path: Some(path),
+                position: Some(at),
+                ..
+            } if path == "cornerstone" => Some(stand(at)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The map columns `events` carry: whether each came with an owner (field 4), its origin and its
+/// cells.
 fn columns(events: &[Event]) -> Vec<(bool, (i32, i32), KiwiColumn)> {
     events
         .iter()
@@ -143,7 +161,9 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
     assert_eq!(map_data + late.len(), entry.len());
     // As the world's ground makes them: those that came late, and some asked for again, which
     // troved sends as it sent them.
-    let ground = AdventureGround::new(world, ShellTemplate::blank()).unwrap();
+    let ground = AdventureGround::new(world, ShellTemplate::blank())
+        .unwrap()
+        .with_lots(trove_world::data::Data::builtin());
     for (_, (x, z), column) in &late {
         assert!(entry.contains(&(*x, *z)));
         let made = ground.column([*x, *z]).unwrap().to_kiwi(false, &[]);
@@ -177,7 +197,7 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
         .unwrap();
     // A walk east past it, at a run's speed; columns come with the movement ticks.
     let height = ground.height(spawn[0], spawn[1]) as f32 + 1.0;
-    let mut streamed = Vec::new();
+    let (mut streamed, mut plots) = (Vec::new(), Vec::new());
     let end = border + 48;
     let mut x = spawn[0];
     while x <= end {
@@ -187,7 +207,9 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
         };
         player.send_movement(&step).await.unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
-        streamed.extend(columns(&drain_until(&mut player, deadline).await));
+        let events = drain_until(&mut player, deadline).await;
+        streamed.extend(columns(&events));
+        plots.extend(plots_in(&events));
         x += 8;
     }
     for _ in 0..20 {
@@ -197,20 +219,38 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
         };
         player.send_movement(&still).await.unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
-        streamed.extend(columns(&drain_until(&mut player, deadline).await));
+        let events = drain_until(&mut player, deadline).await;
+        streamed.extend(columns(&events));
+        plots.extend(plots_in(&events));
     }
 
-    // Every streamed column is the ground's, once each, and they reach past the border. An
-    // entry column the circle left before the walk came to it goes again (forgotten, then sent
-    // again, as the official server streamed its columns).
+    // Every streamed column is the ground's, once each, and they reach past the border; only a
+    // lot's is owned, by its plot. An entry column the circle left before the walk came to it
+    // goes again (forgotten, then sent again, as the official server streamed its columns).
     assert!(!streamed.is_empty());
+    let lots: HashSet<(i32, i32)> = ground
+        .plots()
+        .iter()
+        .map(|plot| (plot.origin[0], plot.origin[1]))
+        .collect();
     let mut origins = HashSet::new();
-    for (was_entry, (x, z), column) in &streamed {
-        assert!(!was_entry);
+    for (owned, (x, z), column) in &streamed {
+        assert_eq!(*owned, lots.contains(&(*x, *z)), "({x}, {z})");
         assert!(origins.insert((*x, *z)), "a column twice: ({x}, {z})");
         let made = ground.column([*x, *z]).unwrap().to_kiwi(false, &[]);
         assert_eq!(column, &made, "({x}, {z})");
     }
+    // Each lot streamed brings its plot, standing on its edge.
+    let mut stands: Vec<[i32; 3]> = ground
+        .plots()
+        .iter()
+        .filter(|plot| origins.contains(&(plot.origin[0], plot.origin[1])))
+        .map(|plot| plot.stand().map(|v| (v * 10.0).round() as i32))
+        .collect();
+    stands.sort_unstable();
+    plots.sort_unstable();
+    assert!(!stands.is_empty());
+    assert_eq!(plots, stands);
     let end_column = trove_world::column_origin(end, spawn[1]);
     assert!(
         origins.contains(&(end_column[0], end_column[1])),

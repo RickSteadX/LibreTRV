@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    BlockPalette, ClassGear, ClassInfo, DamageInfo, DamageOverTime, DamageParameters,
-    Effect as Component, EffectBase, EffectDetail, Modifier, PaletteEntry, Prefab, Prefabs, Shield,
-    SpawnPrefabs, StatEffect, Stun, prefab_key,
+    Applies, BlockPalette, ClassGear, ClassInfo, DamageInfo, DamageOverTime, DamageParameters,
+    Effect as Component, EffectBase, EffectDetail, Finder, MeleeShape, Modifier, PaletteEntry,
+    Prefab, Prefabs, Pulse, Shield, SpawnPrefabs, StatEffect, Stun, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -559,7 +559,7 @@ fn now(events: Vec<Outgoing>, ms: u64) -> Vec<(u64, Outgoing)> {
 }
 
 const EFFECT: HitForm = HitForm::Effect {
-    names_attacker: false,
+    names_holder: false,
     flags: 1,
 };
 
@@ -1075,6 +1075,7 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
             spawn_type: 0,
             rank: 0,
             place: "Basic".to_owned(),
+            random: None,
             prefabs: vec![prefab_key("abilities/test/blast")],
             stats: vec![1],
             field_14: Vec::new(),
@@ -1156,7 +1157,7 @@ fn an_effects_hit_on_its_own_caster_names_its_attacker() {
             alice,
             10.0,
             HitForm::Effect {
-                names_attacker: true,
+                names_holder: true,
                 flags: 1,
             }
         )]
@@ -1321,7 +1322,7 @@ fn an_effects_hit_carries_its_flags_with_the_effect_paths_1_in_its_form() {
             0,
             10.0,
             HitForm::Effect {
-                names_attacker: false,
+                names_holder: false,
                 flags: 3
             },
             HitKind::Ability
@@ -1485,4 +1486,65 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
     assert_eq!(hurts(&small, bob), [(alice, 4_000.0, HitForm::Direct)]);
     let large = now(rig.strike(2, Strike::Ability, flat(6_000), 200), 200);
     assert_eq!(nothing(&large, 2), [(200, bob, alice)]);
+}
+
+// ----- the periodic spawner (the chloromancer's step C3) -----
+
+#[test]
+fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_however_refreshed()
+{
+    const AURA: &str = "abilities/test/aura";
+    let pulse = Pulse {
+        applies: Applies {
+            effect: prefab_key(DOT),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period: 0.8,
+        at_holder: false,
+        delay: 0.0,
+    };
+    let aura = Prefab {
+        finder: Some(Finder {
+            count: 16,
+            source: "Chunk".into(),
+            shape: Some(MeleeShape::Sphere { radius: 5.0 }),
+            filter: "Hostile".into(),
+            filter_set: Vec::new(),
+            sort: "None".into(),
+        }),
+        ..prefab(AURA, 0x108, base(10.0), EffectDetail::Pulse(pulse))
+    };
+    let nothing = || hit(0, 4, 0.0, "");
+    let burn = dot(DOT, 0.1, 1.0, hit(10, 1, 1.0, ""), nothing(), nothing());
+    let mut rig = Rig::new([aura, burn], Some(1));
+    let alice = rig.join(1);
+    let first = rig.mob(1, 1e9);
+    // Its first fire comes with its add; Alice puts it on again every 0.32 s, and a second mob
+    // comes at 1 s.
+    let mut events = now(rig.apply(alice, alice, AURA, Via::Applier, 0).events, 0);
+    let mut second = None;
+    for ms in (40..=2_520).step_by(40) {
+        events.extend(rig.run(ms - 40, ms));
+        if ms == 1_000 {
+            second = Some(rig.mob(1, 1e9));
+        }
+        if ms % 320 == 0 {
+            let refreshed = rig.apply(alice, alice, AURA, Via::Applier, ms);
+            assert!(matches!(refreshed.outcome(), Some(Outcome::Refreshed(_))));
+            events.extend(now(refreshed.events, ms));
+        }
+    }
+    // Every 0.8 s from its add, each fire's 10 + 1.0 x spell damage on what it finds then.
+    let times = |mob| -> Vec<u64> {
+        mob_hits(&events, 1, mob)
+            .into_iter()
+            .map(|(ms, amount, ..)| {
+                assert_eq!(amount, 210.0);
+                ms
+            })
+            .collect()
+    };
+    assert_eq!(times(first), [0, 800, 1_600, 2_400]);
+    assert_eq!(times(second.unwrap()), [1_600, 2_400]);
 }

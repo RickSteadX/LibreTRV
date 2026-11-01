@@ -95,6 +95,14 @@
 //!   23); field 4 dropped and field 5 set, so that the client sets the column's owner to 0, a
 //!   column it holds already included.
 //!
+//! A plot's lot is one column (`trove_world::cornerstone`). The captured lots lose their owner,
+//! the captured plot's id (`HubModel::clear_lots`): a plot of the entry's, or of the file's past it
+//! ([`CapturedColumns::plots`]), gives its column troved's id instead
+//! (`trove_world::Instance::column`), and a lot whose plot neither holds stays plain hub terrain.
+//! Every such lot is served empty, the cornerstone base under its floor and air over it, as the
+//! goldens' free lots are (the owner's decision of 2026-10-31, and of 2026-11-01 for the base,
+//! which held other players' builds under the floor).
+//!
 //! The flat column and the generated ground have no owner either way; the flat column's open
 //! variant opens its cells the same way. The entry's captured block changes
 //! (`MAPDATA_BLOCK_CHANGE`; the hub capture's entry has 5) go out as captured, opened the same way
@@ -154,12 +162,12 @@ use trove_codec::{ParseLimits, RawMessage};
 use trove_content::kiwi::{self, Cell, ChunkCells, KiwiChunk, KiwiColumn};
 use trove_world::{
     BaseColumn, BlockCatalog, COLUMN_EDGE, ColumnData, ColumnOverride, ColumnSet, ColumnTerrain,
-    GenSettings, PlazaSummary, WorldError, column_origin, provisional,
+    EncodedColumn, GenSettings, PlazaSummary, WorldError, column_origin, provisional,
 };
 pub use trove_world::{HARD_PLAZA_KIND, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, open_cell};
 
 use crate::protocol;
-use crate::world::content::{decode_base64, json_problem, parse_line};
+use crate::world::content::{CapturedPlot, captured_plot, decode_base64, json_problem, parse_line};
 
 /// How far around a player map streaming sends columns: trove-world's, which decides what streams
 /// (docs/refactor.md step 5.3), the official circle of 12 columns.
@@ -439,6 +447,11 @@ impl fmt::Display for ProtectionSummary {
         )
     }
 }
+
+/// The owner of the hub's centre's columns (OBSERVED: 49 of the 62 columns of the 2026-10-21 hub
+/// capture's entry). Every other owner of the goldens names one column, a lot's, its plot's id
+/// (OBSERVED, every plot of the goldens).
+pub(crate) const CENTRE_OWNER: u64 = 1;
 
 /// `WORLD_MAP_DATA` field 4: the column's owner, an entity id (FACT,
 /// docs/research/protocol-map/mining.md section 2.3).
@@ -796,6 +809,11 @@ pub struct CapturedColumnsSummary {
     /// Entries of the columns' field 3 the model cannot take, left out
     /// (`OverrideCounts::left_out`; none observed).
     pub overrides_left_out: usize,
+    /// The plots the file holds ([`CapturedColumns::plots`]).
+    pub plots: usize,
+    /// Plot spawns left out: standing elsewhere than their lot's edge, or on a lot an earlier one
+    /// took.
+    pub plots_left_out: usize,
 }
 
 impl fmt::Display for CapturedColumnsSummary {
@@ -818,6 +836,10 @@ impl fmt::Display for CapturedColumnsSummary {
                 self.overrides_left_out
             )?;
         }
+        write!(f, "; {} plots", self.plots)?;
+        if self.plots_left_out > 0 {
+            write!(f, " ({} left out)", self.plots_left_out)?;
+        }
         Ok(())
     }
 }
@@ -837,10 +859,12 @@ struct CapturedColumn {
     block_entities: Option<Arc<[wire::MapdataChunkOverrides]>>,
 }
 
-/// The columns of a `troveps-map-columns/1` file (module docs), checked: every one decodes.
+/// The columns of a `troveps-map-columns/1` file (module docs), checked: every one decodes. With
+/// them the plots the file holds, spawned past the entry.
 pub struct CapturedColumns {
     /// By origin, as the file lists them.
     columns: Vec<CapturedColumn>,
+    plots: Vec<CapturedPlot>,
     summary: CapturedColumnsSummary,
 }
 
@@ -883,8 +907,15 @@ struct ColumnLine {
 }
 
 #[derive(Deserialize)]
+struct PlotLine {
+    bytes: String,
+}
+
+#[derive(Deserialize)]
 struct ColumnsEndLine {
     columns: usize,
+    #[serde(default)]
+    plots: Option<usize>,
 }
 
 /// A column line read and checked, its column not yet decoded.
@@ -904,8 +935,10 @@ impl CapturedColumns {
     /// than 16,384 columns, or a column line's message is not base64 of a `WORLD_MAP_DATA` at the
     /// line's origin that parses within 65,536 fields and re-encodes to its own bytes, two
     /// columns share an origin, an origin is not a multiple of 16, or a column does not inflate
-    /// and decode into the model. The reason names the line. Field 4, the column's owner, is kept
-    /// where the file has it (older files do not).
+    /// and decode into the model, or a plot line's message is not base64 of a plot's
+    /// `WORLD_SPAWN_ENTITY`. The reason names the line. Field 4, the column's owner, is kept
+    /// where the file has it (older files do not). A plot that stands elsewhere than its lot's
+    /// edge, or on a lot an earlier one took, is left out and logged.
     pub fn load(path: &Path) -> Result<Self, CapturedColumnsError> {
         let io = |source| CapturedColumnsError::Io {
             path: path.to_path_buf(),
@@ -936,6 +969,7 @@ impl CapturedColumns {
         }
         let mut read: Vec<ReadColumn> = Vec::new();
         let mut origins: HashMap<(i32, i32), usize> = HashMap::new();
+        let (mut plots, mut plot_lines, mut plots_left_out) = (Vec::<CapturedPlot>::new(), 0, 0);
         let mut bytes = 0u64;
         let mut ended = false;
         while let Some((n, line)) = next()? {
@@ -964,6 +998,24 @@ impl CapturedColumns {
                     bytes += column.message.encoded_len() as u64;
                     read.push(column);
                 }
+                "plot" => {
+                    let record: PlotLine =
+                        parse_line(&line, "plot").map_err(|e| bad(format!("line {n}: {e}")))?;
+                    plot_lines += 1;
+                    match read_plot(&record).map_err(|e| bad(format!("line {n}: {e}")))? {
+                        Ok(plot) if plots.iter().all(|p| p.spec.origin != plot.spec.origin) => {
+                            plots.push(plot);
+                        }
+                        Ok(_) => {
+                            plots_left_out += 1;
+                            warn!(line = n, "a captured plot on a lot an earlier one took");
+                        }
+                        Err(reason) => {
+                            plots_left_out += 1;
+                            warn!(line = n, reason, "a captured plot is left out");
+                        }
+                    }
+                }
                 "end" => {
                     let end: ColumnsEndLine =
                         parse_line(&line, "end").map_err(|e| bad(format!("line {n}: {e}")))?;
@@ -972,6 +1024,12 @@ impl CapturedColumns {
                             "the end record counts {} columns, the file holds {}",
                             end.columns,
                             read.len()
+                        )));
+                    }
+                    if end.plots.is_some_and(|counted| counted != plot_lines) {
+                        return Err(bad(format!(
+                            "the end record counts {:?} plots, the file holds {plot_lines}",
+                            end.plots
                         )));
                     }
                     ended = true;
@@ -998,8 +1056,21 @@ impl CapturedColumns {
             undecodable: counts.and_then(|c| c.undecodable),
             block_changes: counts.and_then(|c| c.block_changes),
             overrides_left_out: columns.iter().map(|c| c.overrides_left_out).sum(),
+            plots: plots.len(),
+            plots_left_out,
         };
-        Ok(Self { columns, summary })
+        Ok(Self {
+            columns,
+            plots,
+            summary,
+        })
+    }
+
+    /// The plots the file holds, spawned past the entry, which troved spawns itself
+    /// ([`HubEntry::with_plots`](crate::HubEntry::with_plots)).
+    #[must_use]
+    pub fn plots(&self) -> &[CapturedPlot] {
+        &self.plots
     }
 
     /// The captured `WORLD_MAP_DATA` of the column at `origin`, as the file holds it, if the file
@@ -1016,6 +1087,16 @@ impl CapturedColumns {
     pub fn summary(&self) -> CapturedColumnsSummary {
         self.summary
     }
+}
+
+/// The plot a plot line's spawn brings ([`captured_plot`]), or why it is left out.
+fn read_plot(record: &PlotLine) -> Result<Result<CapturedPlot, &'static str>, String> {
+    let bytes = decode_base64(&record.bytes).ok_or("the plot's bytes are not base64")?;
+    let message = RawMessage::parse_hinted(Bytes::from(bytes), &wire::HINTS)
+        .map_err(|anomaly| format!("the message does not parse ({anomaly})"))?;
+    let spawn = wire::WorldSpawnEntity::from_raw(&message)
+        .map_err(|_| "the message is not a WORLD_SPAWN_ENTITY troved reads".to_owned())?;
+    captured_plot(&spawn).ok_or_else(|| "the spawn is no plot's".to_owned())
 }
 
 /// A column line's message, checked up to its column (which [`decode_all`] decodes).
@@ -1338,6 +1419,21 @@ impl HubModel {
     /// them (module docs).
     pub(crate) fn block_entities(&self) -> BlockEntities {
         self.block_entities.clone()
+    }
+
+    /// Clears the captured lots (module docs): every owner but the centre's
+    /// ([`CENTRE_OWNER`]) goes, and the lot of each of the entry's `plots` is an empty lot, its
+    /// base under the floor and air over it, without its block-entity updates. Returns how many
+    /// columns lost their owner.
+    pub(crate) fn clear_lots(&mut self, plots: &[CapturedPlot]) -> usize {
+        let lots: Vec<([i32; 2], i32)> = plots
+            .iter()
+            .map(|plot| (plot.spec.origin, plot.spec.floor))
+            .collect();
+        for ([x, z], _) in &lots {
+            self.block_entities.remove(&(*x, *z));
+        }
+        self.set.clear_lots(CENTRE_OWNER, &lots)
     }
 
     /// The hub's terrain for trove-world: the model, the spawn on the hub's spawn column
@@ -1797,8 +1893,9 @@ pub(crate) fn block_entities_at(
 
 /// `messages`, the hub entry's map data, in the variant `open` names, the open one when the hub's
 /// protection is off (module docs): each of the entry's own `WORLD_MAP_DATA` replaced by its
-/// column as `terrain`, the hub's model, encodes it, with its block-entity updates of
-/// `block_entities` and without the world's edits, which follow at the join
+/// column as `encode` gives it from `terrain`, the hub's model (the hub's own
+/// [`trove_world::Instance::entry_column`]: a lot with its plot's id), with its block-entity
+/// updates of `block_entities` and without the world's edits, which follow at the join
 /// (`crate::world::host::WorldHost::join`); each `MAPDATA_BLOCK_CHANGE` opened in the open variant
 /// (the hub capture's entry has 5); every other message as it is. With generated ground (the
 /// hub's behind its plaza, an adventure world's) every entry origin goes out from the model, a
@@ -1809,6 +1906,7 @@ pub(crate) fn block_entities_at(
 /// (`crate::world::host::WorldHost::entry_map_data`).
 pub(crate) fn entry_map_data(
     terrain: &ColumnTerrain,
+    encode: impl Fn([i32; 2]) -> Option<Result<EncodedColumn, WorldError>>,
     block_entities: &BlockEntities,
     open: bool,
     messages: Vec<RawMessage>,
@@ -1855,14 +1953,15 @@ pub(crate) fn entry_map_data(
         if let Some(origin) = origin
             && (generated || terrain.has_column(origin))
         {
-            match terrain.encode_column(origin, open, &[]) {
-                Ok(column) => {
+            match encode(origin) {
+                Some(Ok(column)) => {
                     let updates = block_entities_at(block_entities, origin);
                     message = protocol::encoded_column_with(&column, updates);
                 }
-                Err(error) => {
+                Some(Err(error)) => {
                     warn!(%error, "an entry column does not encode; it goes out as captured");
                 }
+                None => {}
             }
         }
         sent.push(message);
@@ -3293,7 +3392,8 @@ pub(crate) mod tests {
         ];
         // Protected: a column without field 3 byte for byte as captured; the plaza without field
         // 3, its overrides in its cells, its owner as captured; the rest as it is.
-        let sent = entry_map_data(&terrain, &none, false, phase.clone());
+        let encode = |origin| Some(terrain.encode_column(origin, false, &[]));
+        let sent = entry_map_data(&terrain, encode, &none, false, phase.clone());
         assert_eq!(
             (&sent[0], &sent[2], &sent[3]),
             (&manifest, &entry[0], &change)
@@ -3313,7 +3413,8 @@ pub(crate) mod tests {
             })
         );
         // Open: no owner, field 5 set, the plaza's cells and the block change opened.
-        let sent = entry_map_data(&terrain, &none, true, phase);
+        let encode = |origin| Some(terrain.encode_column(origin, true, &[]));
+        let sent = entry_map_data(&terrain, encode, &none, true, phase);
         assert!(sent.iter().all(|m| m.field(OWNER_FIELD).is_none()));
         assert_eq!(int(&sent[1], 5), Some(1));
         let cells = column_of(&sent[1]);
@@ -3386,7 +3487,14 @@ pub(crate) mod tests {
         let blocks = crate::world::tables::placeholder();
         let terrain = model.terrain(&blocks.blocks).unwrap();
         for protection in [true, false] {
-            let sent = entry_map_data(&terrain, &block_entities, !protection, entry.clone());
+            let encode = |origin| Some(terrain.encode_column(origin, !protection, &[]));
+            let sent = entry_map_data(
+                &terrain,
+                encode,
+                &block_entities,
+                !protection,
+                entry.clone(),
+            );
             let plaza = typed_column(&sent[2]).unwrap();
             assert_eq!(plaza.overrides.as_deref(), Some(&updates[..]));
             assert_eq!(
@@ -3651,6 +3759,7 @@ pub(crate) mod tests {
         for open in [false, true] {
             sent.extend(entry_map_data(
                 &terrain,
+                |origin| Some(terrain.encode_column(origin, open, &[])),
                 &block_entities,
                 open,
                 phase.clone(),
@@ -3891,7 +4000,8 @@ pub(crate) mod tests {
             protocol::encoded_column(&terrain.encode_column(origin, open, &[]).unwrap())
         };
         for open in [false, true] {
-            let sent = entry_map_data(&terrain, &block_entities, open, phase.clone());
+            let encode = |origin| Some(terrain.encode_column(origin, open, &[]));
+            let sent = entry_map_data(&terrain, encode, &block_entities, open, phase.clone());
             // The block change in generated ground is left out; everything else goes.
             assert_eq!(sent.len(), phase.len() - 1, "{open}");
             assert_eq!(sent[0], manifest);

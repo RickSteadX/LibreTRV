@@ -19,16 +19,28 @@
 //! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects | [`Gear`] |
 //! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
 //! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
+//! | 0xA0 conveyance (s1) | 4 the accessories | [`MountAccessory`] |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
+//! | 0x1BE collectable | 8 the collectables it unlocks, in its second section | `teaches`: the recipes among them |
+//! | 0x1DE interaction requirements | 0 and 1 the requirements | `requirements` |
 
 use serde::{Deserialize, Serialize};
 
+use super::enums::collection_type;
+use super::recipes::{Collectable, Requirement, merged};
+use super::stations::INTERACTION_REQUIREMENT_COMPONENT;
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
 /// The item identity component (index 49): an entity prefab with it is an item.
 pub const IDENTITY_COMPONENT: u64 = 0x62;
+
+/// The collectable component (index 223): what an item unlocks when its player consumes it.
+pub const COLLECTABLE_COMPONENT: u64 = 0x1BE;
+
+/// A conveyance's mount data (index 80): every mount, magrider, wings and boat holds it (OBSERVED).
+pub const MOUNT_DATA_COMPONENT: u64 = 0xA0;
 
 /// A stat modifier, the exe's `ModData`: the records of 0x82 field 1, 0x2E2 field 0 and a class
 /// level's field 2, and the entries of the stats' 0x0E field 1 (FACT,
@@ -178,6 +190,23 @@ impl Appearance {
     }
 }
 
+/// A part a conveyance attaches: the exe's `MountAccessory`, an element of 0xA0 s1 field 4 (FACT,
+/// the layout; OBSERVED: a dragon's cannon fills slot 29 at `AP_head`, standing in for 17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MountAccessory {
+    /// Field 0 (default −1): the slot type it fills ([`super::slot_type`]).
+    pub slot_type: i64,
+    /// Field 1: the attach point.
+    pub attach_point: String,
+    /// Field 2: its prefab, empty for a boat's sail.
+    pub prefab: String,
+    /// Field 3 (default −1): the slot type it stands in for (INFERRED from the install's values).
+    pub stands_for: i64,
+    /// Field 4 (default −1): the conveyance kind it works in, −1 for any (INFERRED from the
+    /// install's values: 2 on dragons, −1 on boats and cannon mounts).
+    pub kind: i64,
+}
+
 /// What owning a collectable grants: component 0x2E2 (index 369; FACT, `FUN_14064c000`,
 /// docs/research/gear-items.md section 6.2).
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -279,10 +308,17 @@ pub struct ItemDef {
     pub appearance: Option<Appearance>,
     /// 0x9A field 0: an ally's NPC prefab (`collections/pet/<name>_npc`).
     pub ally_npc: Option<String>,
+    /// 0xA0 section 1 field 4: a conveyance's accessories, in file order.
+    pub accessories: Vec<MountAccessory>,
     /// 0x2E2: what owning the collectable grants.
     pub collection_bonus: Option<CollectionBonus>,
     /// 0x2D2: a gem's tier, colours, class and level.
     pub gem: Option<Gem>,
+    /// 0x1BE field 8: the recipes the item teaches, the keys of its collectables of kind Recipe
+    /// (OBSERVED: 602 items of 103-457, 827 keys, 794 of them distinct).
+    pub teaches: Vec<String>,
+    /// 0x1DE: what its player must meet to use it (OBSERVED: the gardening tomes' profession).
+    pub requirements: Vec<Requirement>,
 }
 
 impl ItemDef {
@@ -306,8 +342,11 @@ impl ItemDef {
             gear: None,
             appearance: None,
             ally_npc: None,
+            accessories: Vec::new(),
             collection_bonus: None,
             gem: None,
+            teaches: Vec::new(),
+            requirements: Vec::new(),
         }
     }
 
@@ -373,6 +412,21 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         })
         .flatten(),
         ally_npc: component(&entity, 0x9a, |o| text(o, 0)),
+        accessories: entity
+            .component(MOUNT_DATA_COMPONENT)
+            .and_then(|body| binfab::parse_sections(body).sections.get(1).cloned())
+            .map(|conveyance| {
+                objects(&conveyance, 4)
+                    .map(|part| MountAccessory {
+                        slot_type: int(part, 0).unwrap_or(-1),
+                        attach_point: text(part, 1),
+                        prefab: text(part, 2),
+                        stands_for: int(part, 3).unwrap_or(-1),
+                        kind: int(part, 4).unwrap_or(-1),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         collection_bonus: component(&entity, 0x2e2, |o| {
             let power_rank = o.get(1).and_then(Value::as_object);
             CollectionBonus {
@@ -415,6 +469,20 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 })
                 .unwrap_or_default(),
         }),
+        teaches: entity
+            .component(COLLECTABLE_COMPONENT)
+            .map(|body| {
+                objects(&merged(body), 8)
+                    .map(Collectable::read)
+                    .filter(|collectable| collectable.kind == collection_type::RECIPE)
+                    .map(|collectable| collectable.key)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        requirements: entity
+            .component(INTERACTION_REQUIREMENT_COMPONENT)
+            .map(Requirement::list)
+            .unwrap_or_default(),
         ..identity
     })
 }
@@ -828,6 +896,28 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn reads_a_conveyances_accessories() {
+        // Section 1, field 4: a sail slot with no prefab, no slot it stands in for and no kind,
+        // then a gun that works in flight.
+        let sail = object(vec![int(0, 26), string(1, "zq_ap")]);
+        let gun = object(vec![int(0, 29), string(2, "zq/Gun"), int(3, 17), int(4, 2)]);
+        let f4 = field(4, list(vec![sail, gun], Element::Composite(2)));
+        let conveyance = encode_sections(&[Object::default(), Object { fields: vec![f4] }]);
+        let components = vec![(IDENTITY_COMPONENT, identity()), (0xa0, conveyance)];
+        let boat = item_def("collections/boat/zq", &prefab(components)).expect("an item");
+        let [sail, gun] = &boat.accessories[..] else {
+            panic!("{:?}", boat.accessories);
+        };
+        assert_eq!((sail.slot_type, sail.stands_for, sail.kind), (26, -1, -1));
+        assert_eq!(
+            (sail.attach_point.as_str(), sail.prefab.as_str()),
+            ("zq_ap", "")
+        );
+        assert_eq!((gun.slot_type, gun.stands_for, gun.kind), (29, 17, 2));
+        assert_eq!(gun.prefab, "zq/Gun");
     }
 
     #[test]

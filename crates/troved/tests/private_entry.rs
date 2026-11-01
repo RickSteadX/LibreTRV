@@ -146,7 +146,7 @@ fn the_report_reads_a_made_up_entry() {
     for expected in [
         "file: 4 messages (2 map data, 1 world data, 1 after WORLD_READY)",
         "model: the descriptor, 0 services (no atlas), 0 notices, no permission state, 0 spawns \
-         held typed; 2 messages as captured (0 of a typed kind)",
+         held typed (0 plots); 2 messages as captured (0 of a typed kind)",
         "map data #1: 0x0744D098, ",
         "map data: 2 messages, ",
         "world data: 1 messages, ",

@@ -9,8 +9,8 @@
 use trove_content::tables::{
     BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters, Effect as Component,
     EffectBase, EffectDetail, FINDER_COMPONENT, Finder, ITEM_EFFECTS_USE, ItemEffects, MeleeShape,
-    NamedModifier, Prefab, Prefabs, Projectile, SelfCast, Shooter, SpawnPrefabs, Spawner,
-    StatEffect, Stun, Summon, prefab_key,
+    NamedModifier, Prefab, Prefabs, Projectile, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast,
+    Shooter, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Trigger, prefab_key,
 };
 use trove_store::{AccountId, Actor, Store, WorldId};
 
@@ -47,6 +47,9 @@ const HASTE: &str = "abilities/test/haste";
 const HASTE_EFFECT: &str = "abilities/test/haste_effect";
 const CHARM: &str = "abilities/test/charm";
 const CHARM_EFFECT: &str = "abilities/test/charm_effect";
+const RALLY: &str = "abilities/test/rally";
+const RALLY_EFFECT: &str = "abilities/test/rally_effect";
+const HIT_RALLY: &str = "abilities/test/hit_rally";
 
 const CRASH_ITEM: u64 = 9_001;
 const SHARDS_ITEM: u64 = 9_002;
@@ -228,10 +231,13 @@ fn with_cast(mut ability: AbilityUse, change: impl FnOnce(&mut SelfCast)) -> Abi
     ability
 }
 
-/// A self-cast costing 10 with a cooldown of 5 s and two charges, putting the unique
-/// [`GUARD_EFFECT`] on its caster.
+/// A self-cast of the bar's slot type 3 costing 10 with a cooldown of 5 s and two charges,
+/// putting the unique [`GUARD_EFFECT`] on its caster.
 fn guard() -> AbilityUse {
-    self_cast(GUARD, 10, 5.0, vec![prefab_key(GUARD_EFFECT)])
+    AbilityUse {
+        slot_type: Some(3),
+        ..self_cast(GUARD, 10, 5.0, vec![prefab_key(GUARD_EFFECT)])
+    }
 }
 
 /// An effect prefab of `component` lasting `duration` seconds, `unique` or not.
@@ -313,11 +319,34 @@ fn crash_icicle() -> Prefab {
 }
 
 /// The effects the abilities reach, and a stun of 0.5 s that none does.
+/// A trigger at `path` of its holder's hits when `on_dealt` and of its begins of an item of the
+/// slot type `on_begin`, putting on the bare [`RALLY_EFFECT`].
+fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
+    let trigger = Trigger {
+        applies: trove_content::tables::Applies {
+            effect: prefab_key(RALLY_EFFECT),
+            by_holder: true,
+            ..Default::default()
+        },
+        on_dealt,
+        dealt_tag: String::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    };
+    effect(path, 0x12C, f32::MIN, false, EffectDetail::Trigger(trigger))
+}
+
 fn effects() -> Prefabs {
     let spawn = SpawnPrefabs {
         spawn_type: 0,
         rank: 0,
         place: "Basic".to_owned(),
+        random: None,
         prefabs: vec![prefab_key(BURST_BLAST)],
         stats: vec![1],
         field_14: Vec::new(),
@@ -374,6 +403,16 @@ fn effects() -> Prefabs {
         ),
         effect(
             CHARM_EFFECT,
+            BARE_EFFECT_COMPONENT,
+            f32::MIN,
+            false,
+            EffectDetail::Bare,
+        ),
+        // A trigger of the begins of slot type 3's items, and one of its holder's hits.
+        rally(RALLY, false, 3),
+        rally(HIT_RALLY, true, -1),
+        effect(
+            RALLY_EFFECT,
             BARE_EFFECT_COMPONENT,
             f32::MIN,
             false,
@@ -445,7 +484,11 @@ fn content() -> (AbilityUses, Prefabs) {
         shards(),
         volley(),
         ward(),
-        self_cast(STILL, 0, 0.0, Vec::new()),
+        // Of slot type −1, as some bag items are.
+        AbilityUse {
+            slot_type: Some(-1),
+            ..self_cast(STILL, 0, 0.0, Vec::new())
+        },
         roll,
         charm,
         guard(),
@@ -2165,4 +2208,24 @@ fn a_shooter_of_five_bullets_fires_them_in_turn_starts_again_at_a_begin_lets_thr
         bullets[..2].iter().map(|(_, yaw)| *yaw).collect::<Vec<_>>(),
         [0.0, std::f32::consts::FRAC_PI_2]
     );
+}
+
+#[test]
+fn a_begin_of_an_item_of_a_triggers_slot_type_fires_it_at_the_next_tick() {
+    let mut rig = Rig::new(100.0);
+    rig.put_on_owner(0, RALLY, None);
+    rig.put_on_owner(0, HIT_RALLY, None);
+    // The ward, of no slot type, and the stillness, of slot type −1, set nothing off, not even
+    // the trigger of hits, whose f14 is −1; the guard, of slot type 3, does at the next tick.
+    let rallied = |rig: &Rig| {
+        let rally = prefab_key(RALLY_EFFECT);
+        rig.held().iter().filter(|path| **path == rally).count()
+    };
+    rig.begin(10, WARD_ITEM, 1, WARD);
+    rig.begin(20, STILL_ITEM, 2, STILL);
+    rig.tick(40);
+    rig.begin(50, GUARD_ITEM, 3, GUARD);
+    assert_eq!(rallied(&rig), 0);
+    rig.tick(80);
+    assert_eq!(rallied(&rig), 1);
 }

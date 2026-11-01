@@ -20,7 +20,8 @@
 //! field 12 2.25 and field 11 1 (spell) (FACT, the install). For the ability engine
 //! (docs/abilities-plan.md step 1) it also reads the power, the knockback's fields, the hit form's
 //! f21, the shield pass f24, the block damage and the stability share, which nothing uses yet;
-//! [`DamageParameters`] holds it with the object's two effect prefabs, f16 and f20.
+//! [`DamageParameters`] holds it with the object's two effect prefabs, f16 and f20. A heal's
+//! object is [`HealingParameters`].
 //!
 //! An ability that shoots (component 0xBA) names its projectile's prefab inside that component
 //! (OBSERVED: `abilities/icemage/iceshards` names `abilities/icemage/iceshards_bullet`); its
@@ -97,6 +98,9 @@ pub struct BlockAttack {
     /// Field 12 when field 11 is the mining type: the hit adds the hitter's stat 14 times it,
     /// times 0.1.
     pub mining_factor: Option<f32>,
+    /// Field 11, the damage type ([`DamageInfo::damage_type`]), which a cornerstone plot's
+    /// policy reads (FACT, `FUN_140754bb0`).
+    pub damage_type: i64,
 }
 
 impl BlockAttack {
@@ -626,6 +630,61 @@ impl DamageParameters {
     }
 }
 
+/// A `HealingParameters` object, a 0x1D6 heal's s1.f9 or a projectile's 0xAE f17 (FACT, the
+/// 0x1D6 start `FUN_1406e5e90` and the heal's record `FUN_140765970`, role 0 only;
+/// target/agents/notes/census/exe.md section 9), each field left out at 0 or none. Not read: f4,
+/// the heal type (5 in every one of the install), and f8, a flag the restore takes (UNKNOWN).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HealingParameters {
+    /// Field 1: the share of the target's maximum health it restores.
+    pub health_share: f32,
+    /// Field 7 (an int64): the flat health it restores.
+    pub health: i64,
+    /// Field 3: the share of the target's maximum energy it restores.
+    pub energy_share: f32,
+    /// Field 2: the flat energy it restores.
+    pub energy: i64,
+    /// Field 5: the effect the target gets ([`super::prefab_key`]), empty for none.
+    pub on_target: String,
+    /// Field 6: the effect the healer gets, empty for none.
+    pub on_healer: String,
+}
+
+impl HealingParameters {
+    /// Reads a `HealingParameters` object.
+    pub(super) fn read(object: &Object<'_>) -> Self {
+        let float = |field| object.get(field).and_then(Value::as_f32).unwrap_or(0.0);
+        let int = |field| object.get(field).and_then(integer).unwrap_or(0);
+        let path = |field| {
+            object
+                .str(field)
+                .map(super::effects::prefab_key)
+                .unwrap_or_default()
+        };
+        Self {
+            health_share: float(1),
+            health: int(7),
+            energy_share: float(3),
+            energy: int(2),
+            on_target: path(5),
+            on_healer: path(6),
+        }
+    }
+
+    /// Whether it does anything: restores some health or energy, or puts an effect on (ours: a
+    /// projectile's f17 makes a friendly hit only then, and 584 of the install's 585 projectiles
+    /// hold one that does nothing).
+    #[must_use]
+    pub fn heals(&self) -> bool {
+        self.health_share != 0.0
+            || self.health != 0
+            || self.energy_share != 0.0
+            || self.energy != 0
+            || !self.on_target.is_empty()
+            || !self.on_healer.is_empty()
+    }
+}
+
 /// An integer field as the binfab writes it: a zigzag varint, a signed varint or eight bytes.
 fn integer(value: &Value<'_>) -> Option<i64> {
     match value {
@@ -642,6 +701,7 @@ fn block_attack(hit: DamageInfo) -> Option<BlockAttack> {
         power: u32::try_from(hit.power?).ok()?,
         damage: u32::try_from(hit.block_damage).unwrap_or(0),
         mining_factor: (hit.damage_type == MINING_DAMAGE_TYPE).then_some(hit.factor),
+        damage_type: hit.damage_type,
     })
 }
 
@@ -698,7 +758,8 @@ mod tests {
             Some(BlockAttack {
                 power: 100,
                 damage: 12,
-                mining_factor: None
+                mining_factor: None,
+                damage_type: 0,
             })
         );
         let bullet = prefab(vec![(
@@ -896,6 +957,7 @@ mod tests {
             power: 200,
             damage: 20,
             mining_factor: None,
+            damage_type: 1,
         };
         let shoots = BTreeMap::from([("abilities/icemage/iceshards".to_owned(), read.named)]);
         let hit = DamageInfo {

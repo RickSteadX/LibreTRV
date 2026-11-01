@@ -27,11 +27,13 @@ use crate::common::*;
 const MELEE: BlockTool = BlockTool {
     power: 100,
     damage: 12,
+    damage_type: 0,
 };
 /// The ice mage's shot: power 200, 20 a block.
 const SHOT: BlockTool = BlockTool {
     power: 200,
     damage: 20,
+    damage_type: 1,
 };
 
 /// A grass tuft (kind 8, 1 to wear) on the ground of the column (32, 32), before Alice.

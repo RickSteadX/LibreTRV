@@ -35,6 +35,7 @@ function shownParams(params) {
   const copy = JSON.parse(JSON.stringify(params));
   if (copy && copy.glyph_account_id !== undefined) copy.glyph_account_id = '***';
   if (copy && copy.action && copy.action.text !== undefined) copy.action.text = '(chat line not shown)';
+  if (copy && typeof copy.text === 'string') copy.text = `(${copy.text.length} characters)`;
   return copy;
 }
 
@@ -180,6 +181,13 @@ function buildInput(spec) {
     const input = el('input', { type: 'checkbox', checked: !!spec.value });
     return { node: input, read: () => input.checked };
   }
+  if (type === 'file') {
+    const input = el('input', { type: 'file' });
+    return { node: input, read: async () => {
+      const file = input.files[0];
+      return file ? { name: file.name, text: await file.text() } : undefined;
+    } };
+  }
   if (type === 'select') {
     const choices = options(spec);
     const select = el('select', {}, spec.optional ? el('option', { value: '' }, '(leave out)') : '',
@@ -244,7 +252,7 @@ function card(spec) {
     try {
       const values = {};
       for (const field of [...fields, ...holder.extraFields]) {
-        const value = field.read();
+        const value = await field.read();
         if (value === undefined) {
           if (!field.spec.optional) throw new Error(`${field.spec.label || field.spec.name} is needed`);
           continue;
@@ -437,6 +445,9 @@ const TABS = {
     card({ title: 'Place a dungeon', method: 'world.dungeon_place', note: 'At a column, or near the spawn.', fields: [world(), { name: 'kit' }, { name: 'at', type: 'ivec2', optional: true }] }),
     card({ title: 'Place an object', method: 'world.place_object', fields: [world(), { name: 'prefab', type: 'prefab' }, { name: 'at', type: 'ivec3' },
       { name: 'rotation', type: 'int', optional: true, placeholder: '0 to 3 quarter turns' }] }),
+    card({ title: 'Cornerstone import', method: 'cornerstone.import', note: 'A trovecap cornerstone file into a player\'s slot, which its next claim raises; refused while that slot stands.',
+      fields: [account(), { name: 'file', type: 'file' }, { name: 'slot', type: 'int', optional: true, placeholder: '0 to 3; the selected slot without it' }],
+      build: (v) => ({ account: v.account, name: v.file.name, text: v.file.text, ...(v.slot === undefined ? {} : { slot: v.slot }) }) }),
     card({ title: 'Protected areas', method: 'world.areas', fields: [world()] }),
     card({ title: 'Protect a box', method: 'world.protect', fields: [world(), { name: 'min', type: 'ivec3' }, { name: 'max', type: 'ivec3' }, { name: 'label', optional: true }],
       build: (v) => ({ world: v.world, aabb: { min: v.min, max: v.max }, ...(v.label ? { label: v.label } : {}) }) }),

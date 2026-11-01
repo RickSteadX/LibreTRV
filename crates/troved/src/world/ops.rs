@@ -13,8 +13,8 @@
 use trove_codec::RawMessage;
 use trove_store::{AccountId, Store, WorldId};
 use trove_world::{
-    Block, BlockPos, ClassId, CornerstonePlacement, CornerstoneRemoval, EditApplied, FlushReport,
-    PlayerView, Protection, SessionId, TransferDecision, WorldError, WorldTarget,
+    Block, BlockPos, ClassId, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId,
+    FlushReport, PlayerView, Protection, SessionId, TransferDecision, WorldError, WorldTarget,
 };
 
 use crate::store_actor::StoreHandle;
@@ -98,7 +98,8 @@ impl WorldOps {
     }
 
     /// A block edit by the player of `account` in its world (refused outside the bounds, in a
-    /// protected area, in another player's cornerstone, or for a block not in the palette).
+    /// protected area, in a plot's column outside its owner's band, or for a block not in the
+    /// palette).
     ///
     /// # Errors
     ///
@@ -115,23 +116,25 @@ impl WorldOps {
         .await
     }
 
-    /// Places the player's cornerstone with its anchor at `anchor`, restoring its latest save.
+    /// The player's claim of the plot `plot`: its cornerstone is placed there with its latest
+    /// save, moved there when it stood on another plot.
     ///
     /// # Errors
     ///
     /// [`WorldOpError`].
-    pub async fn place_cornerstone(
+    pub async fn claim_plot(
         &self,
         account: i64,
-        anchor: BlockPos,
+        plot: EntityId,
     ) -> Result<CornerstonePlacement, WorldOpError> {
         self.as_player(account, move |store, host, session| {
-            host.place_cornerstone(store, session, anchor)
+            host.claim_plot(store, session, plot)
         })
         .await
     }
 
-    /// Saves the player's placed cornerstone as a new revision; returns its number.
+    /// Saves the player's placed cornerstone (over its claim's revision once it has one); returns
+    /// its number.
     ///
     /// # Errors
     ///

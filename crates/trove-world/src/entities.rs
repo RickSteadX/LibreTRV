@@ -5,29 +5,33 @@
 //! live here (the rest of a player is the sim's player store).
 //!
 //! The stores, with their wire ids:
-//! - `spawned`: its prefab and its birth, for the mobs and ability entities born from a prefab;
+//! - `spawned`: its prefab and its birth, for the mobs and ability entities born from a prefab
+//!   (a minion's birth is 0x162 f5's);
 //! - `place`, 0x2E f0 and f6: where it is and its facing as of the last tick (never dead-reckoned;
 //!   an ally's where its leg began);
 //! - `owner`, 0x0C f0: its caster, for what was cast alone (an ally's is its player's entry):
 //!   `flights` walks it, the cap counts it, a leave takes it and `despawn` tells it gone;
 //! - `team`, 0x0C f1: the team an effect's or a spawn's caster shows, a mob's 2, a player's 1, a
 //!   prop's or an ally's its prefab's, else 1 ([`Entities::team`]); no hostility reads it;
-//! - `vitals`, 0x02 f22: health now and most, a mob's, a player's or a chest's (its whole hits, a
-//!   fixed loss each); alive while above 0, and only a death tail writes 0;
+//! - `vitals`, 0x02 f22: health now and most, a mob's, a player's, a minion's or a chest's (its
+//!   whole hits, a fixed loss each); alive while above 0, and only a death tail writes 0;
 //! - `stats`, 0x0E: a mob's, or what an ability entity inherited; `tags`, 0xD4: its prefab's, which
 //!   CanApply reads; `holder`: it holds effects, a mob, a player or an ability entity with 0x140;
 //! - `projectile`, 0xAE and 0x2E f3: its flight; `blast`, 0xB2: whether it has hit, only when it
-//!   has no projectile; `lifetime`, 0x142 f0: when it goes;
+//!   has no projectile; `lifetime`, 0x142 f0: when it goes; `removal`: when a 0x220 has it go
+//!   ([`crate::effects`]);
 //! - `stopped`: where it rests once stopped; `told`: who was told of its birth;
 //! - `body`, 0x0A f4 (the capsule), f11 and f12: what a sweep can touch of it, a mob's from its
 //!   seed, a player's [`Body::PLAYER`], a prop's from its prefab's capsule;
 //! - `brain`, 0x56, 0xDE and 0x6C: a mob's AI, swing, sheet, birth record and removal time;
+//!   `minion`, 0x56 and 0xDE: a minion's brain ([`crate::ability_entities`]), never a mob's;
 //! - `session`: a player's session, its key in the player store; `prop`: a dungeon prop's own
 //!   ([`crate::dungeon_runs`]); `ally`: an ally's follow state.
 //!
 //! Four rules:
 //! 1. A system that emits events walks one id list once and branches on presence.
-//! 2. Mobs go by id and players by session; targets list mobs, then players, then things.
+//! 2. Mobs go by id and players by session; targets list mobs, then players, then minions, then
+//!    things.
 //! 3. [`Entities::spawn`] takes the ids its caller drew.
 //! 4. Only `spawn` adds an entity and only [`Entities::despawn`] removes one. `despawn`
 //!    destructures `Entities` with no `..`, so a new store it misses does not compile.
@@ -43,7 +47,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::ability_entities::sweep::Body;
-use crate::ability_entities::{Blast, Flight};
+use crate::ability_entities::{Blast, Flight, Minion};
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::dungeon_runs::RunProp;
@@ -69,10 +73,12 @@ pub(crate) struct Entities {
     pub(crate) projectile: BTreeMap<EntityId, Flight>,
     pub(crate) blast: BTreeMap<EntityId, Blast>,
     pub(crate) lifetime: BTreeMap<EntityId, Instant>,
+    pub(crate) removal: BTreeMap<EntityId, Instant>,
     pub(crate) stopped: BTreeMap<EntityId, [f32; 3]>,
     pub(crate) told: BTreeMap<EntityId, Vec<SessionId>>,
     pub(crate) body: BTreeMap<EntityId, Body>,
     pub(crate) brain: BTreeMap<EntityId, Mind>,
+    pub(crate) minion: BTreeMap<EntityId, Minion>,
     pub(crate) session: BTreeMap<EntityId, SessionId>,
     pub(crate) prop: BTreeMap<EntityId, RunProp>,
     pub(crate) ally: BTreeMap<EntityId, Follow>,
@@ -123,10 +129,12 @@ impl Entities {
             projectile,
             blast,
             lifetime,
+            removal,
             stopped,
             told,
             body,
             brain,
+            minion,
             session,
             prop,
             ally,
@@ -144,8 +152,10 @@ impl Entities {
         projectile.remove(&id);
         blast.remove(&id);
         lifetime.remove(&id);
+        removal.remove(&id);
         body.remove(&id);
         brain.remove(&id);
+        minion.remove(&id);
         session.remove(&id);
         prop.remove(&id);
         ally.remove(&id);

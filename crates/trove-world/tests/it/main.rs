@@ -11,6 +11,7 @@ mod columns;
 mod combat;
 mod common;
 mod cornerstones;
+mod crafting;
 mod dungeon_runs;
 mod dungeons;
 mod edits;

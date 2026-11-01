@@ -135,11 +135,17 @@ fn ground_columns(origins: &[(i32, i32)], ground: usize) -> Vec<RawMessage> {
 /// world-entry --without-own-entity` writes it: the columns, the world object, then the own
 /// `WORLD_LOCAL_PLAYER_LOADED` without its entity, marked as built by troved.
 pub fn write_shared_entry_columns(path: &Path, columns: &[RawMessage]) {
-    write_lines(path, &entry_lines(columns));
+    write_lines(path, &entry_lines(columns, &[]));
 }
 
-/// The lines of the shared hub entry file of `columns`.
-fn entry_lines(columns: &[RawMessage]) -> Vec<String> {
+/// [`write_shared_entry_columns`] with the form-B spawns `spawns` after the world object, their
+/// entity ids marked as captured ones.
+pub fn write_shared_entry_spawns(path: &Path, columns: &[RawMessage], spawns: &[RawMessage]) {
+    write_lines(path, &entry_lines(columns, spawns));
+}
+
+/// The lines of the shared hub entry file of `columns` and `spawns`.
+fn entry_lines(columns: &[RawMessage], spawns: &[RawMessage]) -> Vec<String> {
     let mut lines = vec![format!(
         r#"{{"type":"meta","format":"troveps-world-entry/2","own_entity":{OWN},"own_entity_source":"built","complete":true,"missing":[]}}"#
     )];
@@ -158,6 +164,13 @@ fn entry_lines(columns: &[RawMessage]) -> Vec<String> {
         &data,
         r#"{"field":0,"kind":"world"},{"field":1,"kind":"world_fixed64","at":1}"#,
     ));
+    for spawn in spawns {
+        lines.push(message_line(
+            "world_data",
+            spawn,
+            r#"{"field":0,"kind":"entity"},{"field":1,"kind":"entity_header"}"#,
+        ));
+    }
     let loaded = RawMessage {
         type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
         fields: vec![RawField::uint(0, OWN)],

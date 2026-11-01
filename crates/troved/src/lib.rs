@@ -31,9 +31,9 @@
 //! not settle lives in [`protocol`], marked INFERRED or PROVISIONAL with the spike that settles it;
 //! spike S4 runs the real client against troved. What the server sends while a player enters a
 //! world is the hub entry ([`HubEntry`]): the official entry cut from a capture, held as a world
-//! model, with every player's own entity built by troved. Cornerstones have no wire binding yet:
-//! trove-world handles them, and [`WorldOps`] reaches them (S7c; docs/flows.md section 8). The
-//! world change is `travel`'s (docs/flows.md section 7).
+//! model, with every player's own entity built by troved. Of cornerstones only the plots and the
+//! claim are on the wire: trove-world handles the rest, and [`WorldOps`] reaches it (S7c;
+//! docs/flows.md section 8). The world change is `travel`'s (docs/flows.md section 7).
 //!
 //! # Secrets
 //!

@@ -248,23 +248,6 @@ pub(crate) fn box_at(min: [i64; 3], size: [u32; 3]) -> Option<Aabb> {
     Aabb::new(lo, hi).ok()
 }
 
-/// Whether `inner` lies entirely inside `outer`.
-pub(crate) fn box_within(inner: &Aabb, outer: &Aabb) -> bool {
-    let (imin, imax, omin, omax) = (inner.min(), inner.max(), outer.min(), outer.max());
-    (0..3).all(|axis| omin[axis] <= imin[axis] && imax[axis] <= omax[axis])
-}
-
-/// Size of `aabb` per axis, if it fits `u32` (always true for boxes built by [`box_at`]).
-pub(crate) fn box_size(aabb: &Aabb) -> Option<[u32; 3]> {
-    let (min, max) = (aabb.min(), aabb.max());
-    let mut size = [0u32; 3];
-    for axis in 0..3 {
-        let span = i64::from(max[axis]) - i64::from(min[axis]) + 1;
-        size[axis] = u32::try_from(span).ok()?;
-    }
-    Some(size)
-}
-
 /// A player position, in blocks (see the module notes).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Position {
@@ -466,15 +449,10 @@ mod tests {
     fn box_at_checks_the_i32_range() {
         let aabb = box_at([-2, 0, 5], [4, 1, 2]).unwrap();
         assert_eq!((aabb.min(), aabb.max()), ([-2, 0, 5], [1, 0, 6]));
-        assert_eq!(box_size(&aabb), Some([4, 1, 2]));
         assert!(box_at([i64::from(i32::MAX), 0, 0], [2, 1, 1]).is_none());
         assert!(box_at([i64::from(i32::MIN) - 1, 0, 0], [2, 1, 1]).is_none());
         assert!(box_at([0, 0, 0], [0, 1, 1]).is_none());
         assert!(box_at([i64::MAX, 0, 0], [5, 1, 1]).is_none());
-        let full = Aabb::new([i32::MIN; 3], [i32::MAX; 3]).unwrap();
-        assert_eq!(box_size(&full), None);
-        assert!(box_within(&aabb, &full));
-        assert!(!box_within(&full, &aabb));
     }
 
     #[test]

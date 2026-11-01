@@ -7,7 +7,7 @@ use trove_content::tables::Prefab;
 
 use super::{Entities, Place, Spawned};
 use crate::ability_entities::sweep::Body;
-use crate::ability_entities::{Blast, EntitySpawn, Flight, InheritedStats, life_end};
+use crate::ability_entities::{Blast, EntitySpawn, Flight, InheritedStats, Minion, life_end};
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::content::whole_hits;
@@ -16,6 +16,7 @@ use crate::effects::{MOB_TEAM, PLAYER_TEAM};
 use crate::events::{EntityId, SessionId};
 use crate::instance::Vitals;
 use crate::mobs::{Mind, MobSeed, MobView};
+use crate::stats::STAT_COUNT;
 
 /// What kind of birth a spawn is, which says which stores it may fill (module docs). Its caller
 /// resolves what the birth carries.
@@ -27,6 +28,18 @@ pub(crate) enum Birth<'a> {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
         stats: Option<InheritedStats>,
+        told: Vec<SessionId>,
+        born: Instant,
+    },
+    /// A minion's ([`crate::ability_entities`]): its prefab, the spawn asked for with its team
+    /// settled, the 0x0E its birth sends, its vitals and brain, and the players told of it. It
+    /// reads the prefab's tags, 0x140, 0x0A and 0x142 as an ability entity's and a creature's.
+    Minion {
+        prefab: &'a Prefab,
+        spawn: &'a EntitySpawn,
+        sheet: Box<[f32; STAT_COUNT]>,
+        vitals: Vitals,
+        minion: Minion,
         told: Vec<SessionId>,
         born: Instant,
     },
@@ -110,6 +123,37 @@ impl Entities {
                 let team = prefab.and_then(|prefab| prefab.team);
                 self.team.insert(id, team.unwrap_or(PLAYER_TEAM));
                 self.ally.insert(id, follow);
+            }
+            Birth::Minion {
+                prefab,
+                spawn,
+                sheet,
+                vitals,
+                minion,
+                told,
+                born,
+            } => {
+                let path = prefab.path.clone();
+                self.spawned.insert(id, Spawned { prefab: path, born });
+                let (at, yaw) = (spawn.position, spawn.yaw);
+                self.place.insert(id, Place { at, yaw });
+                self.owner.insert(id, spawn.caster);
+                self.team.insert(id, spawn.team.unwrap_or(PLAYER_TEAM));
+                self.told.insert(id, told);
+                self.stats.insert(id, CombatStats::from_values(*sheet));
+                self.vitals.insert(id, vitals);
+                if !prefab.tags.is_empty() {
+                    self.tags.insert(id, prefab.tags.clone());
+                }
+                if prefab.at_spawn.is_some() {
+                    self.holder.insert(id, ());
+                }
+                let body = prefab.rigid_body.and_then(Body::of);
+                self.body.extend(body.map(|body| (id, body)));
+                if let Some(at) = life_end(prefab, born) {
+                    self.lifetime.insert(id, at);
+                }
+                self.minion.insert(id, minion);
             }
             Birth::Ability {
                 prefab,

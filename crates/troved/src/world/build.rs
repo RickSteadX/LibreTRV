@@ -109,6 +109,9 @@ pub(crate) const MINING_STAT: usize = 14;
 /// official server put it (OBSERVED, mining.md section 1.5).
 pub(crate) const BLOCK_TOOL_POWER: u32 = 300;
 
+/// The block tool's damage type: mining (FACT, mining.md: `ability_delete_block` f11 3).
+pub(crate) const BLOCK_TOOL_TYPE: i64 = trove_content::tables::MINING_DAMAGE_TYPE;
+
 /// The block tool's factor of the Mining term, `DamageParameters` field 12 (OBSERVED: 1.0 in the
 /// tool's prefab, mining.md section 1).
 const BLOCK_TOOL_FACTOR: f32 = 1.0;

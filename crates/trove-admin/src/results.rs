@@ -290,8 +290,12 @@ pub struct CollectionKindHeld {
     pub owned: usize,
     /// How many the kind has.
     pub total: usize,
-    /// Those of the kind it does not own, by prefab.
+    /// Those of the kind it does not own, by prefab; none listed for recipes, most of which a
+    /// player has not unlocked.
     pub missing: Vec<String>,
+    /// For recipes, those it unlocked; `owned` counts the ones every player knows as well.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlocked: Vec<String>,
 }
 
 /// A mastery level and the experience into it.
@@ -529,6 +533,28 @@ pub struct PrivilegeReport {
     pub online: bool,
     /// The privilege level now.
     pub privilege: i64,
+}
+
+/// Result of `cornerstone.import`: the revision the file became and what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CornerstoneImported {
+    /// The account.
+    pub account: AccountLabel,
+    /// The slot it went into.
+    pub slot: u8,
+    /// The revision written.
+    pub revision: u32,
+    /// Its cells, air among them.
+    pub cells: u32,
+    /// How many cells took a block of another kind, theirs having no blocks of its own.
+    pub stand_ins: u32,
+    /// The largest colour distance (redmean) from a cell's colour to its block's, rounded; 0 when
+    /// every cell kept its colour.
+    pub farthest_colour: u32,
+    /// The objects standing in it.
+    pub fixtures: u32,
+    /// How many of them took their item from the install, the file naming none.
+    pub items_found: u32,
 }
 
 /// Result of `mob.list`.

@@ -524,25 +524,25 @@ pub fn mob_ai_flags(mob: u64, flags: i64) -> RawMessage {
 }
 
 /// `DamageReceived {0: target, 1: (int 0, i64 attacker, i64 named, int flags), 4: 1}`: a hit of
-/// an effect, a damage over time's start hit or tick, `named` the attacker when `names_attacker`
-/// (the effect's caster holds it itself), else 0. FACT: the 0x138 path (`FUN_1406699a0`) sets
-/// flags bit 0 and rec+0x38; while rec+0x38 is 0 the target also gets [`set_hit_invincibility`]
-/// in the frame. OBSERVED 61 of 61 such hits (0, P, 0, 1), each with that window (note 3.8).
+/// an effect, a damage over time's start hit or tick, `named` the target when `names_holder` (the
+/// effect's caster holds it itself, or no one cast it), else 0. FACT: the 0x138 path
+/// (`FUN_1406699a0`) sets flags bit 0 and rec+0x38; while rec+0x38 is 0 the target also gets
+/// [`set_hit_invincibility`] in the frame. OBSERVED 61 of 61 such hits (0, P, 0, 1), each with
+/// that window (note 3.8), and (0, 0, H, 1) without it on the Mini Bloom its death killed (S1).
 #[must_use]
 pub fn effect_damage_received(
     target: u64,
     attacker: u64,
-    names_attacker: bool,
+    names_holder: bool,
     flags: i64,
 ) -> RawMessage {
-    let attacker = signed(attacker);
     action_event(
         target,
         net_event::DAMAGE_RECEIVED,
         &[
             Param::Int(0),
-            Param::Int64(attacker),
-            Param::Int64(if names_attacker { attacker } else { 0 }),
+            Param::Int64(signed(attacker)),
+            Param::Int64(if names_holder { signed(target) } else { 0 }),
             Param::Int(flags),
         ],
         HEALTH_COMPONENT_ID,
@@ -611,10 +611,16 @@ pub struct AbilityEntitySpawn<'a> {
     pub yaw: Option<f32>,
     /// For what flies (an icicle), the world clock of its start, 0xAE f1; `None` leaves 0xAE out.
     pub world_time: Option<f64>,
+    /// Its velocity, 0x2E f1, for what a spawn threw (OBSERVED: Mini Bloom's seed, S1); `None`
+    /// leaves it out.
+    pub velocity: Option<[f32; 3]>,
     /// The model it shows, 0x4A and 0x178; `None` leaves them out.
     pub model: Option<Model<'a>>,
     /// Its caster, 0x0C f0 (OBSERVED: the ice mage, 108 of 108).
     pub caster: u64,
+    /// Its team, 0x0C f1, where it differs from its prefab's (OBSERVED: Mini Bloom's seed, S1);
+    /// `None` leaves it out.
+    pub team: Option<i64>,
     /// The entity it came from, 0x0C f2 (OBSERVED: an explosion's mob or impact entity); `None`
     /// leaves it out.
     pub parent: Option<u64>,
@@ -654,10 +660,10 @@ fn inherited_stats(stats: InheritedStats<'_>) -> Result<Delta, BuildError> {
 ///
 /// - `WORLD_SPAWN_ENTITY {0: entity, 1: overrides, 2: prefab, 3/4/5: cell}`, form A without f6 or
 ///   f7 (OBSERVED: 108 of 108; note section 3.7), the overrides in the icicle's order: 0x2E {f0
-///   position, f6 rotation}, 0xAE {f1 the clock}, 0x4A {f0 blueprint}, 0x0C {f0 caster, f2
-///   parent}, 0x178 {f4 blueprint, f5}, 0x0E f0, 0x102 f1. The client reads each body over its
-///   component whatever the order (FACT `FUN_1408c5f30`); the official impact entity had 0x0E and
-///   0x102 before 0x0C.
+///   position, f1 velocity, f6 rotation}, 0xAE {f1 the clock}, 0x4A {f0 blueprint}, 0x0C {f0
+///   caster, f1 team, f2 parent}, 0x178 {f4 blueprint, f5}, 0x0E f0, 0x102 f1. The client reads
+///   each body over its component whatever the order (FACT `FUN_1408c5f30`); the official impact
+///   entity had 0x0E and 0x102 before 0x0C.
 /// - when [`AbilityEntitySpawn::scale`] or [`AbilityEntitySpawn::mask`] is set,
 ///   `WORLD_ENTITY_UPDATE {0: entity, 1: <0x2E {f4 scale}, 0xAE {f6 mask}>}`: what the spawner
 ///   sets after the spawn (FACT, note section 4.2), as the official server sent it (OBSERVED:
@@ -673,6 +679,9 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
     let mut run = UpdateBuilder::new();
     let mut transform = Delta::new(wires::TRANSFORM)?;
     transform.set(0, Val::Floats(spawn.position.to_vec()))?;
+    if let Some(velocity) = spawn.velocity {
+        transform.set(1, Val::Floats(velocity.to_vec()))?;
+    }
     if let Some(yaw) = spawn.yaw {
         transform.set(6, Val::Floats(yaw_quaternion(yaw).to_vec()))?;
     }
@@ -692,6 +701,9 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
     }
     let mut team = Delta::new(wires::TEAM)?;
     team.set(0, Val::I64(signed(spawn.caster)))?;
+    if let Some(number) = spawn.team {
+        team.set(1, Val::I64(number))?;
+    }
     if let Some(parent) = spawn.parent {
         team.set(2, Val::I64(signed(parent)))?;
     }

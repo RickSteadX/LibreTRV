@@ -13,9 +13,9 @@
 //! | The whole number ([`Energy::integer`]) | the value truncated toward zero, `(int)`; every check and spend reads it | `FUN_1408c0d20` |
 //! | The integer maximum ([`EnergyStats::max_integer`]) | stat 3 through the stats' integer getter, floor(v + 0.5) | `FUN_1408c0f00`, `FUN_1408f2590` |
 //! | A set ([`Energy::set`]) | below −75 becomes −75, else above the integer maximum becomes it; the value becomes that whole number, reported when the old value truncated differs from it | `FUN_1408c2030` |
-//! | The costs | 0x16E's f4 a float, 0xBA's f3 a whole number, both as they are; 0x10E's f7 through the item's `useCost` modifier, truncated toward zero | `FUN_14079ec80`, `FUN_14078d640`; `FUN_1407423e0` → `FUN_1407b7620` |
-//! | The begin rules ([`EnergyRule`], [`Energy::may_begin`]) | 0x16E and 0xBA: a cost of 0 or less, or a whole number above 0; 0x10E: refused only when its whole cost is above 0 and the whole number below 0 | `FUN_14079eb20`, `FUN_14078d640`, `FUN_140742080` |
-//! | A spend ([`Energy::spend`]) | 0x16E and 0xBA: only with a cost above 0 and a whole number above 0, the whole number less the cost, truncated toward zero, is set; with a cost of 0 or less nothing is spent and the use goes on; otherwise nothing is spent and the use fails ([`Spend::Refused`]). 0x10E: always the whole number less its whole cost, so even a cost of 0 drops the fraction | 0x16E `FUN_14079ec80`, 0xBA `FUN_14078d640`, 0x10E `FUN_140742d50` |
+//! | The costs | 0x16E's f4 a float, 0xBA's f3 a whole number, both as they are; 0x72's f11 through the item's `useCost` modifier, a float; 0x10E's f7 through it, truncated toward zero | `FUN_14079ec80`, `FUN_14078d640`, `FUN_1407a98b0`; `FUN_1407423e0` → `FUN_1407b7620` |
+//! | The begin rules ([`EnergyRule`], [`Energy::may_begin`]) | 0x16E, 0xBA and 0x72: a cost of 0 or less, or a whole number above 0; 0x10E: refused only when its whole cost is above 0 and the whole number below 0 | `FUN_14079eb20`, `FUN_14078d640`, `FUN_1407a98b0`, `FUN_140742080` |
+//! | A spend ([`Energy::spend`]) | 0x16E, 0xBA and 0x72: only with a cost above 0 and a whole number above 0, the whole number less the cost, truncated toward zero, is set; with a cost of 0 or less nothing is spent and the use goes on; otherwise nothing is spent and the use fails ([`Spend::Refused`]), but a throw goes on all the same. 0x10E: always the whole number less its whole cost, so even a cost of 0 drops the fraction | 0x16E `FUN_14079ec80`, 0xBA `FUN_14078d640`, 0x72 `FUN_1407a9a20` (which `FUN_1407a9b70` asks), 0x10E `FUN_140742d50` |
 //! | A refill ([`Energy::refill`]) | sets the integer maximum | `FUN_1408c1af0` |
 //! | A rescale ([`Energy::rescale`]) | when stat 3 changes from a maximum above 0 while energy is above 0: the whole number over the old maximum times the new one, at least 1, truncated, then set | `FUN_1408c25c0` |
 //!
@@ -105,8 +105,8 @@ impl EnergyStats {
 /// its spend ([`Energy::spend`]), both on the whole number ([`Energy::integer`]; module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnergyRule {
-    /// The summon 0x16E's and the shooter 0xBA's, with their costs as they are (0x16E's a float,
-    /// 0xBA's a whole number). Begin: a cost of 0 or less, or a whole number above 0 (FACT,
+    /// The summon 0x16E's, the shooter 0xBA's and the thrower 0x72's, with their costs as they are
+    /// (0x16E's a float, 0xBA's a whole number) or through `useCost` (0x72's, a float). Begin: a cost of 0 or less, or a whole number above 0 (FACT,
     /// `FUN_14079eb20`; `FUN_14078d640`, whose integer cost "below 1" is 0 or less). Spend: only
     /// with a cost above 0 and a whole number above 0; with a cost of 0 or less nothing is spent
     /// and the use goes on, otherwise nothing is spent and it fails (FACT, `FUN_14079ec80`,

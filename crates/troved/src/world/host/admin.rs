@@ -41,6 +41,7 @@ use trove_content::kiwi::Cell;
 use trove_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ProtectedArea, Store, WorldId, WorldKind,
 };
+use trove_world::cornerstone_file::LotBuild;
 use trove_world::data::MobId;
 use trove_world::inventory::{ContainerKind, Inventory};
 use trove_world::worlds::{TierRefusal, ZoneLevel};
@@ -723,14 +724,17 @@ impl WorldHost {
         Ok(applied)
     }
 
-    /// Places the player's cornerstone with its anchor at `anchor`.
-    pub(crate) fn place_cornerstone(
+    /// The player's claim of the plot `plot` (its message's, the `plots` module); its build
+    /// rises with the ticks.
+    pub(crate) fn claim_plot(
         &mut self,
         store: &mut Store,
         session: SessionId,
-        anchor: BlockPos,
+        plot: EntityId,
     ) -> Result<CornerstonePlacement, WorldError> {
-        let placement = self.registry.place_cornerstone(store, session, anchor)?;
+        let placement = self
+            .registry
+            .claim_plot(store, session, plot, Instant::now())?;
         self.route(placement.events.clone(), None);
         Ok(placement)
     }
@@ -742,6 +746,21 @@ impl WorldHost {
         session: SessionId,
     ) -> Result<u32, WorldError> {
         self.registry.save_cornerstone(store, session)
+    }
+
+    /// Saves an admin's build as a new revision of `account`'s slot
+    /// ([`trove_world::Registry::import_cornerstone`]); returns the slot and the revision.
+    pub(crate) fn import_cornerstone(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        account: AccountId,
+        slot: Option<u8>,
+        build: &LotBuild,
+        note: &str,
+    ) -> Result<(u8, u32), WorldError> {
+        self.registry
+            .import_cornerstone(store, actor, account, slot, build, note)
     }
 
     /// Picks the player's cornerstone up (saving it first if it changed).

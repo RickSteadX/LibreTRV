@@ -18,7 +18,7 @@
 //!   `WORLD_ENTITY_UPDATE` field 1 carries.
 //! - [`ComponentView`], [`EntityView`] and [`UpdateView`] read bodies, entities and update runs
 //!   back against the schema, whole or as deltas, and report what the schema does not expect;
-//!   [`ObjectView`] reads an object of a nested class the same way.
+//!   [`ObjectView`] reads an object of a nested class the same way, and [`plot_lot`] a plot's lot.
 //! - [`others_view`] is the entity other players get of a player: its own entity without the
 //!   fields only the owner gets, by the schema's flag words (OBSERVED on strangers' entities);
 //!   [`others_body`] is one component of it.
@@ -47,7 +47,7 @@ pub use schema::{
 };
 pub use view::{
     Change, ComponentView, EntityView, NamedPatch, Note, ObjectView, Patch, ReadError, UpdateView,
-    embedded,
+    embedded, plot_lot,
 };
 
 use trove_content::binfab;

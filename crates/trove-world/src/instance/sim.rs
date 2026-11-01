@@ -143,13 +143,19 @@ impl Sim {
     }
 
     /// The scale `id` is drawn at, 0x2E f4, which a summon hands on: a player's from tuning.yaml
-    /// ([`crate::data::Data::player_scale`]), 1 for any other (ours, until a mob summons).
+    /// ([`crate::data::Data::player_scale`]), a minion's its prefab's times its 0x2BC's factor
+    /// ([`crate::effects`]), 1 for any other (ours, until a mob summons).
     pub(crate) fn scale_of(&self, id: EntityId) -> f32 {
         if self.player_of(id).is_some() {
-            self.content.data.player_scale()
-        } else {
-            1.0
+            return self.content.data.player_scale();
         }
+        if !self.ents.minion.contains_key(&id) {
+            return 1.0;
+        }
+        let spawned = self.ents.spawned.get(&id);
+        let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
+        let factor = self.effects.on(id).find_map(|effect| effect.state.scale);
+        prefab.and_then(|prefab| prefab.scale).unwrap_or(1.0) * factor.unwrap_or(1.0)
     }
 
     /// Which way `id` faces, when it does.
@@ -163,16 +169,14 @@ impl Sim {
         self.ents.place.get(&id).and_then(|place| place.yaw)
     }
 
-    /// The stats `id` hits with: a player's sheet, a mob's; an ability entity hands on none.
+    /// The stats `id` hits with: a player's sheet, a mob's, a minion's; another ability entity
+    /// hands on none.
     pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(CombatStats::of(&player.stats));
         }
-        self.ents
-            .brain
-            .get(&id)
-            .and(self.ents.stats.get(&id))
-            .copied()
+        let creature = self.ents.brain.contains_key(&id) || self.ents.minion.contains_key(&id);
+        self.ents.stats.get(&id).copied().filter(|_| creature)
     }
 
     /// The health of `session`'s player: its vitals and its regeneration clock.
@@ -224,7 +228,7 @@ impl Instance {
         let blocks = Blocks::new(
             &self.config.bounds,
             &*self.generator,
-            (&self.edits, &self.cornerstones),
+            (&self.edits, &self.plots),
             &self.content.blocks,
             self.is_open(),
         );

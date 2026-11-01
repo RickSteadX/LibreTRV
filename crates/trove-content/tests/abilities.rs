@@ -690,7 +690,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
             paths.join(" ")
         );
     }
-    // Beside them, the ready use items no class lists (strike step B2).
+    // Beside them, the ready use items and gems no class lists (strike step B2, chloromancer
+    // step C9).
     let listed: BTreeSet<&str> = uses
         .classes()
         .flat_map(|class| uses.class_abilities(class))
@@ -699,9 +700,13 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         .iter()
         .filter(|held| !listed.contains(held.path.as_str()) && uses.engine_ready(&held.path))
         .filter(|held| {
-            [tables::THROWER_USE, tables::LAUNCHER_USE]
-                .iter()
-                .any(|kind| held.components.contains(kind))
+            [
+                tables::THROWER_USE,
+                tables::LAUNCHER_USE,
+                tables::ITEM_EFFECTS_USE,
+            ]
+            .iter()
+            .any(|kind| held.components.contains(kind))
         })
         .count();
     assert_eq!(ready_total + use_items, uses.engine_ready_count());
@@ -727,10 +732,10 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert!(uses.len() > 100, "{} abilities", uses.len());
 }
 
-/// The catalog's throwers and launchers, wherever they sit, are use items (strike step B2).
+/// The catalog's throwers and launchers, wherever they sit, are use items (strike B2 and B3).
 #[test]
 fn the_catalogs_throwers_and_launchers_are_use_items() {
-    let (_, uses, _) = require_tables!();
+    let (install, uses, _) = require_tables!();
     let holders = |kind: u64| {
         uses.iter()
             .filter(move |held| held.components.contains(&kind))
@@ -739,10 +744,7 @@ fn the_catalogs_throwers_and_launchers_are_use_items() {
     assert_eq!(holders(tables::THROWER_USE).count(), 293);
     assert_eq!(holders(tables::LAUNCHER_USE).count(), 127);
     assert!(holders(tables::THROWER_USE).all(|held| matches!(held.kind, UseKind::Thrower(_))));
-    assert!(
-        holders(tables::LAUNCHER_USE)
-            .all(|held| held.kind.component() == Some(tables::LAUNCHER_USE))
-    );
+    assert!(holders(tables::LAUNCHER_USE).all(|held| matches!(held.kind, UseKind::Launcher(_))));
     let bomb = uses.get("item/bomb").expect("the bomb");
     assert_eq!(
         bomb.kind,
@@ -751,6 +753,7 @@ fn the_catalogs_throwers_and_launchers_are_use_items() {
             speed: 36.0,
             gravity: -46.0,
             consumes: true,
+            slow: 0.5,
             cost: 0.0,
             predicted: true,
             cooldown: 0.0,
@@ -760,16 +763,50 @@ fn the_catalogs_throwers_and_launchers_are_use_items() {
             charges: 1,
         })
     );
-    // Its own 0x1DE is its client's to check; the trickster's glitterbomb costs 25 energy.
+    // Its own 0x1DE is its client's to check; the trickster's glitterbomb's 25 energy runs.
     assert!(uses.engine_ready("item/bomb"));
     let glitter = uses
         .readiness("abilities/trickster/glitterbomb")
         .expect("held");
-    assert_eq!(glitter.unread, ["abilities/trickster/glitterbomb"]);
+    assert!(glitter.unread.is_empty(), "{glitter:?}");
+    // A conveyance's slot-29 accessory is an engine-ready launcher standing in for slot 17: the
+    // pirate dragon's cannon at its head and a galleon's.
+    let gun = |conveyance: &str| {
+        let entry = install.entry(&format!("prefabs/{conveyance}.binfab"));
+        let data = install.read_entry(entry.expect("held")).expect("read");
+        let item = tables::item_def(conveyance, &data).expect("an item");
+        let slot = tables::slot_type::MOUNT_BASIC_ABILITY;
+        let part = item.accessories.into_iter().find(|p| p.slot_type == slot);
+        let part = part.expect("a gun");
+        assert_eq!(part.stands_for, tables::slot_type::BASIC_ABILITY);
+        assert!(uses.engine_ready(&part.prefab), "{}", part.prefab);
+        match &uses.get(&part.prefab).expect("held").kind {
+            UseKind::Launcher(launcher) => (part.attach_point, launcher.clone()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let pirate = tables::Launcher {
+        bullet: "abilities/dragon/pirate_cannon_projectile".into(),
+        cost: 0.0,
+        speed: 80.0,
+        gravity: -70.0,
+        cooldown: 1.2,
+        bone: "VFX_snout".into(),
+        lift: -0.25,
+        repeat: false,
+        life: None,
+        mask: Vec::new(),
+    };
+    let head = "AP_head".to_owned();
+    assert_eq!(gun("collections/mount/dragon_pirate"), (head, pirate));
+    let (point, galleon) = gun("collections/boat/galleon_basic");
+    assert_eq!(point, "AP_cannon");
+    let numbers = [galleon.speed, galleon.gravity, galleon.lift];
+    assert_eq!(numbers, [45.0, -30.0, 0.5]);
 }
 
 #[test]
-fn an_ability_whose_chain_swaps_abilities_in_combat_is_not_engine_ready() {
+fn an_ability_whose_chain_swaps_abilities_in_combat_runs_and_the_class_gems_are_worn() {
     let (_, uses, effects) = require_tables!();
     for (ability, swap) in [
         (
@@ -791,11 +828,280 @@ fn an_ability_whose_chain_swaps_abilities_in_combat_is_not_engine_ready() {
             "{ability} reaches no {swap}"
         );
         let readiness = uses.readiness(ability).expect("held");
-        assert_eq!(
-            readiness.unknown().collect::<Vec<_>>(),
-            [tables::SWAP_COMPONENT],
-            "{ability}"
-        );
-        assert!(!readiness.is_ready(), "{ability}");
+        assert_eq!(readiness.unknown().next(), None, "{ability}");
     }
+    assert!(uses.engine_ready("abilities/chloromancer/spawn_random_seedlings"));
+    // The chloromancer's class gem wears its two augments, cast by no one.
+    let gem = uses
+        .get("item/gem/large/blue_chloromancer_t110")
+        .expect("held");
+    let UseKind::ItemEffects(worn) = &gem.kind else {
+        panic!("{:?}", gem.kind);
+    };
+    let augments = [
+        "abilities/chloromancer/chloromancer_gatling_spawner_primary",
+        "abilities/chloromancer/chloromancer_gatling_spawner",
+    ];
+    assert_eq!(worn.effects, augments.map(String::from));
+    assert!(!worn.casts);
+    assert!(uses.engine_ready(&gem.path));
+}
+
+#[test]
+fn the_chloromancers_plants_heal_on_timers_by_power_rank_bands_and_hold_their_full_spawners() {
+    let (install, _, _) = require_tables!();
+    let read = |path: &str| {
+        let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+        Prefab::read(path, &data).unwrap_or_else(|| panic!("{path}"))
+    };
+    let detail = |path: &str| read(path).effect.expect(path).detail;
+    let periodic = |path: &str| match detail(path) {
+        EffectDetail::Periodic(periodic) => periodic,
+        other => panic!("{path}: {other:?}"),
+    };
+    let apply = |path: &str| match detail(path) {
+        EffectDetail::Apply(apply) => apply,
+        other => panic!("{path}: {other:?}"),
+    };
+    let heal = |path: &str| {
+        let prefab = read(path);
+        let EffectDetail::Heal(heal) = prefab.effect.expect(path).detail else {
+            panic!("{path}");
+        };
+        let conditions = prefab.requirements.map(|r| r.conditions);
+        (heal.health_share, conditions.unwrap_or_default())
+    };
+    let rank = |low, high, mode| tables::Condition::PowerRank { low, high, mode };
+    // The small plants' timer: every 0.33 s, first after one period, through a one-shot 0x5C over
+    // eleven heals in power rank bands of 10,000.
+    let timer = periodic("abilities/chloromancer/seedling_lasher_effect_bulb_heal_spawner");
+    assert_eq!(
+        (timer.period, timer.always, timer.at_once),
+        (0.33, true, false)
+    );
+    let splitter = apply(&timer.applies.effect);
+    assert!(!splitter.held);
+    let bands: Vec<_> = splitter.effects.iter().map(|path| heal(path)).collect();
+    let shares = [0.2, 0.22, 0.24, 0.26, 0.28, 0.3, 0.32, 0.34, 0.36, 0.38];
+    for (band, share) in (0..).zip(shares) {
+        let low = 10_000 * band;
+        assert_eq!(
+            bands[band as usize],
+            (share, vec![rank(low, low + 9_999, 2)])
+        );
+    }
+    assert_eq!(bands[10], (0.4, vec![rank(100_000, 0, 0)]));
+    // The big plants': 0.2 every 0.1 s, applied by the timer itself, no band.
+    let big =
+        periodic("abilities/chloromancer/ultimate/big_seedling_lasher_effect_bulb_heal_spawner");
+    assert_eq!(
+        (big.period, heal(&big.applies.effect)),
+        (0.1, (0.2, Vec::new()))
+    );
+    // The bloom's full heal takes the plants tagged as such.
+    let tags = tables::Condition::Tags(vec!["chloromancerfullheal".into()]);
+    assert_eq!(
+        heal("abilities/chloromancer/seedling_effect_flower_fullhealth_aoe_effect_heal_full"),
+        (1.0, vec![tags])
+    );
+    // The gatling's full spawner is held, silent and tagged, and has the plant go 5.5 s later;
+    // Empowered Growth's is held, told and takes its swap with it at its end.
+    let full = "abilities/chloromancer/chloromancer_gatling_effect_fullhealth_spawner";
+    let spawner = apply(full);
+    let flags =
+        |apply: &tables::ApplyEffects| (apply.held, apply.ends_children, apply.icon.clone());
+    assert_eq!(flags(&spawner), (true, false, String::new()));
+    assert_eq!(read(full).tags, ["chloromancergatlingfullheal"]);
+    let lifetime = read(&spawner.effects[0]);
+    assert_eq!((lifetime.effect, lifetime.sets_removal), (None, Some(5.5)));
+    let growth = apply("abilities/chloromancer/big_effect_spawn_default");
+    let icon = "ui/ability_icons/icon_chloromancer_ult.png";
+    assert_eq!(flags(&growth), (true, true, icon.to_owned()));
+    // The ice mage's two 0x5C still go once they applied.
+    for name in ["freezeblast_effect_spawner", "iceshards_npc_effect_spawner"] {
+        assert!(!apply(&format!("abilities/icemage/{name}")).held, "{name}");
+    }
+}
+
+#[test]
+fn the_chloromancers_triggers_fire_on_full_hits_and_begins_and_its_auras_pick_by_finder() {
+    let (install, _, _) = require_tables!();
+    let read = |path: &str| {
+        let path = format!("abilities/chloromancer/{path}");
+        let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+        Prefab::read(&path, &data).unwrap_or_else(|| panic!("{path}"))
+    };
+    let trigger = |path: &str| match read(path).effect.expect(path).detail {
+        EffectDetail::Trigger(trigger) => trigger,
+        other => panic!("{path}: {other:?}"),
+    };
+    // A plant's full trigger: a heal to its whole most, on itself, cast by its owner.
+    let full = trigger("chloromancer_gatling_effect_fullhealth_trigger");
+    let event = (full.on_healed, full.health_share, full.on_holder);
+    assert_eq!(
+        (event, full.applies.by_holder, full.cooldown),
+        ((true, 1.0, true), true, 0.0)
+    );
+    assert!(full.unread.is_empty());
+    // The flower's death trigger, on itself too, cast by no one.
+    let death = trigger("seedling_effect_death_trigger");
+    assert_eq!(
+        (death.on_healed, death.on_holder, death.applies.by_holder),
+        (true, true, false)
+    );
+    // Mini Bloom: a basic attack's hit dealt, 15 % at most every 2.5 s, on the victim.
+    let bloom = trigger("minibloom_spawner");
+    let dealt = (bloom.on_dealt, bloom.dealt_tag.as_str(), bloom.on_holder);
+    assert_eq!(
+        (dealt, bloom.chance, bloom.cooldown),
+        ((true, "basicattack", false), 0.15, 2.5)
+    );
+    // Its seed goes from 2 above the holder at (0, 2.75, 1.75), turned by 0 to 360° and times 1
+    // to 1.5.
+    let EffectDetail::Spawn(seed) = read("minibloom_spawn_seed").effect.unwrap().detail else {
+        panic!("not a spawner")
+    };
+    let thrown = tables::RandomVelocity {
+        offset: [0.0, 2.0, 0.0],
+        velocity: [0.0, 2.75, 1.75],
+        factor: [1.0, 1.5],
+        yaw: [0.0, 360.0],
+    };
+    assert_eq!(seed.random, Some(thrown));
+    // The class gem's: Empowered Growth's begin (slot type 3) puts the 12 s aura on, transient.
+    let gem = trigger("chloromancer_gatling_spawner");
+    let begin = (gem.on_begin, gem.cooldown, gem.applies.transient);
+    assert_eq!(begin, (3, 40.0, true));
+    assert_eq!(
+        gem.applies.effect,
+        "abilities/chloromancer/gem/empowered_healing_aoe"
+    );
+    let pulse = |path: &str| {
+        let prefab = read(path);
+        let finder = prefab.finder.clone().expect(path);
+        match prefab.effect.expect(path) {
+            tables::Effect {
+                base,
+                detail: EffectDetail::Pulse(pulse),
+                ..
+            } => (base.duration, pulse.period, pulse.delay, finder),
+            other => panic!("{path}: {other:?}"),
+        }
+    };
+    let finds = |finder: &tables::Finder| (finder.filter.clone(), finder.count, finder.shape);
+    let sphere = |radius| Some(MeleeShape::Sphere { radius });
+    // The lasher's aura: 10 s, every 0.8 s from its start, at most 16 foes within 5.
+    let (life, period, delay, finder) = pulse("seedling_lasher_effect_bulb_fullhealth_aoe");
+    assert_eq!((life, period, delay), (10.0, 0.8, 0.0));
+    assert_eq!(finds(&finder), ("Hostile".into(), 16, sphere(5.0)));
+    // The gem's: 12 s, every 1.5 s from 1 s on, at most 5 friends within 7.
+    let (life, period, delay, finder) = pulse("gem/empowered_healing_aoe");
+    assert_eq!((life, period, delay), (12.0, 1.5, 1.0));
+    assert_eq!(finds(&finder), ("Friendly".into(), 5, sphere(7.0)));
+}
+
+#[test]
+fn the_chloromancers_plants_are_creatures_that_start_at_1_of_100_and_grow_and_cap_by_their_prefabs()
+{
+    let (install, _, prefabs) = require_tables!();
+    let read = |path: &str| {
+        let path = format!("abilities/chloromancer/{path}");
+        let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+        Prefab::read(&path, &data).unwrap_or_else(|| panic!("{path}"))
+    };
+    // (prefab, brain, 0x2E f4, the cap and its radius, its slot 0's ability)
+    let plants = [
+        (
+            "chloromancer_gatling_plant",
+            "turret",
+            0.15,
+            3,
+            Some("chloromancer_gatling_effect_shoot"),
+        ),
+        ("seedling_lasher_effect_bulb", "immobile", 0.17, 2, None),
+        ("seedling_effect_flower", "immobile", 0.2, 4, None),
+    ];
+    for (path, brain, scale, cap, shoot) in plants {
+        let plant = read(path);
+        let behaviour = plant.behaviour.as_ref().map(|b| b.class.as_str());
+        assert_eq!(
+            (plant.health, plant.max_health(), behaviour),
+            (Some(1.0), Some(100.0), Some(brain))
+        );
+        assert_eq!(
+            (plant.scale, plant.bounds, plant.slots),
+            (Some(scale), Some([0.5; 3]), Some(16))
+        );
+        let capsule = plant.rigid_body.and_then(|body| body.capsule).unwrap();
+        assert_eq!((capsule.radius, capsule.height), (1.0, 1.0));
+        let area = plant.area_cap.clone().unwrap();
+        assert_eq!(
+            (area.count, area.radius, area.same_owner, area.tag.as_str()),
+            (cap, 10.0, true, "")
+        );
+        let first = plant.sequences.first().map(|s| s.abilities[0].clone());
+        assert_eq!(
+            first,
+            shoot.map(|shoot| format!("abilities/chloromancer/{shoot}")),
+            "{path}"
+        );
+    }
+    // The gatling's turret: reach 12, a pick every 2 s, an action time of 6 s, its shot gated by
+    // its full spawner's tag; its shots the eleven of its `ability_breath`, from its `VFX_spawn`.
+    let gatling = read("chloromancer_gatling_plant");
+    let turret = gatling.behaviour.as_ref().unwrap();
+    assert_eq!((turret.reach, turret.give_up), (12.0, 2.0));
+    assert_eq!(gatling.action_time, Some(6.0));
+    let gate = tables::Condition::Tags(vec!["chloromancergatlingfullheal".into()]);
+    assert_eq!(gatling.sequences[0].condition, Some(gate));
+    let shots = tables::CreatureShots::load(install, prefabs);
+    let shoot = "abilities/chloromancer/chloromancer_gatling_effect_shoot";
+    let times = shots.get(&gatling.path, shoot).unwrap();
+    let at: Vec<f32> = times.shots.iter().map(|shot| shot.time).collect();
+    let expected = [
+        0.567, 0.7, 0.833, 0.967, 1.1, 1.233, 1.367, 1.5, 1.667, 1.867, 2.067,
+    ];
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    assert!(
+        at.len() == 11 && at.iter().zip(expected).all(|(a, b)| near(*a, b)),
+        "{at:?}"
+    );
+    assert!(near(times.duration, 2.667), "{}", times.duration);
+    let [x, y, z] = times.shots[0].origin;
+    assert!(
+        near(x, 0.0) && near(y, 0.956) && near(z, 1.979),
+        "{x} {y} {z}"
+    );
+    // The scale they share: 1 to 3 times over their health share, from 1.
+    let EffectDetail::Scale(growth) = read("seedling_effect_scale").effect.unwrap().detail else {
+        panic!("seedling_effect_scale");
+    };
+    assert_eq!(
+        (growth.scale, growth.share, growth.factor),
+        ([1.0, 3.0], [0.0, 1.0], 1.0)
+    );
+    // The lasher bulb, full, plays its `spin_begin`, whose `hit_begin` puts its aura on it at
+    // 0.333 s and every 0.333 s after.
+    let spin = read("seedling_lasher_effect_bulb_fullhealth_animation");
+    let play = tables::PlayAnimation {
+        mode: tables::GRAPH_MODE,
+        state: "spin_begin".into(),
+    };
+    assert_eq!(spin.effect.unwrap().detail, EffectDetail::Animation(play));
+    let bulb = read("seedling_lasher_effect_bulb");
+    let aura = "abilities/chloromancer/seedling_lasher_effect_bulb_fullhealth_aoe";
+    let key = tables::TextKey {
+        key: "hit_begin".into(),
+        effect: aura.into(),
+    };
+    assert_eq!(bulb.text_keys, [key]);
+    let keys = tables::CreatureKeys::load(install, prefabs);
+    let times = keys.get(&bulb.path, "spin_begin").unwrap();
+    let at: Vec<(f32, &str)> = (0..3).filter_map(|n| times.nth(n)).collect();
+    assert!(
+        at.iter()
+            .zip([0.333, 0.667, 1.0])
+            .all(|((a, key), b)| near(*a, b) && *key == "hit_begin"),
+        "{at:?}"
+    );
 }

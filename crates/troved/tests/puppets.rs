@@ -464,3 +464,111 @@ async fn a_puppets_ally_comes_beside_it_and_goes_when_taken_off() {
         }
     }
 }
+
+/// The messages `conn` gets until `found` finds something in one, which ends them; what it
+/// found. Panics past three [`TIMEOUT`]s.
+async fn until_found<T>(
+    conn: &mut Client,
+    found: impl Fn(&RawMessage) -> Option<T>,
+) -> (Vec<RawMessage>, T) {
+    let deadline = std::time::Instant::now() + TIMEOUT * 3;
+    let mut seen = Vec::new();
+    loop {
+        assert!(std::time::Instant::now() < deadline, "not found in time");
+        let message = conn.next().await;
+        if let Some(it) = found(&message) {
+            return (seen, it);
+        }
+        seen.push(message);
+    }
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_chloromancers_gatling`. A puppet of the install's chloromancer, the starter class,
+/// throws its Green Gatling at a mob beside it (chloromancer step C8). The player sees the plant
+/// born, heal up to full, use its slot once full, hurt the mob as its attacker, and go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
+    use trove_admin::{MobName, MobSpawnParams, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let chloromancer = 13;
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(chloromancer)).unwrap(),
+        )),
+        mobs: Some(std::sync::Arc::new(MobCatalog::of(
+            &content.prefabs,
+            &content.data,
+        ))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    let watcher = harness.allow_and_skip(PLAYER, "Watcher").await;
+    harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, 2, true).await;
+    expect_arrival(&mut player.world).await;
+    let spawn = Request::MobSpawn(MobSpawnParams {
+        account: AccountRef::Id(AccountId(watcher)),
+        mob: MobName::new("fae").unwrap(),
+        count: 1,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&spawn).await.unwrap();
+    let spawned = |path: &'static str| {
+        move |message: &RawMessage| {
+            let shown = reading::parse_object_spawn(message)?;
+            shown.asset_path.as_deref()?.contains(path).then_some(shown)
+        }
+    };
+    let (_, mob) = until_found(&mut player.world, spawned("npc/")).await;
+
+    let seedling = PrefabPath::new("abilities/chloromancer/seedling").unwrap();
+    let throw = PuppetAction::Ability {
+        path: Some(seedling),
+        aim: mob.position,
+    };
+    act(&harness, puppet.id, throw).await;
+    let (_, plant) = until_found(&mut player.world, spawned("gatling_plant")).await;
+    let event = |actor: u64, name: &'static str| {
+        move |message: &RawMessage| {
+            let is_event = message.type_id == wire::WorldNetEvent::TYPE_ID;
+            let (who, event, params) = is_event.then(|| server_event(message))?;
+            (who == actor && event == name).then_some(params)
+        }
+    };
+    // It heals from 1 to its 100 on its own timer, and once full it uses its shot.
+    let (grown, _) = until_found(&mut player.world, event(plant.entity, "UseItemInSlot")).await;
+    let heals: Vec<Vec<Param>> = grown
+        .iter()
+        .filter_map(event(plant.entity, "SetHealthLocal"))
+        .collect();
+    assert!(heals.len() >= 5, "{} heals", heals.len());
+    assert_eq!(
+        heals.last().map(Vec::as_slice),
+        Some(&[Param::Int64(100)][..])
+    );
+    // Its bullets hurt the mob, the plant its attacker; then it goes.
+    let plant_id = Param::Int64(plant.entity as i64);
+    let hurt = |message: &RawMessage| {
+        let params = event(mob.entity, "DamageReceived")(message)?;
+        (params.get(1) == Some(&plant_id)).then_some(())
+    };
+    until_found(&mut player.world, hurt).await;
+    let gone = |message: &RawMessage| {
+        (reading::parse_object_despawn(message) == Some(plant.entity)).then_some(())
+    };
+    until_found(&mut player.world, gone).await;
+}

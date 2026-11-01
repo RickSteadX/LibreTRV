@@ -37,6 +37,10 @@
 //! the `npcmovement` slow, and 0x76 section 0 f0 1 (`idlewander`). The client never writes the
 //! two section-0 fields (flag 0x1) and reads them in a mob's spawn and its updates (FACT,
 //! encoding.md section 3), so they go through [`Delta::set_observed`].
+//!
+//! A player's minion, a creature its ability spawns (`trove_world::ability_entities`), is born
+//! from these parts in the order of the official plants' births ([`minion_birth`]), and its
+//! activation is a mob's without 0x0E ([`MobCatalog::minion_activation`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -47,6 +51,8 @@ use trove_world::data::{Data, Mob, MobId};
 pub use trove_world::mobs::CREATURE_KIND;
 
 use super::built::STAT_COUNT;
+use super::costume::ATTACHMENTS;
+use super::look::Part;
 use crate::protocol;
 
 /// The ability slots of a mob's 0x16 f0 (OBSERVED: in the prefab of every mob of the roster
@@ -275,18 +281,8 @@ impl MobPrefab {
         let mob = data.mob(mob);
         let mut transform = Body::new(wires::TRANSFORM)?;
         transform.set(0, Val::Floats(position.to_vec()))?;
-        let mut over = Body::new(ABILITY_COMPONENT)?;
-        over.set(22, Val::Int(ABILITY_F22))?;
-        // Entity ids stay far below i64::MAX; `as` would wrap one above it.
-        let id = i64::try_from(ability).unwrap_or(i64::MAX);
-        let slot = Obj::new()
-            .with(
-                0,
-                Val::prefab_with(&mob.ability, id, vec![(ABILITY_COMPONENT, over.encode())]),
-            )
-            .with(1, Val::Int(SLOT_F1));
         let mut abilities = Delta::new(wires::ABILITY_SLOTS)?;
-        abilities.set_index(0, self.slots, 0, Val::Obj(slot))?;
+        abilities.set_index(0, self.slots, 0, slot(&mob.ability, ability)?)?;
         // A boss's other moves, each its sequence's first ability in the slot of its index, under
         // an id of its own (`trove_world::BossMove`; ours, module docs of `boss_moves`).
         for &(index, id) in slots {
@@ -300,14 +296,7 @@ impl MobPrefab {
             if u64::from(index) >= self.slots || index == 0 {
                 continue;
             }
-            let id = i64::try_from(id).unwrap_or(i64::MAX);
-            let other = Obj::new()
-                .with(
-                    0,
-                    Val::prefab_with(path, id, vec![(ABILITY_COMPONENT, over.encode())]),
-                )
-                .with(1, Val::Int(SLOT_F1));
-            abilities.set_index(0, self.slots, u64::from(index), Val::Obj(other))?;
+            abilities.set_index(0, self.slots, u64::from(index), slot(path, id)?)?;
         }
         let slots = abilities;
         let mut ai = Body::new(wires::AI)?;
@@ -327,17 +316,10 @@ impl MobPrefab {
         health.set(22, Val::F64(most))?;
         let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
         host.set(1, Val::Int(BEHAVIOUR_INDEX))?;
-        let mut states = Delta::new(wires::BEHAVIOUR)?;
         let mut named = STATES.to_vec();
         named.push((ATTACK_STATE, mob.attack_state.as_str()));
         named.sort_by_key(|(key, _)| *key);
-        for (key, name) in named {
-            let state = Obj::new()
-                .with(0, Val::Str(name.to_owned()))
-                .with(1, Val::Obj(Obj::new()));
-            // The one map of the component, section 1's f0: the states are fresh entries.
-            states.insert_entry(0, key, Val::Obj(state))?;
-        }
+        let states = states(&named)?;
         let mut run = UpdateBuilder::new();
         run.push(&transform)
             .push_delta(&slots)
@@ -513,8 +495,167 @@ impl MobCatalog {
     /// [`ACTIVATION_COMPONENTS`], built as the module docs say, its walking slow `data`'s.
     #[must_use]
     pub fn activation(data: &Data) -> Vec<u8> {
-        build_activation(data.tuning().ai.walk_slow).expect(FORMS)
+        build_activation(Some(data.tuning().ai.walk_slow)).expect(FORMS)
     }
+
+    /// A minion's activation update's field 1: the mobs' without 0x0E (OBSERVED, 12 of 12 plants
+    /// in the chloromancer golden of 2026-10-31).
+    #[must_use]
+    pub fn minion_activation() -> Vec<u8> {
+        build_activation(None).expect(FORMS)
+    }
+}
+
+/// The ability slot of `path` under the id `id`, with the override 0x62 {f22 1} and f1 1 (module
+/// docs).
+fn slot(path: &str, id: u64) -> Result<Val, BuildError> {
+    let mut over = Body::new(ABILITY_COMPONENT)?;
+    over.set(22, Val::Int(ABILITY_F22))?;
+    // Entity ids stay far below i64::MAX; `as` would wrap one above it.
+    let id = i64::try_from(id).unwrap_or(i64::MAX);
+    let ability = Val::prefab_with(path, id, vec![(ABILITY_COMPONENT, over.encode())]);
+    Ok(Val::Obj(
+        Obj::new().with(0, ability).with(1, Val::Int(SLOT_F1)),
+    ))
+}
+
+/// 0x76's states `named`, fresh entries of the one map of the component, section 1's f0.
+fn states(named: &[(u64, &str)]) -> Result<Delta, BuildError> {
+    let mut states = Delta::new(wires::BEHAVIOUR)?;
+    for &(key, name) in named {
+        let state = Obj::new()
+            .with(0, Val::Str(name.to_owned()))
+            .with(1, Val::Obj(Obj::new()));
+        states.insert_entry(0, key, Val::Obj(state))?;
+    }
+    Ok(states)
+}
+
+/// The states a minion's brain class has in 0x76's map, by key: those the client builds from
+/// 0xDE f0 itself (FACT `FUN_14074f4a0` for `turret`, `FUN_14074de00` for `immobile`;
+/// target/agents/notes/chloro/map-exe.md sections 5 and 6), which the official birth carried
+/// (OBSERVED its 0x76 s1 f0, the names masked; INFERRED that they are these).
+const MINION_STATES: [(&str, &[(u64, &str)]); 2] = [
+    (
+        "turret",
+        &[
+            (protocol::TURRET_IDLE, "idleimmobilehostile"),
+            (protocol::TURRET_SHOOT, "shootattackimmobile"),
+        ],
+    ),
+    ("immobile", &[(1, "idleimmobile"), (8, "emote")]),
+];
+
+/// The brain's int 0x56 f10 of a minion's birth (OBSERVED −1 in every plant's; meaning UNKNOWN).
+const MINION_BRAIN_F10: i64 = -1;
+
+/// The rig's voxel scale f3 in a minion's birth: 1/12 exactly in every plant's (OBSERVED 12 of 12),
+/// where the plants' prefabs hold 0.083333, so not copied from them.
+const RIG_SCALE: f32 = 1.0 / 12.0;
+
+/// The cap component, whose f5 is the entity's birth on the world clock (FACT `FUN_1406f4850`).
+const CAP_COMPONENT: u64 = 0x162;
+
+/// A minion's birth as its spawn's overrides carry it ([`minion_birth`];
+/// `trove_world::ability_entities::MinionView`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MinionBirth<'a> {
+    /// Where it stands, 0x2E f0.
+    pub position: [f32; 3],
+    /// Its facing, 0x2E f6 and 0x56 f26; `None` leaves both out.
+    pub yaw: Option<f32>,
+    /// Its slot 0's ability, its id and the prefab's count of slots, 0x16 f0.
+    pub item: Option<(&'a str, u64, u64)>,
+    /// Its home block, 0x56 f15.
+    pub home: [i32; 3],
+    /// Its owner, 0x0C f0.
+    pub owner: u64,
+    /// Its team, 0x0C f1.
+    pub team: i64,
+    /// The stats it took from its owner, by index.
+    pub stats: &'a [(u64, f32)],
+    /// Its brain's class, whose states 0x76 gets (`MINION_STATES`).
+    pub brain: &'a str,
+    /// Its birth on the world clock, 0x162 f5.
+    pub born: f64,
+    /// The parts its owner's skin hangs on its skeleton, 0x50 f1 and 0x178 f1
+    /// (`super::PlayerBuilder::creature_parts`).
+    pub parts: &'a [Part],
+}
+
+/// The override list of a minion's form-A `WORLD_SPAWN_ENTITY`, in the order of the official
+/// plants' births (OBSERVED, 12 of 12 in the chloromancer golden of 2026-10-31): 0x2E {f0, f6},
+/// 0x16 slot 0 for one with an item (the gatling's), 0x56 {f10 −1, f15, f26}, 0x0C {f0, f1}, 0x0E
+/// f0 the listed stats, 0x50 {f3 1/12}, 0xDE f1, 0x162 f5 and 0x76's states. A minion its owner's
+/// skin dresses gets those parts too, its only model, as inserted entries from key 0 of 0x50 f1
+/// and as 0x178 f1 (OBSERVED: the gatling's 4, each {f0, f1}, 9 of 9). Left out: the 0x178 f1 of
+/// one the skin does not dress (the lasher's bulb, its prefab's own parts).
+#[must_use]
+pub fn minion_birth(birth: &MinionBirth<'_>) -> Vec<u8> {
+    build_minion_birth(birth).expect(FORMS)
+}
+
+fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
+    let mut run = UpdateBuilder::new();
+    let mut transform = Body::new(wires::TRANSFORM)?;
+    transform.set(0, Val::Floats(birth.position.to_vec()))?;
+    if let Some(yaw) = birth.yaw {
+        transform.set(6, Val::Floats(protocol::yaw_quaternion(yaw).to_vec()))?;
+    }
+    run.push(&transform);
+    if let Some((path, id, slots)) = birth.item {
+        let mut abilities = Delta::new(wires::ABILITY_SLOTS)?;
+        abilities.set_index(0, slots, 0, slot(path, id)?)?;
+        run.push_delta(&abilities);
+    }
+    let mut ai = Body::new(wires::AI)?;
+    ai.set(10, Val::Int(MINION_BRAIN_F10))?
+        .set(15, Val::Ints(birth.home.map(i64::from).to_vec()))?;
+    if let Some(yaw) = birth.yaw {
+        ai.set(26, Val::F32(yaw))?;
+    }
+    run.push(&ai);
+    let mut team = Body::new(wires::TEAM)?;
+    // The id's eight bytes as they are.
+    team.set(0, Val::I64(birth.owner as i64))?
+        .set(1, Val::I64(birth.team))?;
+    run.push(&team);
+    let mut stats = Delta::new(wires::STATS)?;
+    for &(index, value) in birth.stats {
+        stats.set_index(0, MOB_STATS, index, Val::F32(value))?;
+    }
+    run.push_delta(&stats);
+    let mut rig = Delta::new(super::look::RIG)?;
+    for (key, part) in (0..).zip(birth.parts) {
+        rig.insert_entry(1, key, part.inserted())?;
+    }
+    if !birth.parts.is_empty() {
+        rig.map_count(1, birth.parts.len() as u64)?;
+    }
+    rig.set(3, Val::F32(RIG_SCALE))?;
+    run.push_delta(&rig);
+    if !birth.parts.is_empty() {
+        let mut attached = Body::new(ATTACHMENTS)?;
+        attached.set(
+            1,
+            Val::List(birth.parts.iter().map(Part::inserted).collect()),
+        )?;
+        run.push(&attached);
+    }
+    let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
+    host.set(1, Val::Int(BEHAVIOUR_INDEX))?;
+    run.push(&host);
+    let mut cap = Body::new(CAP_COMPONENT)?;
+    cap.set(5, Val::F64(birth.born))?;
+    run.push(&cap);
+    let named = MINION_STATES
+        .iter()
+        .find(|(class, _)| class.eq_ignore_ascii_case(birth.brain))
+        .map_or(&[][..], |(_, named)| named);
+    if !named.is_empty() {
+        run.push_delta(&states(named)?);
+    }
+    Ok(run.bytes())
 }
 
 /// A mob's prefab in the install: `prefabs/<prefab>.binfab` (OBSERVED for every asset path of
@@ -523,26 +664,26 @@ fn prefab_path(mob: &Mob) -> String {
     format!("prefabs/{}.binfab", mob.prefab)
 }
 
-/// A mob's activation (module docs); an ally's is these parts without 0x76
-/// (`protocol::ally_activation`), which must stay with them.
-fn build_activation(walk_slow: f32) -> Result<Vec<u8>, BuildError> {
+/// A mob's activation (module docs), its walking slow `walk_slow`, a minion's without one; an
+/// ally's is these parts without 0x76 (`protocol::ally_activation`), which must stay with them.
+fn build_activation(walk_slow: Option<f32>) -> Result<Vec<u8>, BuildError> {
     let mut locomotion = Delta::new(wires::LOCOMOTION)?;
     // Never written by the client (flag 0x1); the official server sent it here and at every stop
     // of a mob, and the client reads it in a mob's updates (FACT, module docs).
     locomotion.set_observed(0, 0, Val::Int(STANDING))?;
     let mut ground = Body::new(wires::GROUND)?;
     ground.set(1, Val::Int(GROUND_F1))?;
-    // The `npcmovement` slow, f2 the factor (OBSERVED, s7-spawn-and-chat.md section 4.1): a
-    // chase removes it and a give-up adds it again (`protocol::mob_state`).
-    let stats = protocol::walk_slow(Some(walk_slow));
     let mut behaviour = Delta::new(wires::BEHAVIOUR)?;
     // As the locomotion state: the state's key, in every state change of a mob too.
     behaviour.set_observed(0, 0, Val::Int(IDLE))?;
     let mut run = UpdateBuilder::new();
-    run.push_delta(&locomotion)
-        .push(&ground)
-        .push_delta(&stats)
-        .push_delta(&behaviour);
+    run.push_delta(&locomotion).push(&ground);
+    // The `npcmovement` slow, f2 the factor (OBSERVED, s7-spawn-and-chat.md section 4.1): a
+    // chase removes it and a give-up adds it again (`protocol::mob_state`).
+    if let Some(slow) = walk_slow {
+        run.push_delta(&protocol::walk_slow(Some(slow)));
+    }
+    run.push_delta(&behaviour);
     Ok(run.bytes())
 }
 

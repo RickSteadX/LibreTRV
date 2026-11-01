@@ -3,11 +3,10 @@
 
 use trove_store::{Aabb, Store, WorldId};
 use trove_world::{
-    Block, BlockChange, BlockPos, CornerstoneGeometry, MAX_STAMP_CELLS, SessionId, StampedCell,
-    WorldError, WorldEvent,
+    Block, BlockChange, BlockPos, MAX_STAMP_CELLS, StampedCell, WorldError, WorldEvent,
 };
 
-use crate::common::{BLUE, GLASS, Harness, RED, SURFACE, UNKNOWN, recipients, server, to};
+use crate::common::{BLUE, EAST, GLASS, Harness, RED, SURFACE, UNKNOWN, recipients, server, to};
 
 /// Above the flat ground, away from the hub's protected centre.
 fn spot(x: i32, z: i32) -> BlockPos {
@@ -31,17 +30,13 @@ fn changes(events: &[trove_world::Outgoing], session: u64) -> Vec<BlockChange> {
 
 #[test]
 fn every_block_of_a_stamp_goes_through_the_guard_and_one_row_audits_it() {
-    let mut t = Harness::new();
+    let mut t = Harness::plotted();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
     t.join(2, bob);
     // Bob's cornerstone, and an edit of Alice's the stamp will cover.
-    let anchor = BlockPos::new(60, SURFACE, 60);
-    t.registry
-        .place_cornerstone(&mut t.store, SessionId(2), anchor)
-        .unwrap();
-    let corner = CornerstoneGeometry::default().volume_at(anchor).unwrap();
-    let in_cornerstone = BlockPos::new(corner.min()[0], SURFACE + 1, corner.min()[2]);
+    t.place(2, EAST).unwrap();
+    let in_cornerstone = BlockPos::new(EAST[0], SURFACE + 1, EAST[1]);
     let edited = spot(100, 100);
     t.edit(1, edited, RED).unwrap();
     let fresh = spot(101, 100);

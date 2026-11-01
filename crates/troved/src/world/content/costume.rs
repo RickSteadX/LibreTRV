@@ -7,6 +7,7 @@
 //! | a costume | a skin prefab of `prefabs/skins` whose class is the player's (its root's field 0), by its file stem; the class's own level skins are costumes too | FACT `FUN_140728990`, `FUN_140868f50`; OBSERVED: 0x1AC field 1 at the active class was a skin stem of the class in 257 of 259 player entities of the goldens, 81 of them level skins |
 //! | the skin worn | the costume chosen for the active class, else the skin of the class's level | FACT the class switch's default (`FUN_140644650`); troved's level skins as before |
 //! | the rig | the worn skin's first object's parts, after the gear's (`super::look`) | OBSERVED: the rig's other parts were the costume's in every player |
+//! | a minion's rig | the worn skin's object of the minion's skeleton, when it has one (`super::mobs::minion_birth`) | OBSERVED: the gatling plant's 4 parts, 9 of 9 births in golden C |
 //! | 0x178 | field 1 the skin's parts, field 2 its head scale, field 3 its effect mappings | OBSERVED: equal in every player |
 //! | 0x1CA | fields 2 and 3, maps keyed 0, 1, ... of the particle and sound mappings: the class file's own (field 14, the dodge's sound in every class), the skin's, then each secondary skin's | FACT the adders take the highest key plus one (`FUN_140798190`, `FUN_1407981f0`) and a secondary skin's mappings go there (`FUN_14086f370`); OBSERVED dense keys in every player, one sound more than the skin's (`$SFX_DODGE`) |
 //! | 0x1AC | field 1 the worn skin's name per class, field 2 per class `{f0: the secondary skins}` | FACT `FUN_140728aa0`, `FUN_140728ee0`; OBSERVED |
@@ -338,6 +339,7 @@ mod tests {
                     .collect(),
                 sounds: Vec::new(),
             },
+            creatures: Vec::new(),
         }
     }
 

@@ -9,8 +9,11 @@
 //!
 //! `apply` takes one prefab to one holder in this order. The holder's intercepts (0x1B4) may catch
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
-//! carries one of its immunity tags, and a running cooldown of its path. A 0x5C applies its list
-//! and a 0x11A asks for a spawn ([`Application::spawns`]); neither is held. A copy of the same
+//! carries one of its immunity tags, a running cooldown of its path, and requirements (0x1DE) its
+//! holder, or with f2 its owner, fails. A 0x5C applies its list, and is held when s1.f2 is false:
+//! its children are then its own, which its end removes with s1.f3. A 0x11A asks for a spawn
+//! ([`Application::spawns`]) and is not held; a 0x220 sets its holder's removal once (FACT
+//! `FUN_1406ed7f0`), an ability entity's (`entities.rs`), and is not held. A copy of the same
 //! prefab from the same caster is refreshed. Otherwise the effect is added, in map f0 for a hit's
 //! f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with
 //! f20 false, refreshes a copy with the source 0 whatever item cast it (ours), so a client's item
@@ -20,20 +23,27 @@
 //! A holder's tags are its own prefab's plus those of the effects it holds (INFERRED: a stun's
 //! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
 //! effect off it. Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal
-//! (INFERRED). Not checked: the requirements 0x1DE, f3's world flag, which no troved world sets,
-//! and a mob's cooldowns, which it does not hold.
+//! (INFERRED). Not checked: f3's world flag, which no troved world sets, and a mob's cooldowns,
+//! which it does not hold.
 //!
 //! An effect lasts f4 × f25 seconds, × f7 on a player, and a negative one never ends. It ends at
-//! the instance's first tick past its end. A stat effect (0x110, 0x106) puts its mods on a player's
-//! [`crate::stats::StatSheet`] or a mob's sheet ([`crate::mobs::sheet`]). The stun, the damage over
-//! time and the shield have their own files; a refresh leaves a kind's state as it was. Any other
-//! kind is held and does nothing more.
+//! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
+//! heals once, never refreshed, its healer its caster or else its holder, its two effects first
+//! (as a hit's f16), and it goes (FACT `FUN_1406e5e90`). A stat effect (0x110, 0x106) puts its
+//! mods on a player's [`crate::stats::StatSheet`] or a mob's sheet ([`crate::mobs::sheet`]). The
+//! stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which fires
+//! first at its add), the trigger (0x12C) and the scale by health (0x2BC) have their own files; a
+//! refresh leaves a kind's state as it was. A played animation (0x2BA) goes as a heal does (FACT
+//! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`). Any other kind is
+//! held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
+//! ([`crate::Registry::swaps`]).
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
-//! server-only kinds (`SERVER_ONLY`), and a player who comes later is shown what is held. A mob's
-//! death or a holder's removal drops its effects silently. A player's death ends all its effects
-//! with their removals at the next tick, a leave drops them with the player, and a class switch
-//! ends those of its old bar's items. Times are on the instance's clock until troved encodes them.
+//! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon, and a player who comes later is
+//! shown what is held. A mob's death or a holder's removal drops its effects silently. A player's
+//! death ends all its effects with their removals at the next tick, a leave drops them with the
+//! player, and a class switch ends those of its old bar's items. Times are on the instance's clock
+//! until troved encodes them.
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, section 3.6.
 //!
@@ -44,12 +54,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
-use trove_content::tables::{EffectBase, EffectDetail, Prefab, StatEffect, prefab_key};
+use trove_content::tables::{
+    Applies, Condition, EffectBase, EffectDetail, GRAPH_MODE, Prefab, StatEffect, prefab_key,
+};
 
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Instance, Sim, Vitals};
 use crate::mobs::sheet::{MobModifier, MobSheet};
-use crate::stats::{Source, StatSheet};
+use crate::stats::{POWER_RANK, Source, StatSheet};
 
 /// The intercept's modes that catch an effect (FACT `FUN_1406e6a70`).
 pub(crate) const INTERCEPTING_MODES: [i64; 3] = [0, 1, 5];
@@ -66,8 +78,11 @@ pub(crate) const TRANSIENT: &str = "transient";
 
 /// The kinds the players are never told of: the intercept, the apply-effects and the
 /// spawn-prefabs effects (OBSERVED: none of their paths in hub-world, against 20 iceshards stuns
-/// and 23 snares, section 3.6; INFERRED: instant and bookkeeping effects never reach the wire).
-pub(crate) const SERVER_ONLY: [u64; 3] = [0x1B4, 0x5C, 0x11A];
+/// and 23 snares, section 3.6; INFERRED: instant and bookkeeping effects never reach the wire),
+/// and the trigger, the periodic self-apply and the scale a chloromancer's plant holds from its
+/// birth (OBSERVED: its birth carries no 0x102). A held 0x5C with an icon is told all the same
+/// ([`trove_content::tables::ApplyEffects::icon`]).
+pub(crate) const SERVER_ONLY: [u64; 6] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x2BC];
 
 /// The team, 0x0C f1, of a player's entity, its bullets and its effects (OBSERVED: every official
 /// player entity, 112 of 112 `iceshards_bullet` spawns, every add of the ice mage's effects with a
@@ -126,6 +141,16 @@ impl Via {
             Self::Applier => EffectMap::F1,
         }
     }
+
+    /// How what a 0x12C or a 0x108 `applies` comes: built `transient`, as an applier's, with its
+    /// s1.f9, else as a hit's (FACT, census exe section 1).
+    fn of(applies: &Applies) -> Self {
+        if applies.transient {
+            Self::Applier
+        } else {
+            Self::Hit
+        }
+    }
 }
 
 /// The state a kind's own rules keep on a held effect, set at its add (docs/abilities-plan.md
@@ -141,6 +166,11 @@ pub struct KindState {
     /// A shield's (0x106 s2) hits counted so far, while it is registered with its holder: from
     /// its add to its end; `None` for any other kind.
     pub shield_hits: Option<u32>,
+    /// A periodic self-apply's (0x13C) or spawner's (0x108) next fire, on the instance's clock
+    /// (`periodic`); `None` for any other kind.
+    pub next_fire: Option<Instant>,
+    /// A scale by health's (0x2BC) factor (`scale`); `None` for any other kind.
+    pub scale: Option<f32>,
 }
 
 /// One held effect (module docs).
@@ -166,6 +196,10 @@ pub struct Effect {
     pub transient: bool,
     /// Its tags: its prefab's 0xD4, with `TRANSIENT` when an applier added it.
     pub tags: Vec<String>,
+    /// The held 0x5C that applied it, whose end may remove it.
+    pub parent: Option<EntityId>,
+    /// Whether the players are told of it (module docs).
+    pub told: bool,
     /// When it started, or was last refreshed, on the instance's clock.
     pub start: Instant,
     /// When it ends; `None` for one that never does.
@@ -187,6 +221,8 @@ pub enum Refusal {
     Immune(String),
     /// The holder's cooldown for its path runs.
     Cooldown,
+    /// Its requirements (0x1DE) fail on the holder.
+    Requirements,
     /// The apply went deeper than `MAX_DEPTH`, or had reached `MAX_STEPS` prefabs.
     TooDeep,
 }
@@ -214,6 +250,8 @@ pub enum Outcome {
     Ran,
     /// A 0x11A asked for its spawn ([`Application::spawns`]).
     Spawn,
+    /// A 0x220 set its holder's removal, unless one had.
+    Timed,
 }
 
 /// One prefab an apply reached and what became of it.
@@ -233,7 +271,7 @@ pub struct Step {
 pub struct SpawnRequest {
     /// The 0x11A effect's prefab.
     pub prefab: String,
-    /// Where: its holder.
+    /// Where: its holder, or for a throw the trigger's that put it on another (`trigger`).
     pub holder: EntityId,
     /// Whose.
     pub caster: EntityId,
@@ -274,6 +312,8 @@ pub struct EffectStore {
     /// The damage over time's hits waiting to land: start hits from adds, end hits from ends,
     /// which the instance lands where it has its whole self (step 5, `dot`).
     hits: Vec<dot::EffectHit>,
+    /// The triggers' fires waiting for the next tick (`trigger`).
+    fires: Vec<trigger::Fire>,
 }
 
 impl EffectStore {
@@ -384,7 +424,50 @@ impl Sim {
         {
             return Err(Refusal::Cooldown);
         }
+        if let Some(requirements) = &prefab.requirements {
+            // Its controlling entity taken as its owner (INFERRED).
+            let actor = match self.ents.owner.get(&holder) {
+                Some(&owner) if requirements.of_controller => owner,
+                _ => holder,
+            };
+            if !requirements
+                .conditions
+                .iter()
+                .all(|condition| self.meets(actor, condition))
+            {
+                return Err(Refusal::Requirements);
+            }
+        }
         Ok(())
+    }
+
+    /// Whether `actor` meets `condition` ([`Condition`]): its power rank is its stat 25 as an
+    /// integer (FACT `FUN_1408146d0`), a player's sheet's or the stats an entity holds, else 0, and
+    /// a mode but the three FACT ones never holds (ours); its tags are its own and its effects'
+    /// ([`Sim::holds_tag`]).
+    pub(crate) fn meets(&self, actor: EntityId, condition: &Condition) -> bool {
+        match condition {
+            Condition::PowerRank { low, high, mode } => {
+                let rank = match self.player_of(actor) {
+                    Some((_, player)) => player.stats.power_rank(),
+                    #[allow(clippy::cast_possible_truncation)]
+                    None => self
+                        .ents
+                        .stats
+                        .get(&actor)
+                        .map_or(0, |stats| (stats.stat(POWER_RANK) + 0.5).floor() as i64),
+                };
+                match mode {
+                    0 => rank >= *low,
+                    1 => rank <= *high,
+                    2 => (*low..=*high).contains(&rank),
+                    _ => false,
+                }
+            }
+            Condition::Tags(tags) => tags.iter().all(|tag| self.holds_tag(actor, tag)),
+            Condition::Always => true,
+            Condition::Other(_) => false,
+        }
     }
 }
 
@@ -455,6 +538,8 @@ struct Ask {
     caster: EntityId,
     source: Option<i64>,
     refresh: Refresh,
+    /// The held 0x5C whose child each effect it adds is.
+    parent: Option<EntityId>,
 }
 
 /// Which held copy of the same prefab an apply refreshes (module docs).
@@ -487,6 +572,7 @@ impl Sim {
             caster,
             source,
             refresh: Refresh::Caster,
+            parent: None,
         };
         self.apply_asked(ask, prefab, via, now)
     }
@@ -527,7 +613,7 @@ impl Sim {
         let Some(found) = content
             .prefabs
             .get(&key)
-            .filter(|found| found.effect.is_some())
+            .filter(|found| found.effect.is_some() || found.sets_removal.is_some())
         else {
             out.steps.push(step(Outcome::Refused(Refusal::Unknown)));
             return;
@@ -536,6 +622,12 @@ impl Sim {
             out.steps.push(step(Outcome::Refused(Refusal::NoHolder)));
             return;
         }
+        let Some(effect) = &found.effect else {
+            // A 0x220, which has no effect base to intercept or check.
+            self.set_removal(ask.holder, found.sets_removal.unwrap_or(-1.0), now);
+            out.steps.push(step(Outcome::Timed));
+            return;
+        };
         if !has_tag(&found.tags, NOT_INTERCEPTABLE)
             && self.intercept(ask, &key, via, now, depth, out)
         {
@@ -546,11 +638,8 @@ impl Sim {
             out.steps.push(step(Outcome::Refused(refusal)));
             return;
         }
-        let Some(effect) = &found.effect else {
-            return;
-        };
         match &effect.detail {
-            EffectDetail::Apply(list) => {
+            EffectDetail::Apply(list) if !list.held => {
                 if !list.field_7.is_empty() {
                     debug!(prefab = %key, "a 0x5C's second list (s1.f7) is not run");
                 }
@@ -568,6 +657,37 @@ impl Sim {
                     caster: ask.caster,
                     source: ask.source,
                 });
+                return;
+            }
+            EffectDetail::Heal(heal) => {
+                // Gone once it healed, so never refreshed: added, told and ended at once.
+                let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                if let Some(added) = self.effects.get_mut(id) {
+                    added.end = Some(now);
+                }
+                out.steps.push(step(Outcome::Added(id)));
+                let healer = if ask.caster == NO_CASTER {
+                    ask.holder
+                } else {
+                    ask.caster
+                };
+                for (holder, path) in [(ask.holder, &heal.on_target), (healer, &heal.on_healer)] {
+                    if !path.is_empty() {
+                        self.apply_step(Ask { holder, ..ask }, path, Via::Hit, now, depth + 1, out);
+                    }
+                }
+                out.events.extend(self.heal(ask.holder, healer, heal, now));
+                return;
+            }
+            EffectDetail::Animation(play) => {
+                let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                if let Some(added) = self.effects.get_mut(id) {
+                    added.end = Some(now);
+                }
+                out.steps.push(step(Outcome::Added(id)));
+                if play.mode == GRAPH_MODE {
+                    self.play(ask.holder, &play.state, now);
+                }
                 return;
             }
             _ => {}
@@ -591,6 +711,42 @@ impl Sim {
         }
         let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
         out.steps.push(step(Outcome::Added(id)));
+        match &effect.detail {
+            EffectDetail::Apply(list) => {
+                // A held 0x5C: what it applies is its own (module docs).
+                let child = Ask {
+                    parent: Some(id),
+                    ..ask
+                };
+                for next in &list.effects {
+                    self.apply_step(child, next, Via::Applier, now, depth + 1, out);
+                }
+            }
+            EffectDetail::Pulse(_) if self.due(id, now) => self.pulse(id, now, depth + 1, out),
+            _ => {}
+        }
+    }
+
+    /// Who casts what `applies` puts on for `holder`: its owner, or itself without one, else no
+    /// one (FACT `FUN_1406c22a0`; [`trove_content::tables::Applies::by_holder`]).
+    fn cast_by(&self, holder: EntityId, applies: &Applies) -> EntityId {
+        if !applies.by_holder {
+            return NO_CASTER;
+        }
+        self.ents.owner.get(&holder).copied().unwrap_or(holder)
+    }
+
+    /// A 0x220's removal of `holder` `seconds` after `now` (module docs): only an ability entity's,
+    /// only when they are 0 or more and no 0x220 set it before; its 0x142 still stands (INFERRED).
+    fn set_removal(&mut self, holder: EntityId, seconds: f64, now: Instant) {
+        if !self.ents.owner.contains_key(&holder) || self.ents.removal.contains_key(&holder) {
+            return;
+        }
+        let at = (seconds.is_finite() && seconds >= 0.0)
+            .then(|| Duration::try_from_secs_f64(seconds).ok())
+            .flatten()
+            .and_then(|lasts| now.checked_add(lasts));
+        self.ents.removal.extend(at.map(|at| (holder, at)));
     }
 
     /// The holder's intercepts on the effect at `key` (module docs): whether one blocked it.
@@ -678,7 +834,7 @@ impl Sim {
             effect.source = patched;
         }
         debug!(holder = %effect.holder, effect = %id, prefab = %effect.prefab, "effect refreshed");
-        if SERVER_ONLY.contains(&effect.component) {
+        if !effect.told {
             return;
         }
         let event = WorldEvent::EffectRefreshed {
@@ -713,6 +869,8 @@ impl Sim {
             tags.push(TRANSIENT.to_owned());
         }
         let on_player = self.ents.session.contains_key(&ask.holder);
+        let told = !SERVER_ONLY.contains(&component.component)
+            || matches!(&component.detail, EffectDetail::Apply(list) if list.held && !list.icon.is_empty());
         let effect = Effect {
             id,
             prefab: key.to_owned(),
@@ -723,12 +881,14 @@ impl Sim {
             map: via.map(),
             transient,
             tags,
+            parent: ask.parent,
+            told,
             start: now,
             end: end_of(&component.base, on_player, now),
             state: KindState::starting(&component.detail, now),
         };
         debug!(holder = %ask.holder, effect = %id, prefab = %key, "effect added");
-        if !SERVER_ONLY.contains(&effect.component) {
+        if told {
             let event = WorldEvent::EffectAdded {
                 holder: ask.holder,
                 effect: id,
@@ -817,13 +977,32 @@ impl Sim {
             return;
         };
         debug!(holder = %effect.holder, effect = %id, prefab = %effect.prefab, told, "effect ended");
-        if told && !SERVER_ONLY.contains(&effect.component) {
+        if told && effect.told {
             let event = WorldEvent::EffectRemoved {
                 holder: effect.holder,
                 effect: id,
                 map: effect.map,
             };
             events.extend(self.to_all(&event));
+        }
+        // A held 0x5C's children go with it when its s1.f3 says so (FACT `FUN_140792900`), a
+        // pulse's with its s1.f11 (FACT `FUN_1405fcd40`).
+        let found = self.content.prefabs.get(&effect.prefab);
+        let ends_children = match found.and_then(|found| Some(&found.effect.as_ref()?.detail)) {
+            Some(EffectDetail::Apply(list)) => list.ends_children,
+            Some(EffectDetail::Pulse(pulse)) => pulse.applies.removed_at_end,
+            _ => false,
+        };
+        if ends_children {
+            let children: Vec<EntityId> = self
+                .effects
+                .iter()
+                .filter(|child| child.parent == Some(id))
+                .map(|child| child.id)
+                .collect();
+            for child in children {
+                self.end_effect(child, told, events);
+            }
         }
         // Step 5: a stun's, a damage over time's end.
         self.kind_ended(&effect, told, events);
@@ -997,6 +1176,7 @@ impl Sim {
             caster: item,
             source: Some(crate::abilities::ITEM_CAST_SOURCE),
             refresh: Refresh::Source,
+            parent: None,
         };
         self.apply_asked(ask, prefab, Via::Applier, now)
     }
@@ -1024,6 +1204,7 @@ impl Sim {
             caster,
             source,
             refresh: Refresh::Never,
+            parent: None,
         };
         self.apply_asked(ask, prefab, Via::Applier, now)
     }
@@ -1037,9 +1218,13 @@ mod tests;
 // ----- docs/abilities-plan.md step 5: the stun, the damage over time and the shield -----
 mod dot;
 mod kinds;
+mod periodic;
+mod scale;
 mod shield;
 mod stun;
+mod trigger;
 
 pub(crate) use dot::{EFFECT_HIT_FLAG, EffectHit, MAX_EFFECT_HITS};
 pub(crate) use shield::Incoming;
 pub(crate) use stun::ai_flags;
+pub(crate) use trigger::Heard;

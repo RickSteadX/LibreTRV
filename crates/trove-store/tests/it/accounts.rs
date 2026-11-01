@@ -190,7 +190,7 @@ fn invalid_input_and_unknown_accounts() {
         Err(StoreError::AccountNotFound(_))
     ));
     assert!(matches!(
-        store.cornerstones().save(ghost, &[1], None),
+        store.cornerstones().save(ghost, 0, None, &[1], None),
         Err(StoreError::AccountNotFound(id)) if id == ghost
     ));
 }

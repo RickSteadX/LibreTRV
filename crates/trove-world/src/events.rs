@@ -8,7 +8,7 @@
 //!
 //! | Cause | Event | Recipients |
 //! |---|---|---|
-//! | join | [`WorldEvent::Joined`], then [`WorldEvent::PlayerSpawned`] per present player and [`WorldEvent::CornerstonePlaced`] per placed cornerstone | the newcomer |
+//! | join | [`WorldEvent::Joined`], then [`WorldEvent::PlayerSpawned`] per present player (a placed cornerstone shows in its plot's [`WorldEvent::PlotShown`]) | the newcomer |
 //! | join | [`WorldEvent::PlayerSpawned`] | every other player |
 //! | leave | [`WorldEvent::PlayerDespawned`] | every other player |
 //! | move | [`WorldEvent::PlayerMoved`] | other players within the interest radius (and the mover, for players that just came into range) |
@@ -16,7 +16,12 @@
 //! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
 //! | a hit of the block tool on blocks ([`crate::Registry::hit_blocks`]) or on placed objects ([`crate::Registry::hit_objects`]) | [`WorldEvent::BlockDamaged`] per block or object hit, player by player | every player present, the hitter included |
 //! | the block tool takes a block away ([`crate::Registry::break_block`]) | [`WorldEvent::BlockDamaged`] with the rest of its health, then [`WorldEvent::BlocksChanged`] | the hit to every player present, the change to every other player |
-//! | cornerstone placed or removed, admin reset | [`WorldEvent::BlocksChanged`], [`WorldEvent::CornerstonePlaced`], [`WorldEvent::CornerstoneRemoved`] | every player present, the owner included (its client cannot know the saved content) |
+//! | a claim ([`crate::Registry::claim_plot`]): a move's pick-up, then the claim | [`WorldEvent::CornerstoneRemoved`] and the reverting [`WorldEvent::BlocksChanged`], then [`WorldEvent::CornerstonePlaced`] | every player present, the owner included |
+//! | the tick: a claim's layer steps (crate::cornerstone) | [`WorldEvent::BlocksChanged`] per step that changes a block (its client cannot know the saved content) | every player present, the owner included |
+//! | the tick: the claim's plot turns ready, then the lot's chunks are relit | [`WorldEvent::CornerstoneReady`], then [`WorldEvent::CornerstoneLit`] per chunk | every player present that holds the plot's column |
+//! | a pick-up (leave, [`crate::Registry::remove_cornerstone`]), admin reset | [`WorldEvent::CornerstoneRemoved`], [`WorldEvent::BlocksChanged`] | every player present, the owner included |
+//! | the owner's cornerstone settings ([`crate::Registry::set_cornerstone_settings`]): the damage setting, then for another slot a pick-up and a claim of the same plot | [`WorldEvent::CornerstoneDamage`], then the rows of a pick-up and a claim | every player present (troved shows the plot's part to those who hold its column); as those rows |
+//! | a slot cleared ([`crate::Registry::clear_cornerstone_slot`]) while it stands | the rows of a pick-up and a claim of the same plot | as those rows |
 //! | admin stamp, taking it back | [`WorldEvent::BlocksChanged`] | every player present, the admin included |
 //! | object placed (by a player, an admin, a stamp) | [`WorldEvent::ObjectPlaced`] | every player present that holds its map column ([`crate::Instance::has_column`]), the one who acted included (its client does not spawn the object itself) |
 //! | object removed (by a player, an admin, an admin reset) | [`WorldEvent::ObjectRemoved`] | every player present |
@@ -32,9 +37,9 @@
 //! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose tuning.yaml's `combat.respawn_delay_ms` ran out | that player |
 //! | the tick, last: the players' interactions ([`crate::abilities`]), player by player | the queue's and the cooldowns' events, as the rows on ability input below say | as below |
 //! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`], then its worn items' effects ([`crate::Registry::wear`], the rows on effects) | every player present, the respawned one included |
-//! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::ObjectPlaced`] per placed object in the columns it holds | that player |
-//! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`] and [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
-//! | a protection switch's re-send ([`crate::Registry::resend_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::ObjectPlaced`] per placed object in those columns | that player |
+//! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::PlotShown`] per plot, then [`WorldEvent::ObjectPlaced`] per placed object, in the columns it holds | that player |
+//! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::PlotShown`] and [`WorldEvent::ObjectPlaced`] per plot and placed object in those columns | that player |
+//! | a protection switch's re-send ([`crate::Registry::resend_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::PlotShown`] and [`WorldEvent::ObjectPlaced`] per plot and placed object in those columns | that player |
 //! | loot given ([`crate::Registry::drop_loot`]) | [`WorldEvent::LootCollected`] per stack that went in | every player present, the owner included |
 //! | loot given ([`crate::Registry::drop_loot`]) | [`WorldEvent::InventoryChanged`] with every slot it filled | the owner |
 //! | loot given | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
@@ -65,6 +70,12 @@
 //! | an ability entity's birth (a 0x11A's spawn: a self-cast's effects', a hit's effect's, a damage over time's hit's at the tick, a birth effect's; a projectile's impact; a summon) | [`WorldEvent::AbilityEntitySpawned`] with the effects it holds from its birth, then what its birth's other effects and spawns tell, then a projectile's first sweep | every player present |
 //! | a projectile's sweep (at its birth and at the tick) or an explosion's hit (the tick) | per target [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] (with [`WorldEvent::PlayerDied`], or [`WorldEvent::Knockout`] with deaths off) of [`crate::HitKind::Shot`] (a mob's bullet's, on players alone, of [`crate::HitKind::Mob`]), the projectile's and the area hit's form, or [`WorldEvent::NothingDealt`] (a chest's: [`WorldEvent::PropHit`]), nothing for a hit of damage type −1, and nothing at all, nor its effect, for a type-4 hit of a classless caster; then what its effect (f16) and that effect's spawns tell; then a kill's [`WorldEvent::ExperienceGained`]; then a mob's bullet's [`WorldEvent::BulletStopped`] where it stops, to the players told of its birth who are still present, or a projectile's impact's birth. A level up is restatted after the tick's or the input's events ([`crate::Registry::tick`], [`crate::Registry::ability_input`]: [`WorldEvent::StatsChanged`], [`WorldEvent::PowerRankChanged`]), then a broken chest's loot ([`WorldEvent::LootSpawned`]) | every player present; [`WorldEvent::NothingDealt`] as above; the restat as the rows on stats say |
 //! | a projectile's block contact (its sweep) or an explosion's block pass (the tick, after its target hits) with `DamageParameters` f31 above 0, the block tool's gates letting it ([`crate::ability_entities`]) | [`WorldEvent::BlockDamaged`]; [`WorldEvent::BlockWornOut`] when it wore the block out | every player present; the worn-out block to the hitter's player alone |
+//! | the tick, after the chests' loot: each player's crafting histories whose timepoint passed ([`crate::crafting`]) | [`WorldEvent::CraftingReset`] | that player |
+//! | the tick, after the resets: each player's craft ([`crate::Registry::begin_craft`]); its interrupt ([`crate::Registry::interrupt_craft`]) | [`WorldEvent::CraftStarted`] at the first tick after its request, then [`WorldEvent::Crafted`] at each tick that made items and at its end, with the slots they changed and what the host grants; at an interrupt the items due, then the end | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
+//! | a heal that restores health, a 0x1D6's add or a projectile's friendly hit ([`crate::effects`], [`crate::ability_entities`]), its effects first; on a player its energy | [`WorldEvent::Healed`], then [`WorldEvent::Scaled`] when a 0x2BC its target holds moved far enough; [`WorldEvent::EnergySet`] | every player present; the player alone |
+//! | a minion's birth, a spawn of a creature prefab ([`crate::ability_entities`]); its first tick | [`WorldEvent::MinionSpawned`], then [`WorldEvent::AbilityEntityGone`] per minion its 0x162 took away, then what its birth's effects and spawns tell; [`WorldEvent::MinionActivated`] | every player present; the players told of its birth who are still present |
+//! | a minion's tick: a text key of the state a 0x2BA plays on it ([`crate::ability_entities`]) | what the key's effect's apply tells (the rows on effects) | as there |
+//! | a turret minion's tick after its first ([`crate::ability_entities`]) | its volleys' [`WorldEvent::BulletFired`] and what their first sweeps tell, then [`WorldEvent::MinionTargeted`] on a new target, [`WorldEvent::MinionTurned`], [`WorldEvent::MinionUsed`] | every player present; the turret's own, the players told of its birth who are still present |
 //! | the tick: a bullet or an ability entity goes; a projectile's sweep: it falls below y −10; its caster's leave or its mob's `!despawn` | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
 //!
 //! The acting player learns the outcome of its own edit, move or class switch from the return
@@ -81,11 +92,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use trove_store::{Aabb, AccountId, ObjectId, WorldId, WorldKind};
+use trove_store::{AccountId, ObjectId, WorldId, WorldKind};
 
 use crate::block::Block;
 use crate::class::ClassId;
 use crate::combat::HitKind;
+use crate::cornerstone::PlotView;
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::inventory::InventoryUpdate;
 use crate::mobs::{MobState, MobView};
@@ -245,26 +257,57 @@ pub enum WorldEvent {
     },
     /// Blocks changed, in position order.
     BlocksChanged(Vec<BlockChange>),
-    /// A cornerstone is placed (sent before or with its blocks).
+    /// A cornerstone is placed on a plot, its plot under construction until
+    /// [`WorldEvent::CornerstoneReady`]; its blocks follow layer by layer.
     CornerstonePlaced {
+        /// The plot's entity id.
+        plot: EntityId,
         /// Owner's account.
         owner: AccountId,
-        /// Its volume.
-        volume: Aabb,
+        /// The plot it stood on before, when the claim moved it.
+        moved_from: Option<EntityId>,
     },
-    /// A cornerstone was picked up; its blocks reverted in the accompanying
+    /// A claim's plot is ready: its owner may build.
+    CornerstoneReady {
+        /// The plot's entity id.
+        plot: EntityId,
+    },
+    /// A chunk of a ready plot's column is relit.
+    CornerstoneLit {
+        /// The plot's entity id.
+        plot: EntityId,
+        /// The chunk's index in the column, from the bottom.
+        chunk: u32,
+    },
+    /// A placed cornerstone's owner made it damageable or not: whether the owner's hits of every
+    /// damage type pass in its lot ([`crate::CornerstoneSettings::damageable`]).
+    CornerstoneDamage {
+        /// The plot's entity id.
+        plot: EntityId,
+        /// The cornerstone's owner.
+        owner: AccountId,
+        /// Whether it is damageable now.
+        damageable: bool,
+    },
+    /// A cornerstone was picked up, its plot free again; its blocks reverted in the accompanying
     /// [`WorldEvent::BlocksChanged`].
     CornerstoneRemoved {
+        /// The plot's entity id.
+        plot: EntityId,
         /// Owner's account.
         owner: AccountId,
-        /// Its volume.
-        volume: Aabb,
+        /// Whether a claim moves it (its [`WorldEvent::CornerstonePlaced`] follows).
+        part_of_move: bool,
     },
     /// A placed object is there for the recipient: just placed, there when the recipient entered
     /// ([`crate::Registry::show_objects`]), or in a map column it was just sent
     /// ([`WorldEvent::ColumnsDue`]); with the entity id it is shown with
     /// ([`ObjectView::entity`]).
     ObjectPlaced(ObjectView),
+    /// A plot is there for the recipient, as it stands: there when the recipient entered
+    /// ([`crate::Registry::show_objects`]) or in a map column it was just sent
+    /// ([`WorldEvent::ColumnsDue`]).
+    PlotShown(PlotView),
     /// A placed object went away.
     ObjectRemoved {
         /// Its id.
@@ -434,18 +477,19 @@ pub enum WorldEvent {
         /// Its health.
         health: f64,
     },
-    /// A player's hit on a mob.
+    /// A player's hit on a mob, or a minion's own death ([`crate::ability_entities`]).
     MobHit {
-        /// The mob.
+        /// The mob, or the minion.
         mob: EntityId,
-        /// The player entity that hit it.
+        /// The player entity that hit it, or the minion.
         attacker: EntityId,
         /// What hit it.
         kind: HitKind,
         /// Its health after the hit, 0 when it died.
         health_after: f64,
-        /// Whether the hit killed it; it goes away after
-        /// tuning.yaml's `combat.remove_after_death_ms` ([`WorldEvent::MobRemoved`]).
+        /// Whether the hit killed it; a mob goes away after tuning.yaml's
+        /// `combat.remove_after_death_ms` ([`WorldEvent::MobRemoved`]), a minion two ticks later
+        /// ([`WorldEvent::AbilityEntityGone`]).
         died: bool,
         /// Whether the hit made it chase the attacker (it was not chasing before).
         provoked: bool,
@@ -460,6 +504,10 @@ pub enum WorldEvent {
         /// How its `DamageReceived` names it: a strike's, or an effect's with
         /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
         form: crate::combat::HitForm,
+        /// The player whose minion `attacker` is, or whose minion's effect applied the effect that
+        /// hit, whose client shows the hit as its minion's (OBSERVED: text kind 4, 24 of 24 plant
+        /// bullets and 28 of the lasher's 32 lashes in golden C).
+        owner: Option<EntityId>,
     },
     /// A mob went away: dead, or despawned.
     MobRemoved {
@@ -497,6 +545,18 @@ pub enum WorldEvent {
         health: f64,
         /// Whether it is whole again, which ends its regeneration.
         full: bool,
+    },
+    /// A heal restored health ([`crate::effects`]: a 0x1D6 heal's add, a projectile's heal of a
+    /// friend).
+    Healed {
+        /// The entity healed.
+        target: EntityId,
+        /// Its healer: the heal's caster, else its holder.
+        healer: EntityId,
+        /// The health it restored, within the target's most.
+        amount: f64,
+        /// The target's health after it.
+        health_after: f64,
     },
     /// A player died of the hit before it, a [`WorldEvent::PlayerHurt`] that `killed` it: it is
     /// out of the fight until its respawn ([`crate::combat`]).
@@ -896,11 +956,59 @@ pub enum WorldEvent {
         /// Its spawn on the instance's clock, 0xAE f1 in the world clock's seconds once the host
         /// has turned it.
         start: Instant,
+        /// A launcher's item and the direction its Shot sent, which the others are told, unlifted
+        /// (`SetAimDirection`, FACT `FUN_14065a870`).
+        aim: Option<(u64, [f32; 3])>,
     },
     /// An ability entity came into being: an icicle, an explosion, an impact entity (a form-A
     /// spawn without fields 6 and 7, then the scale and the collision mask its spawner set;
     /// [`crate::ability_entities::AbilityEntityView`]).
     AbilityEntitySpawned(crate::ability_entities::AbilityEntityView),
+    /// A player's minion came into being, a creature its ability spawned (a form-A spawn without
+    /// fields 6 and 7; [`crate::ability_entities::MinionView`]).
+    MinionSpawned(crate::ability_entities::MinionView),
+    /// A minion's activation, at its first tick: the mobs' activation without 0x0E (OBSERVED 12
+    /// of 12 plants, golden C).
+    MinionActivated {
+        /// The minion.
+        minion: EntityId,
+    },
+    /// A turret minion took a target, or lost it: 0x56 f8 and f18, 0x76 its state (OBSERVED, the
+    /// plants of golden C).
+    MinionTargeted {
+        /// The minion.
+        minion: EntityId,
+        /// Its target; `None` for none.
+        target: Option<EntityId>,
+    },
+    /// A turret minion turned to its target: `SetRotationLocal` and 0x2E f6 (OBSERVED, 15 of
+    /// each on the plants of golden C).
+    MinionTurned {
+        /// The minion.
+        minion: EntityId,
+        /// Its facing.
+        yaw: f32,
+    },
+    /// A turret minion used the ability of its slot `slot`: `UseItemInSlot`, as a mob's (OBSERVED,
+    /// 6 of 6 plants that fired in golden C).
+    MinionUsed {
+        /// The minion.
+        minion: EntityId,
+        /// Its slot.
+        slot: u8,
+    },
+    /// What a 0x2BC its entity holds changed of its drawn size ([`crate::effects`]): 0x2E f4,
+    /// 0x0A f4's f1 and f2, 0x2A f0, each in one update (OBSERVED 56 of 56, golden C).
+    Scaled {
+        /// The entity.
+        entity: EntityId,
+        /// Its scale, 0x2E f4.
+        scale: f32,
+        /// Its capsule's radius and height, 0x0A f4 f1 and f2, when its prefab has one.
+        capsule: Option<[f32; 2]>,
+        /// Its box, 0x2A f0, when its prefab has one.
+        bounds: Option<[f32; 3]>,
+    },
     /// A bullet or an ability entity went, where it was: `WORLD_ENTITY_POSITION`
     /// (OBSERVED 220 of 220 removals, docs/research/abilities-icemage.md section 3.7).
     AbilityEntityGone {
@@ -908,6 +1016,35 @@ pub enum WorldEvent {
         entity: EntityId,
         /// Where it was.
         position: [f32; 3],
+    },
+    /// A player's craft began ([`crate::crafting`]), at the tick after its request.
+    CraftStarted {
+        /// The player entity.
+        player: EntityId,
+        /// The recipe's id, as the recipe collection spells it.
+        recipe: String,
+        /// How many items it makes.
+        count: u32,
+    },
+    /// A player's craft made items at a tick, or ended ([`crate::crafting`]): the slots those
+    /// items changed (their ingredients taken, their results given), and where it stands.
+    Crafted {
+        /// The player entity.
+        player: EntityId,
+        /// The slots its items changed; empty when it ended having made none since.
+        update: InventoryUpdate,
+        /// Where it stands.
+        progress: crate::crafting::CraftProgress,
+        /// The results the host grants, when it made items ([`crate::CraftRequest::lacks`]).
+        grants: Vec<trove_content::tables::RecipeItem>,
+    },
+    /// A player's crafting histories reset at the tick ([`crate::crafting`]): each anew, by its
+    /// reset kind.
+    CraftingReset {
+        /// The player entity.
+        player: EntityId,
+        /// The histories, empty, with their next timepoints.
+        histories: std::collections::BTreeMap<i64, crate::History>,
     },
 }
 

@@ -152,6 +152,7 @@ fn mastery_content() -> std::sync::Arc<trove_world::WorldContent> {
         recurring: vec![rank(200)],
         after_cap: vec![rank(202)],
         cap: 2,
+        ..MasteryTable::default()
     };
     std::sync::Arc::new(
         std::sync::Arc::unwrap_or_clone(troved::world::tables::placeholder())

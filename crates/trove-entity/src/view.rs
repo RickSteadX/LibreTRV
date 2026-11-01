@@ -9,7 +9,7 @@
 //! docs/research/protocol-map/entities.md sections 4 and 8). [`ObjectView`] reads one object of a
 //! nested class that no component holds, as [`crate::ObjectBuilder`] writes it: the world
 //! definition `WORLD_DATA` field 1 carries, the store's book. [`embedded`] lists the entities a
-//! value embeds.
+//! value embeds, and [`plot_lot`] reads the lot a plot's 0x92 puts it on.
 //!
 //! The reader takes what came and says what it did not expect ([`Note`]): a component the schema
 //! does not have, a section or field the class does not have and a value the field's type does
@@ -640,6 +640,34 @@ pub fn embedded(value: &Val) -> Vec<EmbeddedEntity> {
     let mut out = Vec::new();
     in_val(value, &mut out);
     out
+}
+
+/// The lot a plot's cornerstone component (0x92) puts it on, as its origin `(x, z)`, floor and
+/// facing: its `CornerstoneInfo` (s1 f0) f1 `(x, 0, z)`, f2 and f3, a number it lacks 0
+/// (OBSERVED, the official plot spawns). troved's captured plots and `trovecap cornerstone` read
+/// plots with it.
+///
+/// # Errors
+///
+/// Why `plot` gives no lot: it holds no `CornerstoneInfo`, or no origin, floor and facing in range.
+pub fn plot_lot(plot: &ComponentView<'_>) -> Result<([i32; 2], i32, u8), &'static str> {
+    let Some(Val::Obj(info)) = plot.get(1, 0) else {
+        return Err("its 0x92 holds no CornerstoneInfo");
+    };
+    let int = |num| match info.get(0, num) {
+        Some(Val::Int(value) | Val::I64(value)) => i32::try_from(*value).ok(),
+        None => Some(0),
+        Some(_) => None,
+    };
+    let origin = match info.get(0, 1) {
+        Some(Val::Ints(xyz)) => xyz.first().zip(xyz.get(2)),
+        _ => None,
+    };
+    let lot = origin.and_then(|(x, z)| {
+        let origin = [i32::try_from(*x).ok()?, i32::try_from(*z).ok()?];
+        Some((origin, int(2)?, u8::try_from(int(3)?).ok()?))
+    });
+    lot.ok_or("its 0x92 holds no lot")
 }
 
 fn in_val(value: &Val, out: &mut Vec<EmbeddedEntity>) {

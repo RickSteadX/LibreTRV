@@ -9,13 +9,13 @@
 //! knight's `shield_heal_redirect_spawner`: `Chunk` within radius 8, `Friendly`, `None`, f0 −4
 //! (FACT, the install). [`trove_content::tables::Finder`] holds those fields.
 //!
-//! `find (instance, caster, finder, now)`, which a finder's cast calls at the hand-off
-//! (`Instance::cast`), runs them so:
+//! `find (sim, caster, finder, now)`, which a finder's cast calls at the hand-off
+//! (`Instance::cast`) and a periodic spawner at each fire (`crate::effects`), runs them so:
 //!
 //! | Part | What troved does | Basis |
 //! |---|---|---|
 //! | source | [`CHUNK`]: the live mobs, the players alive and done loading, and for a player's chain the dungeon chests alive, never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); any other source finds none | FACT the source class; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, and nothing for another source |
-//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players in a PvP world and the dungeon chests alive), [`FRIENDLY`] those on its side (a player caster's: the other players outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players in a PvP world and the dungeon chests alive; a mob caster's: the players); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
+//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the dungeon chests alive), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the dungeon chests alive; a mob caster's: the players and their minions); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
 //! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order, the players in session order, then the chests by id | FACT the class names; ours the order |
 //! | count | f0; every candidate for f0 below 0 | FACT f0 (+0x68), the plan's rule for a negative one |
 //!
@@ -29,7 +29,7 @@ use trove_content::tables::Finder;
 use super::Target;
 use crate::combat::{Dice, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
 use crate::events::EntityId;
-use crate::instance::{Instance, Sim};
+use crate::instance::Sim;
 
 /// The source class that finds candidates in the finder's shape about the caster (FACT, the
 /// install: every class ability's 0x1B0).
@@ -57,18 +57,18 @@ pub const RANDOM: &str = "Random";
 /// The sort class that keeps the candidates' order (FACT, the install: the knight's).
 pub const NONE: &str = "None";
 
-/// The entities `finder` picks about `caster`, a player, a mob or an ability entity of
-/// `instance`, at `now` (module docs), in the finder's order; none for a caster the instance
-/// does not hold. A random sort rolls the instance's own dice (`Sim::dice`).
+/// The entities `finder` picks about `caster`, a player, a mob or an ability entity of `sim`'s
+/// instance, at `now` (module docs), in the finder's order; none for a caster the instance does
+/// not hold. A random sort rolls the instance's own dice (`Sim::dice`).
 pub(crate) fn find(
-    instance: &mut Instance,
+    sim: &mut Sim,
     caster: EntityId,
     finder: &Finder,
     now: Instant,
 ) -> Vec<EntityId> {
-    let mut found = candidates(&instance.sim, caster, finder, now);
+    let mut found = candidates(sim, caster, finder, now);
     match finder.sort.as_str() {
-        RANDOM => shuffle(&mut found, &mut instance.sim.dice),
+        RANDOM => shuffle(&mut found, &mut sim.dice),
         NONE | "" => {}
         other => debug!(
             sort = other,

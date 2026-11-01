@@ -51,7 +51,7 @@
 //!   modified locally.
 //! * In both modes live rows absent from staging are kept: local unlocks are never deleted.
 //! * Cornerstones are untouched unless the mode is `RemoteWins` and `include_cornerstone` is set;
-//!   then the staged cornerstone becomes a new revision and older revisions are kept.
+//!   then the staged cornerstone becomes a new revision of slot 0 and older revisions are kept.
 //!   `include_cornerstone` with `Merge` is rejected as contradictory.
 //! * Replaced or added rows get `modified_locally = 0`.
 //! * A real apply first writes a `profile_snapshots` row with the canonical JSON of the live
@@ -689,7 +689,7 @@ fn execute(
             }
             StagedRow::Cornerstone(staged) => {
                 if options.mode == ApplyMode::RemoteWins && options.include_cornerstone {
-                    let decision = match cornerstones::latest(conn, account)? {
+                    let decision = match cornerstones::latest(conn, account, Some(0))? {
                         None => Decision::Add,
                         Some(latest)
                             if latest.voxel_blob == staged.voxel_blob
@@ -703,6 +703,7 @@ fn execute(
                         let revision = cornerstones::insert_revision(
                             conn,
                             account,
+                            0,
                             &staged.voxel_blob,
                             staged.fixtures.as_ref(),
                             None,
@@ -1416,7 +1417,10 @@ mod tests {
             )
             .unwrap();
         assert!(profile::load(&store.conn, account).unwrap().is_empty());
-        assert_eq!(cornerstones::latest(&store.conn, account).unwrap(), None);
+        assert_eq!(
+            cornerstones::latest(&store.conn, account, None).unwrap(),
+            None
+        );
         let report = store
             .import()
             .apply_first(Actor::server(), account)

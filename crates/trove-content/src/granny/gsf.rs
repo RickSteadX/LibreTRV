@@ -13,8 +13,9 @@
 //!
 //! Which variant plays ([`state_cycle`], FACT, the sets' Granny state machines; their semantics as
 //! Granny's: a request of a state follows the transition `tr_onrequest` of that name from the
-//! node playing, `tr_onsubloop` leaves when the named subnode's animation ends, and a state
-//! machine entered anew starts at its `StartState` unless `UseLastActive`): a melee state is a
+//! node playing, `tr_onsubloop` leaves when the named subnode's animation ends, `tr_onloop` goes
+//! on to its end node when the node's own animation ends ([`on_loop`]), and a state machine
+//! entered anew starts at its `StartState` unless `UseLastActive`): a melee state is a
 //! state machine whose variants each go on to the next when the state is requested again
 //! (`melee_swing` to `melee_swing_1` and back, the knight; `_1` to `_4` and round, the lancer and
 //! the ninja), and whose `tr_onsubloop` transitions take it to `idle` when a variant's animation
@@ -192,18 +193,7 @@ pub struct StateCycle {
 ///
 /// [`GrannyError`] when the file is not laid out as the module docs say.
 pub fn state_cycle(file: &GrannyFile, state: &str) -> Result<Option<StateCycle>, GrannyError> {
-    let machine = file
-        .root_object()
-        .expect("StateMachine", Kind::VariantReference)?
-        .as_variant()?
-        .ok_or(GrannyError::Missing("StateMachine"))?;
-    let mut visited = 0usize;
-    let mut found = find(&machine, state, Some("Ability"), "", 0, &mut visited)?;
-    if found.is_none() {
-        visited = 0;
-        found = find(&machine, state, None, "", 0, &mut visited)?;
-    }
-    let Some(node) = found else {
+    let Some(node) = state_node(file, state)? else {
         return Ok(None);
     };
     let Some(machine) = node.field("state_machineToken")? else {
@@ -281,18 +271,7 @@ pub fn state_cycle(file: &GrannyFile, state: &str) -> Result<Option<StateCycle>,
 ///
 /// [`GrannyError`] when the file is not laid out as the module docs say.
 pub fn scaled_variants(file: &GrannyFile, state: &str) -> Result<BTreeSet<String>, GrannyError> {
-    let machine = file
-        .root_object()
-        .expect("StateMachine", Kind::VariantReference)?
-        .as_variant()?
-        .ok_or(GrannyError::Missing("StateMachine"))?;
-    let mut visited = 0usize;
-    let mut found = find(&machine, state, Some("Ability"), "", 0, &mut visited)?;
-    if found.is_none() {
-        visited = 0;
-        found = find(&machine, state, None, "", 0, &mut visited)?;
-    }
-    let Some(node) = found else {
+    let Some(node) = state_node(file, state)? else {
         return Ok(BTreeSet::new());
     };
     let variants = if node.field("state_machineToken")?.is_some() {
@@ -327,6 +306,49 @@ pub fn scaled_variants(file: &GrannyFile, state: &str) -> Result<BTreeSet<String
         }
     }
     Ok(scaled)
+}
+
+/// The node the state `state` (found as [`state_cycle`] finds it) goes on to when its animation
+/// ends: its `tr_onloop`'s end node (module docs; OBSERVED the chloromancer bulb's `spin_begin` to
+/// `spin_cycle`); `None` when it has none, and so loops.
+///
+/// # Errors
+///
+/// [`GrannyError`] when the file is not laid out as the module docs say.
+pub fn on_loop(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyError> {
+    let Some(node) = state_node(file, state)? else {
+        return Ok(None);
+    };
+    let Some((_, transition)) = transitions(&node)?
+        .into_iter()
+        .find(|(kind, _)| kind == "ContextUID_tr_onloop")
+    else {
+        return Ok(None);
+    };
+    let end = transition
+        .expect("transitionToken", Kind::Reference)?
+        .as_reference()?
+        .ok_or(GrannyError::Missing("transitionToken"))?
+        .expect("EndNode", Kind::VariantReference)?
+        .as_variant()?
+        .ok_or(GrannyError::Missing("EndNode"))?;
+    name_of(&end)
+}
+
+/// The node of the state `state` in the set's state machine: under `Ability`, else anywhere (as
+/// [`state_files`] finds it); `None` when the set lacks it.
+fn state_node<'a>(file: &'a GrannyFile, state: &str) -> Result<Option<Object<'a>>, GrannyError> {
+    let machine = file
+        .root_object()
+        .expect("StateMachine", Kind::VariantReference)?
+        .as_variant()?
+        .ok_or(GrannyError::Missing("StateMachine"))?;
+    let mut visited = 0usize;
+    if let Some(node) = find(&machine, state, Some("Ability"), "", 0, &mut visited)? {
+        return Ok(Some(node));
+    }
+    visited = 0;
+    find(&machine, state, None, "", 0, &mut visited)
 }
 
 /// A node's input edges: each one's name, the node it comes from and that node's edge index.

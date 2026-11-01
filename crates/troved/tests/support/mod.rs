@@ -396,6 +396,50 @@ impl Harness {
     }
 }
 
+/// The made-up launcher (0x222) that [`conveyance`]'s conveyance attaches.
+pub const LAUNCHER: &str = "abilities/zq/cannon";
+
+/// The placeholder content with the conveyance at `path`, an item holding 0xA0, in its catalog;
+/// its f4 attaches [`LAUNCHER`] in flight (kind 2), which fires the firefly's bullet and the engine
+/// runs.
+pub fn conveyance(path: &str) -> Arc<trove_world::WorldContent> {
+    use trove_content::tables::{AbilityUse, AbilityUses, IDENTITY_COMPONENT, ItemCatalog};
+    use trove_content::tables::{ItemDef, LAUNCHER_USE, Launcher, MOUNT_DATA_COMPONENT};
+    use trove_content::tables::{MountAccessory, UseKind, prefab_key};
+    let launcher = Launcher {
+        bullet: prefab_key(&trove_world::mobs::firefly_bullet().path),
+        cost: 0.0,
+        speed: 12.0,
+        gravity: -10.0,
+        cooldown: 0.5,
+        bone: String::new(),
+        lift: -0.25,
+        repeat: false,
+        life: None,
+        mask: Vec::new(),
+    };
+    let mount = ItemDef {
+        components: vec![IDENTITY_COMPONENT, MOUNT_DATA_COMPONENT],
+        accessories: vec![MountAccessory {
+            slot_type: 29,
+            attach_point: "AP_head".into(),
+            prefab: LAUNCHER.into(),
+            stands_for: 17,
+            kind: 2,
+        }],
+        ..ItemDef::new(path)
+    };
+    let mut content = Arc::unwrap_or_clone(troved::world::tables::placeholder());
+    let gun = AbilityUse {
+        path: prefab_key(LAUNCHER),
+        components: vec![LAUNCHER_USE],
+        kind: UseKind::Launcher(launcher),
+        ..AbilityUse::default()
+    };
+    content.abilities = AbilityUses::from_uses([gun]).with_readiness(&content.prefabs);
+    Arc::new(content.with_items(ItemCatalog::from_items(vec![mount])))
+}
+
 /// A minted placeholder ticket for a fake account.
 pub fn ticket(glyph: u64, email: &str) -> LocalTicket {
     mint_local_ticket(

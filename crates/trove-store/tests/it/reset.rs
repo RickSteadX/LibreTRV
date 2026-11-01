@@ -12,7 +12,10 @@ fn reset_snapshots_wipes_the_profile_audits_and_keeps_the_cornerstone() {
         .profile()
         .grant_class_local(account, "gunslinger")
         .unwrap();
-    store.cornerstones().save(account, &[7; 64], None).unwrap();
+    store
+        .cornerstones()
+        .save(account, 0, None, &[7; 64], None)
+        .unwrap();
     // Another account's rows stay as they are.
     let other = store
         .accounts()
@@ -30,7 +33,7 @@ fn reset_snapshots_wipes_the_profile_audits_and_keeps_the_cornerstone() {
     assert!(!before.is_empty());
     let canonical_before = store.profile().canonical_json(account).unwrap();
     let hash_before = store.profile().hash(account).unwrap();
-    let cornerstone = store.cornerstones().latest(account).unwrap().unwrap();
+    let cornerstone = store.cornerstones().latest(account, 0).unwrap().unwrap();
 
     let report = store.profile().reset(admin(), account).unwrap();
     assert_eq!(report.characters, before.characters.len() as u64);
@@ -50,7 +53,7 @@ fn reset_snapshots_wipes_the_profile_audits_and_keeps_the_cornerstone() {
     assert!(store.profile().load(account).unwrap().is_empty());
     assert!(store.profile().owned_classes(account).unwrap().is_empty());
     assert_eq!(
-        store.cornerstones().latest(account).unwrap().unwrap(),
+        store.cornerstones().latest(account, 0).unwrap().unwrap(),
         cornerstone
     );
     assert_eq!(import_state(&mut store, account), ImportState::Imported);

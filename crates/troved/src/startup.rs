@@ -523,8 +523,9 @@ fn base_stats_source(config: &Config) -> String {
 
 /// Step 5: the hub entry of the file `shared` as troved serves it ([`HubEntry`]), with the
 /// players troved builds from the install's class and skin files and the world `content`'s
-/// attacks and player scale, a new player owning `world.starter_class` only. Nothing of a captured profile
-/// reaches a player, so no listen address is refused.
+/// attacks, player scale and the recipes every player knows, a new player owning
+/// `world.starter_class` only. Nothing of a captured profile reaches a player, so no listen
+/// address is refused.
 ///
 /// # Errors
 ///

@@ -120,6 +120,18 @@ pub fn product_name(stem: &str) -> String {
         .map_or_else(|| stem.to_ascii_uppercase(), |(_, name)| (*name).to_owned())
 }
 
+/// The class file stem of the class product `grant` names, as a claim's grants name it
+/// (`PLAYERCLASS_ICESAGE`: `icemage`; the install's `crafting_class_*` claims); `None` for any
+/// other grant.
+#[must_use]
+pub fn class_of_grant(grant: &str) -> Option<&'static str> {
+    let name = grant.strip_prefix(PRODUCT_PREFIX)?;
+    classes::CLASS_NUMBERS
+        .iter()
+        .map(|(_, stem)| *stem)
+        .find(|stem| product_name(stem) == name)
+}
+
 /// The name of the image of the class of file stem `stem`: the name [`IMAGE_NAMES`] gives, else
 /// the stem.
 #[must_use]

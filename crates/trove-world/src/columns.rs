@@ -39,6 +39,7 @@
 //! solid. troved's columns of captured messages still build on it; both go once the owner's check
 //! O7 has shown the model on the real client (docs/refactor.md, decision 2 and step 4.4).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -47,6 +48,7 @@ use trove_content::kiwi::{self, Anchor, Cell, ChunkCells, KiwiChunk, KiwiColumn}
 use trove_content::tables::PlacementMaterial;
 
 use crate::adventure::AdventureGround;
+use crate::adventure::lots::{LOT_BASE, LOT_DEPTH};
 use crate::block::{Block, BlockCatalog, BlockId};
 use crate::error::WorldError;
 use crate::geom::{BlockPos, Position};
@@ -61,7 +63,7 @@ pub const COLUMN_EDGE: i32 = kiwi::CHUNK_EDGE as i32;
 pub const COLUMN_HEIGHT: i32 = kiwi::COLUMN_HEIGHT as i32;
 
 /// Cells of one map column.
-const COLUMN_CELLS: usize = (COLUMN_EDGE * COLUMN_EDGE * COLUMN_HEIGHT) as usize;
+pub(crate) const COLUMN_CELLS: usize = (COLUMN_EDGE * COLUMN_EDGE * COLUMN_HEIGHT) as usize;
 
 /// Chunks of one map column, bottom first.
 const CHUNKS: usize = kiwi::COLUMN_CHUNKS;
@@ -107,6 +109,12 @@ pub fn marked_cell(cell: Cell) -> Cell {
 /// The block kind of the hub's plaza: hardness 500, above the block tool's power of 300 (FACT,
 /// mining.md section 2.1).
 pub const HARD_PLAZA_KIND: u16 = 23;
+
+/// Whether the client damages a cell no tool can: wire bit 30 in its data word or the plaza's
+/// kind 23 (FACT, docs/research/protocol-map/mining.md section 2.2).
+pub(crate) fn is_protected_cell(cell: Cell) -> bool {
+    cell.kind == HARD_PLAZA_KIND || cell.data & PROTECTED_CELL_BIT != 0
+}
 
 /// What the open variant makes of [`HARD_PLAZA_KIND`]: the player colour block, hardness 200
 /// (FACT, mining.md section 2.1); it takes its colour from data bits 0 to 23, as kind 23 does.
@@ -203,6 +211,25 @@ pub fn column_index(x: usize, y: usize, z: usize) -> Option<u32> {
     (x < edge && z < edge && y < kiwi::COLUMN_HEIGHT)
         .then(|| u32::try_from((y * edge + z) * edge + x).ok())
         .flatten()
+}
+
+/// The index in the map column at `origin` of the cell at `pos` ([`column_index`]), `None` outside
+/// the column.
+pub(crate) fn index_in_column(origin: [i32; 2], pos: BlockPos) -> Option<u32> {
+    let [x, y, z] = pos.to_i64();
+    column_index(
+        usize::try_from(x - i64::from(origin[0])).ok()?,
+        usize::try_from(y).ok()?,
+        usize::try_from(z - i64::from(origin[1])).ok()?,
+    )
+}
+
+/// The cell of the map column at `origin` at the index `index` ([`index_in_column`]).
+pub(crate) fn pos_in_column(origin: [i32; 2], index: u32) -> BlockPos {
+    let edge = COLUMN_EDGE as u32;
+    // x and z under 16, y under 2^24: each fits an i32.
+    let [x, y, z] = [index % edge, index / (edge * edge), index / edge % edge].map(|v| v as i32);
+    BlockPos::new(origin[0] + x, y, origin[1] + z)
 }
 
 /// One cell a captured column's field 3 sets: in chunk `chunk` (its override struct's place in
@@ -670,6 +697,41 @@ impl ColumnData {
         match self.cells.get(y / edge)? {
             Some(chunk) => Some(chunk.get(index)),
             None => Some(AIR_CELL),
+        }
+    }
+
+    /// Makes the column an empty lot with its floor at height `floor`: the cornerstone base
+    /// ([`LOT_BASE`]) in the [`LOT_DEPTH`] cells under the floor and [`AIR_CELL`] from the floor
+    /// up, as every free lot of the goldens holds it; a chunk keeps its fixed part, as for baked
+    /// cells ([`ColumnData::to_kiwi`]).
+    fn empty_lot(&mut self, floor: i32) {
+        let edge = kiwi::CHUNK_EDGE;
+        let base = floor - LOT_DEPTH;
+        for (k, chunk) in self.cells.iter_mut().enumerate() {
+            let low = (k * edge) as i32;
+            if low + edge as i32 <= base {
+                continue;
+            }
+            let mut cells = match chunk {
+                Some(stored) => stored.unpack(),
+                None if low >= floor => continue,
+                None => ChunkCells::filled(AIR_CELL),
+            };
+            for y in 0..edge {
+                let height = low + y as i32;
+                if height < base {
+                    continue;
+                }
+                let cell = if height < floor { LOT_BASE } else { AIR_CELL };
+                for z in 0..edge {
+                    for x in 0..edge {
+                        if let Some(index) = ChunkCells::index(x, y, z) {
+                            cells.set(index, cell);
+                        }
+                    }
+                }
+            }
+            *chunk = Some(ChunkStore::pack(&cells));
         }
     }
 
@@ -1338,6 +1400,28 @@ impl ColumnSet {
         (added, left_out)
     }
 
+    /// Clears the captured lots (troved: the hub's, `crate::cornerstone`): every column whose
+    /// owner is not `keep` loses it, its field 5 as captured, so that a captured plot's id names
+    /// nothing of troved's (the world's own plots give their columns their ids, `crate::Instance`),
+    /// and each column of `lots`, by origin and floor, becomes an empty lot
+    /// (`ColumnData::empty_lot`), whatever a cornerstone standing at the capture or since left
+    /// in it. Returns how many columns lost their owner.
+    pub fn clear_lots(&mut self, keep: u64, lots: &[([i32; 2], i32)]) -> usize {
+        let mut released = 0;
+        for column in self.columns.values_mut() {
+            if column.owner.is_some_and(|owner| owner != keep) {
+                Arc::make_mut(column).owner = None;
+                released += 1;
+            }
+        }
+        for &(origin, floor) in lots {
+            if let Some(column) = self.columns.get_mut(&origin) {
+                Arc::make_mut(column).empty_lot(floor);
+            }
+        }
+        released
+    }
+
     /// The origins of the entry's columns, sorted. With generated ground
     /// ([`ColumnSet::with_plaza`]) they include the entry's origins outside the plaza and those
     /// it sends without a column.
@@ -1555,9 +1639,10 @@ pub(crate) fn fnv(hash: &mut u64, bytes: &[u8]) {
 /// The FNV-1a offset basis.
 pub(crate) const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
 
-/// Most bytes of encoded columns a terrain keeps ([`ColumnTerrain::encode_column`]); ours: some
-/// thousands of columns of 2 to 20 KB, every column of the 2026-10-21 hub capture in both
-/// variants (OBSERVED sizes, docs/research/s9-map-columns.md section 1).
+/// Most bytes of encoded columns a terrain keeps ([`ColumnTerrain::encode_column`]), with the
+/// cells baked into them; ours: some thousands of columns of 2 to 20 KB, every column of the
+/// 2026-10-21 hub capture in both variants (OBSERVED sizes, docs/research/s9-map-columns.md
+/// section 1).
 pub const ENCODED_COLUMNS_BYTES: usize = 64 << 20;
 
 /// The memo of encoded columns: one per origin, variant and whether edits are baked in, kept
@@ -1596,6 +1681,13 @@ struct MemoEntry {
     used: u64,
 }
 
+impl MemoEntry {
+    /// What it counts against the memo's budget: its blob and its baked cells.
+    fn bytes(&self) -> usize {
+        self.blob.len() + self.baked.len() * std::mem::size_of::<(u32, Cell)>()
+    }
+}
+
 impl Memo {
     fn get(&mut self, key: &MemoKey, baked: &[(u32, Cell)]) -> Option<Arc<[u8]>> {
         self.clock += 1;
@@ -1615,9 +1707,9 @@ impl Memo {
             blob: Arc::clone(blob),
             used: self.clock,
         };
-        self.bytes += entry.blob.len();
+        self.bytes += entry.bytes();
         if let Some(old) = self.entries.insert(key, entry) {
-            self.bytes -= old.blob.len();
+            self.bytes -= old.bytes();
         }
         while self.bytes > self.budget && self.entries.len() > 1 {
             let Some(oldest) = self
@@ -1630,7 +1722,7 @@ impl Memo {
                 break;
             };
             if let Some(old) = self.entries.remove(&oldest) {
-                self.bytes -= old.blob.len();
+                self.bytes -= old.bytes();
             }
         }
     }
@@ -1889,6 +1981,22 @@ impl ColumnTerrain {
         Some(if opens { open_cell(cell) } else { cell })
     }
 
+    /// The column at `origin` as the model holds it, its cells [`ColumnTerrain::cell_at`]'s: the
+    /// set's or the flat one, else made of the generated ground. `None` for the older form.
+    pub(crate) fn column_data(
+        &self,
+        origin: [i32; 2],
+    ) -> Option<Result<Cow<'_, ColumnData>, WorldError>> {
+        let Source::Cells(set) = &self.inner.source else {
+            return None;
+        };
+        Some(match set.spot(origin) {
+            Spot::Column(data) => Ok(Cow::Borrowed(&**data)),
+            Spot::Generated(generator) => generator.column(origin).map(Cow::Owned),
+            Spot::Adventure(ground) => ground.column(origin).map(Cow::Owned),
+        })
+    }
+
     /// The map column at `origin` as the client is sent it: its cells opened when `open` and the
     /// cells of `baked` (column index and cell, sorted by index: the world's edits there) over
     /// them ([`ColumnData::to_kiwi`]), with its owner, field 4, and field 5 as captured, or in the
@@ -2059,6 +2167,10 @@ impl TerrainGenerator for ColumnTerrain {
 
     fn spawn(&self) -> Position {
         self.inner.spawn
+    }
+
+    fn ground(&self) -> Block {
+        Block::Palette(self.inner.ground)
     }
 
     fn columns(&self) -> Option<&ColumnTerrain> {

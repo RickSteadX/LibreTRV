@@ -470,6 +470,9 @@ fn an_effects_hit_sends_the_effect_form_and_the_hit_window() {
             Param::Int(1)
         ]
     );
+    // One cast by no one names its holder (OBSERVED S1, a bloom's death).
+    let (_, _, _, params) = event(&effect_damage_received(MOB, 0, true, 1));
+    assert_eq!(params[1..3], [Param::Int64(0), Param::Int64(MOB as i64)]);
     let (name, actor, component, params) = event(&set_hit_invincibility(MOB));
     assert_eq!(
         (name.as_str(), actor, component),
@@ -512,11 +515,13 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         position: [70.25, 90.5, -12.0],
         yaw: Some(1.5),
         world_time: Some(2000.5),
+        velocity: Some([0.75, 3.25, -2.0]),
         model: Some(Model {
             blueprint: "zq_made_up_weapon.blueprint",
             scale: 0.25,
         }),
         caster: OWN,
+        team: None,
         parent: None,
         stats: Some(InheritedStats::All(&stats)),
         effects: &[],
@@ -552,10 +557,14 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         assert_eq!(component.notes(), expected, "{:#x}", component.wire());
     }
     let component = |wire| view.component(wire).unwrap();
-    assert_eq!(component(wires::TRANSFORM).fields(0), [0, 6]);
+    assert_eq!(component(wires::TRANSFORM).fields(0), [0, 1, 6]);
     assert_eq!(
         component(wires::TRANSFORM).get(0, 0),
         Some(Val::Floats(vec![70.25, 90.5, -12.0]))
+    );
+    assert_eq!(
+        component(wires::TRANSFORM).get(0, 1),
+        Some(Val::Floats(vec![0.75, 3.25, -2.0]))
     );
     assert_eq!(component(wires::PROJECTILE).fields(0), [1]);
     assert_eq!(
@@ -618,8 +627,10 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
         position: [70.0, 85.0, -12.0],
         yaw: None,
         world_time: None,
+        velocity: None,
         model: None,
         caster: OWN,
+        team: None,
         parent: Some(MOB),
         stats: Some(InheritedStats::Some(&[(1, 30.0), (7, 0.5)])),
         effects: &[],
@@ -637,6 +648,19 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
     let team = view.component(wires::TEAM).unwrap();
     assert_eq!(team.fields(0), [0, 2]);
     assert_eq!(team.get(0, 2), Some(Val::I64(MOB as i64)));
+    // One of a team its prefab does not hold names it in f1 (Mini Bloom's seed, S1).
+    let seed = AbilityEntitySpawn {
+        team: Some(PLAYER_TEAM),
+        parent: Some(OWN),
+        ..explosion
+    };
+    let (_, _, run) = spawn_parts(&ability_entity_spawn(&seed).unwrap()[0]);
+    let view = UpdateView::parse(&run).unwrap();
+    let team = view.component(wires::TEAM).unwrap();
+    assert_eq!(team.notes(), []);
+    let own = Some(Val::I64(OWN as i64));
+    let fields = (team.get(0, 0), team.get(0, 1), team.get(0, 2));
+    assert_eq!(fields, (own.clone(), Some(Val::I64(PLAYER_TEAM)), own));
     // The stats named, in place in the 47.
     let stats = view.component(wires::STATS).unwrap();
     assert_eq!(stats.notes(), []);

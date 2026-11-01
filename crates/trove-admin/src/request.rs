@@ -77,7 +77,7 @@ pub const MASTERY_GRANT_MAX: u32 = 100_000_000;
 pub const MASTERY_LEVEL_MAX: u32 = 1_000;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 51] = [
+pub const METHODS: [&str; 52] = [
     "status",
     "account.list",
     "account.allow",
@@ -129,6 +129,7 @@ pub const METHODS: [&str; 51] = [
     "mob.spawn",
     "mob.despawn",
     "player.where",
+    "cornerstone.import",
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
@@ -346,8 +347,9 @@ pub enum Request {
     AccountPrivilege(AccountPrivilegeParams),
     /// `collection.grant`: give an account back collectables an admin took away: one by its
     /// prefab, or every one of a kind; a player in a world sees its collections, bar and power
-    /// rank change at once, an account in no world finds it at its next login. Returns a
-    /// [`CollectionReport`](crate::results::CollectionReport).
+    /// rank change at once, an account in no world finds it at its next login. Of kind recipe it
+    /// unlocks recipes, and `collection.remove` locks them again, a recipe every player knows
+    /// refused. Returns a [`CollectionReport`](crate::results::CollectionReport).
     #[serde(rename = "collection.grant")]
     CollectionGrant(CollectionParams),
     /// `collection.remove`: take collectables away from an account, as `collection.grant`
@@ -386,6 +388,27 @@ pub enum Request {
     /// tells it; returns [`PlayerWhereabouts`](crate::results::PlayerWhereabouts).
     #[serde(rename = "player.where")]
     PlayerWhere(AccountParams),
+    /// `cornerstone.import`: troved reads the text of a `troveps-cornerstone/1` file (`trovecap
+    /// cornerstone`) and saves it as a new revision of an account's cornerstone slot, which the
+    /// slot's next claim raises; refused while that slot's cornerstone stands in a world. Returns
+    /// a [`CornerstoneImported`](crate::results::CornerstoneImported).
+    #[serde(rename = "cornerstone.import")]
+    CornerstoneImport(CornerstoneImportParams),
+}
+
+/// Parameters of `cornerstone.import`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CornerstoneImportParams {
+    /// The account whose slot takes the build.
+    pub account: AccountRef,
+    /// The file's name, for the audit.
+    pub name: String,
+    /// The file's text: the caller reads the file, so troved never opens a path it is sent.
+    pub text: String,
+    /// The slot, 0 to 3; the account's selected slot without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u8>,
 }
 
 /// Parameters of `mob.spawn`.
@@ -820,10 +843,12 @@ pub enum PrivilegeName {
 pub struct CollectionParams {
     /// The account whose collections change.
     pub account: AccountRef,
-    /// The collectable, by its prefab path (`collections/mount/...`).
+    /// The collectable, by its prefab path (`collections/mount/...`, or `recipes/<id>` for a
+    /// recipe).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefab: Option<PrefabPath>,
-    /// The kind: every collectable of it without `prefab`.
+    /// The kind: every collectable of it without `prefab` (for recipes, every one that needs
+    /// unlocking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<CollectionKindName>,
 }
@@ -1356,6 +1381,7 @@ impl Request {
             Self::MobSpawn(_) => "mob.spawn",
             Self::MobDespawn(_) => "mob.despawn",
             Self::PlayerWhere(_) => "player.where",
+            Self::CornerstoneImport(_) => "cornerstone.import",
         }
     }
 
@@ -1414,7 +1440,8 @@ impl Request {
             | Self::CollectionGrant(_)
             | Self::CollectionRemove(_)
             | Self::MobSpawn(_)
-            | Self::MobDespawn(_) => true,
+            | Self::MobDespawn(_)
+            | Self::CornerstoneImport(_) => true,
         }
     }
 
@@ -1426,7 +1453,8 @@ impl Request {
     /// levels and tiers keep to theirs ([`GRANT_MAX`], [`RARITY_MAX`], [`GEAR_LEVEL_MAX`],
     /// [`GEM_TIER_MAX`], [`GEM_LEVEL_MAX`]), as do the experience and level of `xp.grant` and
     /// `level.set` ([`XP_GRANT_MAX`], [`CLASS_LEVEL_MAX`]) and of `mastery.grant` and
-    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]).
+    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]), and `cornerstone.import` takes
+    /// a slot of 0 to 3 and a file name of short printable text.
     ///
     /// # Errors
     ///
@@ -1446,6 +1474,10 @@ impl Request {
             Self::WorldPlaceObject(params) if params.rotation.is_some_and(|r| r > 3) => {
                 Err(InvalidValue::new("rotation must be 0 to 3 quarter turns"))
             }
+            Self::CornerstoneImport(params) if params.slot.is_some_and(|slot| slot > 3) => {
+                Err(InvalidValue::new("slot must be 0 to 3"))
+            }
+            Self::CornerstoneImport(params) => check_free_text("name", &params.name),
             Self::WorldDungeonPlace(params)
                 if params.kit.is_empty()
                     || params.kit.len() > KIT_NAME_MAX
@@ -2070,6 +2102,17 @@ mod tests {
                 Request::PlayerWhere(account(3)),
                 json!({"method": "player.where", "params": {"account": 3}}),
             ),
+            (
+                Request::CornerstoneImport(CornerstoneImportParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    name: "zq.cornerstone.jsonl".to_owned(),
+                    text: "{}\n".to_owned(),
+                    slot: Some(2),
+                }),
+                json!({"method": "cornerstone.import",
+                       "params": {"account": 3, "name": "zq.cornerstone.jsonl", "text": "{}\n",
+                                  "slot": 2}}),
+            ),
         ]
     }
 
@@ -2252,6 +2295,7 @@ mod tests {
             "account.privilege",
             "mob.spawn",
             "mob.despawn",
+            "cornerstone.import",
         ]
         .into_iter()
         .collect();
@@ -2349,6 +2393,19 @@ mod tests {
         };
         assert!(place("faesanctuary").is_ok() && place("lair").is_ok());
         assert!(place("").is_err() && place("../x").is_err() && place(&"k".repeat(65)).is_err());
+        // A cornerstone import names a slot of 0 to 3 and its file by printable text.
+        let import = |name: &str, slot| {
+            Request::CornerstoneImport(CornerstoneImportParams {
+                account: AccountRef::Id(AccountId(1)),
+                name: name.into(),
+                text: String::new(),
+                slot,
+            })
+            .validate()
+        };
+        assert!(import("hut.jsonl", Some(3)).is_ok() && import("hut.jsonl", None).is_ok());
+        assert!(import("hut.jsonl", Some(4)).is_err() && import("", None).is_err());
+        assert!(import("hut\n.jsonl", None).is_err());
         assert!(xp(1).is_ok() && xp(XP_GRANT_MAX).is_ok());
         assert!(level(1).is_ok() && level(CLASS_LEVEL_MAX).is_ok());
         for refused in [

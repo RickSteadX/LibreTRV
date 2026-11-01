@@ -1,4 +1,4 @@
-//! The target's side of every hit, and the effects' hits (docs/abilities-plan.md step 5;
+//! The target's side of every hit and heal, and the effects' hits (docs/abilities-plan.md step 5;
 //! [`crate::combat`]).
 //!
 //! [`Sim::land`] lands one hit on anything with vitals, a mob, a player or a dungeon chest, and
@@ -14,7 +14,8 @@
 //! its fixed loss instead, with no dice and no shields. The shields a landing used up go after the
 //! hit, with their removals. A hit its dealer deals nothing of (type 4 without a class), or on a
 //! target with no vitals (an ability entity), lands nothing: `land` answers `None`, and neither its
-//! f16 nor a spawn follows.
+//! f16 nor a spawn follows. Nor does one on a minion, but an effect's cast by no one, its own
+//! death's ([`Sim::minion_hurt`]).
 //!
 //! A mob lives while its health is above 0, and every player present is told of each landing on
 //! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 kills it, or
@@ -38,21 +39,27 @@
 //! not read), also when the hit took nothing, as a hit's ([`crate::effects::Via::Hit`], no
 //! source). What that leads to comes with the landing ([`Landed`]): its events, the damage over
 //! time's hits, landed after it, and the spawns for `Instance::run_spawns`.
+//!
+//! A heal ([`Sim::heal`]) raises anything with vitals that lives by its `HealingParameters`, up to
+//! its most (FACT `FUN_140765970`, role 0 only); its callers put its effects on first. The target's
+//! triggers hear each heal, and the dealer's each landing that took health ([`Heard`]).
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use tracing::debug;
-use trove_content::tables::DamageInfo;
+use trove_content::tables::{DamageInfo, HealingParameters};
 
 use super::{Death, Health, Sim};
-use crate::ability_entities::root_of;
+use crate::ability_entities::{DEATH_LINGER, root_of};
 use crate::class::ClassId;
 use crate::combat::{
     CombatStats, Dice, HitForm, HitKind, PreferredType, class_preferred, damage_dealt, damage_taken,
 };
 use crate::content::WorldContent;
-use crate::effects::{EFFECT_HIT_FLAG, EffectHit, Incoming, MAX_EFFECT_HITS, SpawnRequest, Via};
+use crate::effects::{
+    EFFECT_HIT_FLAG, EffectHit, Heard, Incoming, MAX_EFFECT_HITS, NO_CASTER, SpawnRequest, Via,
+};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::mobs::base_stats;
 
@@ -96,9 +103,27 @@ pub(crate) struct Dealer {
     pub(crate) preferred: PreferredType,
     /// Which rules its hits follow.
     pub(crate) path: HitPath,
+    /// The ability entity whose hit it is, whose prefab tags are the hit's ([`Heard::Dealt`]): a
+    /// bullet, or the minion whose effect applied the effect that hits.
+    pub(crate) by: Option<EntityId>,
 }
 
 impl Dealer {
+    /// No one, the dealer of an effect's hit cast by no one on a minion ([`Sim::minion_hurt`]),
+    /// with a mob's base stats and no class (ours).
+    fn nobody() -> Self {
+        Self {
+            entity: NO_CASTER,
+            session: None,
+            stats: base_stats(),
+            at: None,
+            kind: HitKind::Mob,
+            preferred: PreferredType::Classless,
+            path: HitPath::Engine,
+            by: None,
+        }
+    }
+
     /// `info` as this dealer deals it (module docs), which [`Sim::land`] asks: on the engine's
     /// path damage type 4 resolved to its class's ([`class_preferred`]), `None` for a type-4 hit
     /// without a class, which lands nothing at all; on today's, `info` as it is.
@@ -153,9 +178,9 @@ const PLAYER_LEAST: f64 = 1.0;
 
 /// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
 /// above 0. `now` is written only here: a birth sets it (`full`, `arriving`, `fixed`), a hit lowers
-/// it, the three death tails (`Sim::mob_dies`, `Sim::wound`, `Sim::prop_hit`) write 0, a knockout
-/// and a respawn make it the most, `heal` and `regen` raise it and `follow` clamps it. `max` is
-/// written by the birth, `follow` and the respawn alone.
+/// it, the four death tails (`Sim::mob_dies`, `Sim::wound`, `Sim::prop_hit`, `Sim::minion_hurt`)
+/// write 0, a knockout and a respawn make it the most, `heal`, `restore` and `regen` raise it and
+/// `follow` clamps it. `max` is written by the birth, `follow` and the respawn alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vitals {
     now: f64,
@@ -173,6 +198,16 @@ impl Vitals {
             max,
             per_hit: None,
         }
+    }
+
+    /// At `now` of `max`, a minion's at its birth (`crate::ability_entities`); `None` for a `now`
+    /// or a `max` not above 0, or a `now` above `max`.
+    pub(crate) fn born(now: f64, max: f64) -> Option<Self> {
+        (now > 0.0 && now <= max).then_some(Self {
+            now,
+            max,
+            per_hit: None,
+        })
     }
 
     /// Whole at `max`, each hit taking `per_hit`: a dungeon chest's, `max` its whole hits.
@@ -241,6 +276,15 @@ impl Vitals {
             self.now = left;
             left
         })
+    }
+
+    /// Raises `now` by `amount` up to its most, only while it lives: a heal. What it gained.
+    pub(crate) fn restore(&mut self, amount: f64) -> f64 {
+        let before = self.now;
+        if self.alive() && amount > 0.0 {
+            self.now = (self.now + amount).min(self.max);
+        }
+        self.now - before
     }
 
     /// Whole again: its most, when it lives and was below it.
@@ -379,6 +423,7 @@ impl Sim {
                 kind: if by.is_some() { HitKind::Shot } else { own },
                 preferred,
                 path: HitPath::Engine,
+                by,
             });
         }
         let by = by?;
@@ -395,6 +440,7 @@ impl Sim {
             kind: HitKind::Shot,
             preferred,
             path: HitPath::Engine,
+            by: Some(by),
         })
     }
 
@@ -419,8 +465,9 @@ impl Sim {
     /// `hit` on `target` at `now`, its rolls from `rolls` (module docs). It lands on anything with
     /// vitals: a chest takes its fixed loss ([`Sim::prop_hit`]), else a mob by its id or a player
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
-    /// player's chain dealt, though both answer `Some`. `None` for a target with no vitals, or for
-    /// a hit its dealer deals nothing of; either lands nothing, f16 and spawns included.
+    /// player's chain dealt, though both answer `Some`. `None` for a target with no vitals, a
+    /// minion but for a hit dealt by no one, or a hit its dealer deals nothing of; each lands
+    /// nothing, f16 and spawns included.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -440,9 +487,15 @@ impl Sim {
             landing.events = self.prop_hit(target, dealer, loss, now);
             return Some(landing);
         }
-        // A mob first, as the engine's hits always asked (`None` below means a mob); else a player
-        // by its session.
-        let player = if self.ents.brain.contains_key(&target) {
+        // A minion takes nothing (OBSERVED, `crate::ability_entities`), its f16 neither, but a
+        // hit dealt by no one, its own death's.
+        let minion = self.ents.minion.contains_key(&target);
+        if minion && dealer.entity != NO_CASTER {
+            return None;
+        }
+        // A mob or a minion first, as the engine's hits always asked (`None` below means one);
+        // else a player by its session.
+        let player = if self.ents.brain.contains_key(&target) || minion {
             None
         } else {
             Some(*self.ents.session.get(&target)?)
@@ -485,8 +538,14 @@ impl Sim {
             let amount = shielded.amount as f64;
             let ended = match player {
                 Some(session) => self.player_hurt(session, &struck, amount, &mut landing),
+                None if minion => self.minion_hurt(&struck, amount, &mut landing),
                 None => self.mob_hurt(&struck, amount, &mut landing),
             };
+            let dealt = Heard::Dealt {
+                victim: target,
+                by: dealer.by,
+            };
+            self.hear(dealer.entity, dealt);
             if ended {
                 break;
             }
@@ -537,6 +596,12 @@ impl Sim {
     /// and chases the dealer, or dies ([`Sim::mob_dies`]). Whether the hit ends there.
     fn mob_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
+        // A minion's hit, or its effect's, names its owner and provokes nobody (ours: the official
+        // mobs aggro a plant and swing at it for nothing, OBSERVED, which is left out).
+        let minion =
+            |entity: Option<EntityId>| entity.is_some_and(|e| self.ents.minion.contains_key(&e));
+        let owner = (minion(Some(dealer.entity)) || minion(dealer.by))
+            .then(|| root_of(&self.ents, dealer.entity));
         let Some(mind) = self.ents.brain.get_mut(&target) else {
             return true;
         };
@@ -545,7 +610,11 @@ impl Sim {
             return true;
         };
         let (health_after, died, provoked) = match vitals.lower(amount, MOB_LEAST) {
-            Some(left) => (left, false, mind.ai.provoke(dealer.entity, now)),
+            Some(left) => (
+                left,
+                false,
+                owner.is_none() && mind.ai.provoke(dealer.entity, now),
+            ),
             None => {
                 out.kills += self.mob_dies(target, now);
                 (0.0, true, false)
@@ -569,6 +638,7 @@ impl Sim {
             yaw: mind.ai.yaw(),
             stopped,
             form: struck.hit.form,
+            owner,
         };
         // A provoking hit takes the walking slow off its sheet (crate::mobs::sheet).
         mind.sheet.follow(&mut event);
@@ -578,6 +648,40 @@ impl Sim {
             .map(|&to| Outgoing::new(to, event.clone()));
         out.events.extend(told);
         died
+    }
+
+    /// A landing of `amount` of `struck` on its minion, those who see it told: it loses health,
+    /// or at 0 dies with a mob's death tail, unprovoked, and goes at the first tick past
+    /// [`DEATH_LINGER`] on (OBSERVED S1: the bloom's removal 0.08 s after its death). Whether the
+    /// hit ends there.
+    fn minion_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
+        let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
+        let Some(vitals) = self.ents.vitals.get_mut(&target) else {
+            return true;
+        };
+        let left = vitals.lower(amount, MOB_LEAST);
+        if left.is_none() {
+            vitals.now = 0.0;
+            let gone = now + DEATH_LINGER;
+            let removal = self.ents.removal.entry(target).or_insert(gone);
+            *removal = (*removal).min(gone);
+        }
+        let event = WorldEvent::MobHit {
+            mob: target,
+            attacker: dealer.entity,
+            kind: dealer.kind,
+            health_after: left.unwrap_or(0.0),
+            died: left.is_none(),
+            provoked: false,
+            amount,
+            critical: struck.critical,
+            yaw: self.yaw(target).unwrap_or(0.0),
+            stopped: None,
+            form: struck.hit.form,
+            owner: None,
+        };
+        out.events.extend(self.to_viewers(target, &event));
+        left.is_none()
     }
 
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
@@ -726,6 +830,64 @@ impl Sim {
         })
     }
 
+    /// `heal` by `healer` on `target` at `now` (module docs): f1 of the target's most and f7
+    /// restored up to the most, those who see the target told when it restored any
+    /// ([`Sim::to_viewers`]); on a player f3
+    /// of its most energy and f2 too, as a whole number (ours: the restore `FUN_1408c05b0` was not
+    /// read), the player told. Its effects are its caller's to put on, before it.
+    pub(crate) fn heal(
+        &mut self,
+        target: EntityId,
+        healer: EntityId,
+        heal: &HealingParameters,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        if let Some(vitals) = self.ents.vitals.get_mut(&target) {
+            #[allow(clippy::cast_precision_loss)]
+            let amount = f64::from(heal.health_share) * vitals.max + heal.health as f64;
+            let before = vitals.now();
+            let gained = vitals.restore(amount);
+            let (after, max) = (vitals.now(), vitals.max);
+            if gained > 0.0 {
+                let healed = WorldEvent::Healed {
+                    target,
+                    healer,
+                    amount: gained,
+                    health_after: after,
+                };
+                events.extend(self.to_viewers(target, &healed));
+                events.extend(self.rescale(target));
+            }
+            let healed = Heard::Healed {
+                healer,
+                before,
+                after,
+                max,
+            };
+            self.hear(target, healed);
+        }
+        let restores_energy = heal.energy_share != 0.0 || heal.energy != 0;
+        if let Some(&session) = self.ents.session.get(&target).filter(|_| restores_energy)
+            && let Some(player) = self.players.get_mut(&session)
+            && player.death.is_none()
+        {
+            let stats = player.energy_stats();
+            let energy = player.energy(now);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            let value =
+                (energy.value() + heal.energy_share * stats.max + heal.energy as f32) as i32;
+            if let Some(energy) = energy.set(value, stats) {
+                let set = WorldEvent::EnergySet {
+                    player: target,
+                    energy,
+                };
+                events.push(Outgoing::new(session, set));
+            }
+        }
+        events
+    }
+
     /// Lands every effect hit waiting in the store at `now`, in order, those their landings queue
     /// after them, at most [`MAX_EFFECT_HITS`] (module docs): what the players are told and the
     /// spawns their f16 asked for.
@@ -760,16 +922,28 @@ impl Sim {
         let Some(params) = hit.params(&content) else {
             return landed;
         };
-        let Some(dealer) = self.dealer_of(hit.caster, None, now) else {
+        // One cast by no one is dealt by no one on a minion alone (`Sim::land`).
+        let minion = self.ents.minion.contains_key(&hit.holder);
+        let nobody = (hit.caster == NO_CASTER && minion).then(Dealer::nobody);
+        let Some(mut dealer) = self.dealer_of(hit.caster, None, now).or(nobody) else {
             debug!(effect = %hit.effect, part = ?hit.part, "an effect's hit without its caster; skipped");
             return landed;
         };
+        // One whose effect a minion's effect applied, the lasher's aura's, is the minion's (ours).
+        let parent = self
+            .effects
+            .get(hit.effect)
+            .and_then(|effect| effect.parent);
+        dealer.by = parent
+            .and_then(|parent| self.effects.get(parent))
+            .map(|parent| parent.holder)
+            .filter(|holder| self.ents.minion.contains_key(holder));
         // The effect path (`FUN_1406699a0`): flags | 1, the attacker in +0x38 on its own holder
         // alone.
         let mut info = params.hit;
         info.flags |= EFFECT_HIT_FLAG;
         let form = HitForm::Effect {
-            names_attacker: hit.caster == hit.holder,
+            names_holder: hit.caster == hit.holder || hit.caster == NO_CASTER,
             flags: info.flags,
         };
         let blow = Hit {

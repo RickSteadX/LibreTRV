@@ -13,7 +13,9 @@ use crate::instance::Sim;
 
 impl KindState {
     /// The state of an effect of kind `detail` added at `start`: a damage over time's first tick
-    /// ([`super::dot::first_tick`]), a stun holding, a shield registered with no hit counted.
+    /// ([`super::dot::first_tick`]), a stun holding, a shield registered with no hit counted, a
+    /// periodic self-apply's or spawner's first fire ([`super::periodic`]), a scale by health's
+    /// factor (`super::scale`).
     #[must_use]
     pub(crate) fn starting(detail: &EffectDetail, start: Instant) -> Self {
         match detail {
@@ -27,6 +29,18 @@ impl KindState {
             },
             EffectDetail::Shield { .. } => Self {
                 shield_hits: Some(0),
+                ..Self::default()
+            },
+            EffectDetail::Periodic(periodic) => Self {
+                next_fire: super::periodic::first_fire(periodic, start),
+                ..Self::default()
+            },
+            EffectDetail::Pulse(pulse) => Self {
+                next_fire: super::periodic::first_pulse(pulse, start),
+                ..Self::default()
+            },
+            EffectDetail::Scale(scale) => Self {
+                scale: Some(scale.factor),
                 ..Self::default()
             },
             _ => Self::default(),

@@ -1,15 +1,17 @@
 //! The game content the world needs: the block palette, the items that place objects, the class
 //! table with each class's level records, the item catalog, the power rank table, the gem
-//! tiers, the class abilities' uses, and the one table of prefabs with what the world reads of
-//! them: the attacks, the mobs' kinds and the props' health.
+//! tiers, the class abilities' uses, the one table of prefabs with what the world reads of
+//! them (the attacks, the mobs' kinds and the props' health), and the recipes, stations,
+//! professions and claims crafting reads.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use trove_content::Install;
 
 use trove_content::tables::{
-    self, AbilityUses, BlockAttacks, ClassGear, GemSlots, GemTiers, ItemCatalog, LanguageTable,
-    MasteryTable, PowerRankTable, Prefabs, ThrowPoints,
+    self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots, GemSlots,
+    GemTiers, ItemCatalog, LanguageTable, MasteryTable, PowerRankTable, Prefabs, Professions,
+    RecipeBook, StationBook, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -69,8 +71,22 @@ pub struct WorldContent {
     /// Where each class's throws leave its model ([`ThrowPoints`]); empty unless read, when every
     /// class throws from the default.
     pub throw_points: ThrowPoints,
+    /// When the creatures of [`WorldContent::prefabs`] that shoot fire ([`CreatureShots`]); empty
+    /// unless read, when a minion's use fires nothing.
+    pub shots: CreatureShots,
+    /// When the animations a 0x2BA plays on a creature of [`WorldContent::prefabs`] reach its text
+    /// keys ([`CreatureKeys`]); empty unless read, when a played animation fires no key.
+    pub keys: CreatureKeys,
     /// The mobs, biomes and tiers of the data files ([`crate::data`]): the built-in ones.
     pub data: Arc<crate::data::Data>,
+    /// Every recipe the client loads ([`RecipeBook`]); empty unless read or given.
+    pub recipes: RecipeBook,
+    /// The crafting stations by prefab path ([`StationBook`]); empty unless read or given.
+    pub stations: StationBook,
+    /// The professions' tiers ([`Professions`]); empty unless read or given.
+    pub professions: Professions,
+    /// What each claim grants ([`Claims`]); empty unless read or given.
+    pub claims: Claims,
 }
 
 impl WorldContent {
@@ -97,7 +113,13 @@ impl WorldContent {
             prefabs: Prefabs::default(),
             attacks: BlockAttacks::default(),
             throw_points: ThrowPoints::default(),
+            shots: CreatureShots::default(),
+            keys: CreatureKeys::default(),
             data: Arc::clone(crate::data::Data::builtin()),
+            recipes: RecipeBook::default(),
+            stations: StationBook::default(),
+            professions: Professions::default(),
+            claims: Claims::default(),
         }
     }
 
@@ -223,8 +245,11 @@ impl WorldContent {
     /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]), the class abilities' uses with the
     /// one table of prefabs (`prefabs/class/*.binfab`, `prefabs/abilities/**` and the world's
     /// mobs and props, [`AbilityUses::load`]), and from that table the attacks and the mobs'
-    /// kinds, and the classes' throw points ([`ThrowPoints::load`]), from the user's install. Only
-    /// archive files are read, through trove-content.
+    /// kinds, the classes' throw points ([`ThrowPoints::load`]), the creatures' shots and text keys
+    /// ([`CreatureShots::load`], [`CreatureKeys::load`]), and the recipes, stations, professions
+    /// and claims ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`],
+    /// [`Claims::load`]), from the user's install. Only archive files are read, through
+    /// trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -258,6 +283,12 @@ impl WorldContent {
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let mob_kinds = crate::mobs::MobKind::all(&data, &prefabs, &attacks);
         let throw_points = ThrowPoints::load(install)?;
+        let recipes = RecipeBook::load(install)?;
+        let stations = StationBook::load(install)?;
+        let professions = Professions::load(install)?;
+        let claims = Claims::load(install)?;
+        let shots = CreatureShots::load(install, &prefabs);
+        let keys = CreatureKeys::load(install, &prefabs);
         tracing::info!(
             palette = blocks.palette_len(),
             blocks = blocks.len(),
@@ -273,6 +304,10 @@ impl WorldContent {
             prefabs_unreadable = prefabs.unreadable().count(),
             abilities_engine_ready = abilities.engine_ready_count(),
             mob_kinds = mob_kinds.len(),
+            recipes = recipes.len(),
+            default_recipes = recipes.defaults().len(),
+            stations = stations.len(),
+            claims = claims.len(),
             "world content loaded from the install"
         );
         let content = Self {
@@ -291,7 +326,13 @@ impl WorldContent {
             prefabs,
             attacks,
             throw_points,
+            shots,
+            keys,
             data,
+            recipes,
+            stations,
+            professions,
+            claims,
         };
         let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());
         if chest_health == 0 || chest_slots == 0 {

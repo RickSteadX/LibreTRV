@@ -190,6 +190,24 @@ pub fn cooldown_complete(own: u64, path: Bytes, vfx: &str, sound: &str) -> RawMe
     )
 }
 
+/// `ReceiveItemRPC {0: shooter, 1: (i64 item, "SetAimDirection", int 273, string (vec3f
+/// aim)·00), 4: 202}`: a launcher's shot as the others see it, in its projectile's frame, the aim
+/// the shooter's `SetProjectileOrigin` sent, the bar 0x194 handling it (OBSERVED 2 of 2,
+/// docs/research/strikes.md section 7; FACT `FUN_14065a870` relays it unlifted).
+#[must_use]
+pub fn aim_direction(shooter: u64, item: i64, aim: [f32; 3]) -> RawMessage {
+    let mut payload = net_event::encode_params(&[Param::Vec3f(aim)]);
+    payload.push(0x00);
+    let params = [
+        Param::Int64(item),
+        Param::text(net_event::SET_AIM_DIRECTION),
+        Param::Int(net_event::LAUNCHER_COMPONENT),
+        Param::text(payload),
+    ];
+    let bar = trove_world::inventory::ContainerKind::Bar.index();
+    action_event(shooter, crate::world::shop::RECEIVE_ITEM_RPC, &params, bar)
+}
+
 /// `CancelInteractionRPC {0: player, 1: (i64 counter)}`, no field 4, 46 B: the server ends the
 /// interaction the counter names, to the player and the others (OBSERVED 0.19 to 0.28 s after the
 /// begin, 3 times to the player and 8 times for other players; s7-net-events section 7.2). troved
@@ -570,11 +588,52 @@ pub fn on_player_resurrect(player: u64) -> RawMessage {
     action_event(player, net_event::ON_PLAYER_RESURRECT, &[], 0)
 }
 
+/// What a number over a target shows, `QueueCombatText`'s int (OBSERVED, s8-combat sections 4.1
+/// and 4.2; the chloromancer golden of 2026-10-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatText {
+    /// 1: a hit.
+    Hit,
+    /// 3, on about a fifth of the hits: a critical hit (INFERRED).
+    Critical,
+    /// 5: a heal (72 of 72).
+    Heal,
+    /// 4: a hit of the player's minion or of its effect (24 of 24 plant bullets, 28 of the lasher's
+    /// 32 lashes, whose other 4 were 3: taken for critical, INFERRED).
+    Minion,
+}
+
+impl CombatText {
+    /// A hit's, critical or not.
+    #[must_use]
+    pub fn hit(critical: bool) -> Self {
+        if critical { Self::Critical } else { Self::Hit }
+    }
+
+    /// A minion's hit's, critical or not.
+    #[must_use]
+    pub fn minion(critical: bool) -> Self {
+        if critical {
+            Self::Critical
+        } else {
+            Self::Minion
+        }
+    }
+
+    fn wire(self) -> i64 {
+        match self {
+            Self::Hit => 1,
+            Self::Critical => 3,
+            Self::Heal => 5,
+            Self::Minion => 4,
+        }
+    }
+}
+
 /// `QueueCombatText {0: attacker, 1: (i64 attacker, i64 target, i64 amount, int kind), 4: 308}`,
-/// to the attacker only: the number over the target. Kind 3 on about a fifth of the hits
-/// (INFERRED: a critical hit), 1 otherwise (OBSERVED, s8-combat sections 4.1 and 4.2).
+/// to the attacker only: the number over the target, of `kind`.
 #[must_use]
-pub fn queue_combat_text(attacker: u64, target: u64, amount: i64, critical: bool) -> RawMessage {
+pub fn queue_combat_text(attacker: u64, target: u64, amount: i64, kind: CombatText) -> RawMessage {
     let signed = |id: u64| i64::try_from(id).unwrap_or(0);
     action_event(
         attacker,
@@ -583,7 +642,7 @@ pub fn queue_combat_text(attacker: u64, target: u64, amount: i64, critical: bool
             Param::Int64(signed(attacker)),
             Param::Int64(signed(target)),
             Param::Int64(amount),
-            Param::Int(if critical { 3 } else { 1 }),
+            Param::Int(kind.wire()),
         ],
         COMBAT_TEXT_COMPONENT_ID,
     )

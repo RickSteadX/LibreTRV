@@ -36,6 +36,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(8, "0008_world_dungeons.sql"),
     migration!(9, "0009_dead_residents.sql"),
     migration!(10, "0010_object_items.sql"),
+    migration!(11, "0011_cornerstone_slots.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -136,6 +137,7 @@ mod tests {
                 "chest_items",
                 "chunk_edits",
                 "collections",
+                "cornerstone_slots",
                 "cornerstones",
                 "dead_residents",
                 "import_staging",

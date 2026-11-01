@@ -121,7 +121,7 @@ pub struct MobSheet {
 }
 
 /// A slow of `factor` on stat 8: op 4, Multiply, as every slow is written (OBSERVED).
-fn slow(factor: f32, label: &str, flags: i64) -> Modifier {
+pub(crate) fn slow(factor: f32, label: &str, flags: i64) -> Modifier {
     Modifier {
         stat: MOVEMENT_SPEED as i64,
         op: crate::stats::op::MULTIPLY,
@@ -366,6 +366,7 @@ mod tests {
             yaw: 0.0,
             stopped: None,
             form: crate::combat::HitForm::Direct,
+            owner: None,
         }
     }
 

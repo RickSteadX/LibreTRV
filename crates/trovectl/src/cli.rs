@@ -137,10 +137,13 @@ pub enum Command {
     #[command(subcommand)]
     Mastery(MasteryCommand),
     /// Give back or take away a player's collectables (mounts, wings, flasks, ...; every player
-    /// owns all of them until taken away), or list what it owns; a player in a world sees its
-    /// collections, bar and power rank change at once.
+    /// owns all of them until taken away) or unlock and lock its recipes, or list what it owns; a
+    /// player in a world sees its collections, bar and power rank change at once.
     #[command(subcommand)]
     Collection(CollectionCommand),
+    /// Put a build into a player's cornerstone slot.
+    #[command(subcommand)]
+    Cornerstone(CornerstoneCommand),
     /// Read the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -266,8 +269,9 @@ pub enum LevelCommand {
     },
 }
 
-/// `collection` verbs. KIND is one of mount, magrider, flask, wings, tome, boat, sail,
-/// fishing_pole, emblem, badge, aura.
+/// `collection` verbs. KIND is one of recipe, mount, magrider, flask, wings, tome, boat, sail,
+/// fishing_pole, emblem, badge, aura. A recipe is named recipes/ID; every player knows the
+/// recipes that need no unlocking, and those are refused.
 #[derive(Debug, Subcommand)]
 pub enum CollectionCommand {
     /// Give back a collectable taken away, or with --kind alone every one of the kind.
@@ -303,6 +307,24 @@ pub enum CollectionCommand {
         /// One kind.
         #[arg(long, value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
         kind: Option<CollectionKindName>,
+    },
+}
+
+/// `cornerstone` verbs.
+#[derive(Debug, Subcommand)]
+pub enum CornerstoneCommand {
+    /// Save a troveps-cornerstone/1 file (trovecap cornerstone) as a new revision of a player's
+    /// slot, which the slot's next claim raises; refused while that slot's cornerstone stands in
+    /// a world. trovectl reads the file and sends its text.
+    Import {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The file.
+        file: PathBuf,
+        /// The slot, 0 to 3; the player's selected slot without it.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
+        slot: Option<u8>,
     },
 }
 

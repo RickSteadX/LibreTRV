@@ -1,6 +1,7 @@
 //! Server-facing tables extracted from binfabs with the doc §4.5 grammar: the class list, the block
-//! palette, the language strings, and the items with what gear needs besides them (the power rank
-//! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums).
+//! palette, the language strings, the items with what gear needs besides them (the power rank
+//! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
+//! and what crafting needs (the recipes, the stations, the professions and the claims).
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -10,12 +11,14 @@
 mod abilities;
 mod attacks;
 mod catalog;
+mod claims;
 mod class;
 mod class_gear;
 mod effects;
 mod enums;
 mod gems;
 mod items;
+mod keys;
 mod language;
 mod look;
 mod loot;
@@ -23,38 +26,49 @@ mod mastery;
 mod melee;
 mod palette;
 mod power_rank;
+mod recipes;
+mod shots;
+mod stations;
 mod swing;
 mod throw_points;
 
 pub use abilities::{
-    AbilityUse, AbilityUses, FINDER_CLASSES, IGNORED, INLINE_EFFECT_CLASSES, ITEM_COMPONENTS,
-    ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE, NAMED_MODIFIERS_COMPONENT,
-    NamedModifier, PASSIVE, REQUIREMENTS_COMPONENT, RUN, RUN_USES, Readiness, SELF_CAST_USE,
-    SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, Thrower, UseKind,
+    AbilityUse, AbilityUses, BRAIN_CLASSES, FINDER_CLASSES, IGNORED, INLINE_EFFECT_CLASSES,
+    ITEM_COMPONENTS, ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE, Launcher, MINION_KINDS,
+    NAMED_MODIFIERS_COMPONENT, NamedModifier, PASSIVE, REQUIREMENTS_COMPONENT, RUN, RUN_USES,
+    Readiness, SELF_CAST_USE, SHOOTER_USE, SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon,
+    THROWER_USE, Thrower, UseKind,
 };
 pub use attacks::{
     ABILITY_PREFABS, BlockAttack, BlockAttacks, DAMAGE_PARAMETERS, DASH_COMPONENT, DamageInfo,
-    DamageParameters, EXPLOSION_COMPONENT, MELEE_COMPONENT, MINING_DAMAGE_TYPE,
+    DamageParameters, EXPLOSION_COMPONENT, HealingParameters, MELEE_COMPONENT, MINING_DAMAGE_TYPE,
     PROJECTILE_COMPONENT, SHOOTER_COMPONENT,
 };
 pub use catalog::{
-    AUGMENT_COMPONENT, Appearance, CollectionBonus, Equip, Gear, Gem, IDENTITY_COMPONENT,
-    ItemCatalog, ItemDef, Modifier, StatRoll, WeightedStat, item_def,
+    AUGMENT_COMPONENT, Appearance, COLLECTABLE_COMPONENT, CollectionBonus, Equip, Gear, Gem,
+    IDENTITY_COMPONENT, ItemCatalog, ItemDef, MOUNT_DATA_COMPONENT, Modifier, MountAccessory,
+    StatRoll, WeightedStat, item_def,
 };
+pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
 pub use effects::{
-    APPLY_EFFECTS_COMPONENT, AT_SPAWN_COMPONENT, ApplyEffects, AtSpawn, BARE_EFFECT_COMPONENT,
-    Behaviour, BodyCapsule, DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, EFFECT_COMPONENTS, Effect,
-    EffectBase, EffectDetail, Explosion, FINDER_COMPONENT, Finder, INTERCEPT_COMPONENT,
-    InlineEffect, Intercept, InterceptEntry, MAX_SEQUENCES, MODEL_COMPONENT, Model, Prefab,
-    Prefabs, Projectile, Reach, RigidBody, SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT,
+    ANIMATION_COMPONENT, APPLY_EFFECTS_COMPONENT, AREA_CAP_COMPONENT, AT_SPAWN_COMPONENT, Applies,
+    ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, BRAIN_USE_COMPONENT, Behaviour,
+    BodyCapsule, Condition, DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, EFFECT_COMPONENTS, Effect,
+    EffectBase, EffectDetail, Explosion, FINDER_COMPONENT, Finder, GRAPH_MODE, GrowthScale,
+    HEAL_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept, InterceptEntry, MAX_SEQUENCES,
+    MODEL_COMPONENT, Model, PERIODIC_COMPONENT, PULSE_COMPONENT, Periodic, PlayAnimation, Prefab,
+    Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity, Reach, Requirements, RigidBody,
+    SCALE_COMPONENT, SET_REMOVAL_COMPONENT, SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT,
     SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT, STAT_EFFECT_COMPONENT, STUN_COMPONENT,
     SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner, StatEffect, Stun, Swap,
-    TAGS_COMPONENT, TIMED_REMOVAL_COMPONENT, TRANSFORM_COMPONENT, prefab_key,
+    TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT, TRANSFORM_COMPONENT,
+    TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
 pub use enums::{
-    SLOT_TYPE_COUNT, appearance_type, collection_type, item_rarity, item_type, slot_type,
+    SLOT_TYPE_COUNT, appearance_type, collection_type, item_rarity, item_type, profession,
+    recipe_item_type, repeat_increase_type, slot_type,
 };
 pub use gems::{
     GEM_SLOTS_PATH, GEM_TIERS_PATH, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers,
@@ -63,6 +77,7 @@ pub use items::{
     ANCHOR_TYPES, PLACEABLE_PREFABS, PLACEMENT_COMPONENT, PlaceableItem, PlaceableItems,
     PlacementMaterial, load_placeable_items, placement, placement_material,
 };
+pub use keys::{Clip, CreatureKeys, KeyTimes};
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use look::{
     ClassLook, EffectMappings, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR, SecondarySkin, Skin,
@@ -76,6 +91,15 @@ pub use palette::{
     GENERIC_MATERIAL_PREFIXES, PaletteEntry, generic_blocks, load_block_palette,
 };
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
+pub use recipes::{
+    Collectable, Param, RECIPE_COLLECTION_PATH, RECIPE_DIR, Recipe, RecipeBook, RecipeItem,
+    Requirement,
+};
+pub use shots::{CreatureShots, SHOT_EVENT, ShotEvent, ShotTimes};
+pub use stations::{
+    CRAFTING_COMPONENT, Category, INTERACTION_REQUIREMENT_COMPONENT, PROFESSION_DIR,
+    ProfessionTier, Professions, STATION_COMPONENT, Station, StationBook,
+};
 pub use swing::{MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle, SwingPath, SwingSample, Swings};
 pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,

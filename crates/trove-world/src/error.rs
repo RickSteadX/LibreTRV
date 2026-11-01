@@ -24,9 +24,10 @@ pub enum RejectReason {
     /// The position lies inside a protected area.
     #[error("inside protected area {0}")]
     Protected(AreaId),
-    /// The position lies inside another player's cornerstone.
-    #[error("inside the cornerstone of account {0}")]
-    ForeignCornerstone(AccountId),
+    /// The position lies in this plot's column, which the client's policy closes to the change
+    /// ([`crate::EditCause`]).
+    #[error("in the lot of plot {0}")]
+    Lot(EntityId),
     /// A block or a placed object is there already: a block is not placed where an object
     /// stands, and an object only where air is and no other object stands.
     #[error("a block or an object is there already")]
@@ -65,24 +66,30 @@ pub struct EditRejection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum CornerstoneRejection {
-    /// The world does not take cornerstones.
-    #[error("world {0} does not allow cornerstones")]
-    NotAllowed(WorldId),
-    /// The account's cornerstone is already placed (one per account).
-    #[error("the cornerstone is already placed in world {0}")]
-    AlreadyPlaced(WorldId),
-    /// The volume does not fit inside the world's bounds.
-    #[error("the cornerstone volume does not fit inside the world's bounds")]
-    OutOfBounds,
-    /// The volume overlaps a protected area.
-    #[error("the cornerstone volume overlaps protected area {0}")]
+    /// The world has no such plot.
+    #[error("no plot {0} in this world")]
+    NoPlot(EntityId),
+    /// The account's cornerstone is still rising from its last claim.
+    #[error("the cornerstone is under construction")]
+    Building,
+    /// The plot's band overlaps a protected area.
+    #[error("the plot's band overlaps protected area {0}")]
     Protected(AreaId),
-    /// The volume overlaps another player's cornerstone.
-    #[error("the cornerstone volume overlaps the cornerstone of account {0}")]
-    Overlaps(AccountId),
+    /// The cornerstone of this account stands on the plot.
+    #[error("the plot holds the cornerstone of account {0}")]
+    Taken(AccountId),
     /// The account has no cornerstone placed in this world.
     #[error("no cornerstone is placed")]
     NotPlaced,
+    /// A player has no such cornerstone slot (crate::SLOTS).
+    #[error("no cornerstone slot {0}")]
+    NoSlot(u8),
+    /// The cornerstone of this slot stands in a world.
+    #[error("the cornerstone of slot {0} stands in a world; pick it up first")]
+    Standing(u8),
+    /// A failed save of this slot waits for the next flush.
+    #[error("a save of slot {0} waits for the next flush; try again after it")]
+    SavePending(u8),
 }
 
 /// Errors of world operations.

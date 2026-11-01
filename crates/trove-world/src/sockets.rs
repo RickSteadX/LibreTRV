@@ -16,7 +16,8 @@
 //!
 //! The gem stats are [`crate::stats::Source::Gems`]: each socketed gem's 0x82 field 1 and one power
 //! rank modifier of the sum of their gem power ranks ([`gem_power_rank`]); their augments' ability
-//! swaps are [`crate::Registry::swaps`].
+//! swaps are [`crate::Registry::swaps`], and a class gem's augments go on as a worn item's
+//! effects ([`crate::Registry::class_gems`]).
 
 use trove_content::tables::{EffectDetail, Gem, GemSlot, GemTier, PowerRankTable, Swap};
 
@@ -313,25 +314,64 @@ impl Registry {
         Ok(self.gem_outcome(session, update))
     }
 
-    /// The ability swaps of the gems socketed in `session`'s player's active class's slots: each
-    /// gem's augments' 0x282 pairs ([`EffectDetail::Swap`]), in slot order, which troved puts on
-    /// the bar (docs/abilities-plan.md step 11); none for a player in no world.
+    /// The ability swaps of `session`'s player, which troved puts on the bar
+    /// (docs/abilities-plan.md step 11): the 0x282 pairs ([`EffectDetail::Swap`]) of the augments
+    /// of the gems socketed in its active class's slots, in slot order, then those of the effects
+    /// it holds, in id order (Empowered Growth's, chloromancer step C9), each pair once (a worn gem
+    /// holds its own too); none for a player in no world.
     #[must_use]
     pub fn swaps(&self, session: SessionId) -> Vec<Swap> {
-        let Some(player) = self.player(session) else {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let Some(player) = instance.player_state(session) else {
             return Vec::new();
         };
         let content = self.content();
-        let effect = |augment: &String| content.prefabs.get(augment)?.effect.as_ref();
-        socketed(&player.inventory, self.class_block(player.class))
+        let effect = |path: &String| content.prefabs.get(path)?.effect.as_ref();
+        let held = instance
+            .effects()
+            .on(player.entity)
+            .map(|held| &held.prefab);
+        let mut swaps: Vec<Swap> = Vec::new();
+        let pairs = socketed(&player.inventory, self.class_block(player.class))
             .flat_map(|(_, item)| augments(item, content))
+            .chain(held)
             .filter_map(effect)
             .filter_map(|effect| match &effect.detail {
                 EffectDetail::Swap(pairs) => Some(pairs),
                 _ => None,
             })
-            .flatten()
-            .cloned()
+            .flatten();
+        for pair in pairs {
+            if !swaps.contains(pair) {
+                swaps.push(pair.clone());
+            }
+        }
+        swaps
+    }
+
+    /// The class gems socketed in `session`'s player's active class's slots, those bound to it
+    /// (0x2D2 f2), each by its id and prefab, in slot order: items it wears ([`Registry::wear`],
+    /// chloromancer step C9; the all-class gems wait until each is checked); none for a player in
+    /// no world.
+    #[must_use]
+    pub fn class_gems(&self, session: SessionId) -> Vec<(u64, String)> {
+        let Some(player) = self.player(session) else {
+            return Vec::new();
+        };
+        let block = self.class_block(player.class);
+        let content = self.content();
+        let bound = |item: &Item| {
+            let gem = content
+                .items
+                .get(&item.prefab)
+                .and_then(|def| def.gem.as_ref());
+            gem.is_some_and(|gem| usize::try_from(gem.class) == Ok(block))
+        };
+        socketed(&player.inventory, block)
+            .filter(|(_, item)| bound(item))
+            .map(|(_, item)| (item.id.0, item.prefab.clone()))
             .collect()
     }
 
