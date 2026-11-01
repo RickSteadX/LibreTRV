@@ -130,13 +130,13 @@ use std::time::Instant;
 
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::{EffectMappings, ItemDef, UseKind, prefab_key};
+use trove_content::tables::{BlockConverter, EffectMappings, ItemDef, UseKind, prefab_key};
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
 };
 use trove_world::abilities::AbilityInput;
 use trove_world::adventure::Decorations;
-use trove_world::attack::{AttackReach, TRAMPLE};
+use trove_world::attack::{AttackReach, converter_tool};
 use trove_world::combat::MeleeReach;
 use trove_world::dungeons::Kits;
 use trove_world::inventory::{ContainerKind, resolve_global};
@@ -379,11 +379,6 @@ pub(crate) const COSTUMES_KEY: &str = "costumes";
 /// object from the class wire number (as text) to the list of their stems (`WorldHost::costume`).
 pub(crate) const SECONDARY_SKINS_KEY: &str = "secondary_skins";
 
-/// A block converter (0x1F4), the harvester's component, which [`WorldHost::ride`] looks for
-/// (FACT, the install's `abilities/equipment/mount_block_harvester`); strike step B5 reads its mode
-/// and filter.
-const BLOCK_CONVERTER: u64 = 0x1F4;
-
 /// `profile`, whose active class is at `progress` after a level up of `levels`, as it was before:
 /// that class at the level it came from ([`HubEntry::changes`] lays both out).
 pub(crate) fn before_level_up(
@@ -558,8 +553,9 @@ struct Member {
     riding: Option<i64>,
     /// The launcher on its bar while it rides that conveyance ([`PlayerProfile::launcher`]).
     launcher: Option<Equippable>,
-    /// Whether that conveyance gives it a harvester, which tramples ([`WorldHost::ride`]).
-    harvests: bool,
+    /// The block converters that conveyance gives it, which wear what it passes
+    /// ([`WorldHost::ride`]).
+    converters: Vec<BlockConverter>,
     /// The particle mappings of the boat it sails ([`PlayerProfile::boat`]).
     boat: EffectMappings,
     /// The costume it chose per class, as the store keeps them ([`COSTUMES_KEY`]).
@@ -1198,7 +1194,7 @@ impl WorldHost {
                 weapon_hidden: 0,
                 riding: None,
                 launcher: None,
-                harvests: false,
+                converters: Vec::new(),
                 boat: EffectMappings::default(),
                 costumes,
                 secondary,
@@ -1833,6 +1829,20 @@ impl WorldHost {
         // MovementUpdate carries no facing (s1-gameplay-messages section 3.1): the one
         // `SetInput` gave ([`WorldHost::face`]).
         let rotation = self.current_rotation(session).unwrap_or_default();
+        // A rider's block converters wear what it passes on the way from where it was
+        // (`trove_world::attack`). The client predicts none of it (FACT, the exe has no
+        // `Destroyer`), so troved sends every damage and change.
+        let moving = velocity.is_some_and(|velocity| velocity != [0.0; 3]);
+        let riding = self
+            .members
+            .get(&session)
+            .map(|member| member.converters.clone())
+            .filter(|converters| moving && !converters.is_empty());
+        let from = riding.as_ref().and_then(|_| {
+            let world = self.registry.world_of(session)?;
+            let player = self.registry.instance(world)?.player(session)?;
+            Some((player.position, player.moved_at))
+        });
         let events = match self.registry.move_player_at(
             session,
             position,
@@ -1847,13 +1857,20 @@ impl WorldHost {
             }
         };
         let now = Instant::now();
-        // A rider with a harvester tramples the plants it passes (`trove_world::attack`).
-        let harvests = self
-            .members
-            .get(&session)
-            .is_some_and(|member| member.harvests);
-        if harvests && velocity.is_some_and(|velocity| velocity != [0.0; 3]) {
-            self.trample(session, now);
+        if let Some((converters, (from, moved_at))) = riding.zip(from) {
+            let since = moved_at.map(|at| arrived.saturating_duration_since(at));
+            let seconds = since.unwrap_or_default().as_secs_f32();
+            let yaw = rotation.yaw;
+            let tool = converter_tool(self.registry.content().data.tuning().wear.trample_power);
+            for converter in converters {
+                let reach = AttackReach::Converter {
+                    converter,
+                    from,
+                    seconds,
+                    yaw,
+                };
+                self.hit_by(session, reach, tool, now);
+            }
         }
         let period = self.transform_period;
         let actual = [position.x, position.y, position.z];
@@ -3113,10 +3130,10 @@ impl WorldHost {
     /// slot is kept for its launcher's begins ([`WorldHost::rides`]), and while it moves as the
     /// kind the launcher works in (its f4, −1 any), the engine-ready launcher the conveyance
     /// attaches (0xA0 f4) stands on its bar with a fresh id (OBSERVED: the dragons' cannon, kind
-    /// 2, 8 of 8 take-offs). It tramples while the conveyance gives it a harvester, a block
-    /// converter in 0xA0 f3 (FACT: a galleon's or clipper's f3 is empty, 5 amphibious hulls hold
-    /// the harvester; OBSERVED: the harvester came with every raptor and dragon mount, never with a
-    /// boat), and a sailed boat's particle mappings follow its own in 0x1CA ([`boat_mappings`]). A
+    /// 2, 8 of 8 take-offs). What it passes wears by the block converters in the conveyance's 0xA0
+    /// f3, a harvester or a destroyer (FACT: a galleon's or clipper's f3 is empty, 5 amphibious
+    /// hulls hold the harvester; OBSERVED: the harvester came with every raptor and dragon mount,
+    /// never with a boat), and a sailed boat's particle mappings follow its own in 0x1CA ([`boat_mappings`]). A
     /// change of the bar or of 0x1CA comes back as the updates for the player and the others
     /// ([`HubEntry::changes`]), with the conveyance's when `riding` joins them, in the official
     /// order ([`class_switch_update`]).
@@ -3131,11 +3148,11 @@ impl WorldHost {
         let entity = member.entity;
         let conveyance = self.ridden(store, session);
         let content = Arc::clone(self.registry.content());
-        let harvests = conveyance
+        let converters = conveyance
             .iter()
             .flat_map(|conveyance| &conveyance.riding_abilities)
-            .filter_map(|path| content.prefabs.get(path))
-            .any(|prefab| prefab.has(BLOCK_CONVERTER));
+            .filter_map(|path| content.prefabs.get(path)?.converter)
+            .collect();
         let boat = conveyance
             .as_ref()
             .filter(|_| riding.kind == protocol::BOAT_KIND)
@@ -3158,7 +3175,7 @@ impl WorldHost {
                 slot_type: usize::try_from(slot_type).ok(),
             });
         let member = self.members.get_mut(&session)?;
-        member.harvests = harvests;
+        member.converters = converters;
         if member.launcher == launcher && member.boat == boat {
             return None;
         }
@@ -3805,13 +3822,6 @@ impl WorldHost {
             },
             other => other,
         }
-    }
-
-    /// `session`'s player, mounted, moved: the plants near its feet are trampled
-    /// (`trove_world::attack::TRAMPLE`), as the official server trampled them (OBSERVED, module
-    /// docs of `trove_world::attack`).
-    fn trample(&mut self, session: SessionId, now: Instant) {
-        self.hit_by(session, AttackReach::Trample, TRAMPLE, now);
     }
 
     /// The hits of `tool` on the blocks `reach` reaches for `session`'s player, as trove-world

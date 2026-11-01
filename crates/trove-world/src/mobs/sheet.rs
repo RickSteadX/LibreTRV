@@ -367,6 +367,7 @@ mod tests {
             stopped: None,
             form: crate::combat::HitForm::Direct,
             owner: None,
+            creature: true,
         }
     }
 

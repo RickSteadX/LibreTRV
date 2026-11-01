@@ -324,7 +324,7 @@ impl MeleeReach {
 }
 
 /// How far from its anchor `shape` reaches at most, in any direction.
-fn bound(shape: &MeleeShape) -> f32 {
+pub(crate) fn bound(shape: &MeleeShape) -> f32 {
     match *shape {
         MeleeShape::Sphere { radius } => radius,
         MeleeShape::Box { size } => {

@@ -2061,6 +2061,7 @@ fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows
         stopped: None,
         form: trove_world::HitForm::Direct,
         owner: Some(EntityId(41)),
+        creature: true,
     };
     let (own, seen) = (encode(&hit, 1), encode(&hit, 2));
     let shown = [
@@ -2084,6 +2085,15 @@ fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows
     assert_eq!(
         names(&seen),
         ["SetHealthLocal", "DamageReceived", update.as_str()]
+    );
+    // A fuse's death has no creature's state to clear (OBSERVED 2 of 2).
+    let mut fuse = hit.clone();
+    if let WorldEvent::MobHit { died, creature, .. } = &mut fuse {
+        (*died, *creature) = (true, false);
+    }
+    assert_eq!(
+        names(&encode(&fuse, 2)),
+        ["SetHealthLocal", "DamageReceived", "PlayDyingEffects"]
     );
     // A hit of her minion's effect names Alice herself: kind 4 all the same, 3 when critical.
     let kind = |critical| {
@@ -7556,6 +7566,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
         let trigger = EffectDetail::Trigger(Trigger {
             applies: applies(AURA),
             on_dealt: false,
+            on_death: false,
             dealt_tag: String::new(),
             on_healed: false,
             health_share: 0.0,
@@ -8480,37 +8491,62 @@ fn a_swimmers_liquid_state_and_waters_effect_go_to_her_and_the_others() {
 /// mappings after her own in 0x1CA field 2, for her and for Bob; a costume while she sails keeps
 /// them after the costume's; her dismount removes exactly them; her clipper adds 12. From her
 /// flying dragon to the galleon in one frame, slot 29 goes from the dragon's cannon to the hull's.
+/// Strike step B5: her dragon's made-up destroyer breaks the dirt its box overlaps under her, at the
+/// file's power and whole health, and a block harder than its range stays.
 #[test]
 fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
     use crate::world::actions::{Actions, Context, ENGINE_CLASSES, EngineAbilities, WorldClock};
     use crate::world::classes::CLASS_NUMBERS;
     use crate::world::content::SYNTHETIC_MARK;
-    use trove_content::tables::{AbilityUse, AbilityUses, IDENTITY_COMPONENT, ItemCatalog};
-    use trove_content::tables::{ItemDef, LAUNCHER_USE, Launcher, MOUNT_DATA_COMPONENT};
-    use trove_content::tables::{MountAccessory, PlacementMaterial, Prefab, Prefabs, UseKind};
+    use trove_content::tables::{AbilityUse, AbilityUses, BlockConverter, IDENTITY_COMPONENT};
+    use trove_content::tables::{ItemCatalog, ItemDef, LAUNCHER_USE, Launcher, MeleeShape};
+    use trove_content::tables::{MOUNT_DATA_COMPONENT, MountAccessory, PlacementMaterial, Prefab};
+    use trove_content::tables::{Prefabs, UseKind};
     use trove_entity::{Change, ComponentView, Obj, Val};
     use trove_world::{BlockCatalog, BlockKey};
     const CANNON: &str = "abilities/zq/cannon";
     const HULL_CANNON: &str = "collections/boat/zq_cannon";
     const HARVESTER: &str = "abilities/zq/harvester";
+    const DESTROYER: &str = "abilities/zq/destroyer";
     const TUFT: &str = "placeable/block/natural/zq_tuft";
+    const DIRT: &str = "placeable/block/natural/zq_dirt";
+    const HARD: &str = "placeable/block/natural/zq_hard_dirt";
     let (mut f, mut to_alice, _, _, _) = engine_fixture_with(|path, content| {
-        // A grass tuft (block type 8) in the palette, and a harvester: a block converter.
-        let tuft = PlacementMaterial {
-            block_type: 8,
-            flags: 0,
-            value: 0,
+        // A grass tuft (block type 8), dirt (1) and hard dirt (50) in the palette; a harvester and
+        // a destroyer: block converters.
+        let key = |path, block_type| {
+            let material = PlacementMaterial {
+                block_type,
+                flags: 0,
+                value: 0,
+            };
+            BlockKey::with_material(path, material)
         };
+        // Its hits' power is the data's, here made up.
+        let tuning = include_str!("../../../../../data/tuning.yaml")
+            .replace("trample_power: 1000", "trample_power: 777");
+        let mobs = include_str!("../../../../../data/mobs.yaml");
+        let biomes = include_str!("../../../../../data/biomes.yaml");
+        content.data = Arc::new(Data::parse(mobs, biomes, &tuning).unwrap());
         let keys = content.blocks.iter().map(|entry| entry.key.clone());
-        let keys = keys.chain([BlockKey::with_material(TUFT, tuft)]);
+        let keys = keys.chain([key(TUFT, 8), key(DIRT, 1), key(HARD, 50)]);
         content.blocks = BlockCatalog::from_keys(keys).unwrap();
-        let harvester = Prefab {
-            path: prefab_key(HARVESTER),
-            components: vec![0x1F4],
+        let converter = |path, hardness, y| Prefab {
+            path: prefab_key(path),
+            converter: Some(BlockConverter {
+                hardness,
+                refused_flags: 2,
+                shape: MeleeShape::Box { size: [1.0; 3] },
+                offset: [0.0, y, 0.0],
+                period: 1.0 / 60.0,
+            }),
             ..Prefab::default()
         };
+        let harvester = converter(HARVESTER, [100, 100], 0.5);
+        let destroyer = converter(DESTROYER, [0, 200], -0.5);
         let prefabs = content.prefabs.iter().cloned();
-        content.prefabs = Prefabs::from_prefabs(prefabs.chain([wearing_bullet(), harvester]));
+        let added = [wearing_bullet(), harvester, destroyer];
+        content.prefabs = Prefabs::from_prefabs(prefabs.chain(added));
         let gun = |path: &str| AbilityUse {
             path: prefab_key(path),
             components: vec![LAUNCHER_USE],
@@ -8544,7 +8580,7 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
             ..ItemDef::new(&format!("collections/{kind}/{SYNTHETIC_MARK}_{n}"))
         };
         let dragon = ItemDef {
-            riding_abilities: vec![HARVESTER.into()],
+            riding_abilities: vec![HARVESTER.into(), DESTROYER.into()],
             accessories: vec![cannon(CANNON, 2)],
             ..item("mount", 1, &[])
         };
@@ -8621,7 +8657,7 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
     wear_and_changes(&mut f, 1);
     // Her galleon passes it, its 18 mappings added after hers, for her and for Bob.
     let [mine, theirs] = act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2, 14)).unwrap();
-    f.step(1, [40.0, 0.0, 0.0]);
+    f.step(1, [41.0, 0.0, 0.0]);
     assert!(!wear_and_changes(&mut f, 1).1.contains(&tuft), "trampled");
     let added = changed(&mine);
     assert_eq!(changed(&theirs), added);
@@ -8656,9 +8692,23 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
     assert_eq!(removed.count, own);
     // Her dragon tramples the tuft; in flight its cannon takes slot 29, and in one frame she
     // swaps to the galleon, whose cannon takes it.
+    let under = |x: f32| [f.spawn[0] + x, f.spawn[1] - 1.0, f.spawn[2]].map(|v| v.floor() as i32);
+    let (dirt, hard) = (under(41.0), under(43.0));
+    for (cell, path) in [(dirt, DIRT), (hard, HARD)] {
+        let id = Block::Palette(content.blocks.ids_of_path(path)[0]);
+        let at = BlockPos::new(cell[0], cell[1], cell[2]);
+        f.host.edit_block(SessionId(1), at, id).unwrap();
+    }
+    wear_and_changes(&mut f, 1);
     assert!(act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2, 12)).is_none());
-    f.step(1, [40.0, 0.0, 0.0]);
-    assert!(wear_and_changes(&mut f, 1).1.contains(&tuft));
+    f.step(1, [41.0, 0.0, 0.0]);
+    let (damage, changes) = wear_and_changes(&mut f, 1);
+    assert!(changes.contains(&tuft) && changes.contains(&dirt));
+    let hit = |cell, amount| (cell, amount, Some(777), Some(41));
+    assert!(damage.contains(&hit(tuft, 1)) && damage.contains(&hit(dirt, 150)));
+    f.step(1, [43.0, 0.0, 0.0]);
+    let (damage, changes) = wear_and_changes(&mut f, 1);
+    assert!(!changes.contains(&hard) && damage.iter().all(|hit| hit.0 != hard));
     let [mine, _] = act(&mut f, net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
     let flying = (entries(&mine, 0x194), entries(&mine, 0x84));
     act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(0, 12));

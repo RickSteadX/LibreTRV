@@ -1,6 +1,6 @@
 //! Attacks and mounts on blocks (`trove_world::attack`, `Registry::attack_blocks`): a basic
 //! attack breaks the plants it reaches and not the stone, a shot wears the first block on its
-//! line, a mount tramples plants, and a broken block's primal reaches the breaker's build bag
+//! line, and a broken block's primal reaches the breaker's build bag
 //! with no cube. The columns are the made-up ones of `columns.rs` (stone up to height 20, every
 //! column owned by entity 1, Alice), with a grass tuft and a dirt block of their own.
 
@@ -11,7 +11,7 @@ use trove_content::kiwi::Cell;
 use trove_content::tables::{ItemCatalog, ItemDef};
 
 use trove_store::{Store, WorldKind};
-use trove_world::attack::{AttackReach, TRAMPLE};
+use trove_world::attack::AttackReach;
 use trove_world::block_kinds::Primal;
 use trove_world::inventory::ContainerKind;
 use trove_world::wear::BlockTool;
@@ -144,18 +144,6 @@ fn a_swing_breaks_the_plants_it_reaches_and_not_the_stone() {
         )
         .unwrap();
     assert!(again.events.is_empty() && again.worn_out.is_empty());
-}
-
-#[test]
-fn a_mount_tramples_plants_with_its_own_hit() {
-    let mut t = harness();
-    stand(&mut t, [37.5, 21.0, 37.5]);
-    let trampled = t
-        .registry
-        .attack_blocks(SessionId(1), AttackReach::Trample, TRAMPLE, Instant::now())
-        .unwrap();
-    assert_eq!(hits(&trampled.events), [(TUFT, 1, 1000)]);
-    assert_eq!(trampled.worn_out, [TUFT]);
 }
 
 #[test]

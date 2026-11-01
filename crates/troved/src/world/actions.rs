@@ -3100,7 +3100,8 @@ mod tests {
             let thrower = matches!(ability.kind, UseKind::Thrower(_));
             assert!(thrower && bag(ability), "{path}");
         }
-        assert!(thrown.contains(&&"item/bomb".to_owned()) && thrown.len() == 20);
+        let held = |path: &str| thrown.contains(&&path.to_owned());
+        assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == 21);
         let mut why: BTreeMap<String, usize> = BTreeMap::new();
         for ability in abilities
             .iter()

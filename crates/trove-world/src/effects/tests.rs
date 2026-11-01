@@ -377,6 +377,7 @@ impl Rig {
             prefab: &prefab,
             spawn: &spawn,
             stats: None,
+            sheet: None,
             told,
             born: self.at(0),
         };
@@ -2033,6 +2034,7 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
             ..Applies::default()
         },
         on_dealt: false,
+        on_death: false,
         dealt_tag: String::new(),
         on_healed: false,
         health_share: 0.0,

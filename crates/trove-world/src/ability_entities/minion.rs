@@ -151,6 +151,15 @@ fn standing(blocks: &Blocks, at: [f32; 3]) -> [f32; 3] {
         .map_or(at, |y| [at[0], y as f32 + 1.0 + GROUND_LIFT, at[2]])
 }
 
+/// The stats of `prefab`'s 0x0E, 0 where it holds none.
+pub(super) fn sheet_of(prefab: &Prefab) -> [f32; STAT_COUNT] {
+    let mut sheet = [0.0; STAT_COUNT];
+    for (value, own) in sheet.iter_mut().zip(prefab.stats.iter().flatten()) {
+        *value = *own;
+    }
+    sheet
+}
+
 impl Sim {
     /// Spawns at `now` over `blocks` the minion of `prefab` that `spawn` asks for, `depth` spawns
     /// deep (module docs): its birth to every player present, then what its 0x162 took away, then
@@ -173,10 +182,7 @@ impl Sim {
             }
         });
         // The 0x0E its birth sends: its prefab's, its listed stats its caster's.
-        let mut sheet = [0.0; STAT_COUNT];
-        for (value, own) in sheet.iter_mut().zip(prefab.stats.iter().flatten()) {
-            *value = *own;
-        }
+        let mut sheet = sheet_of(prefab);
         if let Some(stats) = &stats {
             let listed = stats
                 .listed

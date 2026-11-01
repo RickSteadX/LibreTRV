@@ -13,11 +13,14 @@
 //! crosses, their contacts handled in order until one stops it (`contact`). It rests there and is
 //! gone at the next tick; one that flies its life out goes, its impact spawned only with 0xAE f20;
 //! one that falls below y −10 goes with none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, then wears the
-//! blocks of an offset-free sphere by the exe's falloff (`Sim::blast_blocks`), and goes a tick
+//! blocks of its shape by the exe's falloff (`Sim::blast_blocks`, `cells`), and goes a tick
 //! later. A 0x142 removes its entity after f0 seconds. A 0x140 makes the entity an effect holder
-//! that applies its lists to itself. A minion is activated at its first tick, and a turret acts
-//! from the next; a state a minion plays fires its text keys. Any other entity stands until it is
-//! removed.
+//! that applies its lists to itself. A fuse ([`Prefab::is_fuse`]) stands where its projectile
+//! rests with its prefab's health and stats, its 0x13C's effect ends it, cast by no one, nothing
+//! else hits it (ours), its 0x12C spawns what follows at the next tick, and it goes a tick after
+//! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). A minion is
+//! activated at its first tick, and a turret acts from the next; a state a minion plays fires its
+//! text keys. Any other entity stands until it is removed.
 //!
 //! `Instance::fire` fires a shot's bullet: the shooter's 0xBA f8 prefabs in turn by the shot's
 //! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
@@ -78,6 +81,7 @@ pub use minion::MinionView;
 pub(crate) use minion::{DEATH_LINGER, Minion};
 use sweep::Body;
 
+pub(crate) mod cells;
 mod contact;
 pub mod finder;
 mod minion;
@@ -162,8 +166,8 @@ pub(crate) const MAX_ENTITIES: usize = 512;
 /// goes two deep, the impact entity's explosion).
 pub(crate) const MAX_SPAWN_DEPTH: u8 = 8;
 
-/// The most cells an explosion's block pass walks, a guard no prefab comes near: the exe's sphere
-/// walk refuses a box ±1 of more (`FUN_140584240`); ours counts the cube [`falloff`] walks.
+/// The product of the sides of a shape's box ±1 from which an explosion's block pass walks nothing
+/// (FACT `FUN_140928ec0`, `FUN_140928a60`).
 pub(crate) const MAX_BLAST_CELLS: i64 = 68_922;
 
 /// The halvings that find where a step first meets a body (ours: a step of a bullet at
@@ -336,6 +340,8 @@ pub struct AbilityEntityView {
     pub mask: Option<i64>,
     /// The stats it inherited from its caster.
     pub stats: Option<InheritedStats>,
+    /// A fuse's health at its birth, 0x02 f22 (OBSERVED 2 of 2: its MaxHealth).
+    pub health: Option<f64>,
     /// The effects it holds from its birth (0x140), in id order.
     pub effects: Vec<BirthEffect>,
 }
@@ -973,15 +979,17 @@ impl Sim {
     }
 
     /// The impact (0x146) of the projectile of `walk` facing `yaw`, spawned at `at` (module docs);
-    /// a minion where the projectile rests, off the face it met, to stand below it.
+    /// a minion or a fuse where the projectile rests, off the face it met, a minion to stand below
+    /// it.
     fn impact(&mut self, walk: &Walk<'_>, yaw: Option<f32>, at: [f32; 3]) -> Vec<Outgoing> {
         let Some(impact) = &walk.prefab.spawner else {
             return Vec::new();
         };
         let prefabs = &self.content.prefabs;
         let rest = self.ents.stopped.get(&walk.id).copied();
+        let stands = |prefab: &Prefab| prefab.is_minion() || prefab.is_fuse();
         let at = match rest {
-            Some(rest) if prefabs.get(&impact.prefab).is_some_and(Prefab::is_minion) => rest,
+            Some(rest) if prefabs.get(&impact.prefab).is_some_and(stands) => rest,
             _ => at,
         };
         let spawn = EntitySpawn {
@@ -1011,6 +1019,8 @@ impl Sim {
             return Vec::new();
         };
         let (at, yaw) = (place.at, place.yaw.unwrap_or(0.0));
+        let turned = cells::turned(explosion.offset, yaw);
+        let anchor = [0, 1, 2].map(|axis| at[axis] + turned[axis]);
         let mut met: Vec<(f32, Target)> = match explosion.shape {
             Some(shape) => {
                 let reach = MeleeReach {
@@ -1022,7 +1032,13 @@ impl Sim {
                     .into_iter()
                     .filter(|target| {
                         target.hostile
-                            && reach.reaches(at, Some(yaw), target.feet, TARGET_RADIUS, MOB_HEIGHT)
+                            && reach.reaches(
+                                anchor,
+                                Some(yaw),
+                                target.feet,
+                                TARGET_RADIUS,
+                                MOB_HEIGHT,
+                            )
                     })
                     .map(|target| (distance(at, target.feet), target))
                     .collect()
@@ -1045,30 +1061,28 @@ impl Sim {
             now,
             0,
         );
-        events.extend(self.blast_blocks(blocks, caster, explosion, at, now));
+        events.extend(self.blast_blocks(blocks, caster, explosion, (at, yaw), now));
         events
     }
 
-    /// The blocks `explosion` of `caster` at `at` wears (module docs, FACT `FUN_1407d9720`): each
-    /// cell of an offset-free sphere takes one hit at f2 of its [`falloff`] through
-    /// [`Sim::wear_cell`], with no stat 14; another shape or an offset wears nothing yet.
+    /// The blocks `explosion` of `caster` at `at` facing `yaw` wears (module docs, FACT
+    /// `FUN_1407d9720`): each cell of [`cells::blast_cells`] takes one hit at f2 of its amount
+    /// through [`Sim::wear_cell`], with no stat 14, which takes nothing of the air.
     fn blast_blocks(
         &mut self,
         blocks: &Blocks,
         caster: EntityId,
         explosion: &Explosion,
-        at: [f32; 3],
+        (at, yaw): ([f32; 3], f32),
         now: Instant,
     ) -> Vec<Outgoing> {
-        let shape = explosion.shape.filter(|_| explosion.offset == [0.0; 3]);
-        let (Some(MeleeShape::Sphere { radius }), Some(attack)) =
-            (shape, explosion.hit.hit.block_attack())
+        let (Some(shape), Some(attack)) = (explosion.shape, explosion.hit.hit.block_attack())
         else {
             return Vec::new();
         };
         let root = root_of(&self.ents, caster);
         let mut events = Vec::new();
-        for (pos, damage) in falloff(at, radius, attack.damage) {
+        for (pos, damage) in cells::blast_cells(at, yaw, (shape, explosion.offset), attack.damage) {
             let hit = BlockAttack {
                 damage,
                 mining_factor: None,
@@ -1250,10 +1264,12 @@ impl Sim {
             })
         });
         let told: Vec<SessionId> = self.players.keys().copied().collect();
+        let sheet = prefab.is_fuse().then(|| minion::sheet_of(prefab));
         let birth = Birth::Ability {
             prefab,
             spawn: &spawn,
             stats: inherited.clone(),
+            sheet,
             told: told.clone(),
             born: now,
         };
@@ -1297,7 +1313,8 @@ impl Sim {
                 start: now,
                 scale: spawn.scale,
                 mask: spawn.mask,
-                stats: inherited,
+                stats: inherited.filter(|stats| !stats.listed.is_empty()),
+                health: sheet.map(|sheet| f64::from(sheet[2])),
                 effects: self.held_from_birth(id),
             }),
         };
@@ -1337,7 +1354,10 @@ impl Sim {
             runs
         });
         let paths: Vec<&String> = inline
-            .flat_map(|inline| inline.effects.iter())
+            .flat_map(|inline| {
+                let held = inline.prefab.iter().map(|held| &held.path);
+                held.chain(inline.effects.iter())
+            })
             .chain(at_spawn.effects.iter())
             .collect();
         let mut events = Vec::new();
@@ -1461,35 +1481,6 @@ fn lerp(a: [f32; 3], b: [f32; 3], along: f32) -> [f32; 3] {
 pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-}
-
-/// The cells an offset-free sphere of `radius` about `at` hits with block damage `damage`, each
-/// with its amount above 0 (FACT `FUN_1407d9720`): `(1 − (1/R)·d)·f31` in f32, truncated, d to the
-/// cell's centre; the cube ±⌈R⌉ holds them all, walked y, x, z, unless over [`MAX_BLAST_CELLS`].
-/// d is summed z, y, x and 1/R taken first, as the exe does (docs/research/strikes.md section 2):
-/// keep this order, which decides a cell on a rounding boundary.
-fn falloff(at: [f32; 3], radius: f32, damage: u32) -> Vec<(BlockPos, u32)> {
-    let reach = radius.ceil() as i32;
-    if (2 * i64::from(reach) + 1).saturating_pow(3) > MAX_BLAST_CELLS {
-        return Vec::new();
-    }
-    let [x0, y0, z0] = at.map(|axis| axis.floor() as i32);
-    let around = |centre: i32| centre.saturating_sub(reach)..=centre.saturating_add(reach);
-    let mut cells = Vec::new();
-    for y in around(y0) {
-        for x in around(x0) {
-            for z in around(z0) {
-                let cell = [x, y, z];
-                let [dx, dy, dz] = [0, 1, 2].map(|axis| cell[axis] as f32 + 0.5 - at[axis]);
-                let d = (dz * dz + dy * dy + dx * dx).sqrt();
-                let amount = ((1.0 - (1.0 / radius) * d) * damage as f32) as i64;
-                if let Ok(amount @ 1..) = u32::try_from(amount) {
-                    cells.push((BlockPos::new(x, y, z), amount));
-                }
-            }
-        }
-    }
-    cells
 }
 
 /// `way` made one block long; `None` for one of no length or not finite.

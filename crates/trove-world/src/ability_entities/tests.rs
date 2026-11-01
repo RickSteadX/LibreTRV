@@ -1276,10 +1276,12 @@ fn an_entitys_birth_effects_are_held_while_it_lives_and_dropped_silently_at_its_
             InlineEffect {
                 class: "spawneffectseffect".to_owned(),
                 effects: vec![prefab_key(MARK)],
+                prefab: None,
             },
             InlineEffect {
                 class: "testunknownclass".to_owned(),
                 effects: vec![prefab_key(OTHER)],
+                prefab: None,
             },
         ],
         // SHUNNED is immune to the entity's own prefab tag: CanApply refuses it.
@@ -2857,8 +2859,9 @@ const BOMB_BLAST: &str = "abilities/test/bomb_explosion";
 /// A rig of a thrower of f1 `speed` and f2 `gravity`, its class's throw points `points` (none
 /// for the default): its projectile falls at 0 of its own and spawns a blast of power 500 and 300
 /// a block in a sphere of 2 where it lands.
-fn bomb_rig(speed: f32, gravity: f32, points: Option<ThrowPoint>) -> Rig {
-    let thrower = AbilityUse {
+/// A thrower of [`BOMB`] at `speed` under `gravity`.
+fn thrower_of(speed: f32, gravity: f32) -> AbilityUse {
+    AbilityUse {
         path: prefab_key(THROWER),
         components: vec![THROWER_USE],
         kind: UseKind::Thrower(Thrower {
@@ -2876,7 +2879,11 @@ fn bomb_rig(speed: f32, gravity: f32, points: Option<ThrowPoint>) -> Rig {
             charges: 1,
         }),
         ..AbilityUse::default()
-    };
+    }
+}
+
+fn bomb_rig(speed: f32, gravity: f32, points: Option<ThrowPoint>) -> Rig {
+    let thrower = thrower_of(speed, gravity);
     let mut bomb = icicle();
     bomb.path = prefab_key(BOMB);
     bomb.gravity = Some(0.0);
@@ -2892,6 +2899,269 @@ fn bomb_rig(speed: f32, gravity: f32, points: Option<ThrowPoint>) -> Rig {
         content.throw_points = points.into_iter().map(|at| ("knight".into(), at)).collect();
         content
     })
+}
+
+/// A fuse bomb lands, goes at its period and blows a capsule of cells (strike step B4).
+#[test]
+fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_capsule() {
+    const FUSE: &str = "abilities/test/fuse";
+    const TIMER: &str = "abilities/test/fuse_trigger";
+    const LIT: &str = "abilities/test/fuse_spawn_explosion";
+    const CAPSULE: &str = "abilities/test/fuse_explosion";
+    let held = |at: usize, class: &str, component: u64, detail: EffectDetail| InlineEffect {
+        class: class.to_owned(),
+        effects: Vec::new(),
+        prefab: Some(Box::new(effect(
+            &format!("{FUSE}#{at}"),
+            component,
+            -1.0,
+            &[],
+            detail,
+        ))),
+    };
+    let applies = |effect: &str, by_holder: bool| Applies {
+        effect: prefab_key(effect),
+        by_holder,
+        ..Applies::default()
+    };
+    let dying = EffectDetail::Trigger(Trigger {
+        applies: applies(LIT, true),
+        on_dealt: false,
+        on_death: true,
+        dealt_tag: String::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    });
+    let timed = EffectDetail::Periodic(Periodic {
+        applies: applies(TIMER, false),
+        period: 0.5,
+        always: true,
+        at_once: false,
+    });
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 1000.0;
+    stats[crate::combat::INCOMING_DAMAGE] = 1.0;
+    let fuse = Prefab {
+        path: prefab_key(FUSE),
+        health: Some(-1.0),
+        stats: Some(stats),
+        lifetime: Some(10.0),
+        at_spawn: Some(AtSpawn {
+            inline: vec![
+                held(0, "combateventeffectspawner", 0x12C, dying),
+                held(1, "periodiceffectspawner", 0x13C, timed),
+            ],
+            effects: Vec::new(),
+        }),
+        ..Prefab::default()
+    };
+    let mut start = hit(0, "");
+    start.hit.health_share = 100.0;
+    let (end, tick) = (hit(0, ""), hit(0, ""));
+    let interval = 1.0;
+    let damage = DamageOverTime {
+        start,
+        end,
+        tick,
+        interval,
+    };
+    let timer = effect(
+        TIMER,
+        0x138,
+        0.1,
+        &[],
+        EffectDetail::Damage(Box::new(damage)),
+    );
+    let spawn = EffectDetail::Spawn(SpawnPrefabs {
+        spawn_type: 0,
+        rank: 0,
+        place: BASIC_PLACE.into(),
+        random: None,
+        prefabs: vec![prefab_key(CAPSULE)],
+        stats: Vec::new(),
+        field_14: Vec::new(),
+        field_18: Vec::new(),
+        flags: [true, true, true, false, false, false],
+    });
+    let lit = effect(LIT, 0x11A, -1.0, &[], spawn);
+    let mut capsule = blast(CAPSULE, 1.0, 100);
+    if let Some(explosion) = &mut capsule.explosion {
+        explosion.hit.hit.power = Some(500);
+        explosion.hit.hit.block_damage = 600;
+        explosion.offset = [0.0, -1.0, 0.0];
+        explosion.shape = Some(MeleeShape::Upright {
+            radius: 1.0,
+            length: 2.0,
+        });
+    }
+    let mut bomb = icicle();
+    bomb.path = prefab_key(BOMB);
+    bomb.gravity = Some(0.0);
+    if let Some(spawner) = &mut bomb.spawner {
+        spawner.prefab = prefab_key(FUSE);
+    }
+    let prefabs = vec![bomb, fuse, timer, lit, capsule];
+    let mut rig = Rig::new(vec![thrower_of(10.0, -20.0)], prefabs);
+    let alice = rig.join(1);
+    rig.wall(&[[2, 29, 0], [4, 31, 0], [0, 31, 0], [2, 33, 0]]);
+    let aim = ([1.0, 33.5, 0.5], [4.0, -3.0, 0.0]);
+    let thrown = rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, THROWER, 7, aim, now), now)
+    });
+    let mut ticks = vec![(0, thrown)];
+    for ms in (40..=1000).step_by(40) {
+        ticks.push((ms, rig.tick(ms)));
+    }
+    let first = |what: &dyn Fn(&WorldEvent) -> bool| {
+        let told = |events: &[Outgoing]| to(events, 1).into_iter().any(what);
+        ticks
+            .iter()
+            .find(|(_, events)| told(events))
+            .map(|(ms, _)| *ms)
+    };
+    let view_of = |path: &str| {
+        let views = ticks.iter().flat_map(|(_, events)| born(events));
+        views
+            .into_iter()
+            .find(|view| view.prefab == prefab_key(path))
+            .unwrap()
+            .clone()
+    };
+    let born_at = |path: &str| {
+        let key = prefab_key(path);
+        first(
+            &|event| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.prefab == key),
+        )
+    };
+    // It stands where the bomb rests, at its MaxHealth, the thrower's, its inline effects untold.
+    let fuse = view_of(FUSE);
+    let at = fuse.position;
+    assert!(
+        near(at[0], 2.411_24) && near(at[1], GROUND + REST_OFFSET),
+        "{at:?}"
+    );
+    assert_eq!(
+        (fuse.caster, fuse.health, fuse.effects.len()),
+        (alice, Some(1000.0), 0)
+    );
+    // At the first tick at or past its period a hit of no one ends it, with no creature's state;
+    // a tick later its explosion, the thrower's; a tick after that it is gone.
+    let died = first(&|event| {
+        matches!(event, WorldEvent::MobHit { mob, attacker: EntityId(0), died: true, creature: false, .. }
+            if *mob == fuse.entity)
+    });
+    let died = died.unwrap();
+    assert_eq!(born_at(FUSE), Some(died - 520));
+    let burst = view_of(CAPSULE);
+    assert_eq!(
+        (burst.caster, burst.parent, burst.position),
+        (alice, Some(fuse.entity), at)
+    );
+    assert_eq!(born_at(CAPSULE), Some(died + 40));
+    let gone = first(
+        &|event| matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == fuse.entity),
+    );
+    assert_eq!(gone, Some(died + 80));
+    // The cells within 1 of the segment from 1 below it to 1 above take the falloff of R 3 from
+    // it, no other, though that falloff would reach the last three.
+    let worn: BTreeMap<BlockPos, u32> = ticks
+        .iter()
+        .flat_map(|(_, events)| to(events, 1))
+        .filter_map(|event| match event {
+            WorldEvent::BlockDamaged {
+                pos,
+                amount,
+                power: 500,
+                ..
+            } => Some((*pos, *amount)),
+            _ => None,
+        })
+        .collect();
+    let amount = |[x, y, z]: [i32; 3]| {
+        let d = distance(at, [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5]);
+        ((1.0 - (1.0 / 3.0f32) * d) * 600.0) as u32
+    };
+    for [x, y, z] in [[2, 33, 0], [2, 31, 0], [2, 30, 0], [3, 31, 0], [1, 31, 0]] {
+        let taken = worn.get(&BlockPos::new(x, y, z)).copied();
+        assert_eq!(taken, Some(amount([x, y, z])), "{x} {y} {z} of {worn:?}");
+    }
+    for [x, y, z] in [[2, 29, 0], [4, 31, 0], [0, 31, 0]] {
+        assert!(amount([x, y, z]) > 0, "{x} {y} {z}");
+        assert!(
+            !worn.contains_key(&BlockPos::new(x, y, z)),
+            "{x} {y} {z} of {worn:?}"
+        );
+    }
+}
+
+/// A forward capsule and its offset turn with the explosion (strike step B4).
+#[test]
+fn an_explosions_forward_capsule_and_offset_turn_with_its_yaw() {
+    let mut boom = blast(BLAST, 0.5, 100);
+    if let Some(explosion) = &mut boom.explosion {
+        explosion.hit.hit.power = Some(500);
+        explosion.hit.hit.block_damage = 600;
+        explosion.offset = [0.0, 0.0, 1.0];
+        explosion.shape = Some(MeleeShape::Lengthwise {
+            radius: 0.5,
+            length: 4.0,
+        });
+    }
+    let mut rig = Rig::new(vec![], vec![boom]);
+    let alice = rig.join(1);
+    rig.wall(&[[2, 40, 0], [3, 40, 0], [0, 40, 0], [1, 40, 2]]);
+    // Facing +x, the segment runs from x 2.5 on: R 3 reaches the first two; behind it, or off to
+    // its side where an unturned one would lie, nothing is taken.
+    let mut spawn = EntitySpawn::new(BLAST, [1.5, 40.5, 0.5], alice);
+    spawn.yaw = Some(std::f32::consts::FRAC_PI_2);
+    rig.spawn(spawn, 40);
+    let told = rig.tick(80);
+    let worn: BTreeMap<BlockPos, u32> = to(&told, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::BlockDamaged {
+                pos,
+                amount,
+                power: 500,
+                ..
+            } => Some((*pos, *amount)),
+            _ => None,
+        })
+        .collect();
+    let falloff = |d: f32| ((1.0 - (1.0 / 3.0f32) * d) * 600.0) as u32;
+    assert_eq!(
+        worn,
+        BTreeMap::from([
+            (BlockPos::new(2, 40, 0), falloff(1.0)),
+            (BlockPos::new(3, 40, 0), falloff(2.0)),
+        ])
+    );
+}
+
+/// An explosion meets its targets about its position plus its offset, turned with it (strike step
+/// B4).
+#[test]
+fn an_explosions_offset_turns_with_its_yaw_and_moves_what_it_hits() {
+    let mut boom = blast(BLAST, 1.0, 100);
+    if let Some(explosion) = &mut boom.explosion {
+        explosion.offset = [0.0, 0.0, 4.0];
+    }
+    let mut rig = Rig::new(vec![], vec![boom]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let seed = MobSeed::new("testmob", Data::builtin(), 1000.0);
+    // At its position, where the unturned offset lies, and where the turned one does.
+    let [_, _, ahead] =
+        [(1.5, 0.5), (1.5, 4.5), (5.5, 0.5)].map(|(x, z)| rig.mob_at(seed.clone(), x, z));
+    let mut spawn = EntitySpawn::new(BLAST, [1.5, GROUND, 0.5], alice);
+    spawn.yaw = Some(std::f32::consts::FRAC_PI_2);
+    rig.spawn(spawn, 40);
+    assert_eq!(mobs_hit(&rig.tick(80)), [ahead]);
 }
 
 #[test]
@@ -3674,6 +3944,7 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
             ..Applies::default()
         },
         on_dealt: false,
+        on_death: false,
         dealt_tag: String::new(),
         on_healed: true,
         health_share: 1.0,
@@ -4075,6 +4346,7 @@ fn bloom_rig() -> Rig {
             ..Applies::default()
         },
         on_dealt: true,
+        on_death: false,
         dealt_tag: BASIC_TAG.into(),
         on_healed: false,
         health_share: 0.0,

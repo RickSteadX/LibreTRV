@@ -2,8 +2,10 @@
 //! census exe section 1). Its holder's events queue a fire ([`Heard`]): a hit it deals that takes
 //! health, with f16's tag among its entity's prefab tags (INFERRED: a hit carries its bullet's
 //! tags; a strike, of no entity, none), a heal that takes it from below f7 × its most to at least
-//! that, and its begin of an engine-run item of the slot type f14, none at f14's −1 (FACT: no
-//! listener on the combat input then).
+//! that, its begin of an engine-run item of the slot type f14, none at f14's −1 (FACT: no
+//! listener on the combat input then), and its death by a hit (f2; FACT `FUN_14066c0c0`), which
+//! outlives the trigger gone with it: on its dead holder the effect runs only as a 0x11A's spawn,
+//! where it fell (the readiness asks no more of an f2).
 //!
 //! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
@@ -28,12 +30,14 @@ use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Landed, Sim};
 
 /// A fire a trigger's event queued for the next tick (module docs).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fire {
     /// The trigger.
     trigger: EntityId,
     /// What its effect goes on.
     target: EntityId,
+    /// A death's: the dead holder and the trigger's prefab.
+    death: Option<(EntityId, String)>,
 }
 
 /// An event a holder's triggers hear (module docs).
@@ -53,6 +57,8 @@ pub(crate) enum Heard {
     },
     /// It began an item of this slot type.
     Began(i64),
+    /// A hit of `killer` took it to 0.
+    Died { killer: EntityId },
 }
 
 impl Sim {
@@ -95,11 +101,15 @@ impl Sim {
                         trigger.on_begin != -1 && trigger.on_begin == slot_type,
                         holder,
                     ),
+                    Heard::Died { killer } => (trigger.on_death, killer),
                 };
                 let target = if trigger.on_holder { holder } else { other };
+                let death =
+                    matches!(event, Heard::Died { .. }).then(|| (holder, held.prefab.clone()));
                 fires.then_some(Fire {
                     trigger: held.id,
                     target,
+                    death,
                 })
             })
             .collect();
@@ -113,13 +123,14 @@ impl Sim {
         let mut landed = Landed::default();
         let content = Arc::clone(&self.content);
         for fire in std::mem::take(&mut self.effects.fires) {
-            let Some(held) = self.effects.get(fire.trigger) else {
-                continue;
+            let (holder, prefab) = match (&fire.death, self.effects.get(fire.trigger)) {
+                (Some((holder, prefab)), _) => (*holder, prefab.as_str()),
+                (None, Some(held)) => (held.holder, held.prefab.as_str()),
+                (None, None) => continue,
             };
-            let holder = held.holder;
             let detail = content
                 .prefabs
-                .get(&held.prefab)
+                .get(prefab)
                 .and_then(|found| Some(&found.effect.as_ref()?.detail));
             let Some(EffectDetail::Trigger(trigger)) = detail else {
                 continue;
@@ -132,7 +143,9 @@ impl Sim {
                 .player_of(holder)
                 .is_some_and(|(_, player)| player.cooldowns().remaining(path) > 0.0);
             let target = fire.target;
-            if cooling || !self.live(holder) || !self.live(target) {
+            let on_dead = fire.death.is_some() && target == holder;
+            let holder_counts = fire.death.is_some() || self.live(holder);
+            if cooling || !holder_counts || !(on_dead || self.live(target)) {
                 continue;
             }
             if self.check(target, path, effect).is_err()
@@ -140,7 +153,19 @@ impl Sim {
             {
                 continue;
             }
-            let who = (target, self.cast_by(holder, &trigger.applies), None);
+            let caster = self.cast_by(holder, &trigger.applies);
+            if on_dead {
+                if effect.is_spawn() {
+                    landed.spawns.push(SpawnRequest {
+                        prefab: path.clone(),
+                        holder,
+                        caster,
+                        source: None,
+                    });
+                }
+                continue;
+            }
+            let who = (target, caster, None);
             let applied = self.apply_queued(who, path, Via::of(&trigger.applies), now);
             let took = matches!(
                 applied.outcome(),

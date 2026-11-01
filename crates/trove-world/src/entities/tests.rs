@@ -63,6 +63,7 @@ fn ability(ents: &mut Entities, prefab: &Prefab, stats: Option<InheritedStats>) 
         prefab,
         spawn: &spawn,
         stats,
+        sheet: None,
         told: vec![SessionId(1)],
         born: Instant::now(),
     };

@@ -172,10 +172,17 @@ impl Prefabs {
         self
     }
 
-    /// The prefab at `path` ([`prefab_key`] is applied).
+    /// The prefab at `path` ([`prefab_key`] is applied), or the inline effect `{holder}#{index}`
+    /// of a 0x140 ([`InlineEffect::prefab`]).
     #[must_use]
     pub fn get(&self, path: &str) -> Option<&Prefab> {
-        self.by_path.get(&prefab_key(path))
+        let key = prefab_key(path);
+        let Some((holder, index)) = key.split_once(INLINE_MARK) else {
+            return self.by_path.get(&key);
+        };
+        let at_spawn = self.by_path.get(holder)?.at_spawn.as_ref()?;
+        let inline = at_spawn.inline.get(index.parse::<usize>().ok()?)?;
+        inline.prefab.as_deref()
     }
 
     /// Whether a chain names `path` and the install does not hold it.
@@ -323,6 +330,8 @@ pub struct Prefab {
     /// Every `DamageParameters` it holds ([`DAMAGE_PARAMETERS`], in that list's order), with the
     /// component and field each sits in.
     pub hits: Vec<(u64, u64, DamageParameters)>,
+    /// 0x1F4 in its `Destroyer` mode.
+    pub converter: Option<super::BlockConverter>,
     /// 0xAE.
     pub projectile: Option<Projectile>,
     /// 0x2E f3, when it has the transform (default −10).
@@ -601,6 +610,9 @@ impl Prefab {
             tags,
             effect,
             hits: hits_of(&entity),
+            converter: doc(super::BLOCK_CONVERTER)
+                .as_ref()
+                .and_then(super::converter::read),
             projectile: first_of(PROJECTILE).map(|object| Projectile::read(&object)),
             gravity: first_of(TRANSFORM_COMPONENT)
                 .map(|object| float(&object, 3).unwrap_or(DEFAULT_GRAVITY)),
@@ -628,7 +640,7 @@ impl Prefab {
                         .collect()
                 })
                 .unwrap_or_default(),
-            at_spawn: first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object)),
+            at_spawn: first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object, path)),
             spawner: first_of(SPAWNER_COMPONENT).map(|object| Spawner::read(&object)),
             finder: first_of(FINDER_COMPONENT).map(|object| Finder::read(&object)),
             model: first_of(MODEL_COMPONENT).map(|object| Model::read(&object)),
@@ -678,6 +690,38 @@ impl Prefab {
         self.behaviour.is_some() && self.health.is_some()
     }
 
+    /// The details of the effects 0x140 writes inline as components ([`InlineEffect::prefab`]).
+    pub fn inline_details(&self) -> impl Iterator<Item = &EffectDetail> + Clone {
+        let inline = self.at_spawn.iter().flat_map(|at_spawn| &at_spawn.inline);
+        inline.filter_map(|inline| Some(&inline.prefab.as_ref()?.effect.as_ref()?.detail))
+    }
+
+    /// Whether it is a 0x11A effect.
+    #[must_use]
+    pub fn is_spawn(&self) -> bool {
+        matches!(
+            &self.effect,
+            Some(Effect {
+                detail: EffectDetail::Spawn(_),
+                ..
+            })
+        )
+    }
+
+    /// Whether a spawn of it is a fuse: health and no brain, an inline 0x13C and an inline 0x12C
+    /// that fires at its death (OBSERVED, the bombs; strike step B4).
+    #[must_use]
+    pub fn is_fuse(&self) -> bool {
+        let mut inline = self.inline_details();
+        self.health.is_some()
+            && self.behaviour.is_none()
+            && self.max_health().is_some_and(|max| max > 0.0)
+            && inline
+                .clone()
+                .any(|detail| matches!(detail, EffectDetail::Periodic(_)))
+            && inline.any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.on_death))
+    }
+
     /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
     /// lists and entries, what it spawns and applies at spawn, its brain's abilities and a
     /// shooter's bullets. Not the abilities a swap puts on the bar ([`Swap`]), which are abilities
@@ -693,12 +737,13 @@ impl Prefab {
             effect.reaches(&mut out);
         }
         if let Some(at_spawn) = &self.at_spawn {
-            out.extend(
-                at_spawn
-                    .inline
-                    .iter()
-                    .flat_map(|inline| inline.effects.iter().map(String::as_str)),
-            );
+            for inline in &at_spawn.inline {
+                out.extend(inline.effects.iter().map(String::as_str));
+                let held = inline.prefab.as_ref().and_then(|held| held.effect.as_ref());
+                if let Some(effect) = held {
+                    effect.reaches(&mut out);
+                }
+            }
             out.extend(at_spawn.effects.iter().map(String::as_str));
         }
         out.extend(self.text_keys.iter().map(|key| key.effect.as_str()));
@@ -1224,9 +1269,9 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f1, f14 and f15, and f14's removals f20 and f21.
-const UNRUN_EVENTS: [u64; 21] = [
-    0, 2, 3, 8, 9, 10, 11, 12, 13, 17, 18, 20, 21, 26, 28, 32, 35, 36, 37, 38, 39,
+/// f1, f2, f14 and f15, and f14's removals f20 and f21.
+const UNRUN_EVENTS: [u64; 20] = [
+    0, 3, 8, 9, 10, 11, 12, 13, 17, 18, 20, 21, 26, 28, 32, 35, 36, 37, 38, 39,
 ];
 
 /// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
@@ -1237,6 +1282,8 @@ pub struct Trigger {
     pub applies: Applies,
     /// Field 1: its holder deals damage.
     pub on_dealt: bool,
+    /// Field 2: its holder dies (FACT `FUN_14066c0c0`, the killing hit).
+    pub on_death: bool,
     /// Field 16: the tag such a hit must carry; empty for any.
     pub dealt_tag: String,
     /// Field 15: a heal takes its holder's health from below f7 × its most to at least that.
@@ -1278,6 +1325,7 @@ impl Trigger {
         Self {
             applies: Applies::read(s1),
             on_dealt: boolean(s2, 1, false),
+            on_death: boolean(s2, 2, false),
             dealt_tag: text(s2, 16),
             on_healed: boolean(s2, 15, false),
             health_share: double(s2, 7).unwrap_or(0.0),
@@ -1567,17 +1615,22 @@ pub struct AtSpawn {
 }
 
 impl AtSpawn {
-    fn read(object: &Object<'_>) -> Self {
+    fn read(object: &Object<'_>, holder: &str) -> Self {
         let inline = object
             .items(0)
             .unwrap_or_default()
             .iter()
             .filter_map(Value::as_sections)
-            .map(|sections| InlineEffect {
+            .enumerate()
+            .map(|(index, sections)| InlineEffect {
                 class: sections
                     .first()
                     .map(|first| text(first, 0))
                     .unwrap_or_default(),
+                prefab: inline_prefab(
+                    sections,
+                    &format!("{}{INLINE_MARK}{index}", prefab_key(holder)),
+                ),
                 // The held effect's own list, f0 of its second section, reads into the holder
                 // (module docs): every string list numbered 0 in the element.
                 effects: sections
@@ -1599,12 +1652,48 @@ impl AtSpawn {
 }
 
 /// An effect written inline in 0x140 f0.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct InlineEffect {
     /// Its class (`spawneffectseffect` in the ice mage's, which applies a list as 0x5C does).
     pub class: String,
     /// The effect prefabs it names.
     pub effects: Vec<String>,
+    /// For a fuse's two classes, the effect it is, a prefab of its own at
+    /// `{holder}#{index}` ([`Prefabs::get`]).
+    pub prefab: Option<Box<Prefab>>,
+}
+
+/// What joins a holder and an inline effect's index in its path.
+const INLINE_MARK: char = '#';
+
+/// The inline classes that are an effect component's own fields, by that component: its class and
+/// base first, then what is its s1, then its other sections (OBSERVED, the install's bombs: the
+/// same fields as a prefab's 0x12C and 0x13C).
+const INLINE_COMPONENTS: [(&str, u64); 2] = [
+    ("combateventeffectspawner", TRIGGER_COMPONENT),
+    ("periodiceffectspawner", PERIODIC_COMPONENT),
+];
+
+/// The prefab at `path` of the inline effect `sections`, for a class of [`INLINE_COMPONENTS`].
+fn inline_prefab(sections: &[Object<'_>], path: &str) -> Option<Box<Prefab>> {
+    let first = sections.first()?;
+    let class = text(first, 0);
+    let (_, component) = INLINE_COMPONENTS.iter().find(|(name, _)| *name == class)?;
+    let s1 = first.fields.iter().skip(2).cloned().collect();
+    let parts = [first.get(1)?.as_object()?.clone(), Object { fields: s1 }];
+    let doc = Document {
+        sections: parts
+            .into_iter()
+            .chain(sections[1..].iter().cloned())
+            .collect(),
+        failure: None,
+    };
+    Some(Box::new(Prefab {
+        path: path.to_owned(),
+        components: vec![*component],
+        effect: Some(Effect::read(*component, &doc)),
+        ..Prefab::default()
+    }))
 }
 
 /// The prefab spawner 0x146, each field at the schema's default when left out.
@@ -2436,6 +2525,7 @@ pub(super) mod tests {
             [InlineEffect {
                 class: "spawneffectseffect".into(),
                 effects: vec!["abilities/zq/puddle".into()],
+                prefab: None,
             }]
         );
         assert_eq!(at_spawn.effects, ["abilities/zq/blast_spawner"]);

@@ -169,14 +169,14 @@ impl Sim {
         self.ents.place.get(&id).and_then(|place| place.yaw)
     }
 
-    /// The stats `id` hits with: a player's sheet, a mob's, a minion's; another ability entity
-    /// hands on none.
+    /// The stats `id` hits with: a player's sheet, a mob's, a minion's, a fuse's; another ability
+    /// entity hands on none.
     pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(CombatStats::of(&player.stats));
         }
-        let creature = self.ents.brain.contains_key(&id) || self.ents.minion.contains_key(&id);
-        self.ents.stats.get(&id).copied().filter(|_| creature)
+        let lives = self.ents.vitals.contains_key(&id);
+        self.ents.stats.get(&id).copied().filter(|_| lives)
     }
 
     /// The health of `session`'s player: its vitals and its regeneration clock.

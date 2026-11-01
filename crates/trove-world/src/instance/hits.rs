@@ -466,8 +466,8 @@ impl Sim {
     /// vitals: a chest takes its fixed loss ([`Sim::prop_hit`]), else a mob by its id or a player
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
     /// player's chain dealt, though both answer `Some`. `None` for a target with no vitals, a
-    /// minion but for a hit dealt by no one, or a hit its dealer deals nothing of; each lands
-    /// nothing, f16 and spawns included.
+    /// minion or a fuse but for a hit dealt by no one, or a hit its dealer deals nothing of; each
+    /// lands nothing, f16 and spawns included. Its holder's triggers hear a death it deals.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -487,9 +487,9 @@ impl Sim {
             landing.events = self.prop_hit(target, dealer, loss, now);
             return Some(landing);
         }
-        // A minion takes nothing (OBSERVED, `crate::ability_entities`), its f16 neither, but a
-        // hit dealt by no one, its own death's.
-        let minion = self.ents.minion.contains_key(&target);
+        // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
+        // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's.
+        let minion = self.ents.owner.contains_key(&target);
         if minion && dealer.entity != NO_CASTER {
             return None;
         }
@@ -547,6 +547,14 @@ impl Sim {
             };
             self.hear(dealer.entity, dealt);
             if ended {
+                if self.ents.dead(target) {
+                    self.hear(
+                        target,
+                        Heard::Died {
+                            killer: dealer.entity,
+                        },
+                    );
+                }
                 break;
             }
         }
@@ -639,6 +647,7 @@ impl Sim {
             stopped,
             form: struck.hit.form,
             owner,
+            creature: true,
         };
         // A provoking hit takes the walking slow off its sheet (crate::mobs::sheet).
         mind.sheet.follow(&mut event);
@@ -679,6 +688,7 @@ impl Sim {
             stopped: None,
             form: struck.hit.form,
             owner: None,
+            creature: self.ents.minion.contains_key(&target),
         };
         out.events.extend(self.to_viewers(target, &event));
         left.is_none()
@@ -922,8 +932,8 @@ impl Sim {
         let Some(params) = hit.params(&content) else {
             return landed;
         };
-        // One cast by no one is dealt by no one on a minion alone (`Sim::land`).
-        let minion = self.ents.minion.contains_key(&hit.holder);
+        // One cast by no one is dealt by no one on a minion or a fuse alone (`Sim::land`).
+        let minion = self.ents.owner.contains_key(&hit.holder);
         let nobody = (hit.caster == NO_CASTER && minion).then(Dealer::nobody);
         let Some(mut dealer) = self.dealer_of(hit.caster, None, now).or(nobody) else {
             debug!(effect = %hit.effect, part = ?hit.part, "an effect's hit without its caster; skipped");

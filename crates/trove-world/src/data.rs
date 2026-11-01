@@ -316,6 +316,7 @@ pub struct Wear {
     pub regrow_after: Duration,
     pub object_max_health: u32,
     pub max_worn_blocks: usize,
+    pub trample_power: u32,
 }
 
 /// Crafting at a station (tuning.yaml's `crafting`, [`crate::crafting`]).

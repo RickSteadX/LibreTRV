@@ -484,6 +484,40 @@ fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
 }
 
 #[test]
+fn the_conveyances_block_converters_read_their_filters_shapes_and_periods() {
+    let (_, _, prefabs) = require_tables!();
+    let converter = |name: &str| {
+        let path = format!("abilities/equipment/{name}");
+        prefabs.get(&path).unwrap().converter
+    };
+    let read = |name| {
+        let read = converter(name).unwrap();
+        assert_eq!(read.period, 1.0 / 60.0);
+        (read.hardness, read.refused_flags, read.shape, read.offset)
+    };
+    let box_of = |size| MeleeShape::Box { size };
+    assert_eq!(
+        read("mount_block_harvester"),
+        ([100, 100], 2, box_of([1.0; 3]), [0.0, 0.5, 0.0])
+    );
+    assert_eq!(
+        read("mount_block_destroyer"),
+        ([0, 500], 2, box_of([2.0, 1.0, 2.0]), [0.0, 1.0, 0.0])
+    );
+    let drill = MeleeShape::Lengthwise {
+        radius: 0.65,
+        length: 1.45,
+    };
+    assert_eq!(
+        read("mount_block_destroyer_drill"),
+        ([0, 500], 2, drill, [0.0, 0.7, 0.0])
+    );
+    // A clause it does not read, a mode it does not run: they stay off.
+    assert_eq!(converter("mount_block_garden_withered"), None);
+    assert_eq!(converter("mount_block_water_ice"), None);
+}
+
+#[test]
 fn the_big_chill_ticks_and_frozen_ward_shields_with_the_notes_numbers() {
     let (_, _, effects) = require_tables!();
     // The damage: 3.5 s; 4.0 × spell at the start with the stun, 0.69 × the class's type every
@@ -709,7 +743,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
             .any(|kind| held.components.contains(kind))
         })
         .count();
-    assert_eq!(ready_total + use_items, uses.engine_ready_count());
+    let ready_listed = listed.iter().filter(|path| uses.engine_ready(path)).count();
+    assert_eq!(ready_listed + use_items, uses.engine_ready_count());
     // All five of the ice mage's bar abilities and its passive run on the engine, with the
     // class gem's iceshards and highlighted passive.
     for name in ICE_MAGE_BAR
@@ -730,6 +765,72 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     );
     assert!(!uses.engine_ready(&mods.path));
     assert!(uses.len() > 100, "{} abilities", uses.len());
+}
+
+/// The fuses run by their data (strike B4): a bag's big bomb on the engine, and the Boomeranger's
+/// bomb, whose chain runs while its own f24 keeps it off until its class's step.
+#[test]
+fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
+    let (install, uses, prefabs) = require_tables!();
+    let explosion_of = |path: &str| {
+        let fuse = prefabs.get(path).expect("held");
+        assert!(fuse.is_fuse(), "{path}");
+        assert_eq!(fuse.max_health(), Some(1_000_000.0));
+        let detail = |at: usize| prefabs.get(&format!("{path}#{at}")).expect("inline");
+        let (dying, timer) = (detail(0).effect.as_ref(), detail(1).effect.as_ref());
+        let (Some(EffectDetail::Trigger(dying)), Some(EffectDetail::Periodic(period))) =
+            (dying.map(|e| &e.detail), timer.map(|e| &e.detail))
+        else {
+            panic!("{fuse:?}");
+        };
+        assert!(dying.on_death && dying.applies.by_holder && dying.unread.is_empty());
+        assert!(!period.applies.by_holder && !period.at_once);
+        assert_eq!(period.period, 1.5);
+        let trigger = prefabs.get(&period.applies.effect).expect("the trigger");
+        let Some(EffectDetail::Damage(damage)) = trigger.effect.as_ref().map(|e| &e.detail) else {
+            panic!("{trigger:?}");
+        };
+        assert_eq!(damage.start.hit.health_share, 100.0);
+        let lit = prefabs.get(&dying.applies.effect).expect("its spawn");
+        let Some(EffectDetail::Spawn(spawn)) = lit.effect.as_ref().map(|e| &e.detail) else {
+            panic!("{lit:?}");
+        };
+        let blast = prefabs.get(&spawn.prefabs[0]).expect("its explosion");
+        let blast = blast.explosion.as_ref().expect("0xB2");
+        (
+            blast.shape,
+            blast.offset,
+            blast.hit.hit.power,
+            blast.hit.hit.block_damage,
+        )
+    };
+    let upright = |radius, length| Some(MeleeShape::Upright { radius, length });
+    assert_eq!(
+        explosion_of("abilities/item/bigbomb_effect_bomb"),
+        (upright(3.75, 3.75), [0.0, -3.25, 0.0], Some(200), 10_000)
+    );
+    assert!(uses.engine_ready("item/bigbomb"));
+    assert_eq!(
+        explosion_of("abilities/adventurer/bomb_effect_bomb"),
+        (upright(3.25, 0.5), [0.0, 3.25, 0.0], Some(500), 10_000)
+    );
+    let path = "abilities/adventurer/bomb";
+    let entry = install
+        .entry(&format!("prefabs/{path}.binfab"))
+        .expect("held");
+    let data = install.read_entry(entry).expect("read");
+    let item = tables::AbilityUse::read(path, &data).expect("an item");
+    let UseKind::Thrower(throw) = &item.kind else {
+        panic!("{item:?}");
+    };
+    assert_eq!(
+        (throw.speed, throw.gravity, throw.cooldown),
+        (20.0, -30.0, 20.0)
+    );
+    assert_eq!(throw.masks[0], [1]);
+    let ready = tables::Readiness::of(&item, prefabs);
+    assert_eq!(ready.unread, [path], "its f24 alone: {ready:?}");
+    assert!(ready.unknown().next().is_none() && ready.unknown_classes.is_empty());
 }
 
 /// The catalog's throwers and launchers, wherever they sit, are use items (strike B2 and B3).

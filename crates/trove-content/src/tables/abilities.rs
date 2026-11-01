@@ -365,8 +365,13 @@ pub const FINDER_CLASSES: [&str; 7] = [
 ];
 
 /// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, which applies its
-/// list as 0x5C does (INFERRED from its fields, the note's section 4.2).
-pub const INLINE_EFFECT_CLASSES: [&str; 1] = ["spawneffectseffect"];
+/// list as 0x5C does (INFERRED from its fields, the note's section 4.2), and a fuse's 0x12C and
+/// 0x13C (strike step B4).
+pub const INLINE_EFFECT_CLASSES: [&str; 3] = [
+    "spawneffectseffect",
+    "combateventeffectspawner",
+    "periodiceffectspawner",
+];
 
 /// The places of 0x11A the engine runs, ASCII case ignored: `Basic`, at the holder (the note's
 /// section 2.1), and Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10).
@@ -381,9 +386,9 @@ pub const BRAIN_CLASSES: [&str; 2] = ["turret", "immobile"];
 /// at its target (chloromancer step C6).
 pub const BRAIN_USES: [&str; 1] = ["Shoot"];
 
-/// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]): elsewhere
-/// health is born without vitals, a brain does not act, and the cap and the text keys go unread
-/// (chloromancer steps C4 to C7).
+/// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
+/// fuse ([`Prefab::is_fuse`]): elsewhere health is born without vitals, a brain does not act, and
+/// the cap and the text keys go unread (chloromancer steps C4 to C7).
 pub const MINION_KINDS: [u64; 5] = [
     HEALTH,
     BRAIN,
@@ -744,6 +749,13 @@ impl Readiness {
             if let Some(at_spawn) = &prefab.at_spawn {
                 classes.extend(at_spawn.inline.iter().map(|inline| inline.class.as_str()));
             }
+            // At its holder's death a trigger's spawn alone runs (`crate::effects`, trove-world).
+            let details = prefab.effect.iter().map(|effect| &effect.detail);
+            let unrun_trigger = details.chain(prefab.inline_details()).any(|detail| {
+                matches!(detail, EffectDetail::Trigger(trigger) if !trigger.unread.is_empty()
+                    || (trigger.on_death
+                        && !effects.get(&trigger.applies.effect).is_some_and(Prefab::is_spawn)))
+            });
             let finder_shapeless = prefab
                 .finder
                 .as_ref()
@@ -757,7 +769,6 @@ impl Readiness {
             }
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
                 Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
-                Some(EffectDetail::Trigger(trigger)) => !trigger.unread.is_empty(),
                 Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
                 Some(EffectDetail::Spawn(spawn)) => {
                     named.push((spawn.place.as_str(), &SPAWN_PLACES[..]));
@@ -765,8 +776,12 @@ impl Readiness {
                 }
                 _ => false,
             };
-            let stray = !prefab.is_minion() && MINION_KINDS.iter().any(|kind| prefab.has(*kind));
-            if unrun || stray {
+            let stray = !prefab.is_minion()
+                && MINION_KINDS
+                    .iter()
+                    .filter(|kind| !(**kind == HEALTH && prefab.is_fuse()))
+                    .any(|kind| prefab.has(*kind));
+            if unrun || unrun_trigger || stray {
                 unread.push(prefab.path.clone());
             }
             if let Some(behaviour) = &prefab.behaviour {
@@ -2145,6 +2160,37 @@ mod tests {
         };
         assert!(armed("Shoot").is_ready());
         assert_eq!(armed("AreaPhysics").unknown_classes, ["AreaPhysics"]);
+    }
+
+    #[test]
+    fn a_held_trigger_is_ready_only_with_every_field_run_and_a_spawn_at_its_death() {
+        let (uses, prefabs) = chain();
+        let holding = |every: i64, lit: (u64, Vec<u8>)| {
+            let s1 = vec![string(0, "abilities/zq/lit")];
+            let held = body(vec![base(-1.0), s1, vec![int(2, 1), int(23, every)]]);
+            let held = prefab(vec![(tables::TRIGGER_COMPONENT, held)]);
+            let held = tables::Prefab::read("abilities/zq/snare#0", &held).unwrap();
+            let mut holder = prefabs[1].clone();
+            holder.at_spawn = Some(tables::AtSpawn {
+                inline: vec![tables::InlineEffect {
+                    class: "combateventeffectspawner".into(),
+                    effects: Vec::new(),
+                    prefab: Some(Box::new(held)),
+                }],
+                effects: Vec::new(),
+            });
+            let lit = tables::Prefab::read("abilities/zq/lit", &prefab(vec![lit])).unwrap();
+            let effects = Prefabs::from_prefabs([prefabs[0].clone(), holder, lit]);
+            readiness_of(&uses, &effects)
+        };
+        let places = vec![field(15, object(vec![string(0, "basic")]))];
+        let spawn = || (0x11A, body(vec![base(0.0), places.clone()]));
+        assert!(holding(1, spawn()).is_ready());
+        let every_other = holding(2, spawn());
+        assert_eq!(every_other.unread, ["abilities/zq/snare"]);
+        let stats = (tables::STAT_EFFECT_COMPONENT, body(vec![base(2.0)]));
+        let no_spawn = holding(1, stats);
+        assert_eq!(no_spawn.unread, ["abilities/zq/snare"]);
     }
 
     #[test]

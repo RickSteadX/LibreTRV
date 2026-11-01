@@ -167,10 +167,13 @@ pub const PLANT_HARDNESS: u32 = 100;
 
 /// The kinds that are plants: grass tufts, bushes, flowers and reeds (8, 9, 34, 106), sprouts and
 /// plants (62, 63), the client's soft types by their names (FACT, module docs). The boat booster
-/// (173) is as soft but no plant, and the plant of kind 64 is harder; a mount tramples these
-/// alone (`crate::attack::is_plant`; which kinds a mount tramples is the server's, since the
-/// client sends nothing of it: ours, from the capture's trampled kinds 8 and 34, OBSERVED).
+/// is as soft but no plant, and the plant of kind 64 is harder. What a mount tramples is its
+/// harvester's filter, whose hardness matches these and the booster, which
+/// `crate::attack::converts` refuses.
 pub const PLANTS: [u16; 6] = [8, 9, 34, 62, 63, 106];
+
+/// The boat booster.
+pub const BOAT_BOOSTER: u16 = 173;
 
 /// The primal blocks, in the client's order (FACT, the item paths at `0x1410FC460`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -14,6 +14,7 @@ mod catalog;
 mod claims;
 mod class;
 mod class_gear;
+mod converter;
 mod effects;
 mod enums;
 mod gems;
@@ -52,6 +53,7 @@ pub use catalog::{
 pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
+pub use converter::{BLOCK_CONVERTER, BlockConverter};
 pub use effects::{
     ANIMATION_COMPONENT, APPLY_EFFECTS_COMPONENT, AREA_CAP_COMPONENT, AT_SPAWN_COMPONENT, Applies,
     ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, BRAIN_USE_COMPONENT, Behaviour,

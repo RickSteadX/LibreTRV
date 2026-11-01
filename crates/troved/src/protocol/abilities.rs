@@ -626,6 +626,8 @@ pub struct AbilityEntitySpawn<'a> {
     pub parent: Option<u64>,
     /// The caster's stats it carries, 0x0E f0; `None` leaves 0x0E out.
     pub stats: Option<InheritedStats<'a>>,
+    /// A fuse's health, 0x02 f22 (OBSERVED 2 of 2, after 0x0C); `None` leaves 0x02 out.
+    pub health: Option<f64>,
     /// The effects it holds from its birth, in 0x102 f1 (OBSERVED: the impact entity's lava
     /// converter, 27 of 27); empty leaves 0x102 out.
     pub effects: &'a [EffectAdd<'a>],
@@ -661,9 +663,9 @@ fn inherited_stats(stats: InheritedStats<'_>) -> Result<Delta, BuildError> {
 /// - `WORLD_SPAWN_ENTITY {0: entity, 1: overrides, 2: prefab, 3/4/5: cell}`, form A without f6 or
 ///   f7 (OBSERVED: 108 of 108; note section 3.7), the overrides in the icicle's order: 0x2E {f0
 ///   position, f1 velocity, f6 rotation}, 0xAE {f1 the clock}, 0x4A {f0 blueprint}, 0x0C {f0
-///   caster, f1 team, f2 parent}, 0x178 {f4 blueprint, f5}, 0x0E f0, 0x102 f1. The client reads
-///   each body over its component whatever the order (FACT `FUN_1408c5f30`); the official impact
-///   entity had 0x0E and 0x102 before 0x0C.
+///   caster, f1 team, f2 parent}, 0x02 {f22}, 0x178 {f4 blueprint, f5}, 0x0E f0, 0x102 f1. The
+///   client reads each body over its component whatever the order (FACT `FUN_1408c5f30`); the
+///   official impact entity had 0x0E and 0x102 before 0x0C.
 /// - when [`AbilityEntitySpawn::scale`] or [`AbilityEntitySpawn::mask`] is set,
 ///   `WORLD_ENTITY_UPDATE {0: entity, 1: <0x2E {f4 scale}, 0xAE {f6 mask}>}`: what the spawner
 ///   sets after the spawn (FACT, note section 4.2), as the official server sent it (OBSERVED:
@@ -708,6 +710,11 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
         team.set(2, Val::I64(signed(parent)))?;
     }
     run.push_delta(&team);
+    if let Some(health) = spawn.health {
+        let mut body = Delta::new(wires::HEALTH)?;
+        body.set(22, Val::F64(health))?;
+        run.push_delta(&body);
+    }
     if let Some(model) = spawn.model {
         let mut parts = Delta::new(PARTS_COMPONENT)?;
         parts

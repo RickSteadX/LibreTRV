@@ -2480,7 +2480,7 @@ impl Registry {
 
     /// One hit of an attack at `now` by the player of `session` on the blocks `reach` reaches
     /// (crate::attack; troved: its swings, class abilities and shots with the power and damage of
-    /// the ability's prefab, and a mount's trampling with [`crate::attack::TRAMPLE`]), decided as
+    /// the ability's prefab, and a rider's block converter with [`crate::attack::converter_tool`]), decided as
     /// [`Registry::hit_blocks`] decides the block tool's: the client's gates, the wear, the
     /// regrowth, and what wears out is the caller's to take away ([`Registry::break_block`]).
     ///

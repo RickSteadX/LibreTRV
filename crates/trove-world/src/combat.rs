@@ -53,6 +53,7 @@ pub use hit::{
 };
 // docs/abilities-plan.md step 5: damage type 4.
 pub use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
+pub(crate) use melee::bound;
 pub use melee::{Anchor, HAND_REACH, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
 
 /// The attack of a strike of `kind` whose ability troved knows no damage of (a puppet's, or an

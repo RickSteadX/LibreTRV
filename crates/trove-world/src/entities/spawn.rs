@@ -21,13 +21,15 @@ use crate::stats::STAT_COUNT;
 /// What kind of birth a spawn is, which says which stores it may fill (module docs). Its caller
 /// resolves what the birth carries.
 pub(crate) enum Birth<'a> {
-    /// An ability entity's: its prefab, the spawn asked for, the stats it inherits and the players
-    /// told of it. It reads the prefab's tags, 0x140, 0xAE with its gravity, 0xB2 and 0x142, never
-    /// its team (which goes out with its birth alone), health, stats, AI, sequences or body.
+    /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet
+    /// and the players told of it. It reads the prefab's tags, 0x140, 0xAE with its gravity, 0xB2
+    /// and 0x142, never its team (which goes out with its birth alone), AI, sequences or body, nor
+    /// but for a fuse its health or stats.
     Ability {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
         stats: Option<InheritedStats>,
+        sheet: Option<[f32; STAT_COUNT]>,
         told: Vec<SessionId>,
         born: Instant,
     },
@@ -159,6 +161,7 @@ impl Entities {
                 prefab,
                 spawn,
                 stats,
+                sheet,
                 told,
                 born,
             } => {
@@ -170,6 +173,10 @@ impl Entities {
                 self.told.insert(id, told);
                 let inherited = stats.map(|stats| (id, CombatStats::from_values(*stats.values)));
                 self.stats.extend(inherited);
+                if let Some(sheet) = sheet {
+                    self.vitals.insert(id, Vitals::full(f64::from(sheet[2])));
+                    self.stats.insert(id, CombatStats::from_values(sheet));
+                }
                 if !prefab.tags.is_empty() {
                     self.tags.insert(id, prefab.tags.clone());
                 }

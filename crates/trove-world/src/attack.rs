@@ -26,29 +26,35 @@
 //! - a shot: the first solid cell on its line within [`crate::combat::SHOT_RANGE`], where a
 //!   projectile stops (FACT, `FUN_140785650` hits the one block it strikes); none when its origin
 //!   lies farther than [`crate::combat::SHOT_ORIGIN_SLACK`] from the player, as for mobs;
-//! - a trampling mount: the plants ([`block_kinds::PLANTS`]) within [`TRAMPLE_REACH`] of a
-//!   mounted player, from one below its feet to two above, each a hit of [`TRAMPLE`] (OBSERVED:
-//!   all 55 hits of power 1,000 of the capture came while the player rode, each of 1 on a plant
-//!   standing within 3 blocks, kinds 8 and 34 among them, and each plant went).
+//! - a rider's block converter (`trove_content::tables::BlockConverter`, not ours): the cells its
+//!   filter takes ([`converts`]) that its shape overlapped, every period, on the way the rider
+//!   came since its last update, for the official server ran it each 1/60 s and a client tells
+//!   where it is 5 times a second (OBSERVED: all 55 hits of power 1,000 of the capture came
+//!   while the player rode, each of 1 on a plant, and each plant went).
 
+use std::collections::BTreeSet;
+
+use trove_content::tables::BlockConverter;
+
+use crate::ability_entities::cells::{overlaps, turned};
 use crate::block_kinds;
 use crate::combat::{
-    MeleeReach, SHOT_ORIGIN_SLACK, SHOT_RANGE, SWING_ARC, SWING_CLOSE, SWING_REACH,
+    MeleeReach, SHOT_ORIGIN_SLACK, SHOT_RANGE, SWING_ARC, SWING_CLOSE, SWING_REACH, bound,
 };
 use crate::geom::{BlockPos, Position};
 use crate::wear::BlockTool;
 
-/// A trampling mount's hit: power 1,000 and 1 a plant (OBSERVED, module docs).
-pub const TRAMPLE: BlockTool = BlockTool {
-    power: 1000,
-    damage: 1,
-    // UNKNOWN; ours, not mining's, so a lot's plants go only when its cornerstone is damageable.
-    damage_type: 0,
-};
-
-/// How near a mounted player's feet a plant is trampled, on the ground plane, in blocks
-/// (OBSERVED: the trampled plants' centres lay 0 to 3 blocks from the rider).
-pub const TRAMPLE_REACH: f32 = 2.5;
+/// A rider's block converter's hit of `power` (tuning.yaml's `wear.trample_power`): the block's
+/// whole health (INFERRED: a `Destroyer` destroys; plants hold 1, OBSERVED).
+#[must_use]
+pub fn converter_tool(power: u32) -> BlockTool {
+    BlockTool {
+        power,
+        damage: u32::MAX,
+        // UNKNOWN; ours, not mining's, so a lot's plants go only when its cornerstone is damageable.
+        damage_type: 0,
+    }
+}
 
 /// The highest cell above the feet a melee shape on the attacker is looked for in (ours: the
 /// install's tallest such shape, the knight's smash, is 1.9 tall).
@@ -56,6 +62,9 @@ const MELEE_TOP: f32 = 2.0;
 
 /// The step along a shot's line, in blocks (ours: finer than a block, so no cell is skipped).
 const SHOT_STEP: f32 = 0.1;
+
+/// The most seconds of a rider's way one update walks at its converter's period (ours).
+const LONGEST_WALK: f32 = 1.0;
 
 /// Which blocks a hit reaches (module docs).
 #[derive(Debug, Clone, PartialEq)]
@@ -81,17 +90,27 @@ pub enum AttackReach {
         /// Which way it flies.
         direction: [f32; 3],
     },
-    /// A mount trampling plants.
-    Trample,
+    /// A rider's block converter, for a rider come from `from` in the last `seconds`.
+    Converter {
+        /// What it wears, and where.
+        converter: BlockConverter,
+        /// Where the rider was.
+        from: Position,
+        /// How long it took to come from there.
+        seconds: f32,
+        /// The rider's facing.
+        yaw: f32,
+    },
 }
 
 /// The cells `reach` hits for a player whose feet are at `feet`, in order of position (a shot's
-/// one cell at most), given which cells hold a block (`solid`) and which are plants (`plant`).
+/// one cell at most), given which cells hold a block (`solid`) and which the reach's converter
+/// takes (`taken`).
 pub fn cells(
     reach: &AttackReach,
     feet: Position,
     solid: impl Fn(BlockPos) -> bool,
-    plant: impl Fn(BlockPos) -> bool,
+    taken: impl Fn(BlockPos) -> bool,
 ) -> Vec<BlockPos> {
     match reach {
         AttackReach::Swing { yaw } => around(feet, SWING_REACH, -2..=1, |dx, dz| {
@@ -146,9 +165,14 @@ pub fn cells(
             }
             shot(*origin, *direction, solid).into_iter().collect()
         }
-        AttackReach::Trample => around(feet, TRAMPLE_REACH, -1..=2, |_, _| true)
+        AttackReach::Converter {
+            converter,
+            from,
+            seconds,
+            yaw,
+        } => walked(converter, *from, feet, *seconds, *yaw)
             .into_iter()
-            .filter(|&pos| plant(pos))
+            .filter(|&pos| taken(pos))
             .collect(),
     }
 }
@@ -208,10 +232,56 @@ fn shot(
     None
 }
 
-/// Whether a cell of `kind` is a plant a mount tramples ([`block_kinds::PLANTS`]; module docs).
+/// The cells `converter`'s shape overlaps at each of its periods in `seconds` on the way from
+/// `from` to `to` (at least at `to`). The periods are at most [`LONGEST_WALK`]'s, so a client's
+/// stall costs one update no more than that, spread thinner along its way.
+fn walked(
+    converter: &BlockConverter,
+    from: Position,
+    to: Position,
+    seconds: f32,
+    yaw: f32,
+) -> BTreeSet<BlockPos> {
+    let mut cells = BTreeSet::new();
+    let [from, to] = [from, to].map(|at| [at.x, at.y, at.z]);
+    if !from.iter().chain(&to).all(|v| v.is_finite()) {
+        return cells;
+    }
+    let steps = (seconds.min(LONGEST_WALK) / converter.period)
+        .ceil()
+        .max(1.0) as u32;
+    let offset = turned(converter.offset, yaw);
+    let reach = bound(&converter.shape);
+    for step in 1..=steps {
+        let share = step as f32 / steps as f32;
+        let anchor =
+            [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * share + offset[axis]);
+        let [low, high] = [-reach, reach].map(|by| anchor.map(|v| (v + by).floor() as i32));
+        for y in low[1]..=high[1] {
+            for z in low[2]..=high[2] {
+                for x in low[0]..=high[0] {
+                    let cell = [x as f32, y as f32, z as f32];
+                    if overlaps(converter.shape, anchor, yaw, cell) {
+                        cells.insert(BlockPos::new(x, y, z));
+                    }
+                }
+            }
+        }
+    }
+    cells
+}
+
+/// Whether `converter` takes a block of `kind` whose cell holds the data word `data`: its hardness
+/// in the range and none of the refused flags among the stored word's low bits, wire bits 29 to
+/// 31 (INFERRED: every filter of the install refuses 2, on air and liquids too, which is
+/// mining.md's per-cell protection, wire bit 30). The boat booster, as soft as a plant, is taken by
+/// no converter (the owner's decision, 2026-10-27; ours: no filter tells it apart).
 #[must_use]
-pub fn is_plant(kind: u16) -> bool {
-    block_kinds::PLANTS.contains(&kind)
+pub fn converts(converter: &BlockConverter, kind: u16, data: u32) -> bool {
+    let [low, high] = converter.hardness;
+    (low..=high).contains(&block_kinds::hardness(kind, block_kinds::variant(data)))
+        && data >> 29 & converter.refused_flags == 0
+        && kind != block_kinds::BOAT_BOOSTER
 }
 
 #[cfg(test)]
@@ -340,17 +410,36 @@ mod tests {
     }
 
     #[test]
-    fn a_mount_tramples_the_plants_near_its_feet() {
-        let feet = Position::new(0.5, 10.0, 0.5);
-        let plant = |pos: BlockPos| pos.y == 10 && (pos.x == 1 || pos.x == 5);
-        let hit = cells(&AttackReach::Trample, feet, |_| true, plant);
-        assert!(hit.contains(&BlockPos::new(1, 10, 0)));
-        assert!(hit.iter().all(|pos| pos.x == 1), "{hit:?}");
-        assert!(is_plant(8) && is_plant(34));
-        assert!(is_plant(9) && is_plant(62) && is_plant(63) && is_plant(106));
-        assert!(!is_plant(0) && !is_plant(1) && !is_plant(2));
-        // The boat booster is as soft as a plant and no plant; the plant of 64 is harder.
-        assert!(!is_plant(173) && !is_plant(64));
-        assert_eq!(block_kinds::hardness(173, 0), block_kinds::PLANT_HARDNESS);
+    fn a_converter_takes_what_its_shape_overlaps_on_the_way_the_rider_came() {
+        use trove_content::tables::MeleeShape;
+        // A box a block wide and tall, from the feet up, every 0.1 s; 2 blocks in 0.2 s.
+        let converter = BlockConverter {
+            hardness: [100, 100],
+            refused_flags: 2,
+            shape: MeleeShape::Box { size: [1.0; 3] },
+            offset: [0.0, 0.5, 0.0],
+            period: 0.1,
+        };
+        let walk = |seconds| AttackReach::Converter {
+            converter,
+            from: Position::new(0.5, 10.0, 0.5),
+            seconds,
+            yaw: 0.0,
+        };
+        let feet = Position::new(2.5, 10.0, 0.5);
+        let at = |x| BlockPos::new(x, 10, 0);
+        // On the way, and not beside it, under it or over it; without a time, at its feet alone.
+        assert_eq!(cells(&walk(0.2), feet, |_| true, |_| true), [at(1), at(2)]);
+        assert_eq!(cells(&walk(0.0), feet, |_| true, |_| true), [at(2)]);
+        // Its filter: the hardness range, the refused flag, the boat booster.
+        assert!(converts(&converter, 8, 0) && converts(&converter, 34, 0));
+        assert!(!converts(&converter, 1, 0), "harder");
+        assert!(!converts(&converter, 8, 1 << 30), "protected");
+        assert!(!converts(&converter, block_kinds::BOAT_BOOSTER, 0));
+        let harder_only = BlockConverter {
+            hardness: [101, 500],
+            ..converter
+        };
+        assert!(!converts(&harder_only, 8, 0) && converts(&harder_only, 1, 0));
     }
 }

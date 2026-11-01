@@ -213,6 +213,8 @@ pub struct PlayerView {
     pub position: Position,
     /// Current facing.
     pub rotation: Rotation,
+    /// When its last movement arrived, if it has moved since it came or was put somewhere.
+    pub moved_at: Option<std::time::Instant>,
 }
 
 /// A replication event (see the module table for recipients).
@@ -481,6 +483,9 @@ pub enum WorldEvent {
     },
     /// A player's hit on a mob, or a minion's own death ([`crate::ability_entities`]).
     MobHit {
+        /// Whether it has a creature's state, which its death clears; a fuse has none (OBSERVED
+        /// 2 of 2).
+        creature: bool,
         /// The mob, or the minion.
         mob: EntityId,
         /// The player entity that hit it, or the minion.

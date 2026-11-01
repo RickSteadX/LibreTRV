@@ -335,6 +335,7 @@ impl Player {
             class: self.class,
             position: self.position,
             rotation: self.rotation,
+            moved_at: self.moved_at,
         }
     }
 }
@@ -3363,10 +3364,13 @@ impl Instance {
             feet,
             |pos| standing(pos) && self.cell_at(pos, open).is_some_and(|cell| cell.is_solid()),
             |pos| {
+                let AttackReach::Converter { converter, .. } = &reach else {
+                    return false;
+                };
                 standing(pos)
                     && self
                         .cell_at(pos, open)
-                        .is_some_and(|cell| attack::is_plant(cell.kind))
+                        .is_some_and(|cell| attack::converts(converter, cell.kind, cell.data))
             },
         );
         debug!(world = %self.world.id, ?reach, cells = positions.len(), "an attack's cells");

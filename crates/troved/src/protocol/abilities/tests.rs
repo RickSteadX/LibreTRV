@@ -524,6 +524,7 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         team: None,
         parent: None,
         stats: Some(InheritedStats::All(&stats)),
+        health: None,
         effects: &[],
         scale: Some(0.75),
         mask: Some(1),
@@ -633,6 +634,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
         team: None,
         parent: Some(MOB),
         stats: Some(InheritedStats::Some(&[(1, 30.0), (7, 0.5)])),
+        health: None,
         effects: &[],
         scale: None,
         mask: None,
@@ -673,6 +675,21 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
             (7, Change::Update(Val::F32(0.5)))
         ]
     );
+    // A fuse carries its health after its team (OBSERVED 2 of 2).
+    let fuse = AbilityEntitySpawn {
+        stats: None,
+        parent: None,
+        health: Some(1000.0),
+        ..explosion
+    };
+    let (_, _, run) = spawn_parts(&ability_entity_spawn(&fuse).unwrap()[0]);
+    let view = UpdateView::parse(&run).unwrap();
+    assert_eq!(
+        view.wires().collect::<Vec<_>>(),
+        [wires::TRANSFORM, wires::TEAM, wires::HEALTH]
+    );
+    let health = view.component(wires::HEALTH).unwrap();
+    assert_eq!(health.get(0, 22), Some(Val::F64(1000.0)));
     // An impact entity with an effect from its birth, in 0x102 f1, which came from the holder.
     let held = [EffectAdd {
         holder: 0x0003_0003,
@@ -690,6 +707,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
         prefab: "abilities/zq/made_up_impact",
         parent: None,
         stats: None,
+        health: None,
         effects: &held,
         ..explosion
     };
