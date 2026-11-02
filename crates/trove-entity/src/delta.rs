@@ -20,7 +20,7 @@ use crate::wires;
 /// client's writer leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2
 /// of docs/refactor.md reads the visitor of the component reader `FUN_1408c5f30` (R1), and its
 /// answer lands here.
-const OBSERVED: [(u64, usize, u64); 4] = [
+const OBSERVED: [(u64, usize, u64); 5] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
     (wires::LOCOMOTION, 0, 0),
@@ -35,6 +35,8 @@ const OBSERVED: [(u64, usize, u64); 4] = [
     // seconds, two shots 2.01 s apart differing by 2.011 (OBSERVED 31 times in S1,
     // docs/research/s8-mob-attacks.md section 8.2).
     (wires::PROJECTILE, 0, 1),
+    // A returning projectile's, the same at its spawn (OBSERVED 75 of 75, the new capture N).
+    (wires::RETURNER, 0, 1),
 ];
 
 /// A component delta under construction: a component's body as `WORLD_ENTITY_UPDATE` field 1 and
@@ -141,6 +143,28 @@ impl Delta {
     pub fn set(&mut self, num: u64, value: Val) -> Result<&mut Self, BuildError> {
         let (section, field) = self.section_of(num, |_| true, "a value")?;
         check(field, &value, &self.at())?;
+        self.put(section, num, Edit::Whole(value));
+        Ok(self)
+    }
+
+    /// Sets field `num` of section `section` whole, for a field more than one section numbers
+    /// alike; else as [`Delta::set`].
+    pub fn set_in(
+        &mut self,
+        section: usize,
+        num: u64,
+        value: Val,
+    ) -> Result<&mut Self, BuildError> {
+        let at = self.at();
+        let field = self
+            .def()
+            .field(section, num)
+            .ok_or_else(|| BuildError::NoSuchField {
+                at: at.clone(),
+                section,
+                num,
+            })?;
+        check(field, &value, &at)?;
         self.put(section, num, Edit::Whole(value));
         Ok(self)
     }
@@ -331,12 +355,12 @@ impl Delta {
 
     /// Sets field `num` of section `section` whole, a field the client never writes (flag 0x1)
     /// that the official server sends: the audited way past the never-sent flag (F2 of
-    /// docs/refactor.md), for the four such fields troved sends after the official server: section
+    /// docs/refactor.md), for the five such fields troved sends after the official server: section
     /// 0's field 0 of 0x58 (the locomotion state), 0x76 (the state key) and 0x24 (the movement
-    /// keys), and 0xAE's field 1 (a projectile's world time). The client's writer leaves them out
+    /// keys), and field 1 of 0xAE and 0x22A (a projectile's world time). The client's writer leaves them out
     /// (FACT); whether its reader takes them is UNKNOWN until step 4.2 of
     /// docs/refactor.md reads the component reader's visitor (R1). Every caller says at the call
-    /// which of the four it sets and where the official server sent it.
+    /// which of the five it sets and where the official server sent it.
     ///
     /// Every other field is refused ([`BuildError::NotObserved`]): one the client writes goes
     /// through [`Delta::set`], and a never-sent field the official server was not seen sending is

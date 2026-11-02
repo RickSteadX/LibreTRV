@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use trove_content::fingerprint;
-use trove_content::tables::{AbilityUses, EffectDetail, MeleeShape, Prefab, Prefabs, UseKind};
+use trove_content::tables::{
+    AbilityUses, Condition, EffectDetail, MeleeShape, Prefab, Prefabs, UseKind,
+};
 use trove_content::{Install, tables};
 
 /// The builds these tests run on: the note's 103-457, whose figures they hold, and the two
@@ -827,10 +829,295 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
         (throw.speed, throw.gravity, throw.cooldown),
         (20.0, -30.0, 20.0)
     );
-    assert_eq!(throw.masks[0], [1]);
+    assert_eq!(throw.mask(), Some(1));
     let ready = tables::Readiness::of(&item, prefabs);
-    assert_eq!(ready.unread, [path], "its f24 alone: {ready:?}");
+    assert!(ready.unread.is_empty(), "{ready:?}");
     assert!(ready.unknown().next().is_none() && ready.unknown_classes.is_empty());
+    // Both of the class's bombs run, a stock of 1 and of 5.
+    let stock = |name: &str| {
+        let path = format!("abilities/adventurer/revamp/{name}");
+        assert!(uses.engine_ready(&path), "{name}");
+        match &uses.get(&path).expect("held").kind {
+            UseKind::Thrower(throw) => (throw.charges, throw.mask()),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        (stock("bomb_bow"), stock("bomb_melee")),
+        ((1, Some(1)), (5, Some(1)))
+    );
+}
+
+/// The Boomeranger's two bullets are 0x22A by their data (Boomeranger step A4).
+#[test]
+fn the_boomerangs_are_returners_with_a_second_hit_and_a_turn_at_their_distance() {
+    let (install, uses, _) = require_tables!();
+    for name in ["boomerang_bow", "boomerang_melee"] {
+        assert!(uses.engine_ready(&format!("abilities/adventurer/revamp/{name}")));
+    }
+    let bow = uses.get("abilities/adventurer/revamp/boomerang_bow");
+    let Some(UseKind::Fan(fan)) = bow.map(|bow| &bow.kind) else {
+        panic!("no fan: {bow:?}");
+    };
+    assert_eq!(
+        (fan.yaws.as_slice(), fan.unread),
+        ([5.0, 0.0, -5.0].as_slice(), false)
+    );
+    assert_eq!((fan.shooter.cooldown, fan.shooter.charges), (25.0, 4));
+    let fans = uses.iter().filter_map(|use_| match &use_.kind {
+        UseKind::Fan(fan) => Some((use_.path.as_str(), fan.yaws.len(), fan.unread)),
+        _ => None,
+    });
+    let fans: Vec<_> = fans.collect();
+    eprintln!("fans: {fans:?}");
+    assert!(fans.iter().all(|(_, yaws, unread)| *yaws > 0 && !*unread));
+    let flight = |name: &str| {
+        let path = format!("abilities/adventurer/revamp/{name}");
+        let data = install
+            .read(&format!("prefabs/{path}.binfab"))
+            .expect("held");
+        Prefab::read(&path, &data)
+            .and_then(|prefab| prefab.projectile)
+            .expect("a projectile")
+    };
+    let bow = flight("boomerang_bullet_bow");
+    let turn = bow.returner.as_ref().expect("a returner");
+    assert_eq!((turn.distance, turn.turns, turn.mode), (15.0, 1, 2));
+    assert_eq!((bow.hit.hit.factor, bow.hit.hit.flat), (6.5, 50));
+    assert_eq!(
+        (turn.back_hit.hit.factor, turn.back_hit.hit.flat),
+        (6.5, 20)
+    );
+    let melee = flight("boomerang_bullet_melee");
+    let turn = melee.returner.as_ref().expect("a returner");
+    assert_eq!(turn.distance, 10.0);
+    assert!(!melee.hit.hit.deals_damage() && !turn.back_hit.hit.deals_damage());
+    assert!(melee.shape.is_none() && !melee.impact_at_end);
+    // Its aura, a 0x108 inlined on 0x140, and the finder of a catch.
+    let read = |name: &str| {
+        let path = format!("abilities/adventurer/revamp/{name}");
+        let data = install
+            .read(&format!("prefabs/{path}.binfab"))
+            .expect("held");
+        Prefab::read(&path, &data).expect("a prefab")
+    };
+    let bullet = read("boomerang_bullet_melee");
+    let details: Vec<&EffectDetail> = bullet.inline_details().collect();
+    let [EffectDetail::Pulse(aura)] = details[..] else {
+        panic!("no aura: {details:?}");
+    };
+    assert_eq!(
+        aura.applies.effect,
+        "abilities/adventurer/revamp/boomerang_damage_effect_melee"
+    );
+    assert_eq!(
+        (aura.period, aura.shape, aura.aside, aura.delay),
+        (
+            0.25,
+            Some(MeleeShape::Upright {
+                radius: 1.75,
+                length: 3.0
+            }),
+            false,
+            0.0
+        )
+    );
+    let finder = read("boomerang_effect_spawn_movementspeed_buff").finder;
+    let finder = finder.expect("a finder");
+    assert_eq!(finder.filters().collect::<Vec<_>>(), ["IsOwner"]);
+    assert_eq!(finder.shape, Some(MeleeShape::Sphere { radius: 1.0 }));
+}
+
+/// `boomeranger_ability`, a bar item's alone, is the only tag of a bar item a gate asks for: the
+/// bar's tags in a requirement's `Tags` reach this one cut and no other (Boomeranger step A3).
+#[test]
+fn the_bow_triples_cuts_read_their_fields_and_their_gates_tag_alone_sits_on_a_bar() {
+    let (install, uses, _) = require_tables!();
+    let read = |path: &str| {
+        let data = install
+            .read(&format!("prefabs/{path}.binfab"))
+            .expect("held");
+        Prefab::read(path, &data).expect("a prefab")
+    };
+    let reduction = read("abilities/adventurer/revamp/basic_attack_bow_reduction");
+    let Some(EffectDetail::CooldownChange(cut)) = reduction.effect.map(|effect| effect.detail)
+    else {
+        panic!("not a cooldown change");
+    };
+    assert_eq!((cut.add, cut.multiply), (-1.15, 1.0));
+    assert!(cut.covers(51) && cut.covers(3) && !cut.covers(23) && !cut.may_lengthen);
+    let on_bars: BTreeSet<&str> = uses
+        .iter()
+        .flat_map(|ability| ability.tags.iter().map(String::as_str))
+        .collect();
+    let mut asked = BTreeSet::new();
+    for entry in install.iter() {
+        let Some(stem) = entry.path().strip_prefix("prefabs/") else {
+            continue;
+        };
+        let Some(prefab) = stem
+            .strip_suffix(".binfab")
+            .and_then(|stem| Prefab::read(stem, &install.read_entry(entry).ok()?))
+        else {
+            continue;
+        };
+        for condition in prefab.requirements.iter().flat_map(|r| &r.conditions) {
+            if let Condition::Tags(tags) = condition {
+                let lower = tags.iter().map(|tag| tag.to_ascii_lowercase());
+                asked.extend(lower.filter(|tag| on_bars.contains(tag.as_str())));
+            }
+        }
+    }
+    assert_eq!(
+        asked.into_iter().collect::<Vec<_>>(),
+        ["boomeranger_ability"]
+    );
+}
+
+/// Boomeranger step A7, read from the install: the third swing's key throws one cyclone from a
+/// ring, its pulses and cap as the prefabs write them.
+#[test]
+fn the_cyclone_reads_and_the_passive_no_longer_waits_on_it() {
+    let (_, uses, prefabs) = require_tables!();
+    let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
+    let summon = prefabs.get(&revamp("basic_melee_cyclone_summon")).unwrap();
+    let EffectDetail::Spawn(spawn) = &summon.effect.as_ref().unwrap().detail else {
+        panic!("basic_melee_cyclone_summon");
+    };
+    let ring = spawn.ring.unwrap();
+    assert_eq!((ring.radius, ring.velocity), (1.0, [0.0, 4.0, 3.0]));
+    assert_eq!(ring.offset, [0.0, 0.5, 0.0]);
+    assert_eq!(spawn.prefabs, [revamp("basic_melee_cyclone_damage")]);
+    let cyclone = prefabs.get(&revamp("basic_melee_cyclone_damage")).unwrap();
+    let beam = cyclone.beam.as_ref().unwrap();
+    assert_eq!((beam.period, beam.grow, beam.stays), (0.5, 0.5, true));
+    assert!(beam.runs_all());
+    let upright = MeleeShape::Upright {
+        radius: 2.85,
+        length: 6.5,
+    };
+    assert_eq!(beam.shape, Some(upright));
+    let hit = beam.hit.hit;
+    assert_eq!((hit.factor, hit.damage_type, hit.text), (2.5, 4, 0));
+    assert_eq!(
+        (cyclone.lifetime, cyclone.gravity),
+        (Some(1.5), Some(-10.0))
+    );
+    let cap = cyclone.area_cap.as_ref().unwrap();
+    assert_eq!((cap.count, cap.radius, cap.same_owner), (3, 30.0, true));
+    assert!(uses.engine_ready(&revamp("passive_dummy")));
+}
+
+/// Boomeranger step A8b, read from the install: Final Fairy's trigger, its payload's hide and the
+/// familiar on the bar; the passive and the familiar run whole; a 0x216 outside a 0x5C not held
+/// keeps its item from the engine.
+#[test]
+fn final_fairy_and_the_familiar_read_and_run_whole() {
+    let (_, uses, prefabs) = require_tables!();
+    let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
+    let detail = |name: &str| {
+        &prefabs
+            .get(&revamp(name))
+            .unwrap()
+            .effect
+            .as_ref()
+            .unwrap()
+            .detail
+    };
+    let EffectDetail::Trigger(trigger) = detail("passive_effect_spawn_heal") else {
+        panic!("passive_effect_spawn_heal");
+    };
+    assert!(trigger.on_saved && trigger.unread.is_empty());
+    assert_eq!(trigger.cooldown, 200.0);
+    let EffectDetail::SlotHide(hide) = detail("passive_effect_npc_hide") else {
+        panic!("passive_effect_npc_hide");
+    };
+    assert_eq!((hide.slot, hide.reason, hide.hides), (28, 1, true));
+    let spawner = prefabs
+        .get(&revamp("passive_spawn_effect_spawner"))
+        .unwrap();
+    assert!(spawner.has(tables::HOLDER_HIDE_COMPONENT));
+    let fairy = uses.get(&revamp("fairy_familiar")).unwrap();
+    assert_eq!(fairy.slot_type, Some(28));
+    assert_eq!(fairy.familiar, Some(revamp("fairy_familiar_npc")));
+    assert!(uses.engine_ready(&fairy.path));
+    let cannon = uses.readiness("abilities/piratelord/cannon").expect("held");
+    assert!(
+        cannon.unread.iter().any(|path| path.contains("cannon")),
+        "{cannon:?}"
+    );
+}
+
+/// Boomeranger step A6, read from the install: a bow hold's shots play the state's cycle, which
+/// closes on the key its cuts wear; the third swing alone holds the key the cyclone wears, at
+/// 0.5 s; and both weapons' slows read.
+#[test]
+fn the_boomerangers_keys_are_its_animations_and_its_weapons_slow() {
+    let (install, uses, _) = require_tables!();
+    let keys = tables::ShotKeys::load(install, uses);
+    let path = "abilities/adventurer/revamp/basic_attack_bow";
+    let turn: Vec<&str> = (0..6).filter_map(|shot| keys.key(path, shot)).collect();
+    assert_eq!(
+        turn,
+        [
+            "shoot",
+            "shoot",
+            "shoot",
+            "shoot_right",
+            "shoot_left",
+            "shoot"
+        ]
+    );
+    assert_eq!(
+        keys.key("abilities/adventurer/revamp/boomerang_bow", 7),
+        Some("shoot")
+    );
+    let read = |name: &str| {
+        let path = format!("abilities/adventurer/revamp/{name}");
+        let data = install
+            .read(&format!("prefabs/{path}.binfab"))
+            .expect("held");
+        Prefab::read(&path, &data)
+            .expect("a prefab")
+            .effect
+            .expect("an effect")
+            .detail
+    };
+    let EffectDetail::Keys(worn) = read("basic_attack_combo_effect_bow") else {
+        panic!("basic_attack_combo_effect_bow");
+    };
+    assert!(worn.iter().all(|on| on.key == "shoot_left") && worn.len() == 2);
+    let EffectDetail::Keys(worn) = read("basic_melee_combo_effect") else {
+        panic!("basic_melee_combo_effect");
+    };
+    assert_eq!(worn[0].key, "VFX_burst");
+    let swings = tables::Swings::load(install).unwrap();
+    let melee = swings.get("abilities/adventurer/revamp/basic_attack_melee");
+    let bursts: Vec<(&str, f32)> = melee
+        .iter()
+        .flat_map(|swing| swing.events.iter().map(move |event| (swing, event)))
+        .filter(|(_, (_, text))| text == "VFX_burst")
+        .map(|(swing, (at, _))| (swing.variant.as_str(), *at))
+        .collect();
+    assert_eq!(bursts.len(), 1, "{bursts:?}");
+    assert_eq!(bursts[0].0, "melee_swing_3");
+    assert!((bursts[0].1 - 0.5).abs() < 0.01, "{bursts:?}");
+    let slows = |use_: &tables::UseKind| match use_ {
+        tables::UseKind::Shooter(shooter) => shooter.cast_modifiers.clone(),
+        tables::UseKind::Melee(melee) => melee.cast_modifiers.clone(),
+        other => panic!("{other:?}"),
+    };
+    for name in ["basic_attack_bow", "basic_attack_melee"] {
+        let path = format!("abilities/adventurer/revamp/{name}");
+        let slow = slows(&uses.get(&path).unwrap().kind);
+        assert_eq!(
+            slow.iter()
+                .map(|m| (m.stat, m.op, m.amount))
+                .collect::<Vec<_>>(),
+            [(8, 4, 0.8)],
+            "{name}"
+        );
+    }
 }
 
 /// The catalog's throwers and launchers, wherever they sit, are use items (strike B2 and B3).

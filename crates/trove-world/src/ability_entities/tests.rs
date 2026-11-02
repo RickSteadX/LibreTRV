@@ -12,20 +12,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    AbilityUse, AbilityUses, Applies, ApplyEffects, AreaCap, AtSpawn, Behaviour, BlockPalette,
-    BodyCapsule, ClassGear, ClassInfo, Clip, Condition, DamageInfo, DamageOverTime,
-    DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion, FINDER_COMPONENT,
-    Finder, GRAPH_MODE, GrowthScale, HealingParameters, InlineEffect, KeyTimes, LAUNCHER_USE,
-    Launcher, MeleeShape, PaletteEntry, Periodic, PlayAnimation, Prefab, Prefabs, Projectile,
-    Pulse, RigidBody, SELF_CAST_USE, SLOT_SWAP_COMPONENT, SUMMON_USE, SWAP_COMPONENT, SelfCast,
-    Sequence, Shield, Shooter, ShotEvent, ShotTimes, SpawnPrefabs, Spawner, StatEffect, Summon,
-    Swap, THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
+    AbilityUse, AbilityUses, Applies, ApplyEffects, AreaCap, AtSpawn, Beam, Behaviour,
+    BlockPalette, BodyCapsule, ClassGear, ClassInfo, Clip, Condition, CooldownChange, DamageInfo,
+    DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
+    FAN_USE, FINDER_COMPONENT, Fan, Finder, GRAPH_MODE, GrowthScale, HealingParameters,
+    ITEM_EFFECTS_USE, InlineEffect, Intercept, InterceptEntry, ItemEffects, KeyTimes, LAUNCHER_USE,
+    Launcher, MELEE_COMPONENT, Melee, MeleeShape, Modifier, PaletteEntry, Periodic, PlayAnimation,
+    Prefab, Prefabs, Projectile, Pulse, Requirements, Returner, RigidBody, Ring, SELF_CAST_USE,
+    SLOT_SWAP_COMPONENT, SUMMON_USE, SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter,
+    ShotEvent, ShotTimes, SlotHide, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap,
+    THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
-use super::finder::{self, CHUNK, FRIENDLY, HOSTILE, HURTABLE, NONE, RANDOM, SET_ALL};
+use super::finder::{self, CHUNK, FRIENDLY, HOSTILE, HURTABLE, IS_OWNER, NONE, RANDOM, SET_ALL};
 use super::*;
-use crate::abilities::{AbilityInput, Aim, Prediction};
+use crate::abilities::{AbilityInput, Aim, PickedBy, Prediction};
 use crate::combat::{DOUBLE_HIT_CHANCE, Dice, HitKind, PHYSICAL_DAMAGE, SPELL_DAMAGE, Strike};
 use crate::content::WorldContent;
 use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
@@ -97,12 +99,13 @@ fn shooter(speed: f32, life: f32) -> AbilityUse {
             state: String::new(),
             bullets: vec![prefab_key(BULLET)],
             interruptible: true,
+            cast_modifiers: Vec::new(),
             keep_shooting: true,
             pierces_bodies: false,
             pierces_terrain: false,
             cooldown: 0.0,
             bone: String::new(),
-            field_28: 1,
+            charges: 1,
         }),
         ..AbilityUse::default()
     }
@@ -259,6 +262,7 @@ fn spawner(path: &str, spawns: &str, immunity: &[&str]) -> Prefab {
             rank: 0,
             place: "Basic".to_owned(),
             random: None,
+            ring: None,
             prefabs: vec![prefab_key(spawns)],
             stats: vec![1],
             field_14: Vec::new(),
@@ -2041,14 +2045,16 @@ fn the_registrys_deaths_switch_decides_whether_a_bullet_kills_a_player_or_knocks
         let (alice, bob) = (rig.join(1), rig.join(2));
         rig.pvp();
         rig.place(2, 3.5, 0.5);
+        // The first bullet is saved; the second falls under half, inside 10 s.
         fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 0));
-        let hit = rig.tick(40);
+        rig.tick(40);
+        fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 2, 40));
+        let hit = rig.tick(80);
         let told = to(&hit, 1);
         assert!(
             told.iter().any(|event| matches!(
                 event,
-                WorldEvent::PlayerHurt { victim, kind: HitKind::Shot, killed, .. }
-                    if *victim == bob && *killed == deaths
+                WorldEvent::PlayerHurt { victim, kind: HitKind::Shot, .. } if *victim == bob
             )),
             "{deaths}: {told:?}"
         );
@@ -2901,6 +2907,199 @@ fn bomb_rig(speed: f32, gravity: f32, points: Option<ThrowPoint>) -> Rig {
     })
 }
 
+/// A throw of [`BOMB`] with `charges` of a cooldown of 20 s, from no stack.
+fn stock(charges: i64) -> AbilityUse {
+    let mut use_ = thrower_of(10.0, -20.0);
+    if let UseKind::Thrower(throw) = &mut use_.kind {
+        (throw.consumes, throw.cooldown, throw.charges) = (false, 20.0, charges);
+        throw.masks[0] = vec![1];
+    }
+    use_
+}
+
+/// `session` 1's whole throw of [`THROWER`] at `ms`, 36.87° down along +x: begin, throw and end.
+fn throw_whole(rig: &mut Rig, ms: u64, counter: i64) -> Vec<Outgoing> {
+    let (item, path) = (9_000, THROWER.to_owned());
+    let hit = ShotHit::Full;
+    let begin = AbilityInput::Begin {
+        item,
+        counter,
+        path: path.clone(),
+        hit,
+    };
+    let direction = [4.0, -3.0, 0.0];
+    let container = 0;
+    let aim = AbilityInput::Throw {
+        item,
+        counter,
+        direction,
+        container,
+    };
+    let mut events = rig.input(1, ms, begin);
+    events.extend(rig.input(1, ms, aim));
+    events.extend(rig.input(1, ms, AbilityInput::End { counter, path }));
+    events
+}
+
+/// Boomeranger step A3: a stock of five with f24's mask of the blocks alone. Five throws go and a
+/// sixth is refused; each flies through the mob, stops on the ground, and its blast's number shows
+/// its hit's f22.
+#[test]
+fn a_stock_of_bombs_throws_five_flies_through_a_mob_and_stops_on_the_ground() {
+    let mut bomb = icicle();
+    bomb.path = prefab_key(BOMB);
+    bomb.gravity = Some(0.0);
+    if let Some(spawner) = &mut bomb.spawner {
+        spawner.prefab = prefab_key(BOMB_BLAST);
+    }
+    let mut boom = blast(BOMB_BLAST, 2.0, 100);
+    boom.explosion.as_mut().unwrap().hit.hit.text = 2;
+    let mut rig = Rig::with_content(vec![stock(5)], vec![bomb, boom], |content| content);
+    rig.join(1);
+    rig.join(2);
+    let mob = rig.mob_at(
+        MobSeed::new("testmob", Data::builtin(), 100_000.0),
+        1.6,
+        0.5,
+    );
+    for counter in 1..=5 {
+        let ms = 400 * (counter as u64 - 1);
+        let events = throw_whole(&mut rig, ms, counter);
+        let (mut left, mut bullet) = (None, None);
+        for event in to(&events, 1) {
+            match event {
+                // The first makes the entry; the others spend a charge of the live one.
+                WorldEvent::CooldownStarted { started, .. } if counter == 1 => {
+                    left = Some(started.cooldown.charges);
+                    assert_eq!(started.cooldown.maximum, 5);
+                }
+                WorldEvent::CooldownChanged { charges, .. } if counter > 1 => {
+                    left = *charges;
+                }
+                WorldEvent::BulletFired {
+                    bullet: id, mask, ..
+                } => {
+                    assert_eq!(*mask, Some(1));
+                    bullet = Some(*id);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(left, Some(5 - counter as i32));
+        let mut flown = Vec::new();
+        for at in (40..=280).step_by(40) {
+            flown.extend(rig.tick(ms + at));
+        }
+        let stopped = gone(&flown).into_iter().find(|(id, _)| Some(*id) == bullet);
+        let (_, at) = stopped.expect("it stopped");
+        assert!(at[0] > 2.0 && near(at[1], GROUND), "{at:?}");
+        let shown = to(&flown, 1).into_iter().find_map(|event| match event {
+            WorldEvent::MobHit { mob: hit, text, .. } if *hit == mob => Some(*text),
+            _ => None,
+        });
+        assert_eq!(shown, Some(2));
+    }
+    let mut sixth = throw_whole(&mut rig, 2_000, 6);
+    for ms in (2_040..=3_000).step_by(40) {
+        sixth.extend(rig.tick(ms));
+    }
+    let told = to(&sixth, 1);
+    let fired = |event: &&WorldEvent| matches!(event, WorldEvent::BulletFired { .. });
+    let refused =
+        |event: &&WorldEvent| matches!(event, WorldEvent::InteractionCancelled { counter: 6, .. });
+    assert!(!told.iter().any(fired), "{told:?}");
+    assert!(told.iter().any(refused), "{told:?}");
+}
+
+/// Boomeranger step A3: a worn 0x22C under a tag only its wearer's bar holds. Refused without the
+/// tag; with it, the slot types it names are cut and another left; what it takes past 0 waits for
+/// the tick, whose wrap gives a charge and the full duration.
+#[test]
+fn a_cooldown_change_cuts_by_slot_types_under_a_tag_of_the_bar_and_wraps_at_the_tick() {
+    const GATE: &str = "zq_bar_tag";
+    let cooled = |name: &str, slot| AbilityUse {
+        path: prefab_key(name),
+        slot_type: Some(slot),
+        ..stock(1)
+    };
+    let charm = |name: &str, add, slots: &[i64]| {
+        let change = CooldownChange {
+            add,
+            multiply: 1.0,
+            slots: slots.to_vec(),
+            may_lengthen: false,
+            except: Vec::new(),
+        };
+        let detail = EffectDetail::CooldownChange(change);
+        let mut worn = effect(&format!("{name}_effect"), 0x22C, 0.0, &[], detail);
+        worn.requirements = Some(Requirements {
+            conditions: vec![Condition::Tags(vec![GATE.to_owned()])],
+            of_controller: false,
+        });
+        let item = AbilityUse {
+            path: prefab_key(name),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![worn.path.clone()],
+                casts: false,
+            }),
+            ..AbilityUse::default()
+        };
+        (item, worn)
+    };
+    let (a, b, c) = ("abilities/test/a", "abilities/test/b", "abilities/test/c");
+    let (two, two_worn) = charm("abilities/test/two", -1.5, &[51, 3]);
+    let (far, far_worn) = charm("abilities/test/far", -30.0, &[7]);
+    let thrown = AbilityUse {
+        slot_type: Some(7),
+        ..stock(3)
+    };
+    let uses = vec![cooled(a, 51), cooled(b, 3), cooled(c, 9), thrown, two, far];
+    let mut bomb = icicle();
+    bomb.path = prefab_key(BOMB);
+    bomb.spawner = None;
+    let prefabs = vec![bomb, two_worn, far_worn];
+    let mut rig = Rig::with_content(uses, prefabs, |content| content);
+    let alice = rig.join(1);
+    let switched = rig
+        .registry
+        .switch_cooldowns(SessionId(1), &[a, b, c].map(prefab_key));
+    assert_eq!(switched.len(), 3);
+    let cuts = |events: &[Outgoing]| -> Vec<(String, f64, Option<i32>)> {
+        let told = to(events, 1).into_iter();
+        told.filter_map(|event| match event {
+            WorldEvent::CooldownChanged {
+                path,
+                remaining,
+                charges,
+                ..
+            } => Some((path.clone(), *remaining, *charges)),
+            _ => None,
+        })
+        .collect()
+    };
+    let wear = |rig: &mut Rig, item: u64, name: &str, tags: &[&str]| {
+        let worn = vec![(item, prefab_key(name))];
+        let tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        let now = rig.at(0);
+        rig.registry.wear(SessionId(1), worn, tags, now)
+    };
+    assert!(cuts(&wear(&mut rig, 1, "abilities/test/two", &[])).is_empty());
+    let events = wear(&mut rig, 2, "abilities/test/two", &[GATE]);
+    assert_eq!(
+        cuts(&events),
+        [(prefab_key(a), 18.5, None), (prefab_key(b), 18.5, None)]
+    );
+    // The bar's tag is no tag of hers, which a pierce reads.
+    assert!(!rig.view().sim.holds_tag(alice, GATE));
+    for counter in 1..=2 {
+        throw_whole(&mut rig, 0, counter);
+    }
+    assert!(cuts(&wear(&mut rig, 3, "abilities/test/far", &[GATE])).is_empty());
+    let wrap = (prefab_key(THROWER), 20.0, Some(2));
+    assert_eq!(cuts(&rig.tick(40)), [wrap]);
+}
+
 /// A fuse bomb lands, goes at its period and blows a capsule of cells (strike step B4).
 #[test]
 fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_capsule() {
@@ -2928,6 +3127,7 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         applies: applies(LIT, true),
         on_dealt: false,
         on_death: true,
+        on_saved: false,
         dealt_tag: String::new(),
         on_healed: false,
         health_share: 0.0,
@@ -2982,6 +3182,7 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         rank: 0,
         place: BASIC_PLACE.into(),
         random: None,
+        ring: None,
         prefabs: vec![prefab_key(CAPSULE)],
         stats: Vec::new(),
         field_14: Vec::new(),
@@ -3945,6 +4146,7 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
         },
         on_dealt: false,
         on_death: false,
+        on_saved: false,
         dealt_tag: String::new(),
         on_healed: true,
         health_share: 1.0,
@@ -4065,6 +4267,8 @@ fn lasher_rig() -> Rig {
         },
         period: 0.8,
         at_holder: false,
+        shape: None,
+        aside: false,
         delay: 0.0,
     };
     let aura = Prefab {
@@ -4347,6 +4551,7 @@ fn bloom_rig() -> Rig {
         },
         on_dealt: true,
         on_death: false,
+        on_saved: false,
         dealt_tag: BASIC_TAG.into(),
         on_healed: false,
         health_share: 0.0,
@@ -4387,6 +4592,7 @@ fn bloom_rig() -> Rig {
             factor: [1.0, 1.5],
             yaw: [0.0, 360.0],
         }),
+        ring: None,
         prefabs: vec![prefab_key(BLOOM_SEED)],
         stats: Vec::new(),
         field_14: Vec::new(),
@@ -4446,6 +4652,8 @@ fn bloom_rig() -> Rig {
         },
         period: 1.0,
         at_holder: false,
+        shape: None,
+        aside: false,
         delay: 0.0,
     });
     let aura = Prefab {
@@ -4537,7 +4745,10 @@ fn a_basic_hit_throws_a_seed_from_its_wearer_that_grows_a_flower_where_it_lands_
     // Alice wears Mini Bloom and sows a turret between her and the mob; her shots heal it as they
     // pass and hit the mob, at 0, 0.6 s and 4.6 s.
     let worn = vec![(7, prefab_key(BLOOM))];
-    let mut ticks = vec![(0, rig.registry.wear(SessionId(1), worn, rig.at(0)))];
+    let mut ticks = vec![(
+        0,
+        rig.registry.wear(SessionId(1), worn, Vec::new(), rig.at(0)),
+    )];
     ticks[0]
         .1
         .extend(sow(&mut rig, 1, 4.5, [0.0, -1.0, 0.0], 0));
@@ -4834,4 +5045,1299 @@ fn a_launchers_shell_flies_its_lifted_aim_under_f4_and_its_blast_wears_the_groun
             _ => None,
         });
     assert_eq!(fired, Some([0.5, GROUND + BONE_HEIGHT, 0.5]));
+}
+
+// ----- the returner, 0x22A -----
+
+/// A 0x22A [`BULLET`] that turns past `distance` blocks, hitting by `out` and from its turn on by
+/// `back`, whose impact is [`BLAST`].
+fn returner(distance: f32, out: DamageParameters, back: DamageParameters) -> Prefab {
+    let mut prefab = projectile(BULLET, 0x40F, None, out, 0.0);
+    prefab.components = vec![0x2E, 0x22A, 0x146];
+    prefab.spawner = Some(Spawner {
+        prefab: prefab_key(BLAST),
+        ..Spawner::default()
+    });
+    if let Some(projectile) = &mut prefab.projectile {
+        projectile.returner = Some(Returner {
+            distance,
+            back_hit: back,
+            turns_on: 0,
+            turns: 1,
+            mode: 2,
+            speed_factor: 1.0,
+        });
+    }
+    prefab
+}
+
+/// A hit that deals nothing, wearing a block by `block_damage`.
+fn no_damage(block_damage: i64) -> DamageParameters {
+    let mut parameters = hit(0, "");
+    parameters.hit.power = Some(200);
+    parameters.hit.block_damage = block_damage;
+    parameters
+}
+
+/// The 0x22A turns among `events` to session 1.
+fn turns(events: &[Outgoing]) -> Vec<&WorldEvent> {
+    let turn = |event: &&WorldEvent| matches!(event, WorldEvent::BulletTurned { .. });
+    to(events, 1).into_iter().filter(turn).collect()
+}
+
+/// The ticks from `from` ms, every 40 ms, up to `until`, their events in one list.
+fn ticks(rig: &mut Rig, from: u64, until: u64) -> Vec<Outgoing> {
+    let mut events = Vec::new();
+    for ms in (from..=until).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    events
+}
+
+#[test]
+fn a_returner_turns_at_the_mob_it_hits_flies_to_its_owner_past_that_mob_and_explodes_on_its_owner()
+{
+    let mut rig = Rig::new(
+        vec![shooter(30.0, 3.0)],
+        vec![
+            returner(15.0, hit(100, ""), hit(40, "")),
+            blast(BLAST, 0.5, 1),
+        ],
+    );
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob_at(testmob(), 6.5, 0.5);
+    rig.place(2, 60.5, 60.5);
+    let shot = rig.fire(alice, [0.5, 33.0, 0.5], [1.0, 0.0, 0.0], 1, 0);
+    assert!(matches!(
+        to(&shot, 2)[..],
+        [WorldEvent::BulletFired { returner: Some(spawn), .. }]
+            if spawn.pierce == 0 && spawn.turns_on == 0x40F && spawn.start == [0.5, 33.0, 0.5]
+    ));
+    let bullet = fired(&shot);
+    // The tick its impact is born, within 0.5 s, and what the ones up to it told.
+    let mut flown = Vec::new();
+    let mut caught = 0;
+    while born(&flown).is_empty() && caught < 500 {
+        caught += 40;
+        flown.extend(rig.tick(caught));
+    }
+    let hits: Vec<&WorldEvent> = to(&flown, 1)
+        .into_iter()
+        .filter(|event| matches!(event, WorldEvent::MobHit { .. }))
+        .collect();
+    assert!(
+        matches!(hits[..], [WorldEvent::MobHit { mob: hit, amount, .. }]
+            if *hit == mob && *amount == 100.0),
+        "{hits:?}"
+    );
+    let told = turns(&flown);
+    assert!(
+        matches!(told[..], [WorldEvent::BulletTurned { bullet: turned, pierce: -2, from, to }]
+            if *turned == bullet && from.flat == 100 && to.flat == 40),
+        "{told:?}"
+    );
+    let told = to(&flown, 1);
+    assert!(
+        !told
+            .iter()
+            .any(|event| matches!(event, WorldEvent::BulletStopped { .. }))
+    );
+    // Its impact at its owner's body, 0.6 off its axis, and it goes a tick later.
+    let [view] = born(&flown)[..] else {
+        panic!("{flown:?}");
+    };
+    assert_eq!(view.prefab, prefab_key(BLAST));
+    assert!(
+        near(view.position[0], 1.1) && near(view.position[2], 0.5),
+        "{view:?}"
+    );
+    assert!(gone(&flown).is_empty(), "{flown:?}");
+    assert!(
+        gone(&rig.tick(caught + 40))
+            .iter()
+            .any(|(entity, _)| *entity == bullet)
+    );
+}
+
+#[test]
+fn a_returner_with_f17_passes_a_mob_turns_at_its_distance_and_a_block_on_its_way_back_stops_it() {
+    let prefabs = vec![
+        returner(10.0, no_damage(3), no_damage(5)),
+        blast(BLAST, 0.5, 1),
+    ];
+    let mut rig = Rig::new(vec![piercer(7.0, 4.2)], prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    rig.mob_at(testmob(), 3.5, 0.5);
+    rig.place(2, 60.5, 60.5);
+    let aim = ([0.5, 33.0, 0.5], [1.0, 0.0, 0.0]);
+    let pierced = rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, PIERCER, 1, aim, now), now)
+    });
+    assert!(matches!(
+        to(&pierced, 1)[..],
+        [WorldEvent::BulletFired { returner: Some(spawn), .. }] if spawn.pierce == 0x40E
+    ));
+    // Past the mob with nothing dealt, and no turn until 10 blocks out, 1.43 s on.
+    let out = ticks(&mut rig, 40, 1360);
+    let dealt = |event: &&&WorldEvent| {
+        matches!(
+            event,
+            WorldEvent::MobHit { .. } | WorldEvent::NothingDealt { .. }
+        )
+    };
+    assert_eq!(to(&out, 1).iter().filter(dealt).count(), 0, "{out:?}");
+    assert!(turns(&out).is_empty());
+    let turned = ticks(&mut rig, 1400, 1440);
+    assert!(
+        matches!(turns(&turned)[..], [WorldEvent::BulletTurned { pierce: -2, from, to, .. }]
+            if from.block_damage == 3 && to.block_damage == 5),
+        "{turned:?}"
+    );
+    // A wall goes up on its way back: it stops at its face and explodes, wearing it by the hit
+    // then in force.
+    rig.wall(&[[5, 32, 0], [5, 33, 0]]);
+    let back = ticks(&mut rig, 1480, 2400);
+    assert!(
+        matches!(born(&back)[..], [view] if near(view.position[0], 6.0)),
+        "{back:?}"
+    );
+    let worn = |event: &&&WorldEvent| matches!(event, WorldEvent::BlockDamaged { amount: 5, .. });
+    assert_eq!(to(&back, 1).iter().filter(worn).count(), 1, "{back:?}");
+    assert!(
+        gone(&back)
+            .iter()
+            .any(|(entity, _)| *entity == fired(&pierced))
+    );
+}
+
+/// The sweep looks a tick ahead, but its viewers hear of the turn at its time: 16 steps of 1/30 s
+/// take it past 15 blocks at 30 blocks a second.
+#[test]
+fn a_returners_turn_is_not_told_before_its_time() {
+    let prefabs = vec![
+        returner(15.0, no_damage(0), no_damage(0)),
+        blast(BLAST, 0.5, 1),
+    ];
+    let mut rig = Rig::new(vec![shooter(30.0, 3.0)], prefabs);
+    let alice = rig.join(1);
+    rig.place(1, 0.5, 0.5);
+    rig.fire(alice, [0.5, 33.0, 0.5], [0.0, 0.0, 1.0], 1, 0);
+    assert!(turns(&ticks(&mut rig, 40, 520)).is_empty());
+    assert_eq!(turns(&rig.tick(560)).len(), 1);
+    assert!(turns(&rig.tick(600)).is_empty());
+}
+
+#[test]
+fn a_returner_whose_owner_walks_off_after_its_turn_flies_out_its_life_with_no_impact() {
+    let prefabs = vec![
+        returner(10.0, no_damage(0), no_damage(0)),
+        blast(BLAST, 0.5, 1),
+    ];
+    let mut rig = Rig::new(vec![shooter(7.0, 3.0)], prefabs);
+    let alice = rig.join(1);
+    rig.place(1, 0.5, 0.5);
+    let bullet = fired(&rig.fire(alice, [0.5, 33.0, 0.5], [0.0, 0.0, 1.0], 1, 0));
+    assert_eq!(turns(&ticks(&mut rig, 40, 1480)).len(), 1);
+    // Close enough that a boomerang re-aiming at its owner would reach it.
+    rig.place(1, 3.5, 0.5);
+    let flown = ticks(&mut rig, 1520, 3080);
+    assert!(born(&flown).is_empty(), "{flown:?}");
+    assert!(gone(&flown).iter().any(|(entity, _)| *entity == bullet));
+}
+
+#[test]
+fn a_returner_turns_at_a_wall_it_meets_on_its_way_out_and_passes_a_plant() {
+    let prefabs = vec![
+        returner(15.0, hit(100, ""), hit(40, "")),
+        blast(BLAST, 0.5, 1),
+    ];
+    let mut rig = Rig::new(vec![shooter(30.0, 3.0)], prefabs);
+    let alice = rig.join(1);
+    rig.place(1, 0.5, 0.5);
+    rig.blocks(&[[3, 33, 0]], PLANT);
+    rig.wall(&[[6, 33, 0]]);
+    let bullet = fired(&rig.fire(alice, [0.5, 33.0, 0.5], [1.0, 0.0, 0.0], 1, 0));
+    let flown = ticks(&mut rig, 40, 480);
+    assert_eq!(turns(&flown).len(), 1, "{flown:?}");
+    assert!(
+        matches!(born(&flown)[..], [view] if near(view.position[0], 1.1)),
+        "{flown:?}"
+    );
+    assert!(gone(&flown).iter().any(|(entity, _)| *entity == bullet));
+}
+
+// ----- the fan, 0x2FC -----
+
+/// Boomeranger step A5a: a fan of three yaws from a stock of four. One shot takes a draw per
+/// bullet and fires them turned in order, from one origin; a fourth cast goes and a fifth is
+/// refused.
+#[test]
+fn a_fans_one_shot_draws_and_fires_a_bullet_per_yaw_from_a_stock_of_four() {
+    let mut fan = shooter(30.0, 3.0);
+    if let UseKind::Shooter(shooter) = fan.kind {
+        fan.components = vec![FAN_USE];
+        fan.kind = UseKind::Fan(Fan {
+            shooter: Shooter {
+                cooldown: 25.0,
+                charges: 4,
+                ..shooter
+            },
+            yaws: vec![5.0, 0.0, -5.0],
+            unread: false,
+        });
+    }
+    let mut rig = Rig::new(vec![fan], vec![bullet(0.5, "")]);
+    let alice = rig.join(1);
+    let mut client = Prediction::new(alice.0);
+    let path = prefab_key(SHOOTER);
+    let origin = [0.5, 33.0, 0.5];
+    let cast = |rig: &mut Rig, ms, counter| {
+        let path = path.clone();
+        let (item, direction) = (7, [0.0, 0.0, 1.0]);
+        let begin = AbilityInput::Begin {
+            item,
+            counter,
+            path: path.clone(),
+            hit: ShotHit::Full,
+        };
+        let shot = AbilityInput::FanShot {
+            item,
+            path: path.clone(),
+            counter,
+            origin,
+            direction,
+        };
+        let mut events = rig.input(1, ms, begin);
+        events.extend(rig.input(1, ms, shot));
+        events.extend(rig.input(1, ms, AbilityInput::End { counter, path }));
+        events
+    };
+    let (sin, cos) = (
+        30.0 * 5f32.to_radians().sin(),
+        30.0 * 5f32.to_radians().cos(),
+    );
+    for counter in 1..=4 {
+        let events = cast(&mut rig, 400 * (counter as u64 - 1), counter);
+        let told = to(&events, 1);
+        let fired: Vec<(u64, [f32; 3], [f32; 3])> = told
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::BulletFired {
+                    draw,
+                    origin,
+                    velocity,
+                    ..
+                } => Some((*draw, *origin, *velocity)),
+                _ => None,
+            })
+            .collect();
+        let draws = [client.next_u64(), client.next_u64(), client.next_u64()];
+        let ways = [[sin, 0.0, cos], [0.0, 0.0, 30.0], [-sin, 0.0, cos]];
+        assert_eq!(fired.len(), 3, "{told:?}");
+        for (bullet, (draw, way)) in fired.iter().zip(draws.into_iter().zip(ways)) {
+            assert_eq!((bullet.0, bullet.1), (draw, origin));
+            assert!(
+                (0..3).all(|axis| near(bullet.2[axis], way[axis])),
+                "{bullet:?}"
+            );
+        }
+        let left = told.iter().find_map(|event| match event {
+            WorldEvent::CooldownStarted { started, .. } if counter == 1 => {
+                Some(started.cooldown.charges)
+            }
+            WorldEvent::CooldownChanged { charges, .. } if counter > 1 => *charges,
+            _ => None,
+        });
+        assert_eq!(left, Some(4 - counter as i32));
+    }
+    let mut fifth = cast(&mut rig, 2_000, 5);
+    fifth.extend(ticks(&mut rig, 2_040, 3_000));
+    let told = to(&fifth, 1);
+    let fired = |event: &&WorldEvent| matches!(event, WorldEvent::BulletFired { .. });
+    let refused =
+        |event: &&WorldEvent| matches!(event, WorldEvent::InteractionCancelled { counter: 5, .. });
+    assert!(!told.iter().any(fired), "{told:?}");
+    assert!(told.iter().any(refused), "{told:?}");
+}
+
+// ----- a boomerang's aura and catch (Boomeranger step A5b) -----
+
+/// What the aura of [`aura_bullet`] puts on a mob: a start hit of 100, once.
+const ENTRY: &str = "abilities/test/entry";
+
+/// A 0x22A [`BULLET`] that turns past 10 blocks and deals nothing itself, holding from its birth
+/// an inline 0x108 of an upright capsule of 1.75, every 0.25 s, cast by its owner: [`ENTRY`].
+fn aura_bullet() -> Prefab {
+    let pulse = Pulse {
+        applies: Applies {
+            effect: prefab_key(ENTRY),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period: 0.25,
+        shape: Some(MeleeShape::Upright {
+            radius: 1.75,
+            length: 3.0,
+        }),
+        aside: false,
+        at_holder: false,
+        delay: 0.0,
+    };
+    let held = effect(
+        &format!("{BULLET}#0"),
+        0x108,
+        f32::MIN,
+        &[],
+        EffectDetail::Pulse(pulse),
+    );
+    let mut bullet = returner(10.0, no_damage(0), no_damage(0));
+    bullet.components.push(0x140);
+    bullet.at_spawn = Some(AtSpawn {
+        inline: vec![InlineEffect {
+            class: "aoeeffectspawner".to_owned(),
+            effects: Vec::new(),
+            prefab: Some(Box::new(held)),
+        }],
+        effects: Vec::new(),
+    });
+    bullet
+}
+
+#[test]
+fn a_boomerangs_aura_hits_what_its_shape_meets_at_once_and_leaves_a_held_entry_alone() {
+    let mut none = hit(0, "");
+    none.hit.damage_type = NEVER_APPLIED;
+    let entry = EffectDetail::Damage(Box::new(DamageOverTime {
+        start: hit(100, ""),
+        end: none.clone(),
+        tick: none,
+        interval: 0.5,
+    }));
+    let prefabs = vec![
+        aura_bullet(),
+        effect(ENTRY, 0x138, 0.5, &[], entry),
+        Prefab {
+            path: prefab_key(BLAST),
+            ..impact(0.1, None)
+        },
+    ];
+    let mut rig = Rig::new(vec![piercer(7.0, 9.0)], prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob_at(testmob(), 1.5, 0.5);
+    rig.mob_at(testmob(), 2.5, 6.5);
+    rig.place(2, 60.5, 60.5);
+    let aim = ([0.5, 33.0, 0.5], [1.0, 0.0, 0.0]);
+    let shot = rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, PIERCER, 1, aim, now), now)
+    });
+    // In the shot's own frame, on the mob in the shape alone, in its map f0, and nothing told of
+    // the bullet's own.
+    assert_eq!(mobs_hit(&shot), [mob], "{shot:?}");
+    let adds: Vec<(EntityId, EffectMap, EntityId)> = to(&shot, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::EffectAdded {
+                holder,
+                map,
+                caster,
+                ..
+            } => Some((*holder, *map, *caster)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(adds, [(mob, EffectMap::F0, alice)]);
+    let held = |rig: &Rig| -> Vec<(Instant, Option<Instant>)> {
+        let effects = rig.view().effects();
+        effects
+            .on(mob)
+            .filter(|held| held.prefab == prefab_key(ENTRY))
+            .map(|held| (held.start, held.end))
+            .collect()
+    };
+    let first = held(&rig);
+    assert_eq!(first.len(), 1);
+    // Its fire 0.25 s on, the mob still in the shape, leaves the entry as it was.
+    let again = ticks(&mut rig, 40, 480);
+    assert!(mobs_hit(&again).is_empty(), "{again:?}");
+    assert_eq!(held(&rig), first);
+    let refreshed = |event: &&&WorldEvent| matches!(event, WorldEvent::EffectRefreshed { .. });
+    assert_eq!(to(&again, 1).iter().filter(refreshed).count(), 0);
+    // It ends, the bullet has flown on; on the way back the mob takes one more.
+    let rest = ticks(&mut rig, 520, 3200);
+    assert!(!born(&rest).is_empty(), "{rest:?}");
+    let on_it = mobs_hit(&rest).iter().filter(|hit| **hit == mob).count();
+    assert_eq!(on_it, 1, "{rest:?}");
+}
+
+#[test]
+fn a_catch_buffs_its_owner_within_its_finder_alone_and_a_second_refreshes_and_cuts_again() {
+    const GATE: &str = "zq_catcher";
+    const CHARM: &str = "abilities/test/catcher";
+    const MARKED: &str = "abilities/test/catcher_mark";
+    const MOVE: &str = "abilities/test/catch_move";
+    const POWER: &str = "abilities/test/catch_power";
+    const CUT: &str = "abilities/test/catch_cut";
+    const COOLED: &str = "abilities/test/cooled";
+    let gated = |prefab: Prefab| Prefab {
+        requirements: Some(Requirements {
+            conditions: vec![Condition::Tags(vec![GATE.to_owned()])],
+            of_controller: false,
+        }),
+        ..prefab
+    };
+    let buff = |path: &str, stat| {
+        let stats = StatEffect {
+            modifiers: vec![Modifier {
+                stat,
+                op: 1,
+                amount: 30.0,
+                label: path.to_owned(),
+                flags: 3,
+                depth_factor: 0.0,
+                depth_mode: 0,
+                added: 0.0,
+            }],
+            holder_is_source: false,
+        };
+        gated(effect(path, 0x110, 6.5, &[], EffectDetail::Stats(stats)))
+    };
+    let cut = CooldownChange {
+        add: -7.0,
+        multiply: 1.0,
+        slots: Vec::new(),
+        may_lengthen: false,
+        except: Vec::new(),
+    };
+    let spawner_of = |name: &str, applies: &str| {
+        let pulse = Pulse {
+            applies: Applies {
+                effect: prefab_key(applies),
+                by_holder: true,
+                ..Applies::default()
+            },
+            period: 100.0,
+            shape: None,
+            aside: false,
+            at_holder: false,
+            delay: 0.0,
+        };
+        Prefab {
+            finder: Some(finder_of(-1, 1.0, &[IS_OWNER], NONE)),
+            ..effect(name, 0x108, f32::MIN, &[], EffectDetail::Pulse(pulse))
+        }
+    };
+    let spawners = [
+        spawner_of("abilities/test/spawn_move", MOVE),
+        spawner_of("abilities/test/spawn_power", POWER),
+        spawner_of("abilities/test/spawn_cut", CUT),
+    ];
+    let catch = Prefab {
+        path: prefab_key(BLAST),
+        ..impact(
+            0.1,
+            Some(AtSpawn {
+                inline: Vec::new(),
+                effects: spawners.iter().map(|held| held.path.clone()).collect(),
+            }),
+        )
+    };
+    let mark = Prefab {
+        tags: vec![GATE.to_owned()],
+        ..bare(MARKED, -1.0)
+    };
+    let mut prefabs = vec![
+        returner(10.0, no_damage(0), no_damage(0)),
+        catch,
+        buff(MOVE, 8),
+        buff(POWER, 0),
+        gated(effect(
+            CUT,
+            0x22C,
+            0.0,
+            &[],
+            EffectDetail::CooldownChange(cut),
+        )),
+        mark,
+    ];
+    prefabs.extend(spawners);
+    let uses = vec![
+        shooter(30.0, 3.0),
+        AbilityUse {
+            path: prefab_key(COOLED),
+            slot_type: Some(9),
+            ..stock(1)
+        },
+        AbilityUse {
+            path: prefab_key(CHARM),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![prefab_key(MARKED)],
+                casts: false,
+            }),
+            ..AbilityUse::default()
+        },
+    ];
+    let mut rig = Rig::new(uses, prefabs);
+    let alice = rig.join(1);
+    rig.place(1, 0.5, 0.5);
+    // What a catch told of: the buffs added, the buffs refreshed, the cut's time remaining.
+    let told = |events: &[Outgoing]| {
+        let (mut added, mut refreshed, mut cuts) = (Vec::new(), 0, Vec::new());
+        for event in to(events, 1) {
+            match event {
+                WorldEvent::EffectAdded {
+                    holder,
+                    prefab,
+                    map: EffectMap::F0,
+                    caster,
+                    ..
+                } if *holder == alice && *caster == alice && *prefab != prefab_key(CUT) => {
+                    added.push(prefab.clone());
+                }
+                WorldEvent::EffectRefreshed { holder, .. } if *holder == alice => refreshed += 1,
+                WorldEvent::CooldownChanged { remaining, .. } => cuts.push(*remaining),
+                _ => {}
+            }
+        }
+        (added, refreshed, cuts)
+    };
+    let catch_at = |x: f32| EntitySpawn::new(BLAST, [x, 32.0, 0.5], alice);
+    // Without its tag, nothing goes on.
+    assert_eq!(
+        told(&rig.spawn(catch_at(0.5), 0)),
+        (Vec::new(), 0, Vec::new())
+    );
+    let now = rig.at(0);
+    rig.registry
+        .wear(SessionId(1), vec![(1, prefab_key(CHARM))], Vec::new(), now);
+    let cooling = rig
+        .registry
+        .switch_cooldowns(SessionId(1), &[prefab_key(COOLED)]);
+    assert_eq!(cooling.len(), 1);
+    // A boomerang comes home: both buffs, the cut, and no 0x102 on the explosion's spawn.
+    rig.fire(alice, [0.5, 33.0, 0.5], [1.0, 0.0, 0.0], 1, 0);
+    let flown = ticks(&mut rig, 40, 1000);
+    let [view] = born(&flown)[..] else {
+        panic!("{flown:?}");
+    };
+    assert!(view.effects.is_empty(), "{view:?}");
+    let (added, refreshed, cuts) = told(&flown);
+    assert_eq!(added, [prefab_key(MOVE), prefab_key(POWER)]);
+    assert_eq!(refreshed, 0);
+    assert_eq!(cuts, [13.0]);
+    // At 3 blocks from her, nobody.
+    assert_eq!(
+        told(&rig.spawn(catch_at(3.5), 1040)),
+        (Vec::new(), 0, Vec::new())
+    );
+    // Within 1 of her, again: refreshed, and cut again.
+    let (added, refreshed, cuts) = told(&rig.spawn(catch_at(1.4), 1080));
+    assert!(added.is_empty(), "{added:?}");
+    assert_eq!((refreshed, cuts), (2, vec![6.0]));
+}
+
+/// The charm [`worn_key`] wears.
+const CHARM: &str = "abilities/test/charm";
+
+/// A slow of ×0.8 on stat 8, as the Boomeranger's weapons hold it.
+fn cast_slow() -> Modifier {
+    Modifier {
+        stat: 8,
+        op: 4,
+        amount: 0.8,
+        label: "zq_slow".to_owned(),
+        flags: 3,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    }
+}
+
+/// The items and prefabs of a worn 0x278, `key` applying `applies`, on the charm [`CHARM`].
+fn worn_key(key: &str, applies: &str) -> (AbilityUse, Prefab) {
+    const CHARM_KEYS: &str = "abilities/test/charm_keys";
+    let keys = vec![TextKey {
+        key: key.to_owned(),
+        effect: prefab_key(applies),
+    }];
+    let charm = AbilityUse {
+        path: prefab_key(CHARM),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(CHARM_KEYS)],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let detail = EffectDetail::Keys(keys);
+    (charm, effect(CHARM_KEYS, 0x278, f32::MIN, &[], detail))
+}
+
+/// The stat 8 modifiers `events` to session `to_session` add and remove.
+fn cast_changes(events: &[Outgoing], to_session: u64) -> (usize, usize) {
+    let changes = to(events, to_session)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::StatsChanged { change, .. } => Some(change),
+            _ => None,
+        });
+    changes.fold((0, 0), |(added, removed), change| {
+        let slows = change.added.iter().filter(|(_, m)| m.stat == 8).count();
+        (added + slows, removed + change.removed.len())
+    })
+}
+
+/// Boomeranger step A6. A hold's shots play its state's keys in turn on their owner: what the
+/// owner wears at the fifth key cuts once, mob or no mob, at a shot after the end too, and each
+/// begin starts the turn again. The wearing tells nobody, and a shooter's f11 slows from its begin
+/// to its end, for a full run alone.
+#[test]
+fn a_holds_shots_play_its_keys_in_turn_and_its_slow_lasts_from_begin_to_end() {
+    const COOLED: &str = "abilities/test/cooled";
+    const CUT: &str = "abilities/test/cut";
+    let mut bow = shooter(30.0, 1.0);
+    if let UseKind::Shooter(fields) = &mut bow.kind {
+        fields.cast_modifiers = vec![cast_slow()];
+    }
+    let (charm, keys) = worn_key("Shoot_Left", CUT);
+    let cooled = AbilityUse {
+        path: prefab_key(COOLED),
+        slot_type: Some(9),
+        ..stock(1)
+    };
+    let cut = CooldownChange {
+        add: -1.0,
+        multiply: 1.0,
+        slots: vec![9],
+        may_lengthen: false,
+        except: Vec::new(),
+    };
+    let detail = EffectDetail::CooldownChange(cut);
+    let prefabs = vec![
+        bullet(0.25, ""),
+        keys,
+        effect(CUT, 0x22C, 0.0, &[], detail),
+        icicle(),
+    ];
+    let turn = ["shoot", "shoot", "shoot", "shoot_right", "shoot_left"].map(str::to_owned);
+    let mut rig = Rig::with_content(vec![bow, charm, cooled], prefabs, |mut content| {
+        content.shot_keys = [(SHOOTER.to_owned(), turn.to_vec())].into_iter().collect();
+        content
+    });
+    rig.join(1);
+    rig.join(2);
+    let now = rig.at(0);
+    let worn = rig
+        .registry
+        .wear(SessionId(1), vec![(1, prefab_key(CHARM))], Vec::new(), now);
+    assert!(worn.is_empty(), "{worn:?}");
+    let switched = rig
+        .registry
+        .switch_cooldowns(SessionId(1), &[prefab_key(COOLED)]);
+    assert_eq!(switched.len(), 1);
+    let cuts = |events: &[Outgoing]| {
+        to(events, 1)
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::CooldownChanged { .. }))
+            .count()
+    };
+    let begin = |counter, hit| AbilityInput::Begin {
+        item: 77,
+        counter,
+        path: SHOOTER.into(),
+        hit,
+    };
+    let end = |counter| AbilityInput::End {
+        counter,
+        path: SHOOTER.into(),
+    };
+    let fire = |rig: &mut Rig, counter, ms| {
+        let shot = AbilityInput::Shot {
+            counter,
+            origin: [0.5, GROUND, 0.5],
+            direction: [1.0, 0.0, 0.0],
+        };
+        cuts(&rig.input(1, ms, shot))
+    };
+    assert_eq!(
+        cast_changes(&rig.input(1, 10, begin(1, ShotHit::Full)), 2),
+        (1, 0)
+    );
+    let hold: Vec<usize> = (0..7).map(|n| fire(&mut rig, 1, 20 + n * 10)).collect();
+    assert_eq!(hold, [0, 0, 0, 0, 1, 0, 0]);
+    assert_eq!(cast_changes(&rig.input(1, 100, end(1)), 2), (0, 1));
+    // A new begin starts again; the fifth arrives after its end.
+    rig.input(1, 110, begin(2, ShotHit::Full));
+    let hold: Vec<usize> = (0..4).map(|n| fire(&mut rig, 2, 120 + n * 10)).collect();
+    assert_eq!(hold, [0, 0, 0, 0]);
+    rig.input(1, 160, end(2));
+    assert_eq!(fire(&mut rig, 2, 170), 1);
+    // Bullets alone fly for a class the engine does not run: no slow.
+    assert_eq!(
+        cast_changes(&rig.input(1, 180, begin(3, ShotHit::DamageOnly)), 2),
+        (0, 0)
+    );
+}
+
+/// Boomeranger step A6. A picked melee holds the interaction though troved swings it: the others
+/// see the picker's id, its f19 slows until its end or a cancel, and a key its swing reaches
+/// applies what its player wears, whatever the case, and nothing else.
+#[test]
+fn a_picked_melee_slows_from_begin_to_end_and_a_key_applies_what_is_worn() {
+    const BLADE: &str = "abilities/test/blade";
+    const BUFF: &str = "abilities/test/buff";
+    let (charm, keys) = worn_key("VFX_burst", BUFF);
+    let blade = AbilityUse {
+        path: prefab_key(BLADE),
+        components: vec![MELEE_COMPONENT],
+        slot_type: Some(19),
+        kind: UseKind::Melee(Melee {
+            cast_modifiers: vec![cast_slow()],
+        }),
+        ..AbilityUse::default()
+    };
+    let mut rig = Rig::new(vec![blade, charm], vec![keys, bare(BUFF, 2.0)]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let begin = |counter| AbilityInput::Picked {
+        item: 77,
+        counter,
+        path: BLADE.into(),
+        hit: ShotHit::Full,
+        picker: PickedBy {
+            item: 55,
+            path: "abilities/test/picker".into(),
+        },
+    };
+    let told = rig.input(1, 10, begin(1));
+    assert_eq!(cast_changes(&told, 2), (1, 0));
+    let started = WorldEvent::InteractionStarted {
+        player: alice,
+        item: 55,
+    };
+    assert!(to(&told, 2).contains(&&started), "{told:?}");
+    let end = AbilityInput::End {
+        counter: 1,
+        path: BLADE.into(),
+    };
+    let told = rig.input(1, 20, end);
+    assert_eq!(cast_changes(&told, 2), (0, 1));
+    let ended = WorldEvent::InteractionEnded { player: alice };
+    assert!(to(&told, 2).contains(&&ended), "{told:?}");
+    rig.input(1, 30, begin(2));
+    let told = rig.input(1, 40, AbilityInput::Cancel { counter: 2 });
+    assert_eq!(cast_changes(&told, 2), (0, 1));
+    // The key does nothing until it is worn, nor another key after.
+    let key = |rig: &mut Rig, key: &str, ms| {
+        let now = rig.at(ms);
+        rig.registry.text_key(SessionId(1), key, now)
+    };
+    assert!(key(&mut rig, "VFX_burst", 50).is_empty());
+    let now = rig.at(60);
+    rig.registry
+        .wear(SessionId(1), vec![(1, prefab_key(CHARM))], Vec::new(), now);
+    assert_eq!(rig.registry.worn_keys(SessionId(1)).len(), 1);
+    assert!(key(&mut rig, "shoot", 70).is_empty());
+    let told = key(&mut rig, "vfx_burst", 80);
+    let added = |event: &&WorldEvent| matches!(event, WorldEvent::EffectAdded { prefab, .. } if prefab == &prefab_key(BUFF));
+    assert!(to(&told, 2).iter().any(added), "{told:?}");
+}
+
+const THROWN: &str = "abilities/test/thrown";
+const THROW_RING: &str = "abilities/test/throw_ring";
+const RING_KEY: &str = "zq_burst";
+/// A `Ring` whose spawns stand and stay, about the holder at `radius`.
+const fn still_ring(radius: f32) -> Ring {
+    Ring {
+        radius,
+        velocity: [0.0; 3],
+        offset: [0.0; 3],
+    }
+}
+
+/// A rig whose player 1 wears [`RING_KEY`] applying a `Ring` of `ring` that spawns `count` of
+/// [`THROWN`], `also` beside it, its prefab `spawned` with `life` seconds and a fall.
+fn wearing_ring(
+    (ring, count): (Ring, usize),
+    (spawned, life): (Prefab, f64),
+    also: (&[&str], Vec<Prefab>),
+) -> (Rig, EntityId) {
+    let spawn = SpawnPrefabs {
+        place: "Ring".to_owned(),
+        ring: Some(ring),
+        prefabs: vec![prefab_key(THROWN); count],
+        stats: vec![1],
+        flags: [true, true, true, false, false, false],
+        ..SpawnPrefabs::default()
+    };
+    let spawn = effect(THROW_RING, 0x11A, f32::MIN, &[], EffectDetail::Spawn(spawn));
+    let spawned = Prefab {
+        path: prefab_key(THROWN),
+        gravity: Some(-10.0),
+        lifetime: Some(life),
+        ..spawned
+    };
+    let (mut charm, keys) = worn_key(RING_KEY, THROW_RING);
+    if let UseKind::ItemEffects(worn) = &mut charm.kind {
+        worn.effects
+            .extend(also.0.iter().map(|path| prefab_key(path)));
+    }
+    let mut rig = Rig::new(vec![charm], [vec![keys, spawn, spawned], also.1].concat());
+    let alice = rig.join(1);
+    let now = rig.at(0);
+    rig.registry
+        .wear(SessionId(1), vec![(1, prefab_key(CHARM))], Vec::new(), now);
+    (rig, alice)
+}
+
+/// `who` fires [`RING_KEY`] at `ms`.
+fn ring_key(rig: &mut Rig, who: EntityId, ms: u64) -> Vec<Outgoing> {
+    rig.outside(ms, |instance, now| instance.text_key(who, RING_KEY, now))
+}
+
+/// Boomeranger step A7. A `Ring` of three stands its spawns 120° apart about their holder, each
+/// thrown on its way out and told its velocity; each falls to the ground and goes from there.
+#[test]
+fn a_ring_stands_its_spawns_evenly_round_their_holder_and_they_fall_on_their_way_out() {
+    let ring = Ring {
+        radius: 1.0,
+        velocity: [0.0, 4.0, 3.0],
+        offset: [0.0, 0.5, 0.0],
+    };
+    let (mut rig, alice) = wearing_ring((ring, 3), (Prefab::default(), 1.2), (&[], Vec::new()));
+    let told = ring_key(&mut rig, alice, 10);
+    let views = born(&told);
+    assert_eq!(views.len(), 3, "{told:?}");
+    let centre = 0.5;
+    let mut ways = Vec::new();
+    for view in &views {
+        let [dx, dy, dz] = view.position;
+        let (dx, dz) = (dx - centre, dz - centre);
+        assert!(
+            near(dx.hypot(dz), 1.0) && near(dy, GROUND + 0.5),
+            "{view:?}"
+        );
+        let [vx, vy, vz] = view.velocity.unwrap();
+        assert!(near(vy, 4.0) && near(vx, 3.0 * dx) && near(vz, 3.0 * dz));
+        assert_eq!(
+            (view.caster, view.parent, view.flies),
+            (alice, Some(alice), false)
+        );
+        ways.push(dx.atan2(dz).to_degrees().rem_euclid(360.0));
+    }
+    ways.sort_by(f32::total_cmp);
+    assert!((ways[1] - ways[0] - 120.0).abs() < 0.01, "{ways:?}");
+    assert!((ways[2] - ways[1] - 120.0).abs() < 0.01, "{ways:?}");
+    // They land 0.91 s on, 3 × 0.91 further out, and go from there at the end of their life.
+    let left = (1..40)
+        .map(|tick| gone(&rig.tick(10 + tick * 40)))
+        .find(|left| !left.is_empty());
+    let left = left.unwrap();
+    assert_eq!(left.len(), 3);
+    for (_, [px, py, pz]) in left {
+        assert!(near(py, GROUND) && ((px - centre).hypot(pz - centre) - 3.73).abs() < 0.1);
+    }
+}
+
+/// Boomeranger step A7. A 0x244 pulses at its first tick and then a period on from its last pulse,
+/// on all in its shape as its age grows it, its number's kind its hit's, and goes with its life; a
+/// fourth under a cap of three takes the oldest.
+#[test]
+fn a_beam_pulses_at_its_first_tick_and_each_period_as_it_grows_and_a_cap_takes_the_oldest() {
+    let pulsing = hit(5, "");
+    let beam = Prefab {
+        beam: Some(Beam {
+            period: 0.1,
+            grow: 0.1,
+            stays: true,
+            shape: Some(MeleeShape::Upright {
+                radius: 4.0,
+                length: 6.0,
+            }),
+            hit: DamageParameters {
+                hit: DamageInfo {
+                    text: 0,
+                    ..pulsing.hit
+                },
+                ..pulsing
+            },
+        }),
+        area_cap: Some(AreaCap {
+            count: 3,
+            radius: 30.0,
+            same_owner: true,
+            tag: String::new(),
+        }),
+        ..Prefab::default()
+    };
+    let (mut rig, alice) = wearing_ring((still_ring(0.0), 1), (beam, 0.2), (&[], Vec::new()));
+    rig.join(2);
+    let close = rig.mob_at(testmob(), 2.5, 0.5);
+    let grown = rig.mob_at(testmob(), 4.5, 0.5);
+    rig.mob_at(testmob(), 10.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let spawned = born(&told)[0].entity;
+    // Its first tick, 0.04 s old and four tenths grown: the close mob alone.
+    let first = rig.tick(50);
+    assert_eq!(mobs_hit(&first), [close], "{first:?}");
+    assert!(
+        to(&first, 1)
+            .iter()
+            .any(|event| matches!(event, WorldEvent::MobHit { text: 0, .. }))
+    );
+    // Not 0.1 s from there yet; then whole, on both, and on again.
+    assert!(mobs_hit(&rig.tick(90)).is_empty());
+    assert!(mobs_hit(&rig.tick(130)).is_empty());
+    assert_eq!(mobs_hit(&rig.tick(170)), [close, grown]);
+    assert!(mobs_hit(&rig.tick(210)).is_empty());
+    assert_eq!(gone(&rig.tick(250))[0].0, spawned);
+    let oldest = born(&ring_key(&mut rig, alice, 260))[0].entity;
+    assert!(gone(&ring_key(&mut rig, alice, 261)).is_empty());
+    assert!(gone(&ring_key(&mut rig, alice, 262)).is_empty());
+    let fourth: Vec<EntityId> = gone(&ring_key(&mut rig, alice, 263))
+        .iter()
+        .map(|gone| gone.0)
+        .collect();
+    assert_eq!(fourth, [oldest]);
+}
+
+/// Boomeranger step A7. What a player wears as a mode 5 catch of a key's 0x11A comes with the first
+/// spawn, a unique effect, and is left alone by the next, whose spawn still goes, until it ends.
+#[test]
+fn a_catch_on_a_player_buffs_with_the_first_spawn_and_a_second_leaves_the_buff() {
+    const CATCH: &str = "abilities/test/ring_catch";
+    const GUARD: &str = "abilities/test/ring_guard";
+    let catch = Intercept {
+        mode: 5,
+        field_3: false,
+        field_6: false,
+        entries: vec![InterceptEntry {
+            into: prefab_key(GUARD),
+            intercepts: vec![prefab_key(THROW_RING)],
+        }],
+        field_9: true,
+        field_10: false,
+    };
+    let catch = effect(CATCH, 0x1B4, f32::MIN, &[], EffectDetail::Intercept(catch));
+    let mut guard = bare(GUARD, 3.0);
+    if let Some(component) = &mut guard.effect {
+        component.base.unique = true;
+    }
+    let (mut rig, alice) = wearing_ring(
+        (still_ring(1.0), 1),
+        (Prefab::default(), 0.5),
+        (&[CATCH], vec![catch, guard]),
+    );
+    let adds = |event: &WorldEvent| matches!(event, WorldEvent::EffectAdded { .. });
+    let first = ring_key(&mut rig, alice, 10);
+    assert_eq!(told_of(&first, 1, adds).len(), 1, "{first:?}");
+    assert_eq!(born(&first).len(), 1);
+    let second = ring_key(&mut rig, alice, 20);
+    assert_eq!(born(&second).len(), 1, "{second:?}");
+    assert!(told_of(&second, 1, adds).is_empty());
+    let refreshes = |event: &WorldEvent| matches!(event, WorldEvent::EffectRefreshed { .. });
+    assert!(told_of(&second, 1, refreshes).is_empty());
+    let removes = |event: &WorldEvent| matches!(event, WorldEvent::EffectRemoved { .. });
+    assert!(told_of(&rig.tick(3000), 1, removes).is_empty());
+    assert_eq!(told_of(&rig.tick(3050), 1, removes).len(), 1);
+}
+
+// ----- Final Fairy, the stun and the familiar (Boomeranger step A8b) -----
+
+const STUN_TAG: &str = "test_stun";
+const STUN: &str = "abilities/test/stun";
+const ON_DEALT: &str = "abilities/test/on_dealt";
+const ON_SAVE: &str = "abilities/test/on_save";
+const PAYLOAD: &str = "abilities/test/payload";
+const CURE: &str = "abilities/test/cure";
+const HIDE: &str = "abilities/test/hide";
+const FAIRY: &str = "abilities/test/fairy";
+const FAIRY_NPC: &str = "abilities/test/fairy_npc";
+
+/// A charm wearing the 0x12C `path` of `applies`, its event set by `hears`, and that 0x12C.
+fn worn_trigger(
+    path: &str,
+    applies: &str,
+    hears: impl FnOnce(&mut Trigger),
+) -> (AbilityUse, Prefab) {
+    let mut prefab = full_trigger(path, applies);
+    if let Some(Component {
+        detail: EffectDetail::Trigger(trigger),
+        ..
+    }) = &mut prefab.effect
+    {
+        trigger.on_healed = false;
+        hears(trigger);
+    }
+    let charm = AbilityUse {
+        path: prefab_key(CHARM),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(path)],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    (charm, prefab)
+}
+
+/// Whether a shot of `bullet`, with `also`, stuns a mob 1.5 blocks off through a worn trigger of a
+/// hit tagged [`STUN_TAG`].
+fn stuns(mut bullet: Prefab, also: Prefab) -> bool {
+    let (charm, on_dealt) = worn_trigger(ON_DEALT, STUN, |heard| {
+        (heard.on_dealt, heard.on_holder) = (true, false);
+        heard.dealt_tag = STUN_TAG.to_owned();
+    });
+    let stun = EffectDetail::Stun(Stun {
+        freezes_animation: true,
+        field_3: false,
+    });
+    bullet.path = prefab_key(BULLET);
+    let prefabs = vec![
+        bullet,
+        also,
+        on_dealt,
+        effect(STUN, 0x1E4, 1.0, &[], stun),
+        Prefab {
+            path: prefab_key(BLAST),
+            ..impact(0.1, None)
+        },
+    ];
+    let mut rig = Rig::new(vec![piercer(7.0, 9.0), charm], prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob_at(testmob(), 1.5, 0.5);
+    let now = rig.at(0);
+    rig.registry
+        .wear(SessionId(1), vec![(1, prefab_key(CHARM))], Vec::new(), now);
+    let aim = ([0.5, 33.0, 0.5], [1.0, 0.0, 0.0]);
+    rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, PIERCER, 1, aim, now), now)
+    });
+    to(&ticks(&mut rig, 40, 400), 1).into_iter().any(|event| {
+        matches!(event, WorldEvent::EffectAdded { holder, prefab, .. }
+            if *holder == mob && *prefab == prefab_key(STUN))
+    })
+}
+
+/// A hit of a 0x22A with the tag and an aura's 0x138 with it can each stun; neither without it.
+#[test]
+fn a_tagged_hit_stuns_by_a_worn_trigger_from_a_bullet_or_an_effect_alike() {
+    let tagged = |mut prefab: Prefab, tag: bool| {
+        prefab.tags = if tag {
+            vec![STUN_TAG.to_owned()]
+        } else {
+            Vec::new()
+        };
+        prefab
+    };
+    let plain = || returner(10.0, hit(100, ""), no_damage(0));
+    let mut none = hit(0, "");
+    none.hit.damage_type = NEVER_APPLIED;
+    let entry = || {
+        let detail = EffectDetail::Damage(Box::new(DamageOverTime {
+            start: hit(100, ""),
+            end: none.clone(),
+            tick: none.clone(),
+            interval: 0.5,
+        }));
+        effect(ENTRY, 0x138, 0.5, &[], detail)
+    };
+    assert!(stuns(tagged(plain(), true), Prefab::default()));
+    assert!(!stuns(tagged(plain(), false), Prefab::default()));
+    assert!(stuns(aura_bullet(), tagged(entry(), true)));
+    assert!(!stuns(aura_bullet(), tagged(entry(), false)));
+}
+
+/// A rig of a charm whose 0x12C fires at a save, each 20 s at most, a 0x5C not held of a mark of
+/// 5 s, a half heal and a 2 s hide of slot type 28; and a familiar for slot type 28. Bob, its
+/// player 2, is in a PvP world beside its player 1, Alice.
+fn fairy_rig() -> (Rig, EntityId, EntityId) {
+    let (charm, on_save) = worn_trigger(ON_SAVE, PAYLOAD, |heard| {
+        (heard.on_saved, heard.cooldown) = (true, 20.0);
+    });
+    let payload = EffectDetail::Apply(ApplyEffects {
+        effects: [SHIELD, CURE, HIDE].map(prefab_key).to_vec(),
+        ..ApplyEffects::default()
+    });
+    let cure = EffectDetail::Heal(HealingParameters {
+        health_share: 0.5,
+        ..HealingParameters::default()
+    });
+    let hide = EffectDetail::SlotHide(SlotHide {
+        slot: 28,
+        reason: 1,
+        hides: true,
+    });
+    let prefabs = vec![
+        on_save,
+        effect(PAYLOAD, 0x5C, f32::MIN, &[], payload),
+        effect(SHIELD, 0x1D2, 5.0, &[], EffectDetail::Bare),
+        effect(CURE, 0x1D6, f32::MIN, &[], cure),
+        effect(HIDE, 0x298, 2.0, &[], hide),
+    ];
+    let fairy = AbilityUse {
+        path: prefab_key(FAIRY),
+        components: vec![0x9A],
+        slot_type: Some(28),
+        kind: UseKind::Other(0x9A),
+        familiar: Some(prefab_key(FAIRY_NPC)),
+        ..AbilityUse::default()
+    };
+    let mut rig = Rig::new(vec![charm, fairy], prefabs);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    rig.registry
+        .set_pvp(&mut rig.store, admin, rig.world, true, None)
+        .unwrap();
+    (rig, alice, bob)
+}
+
+/// `from` lands a blow that kills at `ms`: the next tick's events, what they add to `holder`.
+fn lethal_blow(
+    rig: &mut Rig,
+    from: u64,
+    holder: EntityId,
+    ms: u64,
+) -> (Vec<Outgoing>, Vec<String>) {
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let now = rig.at(ms);
+    rig.registry
+        .strike(
+            SessionId(from),
+            Strike::Ability,
+            Some(&lethal),
+            now,
+            &|_| true,
+        )
+        .unwrap();
+    let events = rig.registry.tick(rig.at(ms + 40));
+    let adds = to(&events, 2).into_iter().filter_map(|event| match event {
+        WorldEvent::EffectAdded {
+            holder: on, prefab, ..
+        } if *on == holder => Some(prefab.clone()),
+        _ => None,
+    });
+    let adds = adds.collect();
+    (events, adds)
+}
+
+/// Final Fairy, made up: a save on a wearer brings its payload; another inside its cooldown saves
+/// alone; a save on one who wears nothing brings nothing.
+#[test]
+fn a_death_save_brings_a_wearers_payload_at_most_once_in_its_cooldown() {
+    let (mut rig, alice, bob) = fairy_rig();
+    let now = rig.at(0);
+    rig.registry
+        .wear(SessionId(1), vec![(1, prefab_key(CHARM))], Vec::new(), now);
+    let share = |rig: &Rig, session| {
+        let health = rig.registry.player_health(SessionId(session)).unwrap();
+        health.now / health.max
+    };
+    let hidden = |events: &[Outgoing]| -> Vec<i64> {
+        let told = to(events, 2).into_iter();
+        told.filter_map(|event| match event {
+            WorldEvent::SlotHidden {
+                player,
+                slot: 28,
+                mask,
+            } if *player == alice => Some(*mask),
+            _ => None,
+        })
+        .collect()
+    };
+    let (events, adds) = lethal_blow(&mut rig, 2, alice, 10);
+    assert_eq!(adds, [SHIELD, CURE, HIDE].map(prefab_key), "{events:?}");
+    assert!(share(&rig, 1) >= 0.5, "the heal");
+    assert_eq!(hidden(&events), [1]);
+    // From half health, saved again inside 20 s: 1 health and nothing more.
+    let (again, adds) = lethal_blow(&mut rig, 2, alice, 1_000);
+    assert!(adds.is_empty(), "{again:?}");
+    assert!((0.0..0.5).contains(&share(&rig, 1)) && share(&rig, 1) > 0.0);
+    // The hide ends with its life, and its flags go.
+    assert_eq!(hidden(&ticks(&mut rig, 2_000, 2_200)), [0]);
+    // Bob wears nothing: saved, and no payload.
+    let (saved, adds) = lethal_blow(&mut rig, 1, bob, 2_300);
+    assert!(adds.is_empty(), "{saved:?}");
+    assert!(share(&rig, 2) > 0.0);
+}
+
+/// The familiar comes the tick after its bar item is worn, follows, stands beside a chosen pet,
+/// goes for its slot type's hide and comes back, goes when the bar no longer holds it, and goes
+/// with a leave.
+#[test]
+fn a_familiar_follows_beside_a_pet_and_goes_for_a_hide_and_off_the_bar() {
+    let (mut rig, alice, _) = fairy_rig();
+    let spawned = |events: &[Outgoing]| -> Vec<EntityId> {
+        let told = to(events, 2).into_iter();
+        told.filter_map(|event| match event {
+            WorldEvent::AllySpawned(view) if view.npc == prefab_key(FAIRY_NPC) => Some(view.ally),
+            _ => None,
+        })
+        .collect()
+    };
+    let gone = |events: &[Outgoing]| -> Vec<EntityId> {
+        let told = to(events, 2).into_iter();
+        told.filter_map(|event| match event {
+            WorldEvent::AllyGone { ally, .. } => Some(*ally),
+            _ => None,
+        })
+        .collect()
+    };
+    let worn = vec![(2, prefab_key(FAIRY))];
+    rig.registry.wear(SessionId(1), worn, Vec::new(), rig.at(0));
+    let [fairy] = spawned(&rig.tick(40))[..] else {
+        panic!("one familiar");
+    };
+    assert!(spawned(&rig.tick(80)).is_empty());
+    // A pet stands beside it, and a newcomer is shown both; its player walks off, and both go.
+    let npc = Some("collections/pet/zq_npc".to_owned());
+    let (pet, _) = rig
+        .registry
+        .set_ally(SessionId(1), npc, rig.at(100))
+        .unwrap();
+    let pet = pet.unwrap();
+    let shown = rig.registry.show_allies(SessionId(2), rig.at(100)).unwrap();
+    assert_eq!((spawned(&shown), shown.len()), (vec![fairy], 2));
+    rig.place(1, 15.5, 0.5);
+    let moved = rig.tick(140);
+    let set_off = |who: EntityId| {
+        let told = to(&moved, 2);
+        told.iter()
+            .any(|event| matches!(event, WorldEvent::AllyMoved { ally, .. } if *ally == who))
+    };
+    assert!(set_off(fairy) && set_off(pet), "{moved:?}");
+    // The hide takes it away, not the pet, and its end brings a new one.
+    rig.outside(200, |instance, now| {
+        instance.apply_effect((alice, alice, None), HIDE, Via::Applier, now)
+    });
+    assert_eq!(gone(&rig.tick(240)), [fairy]);
+    let back = ticks(&mut rig, 280, 2_400);
+    let [fairy] = spawned(&back)[..] else {
+        panic!("it came back: {back:?}");
+    };
+    assert!(gone(&back).is_empty());
+    // A leave takes both; back and off the bar it goes.
+    let left = rig.registry.leave(&mut rig.store, SessionId(1)).unwrap();
+    assert_eq!(gone(&left.events), [pet, fairy]);
+    rig.join(1);
+    let worn = vec![(2, prefab_key(FAIRY))];
+    rig.registry
+        .wear(SessionId(1), worn, Vec::new(), rig.at(2_500));
+    let [fairy] = spawned(&rig.tick(2_540))[..] else {
+        panic!("one familiar");
+    };
+    rig.registry
+        .wear(SessionId(1), Vec::new(), Vec::new(), rig.at(2_600));
+    assert_eq!(gone(&rig.tick(2_640)), [fairy]);
 }

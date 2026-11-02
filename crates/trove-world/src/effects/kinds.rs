@@ -5,10 +5,10 @@
 
 use std::time::Instant;
 
-use trove_content::tables::EffectDetail;
+use trove_content::tables::{EffectDetail, SlotHide, TextKey};
 
 use super::{Effect, KindState};
-use crate::events::{EntityId, Outgoing};
+use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 
 impl KindState {
@@ -49,6 +49,58 @@ impl KindState {
 }
 
 impl Sim {
+    /// The text keys `holder`'s held 0x278s name, in the order they went on.
+    pub(crate) fn worn_keys(&self, holder: EntityId) -> Vec<TextKey> {
+        self.effects
+            .on(holder)
+            .filter_map(|effect| self.content.prefabs.get(&effect.prefab)?.effect.as_ref())
+            .filter_map(|found| match &found.detail {
+                EffectDetail::Keys(keys) => Some(keys.iter().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// The reason bits `holder`'s held 0x298s set in its slot type `slot`'s hide flags.
+    pub(crate) fn hide_mask(&self, holder: EntityId, slot: i64) -> i64 {
+        self.effects
+            .on(holder)
+            .filter_map(|effect| self.slot_hide(effect))
+            .filter(|hide| hide.slot == slot)
+            .fold(0, |mask, hide| mask | hide.reason)
+    }
+
+    /// The hide `effect` is, if it is one.
+    fn slot_hide(&self, effect: &Effect) -> Option<SlotHide> {
+        match self
+            .content
+            .prefabs
+            .get(&effect.prefab)?
+            .effect
+            .as_ref()?
+            .detail
+        {
+            EffectDetail::SlotHide(hide) => Some(hide),
+            _ => None,
+        }
+    }
+
+    /// Tells every player the hide flags that the 0x298 `effect` just changed on its player.
+    fn tell_slot_hide(&self, effect: &Effect, events: &mut Vec<Outgoing>) {
+        let Some(hide) = self.slot_hide(effect) else {
+            return;
+        };
+        if self.ents.session.contains_key(&effect.holder) {
+            let event = WorldEvent::SlotHidden {
+                player: effect.holder,
+                slot: hide.slot,
+                mask: self.hide_mask(effect.holder, hide.slot),
+            };
+            events.extend(self.to_all(&event));
+        }
+    }
+
     /// The kind's start of the effect `id` just added to its holder, at `now`.
     pub(super) fn kind_started(&mut self, id: EntityId, now: Instant, events: &mut Vec<Outgoing>) {
         let Some(effect) = self.effects.get(id).cloned() else {
@@ -60,6 +112,7 @@ impl Sim {
         if effect.component == super::dot::DAMAGE_OVER_TIME {
             self.start_damage(&effect);
         }
+        self.tell_slot_hide(&effect, events);
     }
 
     /// The kind's end of `effect`, just taken from the store, told or silent.
@@ -69,6 +122,9 @@ impl Sim {
         }
         if effect.component == super::dot::DAMAGE_OVER_TIME {
             self.end_damage(effect, told);
+        }
+        if told {
+            self.tell_slot_hide(effect, events);
         }
     }
 }

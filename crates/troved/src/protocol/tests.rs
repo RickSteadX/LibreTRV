@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use trove_codec::{RawField, RawValue};
-use trove_entity::{Body, UpdateView, Val, wires};
+use trove_entity::{Body, Obj, UpdateView, Val, wires};
 use trove_store::WorldKind;
 
 use super::entities::transform;
@@ -1430,6 +1430,11 @@ fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
         assert_eq!(message.field(0).unwrap().value.as_int(), Some(41));
         message.field(1).unwrap().value.as_bytes().unwrap().to_vec()
     };
+    // A save's: 0x02 f11 alone, in the 13 bytes of its OBSERVED form.
+    let mut saved = vec![0x02, 0x0b, 0xb6, 0x01];
+    saved.extend(12.5f64.to_le_bytes());
+    saved.push(0x1e);
+    assert_eq!(read(&death_save_update(41, 12.5)), saved);
     // The own client's: the stub's four components in its order, read without notes.
     let own = read(&death_update(41, true));
     let view = UpdateView::parse(&own).unwrap();
@@ -2161,6 +2166,8 @@ fn a_mobs_bullet_keeps_its_bytes() {
         yaw: 0.6,
         world_time: 302.25,
         lifetime: life,
+        mask: None,
+        returner: None,
     });
     let expected: String = MOB_BULLET.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(hex(&spawn.encode().unwrap()), expected);
@@ -2181,6 +2188,8 @@ fn a_players_bullet_names_its_owner_its_draw_and_team_1() {
         yaw: 0.25,
         world_time: 4100.5,
         lifetime: Duration::from_millis(170),
+        mask: None,
+        returner: None,
     };
     let spawn = round_trip(&bullet_spawn_of(&shot));
     assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
@@ -2218,4 +2227,65 @@ fn a_players_bullet_names_its_owner_its_draw_and_team_1() {
         ..shot
     });
     assert_eq!(low.field(7).unwrap().value, RawValue::Varint(12_345));
+}
+
+#[test]
+fn a_returners_spawn_holds_0x22a_with_its_turn_and_its_turn_tells_one_update_and_no_velocity() {
+    let spawn = round_trip(&bullet_spawn_of(&BulletSpawn {
+        bullet: 70_021,
+        owner: 70_000,
+        team: PLAYER_TEAM,
+        draw: 12_345,
+        path: "abilities/zq/made_up_returner",
+        origin: [66.5, 86.25, -3.5],
+        velocity: [0.0, 0.0, 7.0],
+        gravity: None,
+        yaw: 0.25,
+        world_time: 4100.5,
+        lifetime: Duration::from_millis(4200),
+        mask: None,
+        returner: Some(trove_world::ability_entities::ReturnerSpawn {
+            pierce: 0x40E,
+            turns_on: 0x40F,
+            start: [66.5, 86.25, -3.5],
+        }),
+    }));
+    let run = spawn.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let overrides = UpdateView::parse(&run).unwrap();
+    assert_eq!(
+        overrides.wires().collect::<Vec<_>>(),
+        [0x2e, wires::RETURNER, 0x0c, 0x28]
+    );
+    let returner = overrides.component(wires::RETURNER).unwrap();
+    assert_eq!(returner.fields(0), [1, 2, 7, 11]);
+    assert_eq!(returner.get(0, 2), Some(Val::F32(4.2)));
+    assert_eq!(returner.get(0, 7), Some(Val::Int(0x40E)));
+    assert_eq!(returner.get(0, 11), Some(Val::Int(0x40F)));
+    assert_eq!(
+        returner.get(1, 2),
+        Some(Val::Floats(vec![66.5, 86.25, -3.5]))
+    );
+    let hit = |flat| trove_content::tables::DamageInfo {
+        flat,
+        ..trove_content::tables::DamageInfo::DEFAULT
+    };
+    let run = |from, to| {
+        let update = round_trip(&bullet_turned(70_021, -2, &hit(from), &hit(to)));
+        let update = wire::WorldEntityUpdate::from_raw(&update).unwrap();
+        update.state.to_vec()
+    };
+    let told = run(50, 20);
+    let view = UpdateView::parse(&told).unwrap();
+    assert_eq!(view.wires().collect::<Vec<_>>(), [wires::RETURNER]);
+    let turned = view.component(wires::RETURNER).unwrap();
+    assert_eq!(turned.fields(0), [3, 4, 7]);
+    assert_eq!(turned.get(0, 7), Some(Val::Int(-2)));
+    assert_eq!(
+        turned.get(0, 3),
+        Some(Val::Obj(Obj::new().with(32, Val::I64(20))))
+    );
+    // Hits alike: no f3.
+    let told = run(0, 0);
+    let view = UpdateView::parse(&told).unwrap();
+    assert_eq!(view.component(wires::RETURNER).unwrap().fields(0), [4, 7]);
 }

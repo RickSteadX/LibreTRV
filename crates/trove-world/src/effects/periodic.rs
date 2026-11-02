@@ -10,10 +10,13 @@
 //!
 //! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section 6)
 //! fires at its add, or s2.f6 seconds later, then on the same rule. Each fire runs its prefab's
-//! finder about its holder anew ([`crate::ability_entities::finder`]; one without finds none,
-//! ours), and its s1.f0 goes on each entity found, or with s2.f3 on its holder once, cast and
-//! mapped as its s1 says ([`trove_content::tables::Applies`]), each its child, which its end
-//! removes with s1.f11. A refresh moves neither kind's fires.
+//! finder about its holder anew ([`crate::ability_entities::finder`]), or without one takes the
+//! hostiles in its own shape s2.f2 at its holder's place, so it moves with a bullet (FACT
+//! `FUN_1405fc160`; none without a shape, ours), and its s1.f0 goes on each entity found, or with
+//! s2.f3 on its holder once, cast and mapped as its s1 says
+//! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11. By its
+//! own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED a
+//! melee boomerang's entry never stretched, why UNKNOWN). A refresh moves neither kind's fires.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +25,7 @@ use tracing::debug;
 use trove_content::tables::{EffectDetail, Periodic, Pulse};
 
 use super::{Application, Ask, Refresh, Via};
+use crate::ability_entities::finder;
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
 
@@ -124,10 +128,18 @@ impl Sim {
         };
         effect.state.next_fire = period(pulse.period).and_then(|step| now.checked_add(step));
         let holder = effect.holder;
-        let found = match &found.finder {
-            Some(finder) => crate::ability_entities::finder::find(self, holder, finder, now),
-            None => {
-                debug!(prefab = %found.path, "a periodic spawner without a finder finds none");
+        let refresh = match found.finder {
+            Some(_) => Refresh::Caster,
+            None => Refresh::Keep,
+        };
+        let found = match (&found.finder, pulse.shape) {
+            (Some(finder), _) => finder::find(self, holder, finder, now),
+            (None, Some(shape)) => finder::hostile_in(self, holder, shape, now)
+                .iter()
+                .map(|target| target.entity)
+                .collect(),
+            (None, None) => {
+                debug!(prefab = %found.path, "a periodic spawner with no finder or shape finds none");
                 Vec::new()
             }
         };
@@ -140,7 +152,7 @@ impl Sim {
             holder,
             caster: self.cast_by(holder, &pulse.applies),
             source: None,
-            refresh: Refresh::Caster,
+            refresh,
             parent: Some(id),
         };
         let via = Via::of(&pulse.applies);

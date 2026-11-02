@@ -314,6 +314,7 @@ fn blast_harness() -> Harness {
         rank: 0,
         place: "Basic".into(),
         random: None,
+        ring: None,
         prefabs: vec![blast.path.clone()],
         stats: Vec::new(),
         field_14: Vec::new(),

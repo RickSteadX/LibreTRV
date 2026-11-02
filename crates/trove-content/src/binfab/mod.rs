@@ -29,7 +29,7 @@
 //!
 //! - [`parse`], [`parse_sections`]: the doc §4.5 grammar with composite kinds 5 (pointer), 6 (int
 //!   map) and 7 (string map) and multi-section elements, returning a value tree and the position of
-//!   the first failure; the tree up to the failure is kept. 271,980 of 272,018 component bodies and
+//!   the first failure; the tree up to the failure is kept. 272,015 of 272,018 component bodies and
 //!   9,793 of 9,801 header-less files of 103-455 parse to the end (doc §4.5). [`encode_document`]
 //!   and [`encode_value`] write a tree back; a complete document gives its input back byte for byte.
 //!   [`parse_sections_delta`] reads the same grammar with the delta forms of updates and spawns,

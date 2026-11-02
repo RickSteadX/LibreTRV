@@ -25,14 +25,14 @@
 //! a chest's INFERRED, an object's capsule read as a creature's), or the commonest roster body
 //! for a mob without one ([`Body::MOB`], ours); a player's [`Body::PLAYER`], from its birth. The
 //! install's chest has no body: its shape is of kind 4, which no reader reads. The candidates
-//! are the hostile live ones, and a healing projectile's friends, where troved holds them at the
-//! sweep (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at most what gravity
-//! drops in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's has
+//! are the hostile live ones, a healing projectile's friends and a 0x22A's owner, where troved
+//! holds them at the sweep (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at
+//! most what gravity drops in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's has
 //! none.
 //!
 //! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; the
-//! convex sweep of 0xAE f22 and f23 (off for the firefly's bullet); bounce (f11 to f13, 0 in every
-//! ability prefab); lag compensation (the owner's +0x230, unread, and troved measures no
+//! convex sweep of 0xAE f22 and f23 (off for the firefly's bullet); a 0xAE's bounce (f11 to f13, 0
+//! in every ability prefab); lag compensation (the owner's +0x230, unread, and troved measures no
 //! latency).
 
 use trove_content::tables::RigidBody;
@@ -41,6 +41,7 @@ use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::motion::Blocks;
 
+use super::contact::REST_OFFSET;
 use super::{Flight, STEP_SECONDS, TERRAIN_MASK, Target, distance, first_touch, lerp, unit};
 
 /// The radius of the point probe at a step's start, in blocks (FACT `FUN_1408bd530`: 0.01).
@@ -78,6 +79,12 @@ impl Capsule {
             low: centre - half,
             high: centre + half,
         }
+    }
+
+    /// Its centre above its feet.
+    #[must_use]
+    pub(crate) fn centre(&self) -> f32 {
+        (self.low + self.high) / 2.0
     }
 
     /// The point of the core of the body on `feet` nearest `point`.
@@ -156,6 +163,15 @@ pub(crate) struct Step {
     pub(crate) velocity: [f32; 3],
 }
 
+/// How a 0x22A's f13 turns it (FACT `FUN_140785e70`): back along its way.
+const TURN_REVERSE: i64 = 1;
+
+/// How a 0x22A's f13 turns it (as [`TURN_REVERSE`]): at its owner, by reflecting when it has none.
+const TURN_AT_OWNER: i64 = 2;
+
+/// What a turn leaves a 0x22A passing through: every body group, no block (FACT `FUN_1406319e0`).
+pub(crate) const PIERCE_AFTER_TURN: i64 = -2;
+
 /// What a step meets, where, and the normal there (zero for none).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Contact {
@@ -174,9 +190,11 @@ pub(crate) enum Met {
 }
 
 impl Flight {
-    /// Where it is `t` seconds after its birth (module docs).
+    /// Where it is `t` seconds after its birth (module docs), at its last turn's point until that
+    /// turn's time.
     #[must_use]
     pub fn at(&self, t: f32) -> [f32; 3] {
+        let t = (t - self.since).max(0.0);
         let fall = 0.5 * self.gravity * t * (t + STEP_SECONDS);
         [
             self.origin[0] + self.velocity[0] * t,
@@ -188,19 +206,82 @@ impl Flight {
     /// The next of its steps not yet swept that begins before `ahead` seconds after its birth and
     /// before its life ends, counted as swept; `None` when there is none.
     pub(crate) fn next_step(&mut self, ahead: f32) -> Option<Step> {
-        #[allow(clippy::cast_precision_loss)]
-        let begin = self.steps as f32 * STEP_SECONDS;
+        let begin = self.swept();
         if begin >= ahead.min(self.life) {
             return None;
         }
         let end = (begin + STEP_SECONDS).min(self.life);
         self.steps += 1;
-        let [x, y, z] = self.velocity;
         Some(Step {
             from: self.at(begin),
             to: self.at(end),
-            velocity: [x, y + self.gravity * begin, z],
+            velocity: self.velocity_at(begin),
         })
+    }
+
+    /// Its velocity `t` seconds after its birth.
+    fn velocity_at(&self, t: f32) -> [f32; 3] {
+        let [x, y, z] = self.velocity;
+        [x, y + self.gravity * (t - self.since).max(0.0), z]
+    }
+
+    /// How many seconds after its birth its swept steps reach.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn swept(&self) -> f32 {
+        self.steps as f32 * STEP_SECONDS
+    }
+
+    /// Whether it has turned: its hit is its s1.f1 (FACT `FUN_1406319e0`).
+    pub(crate) fn has_turned(&self) -> bool {
+        self.returner
+            .as_ref()
+            .is_some_and(|turning| turning.made > 0)
+    }
+
+    /// Whether what it meets of `group` turns it (FACT `FUN_140631920`, `FUN_1407844d0`).
+    pub(crate) fn turns_on(&self, group: i64) -> bool {
+        self.returner
+            .as_ref()
+            .is_some_and(|turning| turning.made < turning.turns && turning.on & group != 0)
+    }
+
+    /// Where its distance turns it, at the end of its swept steps, and the normal there: against
+    /// its way (FACT `FUN_140631b40`); `None` while it does not.
+    pub(crate) fn distance_turn(&self) -> Option<([f32; 3], [f32; 3])> {
+        let turning = self.returner.as_ref()?;
+        let at = self.at(self.swept());
+        (turning.made < turning.turns && distance(at, turning.start) > turning.distance).then(
+            || {
+                let way = unit(self.velocity_at(self.swept()));
+                (at, way.map_or([0.0; 3], |way| way.map(|axis| -axis)))
+            },
+        )
+    }
+
+    /// Turns it at `at`, whose normal is `normal`, with its owner's body's centre at `aim`, from
+    /// the end of its swept steps (FACT `FUN_140785e70`, `FUN_1406319e0`; a walk ends at the turn,
+    /// the rest of its step lost, `FUN_1408bd970`): the point moved along the normal, and aimed
+    /// once, straight on from there; a body it hit stays hit.
+    pub(crate) fn turn(&mut self, at: [f32; 3], normal: [f32; 3], aim: Option<[f32; 3]>) {
+        let now = self.swept();
+        let velocity = self.velocity_at(now);
+        let Some(turning) = &mut self.returner else {
+            return;
+        };
+        let along: f32 = (0..3).map(|axis| velocity[axis] * normal[axis]).sum();
+        let reflected = [0, 1, 2].map(|axis| velocity[axis] - 2.0 * along * normal[axis]);
+        let speed = distance([0.0; 3], velocity);
+        let way = match (turning.mode, aim) {
+            (TURN_REVERSE, _) => velocity.map(|axis| -axis),
+            (TURN_AT_OWNER, Some(aim)) => unit([0, 1, 2].map(|axis| aim[axis] - at[axis]))
+                .map_or(reflected, |way| way.map(|axis| axis * speed)),
+            _ => reflected,
+        };
+        self.velocity = way.map(|axis| axis * turning.speed_factor);
+        self.origin = [0, 1, 2].map(|axis| at[axis] + REST_OFFSET * normal[axis]);
+        self.since = now;
+        self.pierce = PIERCE_AFTER_TURN;
+        turning.made += 1;
     }
 }
 

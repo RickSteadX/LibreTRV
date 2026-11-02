@@ -23,7 +23,7 @@
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, each built by the client from its prefab with the item component's field 22 at 1 | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
 //! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots |
@@ -320,6 +320,15 @@ pub struct Equippable {
     pub slot_type: Option<usize>,
 }
 
+/// What a picker on a player's bar plays ([`PlayerProfile::picks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pick {
+    /// The slot type it plays now.
+    pub slot: i64,
+    /// The one its prefab says, which a whole slot leaves unwritten.
+    pub default: i64,
+}
+
 /// A player's base stats: the 47 values of 0x0E field 0. The official array is one constant for
 /// every player (OBSERVED: every own entity and stranger of the goldens, 259 players, counts only)
 /// that no install file holds (FACT: no prefab's 0x0E has it), so troved reads it from a private
@@ -546,6 +555,8 @@ pub struct VariantSwing {
     pub hits: Vec<(f32, Option<Arc<Sweep>>)>,
     /// All its hits' sweeps together, for a strike not timed by the animation ([`Sweep::of`]).
     pub sweep: Option<Arc<Sweep>>,
+    /// Its animation's text events, in time order: seconds, text.
+    pub events: Vec<(f32, String)>,
 }
 
 impl VariantSwing {
@@ -573,6 +584,7 @@ impl VariantSwing {
             next_at,
             hits,
             sweep: Sweep::of(std::slice::from_ref(path)).map(Arc::new),
+            events: path.events.clone(),
         }
     }
 }
@@ -1844,38 +1856,50 @@ impl PlayerBuilder {
             animation.set(0, Val::Str(body.look.animation_set.clone()))?;
             changes.both(0x52, animation.encode());
         }
-        let mut bar = Delta::new(0x194)?;
+        let (mut bar, mut seen_bar) = (Delta::new(0x194)?, Delta::new(0x194)?);
         let mut placed = Vec::new();
         for index in 0..BAR_SLOTS {
-            let (was, now) = (old.held(index), new.held(index));
+            let (was, now) = (
+                old.held(index, &before.picks),
+                new.held(index, &after.picks),
+            );
             if was == now {
                 continue;
             }
-            let value = match (&was, new.bar.iter().find(|(slot, _, _)| *slot == index)) {
-                // The same item, locked or unlocked now: changed in place, keeping its entity and
-                // its id, the item core's lock alone (the owner's rule of 2026-10-26, and
-                // client-crashes.md).
-                (Some((path, id, _)), Some((_, item, new_id)))
+            let (own, seen) = match (&was, new.bar.iter().find(|(slot, _, _)| *slot == index)) {
+                // The same item, locked or unlocked now, or playing another: changed in place,
+                // keeping its entity and its id, the item core's lock (the owner's rule of
+                // 2026-10-26, and client-crashes.md), and for the owner the 0x144, the others
+                // getting an empty change (INFERRED, the official 0x12E swaps' touches).
+                (Some((path, id, was_locked, was_pick)), Some((_, item, new_id)))
                     if *path == item.path && id == new_id =>
                 {
                     let locked = new.locked.contains(&index);
-                    Val::Obj(Obj::new().with(
-                        0,
-                        Val::Patch {
-                            changes: vec![(0x68, item_lock(locked)?)],
-                        },
-                    ))
+                    let mut seen = Vec::new();
+                    if *was_locked != locked {
+                        seen.push((0x68, item_lock(locked)?));
+                    }
+                    let mut own = seen.clone();
+                    let plays = now.as_ref().and_then(|now| now.3);
+                    if let Some(plays) = plays.filter(|plays| *was_pick != Some(*plays)) {
+                        own.push((tables::VARIANT_COMPONENT, item_pick(plays)?));
+                    }
+                    (patched_slot(own), patched_slot(seen))
                 }
                 (_, Some((_, item, id))) => {
                     placed.extend(item.slot_type);
-                    slot(item, *id, new.locked.contains(&index))?
+                    let pick = pick_of(item, &after.picks);
+                    let whole = slot(item, *id, new.locked.contains(&index), pick)?;
+                    (whole.clone(), whole)
                 }
-                (_, None) => protocol::empty_slot(),
+                (_, None) => (protocol::empty_slot(), protocol::empty_slot()),
             };
-            bar.set_index(0, BAR_SLOTS as u64, index as u64, value)?;
+            bar.set_index(0, BAR_SLOTS as u64, index as u64, own)?;
+            seen_bar.set_index(0, BAR_SLOTS as u64, index as u64, seen)?;
         }
         if !bar.is_empty() {
-            changes.both(0x194, bar.encode());
+            changes.own.push((0x194, bar.encode()));
+            changes.others.push((0x194, seen_bar.encode()));
         }
         self.restyle_changes(before, after, &mut changes)?;
         let look = match (self.look(before), self.look(after)) {
@@ -2032,7 +2056,7 @@ impl PlayerBuilder {
                 bodies.push(attachments);
             }
         }
-        bodies.push(ability_bar(layout)?);
+        bodies.push(ability_bar(layout, &profile.picks)?);
         bodies.push(equipment(
             layout,
             profile,
@@ -2416,12 +2440,17 @@ struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    /// The slot `index`'s item: its path, its id and whether it is locked.
-    fn held(&self, index: usize) -> Option<(String, i64, bool)> {
-        self.bar
-            .iter()
-            .find(|(slot, _, _)| *slot == index)
-            .map(|(_, item, id)| (item.path.clone(), *id, self.locked.contains(&index)))
+    /// The slot `index`'s item: its path, its id, whether it is locked and what `picks` has it
+    /// play.
+    fn held(
+        &self,
+        index: usize,
+        picks: &BTreeMap<String, Pick>,
+    ) -> Option<(String, i64, bool, Option<i64>)> {
+        let (_, item, id) = self.bar.iter().find(|(slot, _, _)| *slot == index)?;
+        let locked = self.locked.contains(&index);
+        let pick = pick_of(item, picks).map(|pick| pick.slot);
+        Some((item.path.clone(), *id, locked, pick))
     }
 }
 
@@ -2438,10 +2467,15 @@ fn container_of(inventory: &Inventory, wire: u64) -> Option<&Container> {
 /// the level has not unlocked the item core's field 1, locked (OBSERVED, the level-1 trial of
 /// 2026-10-26: `0x62 {22: 1}` on every slot, `0x68 {1: true}` on each locked ability). The
 /// client draws a slot's lock from that field (FACT, the bar's `FUN_14033d4d0`, item core +0x108).
-fn slot(item: &Equippable, id: i64, locked: bool) -> Result<Val, BuildError> {
+/// A picker playing another than its prefab's says so in its 0x144 (OBSERVED: 4 of 4 melee bars, no
+/// bow bar).
+fn slot(item: &Equippable, id: i64, locked: bool, pick: Option<&Pick>) -> Result<Val, BuildError> {
     let mut overrides = vec![(0x62, item_field_22()?)];
     if locked {
         overrides.push((0x68, item_lock(true)?));
+    }
+    if let Some(pick) = pick.filter(|pick| pick.slot != pick.default) {
+        overrides.push((tables::VARIANT_COMPONENT, item_pick(pick.slot)?));
     }
     Ok(Val::Obj(
         Obj::new()
@@ -2464,11 +2498,30 @@ fn item_lock(locked: bool) -> Result<Vec<u8>, BuildError> {
     Ok(body.encode())
 }
 
-/// The ability bar: `layout`'s items at their slots, the rest of its [`BAR_SLOTS`] empty.
-fn ability_bar(layout: &Layout<'_>) -> Result<Body, BuildError> {
+/// What `picks` has the bar's `item` play, when it is a picker.
+fn pick_of<'p>(item: &Equippable, picks: &'p BTreeMap<String, Pick>) -> Option<&'p Pick> {
+    picks.get(&tables::prefab_key(&item.path))
+}
+
+/// A picker's 0x144 with s1.f0, what it plays, alone.
+fn item_pick(plays: i64) -> Result<Vec<u8>, BuildError> {
+    let mut body = Body::new(tables::VARIANT_COMPONENT)?;
+    body.set_in(1, 0, Val::Int(plays))?;
+    Ok(body.encode())
+}
+
+/// A bar slot's in-place change of the item it holds.
+fn patched_slot(changes: Vec<(u64, Vec<u8>)>) -> Val {
+    Val::Obj(Obj::new().with(0, Val::Patch { changes }))
+}
+
+/// The ability bar: `layout`'s items at their slots, each picker as `picks` has it, the rest of its
+/// [`BAR_SLOTS`] empty.
+fn ability_bar(layout: &Layout<'_>, picks: &BTreeMap<String, Pick>) -> Result<Body, BuildError> {
     let mut slots: Vec<Val> = (0..BAR_SLOTS).map(|_| protocol::empty_slot()).collect();
     for (index, item, id) in &layout.bar {
-        slots[*index] = slot(item, *id, layout.locked.contains(index))?;
+        let locked = layout.locked.contains(index);
+        slots[*index] = slot(item, *id, locked, pick_of(item, picks))?;
     }
     let mut body = Body::new(0x194)?;
     body.set(0, Val::List(slots))?;

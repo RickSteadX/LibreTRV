@@ -2057,6 +2057,7 @@ fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows
         provoked: false,
         amount: 300.4,
         critical: false,
+        text: 4,
         yaw: 0.0,
         stopped: None,
         form: trove_world::HitForm::Direct,
@@ -2095,7 +2096,7 @@ fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows
         names(&encode(&fuse, 2)),
         ["SetHealthLocal", "DamageReceived", "PlayDyingEffects"]
     );
-    // A hit of her minion's effect names Alice herself: kind 4 all the same, 3 when critical.
+    // A hit of her minion's effect names Alice herself: its f22 all the same, 3 when critical.
     let kind = |critical| {
         let mut through = hit.clone();
         if let WorldEvent::MobHit {
@@ -3856,6 +3857,61 @@ fn a_strike_hits_with_its_abilitys_damage_and_the_strikers_stats() {
 }
 
 #[test]
+fn a_death_save_tells_0_then_1_and_its_own_client_the_save_in_one_frame() {
+    let mut f = Fixture::new();
+    f.host.set_player_health(1000.0);
+    let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let (mut to_carol, _) = f.join(3, carol, 43);
+    f.step(2, [2.0, 0.0, 0.0]);
+    f.step(3, [0.0, 90.0, 0.0]);
+    let hub = f.hub;
+    f.host
+        .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
+        .unwrap();
+    drain(&mut to_bob);
+    let now = Instant::now();
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    for _ in 0..10 {
+        drain(&mut to_alice);
+        drain(&mut to_carol);
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
+        let hit = drain_frames(&mut to_bob).remove(0);
+        if !names(&hit).iter().any(|name| name == "OnDeathSave") {
+            continue;
+        }
+        assert_eq!(
+            names(&hit),
+            [
+                "SetHealthLocal",
+                "SetHealthLocal",
+                "DamageReceived",
+                "CancelFishing",
+                "OnDeathSave",
+                update.as_str()
+            ]
+        );
+        assert_eq!(set_health(&hit[0]), Some((42, 0)));
+        assert_eq!(set_health(&hit[1]), Some((42, 1)));
+        // Who only sees him gets the two healths and the hit, not the save.
+        let seen = drain_frames(&mut to_carol).remove(0);
+        assert_eq!(
+            names(&seen),
+            [
+                "SetHealthLocal",
+                "SetHealthLocal",
+                "DamageReceived",
+                "CancelFishing"
+            ]
+        );
+        return;
+    }
+    panic!("no save within ten hits");
+}
+
+#[test]
 fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     let mut f = Fixture::new();
     f.host.set_player_health(1000.0);
@@ -3917,10 +3973,10 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         "the hidden puppet was not hit"
     );
 
-    // More hits until a death (docs/research/ps4-stub.md section 4): Bob's own client gets
-    // OnDeathSave before the hit, then the dying effects, its death screen, OnPlayerDeath and the
-    // death update; Alice the hit with her numbers, then the dying effects, OnPlayerDeath and the
-    // shared part of the update.
+    // More hits until a death (docs/research/ps4-stub.md section 4): Bob's own client gets the
+    // hit, then the dying effects, its death screen, OnPlayerDeath and the death update; Alice the
+    // hit with her numbers, then the dying effects, OnPlayerDeath and the shared part of the
+    // update. The save before it is the next test's.
     let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
     let mut died = false;
     for _ in 0..10 {
@@ -3930,14 +3986,9 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         if frames.len() == 2 {
             assert_eq!(
                 names(&frames[0]),
-                [
-                    "OnDeathSave",
-                    "SetHealthLocal",
-                    "DamageReceived",
-                    "CancelFishing"
-                ]
+                ["SetHealthLocal", "DamageReceived", "CancelFishing"]
             );
-            assert_eq!(set_health(&frames[0][1]), Some((42, 0)));
+            assert_eq!(set_health(&frames[0][0]), Some((42, 0)));
             assert_eq!(
                 names(&frames[1]),
                 [
@@ -6772,6 +6823,7 @@ fn a_swing_on_a_bone_sweeps_the_variant_the_client_plays() {
     assert_eq!(first.start, 1, "the left swing at 2.6 s still plays");
     let planned = |after| crate::world::actions::PlannedSwing {
         hits: vec![0.3],
+        keys: Vec::new(),
         next_at: 0.8,
         after,
         rate: 1.0,
@@ -7188,6 +7240,33 @@ fn cooldowns_started(messages: &[RawMessage], own: u64) -> Vec<(String, f64)> {
     started.collect()
 }
 
+/// The running cooldowns `messages` change on `own`'s 0x112 (op 2), each by path with its f5 and f6.
+fn cooldown_changes(messages: &[RawMessage], own: u64) -> Vec<(String, Option<f64>, Option<i64>)> {
+    use trove_entity::{Change, ComponentView, Val};
+    let patch = |body: Vec<u8>| {
+        ComponentView::parse_delta(0x112, &body)
+            .unwrap()
+            .named_patch(0, 2)
+    };
+    let entries = deltas(messages, own, 0x112).into_iter().filter_map(patch);
+    let changes = entries.flat_map(|patch| patch.entries);
+    let changes = changes.filter_map(|(path, change)| match change {
+        Change::Update(Val::Obj(entry)) => {
+            let remaining = match entry.get(0, 5) {
+                Some(Val::F64(remaining)) => Some(*remaining),
+                _ => None,
+            };
+            let charges = match entry.get(0, 6) {
+                Some(Val::Int(charges)) => Some(*charges),
+                _ => None,
+            };
+            Some((path, remaining, charges))
+        }
+        _ => None,
+    });
+    changes.collect()
+}
+
 /// An ice mage's gates (docs/abilities-plan.md step 9): a begin of an item the player's level has
 /// not unlocked is troved's refusal, as one off the bar is (the client begins none), and an
 /// unlocked one starts; the passive goes on at the join in the exe's bare form, and a switch that
@@ -7252,7 +7331,8 @@ fn an_ice_mages_locked_begin_is_cancelled_and_its_switches_move_its_cooldowns_an
 /// [`engine_shooter`]'s bullet and both passives wearing the same effect; the gem is worn, so it
 /// holds its 0x282 too (chloromancer step C9). Its socket and its removal each change the bar in
 /// one update to Alice and Bob, move the passive's effect once, put the gem's on or take it off,
-/// and cancel the live ability whose item left the bar; troved then begins the bar's items alone.
+/// and cancel the live ability whose item left the bar; troved then begins the bar's items alone. A
+/// swap to an item the engine cannot run stays off the bar.
 #[test]
 fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     use trove_content::tables::{
@@ -7263,10 +7343,18 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     use trove_world::abilities::AbilityInput;
     const GEM: &str = "item/gem/zq_swap_gem";
     const AUGMENT: &str = "abilities/gems/zqmage_swap";
-    let [shot, .., passive] = ICE_MAGE_BAR.map(|(_, path, _)| path);
+    let [shot, kept, .., passive] = ICE_MAGE_BAR.map(|(_, path, _)| path);
     let (shards, passive_hl) = ("abilities/zqmage/shards", "abilities/zqmage/passive_hl");
+    let unready = "abilities/zqmage/unready";
     let fixture = ice_mage_fixture_with(|uses, content| {
         uses.push(engine_shooter(shot));
+        uses.push(AbilityUse {
+            path: prefab_key(unready),
+            components: vec![0x550],
+            kind: UseKind::Other(0x550),
+            slot_type: Some(1),
+            ..AbilityUse::default()
+        });
         uses.push(AbilityUse {
             slot_type: Some(17),
             ..engine_shooter(shards)
@@ -7290,10 +7378,11 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
             }),
             ..AbilityUse::default()
         });
-        let pairs = [(shot, shards), (passive, passive_hl)].map(|(from, to)| Swap {
-            from: prefab_key(from),
-            to: prefab_key(to),
-        });
+        let pairs =
+            [(shot, shards), (passive, passive_hl), (kept, unready)].map(|(from, to)| Swap {
+                from: prefab_key(from),
+                to: prefab_key(to),
+            });
         let base = EffectBase {
             world_check: true,
             duration: -1.0,
@@ -7423,6 +7512,9 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     // The passive's effect moves, and the gem's goes on.
     let passive_effect = prefab_key(&format!("{passive}_effect"));
     let (added, removed) = swapped(&drain(&mut to_alice), &drain(&mut to_bob));
+    let on_bar = f.host.usable_bar(SessionId(1)).unwrap();
+    assert!(on_bar.iter().any(|(path, _)| *path == kept));
+    assert!(!on_bar.iter().any(|(path, _)| *path == unready));
     assert_eq!(removed, [worn]);
     let [(moved, ref moved_path), (augment, ref augment_path)] = added[..] else {
         panic!("not two adds: {added:?}");
@@ -7567,6 +7659,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             applies: applies(AURA),
             on_dealt: false,
             on_death: false,
+            on_saved: false,
             dealt_tag: String::new(),
             on_healed: false,
             health_share: 0.0,
@@ -7580,6 +7673,8 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             applies: applies(HEAL),
             period: 1.5,
             at_holder: false,
+            shape: None,
+            aside: false,
             delay: 1.0,
         });
         let heal = EffectDetail::Heal(HealingParameters {
@@ -8738,4 +8833,1023 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
     let [mine, _] = act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted(2, 14)).unwrap();
     let added = changed(&mine);
     assert_eq!((added.entries.len(), added.count), (12, own + 12));
+}
+
+// ----- pickers (Boomeranger step A1) -------------------------------------------------------------
+
+/// A bow and two blades, each with its item type.
+const PICKER_WEAPONS: [(&str, i64); 3] = [
+    ("equipment/zq_bow", 5),
+    ("equipment/zq_blade", 14),
+    ("equipment/zq_blade_2", 14),
+];
+
+/// The variants [`picker_fixture`]'s bar holds beside its pickers: the basic picker's bow (slot
+/// type 18, a shooter) and blade (19, a melee of 300 + 2 x the stat, its picker's strike 250 + 2 x),
+/// the boomerang picker's bow (23, a fan of three yaws) and the bomb picker's (51, a thrower).
+const PICKED_BOW: &str = "abilities/zq/basic_bow";
+const PICKED_BOMB: &str = "abilities/zq/bomb_bow";
+const PICKED_BLADE: &str = "abilities/zq/basic_blade";
+const PICKED_RANG: &str = "abilities/zq/rang_bow";
+/// The blade's swing's text key, and the charm off the bar that wears it, a bare effect's trigger.
+const PICKED_KEY: &str = "VFX_burst";
+const KEYS_CHARM: &str = "abilities/zq/keys_charm";
+/// A second key the charm wears, and what it throws from a ring, a capped entity.
+const FLING_KEY: &str = "zq_fling";
+const FLUNG: &str = "abilities/zq/flung";
+const HIDE_KEY: &str = "zq_hide";
+/// Keys that cut the bomb's cooldown, by a little and past 0, and that stun.
+const CUT_KEY: &str = "zq_cut";
+const DEEP_CUT_KEY: &str = "zq_deep_cut";
+const STUN_KEY: &str = "zq_stun";
+const FAMILIAR: &str = "abilities/zq/familiar";
+const FAMILIAR_NPC: &str = "abilities/zq/familiar_npc";
+const FLING_RING: trove_content::tables::Ring = trove_content::tables::Ring {
+    radius: 1.0,
+    velocity: [0.0, 4.0, 3.0],
+    offset: [0.0; 3],
+};
+
+/// A host whose new players are a listed class `bard` (wire 16) with three pickers, whose variants
+/// a bow (type 5) and a blade (type 14) choose, and who can buy the knight, not listed, with a
+/// picker of its own: Alice (session 1, entity 41) and Bob in the hub, their outboxes drained.
+fn picker_fixture() -> (Fixture, OutboxReader, OutboxReader) {
+    picker_fixture_with(false)
+}
+
+/// [`picker_fixture`], with the fan and the blade the engine cannot run all of when `unready`.
+fn picker_fixture_with(unready: bool) -> (Fixture, OutboxReader, OutboxReader) {
+    use crate::world::content::PlayerBuilder;
+    use crate::world::content::testing::{built, entry};
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, AreaCap, BlockAttacks, ClassGear, CooldownChange, DamageInfo,
+        EQUIPMENT_ABILITY_COMPONENT, Effect, EffectBase, EffectDetail, Equip, EquipmentAbility,
+        Fan, ITEM_EFFECTS_USE, ItemCatalog, ItemDef, ItemEffects, MELEE_COMPONENT, Prefab, Prefabs,
+        STUN_COMPONENT, Shooter, SpawnPrefabs, Stun, SwingPath, Swings, TextKey, UseKind,
+        VARIANT_COMPONENT, prefab_key,
+    };
+    // Each picker's path, class, slot type and variants, the bow's first.
+    let pickers = [
+        ("abilities/zq/basic", 16, 17, 18, 19),
+        ("abilities/zq/rang", 16, 1, 23, 39),
+        ("abilities/zq/bomb", 16, 2, 51, 52),
+        ("abilities/zq/knight_basic", 0, 17, 18, 19),
+    ];
+    let bar = |class| {
+        pickers
+            .iter()
+            .filter(move |picker| picker.1 == class)
+            .map(|&(path, _, slot, ..)| (1, built::item(path, Some(slot as usize))))
+            .chain((class == 16).then(|| (1, built::item(FAMILIAR, Some(28)))))
+            .collect()
+    };
+    let variants = [
+        (PICKED_BOW, 18),
+        (PICKED_BLADE, 19),
+        (PICKED_RANG, 23),
+        (PICKED_BOMB, 51),
+    ];
+    let (mut ranger, mut knight) = (built::knight(), built::knight());
+    (ranger.abilities, knight.abilities) = (bar(16), bar(0));
+    let on_bar = |(path, slot)| (1, built::item(path, Some(slot)));
+    ranger.abilities.extend(variants.map(on_bar));
+    let classes = [(0, knight), (16, ranger)].into();
+    let strikes = |flat| DamageInfo {
+        flat,
+        damage_type: 0,
+        factor: 2.0,
+        critical: 1.0,
+        ..DamageInfo::DEFAULT
+    };
+    let swing = SwingPath {
+        ability: PICKED_BLADE.to_owned(),
+        state: "melee_swing".to_owned(),
+        variant: "melee_swing".to_owned(),
+        animation: "models/zq@melee_swing.gr2".to_owned(),
+        bone: "AP_r_prop".to_owned(),
+        duration: 0.8,
+        at_attack_speed: true,
+        events: vec![(0.1, PICKED_KEY.to_owned()), (0.3, "hit".to_owned())],
+        samples: Vec::new(),
+    };
+    let players =
+        PlayerBuilder::from_parts(classes, vec![], vec![], BaseStats::of(Data::builtin()))
+            .with_attacks(BlockAttacks::default().with_damage([
+                ("abilities/zq/basic", strikes(250)),
+                (PICKED_BLADE, strikes(300)),
+            ]))
+            .with_swings(&Swings::from_paths([swing]));
+    let wears = pickers.map(|(path, class, slot, bow, melee)| {
+        let effect = prefab_key(&format!("{path}_effect"));
+        let rule = EquipmentAbility {
+            picker_slot: slot,
+            weapon_slot: 0,
+            variants: vec![(5, bow), (14, melee)],
+            class,
+        };
+        let use_ = AbilityUse {
+            path: prefab_key(path),
+            components: vec![VARIANT_COMPONENT, ITEM_EFFECTS_USE],
+            slot_type: Some(slot),
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![effect.clone()],
+                casts: false,
+            }),
+            plays: Some(bow),
+            ..AbilityUse::default()
+        };
+        let worn = Prefab {
+            path: effect,
+            components: vec![EQUIPMENT_ABILITY_COMPONENT],
+            effect: Some(Effect {
+                component: EQUIPMENT_ABILITY_COMPONENT,
+                base: EffectBase {
+                    world_check: true,
+                    duration: -1.0,
+                    player_factor: 1.0,
+                    unique: false,
+                    immunity: Vec::new(),
+                    factor: 1.0,
+                },
+                detail: EffectDetail::EquipmentAbility(rule),
+            }),
+            ..Prefab::default()
+        };
+        (use_, worn)
+    });
+    let mut content = (*tables::placeholder()).clone();
+    let (mut uses, worn): (Vec<_>, Vec<_>) = wears.into_iter().unzip();
+    let shooter = |path, slot| AbilityUse {
+        slot_type: Some(slot),
+        ..engine_shooter(path)
+    };
+    let mut bomb = AbilityUse {
+        slot_type: Some(51),
+        ..zq_thrower(PICKED_BOMB, true)
+    };
+    if let UseKind::Thrower(throw) = &mut bomb.kind {
+        (throw.consumes, throw.cooldown, throw.charges) = (false, 20.0, 5);
+        throw.masks[0] = vec![1];
+    }
+    let mut rang = shooter(PICKED_RANG, 23);
+    if let UseKind::Shooter(base) = rang.kind {
+        rang.kind = UseKind::Fan(Fan {
+            shooter: Shooter { charges: 4, ..base },
+            yaws: vec![5.0, 0.0, -5.0],
+            unread: unready,
+        });
+    }
+    uses.extend([
+        shooter(PICKED_BOW, 18),
+        rang,
+        AbilityUse {
+            path: prefab_key(PICKED_BLADE),
+            components: [MELEE_COMPONENT]
+                .into_iter()
+                .chain(unready.then_some(0x7FFF))
+                .collect(),
+            slot_type: Some(19),
+            kind: UseKind::Melee(Default::default()),
+            ..AbilityUse::default()
+        },
+        bomb,
+        AbilityUse {
+            path: prefab_key(FAMILIAR),
+            components: vec![0x9A],
+            slot_type: Some(28),
+            kind: UseKind::Other(0x9A),
+            familiar: Some(prefab_key(FAMILIAR_NPC)),
+            ..AbilityUse::default()
+        },
+    ]);
+    let kit: Vec<String> = uses.iter().map(|use_| use_.path.clone()).collect();
+    uses.push(AbilityUse {
+        path: prefab_key(KEYS_CHARM),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key("abilities/zq/keys")],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    });
+    let of_kind = |path: &str, component, detail| Prefab {
+        path: prefab_key(path),
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration: -1.0,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let keyed = TextKey {
+        key: PICKED_KEY.to_owned(),
+        effect: prefab_key("abilities/zq/keyed"),
+    };
+    let flung = TextKey {
+        key: FLING_KEY.to_owned(),
+        effect: prefab_key("abilities/zq/fling"),
+    };
+    let hidden = TextKey {
+        key: HIDE_KEY.to_owned(),
+        effect: prefab_key("abilities/zq/hide"),
+    };
+    let key = |key: &str, effect: &str| TextKey {
+        key: key.to_owned(),
+        effect: prefab_key(effect),
+    };
+    let keys = EffectDetail::Keys(vec![
+        keyed,
+        flung,
+        hidden,
+        key(CUT_KEY, "abilities/zq/cut"),
+        key(DEEP_CUT_KEY, "abilities/zq/deep_cut"),
+        key(STUN_KEY, "abilities/zq/stun"),
+    ]);
+    let cut = |add| {
+        EffectDetail::CooldownChange(CooldownChange {
+            add,
+            multiply: 1.0,
+            slots: vec![51],
+            may_lengthen: false,
+            except: Vec::new(),
+        })
+    };
+    let cuts = [
+        of_kind("abilities/zq/cut", 0x22C, cut(-1.0)),
+        of_kind("abilities/zq/deep_cut", 0x22C, cut(-100.0)),
+        of_kind(
+            "abilities/zq/stun",
+            STUN_COMPONENT,
+            EffectDetail::Stun(Stun {
+                freezes_animation: true,
+                field_3: false,
+            }),
+        ),
+    ];
+    let hide = of_kind(
+        "abilities/zq/hide",
+        0x298,
+        EffectDetail::SlotHide(trove_content::tables::SlotHide {
+            slot: 28,
+            reason: 1,
+            hides: true,
+        }),
+    );
+    let keys = of_kind("abilities/zq/keys", 0x278, keys);
+    let bare = of_kind("abilities/zq/keyed", 0x1D2, EffectDetail::Bare);
+    let fling = EffectDetail::Spawn(SpawnPrefabs {
+        place: "Ring".to_owned(),
+        ring: Some(FLING_RING),
+        prefabs: vec![prefab_key(FLUNG)],
+        ..SpawnPrefabs::default()
+    });
+    let fling = of_kind("abilities/zq/fling", 0x11A, fling);
+    let flung = Prefab {
+        path: prefab_key(FLUNG),
+        area_cap: Some(AreaCap {
+            count: 3,
+            radius: 30.0,
+            same_owner: true,
+            tag: String::new(),
+        }),
+        ..Prefab::default()
+    };
+    content.prefabs = Prefabs::from_prefabs(
+        content
+            .prefabs
+            .iter()
+            .cloned()
+            .chain(worn)
+            .chain(cuts)
+            .chain([wearing_bullet(), keys, bare, fling, flung, hide]),
+    );
+    content.abilities = AbilityUses::from_uses(uses)
+        .with_class("bard", kit.iter().map(String::as_str))
+        .with_readiness(&content.prefabs);
+    let weapon = |path, item_type| ItemDef {
+        category: "Items".into(),
+        item_type,
+        equip: Some(Equip {
+            slot_type: 0,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ..ItemDef::new(path)
+    };
+    let weapons = PICKER_WEAPONS.map(|(path, item_type)| weapon(path, item_type));
+    content.items = ItemCatalog::from_items(weapons.into());
+    let gear = ClassGear {
+        item_types: vec![5, 14],
+        ..ClassGear::default()
+    };
+    content.class_gear = ["bard", "knight"]
+        .map(|stem| (stem.to_owned(), gear.clone()))
+        .into();
+    let hub = Arc::new(entry::hub(players));
+    let mut f = Fixture::start_with_content(None, hub, Some(16), FIRST_ID, Arc::new(content));
+    f.host.set_engine_classes(&["bard"]);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let stacks = PICKER_WEAPONS.map(|(path, _)| trove_world::ItemStack::new(path, 1));
+    f.host
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "inventory.grant",
+            alice,
+            &stacks,
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    (f, to_alice, to_bob)
+}
+
+/// In the bar's updates of Alice in `messages`, each changed slot's in-place changes.
+fn bar_patches(messages: &[RawMessage]) -> Vec<Vec<(u64, Vec<u8>)>> {
+    use trove_entity::{Change, ComponentView, Val};
+    let bodies = deltas(messages, 41, 0x194);
+    let parsed = bodies.iter().map(|body| {
+        let delta = ComponentView::parse_delta(0x194, body).unwrap();
+        delta.patch(0, 0).unwrap().entries
+    });
+    parsed
+        .flatten()
+        .map(|(_, change)| match change {
+            Change::Update(Val::Obj(slot)) => match slot.get(0, 0) {
+                Some(Val::Patch { changes }) => changes.clone(),
+                other => panic!("no change in place: {other:?}"),
+            },
+            other => panic!("no slot's update: {other:?}"),
+        })
+        .collect()
+}
+
+/// How many whole slots of the bar's updates `bodies` write each of `plays` as an override.
+fn bar_overrides(bodies: &[Vec<u8>], plays: [u8; 3]) -> [usize; 3] {
+    plays.map(|zigzag| {
+        let written = [0xc4, 0x02, 0x04, 0x1e, 0x00, zigzag, 0x1e];
+        let held = |body: &Vec<u8>| body.windows(7).filter(|w| *w == written).count();
+        bodies.iter().map(held).sum()
+    })
+}
+
+/// Boomeranger step A1. A bow plays the prefabs' defaults; a blade patches the three pickers for the
+/// owner, in the equip's frame, and touches them for the others; the same type, or no weapon,
+/// changes nothing; a switch into the class writes the pick unless it is the default; and a class
+/// the engine does not run has none of it.
+#[test]
+fn a_weapons_type_sets_what_the_pickers_play_and_the_bar_says_so() {
+    let (mut f, mut to_alice, mut to_bob) = picker_fixture();
+    let alice = SessionId(1);
+    let equip = |f: &mut Fixture, prefab: &str| {
+        f.host
+            .equip_prefab(&mut f.store, alice, prefab)
+            .expect("the equip");
+    };
+    let quiet = |to_alice: &mut OutboxReader, to_bob: &mut OutboxReader| {
+        assert!(deltas(&drain(to_alice), 41, 0x194).is_empty());
+        assert!(deltas(&drain(to_bob), 41, 0x194).is_empty());
+    };
+    let picks =
+        |zigzags: [u8; 3]| zigzags.map(|zigzag| vec![(0x144, vec![0x1e, 0x00, zigzag, 0x1e])]);
+    let [bow, blade, blade_2] = PICKER_WEAPONS.map(|(path, _)| path);
+    let (at_bow, at_blade) = ([36, 46, 102], [38, 78, 104]);
+    // The prefabs already play the bow's.
+    equip(&mut f, bow);
+    quiet(&mut to_alice, &mut to_bob);
+    // The blade: the patches follow the equip's own update in its frame.
+    equip(&mut f, blade);
+    let frames = drain_frames(&mut to_alice);
+    let frame = frames
+        .iter()
+        .find(|frame| !deltas(frame, 41, 0x194).is_empty())
+        .expect("the bar's update");
+    assert!(!deltas(frame, 41, 0x84).is_empty(), "not the equip's frame");
+    assert_eq!(bar_patches(frame), picks(at_blade));
+    let body = &deltas(frame, 41, 0x194)[0];
+    let nine = [0x01, 0x00, 0xc4, 0x02, 0x04, 0x1e, 0x00, 38, 0x1e];
+    assert!(body.windows(9).any(|window| window == nine));
+    assert_eq!(bar_patches(&drain(&mut to_bob)), [vec![], vec![], vec![]]);
+    // The same type, then no weapon.
+    equip(&mut f, blade_2);
+    quiet(&mut to_alice, &mut to_bob);
+    let weapon_slot = 700 + 16 * 6 + 3;
+    f.host
+        .equip_request(&mut f.store, alice, weapon_slot, EquipRequest::Unequip)
+        .unwrap();
+    quiet(&mut to_alice, &mut to_bob);
+    // Back to the bow: the value is written, though it is the default.
+    equip(&mut f, bow);
+    assert_eq!(bar_patches(&drain(&mut to_alice)), picks(at_bow));
+    assert_eq!(bar_patches(&drain(&mut to_bob)), [vec![], vec![], vec![]]);
+    equip(&mut f, blade);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // The knight, not listed: its own picker stays as its prefab has it, whatever it holds.
+    f.host
+        .purchase_class(&mut f.store, alice, "knight")
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    equip(&mut f, blade_2);
+    quiet(&mut to_alice, &mut to_bob);
+    // Back in the class with its blade, each whole slot says so; with a bow, none does. The
+    // switch answers its owner with its bodies, and the others get theirs.
+    let own_bar = |switch: &ClassSwitch| -> Vec<Vec<u8>> {
+        let bars = switch.own.iter().filter(|(wire, _)| *wire == 0x194);
+        bars.map(|(_, body)| body.clone()).collect()
+    };
+    let switch = f.host.switch_class(&mut f.store, alice, 16).unwrap();
+    assert_eq!(bar_overrides(&own_bar(&switch), at_blade), [1, 1, 1]);
+    let seen = drain(&mut to_bob);
+    let bars = deltas(&seen, 41, 0x194);
+    assert_eq!(bar_overrides(&bars, at_blade), [1, 1, 1]);
+    // The worn 0x224s are told with their tags alone.
+    let (added, _) = f1_changes(&seen, 41);
+    let forms: Vec<&Vec<u64>> = added.iter().map(|(_, _, wires, _)| wires).collect();
+    assert_eq!(forms, [&[trove_entity::wires::TAGS]; 3]);
+    // So does the whole player a newcomer is shown.
+    let carol = f.account("Carol");
+    let (mut to_carol, direct) = f.join(3, carol, 43);
+    let shown: Vec<Vec<u8>> = drain(&mut to_carol)
+        .iter()
+        .chain(&direct)
+        .filter(|message| message.type_id == wire::WorldPlayerFullData::TYPE_ID)
+        .filter(|message| reading::parse_player_full_data(message).unwrap().entity == 41)
+        .map(shown_blob)
+        .collect();
+    assert_eq!(bar_overrides(&shown, at_blade), [1, 1, 1]);
+    equip(&mut f, bow);
+    f.host.switch_class(&mut f.store, alice, 0).unwrap();
+    drain(&mut to_bob);
+    let switch = f.host.switch_class(&mut f.store, alice, 16).unwrap();
+    assert_eq!(bar_overrides(&own_bar(&switch), at_bow), [0, 0, 0]);
+    let seen = deltas(&drain(&mut to_bob), 41, 0x194);
+    assert_eq!(bar_overrides(&seen, at_bow), [0, 0, 0]);
+}
+
+/// A picker's client as the game connection serves it: its events through the game actions, the
+/// inputs in the inbox and drained, and a melee pick's swings asked of the world host.
+struct PickerClient {
+    actions: crate::world::actions::Actions,
+    engine: crate::world::actions::EngineAbilities,
+    clock: crate::world::actions::WorldClock,
+    objects: trove_world::ObjectCatalog,
+}
+
+impl PickerClient {
+    fn new(f: &Fixture) -> Self {
+        use crate::world::actions::{Actions, EngineAbilities, WorldClock};
+        let content = f.host.registry.content();
+        Self {
+            actions: Actions::default(),
+            engine: EngineAbilities::of(
+                &content.abilities,
+                &content.prefabs,
+                &content.items,
+                &["bard"],
+            ),
+            clock: WorldClock::new(Instant::now()),
+            objects: trove_world::ObjectCatalog::default(),
+        }
+    }
+
+    fn act(&mut self, f: &mut Fixture, event: &str, params: &[Param]) {
+        let now = tokio::time::Instant::now();
+        let context = crate::world::actions::Context {
+            entity: 41,
+            clock: &self.clock,
+            home: None,
+            now,
+            objects: &self.objects,
+            engine: &self.engine,
+            component: None,
+        };
+        let answer = self.actions.on_event(&context, event, params).unwrap();
+        if let Some((counter, item, path)) = answer.picker_begin {
+            let picked = f
+                .host
+                .picked_swings(SessionId(1), item, &path, now.into_std());
+            if let Some(picked) = picked {
+                self.actions.swing_picked(counter, picked, now);
+            }
+        }
+        for input in answer.draws.into_iter().chain(answer.inputs) {
+            push(f, input, now.into_std());
+        }
+        f.host.drain_inbox(&mut f.store, SessionId(1));
+    }
+
+    fn begin(&mut self, f: &mut Fixture, item: u64, counter: i64, path: &str) {
+        let params = [
+            Param::Int64(item as i64),
+            Param::Int64(counter),
+            Param::text(path.as_bytes().to_vec()),
+        ];
+        self.act(f, net_event::BEGIN_OR_QUEUE_INTERACTION, &params);
+    }
+
+    fn end(&mut self, f: &mut Fixture, counter: i64) {
+        let params = [Param::Int64(counter), Param::text(Vec::new())];
+        self.act(f, net_event::END_OR_QUEUE_INTERACTION, &params);
+    }
+
+    fn rpc(
+        &mut self,
+        f: &mut Fixture,
+        name: &str,
+        part: i64,
+        item: u64,
+        c: i64,
+        payload: &[Param],
+    ) {
+        let mut bytes = net_event::encode_params(payload);
+        bytes.push(0x00);
+        let params = [
+            Param::Int64(item as i64),
+            Param::text(name.as_bytes().to_vec()),
+            Param::Int(part),
+            Param::Int64(c),
+            Param::text(bytes),
+        ];
+        self.act(f, net_event::RECEIVE_ITEM_RPC_FROM_CLIENT, &params);
+    }
+
+    fn verify(&mut self, f: &mut Fixture, item: u64, counter: i64, slot: i32) {
+        self.rpc(
+            f,
+            "VerifySlot",
+            162,
+            item,
+            counter,
+            &[Param::Int(slot.into())],
+        );
+    }
+
+    fn shoot(&mut self, f: &mut Fixture, item: u64, counter: i64) {
+        let shot = [
+            Param::Vec3f([103.5, 86.0, 64.5]),
+            Param::Vec3f([1.0, 0.0, 0.0]),
+        ];
+        self.rpc(f, "SetProjectileOrigin", 93, item, counter, &shot);
+    }
+}
+
+/// The id on Alice's bar of the item at `path`.
+fn bar_id(f: &Fixture, path: &str) -> u64 {
+    let bar = f.host.usable_bar(SessionId(1)).unwrap();
+    let key = trove_content::tables::prefab_key(path);
+    bar.iter().find(|(held, _)| *held == key).unwrap().1
+}
+
+/// How many of `messages` spawn the picked shooter's bullet.
+fn bullets(messages: &[RawMessage]) -> usize {
+    let shell = trove_content::tables::prefab_key("abilities/zq/wearing_bullet");
+    let spawns = messages
+        .iter()
+        .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+    spawns
+        .filter(|spawn| spawn.asset_path.as_deref() == Some(&shell))
+        .count()
+}
+
+/// Boomeranger step A1. A pick the engine cannot run all of is cancelled for its owner, a fan or a
+/// blade, and the blade's swings do not start.
+#[test]
+fn a_pick_the_engine_cannot_run_all_of_is_cancelled_and_swings_nothing() {
+    let (mut f, mut to_alice, _) = picker_fixture_with(true);
+    let mut client = PickerClient::new(&f);
+    let [bow, blade, _] = PICKER_WEAPONS.map(|(path, _)| path);
+    f.host
+        .equip_prefab(&mut f.store, SessionId(1), bow)
+        .unwrap();
+    drain(&mut to_alice);
+    let rang = bar_id(&f, "abilities/zq/rang");
+    client.begin(&mut f, rang, 1, "abilities/zq/rang");
+    assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 1)));
+    f.host
+        .equip_prefab(&mut f.store, SessionId(1), blade)
+        .unwrap();
+    drain(&mut to_alice);
+    let basic = bar_id(&f, "abilities/zq/basic");
+    let swings = f.host.picked_swings(
+        SessionId(1),
+        basic as i64,
+        b"abilities/zq/basic",
+        Instant::now(),
+    );
+    assert!(swings.is_none());
+    client.begin(&mut f, basic, 2, "abilities/zq/basic");
+    assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 2)));
+}
+
+/// Boomeranger step A3. A picked throw from a stock of 5 tells the owner 4 left of 5, and its
+/// spawn carries the mask of its f24.
+#[test]
+fn a_picked_bomb_tells_its_stock_and_its_spawn_its_mask() {
+    use trove_entity::{Change, ComponentView, UpdateView, Val};
+    let (mut f, mut to_alice, _) = picker_fixture();
+    let mut client = PickerClient::new(&f);
+    let [bow, _, _] = PICKER_WEAPONS.map(|(path, _)| path);
+    f.host
+        .equip_prefab(&mut f.store, SessionId(1), bow)
+        .unwrap();
+    drain(&mut to_alice);
+    let (picker, bomb) = (bar_id(&f, "abilities/zq/bomb"), bar_id(&f, PICKED_BOMB));
+    client.begin(&mut f, picker, 1, "abilities/zq/bomb");
+    let aim = [Param::Vec3f([1.0, 0.0, 0.0])];
+    client.rpc(&mut f, "SetAimDirectionAndFire", 57, bomb, 1, &aim);
+    let told = drain(&mut to_alice);
+    let body = &deltas(&told, 41, 0x112)[0];
+    let delta = ComponentView::parse_delta(0x112, body).unwrap();
+    let patch = delta.named_patch(0, 2).unwrap();
+    let Change::Replace(Val::Obj(entry)) = &patch.entries[0].1 else {
+        panic!("{patch:?}");
+    };
+    assert_eq!(
+        (entry.get(0, 6), entry.get(0, 7)),
+        (Some(&Val::Int(4)), Some(&Val::Int(5)))
+    );
+    let spawn = told
+        .iter()
+        .find_map(|message| wire::WorldSpawnEntity::from_raw(message).ok())
+        .unwrap();
+    let overrides = UpdateView::parse(&spawn.entity).unwrap();
+    assert_eq!(
+        overrides.component(0xae).unwrap().field(6),
+        Some(Val::Int(1))
+    );
+    // A second throw spends a charge of the live entry: what changed, not the entry anew.
+    client.end(&mut f, 1);
+    client.begin(&mut f, picker, 2, "abilities/zq/bomb");
+    client.rpc(&mut f, "SetAimDirectionAndFire", 57, bomb, 2, &aim);
+    let told = drain(&mut to_alice);
+    assert!(cooldowns_started(&told, 41).is_empty());
+    assert_eq!(
+        cooldown_changes(&told, 41),
+        [(prefab_key(PICKED_BOMB), Some(20.0), Some(3))]
+    );
+}
+
+/// Boomeranger step A3. A cut tells the owner alone what remains, and a cut past 0 tells nothing
+/// until the next tick, which tells the charge it gave and the full duration.
+#[test]
+fn a_cut_tells_its_owner_what_remains_and_one_past_0_the_charge_at_the_next_tick() {
+    let (mut f, mut to_alice, mut to_bob) = picker_fixture();
+    let (mut client, alice) = (PickerClient::new(&f), SessionId(1));
+    let [bow, _, _] = PICKER_WEAPONS.map(|(path, _)| path);
+    f.host.equip_prefab(&mut f.store, alice, bow).unwrap();
+    let (picker, bomb) = (bar_id(&f, "abilities/zq/bomb"), bar_id(&f, PICKED_BOMB));
+    let aim = [Param::Vec3f([1.0, 0.0, 0.0])];
+    for counter in 1..=2 {
+        client.begin(&mut f, picker, counter, "abilities/zq/bomb");
+        client.rpc(&mut f, "SetAimDirectionAndFire", 57, bomb, counter, &aim);
+        client.end(&mut f, counter);
+    }
+    let path = prefab_key(PICKED_BOMB);
+    let worn = vec![(1, prefab_key(KEYS_CHARM))];
+    f.host
+        .registry
+        .wear(alice, worn, Vec::new(), Instant::now());
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    f.host
+        .text_key(&mut f.store, alice, CUT_KEY, Instant::now());
+    assert_eq!(
+        cooldown_changes(&drain(&mut to_alice), 41),
+        [(path.clone(), Some(19.0), None)]
+    );
+    f.host
+        .text_key(&mut f.store, alice, DEEP_CUT_KEY, Instant::now());
+    assert!(cooldown_changes(&drain(&mut to_alice), 41).is_empty());
+    f.host.think(&mut f.store, Instant::now());
+    assert_eq!(
+        cooldown_changes(&drain(&mut to_alice), 41),
+        [(path, Some(20.0), Some(4))]
+    );
+    assert!(deltas(&drain(&mut to_bob), 41, 0x112).is_empty());
+}
+
+/// Boomeranger step A5a. The fan's shot on 382 draws by its item's data off an interaction, firing
+/// nothing; under its picker, its three bullets carry the draws that follow; and a shot naming
+/// another item than the pick's fires nothing.
+#[test]
+fn a_picked_fans_one_shot_draws_and_fires_one_bullet_per_yaw() {
+    use trove_world::abilities::Prediction;
+    let (mut f, mut to_alice, _) = picker_fixture();
+    let mut client = PickerClient::new(&f);
+    let [bow, _, _] = PICKER_WEAPONS.map(|(path, _)| path);
+    f.host
+        .equip_prefab(&mut f.store, SessionId(1), bow)
+        .unwrap();
+    drain(&mut to_alice);
+    let (picker, fan) = (bar_id(&f, "abilities/zq/rang"), bar_id(&f, PICKED_RANG));
+    let shot = [
+        Param::Vec3f([103.5, 86.0, 64.5]),
+        Param::Vec3f([0.0, 0.0, 1.0]),
+    ];
+    let mut draws = Prediction::new(41);
+    client.rpc(&mut f, "SetProjectileOrigin", 382, fan, 0, &shot);
+    assert_eq!(bullets(&drain(&mut to_alice)), 0);
+    (0..3).for_each(|_| {
+        draws.next_u64();
+    });
+    client.begin(&mut f, picker, 1, "abilities/zq/rang");
+    client.rpc(&mut f, "SetProjectileOrigin", 382, picker, 1, &shot);
+    assert_eq!(bullets(&drain(&mut to_alice)), 0);
+    client.rpc(&mut f, "SetProjectileOrigin", 382, fan, 1, &shot);
+    let told = drain(&mut to_alice);
+    let shell = trove_content::tables::prefab_key("abilities/zq/wearing_bullet");
+    let spawns = told
+        .iter()
+        .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok())
+        .filter(|spawn| spawn.asset_path.as_deref() == Some(shell.as_str()));
+    let fired: Vec<Option<i64>> = spawns.map(|spawn| spawn.unknown_7).collect();
+    let expected: Vec<Option<i64>> = (0..3).map(|_| Some(draws.next_u64() as i64)).collect();
+    assert_eq!(fired, expected);
+}
+
+/// Boomeranger step A2. With a bow, a begin of the picker runs the bow's shooter, which the others
+/// see under the picker's id, and the shooter's id fires it; a `VerifySlot` of the pick does
+/// nothing and one of another slot cancels for all; with no weapon the shooter is refused to its
+/// owner alone; and the picker's own cooldown holds a begin back.
+#[test]
+fn a_pickers_begin_runs_the_bows_shooter_until_a_wrong_slot_cancels_it() {
+    let (mut f, mut to_alice, mut to_bob) = picker_fixture();
+    let mut client = PickerClient::new(&f);
+    let [bow, _, _] = PICKER_WEAPONS.map(|(path, _)| path);
+    f.host
+        .equip_prefab(&mut f.store, SessionId(1), bow)
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let (picker, shooter) = (bar_id(&f, "abilities/zq/basic"), bar_id(&f, PICKED_BOW));
+    let (cancelled, begun) = (
+        |counter| protocol::cancel_interaction(41, counter),
+        protocol::begin_interaction(41, picker as i64),
+    );
+    client.begin(&mut f, picker, 1, "abilities/zq/basic");
+    client.verify(&mut f, picker, 1, 18);
+    client.shoot(&mut f, shooter, 1);
+    let told = drain(&mut to_alice);
+    assert_eq!(bullets(&told), 1);
+    assert!(!told.contains(&cancelled(1)));
+    let seen = drain(&mut to_bob);
+    assert!(seen.contains(&begun));
+    client.verify(&mut f, picker, 1, 19);
+    assert!(drain(&mut to_alice).contains(&cancelled(1)));
+    assert!(drain(&mut to_bob).contains(&cancelled(1)));
+    client.shoot(&mut f, shooter, 1);
+    assert_eq!(bullets(&drain(&mut to_alice)), 0);
+    // A picked throw fires by the id of what its picker plays, by no other.
+    let (bomb_picker, bomb) = (bar_id(&f, "abilities/zq/bomb"), bar_id(&f, PICKED_BOMB));
+    let aim = [Param::Vec3f([1.0, 0.0, 0.0])];
+    client.begin(&mut f, bomb_picker, 2, "abilities/zq/bomb");
+    client.rpc(&mut f, "SetAimDirectionAndFire", 57, bomb_picker, 2, &aim);
+    assert_eq!(bullets(&drain(&mut to_alice)), 0);
+    client.rpc(&mut f, "SetAimDirectionAndFire", 57, bomb, 2, &aim);
+    assert_eq!(bullets(&drain(&mut to_alice)), 1);
+    client.end(&mut f, 2);
+    drain(&mut to_bob);
+    // A class switch starts the boomerang picker's cooldown, which holds its bow back, however
+    // ready the bow's own is, until its begin's deadline.
+    f.host
+        .purchase_class(&mut f.store, SessionId(1), "knight")
+        .unwrap();
+    f.host.switch_class(&mut f.store, SessionId(1), 16).unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let rang = bar_id(&f, "abilities/zq/rang");
+    client.begin(&mut f, rang, 3, "abilities/zq/rang");
+    assert!(drain(&mut to_bob).is_empty());
+    f.host
+        .think(&mut f.store, Instant::now() + Duration::from_millis(400));
+    assert!(drain(&mut to_alice).contains(&cancelled(3)));
+    // Unarmed, the shooter is refused to its owner.
+    let picker = bar_id(&f, "abilities/zq/basic");
+    let weapon_slot = 700 + 16 * 6 + 3;
+    f.host
+        .equip_request(
+            &mut f.store,
+            SessionId(1),
+            weapon_slot,
+            EquipRequest::Unequip,
+        )
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    client.begin(&mut f, picker, 4, "abilities/zq/basic");
+    assert!(drain(&mut to_alice).contains(&cancelled(4)));
+    assert!(drain(&mut to_bob).is_empty());
+}
+
+/// Boomeranger step A6. A swing's plan holds the keys its player wears and no other event, and a
+/// key the connection reports applies what they name, the others told.
+#[test]
+fn a_swings_plan_holds_the_keys_its_player_wears() {
+    let (mut f, _to_alice, mut to_bob) = picker_fixture();
+    let alice = SessionId(1);
+    let keys = |f: &mut Fixture| {
+        let plan = f
+            .host
+            .swing_plan(alice, PICKED_BLADE.as_bytes(), Instant::now());
+        plan.unwrap().variants.remove(0).keys
+    };
+    assert!(keys(&mut f).is_empty());
+    let worn = vec![(1, prefab_key(KEYS_CHARM))];
+    f.host
+        .registry
+        .wear(alice, worn, Vec::new(), Instant::now());
+    assert_eq!(keys(&mut f), [(0.1, PICKED_KEY.to_owned())]);
+    drain(&mut to_bob);
+    f.host
+        .text_key(&mut f.store, alice, PICKED_KEY, Instant::now());
+    assert!(!drain(&mut to_bob).is_empty());
+}
+
+/// Boomeranger step A7. What a key throws from a ring goes to everyone with its velocity and, its
+/// prefab capping it, its birth.
+#[test]
+fn what_a_key_throws_is_told_its_velocity_and_its_caps_clock() {
+    let (mut f, _to_alice, mut to_bob) = picker_fixture();
+    let alice = SessionId(1);
+    let worn = vec![(1, prefab_key(KEYS_CHARM))];
+    f.host
+        .registry
+        .wear(alice, worn, Vec::new(), Instant::now());
+    drain(&mut to_bob);
+    f.host
+        .text_key(&mut f.store, alice, FLING_KEY, Instant::now());
+    let spawn = drain(&mut to_bob)
+        .iter()
+        .find_map(|message| wire::WorldSpawnEntity::from_raw(message).ok())
+        .expect("the spawn");
+    assert_eq!(spawn.asset_path.as_deref(), Some(FLUNG));
+    let view = trove_entity::UpdateView::parse(&spawn.entity).unwrap();
+    let transform = view.component(trove_entity::wires::TRANSFORM).unwrap();
+    assert_eq!(transform.fields(0), [0, 1, 6]);
+    assert!(view.component(0x162).unwrap().get(0, 5).is_some());
+}
+
+/// Boomeranger step A8b. A listed class's familiar comes for everyone at the tick after the join,
+/// as an ally does, and its slot's hide is told and takes it away.
+#[test]
+fn a_familiar_of_the_bar_comes_for_everyone_and_its_slots_hide_is_told() {
+    let (mut f, mut to_alice, mut to_bob) = picker_fixture();
+    let alice = SessionId(1);
+    let spawned = |messages: &[RawMessage]| -> Vec<u64> {
+        let spawns = messages
+            .iter()
+            .filter_map(|message| wire::WorldSpawnEntity::from_raw(message).ok());
+        spawns
+            .filter(|spawn| spawn.asset_path.as_deref() == Some(FAMILIAR_NPC))
+            .filter_map(|spawn| spawn.entity_id)
+            .collect()
+    };
+    f.host.think(&mut f.store, Instant::now());
+    let seen = spawned(&drain(&mut to_bob));
+    assert_eq!(spawned(&drain(&mut to_alice)), seen);
+    // Alice's, then Bob's own.
+    let [fairy, _] = seen[..] else {
+        panic!("a familiar each: {seen:?}");
+    };
+    let worn = vec![(1, prefab_key(KEYS_CHARM)), (2, prefab_key(FAMILIAR))];
+    f.host
+        .registry
+        .wear(alice, worn, Vec::new(), Instant::now());
+    f.host
+        .text_key(&mut f.store, alice, HIDE_KEY, Instant::now());
+    assert!(drain(&mut to_bob).contains(&protocol::slot_hide_update(41, 28, 1)));
+    f.host.think(&mut f.store, Instant::now());
+    let gone = drain(&mut to_bob);
+    let gone = gone
+        .iter()
+        .filter(|m| m.type_id == wire::WorldEntityPosition::TYPE_ID)
+        .filter_map(|m| u64::try_from(m.field(0)?.value.as_int()?).ok());
+    assert_eq!(gone.collect::<Vec<_>>(), [fairy]);
+}
+
+/// Boomeranger step A2. With a blade, a begin of the picker swings as the blade, with the blade's
+/// damage, not the picker's; the others see the picker's id begin and end; and the blade coming
+/// off, or a `VerifySlot` of another slot, cancels for all and stops the swings.
+#[test]
+fn a_pickers_begin_swings_as_the_blade_until_it_comes_off() {
+    let (mut f, mut to_alice, mut to_bob) = picker_fixture();
+    let mut client = PickerClient::new(&f);
+    let [_, blade, _] = PICKER_WEAPONS.map(|(path, _)| path);
+    let (alice, weapon_slot) = (SessionId(1), 700 + 16 * 6 + 3);
+    f.host.equip_prefab(&mut f.store, alice, blade).unwrap();
+    f.host.set_player_health(1000.0);
+    let hub = f.hub;
+    f.host
+        .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let picker = bar_id(&f, "abilities/zq/basic");
+    let due = tokio::time::Instant::now() + Duration::from_secs(1);
+    client.begin(&mut f, picker, 1, "abilities/zq/basic");
+    client.verify(&mut f, picker, 1, 19);
+    assert!(drain(&mut to_bob).contains(&protocol::begin_interaction(41, picker as i64)));
+    assert!(drain(&mut to_alice).is_empty());
+    let attack = client.actions.attacks(due).remove(0);
+    let path = attack.ability.clone().unwrap();
+    assert_eq!(&path[..], PICKED_BLADE.as_bytes());
+    let hits = f.host.strike(
+        &mut f.store,
+        alice,
+        attack.strike,
+        Some(&path),
+        Instant::now(),
+    );
+    assert_eq!(hits, 1);
+    let bobs = drain_frames(&mut to_bob);
+    let health = bobs.iter().flatten().find_map(set_health);
+    assert_eq!(health, Some((42, 1000 - 500)));
+    client.end(&mut f, 1);
+    assert!(drain(&mut to_bob).contains(&protocol::end_interaction(41)));
+    drain(&mut to_alice);
+    // The blade comes off mid-use: cancelled for all, and no more swings.
+    let cancelled = |counter| protocol::cancel_interaction(41, counter);
+    let inbox = f.host.inbox(alice).unwrap();
+    client.begin(&mut f, picker, 2, "abilities/zq/basic");
+    f.host
+        .equip_request(&mut f.store, alice, weapon_slot, EquipRequest::Unequip)
+        .unwrap();
+    assert!(drain(&mut to_alice).contains(&cancelled(2)));
+    assert!(drain(&mut to_bob).contains(&cancelled(2)));
+    assert_eq!(inbox.take_stopped(), [2]);
+    client.actions.stop_swings(2);
+    assert!(client.actions.attacks(due).is_empty());
+    // Unarmed it still swings on its last pick, until a VerifySlot against it.
+    client.begin(&mut f, picker, 3, "abilities/zq/basic");
+    assert!(!drain(&mut to_bob).is_empty());
+    client.verify(&mut f, picker, 3, 18);
+    assert!(drain(&mut to_alice).contains(&cancelled(3)));
+    assert!(drain(&mut to_bob).contains(&cancelled(3)));
+    assert_eq!(inbox.take_stopped(), [3]);
+    // Armed again, another blade of the type taking its slot cancels too.
+    let [_, _, other] = PICKER_WEAPONS.map(|(path, _)| path);
+    f.host
+        .equip_request(&mut f.store, alice, weapon_slot, EquipRequest::Equip)
+        .unwrap();
+    drain(&mut to_alice);
+    client.begin(&mut f, picker, 4, "abilities/zq/basic");
+    f.host.equip_prefab(&mut f.store, alice, other).unwrap();
+    assert!(drain(&mut to_alice).contains(&cancelled(4)));
+    assert_eq!(inbox.take_stopped(), [4]);
+    // An admin taking the blade cancels too: the client cancels its own at the removal and sends
+    // no end, so nothing else would stop the swings (rig run R1).
+    let account = f.host.members.get(&alice).unwrap().account;
+    client.begin(&mut f, picker, 5, "abilities/zq/basic");
+    f.host
+        .take_items(
+            &mut f.store,
+            Actor::server(),
+            account,
+            ContainerKind::Class,
+            16 * 6 + 3,
+            None,
+        )
+        .unwrap();
+    assert!(drain(&mut to_alice).contains(&cancelled(5)));
+    assert!(drain(&mut to_bob).contains(&cancelled(5)));
+    assert_eq!(inbox.take_stopped(), [5]);
+}
+
+/// Boomeranger step A2. A stunned player's melee begin waits and is cancelled at its deadline: the
+/// swings stop with it, as its client need send no end.
+#[test]
+fn an_engine_cancel_of_a_picked_melee_stops_its_swings() {
+    let (mut f, mut to_alice, _) = picker_fixture();
+    let (mut client, alice) = (PickerClient::new(&f), SessionId(1));
+    let [_, blade, _] = PICKER_WEAPONS.map(|(path, _)| path);
+    f.host.equip_prefab(&mut f.store, alice, blade).unwrap();
+    let worn = vec![(1, prefab_key(KEYS_CHARM))];
+    f.host
+        .registry
+        .wear(alice, worn, Vec::new(), Instant::now());
+    f.host
+        .text_key(&mut f.store, alice, STUN_KEY, Instant::now());
+    let picker = bar_id(&f, "abilities/zq/basic");
+    let inbox = f.host.inbox(alice).unwrap();
+    client.begin(&mut f, picker, 1, "abilities/zq/basic");
+    assert!(inbox.take_stopped().is_empty());
+    drain(&mut to_alice);
+    f.host
+        .think(&mut f.store, Instant::now() + Duration::from_millis(400));
+    let cancel = protocol::cancel_interaction(41, 1);
+    assert!(drain(&mut to_alice).contains(&cancel));
+    assert_eq!(inbox.take_stopped(), [1]);
 }

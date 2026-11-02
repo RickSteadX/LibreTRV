@@ -1,11 +1,11 @@
 //! The combat-event trigger (0x12C; FACT `FUN_140656ae0`, `FUN_140655ec0`, `FUN_140654cb0`,
 //! census exe section 1). Its holder's events queue a fire ([`Heard`]): a hit it deals that takes
-//! health, with f16's tag among its entity's prefab tags (INFERRED: a hit carries its bullet's
-//! tags; a strike, of no entity, none), a heal that takes it from below f7 × its most to at least
-//! that, its begin of an engine-run item of the slot type f14, none at f14's −1 (FACT: no
+//! health, with f16's tag among its entity's prefab tags or an effect's hit's prefab's (INFERRED: a
+//! hit carries its bullet's tags or its effect's; a strike, of neither, none), a heal that takes
+//! it from below f7 × its most to at least that, its begin of an engine-run item of the slot type f14, none at f14's −1 (FACT: no
 //! listener on the combat input then), and its death by a hit (f2; FACT `FUN_14066c0c0`), which
 //! outlives the trigger gone with it: on its dead holder the effect runs only as a 0x11A's spawn,
-//! where it fell (the readiness asks no more of an f2).
+//! where it fell (the readiness asks no more of an f2), and its death save (f10).
 //!
 //! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
@@ -17,8 +17,9 @@
 //! effect's holder (INFERRED from S1's one Mini Bloom seed, its 0x11A on the victim by s2.f6
 //! false, born at its player and naming it as its parent; the counter-case for the next exe read
 //! is `npcdeath_explosion_spawner`, a `Basic` one whose gem has killed enemies explode). Once it
-//! is added, refreshed or asks for a spawn (INFERRED: the exe asks whether its target holds it), a
-//! player holder's cooldown of f4 seconds starts, keyed by the effect's path, its owner told.
+//! is added, refreshed, run as a 0x5C not held or asks for a spawn (INFERRED: the exe asks whether
+//! its target holds it; Final Fairy's 200 s is on such a 0x5C), a player holder's cooldown of f4
+//! seconds starts, keyed by the effect's path, its owner told.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,7 +27,7 @@ use std::time::Instant;
 use trove_content::tables::EffectDetail;
 
 use super::{Outcome, SpawnRequest, Via, has_tag};
-use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::events::{EntityId, Outgoing};
 use crate::instance::{Landed, Sim};
 
 /// A fire a trigger's event queued for the next tick (module docs).
@@ -42,11 +43,13 @@ pub(crate) struct Fire {
 
 /// An event a holder's triggers hear (module docs).
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Heard {
-    /// It dealt `victim` a hit that took health, through the ability entity `by` if any.
+pub(crate) enum Heard<'a> {
+    /// It dealt `victim` a hit that took health, through the ability entity `by` if any, or an
+    /// effect's of tags `tags`.
     Dealt {
         victim: EntityId,
         by: Option<EntityId>,
+        tags: &'a [String],
     },
     /// `healer`'s heal took it from `before` to `after` of its most `max`.
     Healed {
@@ -59,11 +62,13 @@ pub(crate) enum Heard {
     Began(i64),
     /// A hit of `killer` took it to 0.
     Died { killer: EntityId },
+    /// A lethal hit left it at 1, by the death save.
+    Saved,
 }
 
 impl Sim {
     /// Queues the fires of `holder`'s triggers that `event` sets off (module docs).
-    pub(crate) fn hear(&mut self, holder: EntityId, event: Heard) {
+    pub(crate) fn hear(&mut self, holder: EntityId, event: Heard<'_>) {
         if self.effects.is_empty() {
             return;
         }
@@ -72,6 +77,7 @@ impl Sim {
             Heard::Dealt { by: Some(by), .. } => {
                 self.ents.tags.get(&by).map_or(&[][..], Vec::as_slice)
             }
+            Heard::Dealt { tags, .. } => tags,
             _ => &[],
         };
         let fires: Vec<Fire> = self
@@ -102,6 +108,7 @@ impl Sim {
                         holder,
                     ),
                     Heard::Died { killer } => (trigger.on_death, killer),
+                    Heard::Saved => (trigger.on_saved, holder),
                 };
                 let target = if trigger.on_holder { holder } else { other };
                 let death =
@@ -169,7 +176,7 @@ impl Sim {
             let applied = self.apply_queued(who, path, Via::of(&trigger.applies), now);
             let took = matches!(
                 applied.outcome(),
-                Some(Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Spawn)
+                Some(Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Ran | Outcome::Spawn)
             );
             landed.events.extend(applied.events);
             // A throw starts from the trigger's holder (module docs).
@@ -212,13 +219,7 @@ impl Sim {
             .cooldowns_mut()
             .start(path, seconds, "", "", 1, false);
         started
-            .map(|started| {
-                let event = WorldEvent::CooldownStarted {
-                    player: holder,
-                    started,
-                };
-                Outgoing::new(session, event)
-            })
+            .map(|started| Outgoing::new(session, started.told(holder)))
             .into_iter()
             .collect()
     }

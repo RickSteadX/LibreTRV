@@ -226,6 +226,9 @@ pub(crate) struct Player {
     pub(crate) moved_at: Option<Instant>,
     /// When its health next comes back ([`Health::regen_at`]); its vitals are its entity's.
     pub(crate) regen_at: Option<Instant>,
+    /// When its last death save came, 0x02 f11 (`Sim::wound`); `None` for none since its last
+    /// death or its arrival (ours; the exe's value over a transfer was not read).
+    pub(crate) last_save: Option<Instant>,
     /// Whether it receives map columns ([`crate::PlayerSeed::columns`]).
     pub(crate) columns: bool,
     /// Its death, while it is dead ([`crate::combat`]), which is exactly while its vitals are at 0:
@@ -262,9 +265,13 @@ pub(crate) struct Player {
     interaction: Interaction,
     /// Its ally's entity ([`crate::allies`]): none at its join, a transfer's too.
     pub(crate) ally: Option<EntityId>,
+    /// Its familiar ([`crate::allies`]): what its worn bar asks and what stands.
+    pub(crate) familiar: crate::allies::Familiar,
     /// The items it wears, whose effects it holds while it lives ([`crate::Registry::wear`]): none
     /// at its join, a transfer's too.
     pub(crate) worn: Vec<crate::abilities::Worn>,
+    /// The tags of its bar's items ([`crate::Registry::wear`]).
+    pub(crate) bar_tags: Vec<String>,
     /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
     pub(crate) crafting: Crafting,
     /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
@@ -1129,6 +1136,7 @@ impl Instance {
             velocity: [0.0; 3],
             moved_at: None,
             regen_at: arrival.health.regen_at,
+            last_save: None,
             columns: arrival.columns,
             death: arrival.death,
             last_fired: Vec::new(),
@@ -1142,7 +1150,9 @@ impl Instance {
             prediction: Prediction::new(entity.0),
             interaction: Interaction::default(),
             ally: None,
+            familiar: crate::allies::Familiar::default(),
             worn: Vec::new(),
+            bar_tags: Vec::new(),
             crafting: arrival.crafting,
             liquid: Liquid::default(),
         };
@@ -1213,10 +1223,10 @@ impl Instance {
         self.views.close(session);
         // Its bullets and ability entities go with it (crate::ability_entities).
         let mut events = self.sim.drop_ability_entities_of(player.entity);
-        if let Some(ally) = player.ally
-            && let Some(gone) = self.sim.ally_gone(ally, self.last_tick)
-        {
-            events.extend(self.to_all(&gone));
+        for gone in player.followers() {
+            if let Some(gone) = self.sim.ally_gone(gone, self.last_tick) {
+                events.extend(self.to_all(&gone));
+            }
         }
         events.extend(self.to_all(&WorldEvent::PlayerDespawned {
             entity: player.entity,
@@ -2802,6 +2812,7 @@ impl Instance {
             dealer,
             damage: *damage,
             form: HitForm::Direct,
+            tags: &[],
         };
         for &mob in &hit {
             // Today's dealer deals every hit, so each lands.
@@ -3181,6 +3192,7 @@ impl Sim {
             dealer,
             damage: swing,
             form: HitForm::Direct,
+            tags: &[],
         };
         // The mob's swing through the client's formula with its stats and the player's (seam 3):
         // a mob rolls no critical or double hit. Today's dealer deals every hit.

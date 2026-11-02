@@ -34,9 +34,16 @@
 //!   ([`Completion`], which the authority sends as `CooldownComplete (path, vfx, sound)`) and is
 //!   erased.
 //!
+//! - A change ([`Cooldowns::change`], `FUN_1406f78e0`) of an entry with time remaining makes it
+//!   (remaining + add) × multiply. It stops at the duration (FACT, `FUN_14065c880`), or lengthens
+//!   it when it may (INFERRED: the census says f5 sets it, `FUN_14065c900` is unread, and only
+//!   battle royale's hookshot items hold f5 1). Below 0 it is left for the next tick, which gives
+//!   the charge and restarts at the full duration, nothing carried.
+//!
 //! A start gives what a 0x112 op 1 needs ([`Started`]): the whole entry with its remaining time,
 //! since an op 1 replaces the entry with a fresh default whose f5 is −1 (INFERRED, note section
-//! 3.5).
+//! 3.5). So only the start that makes an entry is an op 1; a charge spent on a live one is an op 2
+//! of f5 and f6 (OBSERVED: 15 of `boomerang_bow`'s 21 casts in the Boomeranger capture).
 //!
 //! # The class switch
 //!
@@ -63,6 +70,8 @@
 
 use std::collections::BTreeMap;
 use std::time::Duration;
+
+use crate::events::{EntityId, WorldEvent};
 
 /// The tick lowers a cooldown by stat 18 times this a second (FACT, `FUN_14065ce70`).
 pub(crate) const SPEED_SCALE: f32 = 0.01;
@@ -112,13 +121,34 @@ impl Cooldown {
     }
 }
 
-/// A start that changed an entry, for a 0x112 op 1: the path and the whole entry after it.
+/// A start that made or changed an entry: the path and the whole entry after it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Started {
     /// The item's prefab path, f0 and the map's key.
     pub path: String,
     /// The entry as the start left it, its remaining time included.
     pub cooldown: Cooldown,
+    /// Whether the start made the entry, rather than spending a charge of a live one.
+    pub made: bool,
+}
+
+impl Started {
+    /// What its owner is told (module docs): a made entry whole, a spend on a live one by what
+    /// changed.
+    pub(crate) fn told(self, player: EntityId) -> WorldEvent {
+        if self.made {
+            return WorldEvent::CooldownStarted {
+                player,
+                started: self,
+            };
+        }
+        WorldEvent::CooldownChanged {
+            player,
+            path: self.path,
+            remaining: self.cooldown.remaining,
+            charges: Some(self.cooldown.charges),
+        }
+    }
 }
 
 /// A cooldown that came back to its maximum charges: `CooldownComplete (path, vfx, sound)` to the
@@ -216,6 +246,7 @@ impl Cooldowns {
             return made.then(|| Started {
                 path: path.to_owned(),
                 cooldown: entry.clone(),
+                made,
             });
         }
         if entry.remaining <= 0.0 {
@@ -228,6 +259,7 @@ impl Cooldowns {
         Some(Started {
             path: path.to_owned(),
             cooldown: entry.clone(),
+            made,
         })
     }
 
@@ -273,6 +305,38 @@ impl Cooldowns {
             true
         });
         completed
+    }
+
+    /// Changes `path`'s running cooldown (FACT, `FUN_1406f78e0`, module docs): what remains after
+    /// it, or `None` for an entry with none remaining, which it leaves alone.
+    pub fn change(
+        &mut self,
+        path: &str,
+        add: f64,
+        multiply: f64,
+        may_lengthen: bool,
+    ) -> Option<f64> {
+        let entry = self.entries.get_mut(path)?;
+        if entry.remaining <= 0.0 {
+            return None;
+        }
+        let changed = (entry.remaining + add) * multiply;
+        entry.remaining = if may_lengthen {
+            entry.duration = entry.duration.max(changed);
+            changed
+        } else {
+            changed.min(entry.duration)
+        };
+        Some(entry.remaining)
+    }
+
+    /// The paths of the entries a change left at 0 or below, which the next tick wraps.
+    pub(crate) fn run_out(&self) -> Vec<String> {
+        let entries = self.entries.iter();
+        entries
+            .filter(|(_, entry)| entry.remaining <= 0.0)
+            .map(|(path, _)| path.clone())
+            .collect()
     }
 
     /// A class switch's starts (FACT, `FUN_1406479d0`, module docs): the strings of every entry
@@ -358,6 +422,27 @@ mod tests {
         }
     }
 
+    /// A cut past 0 waits for the tick, which gives one charge and restarts at the full duration;
+    /// an entry with nothing remaining is left alone; a change stops at the duration, unless it
+    /// may lengthen it.
+    #[test]
+    fn a_change_past_0_wraps_at_the_next_tick_and_stops_at_the_duration() {
+        let mut cooldowns = Cooldowns::new();
+        for _ in 0..4 {
+            cooldowns.start(CRASH, 25.0, "", "", 4, false);
+        }
+        assert!(cooldowns.tick(secs(16.0), BASE_SPEED).is_empty());
+        assert_eq!(cooldowns.change(CRASH, -23.0, 1.0, false), Some(-14.0));
+        assert_eq!(cooldowns.change(CRASH, -1.0, 1.0, false), None);
+        assert!(cooldowns.tick(secs(0.04), BASE_SPEED).is_empty());
+        let entry = cooldowns.get(CRASH).unwrap();
+        assert_eq!((entry.charges, entry.remaining), (1, 25.0));
+        assert_eq!(cooldowns.change(CRASH, 0.0, 0.5, false), Some(12.5));
+        assert_eq!(cooldowns.change(CRASH, 20.0, 1.0, false), Some(25.0));
+        assert_eq!(cooldowns.change(CRASH, 5.0, 1.0, true), Some(30.0));
+        assert_eq!(cooldowns.get(CRASH).unwrap().duration, 30.0);
+    }
+
     #[test]
     fn a_start_makes_the_entry_with_all_its_charges_then_spends_one() {
         let mut cooldowns = Cooldowns::new();
@@ -440,6 +525,7 @@ mod tests {
         let first = cooldowns.start(CRASH, 2.0, VFX, SOUND, 2, false).unwrap();
         assert_eq!((first.cooldown.charges, first.cooldown.maximum), (1, 2));
         assert_eq!(first.cooldown.remaining, 2.0);
+        assert!(first.made);
         assert!(cooldowns.ready(CRASH));
         // Half a second on, the second start spends the last charge; the timer runs on and the
         // duration and strings stay as the first start wrote them.
@@ -449,6 +535,7 @@ mod tests {
             .unwrap();
         assert_eq!(second.cooldown.charges, 0);
         assert_eq!(second.cooldown.remaining, 1.5);
+        assert!(!second.made);
         assert_eq!(second.cooldown.duration, 2.0);
         assert_eq!(
             (second.cooldown.vfx.as_str(), second.cooldown.sound.as_str()),

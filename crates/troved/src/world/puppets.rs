@@ -62,7 +62,7 @@ use tracing::{debug, info};
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_content::tables::{SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key};
+use trove_content::tables::{FAN_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key};
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
 use trove_world::{EntityId, MobState, ObjectCatalog, SessionId};
@@ -1098,7 +1098,23 @@ enum UseRpc {
     },
     /// A thrower's (0x72): `SetAimDirectionAndFire (vec3f aim)`.
     Throw { direction: [f32; 3] },
+    /// A fan's (0x2FC): `SetProjectileOrigin` as a shot's, on its own component.
+    Fan {
+        origin: [f32; 3],
+        direction: [f32; 3],
+    },
 }
+
+/// What a picker plays, as the bar's 0x144 tells a client ([`WorldHost::picked_item`]).
+#[derive(Debug, Clone, PartialEq)]
+struct Played {
+    path: String,
+    item: u64,
+    slot: i64,
+}
+
+/// An event of a use: its name and parameters.
+type UseEvent = (&'static str, Vec<Param>);
 
 impl Routing {
     fn new(entity: u64, engine: EngineAbilities, inbox: Option<Inbox>) -> Self {
@@ -1147,29 +1163,26 @@ impl Routing {
         self.route(objects, now, net_event::SET_INPUT, &input);
     }
 
-    /// One use of the ability `path` of `bar`: its interaction counter, and the answers to its
+    /// One use of the ability `path` of `bar`: its interaction counter and the events to route, its
     /// begin on the bar's item, then `rpc`, then its end ([`use_events`]). An error when `path` is
     /// not on the bar.
     fn use_ability(
         &mut self,
         bar: &[(String, u64)],
         path: &str,
+        played: Option<&Played>,
         rpc: Option<UseRpc>,
-        objects: &ObjectCatalog,
-        now: Instant,
-    ) -> Result<(i64, Vec<Answer>), String> {
+    ) -> Result<(i64, Vec<UseEvent>), String> {
         let key = prefab_key(path);
         let Some((held, item)) = bar.iter().find(|(held, _)| prefab_key(held) == key) else {
             return Err(format!("the puppet's bar has no {path}"));
         };
         self.counter += 1;
         // The id's eight bytes as they are, as the routing reads them back.
-        let events = use_events(*item as i64, self.counter, held, rpc);
-        let answers = events
-            .iter()
-            .filter_map(|(name, params)| self.route(objects, now, name, params))
-            .collect();
-        Ok((self.counter, answers))
+        Ok((
+            self.counter,
+            use_events(*item as i64, self.counter, held, played, rpc),
+        ))
     }
 
     /// Carries out `answer` as the game connection does ([`Actions::carry_out`]), with the
@@ -1206,22 +1219,51 @@ impl Routing {
 /// counter, string path)` (OBSERVED, s7-net-events sections 3.1, 7.1 and 9.1;
 /// docs/research/abilities-icemage.md section 3.3). Field 4 (none, none, 202 for the bar) is not
 /// among the parameters the routing reads: a throw comes from no container, which the world host
-/// takes as the bar.
+/// takes as the bar. A picker's begin names the picker, then `VerifySlot (int slot)` on 162 under
+/// its id, and the RPC and the end name what it plays (OBSERVED, Boomeranger design section 1.2).
 fn use_events(
     item: i64,
     counter: i64,
     path: &str,
+    played: Option<&Played>,
     rpc: Option<UseRpc>,
-) -> Vec<(&'static str, Vec<Param>)> {
+) -> Vec<UseEvent> {
     let mut events = vec![(
         net_event::BEGIN_OR_QUEUE_INTERACTION,
         vec![Param::Int64(item), Param::Int64(counter), Param::text(path)],
     )];
+    let item_rpc = |item: i64, name: &str, component: i64, params: &[Param]| {
+        let mut payload = net_event::encode_params(params);
+        payload.push(0x00);
+        (
+            net_event::RECEIVE_ITEM_RPC_FROM_CLIENT,
+            vec![
+                Param::Int64(item),
+                Param::text(name),
+                Param::Int(component),
+                Param::Int64(counter),
+                Param::text(payload),
+            ],
+        )
+    };
+    if let Some(played) = played {
+        let slot = [Param::Int(played.slot)];
+        events.push(item_rpc(
+            item,
+            net_event::VERIFY_SLOT,
+            net_event::PICKER_COMPONENT,
+            &slot,
+        ));
+    }
     if let Some(rpc) = rpc {
         let (name, component, params) = match rpc {
-            UseRpc::Shot { origin, direction } => (
+            UseRpc::Shot { origin, direction } | UseRpc::Fan { origin, direction } => (
                 net_event::SET_PROJECTILE_ORIGIN,
-                SHOOTER_USE / 2,
+                if matches!(rpc, UseRpc::Fan { .. }) {
+                    FAN_USE
+                } else {
+                    SHOOTER_USE
+                } / 2,
                 vec![
                     Param::Vec3f(origin),
                     Param::Vec3f(direction),
@@ -1239,19 +1281,11 @@ fn use_events(
                 vec![Param::Vec3f(direction)],
             ),
         };
-        let mut payload = net_event::encode_params(&params);
-        payload.push(0x00);
-        events.push((
-            net_event::RECEIVE_ITEM_RPC_FROM_CLIENT,
-            vec![
-                Param::Int64(item),
-                Param::text(name),
-                Param::Int(i64::try_from(component).unwrap_or(0)),
-                Param::Int64(counter),
-                Param::text(payload),
-            ],
-        ));
+        let component = i64::try_from(component).unwrap_or(0);
+        let item = played.map_or(item, |played| played.item as i64);
+        events.push(item_rpc(item, name, component, &params));
     }
+    let path = played.map_or(path, |played| played.path.as_str());
     events.push((
         net_event::END_OR_QUEUE_INTERACTION,
         vec![Param::Int64(counter), Param::text(path)],
@@ -1260,8 +1294,8 @@ fn use_events(
 }
 
 /// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
-/// shooter's shot from [`SHOT_HEIGHT`], along its facing or towards `aim`, and a thrower's throw
-/// the same way; a summon's aim, its facing or the way to `aim` on the ground plane, at `aim` or
+/// shooter's or a fan's shot from [`SHOT_HEIGHT`], along its facing or towards `aim`, and a
+/// thrower's throw the same way; a summon's aim, its facing or the way to `aim` on the ground plane, at `aim` or
 /// [`AIM_AHEAD`] blocks ahead at its feet's height; none for another use.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
@@ -1276,6 +1310,10 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             direction: towards_aim,
         }),
         UseKind::Thrower(_) => Some(UseRpc::Throw {
+            direction: towards_aim,
+        }),
+        UseKind::Fan(_) => Some(UseRpc::Fan {
+            origin,
             direction: towards_aim,
         }),
         UseKind::Summon(_) => {
@@ -1516,7 +1554,7 @@ impl Puppet {
                 return self
                     .shared
                     .store
-                    .call_world(move |_, world| world.equip_prefab(session, &prefab))
+                    .call_world(move |store, world| world.equip_prefab(store, session, &prefab))
                     .await
                     .map_err(|_| "troved is shutting down".to_owned())?
                     .map(Some);
@@ -1564,30 +1602,47 @@ impl Puppet {
         Ok(None)
     }
 
-    /// `ability <path>`: the inputs of the ability `path` of its bar, aimed at `aim` or ahead
-    /// ([`use_rpc`]), facing where it does, through the game connection's routing ([`Routing`]);
-    /// its own frames read as its client reads them. A note of the interaction, or why it was
-    /// refused.
+    /// `ability <path>`: the inputs of the ability `path` of its bar, or of what that picker plays
+    /// on its weapon ([`Played`]), aimed at `aim` or ahead ([`use_rpc`]), facing where it does,
+    /// through the game connection's routing ([`Routing`]), each carried out before the next, as a
+    /// melee pick's end needs its begin's swings; its own frames read as its client reads them. A
+    /// note of the interaction, or why it was refused.
     async fn use_ability(
         &mut self,
         path: &str,
         aim: Option<[f32; 3]>,
         now: Instant,
     ) -> Result<String, String> {
-        let content = &self.shared.world_content;
+        let shared = Arc::clone(&self.shared);
+        let content = &shared.world_content;
+        let played = if content.abilities.picker(path).is_some() {
+            let (session, path) = (self.session, path.to_owned());
+            shared
+                .store
+                .call_world(move |_, host| host.picked_item(session, &path))
+                .await
+                .map_err(|_| "troved is shutting down".to_owned())?
+                .map(|(path, item, slot)| Played { path, item, slot })
+        } else {
+            None
+        };
         let walker = &self.pilot.walker;
+        let used = played.as_ref().map_or(path, |played| played.path.as_str());
         let rpc = content
             .abilities
-            .get(path)
+            .get(used)
             .and_then(|ability| use_rpc(&ability.kind, walker.position, walker.yaw, aim));
         self.routing
             .face(walker.yaw, self.keys, &content.objects, now);
-        let (counter, answers) =
-            self.routing
-                .use_ability(&self.bar, path, rpc, &content.objects, now)?;
+        let (counter, events) = self
+            .routing
+            .use_ability(&self.bar, path, played.as_ref(), rpc)?;
         // The others see the use as the routing shows it, not as one shown before.
         self.end_shown();
-        for answer in answers {
+        for (name, params) in events {
+            let Some(answer) = self.routing.route(&content.objects, now, name, &params) else {
+                continue;
+            };
             let own = self
                 .routing
                 .carry_out(&self.shared, self.session, answer, now)
@@ -2087,10 +2142,12 @@ mod tests {
         let objects = ObjectCatalog::default();
         let now = Instant::now();
         let mut inputs = |path: &str, rpc: UseRpc| -> Vec<AbilityInput> {
-            let (_, answers) = routing
-                .use_ability(&bar, path, Some(rpc), &objects, now)
-                .unwrap();
-            answers.into_iter().flat_map(|a| a.inputs).collect()
+            let (_, events) = routing.use_ability(&bar, path, None, Some(rpc)).unwrap();
+            events
+                .iter()
+                .filter_map(|(name, params)| routing.route(&objects, now, name, params))
+                .flat_map(|answer| answer.inputs)
+                .collect()
         };
         let (origin, direction) = ([1.0, 2.5, 3.0], [0.0, 0.0, 1.0]);
         let path = SHARDS.to_owned();
@@ -2150,20 +2207,47 @@ mod tests {
                 AbilityInput::End { counter: 3, path },
             ]
         );
-        let refused = routing.use_ability(&bar, "abilities/test/other", None, &objects, now);
+        let refused = routing.use_ability(&bar, "abilities/test/other", None, None);
         assert_eq!(
             refused.err().as_deref(),
             Some("the puppet's bar has no abilities/test/other")
         );
         routing.face(1.25, 0, &objects, now);
-        let (counter, _) = routing
-            .use_ability(&bar, BASIC, None, &objects, now)
-            .unwrap();
+        let (counter, events) = routing.use_ability(&bar, BASIC, None, None).unwrap();
         assert_eq!(counter, 4, "a refused use takes no counter");
+        for (name, params) in &events {
+            routing.route(&objects, now, name, params);
+        }
         assert_eq!(
             routing.actions.strikes(now + FIRST_SWING),
             [Strike::Swing { yaw: Some(1.25) }]
         );
+    }
+
+    /// A picker's use as a client sends it: the begin and `VerifySlot` name the picker, the RPC its
+    /// own item on the fan's component, the end what it plays.
+    #[test]
+    fn a_pickers_use_names_the_picker_then_what_it_plays() {
+        let played = Played {
+            path: "abilities/test/fan".to_owned(),
+            item: 7,
+            slot: 23,
+        };
+        let shot = UseRpc::Fan {
+            origin: [1.0, 2.5, 3.0],
+            direction: [0.0, 0.0, 1.0],
+        };
+        let events = use_events(4, 18, "abilities/test/picker", Some(&played), Some(shot));
+        let [begin, verify, shoot, end] = &events[..] else {
+            panic!("not four events");
+        };
+        assert_eq!(begin.1[2], Param::text("abilities/test/picker"));
+        assert_eq!(verify.1[0], Param::Int64(4));
+        assert_eq!(verify.1[1], Param::text(net_event::VERIFY_SLOT));
+        assert_eq!(verify.1[2], Param::Int(net_event::PICKER_COMPONENT));
+        assert_eq!(shoot.1[0], Param::Int64(7));
+        assert_eq!(shoot.1[2], Param::Int(net_event::FAN_COMPONENT));
+        assert_eq!(end.1[1], Param::text("abilities/test/fan"));
     }
 
     #[test]

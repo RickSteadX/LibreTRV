@@ -41,9 +41,9 @@ use trove_content::tables::{
 };
 
 use crate::class::ClassId;
-use crate::events::{Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::gear::GEAR_TYPES;
-use crate::inventory::{ContainerKind, Inventory, ItemData, class_slot};
+use crate::inventory::{ContainerKind, Inventory, Item, ItemData, class_slot};
 use crate::progress::Progress;
 use crate::registry::Registry;
 
@@ -916,22 +916,50 @@ impl Registry {
         gem_modifiers(stats, power_rank)
     }
 
-    /// The item type of `class`'s bound weapon in `inventory`.
-    fn weapon_type(
+    /// The item type of what `session`'s player binds at slot type `slot` in its class.
+    #[must_use]
+    pub fn bound_item_type(&self, session: SessionId, slot: i64) -> Option<i64> {
+        let player = self.player(session)?;
+        self.bound_type(player.class, &player.inventory, &player.unbound, slot)
+    }
+
+    /// The entity of what `session`'s player binds at slot type `slot` in its class.
+    #[must_use]
+    pub fn bound_item_id(&self, session: SessionId, slot: i64) -> Option<EntityId> {
+        let player = self.player(session)?;
+        let held = self.bound_piece(player.class, &player.inventory, &player.unbound, slot)?;
+        Some(held.id)
+    }
+
+    /// The item type of `class`'s piece bound at slot type `slot` in `inventory`.
+    fn bound_type(
         &self,
         class: ClassId,
         inventory: &Inventory,
         unbound: &BTreeSet<i64>,
+        slot: i64,
     ) -> Option<i64> {
-        if unbound.contains(&slot_type::WEAPON) {
-            return None;
-        }
-        let at = class_slot(self.class_block(class), slot_type::WEAPON)?;
-        let held = inventory.container(ContainerKind::Class)?.get(at)?;
+        let held = self.bound_piece(class, inventory, unbound, slot)?;
         self.content()
             .items
-            .get(&held.item.prefab)
+            .get(&held.prefab)
             .map(|def| def.item_type)
+    }
+
+    /// `class`'s piece bound at slot type `slot` in `inventory`.
+    fn bound_piece<'a>(
+        &self,
+        class: ClassId,
+        inventory: &'a Inventory,
+        unbound: &BTreeSet<i64>,
+        slot: i64,
+    ) -> Option<&'a Item> {
+        if unbound.contains(&slot) {
+            return None;
+        }
+        let at = class_slot(self.class_block(class), slot)?;
+        let held = inventory.container(ContainerKind::Class)?.get(at)?;
+        Some(&held.item)
     }
 
     /// The stats of a player joining with `base` and `bonuses` as its class `class`, at the levels
@@ -959,7 +987,7 @@ impl Registry {
         let armor = armor_modifiers(
             self.class_gear(class),
             &sheet,
-            self.weapon_type(class, inventory, &unbound),
+            self.bound_type(class, inventory, &unbound, slot_type::WEAPON),
         );
         sheet.set(Source::Armor, armor);
         sheet
@@ -1005,7 +1033,12 @@ impl Registry {
             ));
         }
         let gear = self.class_gear(player.class).cloned();
-        let weapon = self.weapon_type(player.class, &player.inventory, &player.unbound);
+        let weapon = self.bound_type(
+            player.class,
+            &player.inventory,
+            &player.unbound,
+            slot_type::WEAPON,
+        );
         let Ok(instance) = self.located_mut(session) else {
             return (StatChange::default(), None);
         };

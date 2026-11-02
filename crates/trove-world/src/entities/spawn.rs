@@ -7,7 +7,7 @@ use trove_content::tables::Prefab;
 
 use super::{Entities, Place, Spawned};
 use crate::ability_entities::sweep::Body;
-use crate::ability_entities::{Blast, EntitySpawn, Flight, InheritedStats, Minion, life_end};
+use crate::ability_entities::{Blast, EntitySpawn, Fall, Flight, InheritedStats, Minion, life_end};
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::content::whole_hits;
@@ -23,8 +23,9 @@ use crate::stats::STAT_COUNT;
 pub(crate) enum Birth<'a> {
     /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet
     /// and the players told of it. It reads the prefab's tags, 0x140, 0xAE with its gravity, 0xB2
-    /// and 0x142, never its team (which goes out with its birth alone), AI, sequences or body, nor
-    /// but for a fuse its health or stats.
+    /// and 0x142 and, with neither a flight nor a blast, a thrown one's gravity, never its team
+    /// (which goes out with its birth alone), AI, sequences or body, nor but for a fuse its health
+    /// or stats.
     Ability {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
@@ -188,6 +189,8 @@ impl Entities {
                     self.projectile.insert(id, flight);
                 } else if prefab.explosion.is_some() {
                     self.blast.insert(id, Blast { spent: false });
+                } else if spawn.velocity != [0.0; 3] {
+                    self.fall.insert(id, Fall::new(prefab, spawn));
                 }
                 if let Some(at) = life_end(prefab, born) {
                     self.lifetime.insert(id, at);

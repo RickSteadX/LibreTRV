@@ -105,7 +105,7 @@ fn mob() -> (MobSeed, MobView) {
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 20] {
+fn sizes(ents: &Entities) -> [usize; 22] {
     let Entities {
         spawned,
         place,
@@ -119,6 +119,8 @@ fn sizes(ents: &Entities) -> [usize; 20] {
         blast,
         lifetime,
         removal,
+        fall,
+        pulsed,
         stopped,
         told,
         body,
@@ -141,6 +143,8 @@ fn sizes(ents: &Entities) -> [usize; 20] {
         blast.len(),
         lifetime.len(),
         removal.len(),
+        fall.len(),
+        pulsed.len(),
         stopped.len(),
         told.len(),
         body.len(),
@@ -163,14 +167,17 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
         whole: true,
     };
     ability(&mut ents, &every, Some(stats));
-    // No birth gives a blast beside a projectile, where it stopped is what `flights` adds, a
-    // removal is a 0x220's, and the team, vitals, body, brain, minion, session, prop and follow
+    // No birth gives a blast or a fall beside a projectile, where it stopped and its last pulse
+    // are what `flights` adds, a removal is a 0x220's, and the team, vitals, body, brain, minion, session, prop and follow
     // state come from a mob's, a minion's, a player's, a prop's or an ally's birth.
     let (seed, view) = mob();
     ents.team.insert(ID, 1);
     ents.vitals.insert(ID, Vitals::full(1.0));
     ents.blast.insert(ID, Blast { spent: true });
     ents.removal.insert(ID, Instant::now());
+    let thrown = EntitySpawn::new("abilities/test/thrown", [0.0; 3], ID);
+    ents.fall.insert(ID, Fall::new(&every, &thrown));
+    ents.pulsed.insert(ID, Instant::now());
     ents.stopped.insert(ID, [4.0, 5.0, 6.0]);
     ents.body.insert(ID, Body::MOB);
     ents.brain
@@ -185,7 +192,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     };
     ents.prop.insert(ID, prop);
     ents.ally.insert(ID, follow());
-    assert_eq!(sizes(&ents), [1; 20]);
+    assert_eq!(sizes(&ents), [1; 22]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -195,7 +202,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             held: true,
         })
     );
-    assert_eq!(sizes(&ents), [0; 20]);
+    assert_eq!(sizes(&ents), [0; 22]);
     assert_eq!(ents.despawn(ID), None);
     // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
     // nothing.
@@ -208,9 +215,9 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             born,
         },
     );
-    assert_ne!(sizes(&ents), [0; 20]);
+    assert_ne!(sizes(&ents), [0; 22]);
     assert_eq!(ents.despawn(ID), None);
-    assert_eq!(sizes(&ents), [0; 20]);
+    assert_eq!(sizes(&ents), [0; 22]);
 }
 
 #[test]
@@ -261,7 +268,9 @@ fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_tak
         },
     );
     // Its place, team and follow state alone: neither cast, hit, holding effects nor thinking.
-    let ally = [0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let ally = [
+        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    ];
     assert_eq!(sizes(&ents), ally);
     assert_eq!((ents.place[&ID].at, ents.team[&ID]), (at, 3));
 }

@@ -259,10 +259,10 @@ impl Sim {
         events
     }
 
-    /// The 0x162 of the new minion `id` of `prefab` (module docs): the oldest others that match,
+    /// The 0x162 of the new entity `id` of `prefab` (module docs): the oldest others that match,
     /// born first and then by id, each told gone, until fewer than its cap stand within its
     /// radius.
-    fn cap(&mut self, id: EntityId, prefab: &Prefab) -> Vec<Outgoing> {
+    pub(super) fn cap(&mut self, id: EntityId, prefab: &Prefab) -> Vec<Outgoing> {
         let ents = &self.ents;
         let (Some(cap), Some(at)) = (&prefab.area_cap, ents.place.get(&id).map(|place| place.at))
         else {
@@ -297,7 +297,7 @@ impl Sim {
             .collect();
         let mut events = Vec::new();
         for other in oldest {
-            debug!(entity = %other, "a minion over its cap; removed");
+            debug!(entity = %other, "an entity over its cap; removed");
             events.extend(self.despawn(other));
         }
         events

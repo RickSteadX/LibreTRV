@@ -22,6 +22,12 @@
 //! [`WorldEvent::AllyMoved`] to every player present. Allies never fight or get hit: they follow
 //! and give their stats (the owner, 2026-10-30).
 //!
+//! A familiar is a follower of the same kind beside any ally (design D9), from a 0x9A on its
+//! player's bar (FACT `FUN_140753be0`), which [`crate::Registry::wear`] names: it comes at the tick
+//! after that, its 0.04 s fitting the official 0.1 s (OBSERVED 4 of 4), and goes at the tick after
+//! its slot type is hidden by a held 0x298, back at the tick after that ends (INFERRED: the exe's
+//! hide flags remove no NPC in what was read, xreads X5; the 200 s fit).
+//!
 //! An ally lives on its instance's component stores (`entities.rs`, the ally birth): its place,
 //! where its leg began and its facing; its team, its NPC prefab's, else the players' 1; and its
 //! follow state (`Follow`), its NPC prefab and its leg's velocity, start and pace, from which it is
@@ -141,7 +147,84 @@ fn ground(at: [f32; 3], drop: f32, terrain: &impl Terrain) -> Option<f32> {
         .map(|y| (y + 1) as f32)
 }
 
+/// A player's familiar (module docs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Familiar {
+    /// The slot type and the NPC prefab its worn bar asks for.
+    pub(crate) wanted: Option<(i64, String)>,
+    /// The one that stands, of what NPC prefab.
+    pub(crate) standing: Option<(EntityId, String)>,
+}
+
+impl crate::instance::Player {
+    /// The followers it has: its ally, then its familiar.
+    pub(crate) fn followers(&self) -> impl Iterator<Item = EntityId> + use<> {
+        let familiar = self.familiar.standing.as_ref().map(|(id, _)| *id);
+        self.ally.into_iter().chain(familiar)
+    }
+}
+
 impl Sim {
+    /// A follower `id` of `npc`'s NPC prefab comes beside the player `owner` standing at
+    /// `standing`, at `now`.
+    fn follower_born(
+        &mut self,
+        (id, npc): (EntityId, String),
+        owner: EntityId,
+        standing: [f32; 3],
+        now: Instant,
+    ) -> WorldEvent {
+        let at = beside(standing, self.content.data.tuning().allies.beside);
+        let view = AllyView {
+            ally: id,
+            owner,
+            npc: npc.clone(),
+            position: at,
+            velocity: [0.0; 3],
+            yaw: 0.0,
+        };
+        let prefab = self.content.prefabs.get(&npc);
+        let follow = Follow {
+            npc,
+            velocity: [0.0; 3],
+            since: now,
+            pace: SPAWN_PACE,
+        };
+        self.ents.spawn(id, Birth::Ally { prefab, at, follow });
+        WorldEvent::AllySpawned(view)
+    }
+
+    /// Each player's familiar in line with what its bar asks and its hides at `now` (module docs),
+    /// in session order.
+    fn keep_familiars(&mut self, now: Instant) -> Vec<WorldEvent> {
+        let mut events = Vec::new();
+        let asked: Vec<_> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.familiar.wanted.is_some() || p.familiar.standing.is_some())
+            .map(|(session, p)| (*session, p.entity, p.familiar.wanted.clone()))
+            .collect();
+        for (session, owner, wanted) in asked {
+            let wanted = wanted
+                .filter(|(slot, _)| self.hide_mask(owner, *slot) == 0)
+                .map(|(_, npc)| npc);
+            let Some(player) = self.players.get_mut(&session) else {
+                continue;
+            };
+            let stands = player.familiar.standing.as_ref().map(|(_, npc)| npc);
+            if stands == wanted.as_ref() {
+                continue;
+            }
+            let standing = player.position.to_array();
+            let old = player.familiar.standing.take();
+            let new = wanted.map(|npc| (self.ids.next(), npc));
+            player.familiar.standing.clone_from(&new);
+            events.extend(old.and_then(|(old, _)| self.ally_gone(old, Some(now))));
+            events.extend(new.map(|new| self.follower_born(new, owner, standing, now)));
+        }
+        events
+    }
+
     /// `session`'s ally becomes `ally` (`None`: none), its id drawn by the caller, at `now`: the
     /// old one's [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`] beside
     /// its player.
@@ -158,26 +241,7 @@ impl Sim {
         let old = std::mem::replace(&mut player.ally, ally.as_ref().map(|(id, _)| *id));
         let gone = old.and_then(|old| self.ally_gone(old, Some(now)));
         let mut events: Vec<WorldEvent> = gone.into_iter().collect();
-        if let Some((id, npc)) = ally {
-            let at = beside(standing, self.content.data.tuning().allies.beside);
-            let view = AllyView {
-                ally: id,
-                owner,
-                npc: npc.clone(),
-                position: at,
-                velocity: [0.0; 3],
-                yaw: 0.0,
-            };
-            let prefab = self.content.prefabs.get(&npc);
-            let follow = Follow {
-                npc,
-                velocity: [0.0; 3],
-                since: now,
-                pace: SPAWN_PACE,
-            };
-            self.ents.spawn(id, Birth::Ally { prefab, at, follow });
-            events.push(WorldEvent::AllySpawned(view));
-        }
+        events.extend(ally.map(|ally| self.follower_born(ally, owner, standing, now)));
         events
     }
 
@@ -198,16 +262,17 @@ impl Sim {
         Some(WorldEvent::AllyGone { ally: id, position })
     }
 
-    /// Each ally follows its player at `now` over `terrain` (module docs), in its player's session
-    /// order; what changed goes to every player present.
+    /// Each follower follows its player at `now` over `terrain` (module docs), in its player's
+    /// session order, its familiar brought in line first; what changed goes to every player present.
     pub(crate) fn follow_allies(&mut self, terrain: &impl Terrain, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().allies;
         let walk = walk_speed(&self.content.data);
-        let mut changed = Vec::new();
-        for player in self.players.values() {
-            let Some(id) = player.ally else {
-                continue;
-            };
+        let mut changed = self.keep_familiars(now);
+        let followers = self.players.values().flat_map(|player| {
+            let each = player.followers();
+            each.map(move |id| (player, id))
+        });
+        for (player, id) in followers {
             let (Some(follow), Some(place)) =
                 (self.ents.ally.get_mut(&id), self.ents.place.get_mut(&id))
             else {
@@ -275,11 +340,15 @@ impl Sim {
     /// The ally of `session`'s player as it is at `now`, if it has one.
     pub(crate) fn ally_of(&self, session: SessionId, now: Instant) -> Option<AllyView> {
         let player = self.players.get(&session)?;
-        let id = player.ally?;
+        self.follower_view(player.entity, player.ally?, now)
+    }
+
+    /// The follower `id` of the player `owner` as it is at `now`.
+    fn follower_view(&self, owner: EntityId, id: EntityId, now: Instant) -> Option<AllyView> {
         let (follow, place) = (self.ents.ally.get(&id)?, self.ents.place.get(&id)?);
         Some(AllyView {
             ally: id,
-            owner: player.entity,
+            owner,
             npc: follow.npc.clone(),
             position: follow.at(place.at, now),
             velocity: follow.velocity,
@@ -287,11 +356,15 @@ impl Sim {
         })
     }
 
-    /// Every ally as `to` is shown it at `now`, in its player's session order: its spawn where it
-    /// is, then for one on its way its leg from there, its pace changed from [`SPAWN_PACE`].
+    /// Every follower as `to` is shown it at `now`, in its player's session order: its spawn where
+    /// it is, then for one on its way its leg from there, its pace changed from [`SPAWN_PACE`].
     pub(crate) fn show_allies(&self, to: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut shown = Vec::new();
-        for view in self.players.keys().filter_map(|&s| self.ally_of(s, now)) {
+        let views = self.players.values().flat_map(|player| {
+            let (owner, each) = (player.entity, player.followers());
+            each.filter_map(move |id| self.follower_view(owner, id, now))
+        });
+        for view in views {
             let on_its_way = self.ents.ally.get(&view.ally).filter(|f| f.moving());
             let leg = on_its_way.map(|follow| WorldEvent::AllyMoved {
                 ally: view.ally,

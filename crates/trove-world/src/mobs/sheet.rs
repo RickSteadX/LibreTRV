@@ -363,6 +363,7 @@ mod tests {
             provoked,
             amount: 1.0,
             critical: false,
+            text: 1,
             yaw: 0.0,
             stopped: None,
             form: crate::combat::HitForm::Direct,

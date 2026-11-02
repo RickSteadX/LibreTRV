@@ -180,6 +180,7 @@ fn spawner(path: &str) -> Prefab {
             rank: 0,
             place: "Basic".to_owned(),
             random: None,
+            ring: None,
             prefabs: vec![prefab_key("abilities/test/blast")],
             stats: vec![1],
             field_14: Vec::new(),
@@ -1579,7 +1580,7 @@ fn a_players_death_ends_its_effects_with_their_removals() {
         )
         .outcome(),
     );
-    // The second player's lethal hit in a PvP hub at 50 ms.
+    // The second player's lethal hits in a PvP hub at 50 ms, a save and a death.
     let admin = Actor::Admin { uid: 1000, pid: 1 };
     rig.registry
         .set_pvp(&mut rig.store, admin, rig.world, true, None)
@@ -1589,9 +1590,11 @@ fn a_players_death_ends_its_effects_with_their_removals() {
         ..DamageInfo::DEFAULT
     };
     let now = rig.at(50);
-    rig.registry
-        .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
-        .unwrap();
+    for _ in 0..2 {
+        rig.registry
+            .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
+            .unwrap();
+    }
     let ended = rig.tick_effects(80);
     for session in [1, 2] {
         let told = to(&ended, session);
@@ -2035,6 +2038,7 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
         },
         on_dealt: false,
         on_death: false,
+        on_saved: false,
         dealt_tag: String::new(),
         on_healed: false,
         health_share: 0.0,
@@ -2046,6 +2050,54 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
     };
     hears(&mut trigger);
     prefab(path, 0x12C, base(NEVER), EffectDetail::Trigger(trigger))
+}
+
+/// A server-only kind is told when its prefab also holds what the players see, a particle effect
+/// here, and not otherwise (Boomeranger step A8b).
+#[test]
+fn a_server_only_effect_is_told_by_its_prefabs_shape() {
+    const SILENT: &str = "abilities/test/silent";
+    const SHOWN: &str = "abilities/test/shown";
+    let mut shown = trigger(SHOWN, SILENT, |_| {});
+    shown.components.push(0x2C);
+    let mut rig = Rig::new([trigger(SILENT, SHOWN, |_| {}), shown]);
+    let alice = rig.join(1);
+    let silent = rig.apply(alice, alice, None, SILENT, Via::Applier, 0);
+    assert!(adds_at(0, &silent.events).is_empty());
+    let told = rig.apply(alice, alice, None, SHOWN, Via::Applier, 0);
+    assert_eq!(adds_at(0, &told.events).len(), 1, "{told:?}");
+}
+
+#[test]
+fn a_death_save_fires_its_holders_triggers_at_the_next_tick() {
+    const ON_SAVE: &str = "abilities/test/save_trigger";
+    const MARK: &str = "abilities/test/save_mark";
+    let mut rig = Rig::new([
+        trigger(ON_SAVE, MARK, |saved| saved.on_saved = true),
+        bare(MARK, 0.2),
+    ]);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.apply(alice, alice, None, ON_SAVE, Via::Applier, 0);
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    rig.registry
+        .set_pvp(&mut rig.store, admin, rig.world, true, None)
+        .unwrap();
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let now = rig.at(10);
+    rig.registry
+        .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
+        .unwrap();
+    let next = rig.at(40);
+    let events = rig.registry.tick(next);
+    assert!(
+        adds_at(40, &events)
+            .iter()
+            .any(|add| add.2 == prefab_key(MARK))
+    );
 }
 
 #[test]

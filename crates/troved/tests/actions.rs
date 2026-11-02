@@ -673,9 +673,10 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
         .unwrap();
     assert!(pvp.world.pvp);
 
-    // A's class abilities hit B, who stands beside it at the spawn, until B dies: B's client
-    // is told OnDeathSave before the killing hit's SetHealthLocal (0), then the dying effects,
-    // its death screen and OnPlayerDeath.
+    // A's class abilities hit B, who stands beside it at the spawn, until B dies. A lethal hit
+    // first leaves it at 1: 0, then 1, then OnDeathSave. Only the next shows 0 alone, with no
+    // OnDeathSave, then the dying effects, its death screen and OnPlayerDeath.
+    let mut saved = false;
     let mut died = None;
     for counter in 1..=12 {
         a.world
@@ -690,13 +691,21 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
                 None,
             ))
             .await;
-        let hit = events_until(&mut b.world, "SetHealthLocal").await;
-        if hit.iter().any(|(_, name, _)| name == "OnDeathSave") {
-            assert_eq!(hit.last().unwrap().2, [Param::Int64(0)]);
+        let hit = events_until(&mut b.world, "CancelFishing").await;
+        let healths: Vec<&[Param]> = hit
+            .iter()
+            .filter(|(_, name, _)| name == "SetHealthLocal")
+            .map(|(_, _, params)| &params[..])
+            .collect();
+        if healths == [[Param::Int64(0)], [Param::Int64(1)]] {
+            assert_eq!(events_until(&mut b.world, "OnDeathSave").await.len(), 1);
+            saved = true;
+        } else if healths == [[Param::Int64(0)]] {
             died = Some(Instant::now());
             break;
         }
     }
+    assert!(saved, "B died unsaved");
     let died = died.expect("B still lives after twelve abilities");
     let death: Vec<String> = events_until(&mut b.world, "OnPlayerDeath")
         .await

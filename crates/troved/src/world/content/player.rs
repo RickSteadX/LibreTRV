@@ -78,6 +78,8 @@ pub struct PlayerProfile {
     /// The class abilities its socketed gems swap, by prefab key, each to the item that takes its
     /// bar slot (`super::PlayerBuilder::layout`, docs/abilities-plan.md step 11).
     pub swaps: BTreeMap<String, super::Equippable>,
+    /// What its pickers play, by prefab key ([`trove_content::tables::Picker`]): a slot's 0x144.
+    pub picks: BTreeMap<String, super::Pick>,
     /// Its cornerstones as its 0x96 shows them: those standing in its world, and its slots.
     pub cornerstones: HeldCornerstones,
     /// The launcher its conveyance puts on its bar while it rides it, at the slot type the
@@ -132,6 +134,7 @@ impl PlayerProfile {
             crafting: Crafting::default(),
             privilege: 0,
             swaps: BTreeMap::new(),
+            picks: BTreeMap::new(),
             cornerstones: HeldCornerstones::default(),
             launcher: None,
             boat: EffectMappings::default(),
@@ -142,6 +145,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_swaps(mut self, swaps: BTreeMap<String, super::Equippable>) -> Self {
         self.swaps = swaps;
+        self
+    }
+
+    /// This profile with `picks` (see [`PlayerProfile::picks`]).
+    #[must_use]
+    pub fn with_picks(mut self, picks: BTreeMap<String, super::Pick>) -> Self {
+        self.picks = picks;
         self
     }
 

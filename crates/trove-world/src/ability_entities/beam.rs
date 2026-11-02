@@ -1,0 +1,105 @@
+//! What a spawn throws and what hits about it: on the install's data, a third swing's cyclone.
+//!
+//! A spawn with a velocity and neither a flight nor a blast falls under its 0x2E f3 in closed form
+//! from where it was born, as the client flies it from the same two values, and rests at the first
+//! block it enters (ours; the wire tells no landing).
+//!
+//! A 0x244 pulses at the entity's place, falling or not, at its first tick (FACT `FUN_140611760`
+//! sets its last pulse a period back) and then at each tick a period on from its last pulse, so
+//! the ticks add drift (FACT `FUN_1406110b0`; OBSERVED 15 hits +0.04, +0.57 and +1.09 s after their
+//! spawns, on a 0.5 s period). Each pulse lands its hit on every hostile in its shape as its age
+//! scales it ([`trove_content::tables::Beam::shape_at`]), again and again, with no once-only set.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use trove_content::tables::Prefab;
+
+use super::{EntitySpawn, finder, sweep};
+use crate::events::{EntityId, Outgoing};
+use crate::instance::Sim;
+use crate::motion::Blocks;
+
+/// A thrown entity's fall (module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fall {
+    from: [f32; 3],
+    velocity: [f32; 3],
+    gravity: f32,
+}
+
+impl Fall {
+    /// The fall of `spawn` of `prefab`, under its 0x2E f3, or none without a transform (ours, as a
+    /// flight's).
+    pub(crate) fn new(prefab: &Prefab, spawn: &EntitySpawn) -> Self {
+        Self {
+            from: spawn.position,
+            velocity: spawn.velocity,
+            gravity: prefab.gravity.filter(|g| g.is_finite()).unwrap_or(0.0),
+        }
+    }
+
+    /// Where it is `t` seconds after its birth, in the air.
+    fn at(&self, t: f32) -> [f32; 3] {
+        let [x, y, z] = self.from;
+        let [vx, vy, vz] = self.velocity;
+        [
+            x + vx * t,
+            y + vy * t + 0.5 * self.gravity * t * t,
+            z + vz * t,
+        ]
+    }
+}
+
+impl Sim {
+    /// The entity `id`'s fall as far as `now`, over `blocks` (module docs); nothing once it rests.
+    pub(super) fn fall(&mut self, blocks: &Blocks, id: EntityId, now: Instant) {
+        let ents = &mut self.ents;
+        let (Some(fall), Some(spawned), Some(place)) = (
+            ents.fall.get(&id),
+            ents.spawned.get(&id),
+            ents.place.get_mut(&id),
+        ) else {
+            return;
+        };
+        let t = now.saturating_duration_since(spawned.born).as_secs_f32();
+        let next = fall.at(t);
+        match sweep::first_block(place.at, next, blocks) {
+            Some((rest, _)) => {
+                place.at = rest;
+                ents.fall.remove(&id);
+            }
+            None => place.at = next,
+        }
+    }
+
+    /// The entity `id`'s 0x244 at `now`, over `blocks` (module docs): what a pulse due tells.
+    pub(super) fn beam(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let ents = &self.ents;
+        let (Some(spawned), Some(&caster)) = (ents.spawned.get(&id), ents.owner.get(&id)) else {
+            return Vec::new();
+        };
+        let Some(beam) = content
+            .prefabs
+            .get(&spawned.prefab)
+            .and_then(|prefab| prefab.beam.as_ref())
+        else {
+            return Vec::new();
+        };
+        let since = |at: Instant| now.saturating_duration_since(at).as_secs_f32();
+        if ents
+            .pulsed
+            .get(&id)
+            .is_some_and(|&last| since(last) < beam.period)
+        {
+            return Vec::new();
+        }
+        let Some(shape) = beam.shape_at(since(spawned.born)) else {
+            return Vec::new();
+        };
+        self.ents.pulsed.insert(id, now);
+        let targets = finder::hostile_in(self, id, shape, now);
+        self.hit_targets(blocks, (id, caster, None), (&targets, &beam.hit), now, 0)
+    }
+}

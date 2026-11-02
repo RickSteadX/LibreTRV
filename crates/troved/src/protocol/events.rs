@@ -555,8 +555,8 @@ pub fn mastery_level_up(player: u64, level: u32) -> RawMessage {
     )
 }
 
-/// `OnDeathSave {0: own, 1: (), 4: 1}`: the first message of a player's death, to its own client
-/// (the PS4 stub's death capture, INFERRED for PC; docs/research/ps4-stub.md section 4).
+/// `OnDeathSave {0: own, 1: (), 4: 1}`: a lethal hit left the player at 1, to its own client
+/// (OBSERVED 7 of 7 with survival, 0 with a real death; the PS4 stub's lead does not hold on PC).
 #[must_use]
 pub fn on_death_save(own: u64) -> RawMessage {
     action_event(own, net_event::ON_DEATH_SAVE, &[], HEALTH_COMPONENT_ID)
@@ -592,40 +592,31 @@ pub fn on_player_resurrect(player: u64) -> RawMessage {
 /// and 4.2; the chloromancer golden of 2026-10-31).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CombatText {
-    /// 1: a hit.
-    Hit,
+    /// A hit's kind, its `DamageParameters` f22 (INFERRED; OBSERVED it fits every kind seen: 1 a
+    /// bullet's, 2 an explosion's, 0 a cyclone's, 4 a minion's and a plant's).
+    Hit(i64),
     /// 3, on about a fifth of the hits: a critical hit (INFERRED).
     Critical,
     /// 5: a heal (72 of 72).
     Heal,
-    /// 4: a hit of the player's minion or of its effect (24 of 24 plant bullets, 28 of the lasher's
-    /// 32 lashes, whose other 4 were 3: taken for critical, INFERRED).
-    Minion,
 }
 
 impl CombatText {
-    /// A hit's, critical or not.
+    /// A hit's of the kind `kind`, critical or not.
     #[must_use]
-    pub fn hit(critical: bool) -> Self {
-        if critical { Self::Critical } else { Self::Hit }
-    }
-
-    /// A minion's hit's, critical or not.
-    #[must_use]
-    pub fn minion(critical: bool) -> Self {
+    pub fn hit(kind: i64, critical: bool) -> Self {
         if critical {
             Self::Critical
         } else {
-            Self::Minion
+            Self::Hit(kind)
         }
     }
 
     fn wire(self) -> i64 {
         match self {
-            Self::Hit => 1,
+            Self::Hit(kind) => kind,
             Self::Critical => 3,
             Self::Heal => 5,
-            Self::Minion => 4,
         }
     }
 }

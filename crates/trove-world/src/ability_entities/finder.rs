@@ -14,17 +14,20 @@
 //!
 //! | Part | What troved does | Basis |
 //! |---|---|---|
-//! | source | [`CHUNK`]: the live mobs, the players alive and done loading, and for a player's chain the dungeon chests alive, never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); any other source finds none | FACT the source class; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, and nothing for another source |
-//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the dungeon chests alive), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the dungeon chests alive; a mob caster's: the players and their minions); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
+//! | source | [`CHUNK`]: the live mobs, the players alive and done loading, and for a player's chain the dungeon chests alive, never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), but for [`IS_OWNER`] the caster's owner, whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); any other source finds none | FACT the source class; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, and nothing for another source |
+//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the dungeon chests alive), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the dungeon chests alive; a mob caster's: the players and their minions), [`IS_OWNER`] the caster's owner, or the caster without one (FACT `FUN_1406c29c0`); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
 //! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order, the players in session order, then the chests by id | FACT the class names; ours the order |
 //! | count | f0; every candidate for f0 below 0 | FACT f0 (+0x68), the plan's rule for a negative one |
+//!
+//! `hostile_in` is the same search for a 0x108 without a finder, its own shape's hostiles (FACT
+//! `FUN_1405fc160`, `FUN_1406c2360`), and for a 0x244's pulse.
 //!
 //! No position goes to a log.
 
 use std::time::Instant;
 
 use tracing::debug;
-use trove_content::tables::Finder;
+use trove_content::tables::{Finder, MeleeShape};
 
 use super::Target;
 use crate::combat::{Dice, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
@@ -50,6 +53,9 @@ pub const HURTABLE: &str = "Hurtable";
 /// The filter class of the candidates on the caster's side (FACT, the install: the knight's;
 /// INFERRED its meaning).
 pub const FRIENDLY: &str = "Friendly";
+
+/// The filter class of the caster's owner (FACT `FUN_1406c29c0`; the install: a boomerang's catch).
+pub const IS_OWNER: &str = "IsOwner";
 
 /// The sort class that shuffles the candidates (FACT, the install: The Big Chill's).
 pub const RANDOM: &str = "Random";
@@ -92,26 +98,55 @@ fn candidates(sim: &Sim, caster: EntityId, finder: &Finder, now: Instant) -> Vec
         return Vec::new();
     };
     let yaw = sim.yaw(caster).unwrap_or(0.0);
+    let classes: Vec<&str> = finder.filters().collect();
+    let owner = sim.ents.owner.get(&caster).copied().unwrap_or(caster);
+    let mut targets = sim.targets(caster, now);
+    if classes.contains(&IS_OWNER) && targets.iter().all(|target| target.entity != owner) {
+        targets.extend(sim.own_target(owner, now));
+    }
+    targets
+        .into_iter()
+        .filter(|target| meets(shape, at, yaw, target))
+        .filter(|target| classes.iter().all(|class| passes(class, target, owner)))
+        .map(|target| target.entity)
+        .collect()
+}
+
+/// The entities hostile to `holder` that `shape` about it meets at `now` (module docs); none for a
+/// holder the instance does not hold.
+pub(crate) fn hostile_in(
+    sim: &Sim,
+    holder: EntityId,
+    shape: MeleeShape,
+    now: Instant,
+) -> Vec<Target> {
+    let Some(at) = sim.at(holder, now) else {
+        return Vec::new();
+    };
+    let yaw = sim.yaw(holder).unwrap_or(0.0);
+    sim.targets(holder, now)
+        .into_iter()
+        .filter(|target| target.hostile && meets(shape, at, yaw, target))
+        .collect()
+}
+
+/// Whether `target`'s body meets `shape` about feet at `at`, facing `yaw` (module docs).
+fn meets(shape: MeleeShape, at: [f32; 3], yaw: f32, target: &Target) -> bool {
     let reach = MeleeReach {
         shape,
         on_bone: false,
         sweep: None,
     };
-    let classes: Vec<&str> = finder.filters().collect();
-    sim.targets(caster, now)
-        .into_iter()
-        .filter(|target| reach.reaches(at, Some(yaw), target.feet, TARGET_RADIUS, MOB_HEIGHT))
-        .filter(|target| classes.iter().all(|class| passes(class, target)))
-        .map(|target| target.entity)
-        .collect()
+    reach.reaches(at, Some(yaw), target.feet, TARGET_RADIUS, MOB_HEIGHT)
 }
 
 /// Whether `target` passes the filter class `class` (module docs).
-fn passes(class: &str, target: &Target) -> bool {
+fn passes(class: &str, target: &Target, owner: EntityId) -> bool {
     match class {
         // Ours: troved keeps no target its foe cannot hurt, so what is hostile is hurtable.
         HOSTILE | HURTABLE => target.hostile,
         FRIENDLY => !target.hostile,
+        IS_OWNER => target.entity == owner,
         // A set with no class of its own passes all.
         SET_ALL => true,
         other => {

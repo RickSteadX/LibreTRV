@@ -11,7 +11,7 @@ use trove_content::Install;
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots, GemSlots,
     GemTiers, ItemCatalog, LanguageTable, MasteryTable, PowerRankTable, Prefabs, Professions,
-    RecipeBook, StationBook, ThrowPoints,
+    RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -77,6 +77,9 @@ pub struct WorldContent {
     /// When the animations a 0x2BA plays on a creature of [`WorldContent::prefabs`] reach its text
     /// keys ([`CreatureKeys`]); empty unless read, when a played animation fires no key.
     pub keys: CreatureKeys,
+    /// The text keys a player's shooters play ([`ShotKeys`]); empty unless read, when a shot fires
+    /// no key.
+    pub shot_keys: ShotKeys,
     /// The mobs, biomes and tiers of the data files ([`crate::data`]): the built-in ones.
     pub data: Arc<crate::data::Data>,
     /// Every recipe the client loads ([`RecipeBook`]); empty unless read or given.
@@ -115,6 +118,7 @@ impl WorldContent {
             throw_points: ThrowPoints::default(),
             shots: CreatureShots::default(),
             keys: CreatureKeys::default(),
+            shot_keys: ShotKeys::default(),
             data: Arc::clone(crate::data::Data::builtin()),
             recipes: RecipeBook::default(),
             stations: StationBook::default(),
@@ -289,6 +293,7 @@ impl WorldContent {
         let claims = Claims::load(install)?;
         let shots = CreatureShots::load(install, &prefabs);
         let keys = CreatureKeys::load(install, &prefabs);
+        let shot_keys = ShotKeys::load(install, &abilities);
         tracing::info!(
             palette = blocks.palette_len(),
             blocks = blocks.len(),
@@ -328,6 +333,7 @@ impl WorldContent {
             throw_points,
             shots,
             keys,
+            shot_keys,
             data,
             recipes,
             stations,

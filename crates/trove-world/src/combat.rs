@@ -9,7 +9,9 @@
 //! victim's stats. A mob's swing costs a player `mob_hit_share` of its maximum, and a hurt player
 //! gets `regen_share` back every `regen_period`.
 //!
-//! A hit that would leave a player below 1 kills it ([`crate::WorldEvent::PlayerDied`] after its
+//! A hit that would leave a player below 1 leaves it at 1 when the death save allows it, every
+//! player alike: at least half of its most before the hit, or 10 s since its last save (FACT
+//! `FUN_1408c2750`). Else it kills it ([`crate::WorldEvent::PlayerDied`] after its
 //! [`crate::WorldEvent::PlayerHurt`]). A dead player is out of the fight: nothing sees, hits or
 //! heals it, and it strikes nothing. `respawn_delay` later it may respawn
 //! ([`crate::WorldEvent::RespawnAllowed`], to it alone), and [`crate::Registry::respawn`] brings it

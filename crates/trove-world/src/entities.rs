@@ -19,7 +19,8 @@
 //!   CanApply reads; `holder`: it holds effects, a mob, a player or an ability entity with 0x140;
 //! - `projectile`, 0xAE and 0x2E f3: its flight; `blast`, 0xB2: whether it has hit, only when it
 //!   has no projectile; `lifetime`, 0x142 f0: when it goes; `removal`: when a 0x220 has it go
-//!   ([`crate::effects`]);
+//!   ([`crate::effects`]); `fall`, 0x2E f1 and f3: what was thrown with no flight of its own, until
+//!   it rests; `pulsed`, 0x244: its last pulse ([`crate::ability_entities`]);
 //! - `stopped`: where it rests once stopped; `told`: who was told of its birth;
 //! - `body`, 0x0A f4 (the capsule), f11 and f12: what a sweep can touch of it, a mob's from its
 //!   seed, a player's [`Body::PLAYER`], a prop's from its prefab's capsule;
@@ -47,7 +48,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::ability_entities::sweep::Body;
-use crate::ability_entities::{Blast, Flight, Minion};
+use crate::ability_entities::{Blast, Fall, Flight, Minion};
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::dungeon_runs::RunProp;
@@ -74,6 +75,8 @@ pub(crate) struct Entities {
     pub(crate) blast: BTreeMap<EntityId, Blast>,
     pub(crate) lifetime: BTreeMap<EntityId, Instant>,
     pub(crate) removal: BTreeMap<EntityId, Instant>,
+    pub(crate) fall: BTreeMap<EntityId, Fall>,
+    pub(crate) pulsed: BTreeMap<EntityId, Instant>,
     pub(crate) stopped: BTreeMap<EntityId, [f32; 3]>,
     pub(crate) told: BTreeMap<EntityId, Vec<SessionId>>,
     pub(crate) body: BTreeMap<EntityId, Body>,
@@ -130,6 +133,8 @@ impl Entities {
             blast,
             lifetime,
             removal,
+            fall,
+            pulsed,
             stopped,
             told,
             body,
@@ -153,6 +158,8 @@ impl Entities {
         blast.remove(&id);
         lifetime.remove(&id);
         removal.remove(&id);
+        fall.remove(&id);
+        pulsed.remove(&id);
         body.remove(&id);
         brain.remove(&id);
         minion.remove(&id);

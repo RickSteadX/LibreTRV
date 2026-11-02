@@ -66,8 +66,8 @@ pub use self::atlas::{
 pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
     CollectionKind, EMBLEM_KIND, Equippable, MASTERY, MOTION_MODE, NONE_BY_DEFAULT, OWN_COMPONENTS,
-    OWNED_KINDS, PLAYER_BOUNDS, PLAYER_GRAVITY, PlayerBuilder, PlayerBuilderError, START_LEVEL,
-    STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK,
+    OWNED_KINDS, PLAYER_BOUNDS, PLAYER_GRAVITY, Pick, PlayerBuilder, PlayerBuilderError,
+    START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};

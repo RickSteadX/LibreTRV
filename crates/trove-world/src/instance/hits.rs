@@ -18,10 +18,11 @@
 //! death's ([`Sim::minion_hurt`]).
 //!
 //! A mob lives while its health is above 0, and every player present is told of each landing on
-//! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 kills it, or
-//! with the instance's deaths switch off (`Instance::set_deaths`) knocks it out, whole again.
-//! [`Sim::wound`] is the only maker of either, and every player is told, player by player, of the
-//! hurt and what followed it. A hurt starts the player's regeneration `combat.regen_period_ms` on,
+//! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 is first
+//! offered the death save, which leaves it at 1 ([`Sim::wound`]); else it kills it, or with the
+//! instance's deaths switch off (`Instance::set_deaths`) knocks it out, whole again. `wound` is the
+//! only maker of any of these, and every player is told, player by player, of the hurt and what
+//! followed it. A hurt starts the player's regeneration `combat.regen_period_ms` on,
 //! unless one is due sooner.
 //!
 //! A dealer is on one of two paths ([`HitPath`]). On the engine's, damage type 4 takes the dealer's
@@ -45,7 +46,7 @@
 //! triggers hear each heal, and the dealer's each landing that took health ([`Heard`]).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{DamageInfo, HealingParameters};
@@ -173,8 +174,13 @@ impl Landed {
 
 /// The least health a mob lives at: anything above 0 ([`Vitals::lower`]).
 const MOB_LEAST: f64 = 0.0;
-/// The least health a player lives at: a hit that leaves it below 1 kills it or knocks it out.
+/// The least health a player lives at: a hit that leaves it below 1 is saved, kills it or knocks
+/// it out.
 const PLAYER_LEAST: f64 = 1.0;
+/// A death save comes this long after the last, whatever the health (FACT `FUN_1408c2750`).
+const SAVE_GAP: Duration = Duration::from_secs(10);
+/// A death save comes at any time from at least this share of the most (FACT `FUN_1408c2750`).
+const SAVE_SHARE: f64 = 0.5;
 
 /// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
 /// above 0. `now` is written only here: a birth sets it (`full`, `arriving`, `fixed`), a hit lowers
@@ -298,13 +304,15 @@ impl Vitals {
 
 /// One hit as its target's side reads it ([`Sim::land`]).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Hit {
+pub(crate) struct Hit<'a> {
     /// Who deals it.
     pub(crate) dealer: Dealer,
     /// What it deals, before its dealer's rules ([`Dealer::deals`]).
     pub(crate) damage: DamageInfo,
     /// Its form in the events.
     pub(crate) form: HitForm,
+    /// An effect's hit's: its prefab's tags ([`Heard::Dealt`]).
+    pub(crate) tags: &'a [String],
 }
 
 /// Whose dice a hit's critical and double rolls come from (module docs).
@@ -350,7 +358,7 @@ pub(crate) struct Broken {
 /// What every landing of one hit shares.
 struct Struck<'h> {
     target: EntityId,
-    hit: &'h Hit,
+    hit: &'h Hit<'h>,
     critical: bool,
     /// The target's feet as the hit came.
     feet: [f32; 3],
@@ -365,6 +373,8 @@ struct Struck<'h> {
 enum Wounded {
     /// It lives on.
     Hurt,
+    /// A lethal hit left it at 1, by the death save.
+    Saved,
     /// It died.
     Killed,
     /// With deaths off, it was knocked out: whole again.
@@ -544,6 +554,7 @@ impl Sim {
             let dealt = Heard::Dealt {
                 victim: target,
                 by: dealer.by,
+                tags: hit.tags,
             };
             self.hear(dealer.entity, dealt);
             if ended {
@@ -643,6 +654,7 @@ impl Sim {
             provoked,
             amount,
             critical: struck.critical,
+            text: struck.hit.damage.text,
             yaw: mind.ai.yaw(),
             stopped,
             form: struck.hit.form,
@@ -684,6 +696,7 @@ impl Sim {
             provoked: false,
             amount,
             critical: struck.critical,
+            text: struck.hit.damage.text,
             yaw: self.yaw(target).unwrap_or(0.0),
             stopped: None,
             form: struck.hit.form,
@@ -714,8 +727,8 @@ impl Sim {
     }
 
     /// A landing of `amount` of `struck` on the player of `session`, every player present told:
-    /// it loses health ([`Sim::wound`]), and a death or a knockout follows ([`Sim::fell`]).
-    /// Whether the hit ends there.
+    /// it loses health ([`Sim::wound`]), and a death or a knockout follows ([`Sim::fell`]); a save
+    /// is heard by its triggers. Whether the hit ends there.
     fn player_hurt(
         &mut self,
         session: SessionId,
@@ -727,7 +740,9 @@ impl Sim {
         let Some((before, after, wounded)) = self.wound(session, amount, struck.now) else {
             return true;
         };
-        if wounded != Wounded::Hurt && dealer.kind != HitKind::Mob {
+        let saved = wounded == Wounded::Saved;
+        let ended = matches!(wounded, Wounded::Killed | Wounded::KnockedOut);
+        if ended && dealer.kind != HitKind::Mob {
             debug!(attacker = %dealer.entity, victim = %struck.target, ?wounded, "a player's hit to 0");
         }
         let hurt = WorldEvent::PlayerHurt {
@@ -735,21 +750,29 @@ impl Sim {
             attacker: dealer.entity,
             kind: dealer.kind,
             health_after: after,
-            amount: before - after,
+            // A save tells the whole blow (OBSERVED: above the last told health, 6 of 6).
+            amount: if saved { amount } else { before - after },
             critical: struck.critical,
-            killed: wounded == Wounded::Killed,
+            text: struck.hit.damage.text,
+            saved: saved.then_some(struck.now),
             form: struck.hit.form,
         };
         let from = dealer.at.unwrap_or(struck.feet);
         let died = self.fell(wounded, session, dealer.entity, from);
         out.events.extend(tell(&struck.sessions, hurt, died));
-        wounded != Wounded::Hurt
+        if saved {
+            self.hear(struck.target, Heard::Saved);
+        }
+        ended
     }
 
     /// `amount` off the player of `session` at `now` ([`crate::combat`]): its health before and
-    /// after as the hit shows it, and what the hit did. It is the only maker of a player's death
-    /// and knockout. Below 1 it dies (0, its regeneration stopped, its death begun), or with the
-    /// deaths switch off it is knocked out, whole again and shown at 1. A hurt starts its
+    /// after as the hit shows it, and what the hit did. It is the only maker of a player's save,
+    /// death and knockout. Below 1 it is left at 1 when [`SAVE_GAP`] passed since its last save or
+    /// it had at least [`SAVE_SHARE`] of its most, every player alike (FACT `FUN_1408c2750`, whose
+    /// 0x02 f12 world entry clears). Else it dies (0, its regeneration stopped, its death begun),
+    /// or with the deaths switch off it is knocked out, whole again and shown at 1; either forgets
+    /// its last save (FACT `FUN_1408bfb90`: f11 back to −10). A hurt or a save starts its
     /// regeneration `combat.regen_period_ms` on, unless one is due sooner. `None` for one not here.
     fn wound(
         &mut self,
@@ -762,12 +785,27 @@ impl Sim {
         let player = self.players.get_mut(&session)?;
         let vitals = self.ents.vitals.get_mut(&player.entity)?;
         let before = vitals.now;
-        if let Some(after) = vitals.lower(amount, PLAYER_LEAST) {
+        let lived = vitals
+            .lower(amount, PLAYER_LEAST)
+            .map(|after| (after, Wounded::Hurt))
+            .or_else(|| {
+                let due = before >= vitals.max * SAVE_SHARE
+                    || player
+                        .last_save
+                        .is_none_or(|at| now.duration_since(at) >= SAVE_GAP);
+                due.then(|| {
+                    vitals.now = PLAYER_LEAST;
+                    player.last_save = Some(now);
+                    (PLAYER_LEAST, Wounded::Saved)
+                })
+            });
+        if let Some((after, wounded)) = lived {
             if player.regen_at.is_none_or(|at| at <= now) {
                 player.regen_at = Some(now + regen);
             }
-            return Some((before, after, Wounded::Hurt));
+            return Some((before, after, wounded));
         }
+        player.last_save = None;
         if !deaths {
             vitals.now = vitals.max;
             return Some((before, 1.0, Wounded::KnockedOut));
@@ -792,7 +830,7 @@ impl Sim {
     ) -> Option<WorldEvent> {
         let player = self.players.get(&session)?;
         match wounded {
-            Wounded::Hurt => None,
+            Wounded::Hurt | Wounded::Saved => None,
             Wounded::Killed => Some(WorldEvent::PlayerDied {
                 victim: player.entity,
                 killer,
@@ -956,10 +994,15 @@ impl Sim {
             names_holder: hit.caster == hit.holder || hit.caster == NO_CASTER,
             flags: info.flags,
         };
+        let tags = content
+            .prefabs
+            .get(&hit.prefab)
+            .map_or(&[][..], |found| &found.tags);
         let blow = Hit {
             dealer,
             damage: info,
             form,
+            tags,
         };
         let Some(landing) = self.land(hit.holder, &blow, now, Rolls::Own) else {
             return landed;

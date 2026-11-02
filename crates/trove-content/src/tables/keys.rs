@@ -7,6 +7,12 @@
 //! chloromancer bulb's `spin_begin`, 0.333 s with no key, then its `spin_cycle`, 0.333 s with
 //! `hit_begin` at its start, against the golden's aura 0.365 s after the bulb was full and its
 //! refreshes 0.32 to 0.37 s apart.
+//!
+//! A player's client plays its own animations and troved plays none, so a player's keys come from
+//! what drives them (ours). A shooter's are [`ShotKeys`]: the shot events of its state's cycle in
+//! turn, one per `SetProjectileOrigin` (OBSERVED: the Boomeranger's triple's third RPC, against
+//! `shoot_left` closing `ranged_shoot_3`). A swing's are the swing's own events
+//! ([`super::SwingPath::events`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +20,10 @@ use crate::Install;
 use crate::granny::gsf::{self, Source};
 use crate::granny::{Animation, GrannyFile};
 
-use super::{EffectDetail, GRAPH_MODE, Prefabs, TextKey, prefab_key};
+use super::{
+    AbilityUses, EffectDetail, Fan, GRAPH_MODE, Prefabs, SHOT_EVENT, TextKey, UseKind, class_look,
+    prefab_key,
+};
 
 /// How many animations one state's chain holds at most (ours; the install's longest holds two).
 const MAX_CLIPS: usize = 8;
@@ -120,6 +129,109 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
                 .collect(),
         }
     }
+}
+
+/// The shot events each class's shooters play, by use path ([`prefab_key`]; module docs).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShotKeys {
+    by: BTreeMap<String, Vec<String>>,
+}
+
+impl ShotKeys {
+    /// The key shot number `shot` of a hold of `path` plays, the cycle's turn by turn.
+    #[must_use]
+    pub fn key(&self, path: &str, shot: u32) -> Option<&str> {
+        let keys = self.by.get(&prefab_key(path))?;
+        let turn = usize::try_from(shot).ok()? % keys.len().max(1);
+        keys.get(turn).map(String::as_str)
+    }
+
+    /// Reads, for each class prefab's shooters and fans among `uses`, the shot events of the
+    /// shooter's state in its class's animation set. A class or a state that cannot be read leaves
+    /// its uses out.
+    #[must_use]
+    pub fn load(install: &Install, uses: &AbilityUses) -> Self {
+        let Ok(classes) = install.entries("prefabs/class/*.binfab") else {
+            return Self::default();
+        };
+        let mut by = BTreeMap::new();
+        for (_, data) in install.scan(classes) {
+            let Some(look) = data.ok().as_deref().and_then(class_look) else {
+                continue;
+            };
+            let set = install.read(&format!("models/{}", look.animation_set));
+            let Some(file) = set.ok().and_then(|data| GrannyFile::parse(&data).ok()) else {
+                continue;
+            };
+            let Ok(sources) = gsf::sources(&file) else {
+                continue;
+            };
+            for ability in look.abilities.values().flatten() {
+                let (UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. })) =
+                    &uses.get(ability).map_or(&UseKind::None, |use_| &use_.kind)
+                else {
+                    continue;
+                };
+                if let Some(keys) = shot_events(install, &file, &sources, &shooter.state) {
+                    by.insert(prefab_key(ability), keys);
+                }
+            }
+        }
+        Self { by }
+    }
+}
+
+impl FromIterator<(String, Vec<String>)> for ShotKeys {
+    fn from_iter<I: IntoIterator<Item = (String, Vec<String>)>>(keys: I) -> Self {
+        Self {
+            by: keys
+                .into_iter()
+                .map(|(path, keys)| (prefab_key(&path), keys))
+                .collect(),
+        }
+    }
+}
+
+/// The shot events of `state` of the set `file`, its cycle's variants in turn from its start
+/// ([`gsf::state_cycle`]); `None` when an animation cannot be read or none holds one.
+fn shot_events(
+    install: &Install,
+    file: &GrannyFile,
+    sources: &[Source],
+    state: &str,
+) -> Option<Vec<String>> {
+    let files = gsf::state_files(sources, state);
+    let mut turn = Vec::new();
+    match gsf::state_cycle(file, state).ok().flatten() {
+        Some(cycle) => {
+            let mut at = Some(cycle.start.clone());
+            while let Some(variant) = at.take().filter(|variant| !turn.contains(variant)) {
+                at = cycle.next.get(&variant).cloned();
+                turn.push(variant);
+            }
+        }
+        None => turn.extend(files.first().map(|(variant, _)| variant.clone())),
+    }
+    let mut keys = Vec::new();
+    for variant in &turn {
+        let (_, path) = files.iter().find(|(name, _)| name == variant)?;
+        let data = install.read(path).ok()?;
+        let animation = Animation::read(&GrannyFile::parse(&data).ok()?).ok()?;
+        keys.extend(
+            animation
+                .events
+                .into_iter()
+                .map(|event| event.text)
+                .filter(|text| is_shot_event(text)),
+        );
+    }
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// Whether `text` is a shot event, [`SHOT_EVENT`] or a side's (`shoot_left`).
+fn is_shot_event(text: &str) -> bool {
+    text.strip_prefix(SHOT_EVENT)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
 }
 
 /// What `state` of the set `file` plays (module docs), its events among `keys` kept; `None` when

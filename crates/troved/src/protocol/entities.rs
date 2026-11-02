@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage, RawValue};
+use trove_content::tables::DamageInfo;
 use trove_entity::{Body, Delta, Obj, UpdateBuilder, Val, wires};
 use trove_world::liquids::Liquid;
 use trove_world::mobs::sheet::{CAST_SLOW_KEY, WALK_SLOW_KEY};
@@ -465,6 +466,11 @@ pub struct BulletSpawn<'a> {
     pub world_time: f64,
     /// Its lifetime, 0xAE f2.
     pub lifetime: Duration,
+    /// Its collision mask, 0xAE f6, when it sets one over the schema's default: a throw's 0x72 f24
+    /// (OBSERVED 27 of 27).
+    pub mask: Option<i64>,
+    /// A 0x22A's own, which its spawn holds in place of 0xAE; `None` for a 0xAE.
+    pub returner: Option<trove_world::ability_entities::ReturnerSpawn>,
 }
 
 /// `WORLD_SPAWN_ENTITY {0: bullet, 1: overrides, 2: prefab, 3/4/5: cell, 6: owner, 7: draw}`: the
@@ -494,14 +500,32 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
     transform
         .set(6, Val::Floats(yaw_quaternion(spawn.yaw).to_vec()))
         .expect(IN_SCHEMA);
-    let mut projectile = Delta::new(wires::PROJECTILE).expect(IN_SCHEMA);
+    let wire = spawn
+        .returner
+        .map_or(wires::PROJECTILE, |_| wires::RETURNER);
+    let mut projectile = Delta::new(wire).expect(IN_SCHEMA);
     // F2 of docs/refactor.md: the client never writes 0xAE f1 (flag 0x1); the official server
     // sent the world time there in every bullet spawn (OBSERVED, trove_entity's OBSERVED list).
     #[allow(clippy::cast_possible_truncation)]
     projectile
         .set_observed(0, 1, Val::F32(spawn.world_time as f32))
-        .and_then(|p| p.set(2, Val::F32(spawn.lifetime.as_secs_f32())))
+        .and_then(|p| p.set_in(0, 2, Val::F32(spawn.lifetime.as_secs_f32())))
         .expect(IN_SCHEMA);
+    if let Some(mask) = spawn.mask {
+        projectile.set_in(0, 6, Val::Int(mask)).expect(IN_SCHEMA);
+    }
+    if let Some(returner) = spawn.returner {
+        // OBSERVED: f7 on a piercing one alone (12 of 12), none on the others (63 of 63).
+        if returner.pierce != 0 {
+            projectile
+                .set_in(0, 7, Val::Int(returner.pierce))
+                .expect(IN_SCHEMA);
+        }
+        projectile
+            .set_in(0, 11, Val::Int(returner.turns_on))
+            .and_then(|p| p.set_in(1, 2, Val::Floats(returner.start.to_vec())))
+            .expect(IN_SCHEMA);
+    }
     let mut team = Delta::new(wires::TEAM).expect(IN_SCHEMA);
     // The id's eight bytes as they are.
     team.set(0, Val::I64(spawn.owner as i64))
@@ -526,6 +550,41 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
         type_id: wire::WorldSpawnEntity::TYPE_ID,
         fields,
     }
+}
+
+/// A 0x22A's update at its turn: f7 `pierce`, f4 empty, and f3 with what `to` changes of `from`
+/// (OBSERVED 75 of 75, the new capture N: f7 −2 and an empty f4 on all, f3 {f32} on the bow's alone,
+/// whose hits differ there; no velocity, as the client flies the turn itself, FACT `FUN_1406319e0`).
+#[must_use]
+pub fn bullet_turned(bullet: u64, pierce: i64, from: &DamageInfo, to: &DamageInfo) -> RawMessage {
+    let mut projectile = Delta::new(wires::RETURNER).expect(IN_SCHEMA);
+    let changed = changed_hit(from, to);
+    if changed != Obj::new() {
+        projectile.set(3, Val::Obj(changed)).expect(IN_SCHEMA);
+    }
+    projectile
+        .set(4, Val::Str(String::new()))
+        .and_then(|p| p.set(7, Val::Int(pierce)))
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&projectile);
+    entity_update(bullet, &[run.bytes()])
+}
+
+/// The `DamageParameters` fields of `to` that differ from `from`, among those a 0x22A's two hits
+/// could differ in by what they deal (FACT, the install: f32 alone).
+fn changed_hit(from: &DamageInfo, to: &DamageInfo) -> Obj {
+    let mut changed = Obj::new();
+    if from.block_damage != to.block_damage {
+        changed.put(0, 31, Val::I64(to.block_damage));
+    }
+    if from.flat != to.flat {
+        changed.put(0, 32, Val::I64(to.flat));
+    }
+    if from.factor.to_bits() != to.factor.to_bits() {
+        changed.put(0, 12, Val::F32(to.factor));
+    }
+    changed
 }
 
 /// Where a placed object on the block cell `cell` stands: the centre of the cell's floor, as the
@@ -723,6 +782,15 @@ pub fn death_update(player: u64, own: bool) -> RawMessage {
     }
     components.push(collision_mask(DEAD_COLLISION_MASK));
     entity_update(player, &components)
+}
+
+/// `WORLD_ENTITY_UPDATE {0: own, 1: 0x02 {f11: at}}`: when a death save came, on the world clock,
+/// to the saved player's own client (OBSERVED 7 of 7, in the save's frame).
+#[must_use]
+pub fn death_save_update(own: u64, at: f64) -> RawMessage {
+    let mut health = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+    health.set(11, Val::F64(at)).expect(IN_SCHEMA);
+    entity_update(own, &[framed(&health)])
 }
 
 /// `WORLD_ENTITY_UPDATE {0: own, 1: 0x36 {f1: true, f2: 0.0}}`: the respawn gate open, to the

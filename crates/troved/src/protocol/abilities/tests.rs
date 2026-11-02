@@ -87,6 +87,7 @@ fn a_cooldown_starts_whole_ticks_by_its_time_left_and_ends_by_its_path() {
             CooldownChange::Remaining {
                 path: "abilities/zq/made_up_dash",
                 remaining: 0.75,
+                charges: Some(2),
             },
             CooldownChange::Removed("abilities/zq/made_up_hook"),
         ],
@@ -132,8 +133,9 @@ fn a_cooldown_starts_whole_ticks_by_its_time_left_and_ends_by_its_path() {
     let Change::Update(Val::Obj(dash)) = entry("abilities/zq/made_up_dash") else {
         panic!("not a patch");
     };
-    assert_eq!(numbers(&dash), [5]);
+    assert_eq!(numbers(&dash), [5, 6]);
     assert_eq!(dash.get(0, 5), Some(&Val::F64(0.75)));
+    assert_eq!(dash.get(0, 6), Some(&Val::Int(2)));
 }
 
 /// The applier's snare, the hit's stun and the damage over time of the made-up effects below.
@@ -525,6 +527,7 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         parent: None,
         stats: Some(InheritedStats::All(&stats)),
         health: None,
+        capped_at: None,
         effects: &[],
         scale: Some(0.75),
         mask: Some(1),
@@ -635,6 +638,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
         parent: Some(MOB),
         stats: Some(InheritedStats::Some(&[(1, 30.0), (7, 0.5)])),
         health: None,
+        capped_at: None,
         effects: &[],
         scale: None,
         mask: None,
@@ -650,6 +654,24 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
     let team = view.component(wires::TEAM).unwrap();
     assert_eq!(team.fields(0), [0, 2]);
     assert_eq!(team.get(0, 2), Some(Val::I64(MOB as i64)));
+    // What a ring threw says its velocity, and one its prefab caps its birth in 0x162 f5, before
+    // its stats (OBSERVED, 14 cyclones).
+    let thrown = AbilityEntitySpawn {
+        velocity: Some([1.0, 4.0, -2.0]),
+        capped_at: Some(12.5),
+        ..explosion
+    };
+    let (_, _, run) = spawn_parts(&ability_entity_spawn(&thrown).unwrap()[0]);
+    let view = UpdateView::parse(&run).unwrap();
+    assert_eq!(
+        view.wires().collect::<Vec<_>>(),
+        [wires::TRANSFORM, wires::TEAM, 0x162, wires::STATS]
+    );
+    let transform = view.component(wires::TRANSFORM).unwrap();
+    assert_eq!(transform.fields(0), [0, 1]);
+    let cap = view.component(0x162).unwrap();
+    assert_eq!(cap.notes(), []);
+    assert_eq!(cap.get(0, 5), Some(Val::F64(12.5)));
     // One of a team its prefab does not hold names it in f1 (Mini Bloom's seed, S1).
     let seed = AbilityEntitySpawn {
         team: Some(PLAYER_TEAM),

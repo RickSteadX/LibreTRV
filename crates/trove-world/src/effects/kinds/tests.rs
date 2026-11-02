@@ -954,12 +954,15 @@ fn with_deaths_off_an_effects_hit_knocks_its_player_out_between_ticks_and_in_a_w
     let knocked_out = |rig: &mut Rig| {
         let alice = rig.join(1);
         let bob = rig.join(2);
+        let carol = rig.join(3);
+        // The first start hit is saved, the second knocks him out.
+        rig.apply(bob, carol, DOT, Via::Applier, 10);
         let applied = now(rig.apply(bob, alice, DOT, Via::Applier, 10).events, 10);
         let told = timed(&applied, 2);
         assert!(
             told.iter().any(|(_, event)| matches!(
                 event,
-                WorldEvent::PlayerHurt { victim, killed: false, .. } if *victim == bob
+                WorldEvent::PlayerHurt { victim, .. } if *victim == bob
             )),
             "{told:?}"
         );
@@ -978,10 +981,12 @@ fn with_deaths_off_an_effects_hit_knocks_its_player_out_between_ticks_and_in_a_w
     assert!(rig.registry.unload(&mut rig.store, rig.world).unwrap());
     rig.registry.load(&mut rig.store, rig.world).unwrap();
     knocked_out(&mut rig);
-    // With deaths on, the same hit kills.
+    // With deaths on, the same second hit kills.
     let mut rig = Rig::new([burn()], Some(1));
     let alice = rig.join(1);
     let bob = rig.join(2);
+    let carol = rig.join(3);
+    rig.apply(bob, carol, DOT, Via::Applier, 10);
     rig.apply(bob, alice, DOT, Via::Applier, 10);
     assert!(rig.registry.is_dead(SessionId(2)));
 }
@@ -1003,8 +1008,9 @@ fn a_dead_players_damage_over_time_ends_with_no_end_hit_waiting_and_a_living_one
     rig.pvp();
     rig.apply(bob, alice, DOT, Via::Applier, 0);
     let carols = added(rig.apply(carol, alice, DOT, Via::Applier, 0).outcome());
-    // Carol steps out of reach; Alice's strike kills Bob.
+    // Carol steps out of reach; Alice's second strike kills Bob, her first being saved.
     rig.step(3, 20.0, 0.0);
+    rig.strike(1, Strike::Ability, flat(1_000_000), 50);
     let killed = rig.strike(1, Strike::Ability, flat(1_000_000), 50);
     assert!(
         to(&killed, 1)
@@ -1076,6 +1082,7 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
             rank: 0,
             place: "Basic".to_owned(),
             random: None,
+            ring: None,
             prefabs: vec![prefab_key("abilities/test/blast")],
             stats: vec![1],
             field_14: Vec::new(),
@@ -1502,6 +1509,8 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         },
         period: 0.8,
         at_holder: false,
+        shape: None,
+        aside: false,
         delay: 0.0,
     };
     let aura = Prefab {

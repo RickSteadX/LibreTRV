@@ -730,6 +730,9 @@ async fn actions_due(
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
     let now = Instant::now();
+    for counter in entry.inbox.iter().flat_map(Inbox::take_stopped) {
+        entry.actions.stop_swings(counter);
+    }
     let strikes = entry.actions.attacks(now);
     entry
         .actions
@@ -928,7 +931,7 @@ async fn equip_request(
     let answer = player
         .shared
         .store
-        .call_world(move |_, world| world.equip_request(session, slot, request))
+        .call_world(move |store, world| world.equip_request(store, session, slot, request))
         .await;
     match answer {
         Ok(Ok(())) => trace!(event = %name, "equip request applied"),

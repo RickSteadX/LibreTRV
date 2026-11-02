@@ -646,20 +646,20 @@ fn binfab_grammar_coverage() {
             315
         );
         assert_eq!(tally.get("type 0x62"), 18_784);
-        assert_eq!(tally.get("body complete"), 271_980);
+        assert_eq!(tally.get("body complete"), 272_015);
         assert_eq!(tally.get("headerless complete"), 9_793);
         assert_eq!((tally.get("class"), tally.get("languages")), (20, 2_033));
-        // Every body that stops is an effect spawner, 0x140. In the one examined (doc §4.5), an
-        // object element's later section starts with field 0 as a string, `08`, the byte of the
-        // vector terminator.
-        assert_eq!(tally.get("failing type 0x140"), 38);
+        // Every body that stops is an effect spawner, 0x140. An object element's later section can
+        // start with field 0 as a string, `08`, the byte of the vector terminator; an empty one now
+        // reads (`element_ends`), and these 3 hold a longer one.
+        assert_eq!(tally.get("failing type 0x140"), 3);
         assert_eq!(
             [
                 tally.get("body length past end"),
                 tally.get("body wire type"),
                 tally.get("body map key"),
             ],
-            [34, 3, 1]
+            [0, 3, 0]
         );
         // The 8 header-less files that stop are block tables under prefabs/blocks/.
         assert_eq!(tally.get("failing headerless block tables"), 8);
@@ -693,7 +693,7 @@ fn binfab_grammar_coverage() {
             tally.get("kind 6 other header") + tally.get("kind 7 other header"),
             0
         );
-        assert_eq!(tally.get("multi-section elements"), 20_972);
+        assert_eq!(tally.get("multi-section elements"), 21_007);
         assert_eq!(
             tally.get("body non-minimal varint") + tally.get("headerless non-minimal varint"),
             0

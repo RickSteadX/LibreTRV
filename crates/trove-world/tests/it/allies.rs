@@ -2,13 +2,19 @@
 //! at its pace on the ground, stops, catches up and goes, and allies follow in their players'
 //! session order.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use trove_content::tables::DamageInfo;
+use trove_store::{Actor, Store};
+use trove_world::abilities::{AbilityInput, PickedBy};
+use trove_world::ability_entities::ShotHit;
 use trove_world::allies::{Pace, walk_speed};
+use trove_world::combat::Strike;
 use trove_world::data::Data;
-use trove_world::{Outgoing, Position, Rotation, SessionId, WorldEvent};
+use trove_world::{Outgoing, PlayerSeed, Position, Rotation, SessionId, WorldContent, WorldEvent};
 
-use crate::common::{Harness, to, tuning};
+use crate::common::{Harness, flat_worlds, to, tuning};
 
 /// The ally events among `events`.
 fn ally_events(events: Vec<Outgoing>) -> Vec<Outgoing> {
@@ -238,4 +244,229 @@ fn a_players_leave_takes_its_ally_away_where_it_stood_at_the_last_tick() {
         let stood = p[axis] + v[axis] * 0.2;
         assert!((position[axis] - stood).abs() < 1e-4, "{position:?}");
     }
+}
+
+/// Install-gated (`TROVE_INSTALL`): on the Boomeranger's own prefabs, wearing its bar tells the
+/// six a class switch was seen to tell and not the other four (OBSERVED S1, 2 of 2), a familiar
+/// comes, and a save brings the shield, the heal and the hide that takes the familiar away.
+#[test]
+fn final_fairy_runs_on_the_installs_prefabs() {
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = WorldContent::from_install(&install, "en").expect("its content");
+    let content = std::sync::Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, content, Box::new(factory));
+    let (alice, bob) = (t.account("alice"), t.account("bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
+    let bar = [
+        "basic_attack",
+        "boomerang",
+        "bomb",
+        "passive_dummy",
+        "fairy_familiar",
+    ];
+    let worn: Vec<(u64, String)> = (1u64..).zip(bar.map(revamp)).collect();
+    let t0 = Instant::now() + Duration::from_secs(10);
+    let told = |events: &[Outgoing]| -> BTreeSet<String> {
+        let added = to(events, 2).into_iter().filter_map(|event| match event {
+            WorldEvent::EffectAdded { prefab, .. } => Some(prefab),
+            _ => None,
+        });
+        added.collect()
+    };
+    let worn = t.registry.wear(SessionId(1), worn, Vec::new(), t0);
+    let six = [
+        "basic_attack_ability_effect",
+        "boomerang_ability_effect",
+        "bomb_ability_effect",
+        "passive_effect",
+        "basic_attack_melee_third_combo",
+        "boomerang_effect_stun_spawner",
+    ];
+    assert_eq!(told(&worn), six.map(revamp).into());
+    let came = ally_events(t.registry.tick(t0 + Duration::from_millis(40)));
+    assert_eq!(to(&came, 2).len(), 1, "{came:?}");
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, admin, hub, true, None)
+        .unwrap();
+    let lethal = DamageInfo {
+        flat: 1_000_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let blow = t0 + Duration::from_millis(50);
+    t.registry
+        .strike(SessionId(2), Strike::Ability, Some(&lethal), blow, &|_| {
+            true
+        })
+        .unwrap();
+    let events = t.registry.tick(t0 + Duration::from_millis(80));
+    let payload = [
+        "passive_effect_shield",
+        "passive_effect_heal",
+        "passive_effect_npc_hide",
+    ];
+    assert_eq!(told(&events), payload.map(revamp).into());
+    let health = t.registry.player_health(SessionId(1)).unwrap();
+    assert!(health.now / health.max >= 0.5, "the heal");
+    let gone = |event: &WorldEvent| matches!(event, WorldEvent::AllyGone { .. });
+    assert!(to(&events, 2).iter().any(gone), "the familiar goes");
+}
+
+/// Install-gated (`TROVE_INSTALL`): on the Boomeranger's own prefabs, what its keys and catches
+/// run. A fan's three boomerangs turn, come back, explode and buff; the fifth shot of a bow's hold
+/// alone cuts what cools; the third swing's key throws a cyclone, its first the buff; and a caught
+/// melee boomerang cuts too.
+#[test]
+fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = WorldContent::from_install(&install, "en").expect("its content");
+    let content = std::sync::Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, content.clone(), Box::new(factory));
+    let (alice, bob) = (t.account("alice"), t.account("bob"));
+    let mut seed = PlayerSeed::new(alice);
+    // What a bullet's speed is multiplied by.
+    seed.base_stats[27] = 1.0;
+    let (me, viewer) = (SessionId(1), 2);
+    t.registry.join_hub(&mut t.store, me, seed).unwrap();
+    t.join(viewer, bob);
+    stand(&mut t, 1, [50.0, 32.0, 10.0]);
+    let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
+    let at = {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        move |ms: u64| t0 + Duration::from_millis(ms)
+    };
+    let bar = ["basic_attack", "boomerang", "bomb", "passive_dummy"];
+    let worn: Vec<(u64, String)> = (1u64..).zip(bar.map(revamp)).collect();
+    let bar_tags = content.abilities.get(&revamp("boomerang_bow")).unwrap();
+    t.registry.wear(me, worn, bar_tags.tags.clone(), at(0));
+    t.registry.switch_cooldowns(me, &[revamp("bomb_bow")]);
+    let (origin, direction) = ([50.0, 33.0, 10.0], [0.0, 0.0, 1.0]);
+    let run = |t: &mut Harness, name: &str, counter, ms, shot: AbilityInput| {
+        let picked = AbilityInput::Picked {
+            item: 77,
+            counter,
+            path: revamp(name),
+            hit: ShotHit::Full,
+            picker: PickedBy {
+                item: 55,
+                path: revamp("boomerang"),
+            },
+        };
+        t.registry.ability_input(me, picked, at(ms));
+        let mut told = t.registry.ability_input(me, shot, at(ms));
+        let end = AbilityInput::End {
+            counter,
+            path: revamp(name),
+        };
+        told.extend(t.registry.ability_input(me, end, at(ms)));
+        told
+    };
+    let ticks = |t: &mut Harness, from: u64, until: u64| -> Vec<WorldEvent> {
+        let events = (from..=until)
+            .step_by(40)
+            .flat_map(|ms| t.registry.tick(at(ms)));
+        let events: Vec<Outgoing> = events.collect();
+        to(&events, 1)
+    };
+    let turned = |event: &&WorldEvent| matches!(event, WorldEvent::BulletTurned { .. });
+    let cut =
+        |event: &&WorldEvent| matches!(event, WorldEvent::CooldownChanged { charges: None, .. });
+    let born = |told: &[WorldEvent], name: &str| {
+        let is = |event: &&WorldEvent| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.prefab == revamp(name));
+        told.iter().filter(is).count()
+    };
+    let added = |told: &[WorldEvent], name: &str| {
+        let is = |event: &&WorldEvent| matches!(event, WorldEvent::EffectAdded { prefab, .. } if *prefab == revamp(name));
+        told.iter().filter(is).count()
+    };
+
+    // The fan.
+    let fan = AbilityInput::FanShot {
+        item: 77,
+        path: revamp("boomerang_bow"),
+        counter: 1,
+        origin,
+        direction,
+    };
+    let mut told = to(&run(&mut t, "boomerang_bow", 1, 40, fan), 1);
+    told.extend(ticks(&mut t, 80, 1_200));
+    assert_eq!(told.iter().filter(turned).count(), 3, "{told:?}");
+    assert_eq!(born(&told, "boomerang_explosion"), 3, "{told:?}");
+    for buff in [
+        "boomerang_effect_movementspeed_buff",
+        "boomerang_effect_attackspeed_buff",
+    ] {
+        assert_eq!(added(&told, buff), 1, "{buff}: {told:?}");
+    }
+
+    // A hold's fifth shot cuts the bomb and the boomerang, the four before it nothing.
+    let hold = AbilityInput::Picked {
+        item: 77,
+        counter: 2,
+        path: revamp("basic_attack_bow"),
+        hit: ShotHit::Full,
+        picker: PickedBy {
+            item: 56,
+            path: revamp("basic_attack"),
+        },
+    };
+    t.registry.ability_input(me, hold, at(1_200));
+    let cuts: Vec<usize> = (1..=5)
+        .map(|shot| {
+            let fired = AbilityInput::Shot {
+                counter: 2,
+                origin,
+                direction,
+            };
+            let told = t.registry.ability_input(me, fired, at(1_200 + shot * 200));
+            to(&told, 1).iter().filter(cut).count()
+        })
+        .collect();
+    assert_eq!(cuts, [0, 0, 0, 0, 2]);
+    let end = AbilityInput::End {
+        counter: 2,
+        path: revamp("basic_attack_bow"),
+    };
+    t.registry.ability_input(me, end, at(2_240));
+
+    // The third swing's key: a cyclone with the buff, then a cyclone alone.
+    let burst = |t: &mut Harness, ms| to(&t.registry.text_key(me, "VFX_burst", at(ms)), 1);
+    let first = burst(&mut t, 2_300);
+    let cyclone = "basic_melee_cyclone_damage";
+    let buff = "basic_melee_effect_stats";
+    assert_eq!(born(&first, cyclone), 1, "{first:?}");
+    assert_eq!(added(&first, buff), 1, "{first:?}");
+    let second = burst(&mut t, 2_500);
+    assert_eq!(born(&second, cyclone), 1, "{second:?}");
+    assert_eq!(added(&second, buff), 0, "{second:?}");
+
+    // A melee boomerang turns, then its catch cuts what cools.
+    let shot = AbilityInput::Shot {
+        counter: 3,
+        origin,
+        direction,
+    };
+    let mut told = to(&run(&mut t, "boomerang_melee", 3, 2_600, shot), 1);
+    told.extend(ticks(&mut t, 2_640, 5_800));
+    let turn = told
+        .iter()
+        .position(|event| turned(&event))
+        .expect("the turn");
+    let catch = told.iter().rposition(|event| cut(&event));
+    assert!(catch.is_some_and(|catch| catch > turn), "{told:?}");
 }

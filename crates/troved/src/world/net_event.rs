@@ -320,8 +320,16 @@ pub const SET_AIM_DIRECTION_AND_FIRE: &str = "SetAimDirectionAndFire";
 /// index [`LAUNCHER_COMPONENT`] is (FACT `FUN_14065a870`; OBSERVED, docs/research/strikes.md
 /// section 7).
 pub const SET_AIM_DIRECTION: &str = "SetAimDirection";
+/// The item RPC of a picker's use, `(int slot)` in its payload, on 0x144, whose index
+/// [`PICKER_COMPONENT`] is (FACT `FUN_1406e57e0`; OBSERVED, docs/research/s8-combat.md section 3.3).
+pub const VERIFY_SLOT: &str = "VerifySlot";
+/// The picker 0x144's index, which `VerifySlot` carries (OBSERVED).
+pub const PICKER_COMPONENT: i64 = 162;
 /// The launcher 0x222's index, which its item RPCs carry (FACT, its slot table).
 pub const LAUNCHER_COMPONENT: i64 = 273;
+/// The fan 0x2FC's index, on which its `SetProjectileOrigin` comes (FACT `FUN_140697970`; OBSERVED
+/// 21 of 21).
+pub const FAN_COMPONENT: i64 = 382;
 /// The item the player removes blocks with: its interaction carries `DamageBlocks`,
 /// `ConfirmBlockDestruction` and `SetTarget` (OBSERVED, s7-net-events section 7.1).
 pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";

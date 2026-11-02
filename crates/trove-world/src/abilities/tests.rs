@@ -147,12 +147,13 @@ fn shards() -> AbilityUse {
             state: "ranged_shoot".into(),
             bullets: vec![prefab_key(SHARDS_BULLET)],
             interruptible: true,
+            cast_modifiers: Vec::new(),
             keep_shooting: true,
             pierces_bodies: false,
             pierces_terrain: false,
             cooldown: 0.0,
             bone: "VFX_shoot".into(),
-            field_28: 1,
+            charges: 1,
         }),
         ..AbilityUse::default()
     }
@@ -330,6 +331,7 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
         },
         on_dealt,
         on_death: false,
+        on_saved: false,
         dealt_tag: String::new(),
         on_healed: false,
         health_share: 0.0,
@@ -348,6 +350,7 @@ fn effects() -> Prefabs {
         rank: 0,
         place: "Basic".to_owned(),
         random: None,
+        ring: None,
         prefabs: vec![prefab_key(BURST_BLAST)],
         stats: vec![1],
         field_14: Vec::new(),
@@ -437,8 +440,8 @@ fn content() -> (AbilityUses, Prefabs) {
     let effects = effects();
     let roll = AbilityUse {
         path: prefab_key(ROLL),
-        components: vec![0x6C],
-        kind: UseKind::Other(0x6C),
+        components: vec![0x7E0],
+        kind: UseKind::Other(0x7E0),
         ..AbilityUse::default()
     };
     let brand = with_cast(
@@ -1057,7 +1060,7 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     // A second summon waits for the cooldown.
     assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
-    // The viewer's lethal hit in a PvP hub; its events are the strike's own.
+    // The viewer's lethal hits in a PvP hub, a save and a death; their events are the strikes' own.
     let admin = Actor::Admin { uid: 1000, pid: 1 };
     rig.registry
         .set_pvp(&mut rig.store, admin, rig.hub, true, None)
@@ -1067,9 +1070,11 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
         ..DamageInfo::DEFAULT
     };
     let now = rig.at(30);
-    rig.registry
-        .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
-        .unwrap();
+    for _ in 0..2 {
+        rig.registry
+            .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
+            .unwrap();
+    }
     let events = rig.tick(40);
     // The slow goes to every player and the queued begin's cancel to the owner (ours); no end,
     // no summon, no cancel of the live one.
@@ -1502,6 +1507,7 @@ fn a_class_switch_completes_whats_pending_and_starts_the_bar_at_four_seconds_or_
                 sound: String::new(),
                 no_reduction: false,
             },
+            made: true,
         },
     };
     let completed = WorldEvent::CooldownCompleted {
@@ -1561,14 +1567,20 @@ fn worn_item_effects_come_back_at_the_respawn() {
         (SECOND_CHARM_ITEM, CHARM.to_owned()),
         (WARD_ITEM, WARD.to_owned()),
     ];
-    let events = rig.registry.wear(OWNER, worn.clone(), rig.at(10));
+    let events = rig
+        .registry
+        .wear(OWNER, worn.clone(), Vec::new(), rig.at(10));
     let added = changes(&events, OWNER);
     let [(on, true), (second, true)] = added[..] else {
         panic!("{events:?}")
     };
     assert_eq!(changes(&events, VIEWER), added);
-    assert!(rig.registry.wear(OWNER, worn, rig.at(20)).is_empty());
-    // The viewer's lethal hit in a PvP hub; the death's tick removes them.
+    assert!(
+        rig.registry
+            .wear(OWNER, worn, Vec::new(), rig.at(20))
+            .is_empty()
+    );
+    // The viewer's lethal hits in a PvP hub, a save and a death; the death's tick removes them.
     let admin = Actor::Admin { uid: 1000, pid: 1 };
     rig.registry
         .set_pvp(&mut rig.store, admin, rig.hub, true, None)
@@ -1578,9 +1590,11 @@ fn worn_item_effects_come_back_at_the_respawn() {
         ..DamageInfo::DEFAULT
     };
     let now = rig.at(30);
-    rig.registry
-        .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
-        .unwrap();
+    for _ in 0..2 {
+        rig.registry
+            .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
+            .unwrap();
+    }
     let died = rig.tick(40);
     for session in [OWNER, VIEWER] {
         assert_eq!(
@@ -1606,7 +1620,7 @@ fn worn_item_effects_come_back_at_the_respawn() {
         (SECOND_CHARM_ITEM, CHARM.to_owned()),
         (WARD_ITEM, WARD.to_owned()),
     ];
-    let events = rig.registry.wear(OWNER, other, rig.at(3_060));
+    let events = rig.registry.wear(OWNER, other, Vec::new(), rig.at(3_060));
     for session in [OWNER, VIEWER] {
         assert_eq!(changes(&events, session), [(again, false)], "{session}");
     }

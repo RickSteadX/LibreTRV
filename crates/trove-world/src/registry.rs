@@ -3814,7 +3814,8 @@ mod tests {
         registry.tick(at(2));
         let player = registry.player_mut(SessionId(1)).unwrap();
         assert_eq!(player.energy(at(3)).integer(), 14);
-        // Dead, killed by a second player's hit, nothing comes back, whatever stat 5 is.
+        // Dead, killed by a second player's hits, a save and a death, nothing comes back, whatever
+        // stat 5 is.
         player.stats = with_regen(&seed, 40.0);
         let bob = allowed(&mut store, "test-glyph-0004", "Bob");
         registry
@@ -3829,9 +3830,11 @@ mod tests {
             ..DamageInfo::DEFAULT
         };
         let now = at(3);
-        registry
-            .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
-            .unwrap();
+        for _ in 0..2 {
+            registry
+                .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
+                .unwrap();
+        }
         registry.tick(at(4));
         registry.tick(at(8));
         let player = registry.player_mut(SessionId(1)).unwrap();

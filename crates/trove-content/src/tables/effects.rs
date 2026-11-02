@@ -14,7 +14,7 @@
 //! | Component | Fields read | Where |
 //! |---|---|---|
 //! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C); each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`] |
-//! | 0xAE projectile, 0xB2 explosion, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
+//! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
@@ -76,6 +76,12 @@ pub const HEAL_COMPONENT: u64 = 0x1D6;
 pub const SWAP_COMPONENT: u64 = 0x282;
 /// The slot swap (index 151; FACT, the install: it names slot types, [`EffectDetail::SlotSwap`]).
 pub const SLOT_SWAP_COMPONENT: u64 = 0x12E;
+/// What a worn picker holds (index 274; FACT `FUN_1406cc050`, target/agents/notes/boom/map-exe.md
+/// section 1): an effect with no effect base, one section, so not one of [`EFFECT_COMPONENTS`].
+pub const EQUIPMENT_ABILITY_COMPONENT: u64 = 0x224;
+/// The cooldown change (index 278; FACT `FUN_1406f7ca0`, target/agents/notes/census/exe.md section
+/// 19).
+pub const COOLDOWN_CHANGE_COMPONENT: u64 = 0x22C;
 /// The periodic self-apply (index 158; FACT `FUN_140705870`, `FUN_140705690`,
 /// target/agents/notes/census/exe.md section 22).
 pub const PERIODIC_COMPONENT: u64 = 0x13C;
@@ -90,16 +96,27 @@ pub const SET_REMOVAL_COMPONENT: u64 = 0x220;
 /// The cap on how many of a kind stand near each other (index 177; FACT `FUN_1406f4960`, census
 /// exe section 7).
 pub const AREA_CAP_COMPONENT: u64 = 0x162;
+/// The pulses of a standing shape's hits (index 290, the exe's `beamdamage`; FACT `FUN_140611760`,
+/// `FUN_1406110b0`, target/agents/notes/boom/xreads.md X1).
+pub const BEAM_COMPONENT: u64 = 0x244;
 /// The scale by health (index 350; FACT `FUN_14072cfe0`, target/agents/notes/chloro/map-exe.md
 /// section 4).
 pub const SCALE_COMPONENT: u64 = 0x2BC;
 /// The played animation (index 349; FACT `FUN_1405fba90`, map-exe section 6): it removes itself at
 /// its start.
 pub const ANIMATION_COMPONENT: u64 = 0x2BA;
+/// The hide of a slot type (FACT `FUN_1406cf2d0`, xreads X5), held as an effect.
+pub const SLOT_HIDE_COMPONENT: u64 = 0x298;
+/// The same hide for its holder's life, beside what else its holder is (FACT `FUN_1406cee90`, X5):
+/// not one of [`EFFECT_COMPONENTS`], and run on a 0x5C that is not held alone, which lives for no
+/// time.
+pub const HOLDER_HIDE_COMPONENT: u64 = 0x216;
 /// The 0x2BA mode that asks its holder's animation graph for its node (FACT `FUN_1405fab00`).
 pub const GRAPH_MODE: i64 = 1;
 /// The effects a creature's text keys apply (index 145; FACT `FUN_1405f38c0`, map-exe section 6).
 pub const TEXT_KEYS_COMPONENT: u64 = 0x122;
+/// The text keys a player wears (s1 f0, as [`TEXT_KEYS_COMPONENT`]'s s0 f0; FACT `FUN_1405f3800`).
+pub const PLAYER_KEYS_COMPONENT: u64 = 0x278;
 /// How a brain uses an ability of its sequences (index 143): a `polymorphicobject` (FACT, the
 /// schema) whose class names it (`Shoot`, `Throw`, `AreaPhysics`, `finder`, `NoTarget` in the
 /// install, on NPC abilities alone; what each decides UNKNOWN, census exe section 4).
@@ -340,6 +357,8 @@ pub struct Prefab {
     pub scale: Option<f32>,
     /// 0xB2.
     pub explosion: Option<Explosion>,
+    /// 0x244.
+    pub beam: Option<Beam>,
     /// 0x142 f0: the seconds after which it removes itself (default −1, never).
     pub lifetime: Option<f64>,
     /// 0x220 f0: the seconds after which it has its holder removed (default −1, never).
@@ -589,7 +608,10 @@ impl Prefab {
             .iter()
             .map(|(kind, _)| *kind)
             .find(|kind| EFFECT_COMPONENTS.contains(kind))
-            .and_then(|kind| doc(kind).map(|doc| Effect::read(kind, &doc)));
+            .and_then(|kind| doc(kind).map(|doc| Effect::read(kind, &doc)))
+            .or_else(|| {
+                first_of(EQUIPMENT_ABILITY_COMPONENT).map(|s0| Effect::equipment_ability(&s0))
+            });
         let tags = first_of(TAGS_COMPONENT)
             .map(|tags| [strings(&tags, 0), strings(&tags, 1)].concat())
             .unwrap_or_default();
@@ -613,11 +635,14 @@ impl Prefab {
             converter: doc(super::BLOCK_CONVERTER)
                 .as_ref()
                 .and_then(super::converter::read),
-            projectile: first_of(PROJECTILE).map(|object| Projectile::read(&object)),
+            projectile: first_of(PROJECTILE)
+                .map(|object| Projectile::read(&object))
+                .or_else(|| doc(RETURNER).map(|doc| Projectile::returning(&doc))),
             gravity: first_of(TRANSFORM_COMPONENT)
                 .map(|object| float(&object, 3).unwrap_or(DEFAULT_GRAVITY)),
             scale: first_of(TRANSFORM_COMPONENT).map(|object| float(&object, 4).unwrap_or(1.0)),
             explosion: first_of(EXPLOSION).map(|object| Explosion::read(&object)),
+            beam: first_of(BEAM_COMPONENT).map(|object| Beam::read(&object)),
             lifetime: first_of(TIMED_REMOVAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
             sets_removal: first_of(SET_REMOVAL_COMPONENT)
@@ -631,14 +656,7 @@ impl Prefab {
                 tag: text(&object, 6),
             }),
             text_keys: first_of(TEXT_KEYS_COMPONENT)
-                .map(|object| {
-                    objects(&object, 0)
-                        .map(|entry| TextKey {
-                            key: text(entry, 0),
-                            effect: entry.str(1).map(prefab_key).unwrap_or_default(),
-                        })
-                        .collect()
-                })
+                .map(|object| TextKey::read_list(&object))
                 .unwrap_or_default(),
             at_spawn: first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object, path)),
             spawner: first_of(SPAWNER_COMPONENT).map(|object| Spawner::read(&object)),
@@ -786,22 +804,28 @@ fn first<'a>(doc: &Document<'a>) -> Object<'a> {
 }
 
 /// Every `DamageParameters` of an entity's components ([`DAMAGE_PARAMETERS`], in that list's
-/// order: in the component's second section, or its first when it has one), with the component
-/// and field each sits in.
+/// order: in the component's second section, or its first when that holds none there), with the
+/// component and field each sits in.
 pub(super) fn hits_of(entity: &binfab::Entity<&[u8]>) -> Vec<(u64, u64, DamageParameters)> {
     DAMAGE_PARAMETERS
         .iter()
         .filter_map(|&(kind, field)| {
             let doc = binfab::parse_sections(entity.component(kind)?);
-            let section = doc.sections.get(1).or(doc.sections.first())?;
-            let object = section.get(field)?.as_object()?;
-            Some((kind, field, DamageParameters::read(object)))
+            let object = |section: Option<&Object<'_>>| {
+                section?.get(field)?.as_object().map(DamageParameters::read)
+            };
+            let parameters =
+                object(doc.sections.get(1)).or_else(|| object(doc.sections.first()))?;
+            Some((kind, field, parameters))
         })
         .collect()
 }
 
 /// The projectile component (FACT `FUN_140787340`, `FUN_140784670`).
 const PROJECTILE: u64 = super::PROJECTILE_COMPONENT;
+
+/// The returning projectile (FACT `FUN_140631230`).
+const RETURNER: u64 = super::RETURNER_COMPONENT;
 /// The explosion component (FACT `FUN_1406d2890`).
 const EXPLOSION: u64 = super::EXPLOSION_COMPONENT;
 /// The transform's gravity when a prefab leaves it out (FACT, the schema's default).
@@ -905,6 +929,9 @@ impl Effect {
             PULSE_COMPONENT => EffectDetail::Pulse(Pulse {
                 applies: Applies::read(section(1)),
                 period: double(section(2), 1).unwrap_or(1.0),
+                shape: section(2).get(2).and_then(Value::as_object).and_then(shape),
+                aside: !text(section(2), 0).is_empty()
+                    || floats(section(2), 7, [0.0; 3]) != [0.0; 3],
                 at_holder: boolean(section(2), 3, false),
                 delay: double(section(2), 6).unwrap_or(0.0),
             }),
@@ -923,6 +950,19 @@ impl Effect {
             ANIMATION_COMPONENT => EffectDetail::Animation(PlayAnimation {
                 mode: whole(section(1), 0).unwrap_or(0),
                 state: text(section(1), 2),
+            }),
+            COOLDOWN_CHANGE_COMPONENT => EffectDetail::CooldownChange(CooldownChange {
+                add: float(section(1), 2).unwrap_or(0.0),
+                multiply: float(section(1), 3).unwrap_or(1.0),
+                slots: wholes(section(1), 4),
+                may_lengthen: boolean(section(1), 5, false),
+                except: wholes(section(1), 6),
+            }),
+            PLAYER_KEYS_COMPONENT => EffectDetail::Keys(TextKey::read_list(section(1))),
+            SLOT_HIDE_COMPONENT => EffectDetail::SlotHide(SlotHide {
+                slot: whole(section(1), 2).unwrap_or(0),
+                reason: whole(section(1), 3).unwrap_or(0),
+                hides: boolean(section(1), 4, false),
             }),
             SLOT_SWAP_COMPONENT => EffectDetail::SlotSwap {
                 field_8: whole(section(1), 8).unwrap_or(0),
@@ -943,6 +983,24 @@ impl Effect {
             component: kind,
             base: EffectBase::read(section(0)),
             detail,
+        }
+    }
+
+    /// The 0x224 `s0`, whose base is every field's default: it holds until taken off.
+    fn equipment_ability(s0: &Object<'_>) -> Self {
+        let variants = objects(s0, 2).map(|entry| {
+            let field = |number| whole(entry, number).unwrap_or(0);
+            (field(0), field(1))
+        });
+        Self {
+            component: EQUIPMENT_ABILITY_COMPONENT,
+            base: EffectBase::read(&Object::default()),
+            detail: EffectDetail::EquipmentAbility(EquipmentAbility {
+                picker_slot: whole(s0, 0).unwrap_or(-1),
+                weapon_slot: whole(s0, 1).unwrap_or(-1),
+                variants: variants.collect(),
+                class: whole(s0, 3).unwrap_or(0),
+            }),
         }
     }
 
@@ -973,6 +1031,7 @@ impl Effect {
                 out.push(&heal.on_target);
                 out.push(&heal.on_healer);
             }
+            EffectDetail::Keys(keys) => out.extend(keys.iter().map(|key| key.effect.as_str())),
             EffectDetail::Periodic(Periodic { applies, .. })
             | EffectDetail::Trigger(Trigger { applies, .. })
             | EffectDetail::Pulse(Pulse { applies, .. }) => out.push(&applies.effect),
@@ -982,8 +1041,11 @@ impl Effect {
             | EffectDetail::Bare
             | EffectDetail::Scale(_)
             | EffectDetail::Animation(_)
+            | EffectDetail::CooldownChange(_)
+            | EffectDetail::SlotHide(_)
             | EffectDetail::Swap(_)
             | EffectDetail::SlotSwap { .. }
+            | EffectDetail::EquipmentAbility(_)
             | EffectDetail::Other => {}
         }
     }
@@ -1057,6 +1119,12 @@ pub enum EffectDetail {
     Scale(GrowthScale),
     /// 0x2BA.
     Animation(PlayAnimation),
+    /// 0x22C.
+    CooldownChange(CooldownChange),
+    /// 0x278: what the keys of its player's animation apply to it.
+    Keys(Vec<TextKey>),
+    /// 0x298: the slot type it hides while held.
+    SlotHide(SlotHide),
     /// 0x282: the abilities it swaps.
     Swap(Vec<Swap>),
     /// 0x12E: a swap of slot types, which names no prefab and so adds no ability. FACT,
@@ -1074,8 +1142,84 @@ pub enum EffectDetail {
         /// s1 field 10 (an enum, default −1).
         field_10: i64,
     },
+    /// 0x224: which variant a picker plays by the weapon.
+    EquipmentAbility(EquipmentAbility),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
+}
+
+/// The 0x298 (s1; FACT `FUN_1406cf2d0`, `FUN_1407c1db0`): reason bits of a slot type's hide flags
+/// in its holder's 0x84 f2, set at its start and the opposite at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotHide {
+    /// Field 2: the slot type.
+    pub slot: i64,
+    /// Field 3: the reason bits.
+    pub reason: i64,
+    /// Field 4: what its start sets them to.
+    pub hides: bool,
+}
+
+/// The slot types a 0x22C with no list reaches: the exe walks the items bound at 0 to 52 (FACT),
+/// and slot 0's weapon cools nothing, while 0 or −1 on an item's use is a bag item's, never bound.
+const BOUND_SLOT_TYPES: std::ops::Range<i64> = 1..53;
+
+/// The 0x22C (s1; FACT `FUN_1406f7ca0`, `FUN_1406f78e0`): what its holder's items of some slot
+/// types lose off their running cooldowns ([`CooldownChange::covers`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CooldownChange {
+    /// Field 2: the seconds it adds to what remains.
+    pub add: f32,
+    /// Field 3 (default 1): what it then multiplies that by.
+    pub multiply: f32,
+    /// Field 4: the slot types it changes; empty for all of them but `except`'s.
+    pub slots: Vec<i64>,
+    /// Field 5: the result may pass the cooldown's duration and lengthen it (`FUN_14065c900`),
+    /// else it stops there (`FUN_14065c880`).
+    pub may_lengthen: bool,
+    /// Field 6: the slot types an empty `slots` leaves alone.
+    pub except: Vec<i64>,
+}
+
+impl CooldownChange {
+    /// Whether it changes an item of `slot_type`: with empty `slots`, of the bound slot types the
+    /// exe walks, so none of a bag item's.
+    #[must_use]
+    pub fn covers(&self, slot_type: i64) -> bool {
+        if self.slots.is_empty() {
+            BOUND_SLOT_TYPES.contains(&slot_type) && !self.except.contains(&slot_type)
+        } else {
+            self.slots.contains(&slot_type)
+        }
+    }
+}
+
+/// The 0x224 (FACT `FUN_1406cc050`, `FUN_1406cbea0`): while the holder's active class is
+/// [`EquipmentAbility::class`], the item it binds at slot type `weapon_slot` sets the 0x144 of the
+/// item at `picker_slot` to the first variant listed for its item type. No weapon or no match
+/// leaves the picker as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EquipmentAbility {
+    /// Field 0: the picker's slot type.
+    pub picker_slot: i64,
+    /// Field 1: the slot type of the weapon.
+    pub weapon_slot: i64,
+    /// Field 2: each item type with the slot type of its variant.
+    pub variants: Vec<(i64, i64)>,
+    /// Field 3: the class's wire number.
+    pub class: i64,
+}
+
+impl EquipmentAbility {
+    /// The slot type a weapon of `item_type` plays, when one is listed.
+    #[must_use]
+    pub fn variant(&self, item_type: i64) -> Option<i64> {
+        let found = self
+            .variants
+            .iter()
+            .find(|(listed, _)| *listed == item_type);
+        found.map(|(_, slot)| *slot)
+    }
 }
 
 /// The stat modifiers of 0x110 and 0x106 (s1).
@@ -1241,6 +1385,18 @@ pub struct TextKey {
     pub effect: String,
 }
 
+impl TextKey {
+    /// The entries at f0 of `object`.
+    fn read_list(object: &Object<'_>) -> Vec<Self> {
+        objects(object, 0)
+            .map(|entry| Self {
+                key: text(entry, 0),
+                effect: entry.str(1).map(prefab_key).unwrap_or_default(),
+            })
+            .collect()
+    }
+}
+
 /// What a 0x12C, a 0x108 or a 0x13C applies, their one s1 (FACT, its visitor `FUN_1406c1860`;
 /// census exe sections 1 and 6; the schema gives 0x13C's s1 the same four fields, types, flags and
 /// defaults).
@@ -1269,9 +1425,9 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f1, f2, f14 and f15, and f14's removals f20 and f21.
-const UNRUN_EVENTS: [u64; 20] = [
-    0, 3, 8, 9, 10, 11, 12, 13, 17, 18, 20, 21, 26, 28, 32, 35, 36, 37, 38, 39,
+/// f1, f2, f10, f14 and f15, and f14's removals f20 and f21.
+const UNRUN_EVENTS: [u64; 19] = [
+    0, 3, 8, 9, 11, 12, 13, 17, 18, 20, 21, 26, 28, 32, 35, 36, 37, 38, 39,
 ];
 
 /// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
@@ -1284,6 +1440,8 @@ pub struct Trigger {
     pub on_dealt: bool,
     /// Field 2: its holder dies (FACT `FUN_14066c0c0`, the killing hit).
     pub on_death: bool,
+    /// Field 10: a lethal hit leaves its holder at 1, by the death save (FACT `FUN_1408c2750`).
+    pub on_saved: bool,
     /// Field 16: the tag such a hit must carry; empty for any.
     pub dealt_tag: String,
     /// Field 15: a heal takes its holder's health from below f7 × its most to at least that.
@@ -1326,6 +1484,7 @@ impl Trigger {
             applies: Applies::read(s1),
             on_dealt: boolean(s2, 1, false),
             on_death: boolean(s2, 2, false),
+            on_saved: boolean(s2, 10, false),
             dealt_tag: text(s2, 16),
             on_healed: boolean(s2, 15, false),
             health_share: double(s2, 7).unwrap_or(0.0),
@@ -1339,14 +1498,19 @@ impl Trigger {
 }
 
 /// The periodic spawner of 0x108 (s2; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section
-/// 6). Its targets are its own prefab's finder's ([`Prefab::finder`]); s2's own shape f2, bone f0
-/// and offset f7, for one without, are not read.
+/// 6). Its targets are its own prefab's finder's ([`Prefab::finder`]), or without one the hostiles
+/// in its own shape, f2 (FACT `FUN_1405fc160`, `FUN_1406c2360`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pulse {
     /// s1: what it applies to each target.
     pub applies: Applies,
     /// Field 1 (default 1): seconds between fires.
     pub period: f64,
+    /// Field 2: its own shape, about its holder.
+    pub shape: Option<MeleeShape>,
+    /// A bone in f0 or an offset in f7, where that shape would sit: not run, so without a finder
+    /// its ability is not ready.
+    pub aside: bool,
     /// Field 3: it applies to its holder instead, once, when it found any.
     pub at_holder: bool,
     /// Field 6 (default 0): seconds to its first fire; at its start when 0 or less.
@@ -1405,17 +1569,19 @@ pub struct InterceptEntry {
 /// install (the note's section 2.1): the ice mage's explosion spawners spawn at the holder
 /// (`Basic`) with the stats of f17, and write f3, f9 and f12 true. INFERRED: they hand on owner
 /// and team (`FUN_1407954b0`'s help texts name both); which bool says which is UNKNOWN.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpawnPrefabs {
     /// Field 1: the spawn type (an enum).
     pub spawn_type: i64,
     /// Field 2: the rank.
     pub rank: i64,
     /// Field 15's class: where it spawns (`Basic` in the ice mage's, `RandomVelocity` in Mini
-    /// Bloom's).
+    /// Bloom's, `Ring` in a cyclone's).
     pub place: String,
     /// A `RandomVelocity` place's numbers, f15.f1; `None` for another place.
     pub random: Option<RandomVelocity>,
+    /// A `Ring` place's numbers, f15.f1; `None` for another place.
+    pub ring: Option<Ring>,
     /// Field 16: the prefabs it spawns.
     pub prefabs: Vec<String>,
     /// Field 17: the stats the spawned prefabs take from the caster.
@@ -1435,11 +1601,13 @@ impl SpawnPrefabs {
         let class = place.map(|place| text(place, 0)).unwrap_or_default();
         let numbers = place.and_then(|place| place.get(1)?.as_object());
         let random = numbers.filter(|_| class.eq_ignore_ascii_case(RANDOM_VELOCITY));
+        let ring = numbers.filter(|_| class.eq_ignore_ascii_case(RING));
         Self {
             spawn_type: whole(object, 1).unwrap_or(0),
             rank: whole(object, 2).unwrap_or(0),
             place: class,
             random: random.map(RandomVelocity::read),
+            ring: ring.map(Ring::read),
             prefabs: paths(object, 16),
             stats: wholes(object, 17),
             field_14: paths(object, 14),
@@ -1483,6 +1651,33 @@ impl RandomVelocity {
             velocity: floats(ranges, 0, [0.0; 3]),
             factor: floats(ranges, 1, [1.0; 2]),
             yaw: floats(ranges, 2, [0.0; 2]),
+        }
+    }
+}
+
+/// The 0x11A place that sets its spawns round its holder (FACT, the install: the cyclone's).
+pub const RING: &str = "Ring";
+
+/// The numbers of a 0x11A's `Ring` place, f15.f1: a spawn stands [`Ring::radius`] from the holder
+/// and [`Ring::offset`] from there, and leaves at [`Ring::velocity`] turned as its way out, the
+/// list evenly round a random start (OBSERVED, every group of the new capture: chickens ×3, gaps
+/// of 120°; ring bombs ×7, gaps of 51°; 14 single cyclones).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ring {
+    /// f0.
+    pub radius: f32,
+    /// f1: aside, up and out.
+    pub velocity: [f32; 3],
+    /// f2.
+    pub offset: [f32; 3],
+}
+
+impl Ring {
+    fn read(numbers: &Object<'_>) -> Self {
+        Self {
+            radius: float(numbers, 0).unwrap_or(0.0),
+            velocity: floats(numbers, 1, [0.0; 3]),
+            offset: floats(numbers, 2, [0.0; 3]),
         }
     }
 }
@@ -1541,9 +1736,51 @@ pub struct Projectile {
     /// Field 27 (default true): it spawns its impact at the contact with a body it stops on,
     /// when f16 does not put it at the body (FACT `FUN_1407851a0`).
     pub impact_at_contact: bool,
+    /// A 0x22A's turn; `None` for a 0xAE.
+    pub returner: Option<Returner>,
+}
+
+/// What a 0x22A holds beside 0xAE's fields (FACT, ctor `FUN_140631230`, `FUN_140631b40`,
+/// `FUN_1406319e0`), its first section's own defaults the ctor's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Returner {
+    /// s1.f0 (default 10): past this many blocks from its start, in 3D, it turns.
+    pub distance: f32,
+    /// s1.f1: the hit that takes f3's place at its turn.
+    pub back_hit: DamageParameters,
+    /// f11: the body groups it turns on, bit 0 the blocks (a shot writes 0x40F).
+    pub turns_on: i64,
+    /// f12 (default 1): the turns it makes.
+    pub turns: i64,
+    /// f13 (default 2): how it turns, 0 by reflecting, 1 back along its way, 2 at its owner.
+    pub mode: i64,
+    /// f26 (default 1): its speed's factor at a turn.
+    pub speed_factor: f32,
 }
 
 impl Projectile {
+    /// A 0x22A's sections.
+    fn returning(doc: &binfab::Document<'_>) -> Self {
+        let empty = Object::default();
+        let (first, second) = (
+            doc.sections.first().unwrap_or(&empty),
+            doc.sections.get(1).unwrap_or(&empty),
+        );
+        Self {
+            returner: Some(Returner {
+                distance: float(second, 0).unwrap_or(10.0),
+                back_hit: DamageParameters::read(
+                    second.get(1).and_then(Value::as_object).unwrap_or(&empty),
+                ),
+                turns_on: whole(first, 11).unwrap_or(0),
+                turns: whole(first, 12).unwrap_or(1),
+                mode: whole(first, 13).unwrap_or(2),
+                speed_factor: float(first, 26).unwrap_or(1.0),
+            }),
+            ..Self::read(first)
+        }
+    }
+
     fn read(object: &Object<'_>) -> Self {
         let empty = Object::default();
         Self {
@@ -1565,6 +1802,7 @@ impl Projectile {
             field_19: whole(object, 19).unwrap_or(-1),
             impact_at_end: boolean(object, 20, false),
             impact_at_contact: boolean(object, 27, true),
+            returner: None,
         }
     }
 }
@@ -1587,6 +1825,55 @@ pub struct Explosion {
     pub offset: [f32; 3],
     /// Field 5 (default 100): the most entities it hits.
     pub max_targets: i64,
+}
+
+/// The pulses 0x244 hits with (FACT `FUN_1406110b0`, `FUN_140611420`, `FUN_140610a90`, xreads.md
+/// X1): the first tick pulses, then each tick a period on from the last pulse, on every hostile
+/// in the shape, no once-only set, each length of the shape grown with its entity's age.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Beam {
+    /// Field 0 (default 0.1): seconds between pulses.
+    pub period: f32,
+    /// Field 1 (default 0): seconds its shape grows for; 0 or less, whole at once.
+    pub grow: f32,
+    /// Field 2 (default true): it stays at its entity's place; false, it moves with the owner.
+    pub stays: bool,
+    /// Field 3: its shape about the entity.
+    pub shape: Option<MeleeShape>,
+    /// Field 4: its hit.
+    pub hit: DamageParameters,
+}
+
+impl Beam {
+    fn read(object: &Object<'_>) -> Self {
+        let empty = Object::default();
+        Self {
+            period: float(object, 0).unwrap_or(0.1),
+            grow: float(object, 1).unwrap_or(0.0),
+            stays: boolean(object, 2, true),
+            shape: object.get(3).and_then(Value::as_object).and_then(shape),
+            hit: DamageParameters::read(object.get(4).and_then(Value::as_object).unwrap_or(&empty)),
+        }
+    }
+
+    /// Its shape on an entity `age` seconds old (FACT `FUN_140611420`: each number × age / f1,
+    /// from 0.01 to 1).
+    #[must_use]
+    pub fn shape_at(&self, age: f32) -> Option<MeleeShape> {
+        let by = if self.grow > 0.0 {
+            (age / self.grow).clamp(0.01, 1.0)
+        } else {
+            1.0
+        };
+        self.shape.map(|shape| shape.scaled(by))
+    }
+
+    /// Whether the engine runs all of it: not one that moves with its owner, and no hit that
+    /// wears blocks (the exe's pass over the shape's blocks is not read).
+    #[must_use]
+    pub fn runs_all(&self) -> bool {
+        self.stays && self.hit.hit.block_damage == 0
+    }
 }
 
 impl Explosion {
@@ -1658,8 +1945,8 @@ pub struct InlineEffect {
     pub class: String,
     /// The effect prefabs it names.
     pub effects: Vec<String>,
-    /// For a fuse's two classes, the effect it is, a prefab of its own at
-    /// `{holder}#{index}` ([`Prefabs::get`]).
+    /// For a class that is an effect component's own fields, the effect it is, a prefab of its
+    /// own at `{holder}#{index}` ([`Prefabs::get`]).
     pub prefab: Option<Box<Prefab>>,
 }
 
@@ -1668,10 +1955,11 @@ const INLINE_MARK: char = '#';
 
 /// The inline classes that are an effect component's own fields, by that component: its class and
 /// base first, then what is its s1, then its other sections (OBSERVED, the install's bombs: the
-/// same fields as a prefab's 0x12C and 0x13C).
-const INLINE_COMPONENTS: [(&str, u64); 2] = [
+/// same fields as a prefab's 0x12C and 0x13C; FACT, a melee boomerang's bytes, a 0x108's).
+const INLINE_COMPONENTS: [(&str, u64); 3] = [
     ("combateventeffectspawner", TRIGGER_COMPONENT),
     ("periodiceffectspawner", PERIODIC_COMPONENT),
+    ("aoeeffectspawner", PULSE_COMPONENT),
 ];
 
 /// The prefab at `path` of the inline effect `sections`, for a class of [`INLINE_COMPONENTS`].
@@ -1994,6 +2282,18 @@ pub(super) mod tests {
         );
         assert_eq!(prefab_key(" abilities/zq/x "), "abilities/zq/x");
         assert_eq!(prefab_key(""), "");
+    }
+
+    #[test]
+    fn a_cooldown_change_with_no_slots_covers_all_but_its_exceptions() {
+        let change = CooldownChange {
+            add: -7.0,
+            multiply: 1.0,
+            slots: Vec::new(),
+            may_lengthen: false,
+            except: vec![7],
+        };
+        assert!(change.covers(3) && !change.covers(7));
     }
 
     #[test]

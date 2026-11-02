@@ -827,6 +827,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether an object element ends at the next token, `next`. A further section that opens with
+    /// an empty string f0, `08 00`, only looks like the terminator 0x08: a field 0 cannot follow the
+    /// vector in the object that holds it, whose fields rise (OBSERVED, 103-457: 35 0x140 bodies
+    /// with an inline 0x108, `aoeeffectspawner`, parse to the end by this, and no other changes).
+    fn element_ends(&self, next: Next) -> bool {
+        let rest = self.data.get(self.pos..self.end).unwrap_or_default();
+        self.at(next)
+            && !(matches!(next, Next::Token(COMPOSITE_TERMINATOR))
+                && rest.starts_with(&[0x08, 0x00]))
+    }
+
     /// An element of a vector or map; an object element goes on with further sections until the
     /// next token is `next`.
     fn element_sections(
@@ -839,11 +850,11 @@ impl<'a> Parser<'a> {
         let Value::Object(first) = value else {
             return Some(value);
         };
-        if !self.ok() || self.at(next) {
+        if !self.ok() || self.element_ends(next) {
             return Some(Value::Object(first));
         }
         let mut sections = vec![first];
-        while self.ok() && !self.at(next) {
+        while self.ok() && !self.element_ends(next) {
             if let Some(Value::Object(section)) = self.nested(|p| Some(Value::Object(p.object()))) {
                 sections.push(section);
             }
@@ -1321,6 +1332,18 @@ mod tests {
         assert_eq!(last.len(), 3);
         assert!(last[1].fields.is_empty());
         assert_eq!(last[2].get(1), Some(&Value::Varint(4)));
+
+        // A last element whose second section opens with an empty f0, then the terminator.
+        let data = [
+            0x3E, 0xAE, 0x01, 0x00, 0x04, 0x00, 0x02, 0x1E, 0x08, 0x00, 0x10, 0x04, 0x1E, 0x08,
+            0x1E,
+        ];
+        let doc = parse_sections(&data);
+        assert!(doc.is_complete(), "{doc}");
+        let items = doc.sections[0].items(0).expect("vector");
+        let sections = items[0].as_sections().expect("sections");
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[1].get(1), Some(&Value::Varint(4)));
 
         // A map keyed 1 and 2, the first with a second section before key token 0x22.
         let data = [

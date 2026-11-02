@@ -22,7 +22,9 @@
 //!
 //! A holder's tags are its own prefab's plus those of the effects it holds (INFERRED: a stun's
 //! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
-//! effect off it. Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal
+//! effect off it. A requirement's `Tags` also counts the tags of a player's bar items (ours: the
+//! exe's test reads no bar, X7, but `boomeranger_ability` sits on a bar item alone and its cuts ran
+//! in 18 of 18 triples, OBSERVED). Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal
 //! (INFERRED). Not checked: f3's world flag, which no troved world sets, and a mob's cooldowns,
 //! which it does not hold.
 //!
@@ -34,14 +36,18 @@
 //! stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which fires
 //! first at its add), the trigger (0x12C) and the scale by health (0x2BC) have their own files; a
 //! refresh leaves a kind's state as it was. A played animation (0x2BA) goes as a heal does (FACT
-//! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`). Any other kind is
+//! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`). A cooldown change
+//! (0x22C) changes its player's entries as it goes on, each item found by its slot type, and is
+//! never refreshed (FACT `FUN_1406f7ca0`, [`crate::cooldowns`]). A held 0x278 names what the text
+//! keys of its player's animation apply (`Sim::worn_keys`), and a held 0x298 hides a slot type of
+//! its player (`Sim::hide_mask`), a familiar's with it (`crate::allies`). Any other kind is
 //! held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
 //! ([`crate::Registry::swaps`]).
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
-//! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon, and a player who comes later is
-//! shown what is held. A mob's death or a holder's removal drops its effects silently. A player's
-//! death ends all its effects with their removals at the next tick, a leave drops them with the
+//! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
+//! see (`TOLD_SHAPE`), and a player who comes later is shown what is held. A mob's death or a
+//! holder's removal drops its effects silently. A player's death ends all its effects with their removals at the next tick, a leave drops them with the
 //! player, and a class switch ends those of its old bar's items. Times are on the instance's clock
 //! until troved encodes them.
 //!
@@ -55,7 +61,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    Applies, Condition, EffectBase, EffectDetail, GRAPH_MODE, Prefab, StatEffect, prefab_key,
+    Applies, Condition, CooldownChange, EffectBase, EffectDetail, GRAPH_MODE, Prefab, StatEffect,
+    prefab_key,
 };
 
 use crate::events::{EntityId, Outgoing, WorldEvent};
@@ -79,10 +86,17 @@ pub(crate) const TRANSIENT: &str = "transient";
 /// The kinds the players are never told of: the intercept, the apply-effects and the
 /// spawn-prefabs effects (OBSERVED: none of their paths in hub-world, against 20 iceshards stuns
 /// and 23 snares, section 3.6; INFERRED: instant and bookkeeping effects never reach the wire),
+/// the keys a player wears (OBSERVED: none on any Boomeranger's wire),
 /// and the trigger, the periodic self-apply and the scale a chloromancer's plant holds from its
 /// birth (OBSERVED: its birth carries no 0x102). A held 0x5C with an icon is told all the same
 /// ([`trove_content::tables::ApplyEffects::icon`]).
-pub(crate) const SERVER_ONLY: [u64; 6] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x2BC];
+pub(crate) const SERVER_ONLY: [u64; 7] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC];
+
+/// A prefab of a [`SERVER_ONLY`] kind that also holds one of these is told all the same: a particle
+/// effect, attachment effects, a sound or tags (INFERRED: OBSERVED, 4 goldens, each of 32 told ones
+/// holds one, each of the Boomeranger's 4 untold none; `minibloom_spawner` told once in the capture
+/// of 103-459).
+const TOLD_SHAPE: [u64; 4] = [0x2C, 0x16A, 0x12, 0xD4];
 
 /// The team, 0x0C f1, of a player's entity, its bullets and its effects (OBSERVED: every official
 /// player entity, 112 of 112 `iceshards_bullet` spawns, every add of the ice mage's effects with a
@@ -225,6 +239,8 @@ pub enum Refusal {
     Requirements,
     /// The apply went deeper than `MAX_DEPTH`, or had reached `MAX_STEPS` prefabs.
     TooDeep,
+    /// A copy from the same caster is held and stays as it is: a 0x108's fire by its own shape.
+    Held,
 }
 
 /// What became of one prefab an apply reached.
@@ -444,7 +460,7 @@ impl Sim {
     /// Whether `actor` meets `condition` ([`Condition`]): its power rank is its stat 25 as an
     /// integer (FACT `FUN_1408146d0`), a player's sheet's or the stats an entity holds, else 0, and
     /// a mode but the three FACT ones never holds (ours); its tags are its own and its effects'
-    /// ([`Sim::holds_tag`]).
+    /// ([`Sim::holds_tag`]) and its bar's (module docs).
     pub(crate) fn meets(&self, actor: EntityId, condition: &Condition) -> bool {
         match condition {
             Condition::PowerRank { low, high, mode } => {
@@ -464,7 +480,12 @@ impl Sim {
                     _ => false,
                 }
             }
-            Condition::Tags(tags) => tags.iter().all(|tag| self.holds_tag(actor, tag)),
+            Condition::Tags(tags) => {
+                let bar = self.player_of(actor).map(|(_, player)| &player.bar_tags);
+                tags.iter().all(|tag| {
+                    self.holds_tag(actor, tag) || bar.is_some_and(|bar| has_tag(bar, tag))
+                })
+            }
             Condition::Always => true,
             Condition::Other(_) => false,
         }
@@ -552,6 +573,9 @@ enum Refresh {
     Source,
     /// None, so each worn item holds its own copy ([`Sim::apply_worn`]).
     Never,
+    /// None, and a copy from the same caster stays as it is: a 0x108's fire by its own shape
+    /// (`periodic`).
+    Keep,
 }
 
 impl Sim {
@@ -690,6 +714,12 @@ impl Sim {
                 }
                 return;
             }
+            EffectDetail::CooldownChange(change) => {
+                let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                out.steps.push(step(Outcome::Added(id)));
+                out.events.extend(self.change_cooldowns(ask.holder, change));
+                return;
+            }
             _ => {}
         }
         let held_copy = self
@@ -698,12 +728,16 @@ impl Sim {
             .find(|other| {
                 other.prefab == key
                     && match ask.refresh {
-                        Refresh::Caster => other.caster == ask.caster,
+                        Refresh::Caster | Refresh::Keep => other.caster == ask.caster,
                         Refresh::Source => other.caster == ask.caster || other.source == ask.source,
                         Refresh::Never => false,
                     }
             })
             .map(|other| other.id);
+        if held_copy.is_some() && matches!(ask.refresh, Refresh::Keep) {
+            out.steps.push(step(Outcome::Refused(Refusal::Held)));
+            return;
+        }
         if let Some(id) = held_copy {
             self.refresh_effect(id, ask.source, &effect.base, now, &mut out.events);
             out.steps.push(step(Outcome::Refreshed(id)));
@@ -725,6 +759,44 @@ impl Sim {
             EffectDetail::Pulse(_) if self.due(id, now) => self.pulse(id, now, depth + 1, out),
             _ => {}
         }
+    }
+
+    /// `change` on the cooldowns of `holder`, a player or nothing (module docs): its owner told of
+    /// what still has time remaining; what ran out waits for the tick's wrap.
+    fn change_cooldowns(&mut self, holder: EntityId, change: &CooldownChange) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let Some(session) = self.player_of(holder).map(|(session, _)| session) else {
+            return Vec::new();
+        };
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        let covers = |path: &str| {
+            let slot = content.abilities.get(path).and_then(|use_| use_.slot_type);
+            slot.is_some_and(|slot| change.covers(slot))
+        };
+        let paths: Vec<String> = player
+            .cooldowns()
+            .iter()
+            .map(|(path, _)| path.to_owned())
+            .filter(|path| covers(path))
+            .collect();
+        let cooldowns = player.cooldowns_mut();
+        let (add, multiply) = (f64::from(change.add), f64::from(change.multiply));
+        let mut events = Vec::new();
+        for path in paths {
+            let left = cooldowns.change(&path, add, multiply, change.may_lengthen);
+            if let Some(remaining) = left.filter(|remaining| *remaining > 0.0) {
+                let event = WorldEvent::CooldownChanged {
+                    player: holder,
+                    path,
+                    remaining,
+                    charges: None,
+                };
+                events.push(Outgoing::new(session, event));
+            }
+        }
+        events
     }
 
     /// Who casts what `applies` puts on for `holder`: its owner, or itself without one, else no
@@ -870,6 +942,7 @@ impl Sim {
         }
         let on_player = self.ents.session.contains_key(&ask.holder);
         let told = !SERVER_ONLY.contains(&component.component)
+            || TOLD_SHAPE.iter().any(|kind| found.has(*kind))
             || matches!(&component.detail, EffectDetail::Apply(list) if list.held && !list.icon.is_empty());
         let effect = Effect {
             id,

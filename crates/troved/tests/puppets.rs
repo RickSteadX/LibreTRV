@@ -10,7 +10,7 @@ use std::time::Duration;
 use trove_admin::results::PuppetStatus;
 use trove_admin::{
     AccountId, AccountRef, ChatChannel, ChatText, ClassName, DisplayName, Emote, EntityRef,
-    PuppetActParams, PuppetAction, PuppetAddParams, Request,
+    PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request,
 };
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
@@ -47,6 +47,15 @@ async fn act(harness: &Harness, puppet: u32, action: PuppetAction) -> PuppetStat
         .unwrap()
 }
 
+async fn status(harness: &Harness, puppet: u32) -> PuppetStatus {
+    harness
+        .admin()
+        .await
+        .call_as(&Request::PuppetStatus(PuppetParams { puppet }))
+        .await
+        .unwrap()
+}
+
 /// The next net event named `name` about `actor`, skipping everything else; its parameters.
 async fn until_event(conn: &mut Client, actor: u64, name: &str) -> Vec<Param> {
     loop {
@@ -57,6 +66,23 @@ async fn until_event(conn: &mut Client, actor: u64, name: &str) -> Vec<Param> {
         let (who, event, params) = server_event(&message);
         if who == actor && event == name {
             return params;
+        }
+    }
+}
+
+/// The health shown by each `SetHealthLocal` of the next hit on `actor`: up to its `DamageReceived`.
+async fn healths_of_hit(conn: &mut Client, actor: u64) -> Vec<Vec<Param>> {
+    let mut healths = Vec::new();
+    loop {
+        let message = conn.next().await;
+        if message.type_id != wire::WorldNetEvent::TYPE_ID {
+            continue;
+        }
+        let (who, event, params) = server_event(&message);
+        if who == actor && event == "SetHealthLocal" {
+            healths.push(params);
+        } else if who == actor && event == "DamageReceived" {
+            return healths;
         }
     }
 }
@@ -381,8 +407,9 @@ async fn a_puppet_killed_in_pvp_respawns_by_itself() {
     let mut dead = false;
     for counter in 1..=12 {
         player.world.send(&ability(counter)).await;
-        let health = until_event(&mut player.world, puppet.entity, "SetHealthLocal").await;
-        if health == [Param::Int64(0)] {
+        // A death's hit shows 0 alone, a save's 0 and then 1.
+        let healths = healths_of_hit(&mut player.world, puppet.entity).await;
+        if healths == [[Param::Int64(0)]] {
             dead = true;
             break;
         }
@@ -520,7 +547,8 @@ async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
     harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
     let puppet = add(&harness, 2, true).await;
-    expect_arrival(&mut player.world).await;
+    // Its own Mini Bloom's add comes first: a 0x12C with a particle effect is told.
+    until_found(&mut player.world, reading::parse_player_full_data).await;
     let spawn = Request::MobSpawn(MobSpawnParams {
         account: AccountRef::Id(AccountId(watcher)),
         mob: MobName::new("fae").unwrap(),
@@ -571,4 +599,167 @@ async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
         (reading::parse_object_despawn(message) == Some(plant.entity)).then_some(())
     };
     until_found(&mut player.world, gone).await;
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_boomeranger`. A puppet of the install's Boomeranger, listed since step A9, swaps from a
+/// bow to a melee weapon, and LMB, RMB and key 1 on each hurt a mob spawned beside it by that
+/// variant's own numbers, its physical damage the least the three show, or a critical hit of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_boomeranger_deals_each_variants_own_damage_on_either_weapon() {
+    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath, StatGiven, StatName};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const REVAMP: &str = "abilities/adventurer/revamp";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base)
+        .expect("the classes load")
+        .with_world(&content);
+    let boomeranger = 9;
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(boomeranger)).unwrap(),
+        )),
+        mobs: Some(std::sync::Arc::new(MobCatalog::of(
+            &content.prefabs,
+            &content.data,
+        ))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let _player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let mut admin = harness.admin().await;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 10,
+        class: None,
+    });
+    let _: serde_json::Value = admin.call_as(&level).await.unwrap();
+    // A class switch reads its bar anew, the level's unlocks on it.
+    let class = ClassName::new("adventurer").unwrap();
+    act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    // What a critical hit makes of a hit: this puppet's stat 22, 84.
+    const CRITICAL: f32 = 1.84;
+    // Every stat given, so that a weapon rolls none.
+    let stats = [
+        StatName::PhysicalDamage,
+        StatName::MaximumHealth,
+        StatName::Stability,
+        StatName::Light,
+        StatName::Jump,
+    ]
+    .map(|stat| StatGiven {
+        stat,
+        amount: Some(2_000.0),
+    });
+    // Each weapon's three, the basic attack first: its factor and flat damage.
+    let weapons = [
+        (
+            "equipment/adventure/weapon_bow_clubits_01",
+            [
+                ("basic_attack", 2.0, 250),
+                ("bomb", 8.5, 50),
+                ("boomerang", 6.5, 50),
+            ],
+        ),
+        (
+            "equipment/adventure/weapon_1h_sword_clubits_01",
+            [
+                ("basic_attack", 2.0, 300),
+                ("bomb", 3.5, 50),
+                ("boomerang", 10.0, 12),
+            ],
+        ),
+    ];
+    for (weapon, uses) in weapons {
+        let prefab = PrefabPath::new(weapon).unwrap();
+        let grant = Request::GearGrant(GearGrantParams {
+            account: owner.clone(),
+            prefab: Some(prefab.clone()),
+            item_type: None,
+            rarity: None,
+            level: None,
+            stats: stats.to_vec(),
+            style: None,
+            unchecked: true,
+        });
+        let _: serde_json::Value = admin.call_as(&grant).await.unwrap();
+        let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
+        assert_eq!(equipped.note.as_deref(), Some("equipped"));
+        let mut hits = Vec::new();
+        for (key, factor, flat) in uses {
+            let spawn = PuppetAction::Spawn {
+                mob: MobName::new("fae").unwrap(),
+                count: 1,
+            };
+            act(&harness, puppet.id, spawn).await;
+            // It stands off, then lets the mob come to it, and faces it.
+            let [x, y, z] = status(&harness, puppet.id).await.position;
+            let x = x + 6.0;
+            act(&harness, puppet.id, PuppetAction::Teleport { x, y, z }).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let before = status(&harness, puppet.id).await;
+            let mob = before.mobs.iter().find(|mob| !mob.dying).expect("the mob");
+            let [mob_x, mob_y, mob_z] = mob.position;
+            let [x, _, z] = before.position;
+            let face = PuppetAction::Face {
+                yaw_degrees: (mob_x - x).atan2(mob_z - z).to_degrees(),
+            };
+            act(&harness, puppet.id, face).await;
+            // A bomb goes down at its feet, where the mob comes; the rest at the mob's middle.
+            let aim = if key == "bomb" {
+                before.position
+            } else {
+                [mob_x, mob_y + 1.0, mob_z]
+            };
+            let path = PrefabPath::new(format!("{REVAMP}/{key}")).unwrap();
+            let use_ = PuppetAction::Ability {
+                path: Some(path),
+                aim: Some(aim),
+            };
+            act(&harness, puppet.id, use_).await;
+            let deadline = std::time::Instant::now() + TIMEOUT;
+            let dealt = loop {
+                let now = status(&harness, puppet.id).await;
+                let hits = now.hits_dealt - before.hits_dealt;
+                if hits > 0 {
+                    break (now.damage_dealt - before.damage_dealt) / hits as i64;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{weapon} {key}: no hit"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            hits.push((key, factor, flat, dealt as f32));
+        }
+        let stat = hits
+            .iter()
+            .map(|(_, factor, flat, dealt)| (dealt - *flat as f32) / factor)
+            .fold(f32::MAX, f32::min);
+        for (key, factor, flat, dealt) in hits {
+            let want = stat * factor + flat as f32;
+            let near = |hit: f32| (dealt - hit).abs() <= 3.0;
+            assert!(
+                near(want) || near(want * CRITICAL),
+                "{weapon} {key}: {dealt}, not {want}"
+            );
+        }
+        // Past the buffs of the boomerang's catch.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+    }
 }

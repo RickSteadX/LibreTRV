@@ -448,6 +448,6 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
             }
         }
     }
-    // The ice mage's two and the bow's five, among the class shooters' 30.
-    assert_eq!((unturned_bullets, bullets), (7, 30));
+    // The ice mage's two and the bow's five, among the class shooters' 31.
+    assert_eq!((unturned_bullets, bullets), (7, 31));
 }

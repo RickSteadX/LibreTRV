@@ -90,6 +90,38 @@ impl MeleeShape {
             Self::Wedge { far, length, .. } => length.hypot(far),
         }
     }
+
+    /// The shape with each of its lengths times `by`.
+    #[must_use]
+    pub fn scaled(self, by: f32) -> Self {
+        match self {
+            Self::Sphere { radius } => Self::Sphere {
+                radius: radius * by,
+            },
+            Self::Box { size } => Self::Box {
+                size: size.map(|side| side * by),
+            },
+            Self::Upright { radius, length } => Self::Upright {
+                radius: radius * by,
+                length: length * by,
+            },
+            Self::Lengthwise { radius, length } => Self::Lengthwise {
+                radius: radius * by,
+                length: length * by,
+            },
+            Self::Wedge {
+                near,
+                far,
+                length,
+                height,
+            } => Self::Wedge {
+                near: near * by,
+                far: far * by,
+                length: length * by,
+                height: height * by,
+            },
+        }
+    }
 }
 
 /// A melee attack's volume (module docs): its shape and the bone it hangs on, `None` for the

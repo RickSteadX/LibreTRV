@@ -20,7 +20,16 @@
 //! else hits it (ours), its 0x12C spawns what follows at the next tick, and it goes a tick after
 //! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). A minion is
 //! activated at its first tick, and a turret acts from the next; a state a minion plays fires its
-//! text keys. Any other entity stands until it is removed.
+//! text keys. Any other entity stands until it is removed, or falls first when a spawn threw it.
+//!
+//! A 0x22A flies as a 0xAE and turns back once (`Flight::turn`): past its s1.f0 blocks from its
+//! start, or at what its f11 turns on (`contact`), then flies straight at where its owner's body
+//! was at that moment, and its owner's body stops it. A shot writes its f11, 0x40F.
+//! Its 0x140 may hold an aura, a 0x108 of its own shape, and its impact 0x108s whose `IsOwner`
+//! finder puts buffs on its owner within reach ([`crate::effects`], [`finder`]): a catch.
+//!
+//! What a spawn threw with no flight of its own falls and rests, and a 0x244 pulses about it
+//! (`beam`). A 0x162 goes at any entity's birth (`minion`'s module docs).
 //!
 //! `Instance::fire` fires a shot's bullet: the shooter's 0xBA f8 prefabs in turn by the shot's
 //! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
@@ -28,8 +37,8 @@
 //! yaw or, with 0xAE f14, its flight (FACT `FUN_14078e3e0`), from the client's origin unless that
 //! is far from the owner (`ORIGIN_REACH`). A throw's (0x72) is f0 from the class's throw bone as
 //! its client throws it (`Sim::throw_origin`) at f1 along the aim lifted by `THROW_LIFT`, under
-//! f2's gravity, with its projectile's own life, mask and pierce (FACT `FUN_1407a9b70`,
-//! `FUN_1407aa350`; f24 and f25 not read). A launcher's (0x222) is f1 from the client's origin
+//! f2's gravity, with its projectile's own life and pierce and f24's mask or its own (FACT
+//! `FUN_1407a9b70`, `FUN_1407aa350`). A launcher's (0x222) is f1 from the client's origin
 //! unless that is far from the stand-in (`LAUNCH_REACH`), at f3 along the aim lifted by f11, under
 //! f4's gravity, for f16 when above 0, its mask 0x40F (FACT `FUN_140659d10`, `FUN_14065a440`; no
 //! stat 27). `FIRE_SPACING` caps a player at three bullets per 0.1 s of arrivals. A
@@ -37,7 +46,9 @@
 //! (`Sim::mob_shot`). `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, its flags
 //! handing on the caster, the team and the stats (INFERRED), or from a `RandomVelocity` place
 //! throws them from its offset at its velocity turned by a yaw and times a factor, each drawn in
-//! its range with the instance's dice (INFERRED, one seed of S1's Mini Bloom); an item's cast is
+//! its range with the instance's dice (INFERRED, one seed of S1's Mini Bloom), or from a `Ring`
+//! place sets them evenly round a start the dice draw, each at f0 from the holder, f2 from there,
+//! at f1 turned as its way out (OBSERVED, every group of the new capture); an item's cast is
 //! its player's (ours). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
@@ -56,13 +67,14 @@
 //! or health value goes to a log.
 
 use std::collections::BTreeSet;
+use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    BlockAttack, DamageInfo, DamageParameters, EffectDetail, Explosion, INLINE_EFFECT_CLASSES,
-    MeleeShape, Prefab, Projectile, RandomVelocity, UseKind, prefab_key,
+    BlockAttack, DamageInfo, DamageParameters, EffectDetail, Explosion, Fan, INLINE_EFFECT_CLASSES,
+    MeleeShape, PULSE_COMPONENT, Prefab, Projectile, RandomVelocity, Ring, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -76,11 +88,13 @@ use crate::mobs::MobAttack;
 use crate::motion::Blocks;
 use crate::stats::{STAT_COUNT, client_base_stats};
 
+pub(crate) use beam::Fall;
 use contact::{Flown, Walk};
 pub use minion::MinionView;
 pub(crate) use minion::{DEATH_LINGER, Minion};
 use sweep::Body;
 
+mod beam;
 pub(crate) mod cells;
 mod contact;
 pub mod finder;
@@ -202,6 +216,47 @@ pub(crate) struct Flight {
     pub(crate) touched: Touched,
     /// How many of its steps are swept.
     pub(crate) steps: u32,
+    /// How many seconds after its birth [`Flight::origin`] and [`Flight::velocity`] hold: its
+    /// last turn's, else 0.
+    pub(crate) since: f32,
+    /// A 0x22A's turn; `None` for a 0xAE.
+    pub(crate) returner: Option<Turning>,
+    /// The turns swept ahead of the clock, not told yet ([`HeldTurn`]).
+    pub(crate) held_turns: Vec<HeldTurn>,
+}
+
+/// A 0x22A's turn the sweep found ahead of its time (`contact`): its viewers' update waits for it,
+/// since the client reads f7 before its turn test (FACT `FUN_1407851a0`), so an early one could
+/// take its own boomerang through what it was about to turn at (INFERRED).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeldTurn {
+    /// How many seconds after its birth it comes.
+    pub(crate) at: f32,
+    /// What it passes through from then on, f7.
+    pub(crate) pierce: i64,
+    /// Its hit up to then.
+    pub(crate) from: DamageInfo,
+    /// Its hit from then on.
+    pub(crate) to: DamageInfo,
+}
+
+/// A 0x22A's turn as its flight holds it ([`trove_content::tables::Returner`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Turning {
+    /// Where it started, s1.f2.
+    pub(crate) start: [f32; 3],
+    /// How far from there it turns.
+    pub(crate) distance: f32,
+    /// What it turns on, f11.
+    pub(crate) on: i64,
+    /// The turns it makes, f12.
+    pub(crate) turns: i64,
+    /// The turns it has made.
+    pub(crate) made: i64,
+    /// How it turns, f13.
+    pub(crate) mode: i64,
+    /// Its speed's factor at a turn, f26.
+    pub(crate) speed_factor: f32,
 }
 
 impl Flight {
@@ -227,6 +282,17 @@ impl Flight {
             swing: spawn.swing,
             touched: Touched::default(),
             steps: 0,
+            since: 0.0,
+            returner: projectile.returner.as_ref().map(|returner| Turning {
+                start: spawn.position,
+                distance: returner.distance,
+                on: spawn.turns_on.unwrap_or(returner.turns_on),
+                turns: returner.turns,
+                made: 0,
+                mode: returner.mode,
+                speed_factor: returner.speed_factor,
+            }),
+            held_turns: Vec::new(),
         }
     }
 
@@ -304,6 +370,29 @@ impl InheritedStats {
     }
 }
 
+/// What a 0x22A's spawn says beside a bullet's, in its place of 0xAE (OBSERVED 75 of 75, the new
+/// capture N): f7 when set, f11, s1.f2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReturnerSpawn {
+    /// What it passes through, f7.
+    pub pierce: i64,
+    /// What it turns on, f11.
+    pub turns_on: i64,
+    /// Where it started, s1.f2.
+    pub start: [f32; 3],
+}
+
+impl ReturnerSpawn {
+    fn of(flight: &Flight) -> Option<Self> {
+        let turning = flight.returner.as_ref()?;
+        Some(Self {
+            pierce: flight.pierce,
+            turns_on: turning.on,
+            start: turning.start,
+        })
+    }
+}
+
 /// An ability entity's birth as the players are told it
 /// ([`crate::WorldEvent::AbilityEntitySpawned`]): a form-A spawn of its prefab without fields 6 and
 /// 7, 0x2E {f0 its position, f6 its facing}, 0xAE {f1 its start} for what flies, 0x0C {f0 its
@@ -330,7 +419,7 @@ pub struct AbilityEntityView {
     /// Whether it flies (a projectile, 0xAE), whose start goes in 0xAE f1.
     pub flies: bool,
     /// Its velocity at its birth, 0x2E f1, for what a spawn threw; `None` leaves it out
-    /// (OBSERVED: Mini Bloom's seed, S1).
+    /// (OBSERVED: Mini Bloom's seed, S1; 14 cyclones).
     pub velocity: Option<[f32; 3]>,
     /// Its birth on the instance's clock.
     pub start: Instant,
@@ -406,6 +495,8 @@ pub(crate) struct EntitySpawn {
     pub(crate) aim: Option<(u64, [f32; 3])>,
     /// What it passes through, over the prefab's 0xAE f7: a shot's shooter's.
     pub(crate) pierce: Option<i64>,
+    /// What it turns on, over the prefab's 0x22A f11: a shot's.
+    pub(crate) turns_on: Option<i64>,
     /// What its hits do.
     pub(crate) hit: ShotHit,
     /// A mob's bullet's hit, its mob's swing ([`Sim::mob_shot`]); `None` for any other.
@@ -431,6 +522,7 @@ impl EntitySpawn {
             draw: None,
             aim: None,
             pierce: None,
+            turns_on: None,
             hit: ShotHit::Full,
             swing: None,
         }
@@ -518,6 +610,16 @@ impl Sim {
             .filter(|&id| player_chain && self.ents.vitals.get(id).is_some_and(Vitals::alive))
             .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
         mobs.chain(players).chain(minions).chain(props).collect()
+    }
+
+    /// `owner` as a target of its own entities, which [`Sim::targets`] leaves out: on their side.
+    pub(crate) fn own_target(&self, owner: EntityId, now: Instant) -> Option<Target> {
+        Some(Target {
+            entity: owner,
+            feet: self.at(owner, now)?,
+            hostile: false,
+            body: self.ents.body.get(&owner).copied(),
+        })
     }
 
     /// Whether what the chain rooted at `root` casts hurts `target` (the owner's rule, 2026-10-29):
@@ -662,7 +764,7 @@ impl Sim {
             .get(path.as_str())
             .map(|use_| &use_.kind);
         let launch = match kind {
-            Some(UseKind::Shooter(shooter)) => {
+            Some(UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. })) => {
                 // Its prefabs in turn, by the shot's number in its hold (module docs).
                 let turn = usize::try_from(*shot).unwrap_or(0) % shooter.bullets.len().max(1);
                 Launch {
@@ -693,7 +795,7 @@ impl Sim {
                 origin: self.throw_origin(blocks, player, direction, *arrived),
                 gravity: Some(throw.gravity),
                 life: None,
-                mask: None,
+                mask: throw.mask(),
                 pierce: None,
             },
             _ => {
@@ -727,6 +829,8 @@ impl Sim {
             life: launch.life,
             mask: launch.mask,
             pierce: launch.pierce,
+            turns_on: matches!(kind, Some(UseKind::Shooter(_) | UseKind::Fan(_)))
+                .then_some(SHOT_MASK),
             hit: *hit,
             ..EntitySpawn::new(&prefab.path, launch.origin, owner)
         })
@@ -875,6 +979,8 @@ impl Sim {
             let mut events = self.turret(blocks, id, now);
             events.extend(self.activate_minion(id));
             events.extend(self.text_keys(blocks, id, now));
+            self.fall(blocks, id, now);
+            events.extend(self.beam(blocks, id, now));
             events
         }
     }
@@ -912,11 +1018,18 @@ impl Sim {
                     target.hostile || friend
                 }
         };
-        let targets: Vec<Target> = if flight.hits_bodies() {
+        let mut targets: Vec<Target> = if flight.hits_bodies() {
             self.targets(caster, now).into_iter().filter(hits).collect()
         } else {
             Vec::new()
         };
+        // A returner meets its owner's body too (`contact`), but a dead one's (ours).
+        let owner_out = self
+            .player_of(caster)
+            .is_some_and(|(_, player)| !player.in_play());
+        if flight.returner.is_some() && !owner_out {
+            targets.extend(self.own_target(caster, now));
+        }
         let yaw = ents.place.get(&id).and_then(|place| place.yaw);
         let mut flight = flight.clone();
         let walk = Walk {
@@ -1133,6 +1246,7 @@ impl Sim {
             dealer,
             damage: hit.hit,
             form: HitForm::Direct,
+            tags: &[],
         };
         let mut events = Vec::new();
         let mut kills = 0u32;
@@ -1182,7 +1296,7 @@ impl Sim {
                 debug!(holder = %request.holder, "a spawn at a holder that is gone; nothing spawned");
                 continue;
             };
-            if spawn.random.is_none() && spawn.place != BASIC_PLACE {
+            if spawn.random.is_none() && spawn.ring.is_none() && spawn.place != BASIC_PLACE {
                 debug!(place = %spawn.place, "a spawn place the engine does not know; at the holder");
             }
             let [owner, team, stats] = [spawn.flags[0], spawn.flags[1], spawn.flags[2]];
@@ -1195,10 +1309,13 @@ impl Sim {
                 .ents
                 .team(if team { request.caster } else { request.holder });
             let yaw = self.yaw(request.holder);
-            for prefab in &spawn.prefabs {
-                let (from, velocity) = match &spawn.random {
-                    Some(random) => self.thrown(at, random),
-                    None => (at, [0.0; 3]),
+            let start = spawn.ring.map_or(0.0, |_| TAU * self.dice.unit());
+            let gap = TAU / spawn.prefabs.len().max(1) as f32;
+            for (place, prefab) in spawn.prefabs.iter().enumerate() {
+                let (from, velocity) = match (&spawn.random, &spawn.ring) {
+                    (Some(random), _) => self.thrown(at, random),
+                    (None, Some(ring)) => ringed(at, ring, start + gap * place as f32),
+                    (None, None) => (at, [0.0; 3]),
                 };
                 let birth = EntitySpawn {
                     yaw,
@@ -1297,8 +1414,10 @@ impl Sim {
                 gravity: spawn.gravity,
                 yaw: spawn.yaw.unwrap_or(0.0),
                 life: Duration::try_from_secs_f32(life.unwrap_or(0.0)).unwrap_or_default(),
+                mask: spawn.mask.filter(|&mask| mask != SHOT_MASK),
                 start: now,
                 aim: spawn.aim,
+                returner: self.ents.projectile.get(&id).and_then(ReturnerSpawn::of),
             },
             None => WorldEvent::AbilityEntitySpawned(AbilityEntityView {
                 entity: id,
@@ -1309,7 +1428,7 @@ impl Sim {
                 team,
                 parent: spawn.parent,
                 flies,
-                velocity: Some(spawn.velocity).filter(|v| flies && *v != [0.0; 3]),
+                velocity: Some(spawn.velocity).filter(|v| *v != [0.0; 3]),
                 start: now,
                 scale: spawn.scale,
                 mask: spawn.mask,
@@ -1323,6 +1442,7 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
+        events.extend(self.cap(id, prefab));
         events.extend(later);
         events.extend(self.run_spawns_at(blocks, spawns, now, depth + 1));
         // A projectile's first sweep, at its birth (module docs).
@@ -1377,11 +1497,12 @@ impl Sim {
         (events, spawns)
     }
 
-    /// The effects the entity `id` holds, as its spawn carries them (module docs).
+    /// The effects the entity `id` holds, as its spawn carries them (module docs): no 0x108
+    /// (OBSERVED: the boomerang catches' explosions spawn with no 0x102, 75 of 75).
     fn held_from_birth(&self, id: EntityId) -> Vec<BirthEffect> {
         self.effects
             .on(id)
-            .filter(|effect| effect.told)
+            .filter(|effect| effect.told && effect.component != PULSE_COMPONENT)
             .map(|effect| BirthEffect {
                 effect: effect.id,
                 prefab: effect.prefab.clone(),
@@ -1448,6 +1569,14 @@ impl Sim {
 /// re-keys nothing.
 fn bullet_number(id: EntityId) -> u64 {
     id.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1
+}
+
+/// Where a spawn of the `Ring` place `ring` about `at` stands on its way out `angle`, and its
+/// velocity (module docs).
+fn ringed(at: [f32; 3], ring: &Ring, angle: f32) -> ([f32; 3], [f32; 3]) {
+    let out = cells::turned([0.0, 0.0, ring.radius], angle);
+    let from = [0, 1, 2].map(|axis| at[axis] + out[axis] + ring.offset[axis]);
+    (from, cells::turned(ring.velocity, angle))
 }
 
 /// The velocity along `flight`'s way that takes it from where it is `elapsed` seconds after its

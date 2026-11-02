@@ -20,7 +20,8 @@
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names | `EndInteraction ()`, but for an engine-run counter |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`) | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -140,22 +141,27 @@ pub(crate) const SHOTS_PER_SECOND: u32 = 12;
 /// the index the RPC's int carries (a wire id is twice its index, OBSERVED 116 of 116): the 0xBA's
 /// (FACT, docs/research/abilities-icemage.md section 3.7), the 0xBE's, one draw when its charge
 /// map holds the key it begins at, 0 (FACT `FUN_1406422e0`, `FUN_140642460`; the install-gated
-/// route check asserts it of every 0xBE on a damage-only bar), and the 0x222's (FACT
-/// `FUN_14065aa60`, `FUN_140659d10`).
-const DRAWING_COMPONENTS: [i64; 3] = [93, 95, net_event::LAUNCHER_COMPONENT];
+/// route check asserts it of every 0xBE on a damage-only bar), the 0x222's (FACT
+/// `FUN_14065aa60`, `FUN_140659d10`), and the 0x2FC's, once per bullet (FACT `FUN_140697cf0`,
+/// [`AbilityInput::FanShot`]).
+const DRAWING_COMPONENTS: [i64; 4] = [
+    93,
+    95,
+    net_event::LAUNCHER_COMPONENT,
+    net_event::FAN_COMPONENT,
+];
 
 /// The thrower 0x72's index, which its `SetAimDirectionAndFire (vec3f aim)` carries (FACT
 /// `FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
 const THROWER_RPC_COMPONENT: i64 = 57;
 
-/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x2FC
-/// draws once per bullet of a `SetProjectileOrigin` (FACT `FUN_140697cf0`); the 0x198's and the
-/// 0x27C's draws are unread; the 0x2F8's throws (`FUN_1407a9b70`) and the 0xC8 (`FUN_14061f7b0`)
-/// spawn through the combat input's drawing slot +0x100 (FACT), on no RPC troved draws for. The
-/// 0x72's throw draws there too, and troved follows it ([`Actions::throw_rpc`], strike step B2).
+/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x198's
+/// and the 0x27C's draws are unread; the 0x2F8's throws (`FUN_1407a9b70`) and the 0xC8
+/// (`FUN_14061f7b0`) spawn through the combat input's drawing slot +0x100 (FACT), on no RPC troved
+/// draws for. The 0x72's throw draws there too, and troved follows it ([`Actions::throw_rpc`], strike step B2).
 /// A class whose own bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]),
 /// since a draw troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
-const UNFOLLOWED_DRAWS: [u64; 5] = [0x2FC, 0x198, 0x27C, 0x2F8, 0xC8];
+const UNFOLLOWED_DRAWS: [u64; 4] = [0x198, 0x27C, 0x2F8, 0xC8];
 
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
 /// section 7.1; its form, section 7.3).
@@ -183,9 +189,10 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 
 /// The classes whose abilities go to trove-world's engine, by class file stem: the ice mage since
 /// step 9 (docs/abilities-plan.md, "Rules for every step" and step 9) and the chloromancer since
-/// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10. Every class not listed
-/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 2] = ["icemage", "chloromancer"];
+/// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
+/// its step A9. Every class not listed keeps today's path, but for a basic shot [`EngineAbilities`]
+/// takes.
+pub(crate) const ENGINE_CLASSES: [&str; 3] = ["icemage", "chloromancer", "adventurer"];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
 /// shots hit, the begins trove-world takes as its own rather than as an `Other`:
@@ -207,6 +214,9 @@ pub(crate) struct EngineAbilities {
     conveyances: BTreeSet<String>,
     /// Every launcher a conveyance attaches, which never takes a class ability's route.
     launchers: BTreeSet<String>,
+    /// The engine-ready pickers of the listed classes, each with whether one of its variants is
+    /// melee ([`Actions::picker_begin`]).
+    pickers: BTreeMap<String, bool>,
 }
 
 impl EngineAbilities {
@@ -228,6 +238,23 @@ impl EngineAbilities {
             .collect();
         for shot in damage_only(abilities, prefabs, classes) {
             runs.entry(shot.path.clone()).or_insert(ShotHit::DamageOnly);
+        }
+        let mut pickers = BTreeMap::new();
+        for stem in classes {
+            let own: Vec<&AbilityUse> = abilities
+                .class_abilities(stem)
+                .filter_map(|path| abilities.get(path))
+                .collect();
+            let melee = |slot: i64| {
+                own.iter()
+                    .any(|a| a.slot_type == Some(slot) && matches!(a.kind, UseKind::Melee(_)))
+            };
+            for ability in own.iter().filter(|a| abilities.engine_ready(&a.path)) {
+                if let Some(picker) = abilities.picker(&ability.path) {
+                    let swings = picker.rule.variants.iter().any(|(_, slot)| melee(*slot));
+                    pickers.insert(ability.path.clone(), swings);
+                }
+            }
         }
         let mut predicted = BTreeSet::new();
         for ability in abilities.iter() {
@@ -260,6 +287,7 @@ impl EngineAbilities {
             predicted,
             conveyances,
             launchers,
+            pickers,
         }
     }
 
@@ -289,6 +317,13 @@ impl EngineAbilities {
             .ok()
             .filter(|path| path.len() <= MAX_PATH)?;
         self.runs.get(&prefab_key(path)).copied()
+    }
+
+    /// Whether the picker at `path`, as a begin names it, has a melee variant; `None` for no
+    /// picker the engine runs.
+    fn picker(&self, path: &[u8]) -> Option<bool> {
+        let path = std::str::from_utf8(path).ok()?;
+        self.pickers.get(&prefab_key(path)).copied()
     }
 
     /// Whether the item at `path`, as a begin names it, is a thrower its client predicts.
@@ -347,6 +382,32 @@ fn own_bar<'a>(abilities: &'a AbilityUses, stem: &str) -> Vec<&'a AbilityUse> {
         .filter(|path| named.contains(path))
         .filter_map(|path| abilities.get(path))
         .collect()
+}
+
+/// The input of a `SetProjectileOrigin` of `item` on `component`: a fan's on the fan's component,
+/// whose draws its item's data says (the world host, [`AbilityInput::FanShot`]), else a shot.
+fn shot_input(
+    item: Option<i64>,
+    component: Option<i64>,
+    counter: i64,
+    origin: [f32; 3],
+    direction: [f32; 3],
+) -> AbilityInput {
+    match (component, item) {
+        (Some(net_event::FAN_COMPONENT), Some(item)) => AbilityInput::FanShot {
+            // The id's eight bytes as they are.
+            item: item as u64,
+            path: String::new(),
+            counter,
+            origin,
+            direction,
+        },
+        _ => AbilityInput::Shot {
+            counter,
+            origin,
+            direction,
+        },
+    }
 }
 
 /// Whether `bar` holds a component of [`UNFOLLOWED_DRAWS`].
@@ -541,6 +602,9 @@ pub(super) struct Answer {
     /// A held basic attack began (its counter and ability): the game connection asks the world
     /// host how its swings fall ([`Actions::set_plan`]).
     pub(super) swing_begin: Option<(i64, Bytes)>,
+    /// A picker with a melee variant began (its counter, its item and its path): the game
+    /// connection asks the world host whether it swings ([`Actions::swing_picked`]).
+    pub(super) picker_begin: Option<(i64, i64, Bytes)>,
     /// Ability inputs for the player's inbox, in order ([`Actions::post_inputs`]).
     pub(super) inputs: Vec<AbilityInput>,
     /// Shots and throws for the inbox that only draw, put before `inputs` with no drain of their
@@ -574,6 +638,7 @@ impl Answer {
         self.riding = other.riding.or(self.riding);
         self.interactive = other.interactive.or(self.interactive);
         self.swing_begin = other.swing_begin.or(self.swing_begin.take());
+        self.picker_begin = other.picker_begin.or(self.picker_begin.take());
         self.inputs.extend(other.inputs);
         self.draws.extend(other.draws);
     }
@@ -646,11 +711,23 @@ pub(crate) struct SwingPlan {
     pub(crate) variants: Vec<PlannedSwing>,
 }
 
+/// The world host's answer to the begin of a picker that plays a melee item
+/// ([`super::host::WorldHost::picked_swings`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PickedSwings {
+    /// The item's prefab path, which the strikes hit as.
+    pub(crate) path: Bytes,
+    /// How its swings fall.
+    pub(crate) plan: Option<SwingPlan>,
+}
+
 /// One variant of a [`SwingPlan`].
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PlannedSwing {
     /// Its hits' times.
     pub(crate) hits: Vec<f32>,
+    /// The text keys it plays that its player wears, in time order: seconds, key.
+    pub(crate) keys: Vec<(f32, String)>,
     /// When the next swing begins.
     pub(crate) next_at: f32,
     /// The next swing's variant.
@@ -659,6 +736,18 @@ pub(crate) struct PlannedSwing {
     /// (FACT, the "Attack Speed" parameter, `FUN_140777aa0` at `0x140778605`, through the
     /// variant's `Time shift`), else 1 (`trove_content::granny::gsf::scaled_variants`).
     pub(crate) rate: f32,
+}
+
+impl PlannedSwing {
+    /// When the next of its hits and keys falls, from the hit `hit` and the key `key`.
+    fn next_event(&self, hit: usize, key: usize) -> Option<f32> {
+        let hit = self.hits.get(hit).copied();
+        let key = self.keys.get(key).map(|(at, _)| *at);
+        match (hit, key) {
+            (Some(hit), Some(key)) => Some(hit.min(key)),
+            (hit, key) => hit.or(key),
+        }
+    }
 }
 
 /// Which hit of which swing of a [`SwingPlan`] a strike is.
@@ -682,12 +771,13 @@ enum Timing {
     /// Every [`SWING_PERIOD`] from [`FIRST_SWING`] (an ability without read swings).
     Fixed,
     /// By the swing animations: the swing of `variant` begun at `start`, its hits up to `hit`
-    /// struck.
+    /// struck and its keys up to `key` fired.
     Animated {
         plan: Arc<SwingPlan>,
         variant: usize,
         start: Instant,
         hit: usize,
+        key: usize,
     },
 }
 
@@ -736,6 +826,7 @@ impl Timing {
                     plan: Arc::new(plan),
                     start: began,
                     hit: 0,
+                    key: 0,
                 }
             }
             _ => Self::Fixed,
@@ -768,6 +859,7 @@ impl AbilityStrike {
                 variant,
                 start,
                 hit,
+                ..
             } => plan
                 .variants
                 .get(*variant)
@@ -796,6 +888,7 @@ impl AbilityStrike {
                 variant,
                 start,
                 hit,
+                ..
             } => {
                 let Some(swing) = plan.variants.get(*variant) else {
                     return (Vec::new(), false);
@@ -822,6 +915,19 @@ impl AbilityStrike {
 }
 
 impl Swings {
+    /// The swings of the interaction `counter` begun at `now`, waiting for the world host.
+    fn waiting(counter: i64, now: Instant) -> Self {
+        Self {
+            counter,
+            timing: Timing::Waiting,
+            began: now,
+            ended: None,
+            next: now + FIRST_SWING,
+            first: now + FIRST_SWING,
+            until: now + MAX_HOLD,
+        }
+    }
+
     /// When its next strike or swing is due.
     fn due(&self) -> Instant {
         match &self.timing {
@@ -832,14 +938,10 @@ impl Swings {
                 variant,
                 start,
                 hit,
+                key,
             } => plan.variants.get(*variant).map_or(*start, |swing| {
-                let seconds = |at: f32| animation_time(at, swing.rate);
-                swing
-                    .hits
-                    .get(*hit)
-                    .map_or(*start + seconds(swing.next_at.max(MIN_SWING)), |&at| {
-                        *start + seconds(at)
-                    })
+                let at = swing.next_event(*hit, *key);
+                *start + animation_time(at.unwrap_or(swing.next_at.max(MIN_SWING)), swing.rate)
             }),
         }
     }
@@ -871,6 +973,8 @@ pub(super) struct Actions {
     yaw: Option<f32>,
     /// The swings of the basic attack held down.
     swings: Option<Swings>,
+    /// The text keys its swings reached, for the world host ([`Actions::post_strikes`]).
+    text_keys: Vec<String>,
     /// Class abilities' strikes, due later ([`AbilityStrike`]).
     ability_strikes: Vec<AbilityStrike>,
     /// The last class ability's interaction: its counter and when it began, until it ends.
@@ -928,6 +1032,9 @@ enum Held {
         /// The item's entity id, as the begin named it.
         item: i64,
     },
+    /// A picker's use, as [`Held::Engine`], whose RPCs name the item it plays: the world host
+    /// checks them against the pick.
+    Picked,
 }
 
 impl Actions {
@@ -1256,6 +1363,9 @@ impl Actions {
             }
             self.throws.push_back(subject);
         }
+        if let Some(melee) = context.engine.picker(path) {
+            return Some(self.picker_begin(subject, counter, path, melee));
+        }
         if let Some(hit) = context.engine.runs(path) {
             return Some(self.engine_begin(subject, counter, path, hit));
         }
@@ -1303,23 +1413,9 @@ impl Actions {
         } else if path.starts_with(CLASS_ABILITY_PREFIX) && path.len() <= MAX_PATH {
             // Mining abilities hit blocks as the block tool does (s7-action-content section 2.3).
             self.hold(counter, Held::BlockTool);
-            self.ability_paths.retain(|(kept, _)| *kept != counter);
-            if self.ability_paths.len() >= MAX_HELD {
-                self.ability_paths.pop_front();
-            }
-            self.ability_paths
-                .push_back((counter, Bytes::copy_from_slice(path)));
-            self.open_ability = Some((counter, context.now));
+            self.open(counter, Bytes::copy_from_slice(path), context.now);
             if is_basic_attack(path) {
-                self.swings = Some(Swings {
-                    counter,
-                    timing: Timing::Waiting,
-                    began: context.now,
-                    ended: None,
-                    next: context.now + FIRST_SWING,
-                    first: context.now + FIRST_SWING,
-                    until: context.now + MAX_HOLD,
-                });
+                self.swings = Some(Swings::waiting(counter, context.now));
                 answer.swing_begin = Some((counter, Bytes::copy_from_slice(path)));
             } else if self.ability_strikes.len() < MAX_TIMERS {
                 self.ability_strikes.push(AbilityStrike {
@@ -1359,9 +1455,45 @@ impl Actions {
         })
     }
 
+    /// The begin of a picker the engine runs: to the inbox under its own id and path, with no
+    /// relay of its own, as [`Actions::engine_begin`]; one with a melee variant also asks the world
+    /// host, which alone knows the weapon, whether it swings ([`Answer::picker_begin`]).
+    fn picker_begin(&mut self, item: i64, counter: i64, path: &[u8], melee: bool) -> Answer {
+        let mut answer = self.engine_begin(item, counter, path, ShotHit::Full);
+        self.hold(counter, Held::Picked);
+        answer.picker_begin = melee.then(|| (counter, item, Bytes::copy_from_slice(path)));
+        answer
+    }
+
+    /// The class ability `path`'s interaction `counter` is open from `now`.
+    fn open(&mut self, counter: i64, path: Bytes, now: Instant) {
+        self.ability_paths.retain(|(kept, _)| *kept != counter);
+        if self.ability_paths.len() >= MAX_HELD {
+            self.ability_paths.pop_front();
+        }
+        self.ability_paths.push_back((counter, path));
+        self.open_ability = Some((counter, now));
+    }
+
+    /// The world host's answer to a picker's begin at `began`: its melee item swings on the
+    /// interaction `counter`, as a basic attack's do, and hits as that item.
+    pub(super) fn swing_picked(&mut self, counter: i64, picked: PickedSwings, began: Instant) {
+        self.open(counter, picked.path, began);
+        self.swings = Some(Swings::waiting(counter, began));
+        self.set_plan(counter, picked.plan);
+    }
+
+    /// The world host took back the interaction `counter`: its swings stop at once.
+    pub(super) fn stop_swings(&mut self, counter: i64) {
+        self.swings.take_if(|swings| swings.counter == counter);
+    }
+
     /// Whether the interaction `counter` is one the engine runs, of the last [`MAX_HELD`].
     fn engine_runs(&self, counter: i64) -> bool {
-        matches!(self.held(Some(counter)), Some(Held::Engine { .. }))
+        matches!(
+            self.held(Some(counter)),
+            Some(Held::Engine { .. } | Held::Picked)
+        )
     }
 
     /// Whether an item RPC of `item` with `counter` belongs to an ability the engine runs: its
@@ -1387,6 +1519,7 @@ impl Actions {
                 .and_then(Param::as_text)
                 .filter(|path| path.len() <= MAX_PATH)
                 .unwrap_or_default();
+            self.release_swings(context.now, counter);
             return Some(Answer::for_inbox(AbilityInput::End {
                 counter,
                 path: String::from_utf8_lossy(path).into_owned(),
@@ -1399,23 +1532,26 @@ impl Actions {
                     if waiting == counter
             )
         });
+        self.release_swings(context.now, counter);
+        Some(Answer::for_others(
+            vec![protocol::end_interaction(context.entity)],
+            Delivery::Lossy,
+        ))
+    }
+
+    /// The interaction `counter` ended at `now`: its swings stop as [`Swings`] says.
+    fn release_swings(&mut self, now: Instant, counter: i64) {
         if let Some(swings) = self.swings.as_mut()
             && swings.counter == counter
         {
             // A click ends 0.05 to 0.1 s after its begin, before the first swing is due; it
             // swings once (OBSERVED: holds from 0.07 s, a hit 0.14 s after a release).
-            swings.until = swings
-                .until
-                .min((context.now + SWING_GRACE).max(swings.first));
-            swings.ended.get_or_insert(context.now);
+            swings.until = swings.until.min((now + SWING_GRACE).max(swings.first));
+            swings.ended.get_or_insert(now);
         }
         if self.open_ability.is_some_and(|(open, _)| open == counter) {
             self.open_ability = None;
         }
-        Some(Answer::for_others(
-            vec![protocol::end_interaction(context.entity)],
-            Delivery::Lossy,
-        ))
     }
 
     /// `ReceiveItemRPCFromClient (i64 item, string rpc, int component, i64 counter, string
@@ -1440,6 +1576,18 @@ impl Actions {
         {
             return self.throw_rpc(context, item.as_i64(), counter.as_i64(), payload);
         }
+        if rpc[..] == *net_event::VERIFY_SLOT.as_bytes()
+            && component.as_i64() == Some(net_event::PICKER_COMPONENT)
+            && let Some(counter) = counter.as_i64()
+            && self.held(Some(counter)) == Some(&Held::Picked)
+        {
+            let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
+            let params = net_event::parse_params(inner);
+            let slot = params.ok().and_then(|p| p.first()?.as_i64());
+            return slot.map_or_else(Answer::default, |slot| {
+                Answer::for_inbox(AbilityInput::Verify { counter, slot })
+            });
+        }
         let shot = rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes();
         let aim = rpc[..] == *net_event::SET_DIRECTION.as_bytes();
         if (shot || aim)
@@ -1450,11 +1598,7 @@ impl Actions {
             // layout is dropped.
             let input = two_vectors(payload).map(|(first, second)| {
                 if shot {
-                    AbilityInput::Shot {
-                        counter,
-                        origin: first,
-                        direction: second,
-                    }
+                    shot_input(item.as_i64(), component.as_i64(), counter, first, second)
                 } else {
                     AbilityInput::Aim {
                         counter,
@@ -1472,11 +1616,10 @@ impl Actions {
                 .is_some_and(|c| DRAWING_COMPONENTS.contains(&c));
             // The client drew for it, past the cap and outside an ability too.
             let draws = match (drawing, vectors, counter.as_i64()) {
-                (true, Some((origin, direction)), Some(counter)) => vec![AbilityInput::Shot {
-                    counter,
-                    origin,
-                    direction,
-                }],
+                (true, Some((origin, direction)), Some(counter)) => {
+                    let (item, component) = (item.as_i64(), component.as_i64());
+                    vec![shot_input(item, component, counter, origin, direction)]
+                }
                 _ => Vec::new(),
             };
             // A launcher's shot runs on the engine or not at all, never as a class ability's.
@@ -1554,8 +1697,10 @@ impl Actions {
         else {
             return Answer::default();
         };
-        // The engine throws for the item its begin held, which the take is of.
-        let engine = self.held(Some(counter)) == Some(&Held::Engine { item });
+        // The engine throws for the item its begin held, which the take is of; a picker's use
+        // throws what it plays, which the world host checks.
+        let held = self.held(Some(counter));
+        let engine = held == Some(&Held::Engine { item }) || held == Some(&Held::Picked);
         if !engine && !self.throws.contains(&item) {
             return Answer::default();
         }
@@ -1601,12 +1746,14 @@ impl Actions {
                 _ => None,
             },
             net_event::DAMAGE_BLOCKS => match held {
-                Some(Held::BlockTool | Held::Engine { .. }) => build::damaged_blocks(payload)
-                    .map(|positions| BuildRequest::Damage { positions }),
+                Some(Held::BlockTool | Held::Engine { .. } | Held::Picked) => {
+                    build::damaged_blocks(payload)
+                        .map(|positions| BuildRequest::Damage { positions })
+                }
                 _ => None,
             },
             net_event::CONFIRM_BLOCK_DESTRUCTION => match held {
-                Some(Held::BlockTool | Held::Engine { .. }) => {
+                Some(Held::BlockTool | Held::Engine { .. } | Held::Picked) => {
                     build::target_block(payload).map(|pos| BuildRequest::Destroy { pos })
                 }
                 _ => None,
@@ -1698,6 +1845,7 @@ impl Actions {
                     variant,
                     start,
                     hit,
+                    key,
                 } => {
                     let mut keep = true;
                     while attacks.len() < MAX_HITS_AT_ONCE {
@@ -1708,6 +1856,16 @@ impl Actions {
                         let seconds = |at: f32| animation_time(at, planned.rate);
                         let (hits, next_at, after) =
                             (&planned.hits, planned.next_at, planned.after);
+                        if let Some((at, name)) = planned.keys.get(*key)
+                            && planned.next_event(*hit, *key) == Some(*at)
+                        {
+                            if *start + seconds(*at) > now {
+                                break;
+                            }
+                            self.text_keys.push(name.clone());
+                            *key += 1;
+                            continue;
+                        }
                         if let Some(&at) = hits.get(*hit) {
                             if *start + seconds(at) > now {
                                 break;
@@ -1732,7 +1890,7 @@ impl Actions {
                         if next > now {
                             break;
                         }
-                        (*start, *variant, *hit) = (next, after, 0);
+                        (*start, *variant, *hit, *key) = (next, after, 0, 0);
                     }
                     keep
                 }
@@ -1872,6 +2030,7 @@ impl Actions {
             riding,
             interactive,
             swing_begin,
+            picker_begin,
             inputs,
             draws,
         } = answer;
@@ -1886,6 +2045,19 @@ impl Actions {
                 .ok()
                 .flatten();
             self.set_plan(counter, plan);
+        }
+        if let Some((counter, item, path)) = picker_begin {
+            // Whether it swings hangs on the weapon, which the world host knows.
+            let now = at.into_std();
+            let picked = shared
+                .store
+                .call_world(move |_, world| world.picked_swings(session, item, &path, now))
+                .await
+                .ok()
+                .flatten();
+            if let Some(picked) = picked {
+                self.swing_picked(counter, picked, at);
+            }
         }
         if let Some(riding) = riding {
             // The world host keeps the ride for the launcher's begins; a change of the bar it
@@ -1960,7 +2132,8 @@ impl Actions {
         session: SessionId,
         strikes: Vec<Attack>,
     ) {
-        if strikes.is_empty() {
+        let keys = std::mem::take(&mut self.text_keys);
+        if strikes.is_empty() && keys.is_empty() {
             return;
         }
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
@@ -1971,6 +2144,9 @@ impl Actions {
         let posted = shared.store.post_world(move |store, world| {
             let _slot = slot;
             let now = std::time::Instant::now();
+            for key in keys {
+                world.text_key(store, session, &key, now);
+            }
             for Attack {
                 strike,
                 ability,
@@ -3031,9 +3207,11 @@ mod tests {
 
     /// Install-gated, counts only. With [`ENGINE_CLASSES`], every `Full` class ability is a listed
     /// class's alone (docs/abilities-plan.md, "Rules for every step"): the ice mage's five begun
-    /// abilities, and the chloromancer's basic shot, its four seeds and Empowered Growth
-    /// (chloromancer steps C8 and C9); each class's worn list is its passive, the chloromancer's
-    /// Mini Bloom since step C10. The other `Full` ones are the bag throwers (strike step B2); the
+    /// abilities, the chloromancer's basic shot, its four seeds and Empowered Growth (chloromancer
+    /// steps C8 and C9), and what the Boomeranger's pickers begin on either weapon but the swings,
+    /// its urn and bawk bombs refused (Boomeranger step A9); each class's worn list is its passive,
+    /// the chloromancer's Mini Bloom since step C10, the Boomeranger's fairy beside it. The other
+    /// `Full` ones are the bag throwers (strike step B2); the
     /// class throws equip, and the rest are unpredicted or not engine-ready. A `DamageOnly` one
     /// would be another class's basic shot: on its own bar at slot type 17 and a 0xBA, so no melee
     /// class's basic attack, and not the shadow hunter's arrow, whose hit deals nothing, nor a shot
@@ -3075,6 +3253,9 @@ mod tests {
         let alone = |path: &&String| kits.contains(*path) && !others.contains(*path);
         assert!(full.iter().all(alone));
         let kit: Vec<String> = [
+            "adventurer/revamp/basic_attack_bow adventurer/revamp/bomb_bow",
+            "adventurer/revamp/bomb_melee adventurer/revamp/boomerang_bow",
+            "adventurer/revamp/boomerang_melee",
             "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
             "chloromancer/spawn_random_seedlings",
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
@@ -3122,18 +3303,37 @@ mod tests {
                 *why.entry(reason).or_default() += 1;
             }
         }
-        // The worn list's rule (`WorldHost::worn`) over each listed class's own bar: Coldhearted
-        // and Mini Bloom.
+        // The picked melee swings on the connection, and what the engine cannot run yet is refused.
+        let blade = abilities.get("abilities/adventurer/revamp/basic_attack_melee");
+        assert!(blade.is_some_and(|blade| matches!(blade.kind, UseKind::Melee(_))));
+        assert!(abilities.engine_ready("abilities/adventurer/revamp/basic_attack_melee"));
+        for unready in ["random_throw", "bawk_bomb_bow", "bawk_bomb_melee"] {
+            let path = format!("abilities/adventurer/revamp/{unready}");
+            assert!(!abilities.engine_ready(&path), "{path}");
+        }
+        assert_eq!(engine.pickers.len(), 3);
+        // The worn list's rule (`WorldHost::worn`) over each listed class's own bar: Coldhearted,
+        // Mini Bloom, and the Boomeranger's passive and fairy.
         let worn = |class| -> Vec<&str> {
             own_bar(&abilities, class)
                 .into_iter()
-                .filter(|ability| matches!(ability.kind, UseKind::ItemEffects(_)))
+                .filter(|ability| {
+                    matches!(ability.kind, UseKind::ItemEffects(_)) || ability.familiar.is_some()
+                })
                 .filter(|ability| abilities.engine_ready(&ability.path))
+                .filter(|ability| abilities.picker(&ability.path).is_none())
                 .map(|ability| ability.path.as_str())
                 .collect()
         };
         assert_eq!(worn("icemage"), ["abilities/icemage/passive_icewalking"]);
         assert_eq!(worn("chloromancer"), ["abilities/chloromancer/passive"]);
+        assert_eq!(
+            worn("adventurer"),
+            [
+                "abilities/adventurer/revamp/passive_dummy",
+                "abilities/adventurer/revamp/fairy_familiar",
+            ]
+        );
         // The keys of a 0xBE's charge map, s1.f0.
         let charge_keys = |path: &str| -> Vec<u64> {
             use trove_content::binfab::{self, Value};
@@ -3539,6 +3739,64 @@ mod tests {
         assert_eq!(fixed[0].timed, None);
     }
 
+    /// Boomeranger step A6. A swing's key fires at its time, before a later hit, as often as its
+    /// variant plays; a swing begun before the end plays out and fires it, and a release before
+    /// that swing begins fires none.
+    #[test]
+    fn a_swings_key_follows_the_swing_and_not_the_hold() {
+        let interaction = |counter: i64| {
+            vec![
+                Param::Int64(900),
+                Param::Int64(counter),
+                text("abilities/knight/basic_melee"),
+            ]
+        };
+        let plan = SwingPlan {
+            start: 0,
+            variants: vec![
+                planned(&[0.3], 0.5, 1, 1.0),
+                PlannedSwing {
+                    keys: vec![(0.5, "burst".to_owned())],
+                    ..planned(&[0.6, 0.8], 1.0, 0, 1.0)
+                },
+            ],
+        };
+        let mut f = Fixture::new();
+        let start = f.now;
+        f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &interaction(7))
+            .unwrap();
+        f.actions.set_plan(7, Some(plan.clone()));
+        f.now = start + ms(450);
+        f.on(
+            net_event::END_OR_QUEUE_INTERACTION,
+            &[Param::Int64(7), text("")],
+        )
+        .unwrap();
+        f.actions.attacks(start + ms(5000));
+        assert!(f.actions.text_keys.is_empty());
+        assert_eq!(f.actions.next_due(), None);
+        // Released at 0.55 s: the swing begun at 0.5 s fires its key at 1 s, before its hits.
+        f.now = start + ms(6000);
+        let start = f.now;
+        f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &interaction(8))
+            .unwrap();
+        f.actions.set_plan(8, Some(plan));
+        f.now = start + ms(550);
+        f.on(
+            net_event::END_OR_QUEUE_INTERACTION,
+            &[Param::Int64(8), text("")],
+        )
+        .unwrap();
+        assert_eq!(f.actions.attacks(start + ms(500)).len(), 1);
+        assert_eq!(f.actions.next_due(), Some(start + ms(1000)));
+        assert!(f.actions.attacks(start + ms(1000)).is_empty());
+        assert_eq!(f.actions.text_keys, ["burst"]);
+        assert_eq!(f.actions.next_due(), Some(start + ms(1100)));
+        assert_eq!(f.actions.attacks(start + ms(5000)).len(), 2);
+        assert_eq!(f.actions.text_keys, ["burst"]);
+        assert_eq!(f.actions.next_due(), None);
+    }
+
     /// A class ability with a swing plan strikes at its swing's hits over the rate, once each,
     /// whatever its end; without a plan, once after [`FIRST_SWING`].
     #[test]
@@ -3604,6 +3862,7 @@ mod tests {
 
     fn planned(hits: &[f32], next_at: f32, after: usize, rate: f32) -> PlannedSwing {
         PlannedSwing {
+            keys: Vec::new(),
             hits: hits.to_vec(),
             next_at,
             after,
@@ -3774,12 +4033,23 @@ mod tests {
             })
             .count();
         assert_eq!(shots, SHOTS_PER_SECOND as usize - 1);
-        // So does one on the 0xBE's or the 0x222's component; one on the 0x2FC's does not.
+        // So does one on the 0xBE's or the 0x222's component, and on the 0x2FC's, as a fan's.
         let mut other = rpc("SetProjectileOrigin", payload.clone());
-        for (component, draws) in [(95, &drawn[..]), (273, &drawn[..]), (382, &[])] {
+        for component in [95, 273] {
             other[2] = Param::Int(component);
-            assert_eq!(f.on(name, &other).unwrap().draws, draws, "{component}");
+            assert_eq!(f.on(name, &other).unwrap().draws, drawn, "{component}");
         }
+        other[2] = Param::Int(net_event::FAN_COMPONENT);
+        assert_eq!(
+            f.on(name, &other).unwrap().draws,
+            [AbilityInput::FanShot {
+                item: 4242,
+                path: String::new(),
+                counter: 17,
+                origin: [1.0, 86.5, 2.0],
+                direction: [0.0, 0.0, 1.0],
+            }]
+        );
         for (rpc_name, payload) in [
             ("VerifySlot", vec![0x00, 0x00, 0x00]),
             ("SetProjectileOrigin", vec![0x07]),

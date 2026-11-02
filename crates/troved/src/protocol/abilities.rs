@@ -31,6 +31,7 @@
 //! one an applier (0x5C, 0x10E) builds in f1; what f2 holds is UNKNOWN. The caller names the map.
 
 use trove_codec::RawMessage;
+use trove_content::tables::{AREA_CAP_COMPONENT, EQUIPMENT_ABILITY_COMPONENT};
 use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
 use trove_world::stats::STAT_COUNT;
 
@@ -126,13 +127,15 @@ pub struct CooldownEntry<'a> {
 pub enum CooldownChange<'a> {
     /// A cooldown started: op 1 with the whole entry.
     Started(CooldownEntry<'a>),
-    /// A running cooldown's time left: op 2 with f5 alone (OBSERVED in the owner's sync, about
-    /// once a second while a cooldown ran).
+    /// A running cooldown's time left: op 2 with f5, and f6 when a charge came back (OBSERVED in
+    /// the owner's sync, about once a second while a cooldown ran).
     Remaining {
         /// The item's prefab path, the key.
         path: &'a str,
         /// The time left in seconds.
         remaining: f64,
+        /// The charges left, when they changed.
+        charges: Option<i64>,
     },
     /// A cooldown ended: op 3.
     Removed(&'a str),
@@ -173,8 +176,16 @@ pub fn cooldowns_delta(changes: &[CooldownChange<'_>], size: u64) -> Delta {
             CooldownChange::Started(entry) => {
                 delta.insert_named_entry(2, entry.path, cooldown_entry(entry))
             }
-            CooldownChange::Remaining { path, remaining } => {
-                delta.patch_named_entry(2, path, Val::Obj(Obj::new().with(5, Val::F64(*remaining))))
+            CooldownChange::Remaining {
+                path,
+                remaining,
+                charges,
+            } => {
+                let mut entry = Obj::new().with(5, Val::F64(*remaining));
+                if let Some(charges) = charges {
+                    entry = entry.with(6, Val::Int(*charges));
+                }
+                delta.patch_named_entry(2, path, Val::Obj(entry))
             }
             CooldownChange::Removed(path) => delta.remove_named_entry(2, path),
         }
@@ -302,9 +313,8 @@ pub struct EffectMapChange<'a> {
     pub size: u64,
 }
 
-/// The overrides of an added effect, in the official order: the effect component, 0xD4, 0x0C
-/// (OBSERVED in every add of the golden).
-fn effect_overrides(add: &EffectAdd<'_>) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
+/// The body of an added effect's own component.
+fn effect_body(add: &EffectAdd<'_>) -> Result<Vec<u8>, BuildError> {
     let mut effect = Body::new(add.component)?;
     effect.set_in(0, 0, Val::I64(signed(add.holder)))?;
     if let Some(source) = add.source {
@@ -314,7 +324,17 @@ fn effect_overrides(add: &EffectAdd<'_>) -> Result<Vec<(u64, Vec<u8>)>, BuildErr
     if let Some(next) = add.next_tick {
         effect.set_in(1, 7, Val::F64(next))?;
     }
-    let mut out = vec![(add.component, effect.encode())];
+    Ok(effect.encode())
+}
+
+/// The overrides of an added effect, in the official order: the effect component, 0xD4, 0x0C
+/// (OBSERVED in every add of the golden); a 0x224, which has no effect base, none of its own
+/// (OBSERVED, c1's add, 1 of 1).
+fn effect_overrides(add: &EffectAdd<'_>) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
+    let mut out = Vec::new();
+    if add.component != EQUIPMENT_ABILITY_COMPONENT {
+        out.push((add.component, effect_body(add)?));
+    }
     if add.transient {
         let mut tags = Body::new(wires::TAGS)?;
         tags.set(1, Val::List(vec![Val::Str(TRANSIENT_TAG.to_owned())]))?;
@@ -628,6 +648,9 @@ pub struct AbilityEntitySpawn<'a> {
     pub stats: Option<InheritedStats<'a>>,
     /// A fuse's health, 0x02 f22 (OBSERVED 2 of 2, after 0x0C); `None` leaves 0x02 out.
     pub health: Option<f64>,
+    /// The world clock of its birth, 0x162 f5, for one its prefab caps (OBSERVED: 14 cyclones);
+    /// `None` leaves 0x162 out.
+    pub capped_at: Option<f64>,
     /// The effects it holds from its birth, in 0x102 f1 (OBSERVED: the impact entity's lava
     /// converter, 27 of 27); empty leaves 0x102 out.
     pub effects: &'a [EffectAdd<'a>],
@@ -663,7 +686,7 @@ fn inherited_stats(stats: InheritedStats<'_>) -> Result<Delta, BuildError> {
 /// - `WORLD_SPAWN_ENTITY {0: entity, 1: overrides, 2: prefab, 3/4/5: cell}`, form A without f6 or
 ///   f7 (OBSERVED: 108 of 108; note section 3.7), the overrides in the icicle's order: 0x2E {f0
 ///   position, f1 velocity, f6 rotation}, 0xAE {f1 the clock}, 0x4A {f0 blueprint}, 0x0C {f0
-///   caster, f1 team, f2 parent}, 0x02 {f22}, 0x178 {f4 blueprint, f5}, 0x0E f0, 0x102 f1. The
+///   caster, f1 team, f2 parent}, 0x02 {f22}, 0x178 {f4 blueprint, f5}, 0x162 {f5}, 0x0E f0, 0x102 f1. The
 ///   client reads each body over its component whatever the order (FACT `FUN_1408c5f30`); the
 ///   official impact entity had 0x0E and 0x102 before 0x0C.
 /// - when [`AbilityEntitySpawn::scale`] or [`AbilityEntitySpawn::mask`] is set,
@@ -721,6 +744,11 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
             .set(4, Val::Str(model.blueprint.to_owned()))?
             .set(5, Val::F32(model.scale))?;
         run.push_delta(&parts);
+    }
+    if let Some(born) = spawn.capped_at {
+        let mut cap = Delta::new(AREA_CAP_COMPONENT)?;
+        cap.set(5, Val::F64(born))?;
+        run.push_delta(&cap);
     }
     if let Some(stats) = spawn.stats {
         run.push_delta(&inherited_stats(stats)?);

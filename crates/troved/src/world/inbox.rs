@@ -31,6 +31,8 @@ struct Waiting {
     inputs: VecDeque<(AbilityInput, Instant)>,
     /// Inputs dropped because [`INBOX_CAPACITY`] were waiting.
     dropped: u64,
+    /// The swings the world host took back, by counter, for the connection that runs them.
+    stopped: Vec<i64>,
 }
 
 impl Inbox {
@@ -49,6 +51,21 @@ impl Inbox {
     /// Every input waiting, oldest first; the inbox is empty after.
     pub(crate) fn take(&self) -> Vec<(AbilityInput, Instant)> {
         lock(&self.0).inputs.drain(..).collect()
+    }
+
+    /// The world host took back the swings of the interaction `counter`; past
+    /// [`INBOX_CAPACITY`] waiting the oldest goes, as a puppet's inbox has no connection to read it.
+    pub(crate) fn stop_swings(&self, counter: i64) {
+        let mut waiting = lock(&self.0);
+        if waiting.stopped.len() >= INBOX_CAPACITY {
+            waiting.stopped.remove(0);
+        }
+        waiting.stopped.push(counter);
+    }
+
+    /// The swings taken back since the last call.
+    pub(crate) fn take_stopped(&self) -> Vec<i64> {
+        std::mem::take(&mut lock(&self.0).stopped)
     }
 
     /// How many inputs were dropped since the inbox was made.

@@ -49,6 +49,10 @@ const ABILITY_DIR: &str = "abilities/";
 pub const MELEE_COMPONENT: u64 = 0x6C;
 /// The projectile component; its `DamageParameters` are field 3 (FACT, `FUN_140785650`).
 pub const PROJECTILE_COMPONENT: u64 = 0xAE;
+
+/// The returning projectile: 0xAE's fields in its first section, its turn in its second
+/// ([`super::Returner`]).
+pub const RETURNER_COMPONENT: u64 = 0x22A;
 /// The shooter component of an ability that fires a projectile (OBSERVED, its prefab names the
 /// projectile's).
 pub const SHOOTER_COMPONENT: u64 = 0xBA;
@@ -77,8 +81,8 @@ pub const DAMAGE_PARAMETERS: [(u64, u64); 16] = [
     (0x138, 2),
     (0x138, 3),
     (0x184, 6),
-    (0x22A, 1),
-    (0x22A, 3),
+    (RETURNER_COMPONENT, 1),
+    (RETURNER_COMPONENT, 3),
     (0x244, 4),
     (0x276, 0),
     (0x2FE, 0),
@@ -144,6 +148,10 @@ pub struct DamageInfo {
     /// Field 18 (`+0x488`): flags; bit 2 leaves the outgoing and incoming damage factors out
     /// (FACT, `FUN_1408bfb90`).
     pub flags: i64,
+    /// Field 22 (default 1): the kind its number shows over the target, a critical one showing 3
+    /// (INFERRED; OBSERVED it fits every kind seen: 1 a bullet's, 2 an explosion's, 0 a cyclone's,
+    /// 4 a minion's and a plant's).
+    pub text: i64,
     /// Field 2: the power; a block harder than it takes no damage ([`BlockAttack::power`], FACT
     /// `FUN_140765c00`); `None` when left out, a hit of no block attack.
     pub power: Option<i64>,
@@ -190,6 +198,7 @@ impl DamageInfo {
         critical: 0.0,
         critical_chance: 0.0,
         flags: 0,
+        text: 1,
         power: None,
         knockback: 1.0,
         knockback_factor: 0.0,
@@ -571,6 +580,7 @@ fn damage_info(object: &Object<'_>) -> DamageInfo {
         critical: float(25).unwrap_or(default.critical),
         critical_chance: float(28).unwrap_or(default.critical_chance),
         flags: object.get(18).and_then(integer).unwrap_or(default.flags),
+        text: object.get(22).and_then(integer).unwrap_or(default.text),
         power: object.get(2).and_then(integer),
         knockback: float(9).unwrap_or(default.knockback),
         knockback_factor: float(10).unwrap_or(default.knockback_factor),

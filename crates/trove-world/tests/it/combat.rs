@@ -281,7 +281,6 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
             health_after,
             amount,
             critical,
-            killed,
             ..
         },
     ] = to(&hit.events, 3)[..]
@@ -289,8 +288,8 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         panic!("one hurt player: {:?}", hit.events);
     };
     assert_eq!(
-        (victim, attacker, kind, killed, critical),
-        (EntityId(2), EntityId(1), HitKind::Ability, false, false)
+        (victim, attacker, kind, critical),
+        (EntityId(2), EntityId(1), HitKind::Ability, false)
     );
     assert_eq!(amount, combat.player_damage * combat.ability_factor);
     assert_eq!(health_after, 1000.0 - amount);
@@ -311,11 +310,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
             .unwrap();
         let told = to(&hit.events, 2);
         if let [
-            WorldEvent::PlayerHurt {
-                health_after,
-                killed: true,
-                ..
-            },
+            WorldEvent::PlayerHurt { health_after, .. },
             WorldEvent::PlayerDied {
                 victim,
                 killer,
@@ -443,12 +438,11 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
                 health_after,
                 amount,
                 critical,
-                killed,
                 ..
             } = event
             {
                 assert_eq!((victim, attacker, kind), (EntityId(1), mob, HitKind::Mob));
-                assert_eq!((critical, killed), (false, false));
+                assert!(!critical);
                 assert!((amount - 1000.0 * tuning().combat.mob_hit_share).abs() < 1e-9);
                 healths.push(health_after);
             }
@@ -552,7 +546,6 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
                     told[at - 1],
                     WorldEvent::PlayerHurt {
                         health_after: 0.0,
-                        killed: true,
                         ..
                     }
                 ));
@@ -615,11 +608,7 @@ fn with_deaths_off_a_hit_to_0_is_a_knockout() {
             .strike(SessionId(1), Strike::Ability, None, now, &everyone)
             .unwrap();
         if let [
-            WorldEvent::PlayerHurt {
-                health_after,
-                killed,
-                ..
-            },
+            WorldEvent::PlayerHurt { health_after, .. },
             WorldEvent::Knockout {
                 victim,
                 health,
@@ -628,7 +617,7 @@ fn with_deaths_off_a_hit_to_0_is_a_knockout() {
         ] = to(&hit.events, 2)[..]
         {
             // The hit shows 1, he is whole again and goes to the spawn; nobody died.
-            assert_eq!((health_after, killed), (1.0, false));
+            assert_eq!(health_after, 1.0);
             assert_eq!((victim, health, back), (EntityId(2), 1000.0, spawn));
             assert!(!t.registry.is_dead(SessionId(2)));
             assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 1000.0);
@@ -639,7 +628,65 @@ fn with_deaths_off_a_hit_to_0_is_a_knockout() {
 }
 
 #[test]
-fn a_hit_that_leaves_a_player_less_than_1_kills_it() {
+fn a_lethal_hit_is_saved_from_half_health_or_after_10_s_and_else_kills() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let spawn = t.hub().spawn();
+    step(&mut t, 2, [spawn.x + 2.0, spawn.y, spawn.z]);
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, server(), hub, true, None)
+        .unwrap();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    // Its health after, what is told, whether it died and when it was saved, of a blow at `ms`.
+    let blow = |t: &mut Harness, flat, ms| {
+        let info = DamageInfo {
+            flat,
+            ..DamageInfo::DEFAULT
+        };
+        let hit = t
+            .registry
+            .strike(
+                SessionId(1),
+                Strike::Ability,
+                Some(&info),
+                at(ms),
+                &everyone,
+            )
+            .unwrap();
+        match to(&hit.events, 2)[0] {
+            WorldEvent::PlayerHurt {
+                health_after,
+                amount,
+                saved,
+                ..
+            } => (health_after, amount, saved),
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let (lethal, saved) = (1_000_000, |ms| (1.0, 1e6, Some(at(ms))));
+    let killed = (0.0, 1.0, None);
+    // From full health a far greater blow is saved, told whole, and he lives at 1.
+    assert_eq!(blow(&mut t, lethal, 0), saved(0));
+    assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 1.0);
+    // Under half, inside 10 s of it, the next kills him.
+    assert_eq!(blow(&mut t, lethal, 1_000), killed);
+    assert!(t.registry.is_dead(SessionId(2)));
+    // That forgot the save: back and under half, he is saved inside the first's 10 s.
+    t.registry.tick(at(1_000) + tuning().combat.respawn_delay);
+    t.registry.respawn(SessionId(2), at(5_000)).unwrap();
+    blow(&mut t, 600, 5_000);
+    assert_eq!(blow(&mut t, lethal, 5_000), saved(5_000));
+    // 10 s on he is saved again, and just short of the next 10 s he is not.
+    assert_eq!(blow(&mut t, lethal, 15_000), saved(15_000));
+    assert_eq!(blow(&mut t, lethal, 24_999), killed);
+}
+
+#[test]
+fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     // Alice never hits critically or twice; Bob's most is half a point over a whole number.
@@ -659,27 +706,25 @@ fn a_hit_that_leaves_a_player_less_than_1_kills_it() {
     t.registry
         .set_pvp(&mut t.store, server(), hub, true, None)
         .unwrap();
-    // A blow of 1,000 leaves him half a point: below 1, so it kills him.
+    // A blow of 1,000 leaves him half a point: below 1, so it is saved, and the next kills him.
     let blow = DamageInfo {
         flat: 1_000,
         ..DamageInfo::DEFAULT
     };
+    let now = Instant::now();
+    t.registry
+        .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
+        .unwrap();
+    assert!(!t.registry.is_dead(SessionId(2)));
     let hit = t
         .registry
-        .strike(
-            SessionId(1),
-            Strike::Ability,
-            Some(&blow),
-            Instant::now(),
-            &everyone,
-        )
+        .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
         .unwrap();
     let killed = matches!(
         to(&hit.events, 2)[..],
         [
             WorldEvent::PlayerHurt {
                 health_after,
-                killed: true,
                 ..
             },
             WorldEvent::PlayerDied { .. },
@@ -704,21 +749,23 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
         .set_pvp(&mut t.store, server(), hub, true, None)
         .unwrap();
     let max = t.registry.player_health(SessionId(2)).unwrap().max;
-    // Alice's one lethal hit kills Bob.
+    // Alice's second lethal hit kills Bob, her first being saved.
     let died = Instant::now();
     let lethal = DamageInfo {
         flat: 1_000_000,
         ..DamageInfo::DEFAULT
     };
-    t.registry
-        .strike(
-            SessionId(1),
-            Strike::Ability,
-            Some(&lethal),
-            died,
-            &everyone,
-        )
-        .unwrap();
+    for _ in 0..2 {
+        t.registry
+            .strike(
+                SessionId(1),
+                Strike::Ability,
+                Some(&lethal),
+                died,
+                &everyone,
+            )
+            .unwrap();
+    }
     assert!(t.registry.is_dead(SessionId(2)));
 
     // He arrives in an adventure world dead, at 0 health.

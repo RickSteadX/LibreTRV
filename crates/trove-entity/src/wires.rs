@@ -55,6 +55,9 @@ pub const STORE: u64 = 0xA6;
 /// Projectile: f1 the world time of its spawn (never written by the client, sent by troved, F2),
 /// f2 its lifetime in seconds.
 pub const PROJECTILE: u64 = 0xAE;
+
+/// The returning projectile: 0xAE's fields in section 0, its turn in section 1.
+pub const RETURNER: u64 = 0x22A;
 /// Tags: f1 the added tags.
 pub const TAGS: u64 = 0xD4;
 /// Behaviour host: f1 the registry index of the component that runs the behaviour.

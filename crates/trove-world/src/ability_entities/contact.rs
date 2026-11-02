@@ -18,16 +18,30 @@
 //! contact with f27, else none. Each body is hit once a projectile (its hit set): one hit
 //! already stops it bare when it does not pierce, and troved takes it away at the next tick (ours).
 //!
+//! A 0x22A's body (the same handler, its tests `FUN_1406318b0`, `FUN_140631920`, `FUN_140631850`):
+//! nothing for a body it hit already; a hostile one is hit by the hit in force, f3 and from the
+//! turn on s1.f1, none that deals nothing and carries no effect (OBSERVED: a melee boomerang's pass
+//! shows no hit), and then turns it when its f7 does not hold the group and its f11 does, at the
+//! contact, else it flies on. Its owner stops it once it has turned, else it passes; its impact as
+//! a body's. Friends it never meets (`Sim::fly` lists hostile bodies and the owner). Its contact
+//! with the owner is the swept point against the body as any other's (FACT `FUN_1408bde30`: its
+//! f18 is of type 0, no shape, X2); `Chunk`'s test comes at the catch.
+//!
 //! A block (`FUN_140785650`): skipped when pierced already; worn when the hit's f31 is above 0,
 //! by the block tool's gates and its tally ([`crate::wear`]) with the hitter's stat 14
 //! (`FUN_140765c00`); pierced when f7 holds bit 0 (the world flag `FUN_14092d550` taken as clear,
-//! ours) or its hardness is a plant's (`FUN_1407842c0`), up to [`MAX_PIERCED`]; else the
-//! projectile stops, its impact at the contact.
+//! ours) or its hardness is a plant's (`FUN_1407842c0`), up to [`MAX_PIERCED`]; else a 0x22A with
+//! bit 0 in its f11 turns (`FUN_1407844d0`), else the projectile stops, its impact at the contact.
 //!
 //! A friend (`FUN_140784200`), met only by a projectile whose f17 heals: healed once, its f17's
 //! effects first, its caster the healer (`FUN_140784a00`), and the projectile flies on.
 //!
-//! Left out: bounce (f11 to f13, 0 in all 484 ability prefabs); f19 (−1 in 483 of 484, and
+//! A turn ends its step's walk (`FUN_1408bd970`), and its update waits for its time
+//! ([`super::HeldTurn`]). A flown 0x22A goes at life's end like any other, with no impact unless
+//! f20 (0 on all three), not at f2 + 1 s (the exe's fallback). Its passes hold no cap of 100 as the
+//! exe's do (ours: a hit set that size takes 100 bodies in one flight).
+//!
+//! Left out: a 0xAE's bounce (f11 to f13, 0 in all 484 ability prefabs); f19 (−1 in 483 of 484, and
 //! iceshards' 1 names a 0x0C f2 no shot spawn carries); the wear of a projectile no player's chain
 //! owns (the manager's actor 0, a mob's bullets).
 
@@ -44,7 +58,7 @@ use crate::motion::Blocks;
 use crate::wear::BlockTool;
 
 use super::sweep::{self, Body, Contact, FALL_OUT_Y, Met};
-use super::{Flight, ShotHit, TERRAIN_MASK, Target, root_of, spare_of};
+use super::{Flight, HeldTurn, ShotHit, TERRAIN_MASK, Target, root_of, spare_of};
 
 /// How far off its contact a stopped projectile rests, along the contact's normal (FACT
 /// `FUN_1408bd970`).
@@ -123,6 +137,30 @@ impl Sim {
         flight: &mut Flight,
         elapsed: f32,
     ) -> (Vec<Outgoing>, Flown) {
+        let (mut events, flown) = self.walk_steps(walk, flight, elapsed);
+        // A turn swept ahead is told at its time, or at the end of what turned.
+        let until = if flown == Flown::On {
+            elapsed
+        } else {
+            f32::INFINITY
+        };
+        let (due, held) = std::mem::take(&mut flight.held_turns)
+            .into_iter()
+            .partition(|turn| turn.at <= until);
+        flight.held_turns = held;
+        for turn in due {
+            events.extend(self.tell_turn(walk, turn));
+        }
+        (events, flown)
+    }
+
+    /// The steps of `flight` that begin before the next tick ([`Sim::sweep_steps`]).
+    fn walk_steps(
+        &mut self,
+        walk: &Walk<'_>,
+        flight: &mut Flight,
+        elapsed: f32,
+    ) -> (Vec<Outgoing>, Flown) {
         let ahead = elapsed + crate::mobs::TICK.as_secs_f32();
         let mut events = Vec::new();
         while let Some(step) = flight.next_step(ahead) {
@@ -134,6 +172,9 @@ impl Sim {
             }
             if step.to[1] < FALL_OUT_Y {
                 return (events, Flown::Fell(step.to));
+            }
+            if let Some((at, normal)) = flight.distance_turn() {
+                turn(walk, flight, at, normal);
             }
         }
         if elapsed > flight.life {
@@ -151,6 +192,7 @@ impl Sim {
         contacts: Vec<Contact>,
     ) -> (Vec<Outgoing>, Option<Stop>) {
         let mut events = Vec::new();
+        let made = flight.returner.as_ref().map(|turning| turning.made);
         for contact in contacts {
             let (told, stop) = match contact.met {
                 Met::Body { target, body } => self.touch_body(walk, flight, &contact, target, body),
@@ -161,6 +203,10 @@ impl Sim {
             events.extend(told);
             if stop.is_some() {
                 return (events, stop);
+            }
+            // A turn ends the walk (module docs).
+            if flight.returner.as_ref().map(|turning| turning.made) != made {
+                break;
             }
         }
         (events, None)
@@ -181,12 +227,62 @@ impl Sim {
             }
             return (self.heal_friend(walk, target.entity), None);
         }
+        if flight.returner.is_some() {
+            return self.touch_as_returner(walk, flight, contact, target, body);
+        }
         // Asked before the hit lands (module docs).
         let pierces = flight.pierce & body.group != 0 || self.holds_tag(target.entity, PIERCE_TAG);
         // Hit already: no second hit, and a bare stop unless it pierces.
         if flight.touched.bodies.contains(&target.entity) {
             return (Vec::new(), (!pierces).then(|| stop_at(contact, None)));
         }
+        let events = self.hit_at_contact(walk, flight, contact, target);
+        if pierces && flight.touched.bodies.len() <= MAX_PIERCED {
+            return (events, None);
+        }
+        (events, Some(body_stop(walk, contact, target)))
+    }
+
+    /// A 0x22A's contact with `body` of `target` (module docs).
+    fn touch_as_returner(
+        &mut self,
+        walk: &Walk<'_>,
+        flight: &mut Flight,
+        contact: &Contact,
+        target: Target,
+        body: Body,
+    ) -> (Vec<Outgoing>, Option<Stop>) {
+        if target.entity == walk.caster {
+            let stop = flight
+                .has_turned()
+                .then(|| body_stop(walk, contact, target));
+            return (Vec::new(), stop);
+        }
+        if flight.touched.bodies.contains(&target.entity) {
+            return (Vec::new(), None);
+        }
+        let in_force = in_force(walk.projectile, flight);
+        let events = if in_force.hit.deals_damage() || !in_force.on_hit.is_empty() {
+            self.hit_at_contact(walk, flight, contact, target)
+        } else {
+            flight.touched.bodies.insert(target.entity);
+            Vec::new()
+        };
+        if flight.pierce & body.group == 0 && flight.turns_on(body.group) {
+            turn(walk, flight, contact.point, contact.normal);
+        }
+        (events, None)
+    }
+
+    /// The hit of the projectile of `walk` on `target`, the body it met at `contact`, and on those
+    /// the area there takes, each once (module docs).
+    fn hit_at_contact(
+        &mut self,
+        walk: &Walk<'_>,
+        flight: &mut Flight,
+        contact: &Contact,
+        target: Target,
+    ) -> Vec<Outgoing> {
         // Where its hits are dealt from.
         if let Some(place) = self.ents.place.get_mut(&walk.id) {
             place.at = contact.point;
@@ -200,17 +296,19 @@ impl Sim {
         let hits: Vec<Target> = std::iter::once(target).chain(area).collect();
         let parameters = landed(walk.projectile, flight);
         let who = (walk.id, walk.caster, spare_of(walk.id));
-        let events = self.hit_targets(walk.blocks, who, (&hits, &parameters), walk.now, walk.depth);
-        if pierces && flight.touched.bodies.len() <= MAX_PIERCED {
-            return (events, None);
-        }
-        let projectile = walk.projectile;
-        let impact_at = if projectile.impact_at_target {
-            Some(target.feet)
-        } else {
-            projectile.impact_at_contact.then_some(contact.point)
+        self.hit_targets(walk.blocks, who, (&hits, &parameters), walk.now, walk.depth)
+    }
+
+    /// The update `walk`'s viewers are told of `turn`.
+    fn tell_turn(&self, walk: &Walk<'_>, turn: HeldTurn) -> Vec<Outgoing> {
+        let event = WorldEvent::BulletTurned {
+            bullet: walk.id,
+            pierce: turn.pierce,
+            from: turn.from,
+            to: turn.to,
         };
-        (events, Some(stop_at(contact, impact_at)))
+        let told = self.ents.told.get(&walk.id).map_or(&[][..], Vec::as_slice);
+        self.to_told(told, &event)
     }
 
     /// The heal of the projectile of `walk` on its friend `target` (module docs): the effect its
@@ -249,13 +347,17 @@ impl Sim {
             return (Vec::new(), None);
         }
         let root = root_of(&self.ents, walk.caster);
-        let attack = walk.projectile.hit.hit.block_attack();
+        let attack = in_force(walk.projectile, flight).hit.block_attack();
         let events = attack.map_or_else(Vec::new, |attack| {
             self.wear_cell(walk.blocks, root, cell, attack, walk.now)
         });
         let pierces = flight.pierce & TERRAIN_MASK != 0 || hardness == PLANT_HARDNESS;
         if pierces && flight.touched.blocks.len() <= MAX_PIERCED {
             flight.touched.blocks.insert(cell);
+            return (events, None);
+        }
+        if flight.turns_on(TERRAIN_MASK) {
+            turn(walk, flight, contact.point, contact.normal);
             return (events, None);
         }
         (events, Some(stop_at(contact, Some(contact.point))))
@@ -303,6 +405,32 @@ impl Sim {
     }
 }
 
+/// Turns the 0x22A of `walk` at `at`, whose normal is `normal`: at its owner's body's centre as
+/// that stands now (FACT `FUN_140785e70`), and its update held for its time ([`HeldTurn`]).
+fn turn(walk: &Walk<'_>, flight: &mut Flight, at: [f32; 3], normal: [f32; 3]) {
+    let owner = walk
+        .targets
+        .iter()
+        .find(|target| target.entity == walk.caster);
+    let aim = owner.map(|owner| {
+        let [x, y, z] = owner.feet;
+        let centre = owner.body.map_or(0.0, |body| body.capsule.centre());
+        [x, y + centre, z]
+    });
+    let from = in_force(walk.projectile, flight).hit;
+    flight.turn(at, normal, aim);
+    // The owner's body group joins its mask (FACT `FUN_1406319e0`).
+    if let Some(body) = owner.and_then(|owner| owner.body) {
+        flight.mask |= body.group;
+    }
+    flight.held_turns.push(HeldTurn {
+        at: flight.since,
+        pierce: flight.pierce,
+        from,
+        to: in_force(walk.projectile, flight).hit,
+    });
+}
+
 /// The hostile bodies the area of `flight` about `centre` takes (module docs), none it has hit.
 fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Target> {
     let Some(shape) = flight.area else {
@@ -315,7 +443,8 @@ fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Targe
     walk.targets
         .iter()
         .filter(|target| {
-            !walk.heals_friend(target)
+            target.entity != walk.caster
+                && !walk.heals_friend(target)
                 && target.body.is_some_and(|body| {
                     body.meets(flight.mask, flight.group)
                         && body.capsule.gap(target.feet, centre) <= radius
@@ -327,20 +456,41 @@ fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Targe
         .collect()
 }
 
+/// The hit of `projectile` in force on `flight` (module docs): a 0x22A's s1.f1 from its turn on.
+fn in_force<'a>(projectile: &'a Projectile, flight: &Flight) -> &'a DamageParameters {
+    match &projectile.returner {
+        Some(returner) if flight.has_turned() => &returner.back_hit,
+        _ => &projectile.hit,
+    }
+}
+
 /// The hit a contact of `flight` lands of `projectile` (module docs), a mob's bullet's its swing.
 fn landed(projectile: &Projectile, flight: &Flight) -> DamageParameters {
-    let hit = flight.swing.unwrap_or(projectile.hit.hit);
+    let in_force = in_force(projectile, flight);
+    let hit = flight.swing.unwrap_or(in_force.hit);
     match flight.hit {
         ShotHit::Full => DamageParameters {
             hit,
-            ..projectile.hit.clone()
+            ..in_force.clone()
         },
         ShotHit::DamageOnly => DamageParameters {
             hit,
             on_hit: String::new(),
-            ..projectile.hit.clone()
+            ..in_force.clone()
         },
     }
+}
+
+/// The stop of the projectile of `walk` on the body of `target` at `contact`, its impact by its
+/// f16 and f27 (module docs).
+fn body_stop(walk: &Walk<'_>, contact: &Contact, target: Target) -> Stop {
+    let projectile = walk.projectile;
+    let impact_at = if projectile.impact_at_target {
+        Some(target.feet)
+    } else {
+        projectile.impact_at_contact.then_some(contact.point)
+    };
+    stop_at(contact, impact_at)
 }
 
 /// A stop at `contact`, its impact at `impact_at` (module docs).

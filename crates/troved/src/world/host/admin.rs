@@ -879,7 +879,9 @@ impl WorldHost {
     /// Takes `count` of the item in slot `at` of `kind` from `account`'s player, its whole stack
     /// without `count` (`inventory.remove`; [`Registry::take_items`]), told and stored as
     /// [`WorldHost::grant_items`] does, and audited the same way; a gem's bar follows as at the gem
-    /// window's removal ([`WorldHost::follow_gems`]).
+    /// window's removal ([`WorldHost::follow_gems`]), and a held weapon's picked use is cancelled
+    /// as at an unequip ([`WorldHost::follow_weapon`]), since its client cancels its own at the
+    /// removal and sends no end (OBSERVED, rig 2).
     pub(crate) fn take_items(
         &mut self,
         store: &mut Store,
@@ -899,18 +901,19 @@ impl WorldHost {
                 .and_then(|container| container.get(at))
                 .map_or(0, |slot| slot.count),
         };
-        let gems = if kind == ContainerKind::Gems {
-            self.session_of_account(account)
-        } else {
-            None
-        };
+        let session = self.session_of_account(account);
+        let gems = session.filter(|_| kind == ContainerKind::Gems);
         let before = gems.and_then(|session| Some((session, self.before_gems(store, session)?)));
+        let weapon = session.and_then(|session| self.picked_weapon(session));
         let change = self
             .registry
             .take_items(store, account, kind, at, count, &starter)?;
         self.route(change.events.clone(), None);
         if let Some((session, before)) = before {
             self.follow_gems(store, session, before);
+        }
+        if let Some(session) = session {
+            self.follow_weapon(store, session, weapon);
         }
         let note = format!("{count} from slot {at} of container {}", kind.index());
         audit_items(store, actor, "inventory.remove", account, &note);
