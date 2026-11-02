@@ -74,6 +74,7 @@ use trove_content::tables::{
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val, wires};
 use trove_world::combat::Sweep;
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
+pub use trove_world::motion::PLAYER_BOUNDS;
 use trove_world::stats::StatSheet;
 use trove_world::{EntityIds, ItemStack};
 
@@ -238,13 +239,6 @@ const PLAYER_KIND: u8 = 0;
 /// official relay's falls gained 29 blocks per second each second (OBSERVED, s10 section 5); the
 /// client's default, -10, made troved's players fall at a third of that speed.
 pub const PLAYER_GRAVITY: f32 = -29.0;
-
-/// A player's collision box, its width, height and depth in blocks, standing on its position:
-/// component 0x2A field 0, the box the client's movement sweeps against the blocks (FACT,
-/// `FUN_1408fb7b0`, `FUN_1405f28e0`). (0.43, 1.1, 0.43) in every player entity of the goldens but
-/// the one of scale 0.75, whose box was 1.5 times as large (OBSERVED); the client's default is
-/// (1, 1, 1).
-pub const PLAYER_BOUNDS: [f32; 3] = [0.43, 1.1, 0.43];
 
 /// Field 2 of the character motion 0x22: 2 in every player entity of the goldens (OBSERVED). With
 /// the client's default, 0, its motion step hurts a player that lands 20 blocks or more below

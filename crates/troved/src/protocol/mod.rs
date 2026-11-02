@@ -184,8 +184,9 @@ pub use travel::{
     world_transfer,
 };
 pub use world_data::{
-    ADVENTURE_DISPLAY, ADVENTURE_MODE, HUB_MODE, NO_ZONE_LEVEL, SCENARIO_CLASS, Scenario,
-    TWO_LEVELS, WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone, world_data,
+    ADVENTURE_DISPLAY, ADVENTURE_MODE, HUB_MODE, NO_ZONE_LEVEL, RUN_SCENARIO, SCENARIO_CLASS,
+    Scenario, TOWER_DISPLAY, TWO_LEVELS, WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone,
+    world_data,
 };
 pub use world_login::{
     PRE_CHALLENGE_FIELD_0, WORLD_LOGIN_REFUSED_CODE, post_login_ack_ack, world_handshake_accepted,

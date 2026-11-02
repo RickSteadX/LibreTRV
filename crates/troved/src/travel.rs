@@ -4,18 +4,19 @@
 //!
 //! What asks for one:
 //!
-//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier (its item's id, which
-//!   names the tier in troved's atlas, in field 0) and `SD_JOIN_WORLD {0: 2}` for the hub
-//!   ([`atlas_destination`], [`join_destination`]);
+//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier or the Shadow
+//!   Tower's lobby (its item's id, which names it in troved's atlas, in field 0) and
+//!   `SD_JOIN_WORLD {0: 2}` for the hub ([`atlas_destination`], [`join_destination`]);
 //! - in a world other than the hub, the game menu's hub entry (`AssignToHubWorld`) and the
 //!   recall (`ability_homeworld`) once it has channelled, both to the hub;
 //! - an admin's `trovectl world tp`.
 //!
-//! [`change_world`] lets the atlas's join of a tier through only when the player's power rank
-//! reaches the tier's, the rule by which the atlas locks it (refused with
+//! [`change_world`] lets the atlas's join of a tier, or of the lobby, through only when the
+//! player's power rank reaches the item's level's, the rule by which the atlas locks it (refused with
 //! [`protocol::WORLD_REQUIREMENTS_NOT_MET`], [`trove_world::Registry::tier_admission`]; an admin's
-//! move is not asked). It finds the world, making the adventure world of a tier on its first visit
-//! and serving it at once ([`trove_world::Registry::tier_world`], one world per tier), then: the
+//! move is not asked). It finds the world, making the adventure world of a tier or the lobby on its
+//! first visit and serving it at once ([`trove_world::Registry::tier_world`], one world per tier;
+//! [`trove_world::Registry::lobby_world`]), then: the
 //! session's next world login goes there, its world connection sends `WORLD_TRANSFER` and closes
 //! with its map data ([`crate::sessions::Registry::change_world`]; the player leaves its world as
 //! at any close), and [`WORLD_INFO_AFTER_TRANSFER`] later its AS connection leaves the old world's
@@ -23,19 +24,29 @@
 //! ([`protocol::world_change_notices`]). The client logs in to the new world with the session's
 //! token. A change that cannot be carried out is refused with `NM_WORLD_INFO {0: code}`, the
 //! player left where it is.
+//!
+//! A world made for one run ([`serve_run`]) is served on the next free port and goes with its
+//! rows and its port the tower data's `linger` after its last player left ([`watch_runs`]).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 use trove_codec::RawField;
 use trove_codec::generated::exe_103_457 as wire;
-use trove_store::WorldId;
+use trove_store::{Store, WorldId, WorldKind};
+use trove_world::WorldError;
+use trove_world::pads::Pads;
 use trove_world::worlds::{TierRefusal, ZoneLevel};
 
 use crate::protocol::{self, WORLD_INFO_AFTER_TRANSFER};
 use crate::server::Shared;
 use crate::sessions::{Assignment, Session};
 use crate::world::Instance;
+use crate::world::host::{HostedWorld, WorldHost};
+
+/// How often troved looks for a run's world whose players have all gone (ours).
+const RUN_CHECK: Duration = Duration::from_secs(1);
 
 /// Where a world change goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +57,10 @@ pub(crate) enum Destination {
     Tier(ZoneLevel),
     /// A world served by id (an admin's `world.tp`).
     World(WorldId),
+    /// The Shadow Tower's lobby, made on its first visit.
+    Lobby,
+    /// A run's world ([`serve_run`]).
+    Run(WorldId),
 }
 
 /// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
@@ -72,9 +87,13 @@ fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
 }
 
 /// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the tier
-/// whose item of troved's atlas it names, or `None` for an id troved's atlas does not hold.
+/// whose item of troved's atlas it names, or the lobby, or `None` for an id troved's atlas does
+/// not hold.
 pub(crate) fn atlas_destination(fields: &[RawField]) -> Option<Destination> {
     let id = i64::try_from(int_field(fields, ATLAS_ITEM)?).ok()?;
+    if id == crate::world::content::LOBBY_ITEM_ID {
+        return Some(Destination::Lobby);
+    }
     crate::world::content::item_tier(id).map(Destination::Tier)
 }
 
@@ -126,50 +145,135 @@ fn served_tier(shared: &Shared, tier: ZoneLevel) -> Option<Arc<Instance>> {
         .find(|instance| instance.world.tier == Some(tier.get()))
 }
 
+/// The served lobby.
+fn served_lobby(shared: &Shared) -> Option<Arc<Instance>> {
+    let mut all = shared.worlds.all().into_iter();
+    all.find(|instance| instance.world.kind == WorldKind::TowerLobby)
+}
+
+/// The Shadow Tower's lobby, served: the one troved serves, else the store's, made now when there
+/// is none ([`WorldHost::serve_lobby`]), on the next free world port. `Err` holds the refusal's
+/// code.
+async fn serve_lobby(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    if let Some(instance) = served_lobby(shared) {
+        return Ok(instance);
+    }
+    serve_made(shared, "the Shadow Tower's lobby", |store, host| {
+        host.serve_lobby(store)
+    })
+    .await
+}
+
 /// The adventure world of `tier`, served: the one troved serves, else the store's, made now when
 /// the tier has none ([`trove_world::Registry::tier_world`]), on the next free world port.
 /// `Err` holds the refusal's code.
 async fn serve_tier(shared: &Arc<Shared>, tier: ZoneLevel) -> Result<Arc<Instance>, i32> {
-    let worlds = &shared.worlds;
-    let _creating = worlds.creation_lock().lock().await;
+    let _creating = shared.worlds.creation_lock().lock().await;
     // Another request may have made it while this one waited.
     if let Some(instance) = served_tier(shared, tier) {
         return Ok(instance);
     }
+    let what = format!("the world of tier {tier}");
+    let instance = serve_made(shared, &what, move |store, host| {
+        host.serve_tier_world(store, tier)
+    })
+    .await?;
+    info!(world = %instance.world.id, %tier, port = instance.port, "the tier's world is served from its first visit");
+    Ok(instance)
+}
+
+/// A world made for one run of `pads`, its rooms, named after `label`, its floor's zone level
+/// `level`, served on the next free world port ([`WorldHost::serve_run`]);
+/// [`Destination::Run`] takes a player there. `Err` holds the refusal's code.
+pub(crate) async fn serve_run(
+    shared: &Arc<Shared>,
+    pads: Pads,
+    label: String,
+    level: Option<ZoneLevel>,
+) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    serve_made(shared, "a run's world", move |store, host| {
+        host.serve_run(store, pads, &label, level)
+    })
+    .await
+}
+
+/// The world `make` makes on the world host, served on the next free world port; `what` names it
+/// in the log. The caller holds the creation lock. `Err` holds the refusal's code.
+async fn serve_made<F>(shared: &Arc<Shared>, what: &str, make: F) -> Result<Arc<Instance>, i32>
+where
+    F: FnOnce(&mut Store, &mut WorldHost) -> Result<HostedWorld, WorldError> + Send + 'static,
+{
+    let worlds = &shared.worlds;
     let slot = worlds.next_slot().ok_or_else(|| {
-        warn!(%tier, "no world port is free for the tier's world (world.port_count)");
+        warn!(what, "no world port is free for it (world.port_count)");
         protocol::WORLD_FULL
     })?;
     let bound = worlds.bind(slot).await.map_err(|error| {
-        warn!(%tier, %error, "cannot bind the tier world's port");
+        warn!(what, %error, "cannot bind its port");
         protocol::WORLD_NOT_FOUND
     })?;
     let hosted = shared
         .store
-        .call_world(move |store, host| host.serve_tier_world(store, tier))
+        .call_world(make)
         .await
         .map_err(|gone| {
             warn!(%gone, "the world host is gone");
             protocol::WORLD_NOT_FOUND
         })?
         .map_err(|error| {
-            warn!(%tier, %error, "the tier's world cannot be served");
+            warn!(what, %error, "it cannot be served");
             protocol::WORLD_NOT_FOUND
         })?;
     let Some(spawn) = hosted.spawn else {
-        warn!(%tier, "the tier's world was made but cannot be loaded");
+        warn!(what, "it was made but cannot be loaded");
         return Err(protocol::WORLD_NOT_FOUND);
     };
-    let instance = worlds.start(
-        shared,
-        hosted.world,
-        spawn,
-        hosted.dungeon_map.as_deref(),
-        slot,
-        bound,
-    );
-    info!(world = %instance.world.id, %tier, port = instance.port, "the tier's world is served from its first visit");
-    Ok(instance)
+    Ok(worlds.start(shared, hosted, spawn, slot, bound))
+}
+
+/// Ends the run's worlds whose players have all been gone the tower data's `linger` at the
+/// instant `now` gives on the world host, after every earlier leave there
+/// ([`WorldHost::end_idle_runs`]): their rows deleted, their ports and slots freed. Without a
+/// tower there is no run.
+pub(crate) async fn end_idle_runs<F>(shared: &Shared, now: F)
+where
+    F: FnOnce() -> Instant + Send + 'static,
+{
+    let Some(desk) = &shared.tower else {
+        return;
+    };
+    let linger = Duration::from_secs(desk.tower.data().linger);
+    let ended = {
+        // Never between a run's making and its serving, which hold the lock (`serve_run`):
+        // an end there would leave its world served with no instance in the registry.
+        let _creating = shared.worlds.creation_lock().lock().await;
+        shared
+            .store
+            .call_world(move |store, host| host.end_idle_runs(store, now(), linger))
+            .await
+    };
+    for world in ended.unwrap_or_default() {
+        shared.worlds.stop(world).await;
+    }
+}
+
+/// With a tower, runs [`end_idle_runs`] every [`RUN_CHECK`] until troved shuts down.
+pub(crate) fn watch_runs(shared: &Arc<Shared>) {
+    if shared.tower.is_none() {
+        return;
+    }
+    let watched = Arc::clone(shared);
+    shared.tracker.spawn(async move {
+        let mut check = tokio::time::interval(RUN_CHECK);
+        loop {
+            tokio::select! {
+                () = watched.shutdown.cancelled() => break,
+                _ = check.tick() => end_idle_runs(&watched, Instant::now).await,
+            }
+        }
+    });
 }
 
 /// Moves `session`'s player to `to` (module docs). On a refusal its AS connection sends
@@ -209,6 +313,13 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             }
         }
         Destination::World(world) => served(shared, world),
+        Destination::Lobby => {
+            admit(shared, session, crate::world::content::LOBBY_LEVEL).await?;
+            Some(serve_lobby(shared).await?)
+        }
+        Destination::Run(world) => {
+            served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
+        }
     }
     .ok_or(protocol::WORLD_NOT_FOUND)?;
     let from_kind = served(shared, session.assignment().world)
@@ -260,6 +371,8 @@ pub(crate) fn request_fields(envelope: &wire::AuthSessionData) -> Option<Vec<Raw
 
 #[cfg(test)]
 mod tests {
+    use trove_world::tower::{Tower, TowerData};
+
     use super::*;
 
     fn int(num: u32, value: i64) -> RawField {
@@ -297,6 +410,154 @@ mod tests {
             None
         );
         assert_eq!(atlas_destination(&[int(3, 4)]), None);
+    }
+
+    /// The built-in tower data's tower whose floors, Pinnacles and lobby are all `kits`' first
+    /// kit, with a made-up `linger`.
+    fn one_room_tower(kits: &trove_world::dungeons::Kits, linger: u64) -> Arc<Tower> {
+        use trove_content::tables::{FloorLevel, FloorSet, FloorSets};
+
+        let data = TowerData {
+            linger,
+            ..TowerData::builtin().clone()
+        };
+        let set = |floor: &trove_world::tower::Floor| FloorSet {
+            boss: floor.set.clone(),
+            name: String::new(),
+            levels: vec![FloorLevel::default(); 3],
+        };
+        let sets = FloorSets {
+            sets: data.floors.iter().map(set).collect(),
+        };
+        let room = trove_content::dungeon::Kit::clone(&kits.list()[0]);
+        Arc::new(Tower::new(data, &sets, kits, |_| Ok(room.clone())).unwrap())
+    }
+
+    /// A run's world of a made-up room is served by a tower of a made-up linger; one player
+    /// enters, is refused a block of the room's floor, and leaves, and a linger later, not a
+    /// second sooner, the world is gone while the hub stays: its port binds again and the store
+    /// holds no row of it, nor of what the server placed in it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_runs_world_goes_its_linger_after_its_last_player_left() {
+        use trove_frame::FramingKeys;
+        use trove_store::{Actor, NewObject};
+        use trove_world::dungeons::Spot;
+        use trove_world::{EntityId, SessionId};
+
+        use crate::world::build::BuildRequest;
+        use crate::world::host::{Join, Seat, outbox};
+
+        let kits = crate::world::host::tests::one_room_kits();
+        let linger = Duration::from_secs(20);
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .tower(one_room_tower(&kits, linger.as_secs()))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let kit = Arc::clone(&kits.list()[0]);
+        let layout = trove_world::dungeons::assemble(&kit, 0).unwrap();
+        let pads = Pads::new([(kit, layout)], kits.source().as_ref()).unwrap();
+        // The floor under the room's boss spot, in reach of the player at the room's plug.
+        let mut spots = pads.rooms()[0].spots().into_iter();
+        let [x, y, z] = spots.find(|(spot, _)| *spot == Spot::Boss).unwrap().1;
+        let floor = [x, y - 1, z];
+        let run = serve_run(&shared, pads, "run".to_owned(), None)
+            .await
+            .unwrap();
+        let (world, port) = (run.world.id, run.port);
+        assert_eq!(run.world.kind, WorldKind::Run);
+
+        let player = SessionId(1);
+        let entered = shared.store.call_world(move |store, host| {
+            let admin = Actor::Admin { uid: 1, pid: 1 };
+            let account = store
+                .accounts()
+                .allow(admin, "test-glyph-runner", Some("Runner"));
+            let join = Join {
+                world,
+                session: player,
+                account: account.unwrap().id,
+                entity: EntityId(41),
+                outbox: outbox().0,
+                map: None,
+                seat: Seat::Puppet { visible: true },
+                embedded: Vec::new(),
+                shown_name: None,
+                clock: None,
+            };
+            let joined = host.join(store, join).is_ok();
+            let destroy = BuildRequest::Destroy { pos: floor };
+            host.build(store, player, destroy, Instant::now());
+            // What the server leaves in it, as a room's objects will (T4).
+            let object = NewObject {
+                path: "placeable/crafting/forge_basic".to_owned(),
+                pos: [x, y, z + 1],
+                rotation: 0,
+                owner: None,
+                item: None,
+            };
+            let placed = store.objects().place(world, &object).is_ok()
+                && store.chunk_edits().upsert(world, 0, 0, 0, b"edit").is_ok();
+            let edits = host.registry().instance(world).map(|at| at.edit_count());
+            (joined && placed, edits)
+        });
+        // Every block of it is protected.
+        assert_eq!(entered.await.unwrap(), (true, Some(0)));
+        // When it left, on the world host: troved's own check counts from no earlier instant.
+        let leave = shared.store.call_world(move |store, host| {
+            host.leave(store, player);
+            Instant::now()
+        });
+        let left = leave.await.unwrap();
+        // An empty lobby is no run: it stays however long it is empty.
+        serve_lobby(&shared).await.unwrap();
+        end_idle_runs(&shared, move || left).await;
+        end_idle_runs(&shared, move || left + linger - Duration::from_secs(1)).await;
+        assert!(served(&shared, world).is_some());
+        end_idle_runs(&shared, move || left + linger + Duration::from_secs(1)).await;
+        assert!(served(&shared, world).is_none());
+        assert!(shared.worlds.hub().is_some(), "the hub stays");
+        assert!(served_lobby(&shared).is_some(), "the lobby stays");
+        let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        tokio::net::TcpListener::bind(addr).await.unwrap();
+        let row = shared
+            .store
+            .call(move |store| store.worlds().get(world).unwrap());
+        assert_eq!(row.await.unwrap(), None);
+        server.shutdown().await;
+    }
+
+    /// troved with a tower watches its runs itself: a run nobody entered, with a linger of 1 s,
+    /// is gone within a few of its checks with no test calling [`end_idle_runs`].
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn troved_ends_an_idle_run_on_its_own() {
+        use trove_frame::FramingKeys;
+
+        let kits = crate::world::host::tests::one_room_kits();
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .tower(one_room_tower(&kits, 1))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let kit = Arc::clone(&kits.list()[0]);
+        let layout = trove_world::dungeons::assemble(&kit, 0).unwrap();
+        let pads = Pads::new([(kit, layout)], kits.source().as_ref()).unwrap();
+        let run = serve_run(&shared, pads, "run".to_owned(), None)
+            .await
+            .unwrap();
+        let mut waited = Duration::ZERO;
+        while served(&shared, run.world.id).is_some() {
+            assert!(waited < RUN_CHECK * 5, "the run is still served");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            waited += Duration::from_millis(100);
+        }
+        server.shutdown().await;
     }
 
     #[test]

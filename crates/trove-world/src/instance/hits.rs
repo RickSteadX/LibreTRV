@@ -3,10 +3,11 @@
 //!
 //! [`Sim::land`] lands one hit on anything with vitals, a mob, a player or a dungeon chest, and
 //! the target's kind picks the tail. Its callers are a strike, on mobs, players (PvP) and chests;
-//! a mob's swing or bullet on a player; a damage over time's hits ([`crate::effects`]); and the
-//! hits of a player's bullets and of the ability entities ([`crate::ability_entities`]). [`Rolls`]
-//! says whose dice roll its critical and double hits: a strike rolls the registry's, the engine's
-//! hits the instance's own (ours: one per instance, as the deaths switch), a mob none.
+//! a mob's swing or bullet on a player; a damage over time's hits ([`crate::effects`]); the
+//! hits of a player's bullets and of the ability entities ([`crate::ability_entities`]); and a
+//! spike's ([`Sim::spiked`]). [`Rolls`] says whose dice roll its critical and double hits: a
+//! strike rolls the registry's, the engine's hits the instance's own (ours: one per instance, as
+//! the deaths switch), a mob none.
 //!
 //! The damage is the dealer's ([`Dealer::deals`], which the hit asks itself): the formula's two
 //! halves, then each landing (two on a double hit) through the target's shields
@@ -15,7 +16,7 @@
 //! hit, with their removals. A hit its dealer deals nothing of (type 4 without a class), or on a
 //! target with no vitals (an ability entity), lands nothing: `land` answers `None`, and neither its
 //! f16 nor a spawn follows. Nor does one on a minion, but an effect's cast by no one, its own
-//! death's ([`Sim::minion_hurt`]).
+//! death's ([`Sim::minion_hurt`]). An effect's cast by no one lands on a player as a trap's.
 //!
 //! A mob lives while its health is above 0, and every player present is told of each landing on
 //! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 is first
@@ -111,7 +112,7 @@ pub(crate) struct Dealer {
 
 impl Dealer {
     /// No one, the dealer of an effect's hit cast by no one on a minion ([`Sim::minion_hurt`]),
-    /// with a mob's base stats and no class (ours).
+    /// with a mob's base stats and no class (ours); a spike's, of its own kind ([`Sim::spiked`]).
     fn nobody() -> Self {
         Self {
             entity: NO_CASTER,
@@ -580,6 +581,31 @@ impl Sim {
         Some(landing)
     }
 
+    /// A spike's hit of `share` of its most health on the player `target` at `now`
+    /// ([`crate::traps`]): physical, from no one as a trap, so with no stat part, critical, double
+    /// or mob's extras (FACT exe 103-457, `FUN_14056c2c0`: the share alone, the record of type 2
+    /// whose source is the player), its incoming-damage factor applied as on every hit (ours).
+    pub(crate) fn spiked(&mut self, target: EntityId, share: f32, now: Instant) -> Vec<Outgoing> {
+        let hit = Hit {
+            dealer: Dealer {
+                kind: HitKind::Trap,
+                ..Dealer::nobody()
+            },
+            damage: DamageInfo {
+                health_share: share,
+                damage_type: 0,
+                ..DamageInfo::DEFAULT
+            },
+            form: HitForm::Effect {
+                names_holder: true,
+                flags: 0,
+            },
+            tags: &[],
+        };
+        let landing = self.land(target, &hit, now, Rolls::Never);
+        landing.map(|landing| landing.events).unwrap_or_default()
+    }
+
     /// The hit of `dealer` on the dungeon chest `target` at `now` (module docs): it takes `loss`,
     /// whatever the hit deals, and at 0 the chest breaks, its loot queued on [`Sim::broken`] for
     /// the player whose chain broke it. Every player present is told ([`WorldEvent::PropHit`]). A
@@ -749,7 +775,7 @@ impl Sim {
         };
         let saved = wounded == Wounded::Saved;
         let ended = matches!(wounded, Wounded::Killed | Wounded::KnockedOut);
-        if ended && dealer.kind != HitKind::Mob {
+        if ended && !matches!(dealer.kind, HitKind::Mob | HitKind::Trap) {
             debug!(attacker = %dealer.entity, victim = %struck.target, ?wounded, "a player's hit to 0");
         }
         let hurt = WorldEvent::PlayerHurt {
@@ -977,9 +1003,14 @@ impl Sim {
         let Some(params) = hit.params(&content) else {
             return landed;
         };
-        // One cast by no one is dealt by no one on a minion or a fuse alone (`Sim::land`).
+        // One cast by no one is dealt by no one on a minion or a fuse (`Sim::land`), and on a
+        // player as a trap's, rolling nothing (`crate::traps`).
         let minion = self.ents.owner.contains_key(&hit.holder);
-        let nobody = (hit.caster == NO_CASTER && minion).then(Dealer::nobody);
+        let player = self.ents.session.contains_key(&hit.holder);
+        let nobody = (hit.caster == NO_CASTER && (minion || player)).then(|| Dealer {
+            kind: if player { HitKind::Trap } else { HitKind::Mob },
+            ..Dealer::nobody()
+        });
         let Some(mut dealer) = self.dealer_of(hit.caster, None, now).or(nobody) else {
             debug!(effect = %hit.effect, part = ?hit.part, "an effect's hit without its caster; skipped");
             return landed;
@@ -1011,7 +1042,12 @@ impl Sim {
             form,
             tags,
         };
-        let Some(landing) = self.land(hit.holder, &blow, now, Rolls::Own) else {
+        let rolls = if dealer.kind == HitKind::Trap {
+            Rolls::Never
+        } else {
+            Rolls::Own
+        };
+        let Some(landing) = self.land(hit.holder, &blow, now, rolls) else {
             return landed;
         };
         landed.events.extend(landing.events);

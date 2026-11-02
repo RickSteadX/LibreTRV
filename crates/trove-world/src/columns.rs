@@ -52,6 +52,7 @@ use crate::adventure::lots::{LOT_BASE, LOT_DEPTH};
 use crate::block::{Block, BlockCatalog, BlockId};
 use crate::error::WorldError;
 use crate::geom::{BlockPos, Position};
+use crate::pads::Pads;
 use crate::provisional;
 use crate::terrain::TerrainGenerator;
 use crate::worldgen::{GenSettings, Generator, PlazaSummary, TintField, plaza};
@@ -640,6 +641,46 @@ impl ColumnData {
         Ok(())
     }
 
+    /// Gives the column the block entities `bodies`, each at its cell `(x, z, y)` in the column
+    /// (x and z 0 to 15, y its height), by chunk, in the order of their cells ([`Self::set_records`]);
+    /// a chunk without one keeps its records.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for a cell past the column's height.
+    pub fn set_block_entities(
+        &mut self,
+        bodies: impl IntoIterator<Item = ((usize, usize, i32), Vec<u8>)>,
+    ) -> Result<(), WorldError> {
+        let mut chunks: BTreeMap<usize, Vec<_>> = BTreeMap::new();
+        for ((x, z, y), body) in bodies {
+            let k = usize::try_from(y / COLUMN_EDGE)
+                .map_err(|_| WorldError::InvalidContent(format!("a block entity at y {y}")))?;
+            // Within the column: the conversions are exact.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            chunks
+                .entry(k)
+                .or_default()
+                .push((y % COLUMN_EDGE, z as i32, x as i32, body));
+        }
+        for (k, mut cells) in chunks {
+            cells.sort_unstable();
+            let block_entities = cells
+                .into_iter()
+                .map(|(y, z, x, body)| kiwi::BlockEntityRecord {
+                    pos: [x, y, z],
+                    body,
+                })
+                .collect();
+            let records = kiwi::ChunkRecords {
+                block_entities,
+                entities: Vec::new(),
+            };
+            self.set_records(k, &records)?;
+        }
+        Ok(())
+    }
+
     /// The records of chunk `k`, its block entities and entities, as the column holds them;
     /// `None` past the column or when they do not read.
     #[must_use]
@@ -795,10 +836,12 @@ impl ColumnData {
 
     /// The column as the client is sent it, decoded: the shell with the cells, every cell opened
     /// when `open` ([`open_cell`]), then the cells of `baked` (column index, as
-    /// [`column_index`] gives it, and cell) put over them as they are. A chunk without cells that
-    /// gets a block this way holds cells, its cell count set to its blocks; a chunk read with
-    /// cells keeps its fixed part as read (the client reads the cells when the count is not 0,
-    /// FACT; what else reads the count is UNKNOWN).
+    /// [`column_index`] gives it, and cell) put over them as they are, one of another kind than
+    /// the block under it taking that block's entity away (ours: what the client draws for a
+    /// record on another block or on air is UNKNOWN). A chunk without cells that gets a block this
+    /// way holds cells, its cell count set to its blocks; a chunk read with cells keeps its fixed
+    /// part as read (the client reads the cells when the count is not 0, FACT; what else reads the
+    /// count is UNKNOWN).
     pub fn to_kiwi(&self, open: bool, baked: &[(u32, Cell)]) -> KiwiColumn {
         let mut by_chunk: Vec<Vec<(usize, Cell)>> = vec![Vec::new(); CHUNKS];
         for &(index, cell) in baked {
@@ -813,8 +856,28 @@ impl ColumnData {
             .iter()
             .zip(&self.cells)
             .zip(by_chunk)
-            .map(|((shell, stored), baked)| {
+            .enumerate()
+            .map(|(k, ((shell, stored), baked))| {
                 let mut cells = stored.as_ref().map(ChunkStore::unpack);
+                let edge = kiwi::CHUNK_EDGE;
+                let replaced = |&&(i, cell): &&(usize, Cell)| {
+                    let under = cells.as_ref().and_then(|cells| cells.get(i));
+                    under.is_some_and(|under| under.is_solid() && under.kind != cell.kind)
+                };
+                // Chunk-local: each is from 0 to 15.
+                let gone: Vec<[i32; 3]> = baked
+                    .iter()
+                    .filter(replaced)
+                    .map(|&(i, _)| [i % edge, i / edge / edge, i / edge % edge].map(|v| v as i32))
+                    .collect();
+                let kept = |record: &kiwi::BlockEntityRecord| !gone.contains(&record.pos);
+                let tail = match (!gone.is_empty()).then(|| self.records(k)).flatten() {
+                    Some(mut records) if !records.block_entities.iter().all(kept) => {
+                        records.block_entities.retain(kept);
+                        records.encode()
+                    }
+                    _ => shell.tail.clone(),
+                };
                 if open && let Some(cells) = cells.as_mut() {
                     for kind in cells.kind.iter_mut() {
                         *kind = open_kind(*kind);
@@ -844,7 +907,7 @@ impl ColumnData {
                     version: shell.version,
                     fixed,
                     cells,
-                    tail: shell.tail.clone(),
+                    tail,
                 }
             })
             .collect();
@@ -1013,6 +1076,8 @@ pub enum Beyond {
     /// An adventure world's ground, a column per origin made on demand
     /// ([`ColumnSet::adventure`], [`AdventureGround`]).
     Adventure(Arc<AdventureGround>),
+    /// A run's rooms on their pads, a column per origin made on demand ([`ColumnSet::pads`]).
+    Pads(Arc<Pads>),
 }
 
 impl fmt::Debug for Beyond {
@@ -1021,6 +1086,7 @@ impl fmt::Debug for Beyond {
             Self::Flat(flat) => f.debug_tuple("Flat").field(flat).finish(),
             Self::Generated(generator) => f.debug_tuple("Generated").field(generator).finish(),
             Self::Adventure(ground) => f.debug_tuple("Adventure").field(ground).finish(),
+            Self::Pads(pads) => f.debug_tuple("Pads").field(pads).finish(),
         }
     }
 }
@@ -1030,7 +1096,7 @@ impl Beyond {
     pub fn flat(&self) -> Option<&Arc<ColumnData>> {
         match self {
             Self::Flat(flat) => Some(flat),
-            Self::Generated(_) | Self::Adventure(_) => None,
+            Self::Generated(_) | Self::Adventure(_) | Self::Pads(_) => None,
         }
     }
 
@@ -1038,7 +1104,7 @@ impl Beyond {
     pub fn generator(&self) -> Option<&Arc<Generator>> {
         match self {
             Self::Generated(generator) => Some(generator),
-            Self::Flat(_) | Self::Adventure(_) => None,
+            Self::Flat(_) | Self::Adventure(_) | Self::Pads(_) => None,
         }
     }
 
@@ -1046,7 +1112,7 @@ impl Beyond {
     pub fn adventure(&self) -> Option<&Arc<AdventureGround>> {
         match self {
             Self::Adventure(ground) => Some(ground),
-            Self::Flat(_) | Self::Generated(_) => None,
+            Self::Flat(_) | Self::Generated(_) | Self::Pads(_) => None,
         }
     }
 
@@ -1064,6 +1130,8 @@ enum Spot<'a> {
     Generated(&'a Generator),
     /// An adventure world's ground.
     Adventure(&'a AdventureGround),
+    /// A run's rooms, with the set's template.
+    Pads(&'a Pads, &'a ShellTemplate),
 }
 
 /// The flat column's layers as [`ColumnSet::from_entry`] takes them from a world entry's edge.
@@ -1379,6 +1447,32 @@ impl ColumnSet {
         })
     }
 
+    /// The columns of a run's world: none of its own, every origin `pads`' ([`Pads`]), their chunks'
+    /// fixed parts from `template`, and the origins `entry` the entry sends.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
+    pub fn pads(
+        pads: Arc<Pads>,
+        entry: impl IntoIterator<Item = [i32; 2]>,
+        template: ShellTemplate,
+    ) -> Result<Self, WorldError> {
+        let mut origins = BTreeSet::new();
+        for origin in entry {
+            check_origin(origin)?;
+            origins.insert(origin);
+        }
+        Ok(Self {
+            columns: HashMap::new(),
+            entry: origins.into_iter().collect(),
+            beyond: Beyond::Pads(pads),
+            template,
+            flat: FlatSummary::default(),
+            plaza: None,
+        })
+    }
+
     /// Adds captured columns past the entry's: a column at an origin the set has already is left
     /// out. Returns how many were added and how many left out. A set with generated ground takes
     /// its captured columns when it is made ([`ColumnSet::with_plaza`]), or has none
@@ -1495,6 +1589,7 @@ impl ColumnSet {
             (Some(column), _) | (None, Beyond::Flat(column)) => Spot::Column(column),
             (None, Beyond::Generated(generator)) => Spot::Generated(generator),
             (None, Beyond::Adventure(ground)) => Spot::Adventure(ground),
+            (None, Beyond::Pads(pads)) => Spot::Pads(pads, &self.template),
         }
     }
 }
@@ -1879,6 +1974,7 @@ impl ColumnTerrain {
                     ),
                     Beyond::Generated(generator) => Past::Generated(generator.profile()),
                     Beyond::Adventure(ground) => Past::Generated(ground.profile()),
+                    Beyond::Pads(pads) => Past::Generated(pads.profile()),
                 };
                 (set.columns.len(), past)
             }
@@ -1898,6 +1994,15 @@ impl ColumnTerrain {
         let [sx, sz] = spawn_column;
         let floor = inner.top_solid_y(sx, sz).unwrap_or(-1);
         inner.spawn = Position::standing_on(BlockPos::new(sx, floor, sz));
+        // A room's start may lie under its roof.
+        if let Source::Cells(ColumnSet {
+            beyond: Beyond::Pads(pads),
+            ..
+        }) = &inner.source
+        {
+            let [x, y, z] = pads.spawn();
+            inner.spawn = Position::new(x, y, z);
+        }
         inner.profile_id = match &past {
             Past::Layers(beyond) => format!(
                 "columns/1 columns={count} digest={digest:016x} beyond={} ground={} \
@@ -1931,6 +2036,7 @@ impl ColumnTerrain {
                 }),
                 Beyond::Generated(generator) => Some(generator.ground()),
                 Beyond::Adventure(ground) => Some(ground.plateau()),
+                Beyond::Pads(_) => None,
             },
         }
     }
@@ -1994,6 +2100,7 @@ impl ColumnTerrain {
             Spot::Column(data) => Ok(Cow::Borrowed(&**data)),
             Spot::Generated(generator) => generator.column(origin).map(Cow::Owned),
             Spot::Adventure(ground) => ground.column(origin).map(Cow::Owned),
+            Spot::Pads(pads, template) => pads.column(origin, template).map(Cow::Owned),
         })
     }
 
@@ -2034,7 +2141,7 @@ impl ColumnTerrain {
                     edited: !baked.is_empty(),
                 }
             }
-            Spot::Generated(_) | Spot::Adventure(_) => MemoKey {
+            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) => MemoKey {
                 origin: Some(origin),
                 open: false,
                 edited: !baked.is_empty(),
@@ -2053,6 +2160,9 @@ impl ColumnTerrain {
                     Spot::Column(data) => data.encode(open, baked)?,
                     Spot::Generated(generator) => generator.column(origin)?.encode(false, baked)?,
                     Spot::Adventure(ground) => ground.column(origin)?.encode(false, baked)?,
+                    Spot::Pads(pads, template) => {
+                        pads.column(origin, template)?.encode(false, baked)?
+                    }
                 }
                 .into();
                 self.inner
@@ -2066,7 +2176,7 @@ impl ColumnTerrain {
         let (owner, apply_owner) = match spot {
             Spot::Column(data) if open => (None, data.captured),
             Spot::Column(data) => (data.owner, data.apply_owner),
-            Spot::Generated(_) | Spot::Adventure(_) => (None, false),
+            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) => (None, false),
         };
         Ok(EncodedColumn {
             x: origin[0],
@@ -2103,6 +2213,9 @@ impl Inner {
             Spot::Adventure(ground) => {
                 (y < kiwi::COLUMN_HEIGHT).then(|| ground.cell(pos.x, pos.y, pos.z))
             }
+            Spot::Pads(pads, _) => {
+                (y < kiwi::COLUMN_HEIGHT).then(|| pads.cell(pos.x, pos.y, pos.z))
+            }
         }
     }
 
@@ -2126,7 +2239,7 @@ impl Inner {
             Some(Spot::Generated(generator)) => return y <= generator.height(x, z),
             // The ground's and its decorations' cells; water is no block.
             Some(Spot::Adventure(ground)) => return ground.solid(x, y, z),
-            Some(Spot::Column(_)) | None => {}
+            Some(Spot::Column(_) | Spot::Pads(..)) | None => {}
         }
         match &self.source {
             Source::Solid { columns, beyond } => {
@@ -2146,7 +2259,7 @@ impl Inner {
         match self.generated_at(x, z) {
             Some(Spot::Generated(generator)) => return Some(generator.height(x, z)),
             Some(Spot::Adventure(ground)) => return Some(ground.top_solid(x, z)),
-            Some(Spot::Column(_)) | None => {}
+            Some(Spot::Column(_) | Spot::Pads(..)) | None => {}
         }
         (0..COLUMN_HEIGHT).rev().find(|&y| self.is_solid(x, y, z))
     }
@@ -3240,7 +3353,7 @@ mod tests {
         assert!(
             terrain
                 .profile_id()
-                .contains(" beyond=adventure/10 tier=3 seed=77 recipe=3 decor="),
+                .contains(" beyond=adventure/13 tier=3 seed=77 recipe=3 decor="),
             "{}",
             terrain.profile_id()
         );

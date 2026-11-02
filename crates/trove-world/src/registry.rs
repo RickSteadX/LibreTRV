@@ -51,6 +51,7 @@ use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KE
 use crate::loot::{ItemStack, LootDrop};
 use crate::mobs::{MobSeed, MobView};
 use crate::objects::{ObjectItem, ObjectSpec, ObjectView};
+use crate::pads::Pads;
 use crate::progress::Progress;
 use crate::provisional;
 use crate::stats::{POWER_RANK, Restat, STAT_COUNT};
@@ -60,11 +61,11 @@ use crate::wear::BlockTool;
 use crate::worlds::{RECIPE_VERSION, Recipe, TierRefusal, TierWorld, ZoneLevel};
 
 /// What a [`WorldFactory`] is asked to set up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct WorldSpec<'a> {
     /// The world's name.
     pub name: &'a str,
-    /// Hub or adventure.
+    /// Hub, adventure or a run's.
     pub kind: WorldKind,
     /// Its seed.
     pub seed: Option<i64>,
@@ -74,6 +75,8 @@ pub struct WorldSpec<'a> {
     /// The dungeons an admin placed in it (`trove_store::Worlds::place_dungeon`), which its
     /// ground holds ([`crate::AdventureGround::with_placed`]).
     pub placed: &'a [trove_store::PlacedDungeonRow],
+    /// For a run's world, its rooms on their pads ([`Registry::open_run`]).
+    pub pads: Option<&'a Arc<Pads>>,
 }
 
 /// Supplies the terrain and settings of a world, when it is created and every time it is loaded.
@@ -150,6 +153,7 @@ impl WorldFactory for FlatWorlds {
             config: plan.config.clone(),
             generator: Box::new(plan.terrain.clone()),
             initial_protection: plan.initial_protection.clone(),
+            initial_objects: Vec::new(),
         })
     }
 }
@@ -706,6 +710,10 @@ pub struct Registry {
     wall: Option<(Instant, i64)>,
     /// When the last tick ran ([`Registry::tick`]).
     last_tick: Option<Instant>,
+    /// Since when each run's world has had no player ([`Registry::end_idle_runs`]).
+    vacant: BTreeMap<WorldId, Instant>,
+    /// The initial objects of each loaded world whose setup has them, placed anew by a reset.
+    initial_objects: BTreeMap<WorldId, Vec<ObjectSpec>>,
 }
 
 impl fmt::Debug for Registry {
@@ -777,6 +785,36 @@ fn audit_world(
     Ok(())
 }
 
+/// Stores `objects`, a world's initial objects ([`InstanceSetup::initial_objects`]), in `world`
+/// as objects of the server, not audited: a cell takes one object, of a path the store keeps, and
+/// the others are dropped, counted in the log.
+fn store_initial_objects(
+    store: &mut Store,
+    world: WorldId,
+    objects: &[ObjectSpec],
+) -> Result<Vec<trove_store::PlacedObject>, WorldError> {
+    let mut cells = HashSet::new();
+    let kept: Vec<NewObject> = objects
+        .iter()
+        .filter(|spec| crate::objects::check_object(&spec.path, spec.rotation).is_ok())
+        .filter(|spec| cells.insert(spec.cell))
+        .map(|spec| NewObject {
+            path: spec.path.clone(),
+            pos: spec.cell.to_array(),
+            rotation: spec.rotation,
+            owner: None,
+            item: None,
+        })
+        .collect();
+    let dropped = objects.len() - kept.len();
+    if dropped > 0 {
+        warn!(world = %world, dropped, "initial objects left out: a path the store does not keep, or a cell another holds");
+    }
+    let placed = store.objects().place_all(world, &kept, None)?;
+    info!(world = %world, placed = placed.len(), "the world's initial objects are placed");
+    Ok(placed)
+}
+
 fn persist_class(store: &mut Store, account: AccountId, class: ClassId) -> Result<(), WorldError> {
     let meta = store
         .profile()
@@ -821,6 +859,8 @@ impl Registry {
             class_blocks: BTreeMap::new(),
             wall: None,
             last_tick: None,
+            vacant: BTreeMap::new(),
+            initial_objects: BTreeMap::new(),
         }
     }
 
@@ -1017,6 +1057,7 @@ impl Registry {
                         seed: None,
                         tier: None,
                         placed: &[],
+                        pads: None,
                     },
                 )?
             }
@@ -1049,6 +1090,7 @@ impl Registry {
             seed: world.seed,
             tier: TierWorld::of_row(world),
             placed: &[],
+            pads: None,
         })?;
         let actor = self.options.server;
         for area in &setup.initial_protection {
@@ -1071,16 +1113,27 @@ impl Registry {
         actor: Actor,
         spec: &WorldSpec<'_>,
     ) -> Result<World, WorldError> {
-        if !matches!(spec.kind, WorldKind::Hub | WorldKind::Adventure) {
+        if let Some(tier) = spec.tier {
+            tier.recipe()?.validate()?;
+        }
+        let setup = self.factory.setup(spec)?;
+        self.create_with(store, actor, spec, &setup)
+    }
+
+    /// Creates the store's row of `spec`'s world, made of `setup`, and its initial protected areas.
+    fn create_with(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        spec: &WorldSpec<'_>,
+        setup: &InstanceSetup,
+    ) -> Result<World, WorldError> {
+        if spec.kind == WorldKind::Cornerstone {
             return Err(WorldError::InvalidConfig(format!(
                 "{} worlds are not run as instances",
                 spec.kind
             )));
         }
-        if let Some(tier) = spec.tier {
-            tier.recipe()?.validate()?;
-        }
-        let setup = self.factory.setup(spec)?;
         setup.config.validate()?;
         let world = store.worlds().create(
             actor,
@@ -1127,6 +1180,7 @@ impl Registry {
             seed,
             tier: None,
             placed: &[],
+            pads: None,
         };
         self.create(store, actor, &spec)
     }
@@ -1147,6 +1201,7 @@ impl Registry {
             seed,
             tier: None,
             placed: &[],
+            pads: None,
         };
         self.create(store, actor, &spec)
     }
@@ -1172,6 +1227,7 @@ impl Registry {
                     seed: Some(i64::from(made.seed)),
                     tier: Some(made),
                     placed: &[],
+                    pads: None,
                 };
                 let actor = self.options.server;
                 self.create(store, actor, &spec)?.id
@@ -1228,6 +1284,7 @@ impl Registry {
             seed: Some(i64::from(made.seed)),
             tier: Some(made),
             placed: &[],
+            pads: None,
         };
         self.create(store, actor, &spec)
     }
@@ -1281,7 +1338,7 @@ impl Registry {
             .worlds()
             .get(world)?
             .ok_or(WorldError::UnknownWorld(world))?;
-        if !matches!(row.kind, WorldKind::Hub | WorldKind::Adventure) {
+        if row.kind == WorldKind::Cornerstone {
             return Err(WorldError::UnsupportedKind {
                 world,
                 kind: row.kind,
@@ -1298,7 +1355,26 @@ impl Registry {
             seed: row.seed,
             tier,
             placed: &placed,
+            pads: None,
         })?;
+        self.open(store, row, setup)
+    }
+
+    /// Opens the instance of `row`'s world, made of `setup`. A world that holds no placed object,
+    /// at its first load and after a reset, gets the setup's initial objects first.
+    fn open(
+        &mut self,
+        store: &mut Store,
+        row: World,
+        setup: InstanceSetup,
+    ) -> Result<(), WorldError> {
+        let world = row.id;
+        if !setup.initial_objects.is_empty() {
+            if store.objects().list(world)?.is_empty() {
+                store_initial_objects(store, world, &setup.initial_objects)?;
+            }
+            self.initial_objects.insert(world, setup.initial_objects);
+        }
         let mut instance = Instance::open(
             store,
             row,
@@ -1323,12 +1399,127 @@ impl Registry {
         Ok(())
     }
 
-    /// Writes a world's edits and unloads it. Refused while players are in it. Returns whether it
-    /// was loaded.
+    /// The Shadow Tower's lobby ([`WorldKind::TowerLobby`], [`crate::tower::LOBBY_NAME`]), made
+    /// on its first need, audited with [`RegistryOptions::server`], and kept; loaded.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::tier_world`].
+    pub fn lobby_world(&mut self, store: &mut Store) -> Result<WorldId, WorldError> {
+        let mut worlds = store.worlds().list()?.into_iter();
+        let world = match worlds.find(|world| world.kind == WorldKind::TowerLobby) {
+            Some(world) => world.id,
+            None => {
+                let spec = WorldSpec {
+                    name: crate::tower::LOBBY_NAME,
+                    kind: WorldKind::TowerLobby,
+                    seed: None,
+                    tier: None,
+                    placed: &[],
+                    pads: None,
+                };
+                let actor = self.options.server;
+                self.create(store, actor, &spec)?.id
+            }
+        };
+        self.load(store, world)?;
+        Ok(world)
+    }
+
+    /// Makes a world for one run of `pads`, its rooms, and loads it: a [`WorldKind::Run`] named
+    /// `<label>-<n>`, the lowest `n` free, audited with [`RegistryOptions::server`], the
+    /// factory's terrain and settings for it. It is never loaded again: it goes once its players
+    /// have ([`Registry::end_idle_runs`]), and troved deletes what is left of it at its next start.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError`] when the factory refuses it, or the store or the instance fails; nothing is
+    /// left of it then.
+    pub fn open_run(
+        &mut self,
+        store: &mut Store,
+        pads: Pads,
+        label: &str,
+    ) -> Result<WorldId, WorldError> {
+        let mut n = 1u32;
+        let name = loop {
+            let name = format!("{label}-{n}");
+            if store.worlds().get_by_name(&name)?.is_none() {
+                break name;
+            }
+            n += 1;
+        };
+        let pads = Arc::new(pads);
+        let spec = WorldSpec {
+            name: &name,
+            kind: WorldKind::Run,
+            seed: None,
+            tier: None,
+            placed: &[],
+            pads: Some(&pads),
+        };
+        let setup = self.factory.setup(&spec)?;
+        let actor = self.options.server;
+        let made = self
+            .create_with(store, actor, &spec, &setup)
+            .and_then(|row| {
+                let world = row.id;
+                self.open(store, row, setup).map(|()| world)
+            });
+        if made.is_err()
+            && let Some(row) = store.worlds().get_by_name(&name)?
+        {
+            // What was made of it before the error goes with it.
+            store.worlds().delete(actor, row.id)?;
+        }
+        made
+    }
+
+    /// Ends the run's worlds that have had no player for `linger` at `now`, counted from the
+    /// first call that finds one empty since it was made or its last player left: each is
+    /// unloaded and deleted with its rows (`trove_store::Worlds::delete`, audited with
+    /// [`RegistryOptions::server`]). Returns them.
+    pub fn end_idle_runs(
+        &mut self,
+        store: &mut Store,
+        now: Instant,
+        linger: std::time::Duration,
+    ) -> Vec<WorldId> {
+        let mut ended = Vec::new();
+        for (&world, instance) in &self.instances {
+            if instance.world().kind != WorldKind::Run {
+                continue;
+            }
+            let since = *self.vacant.entry(world).or_insert(now);
+            if instance.player_count() > 0 {
+                self.vacant.remove(&world);
+            } else if now.saturating_duration_since(since) >= linger {
+                ended.push(world);
+            }
+        }
+        for world in &ended {
+            self.vacant.remove(world);
+            self.instances.remove(world);
+            if let Err(error) = store.worlds().delete(self.options.server, *world) {
+                warn!(world = %world, %error, "a run's world is gone; its rows stay until troved starts");
+            }
+            info!(world = %world, "a run's world ended");
+        }
+        ended
+    }
+
+    /// Writes a world's edits and unloads it. Refused while players are in it, and for a run's
+    /// world. Returns whether it was loaded.
     pub fn unload(&mut self, store: &mut Store, world: WorldId) -> Result<bool, WorldError> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Ok(false);
         };
+        if instance.world().kind == WorldKind::Run {
+            // It goes with its run, its port and its rows too (Registry::end_idle_runs).
+            return Err(WorldError::InvalidConfig(format!(
+                "world {world} is a run's world, which goes only when its run ends"
+            )));
+        }
         if instance.player_count() > 0 {
             return Err(WorldError::WorldBusy {
                 world,
@@ -1337,6 +1528,7 @@ impl Registry {
         }
         instance.flush(store)?;
         self.instances.remove(&world);
+        self.initial_objects.remove(&world);
         info!(world = %world, "instance unloaded");
         Ok(true)
     }
@@ -1657,6 +1849,7 @@ impl Registry {
             .and_then(|instance| instance.remove_player(session))
             .ok_or(WorldError::UnknownSession(session))?;
         self.sessions.remove(&session);
+        self.vacant.remove(&world);
         let picked = self.pick_up(store, world, player.account, false);
         let cornerstone = picked.map_or(Ok(None), |(_, pickup, saved)| {
             events.extend(pickup);
@@ -3575,8 +3768,9 @@ impl Registry {
 
     /// `trovectl world reset`: discards every block edit and placed object of a world (audited as
     /// `world.reset`), unsaved edits included, and reverts the blocks and takes the objects away
-    /// for the players in it; its killed residents live again ([`crate::spawner`]). Protected
-    /// areas and cornerstones stay.
+    /// for the players in it; its killed residents live again ([`crate::spawner`]), and its initial
+    /// objects stand anew ([`InstanceSetup::initial_objects`]). Protected areas and cornerstones
+    /// stay.
     pub fn admin_reset(
         &mut self,
         store: &mut Store,
@@ -3585,21 +3779,22 @@ impl Registry {
     ) -> Result<ResetOutcome, WorldError> {
         require_admin(actor, "world.reset")?;
         let removed = store.worlds().reset(actor, world)?;
-        let chests = &mut self.chests;
-        let events = self
-            .instances
-            .get_mut(&world)
-            .map(|instance| {
-                // The chests went with their objects, what they held with them.
-                for object in instance.objects() {
-                    chests.forget(object.id);
+        let mut events = Vec::new();
+        if let Some(instance) = self.instances.get_mut(&world) {
+            // The chests went with their objects, what they held with them.
+            for object in instance.objects() {
+                self.chests.forget(object.id);
+            }
+            events.extend(instance.reset_edits());
+            events.extend(instance.clear_objects());
+            instance.revive_residents();
+            // Its fresh state holds its initial objects (Registry::open).
+            if let Some(initial) = self.initial_objects.get(&world) {
+                for object in store_initial_objects(store, world, initial)? {
+                    events.extend(instance.add_object(ObjectView::from(object)).1);
                 }
-                let mut events = instance.reset_edits();
-                events.extend(instance.clear_objects());
-                instance.revive_residents();
-                events
-            })
-            .unwrap_or_default();
+            }
+        }
         Ok(ResetOutcome {
             removed_chunks: removed.chunks,
             removed_objects: removed.objects,

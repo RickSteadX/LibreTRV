@@ -49,17 +49,21 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span};
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_store::{World, WorldKind};
+use trove_store::{World, WorldId, WorldKind};
+use trove_world::worlds::ZoneLevel;
 
 use crate::net::{Conn, ConnError, ConnPermit, lock, peer_ip};
 use crate::server::{Shared, spawn_accept};
 use crate::sessions::Session;
 use crate::type_name;
 use crate::world::content::EntryContext;
+use crate::world::host::HostedWorld;
 
 /// How long after its `EquipItem` of gear a player's answer comes, at the least (ours, within the
 /// official 47 to 190 ms, OBSERVED, docs/research/gear-inventory.md section 3.1). The client's
@@ -121,6 +125,10 @@ pub(crate) struct Instance {
     /// world's `adventureportal_zonelevel_<level>`, the hub's from its captured entry; empty
     /// without one.
     pub(crate) portal_key: String,
+    /// Cancelled when the world stops being served ([`WorldManager::stop`]), and at shutdown.
+    stop: CancellationToken,
+    /// Its listeners' accept tasks.
+    accepts: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Instance {
@@ -162,7 +170,7 @@ impl Instance {
         spawn: [i32; 3],
         dungeon_map: Option<&[u8]>,
     ) {
-        *lock(&self.entry) = adventure_entry(&shared.hub_entry, world, spawn, dungeon_map);
+        *lock(&self.entry) = adventure_entry(&shared.hub_entry, world, spawn, dungeon_map, None);
         *lock(&self.spawn) = spawn;
     }
 }
@@ -263,18 +271,31 @@ impl WorldManager {
         })
     }
 
-    /// Starts an instance of `world`, whose players appear on `spawn`, on bound ports.
+    /// Starts an instance of `hosted`'s world, whose players appear on `spawn`, on bound ports.
     pub(crate) fn start(
         &self,
         shared: &Arc<Shared>,
-        world: World,
+        hosted: HostedWorld,
         spawn: [i32; 3],
-        dungeon_map: Option<&[u8]>,
         slot: u16,
         bound: BoundPorts,
     ) -> Arc<Instance> {
-        let entry = adventure_entry(&shared.hub_entry, &world, spawn, dungeon_map);
-        let columns = shared.column_world == Some(world.id) || world.tier.is_some();
+        let HostedWorld {
+            world,
+            dungeon_map,
+            level,
+            ..
+        } = hosted;
+        let entry = adventure_entry(
+            &shared.hub_entry,
+            &world,
+            spawn,
+            dungeon_map.as_deref(),
+            level,
+        );
+        let columns = shared.column_world == Some(world.id)
+            || world.tier.is_some()
+            || matches!(world.kind, WorldKind::Run | WorldKind::TowerLobby);
         let portal_key = entry
             .descriptor()
             .and_then(|descriptor| crate::reading::parse_world_data(&descriptor.to_raw()))
@@ -290,17 +311,21 @@ impl WorldManager {
             entry: Mutex::new(entry),
             columns,
             portal_key,
+            stop: shared.shutdown.child_token(),
+            accepts: Mutex::new(Vec::new()),
         });
         for listener in bound.listeners {
-            let instance = Arc::clone(&instance);
-            spawn_accept(
+            let served = Arc::clone(&instance);
+            let accept = spawn_accept(
                 shared,
                 listener,
                 "world",
+                instance.stop.clone(),
                 move |shared, stream, peer, permit| {
-                    serve_connection(shared, Arc::clone(&instance), stream, peer, permit)
+                    serve_connection(shared, Arc::clone(&served), stream, peer, permit)
                 },
             );
+            lock(&instance.accepts).push(accept);
         }
         info!(
             world = %instance.world.id,
@@ -312,6 +337,28 @@ impl WorldManager {
         lock(&self.instances).push(Arc::clone(&instance));
         instance
     }
+
+    /// Stops serving `world`: its listeners close, so that its port and its slot are free again.
+    /// Returns whether it was served.
+    pub(crate) async fn stop(&self, world: WorldId) -> bool {
+        let stopped = {
+            let mut instances = lock(&self.instances);
+            let at = instances
+                .iter()
+                .position(|instance| instance.world.id == world);
+            at.map(|at| instances.remove(at))
+        };
+        let Some(instance) = stopped else {
+            return false;
+        };
+        instance.stop.cancel();
+        let accepts = std::mem::take(&mut *lock(&instance.accepts));
+        for accept in accepts {
+            let _ = accept.await;
+        }
+        info!(world = %world, port = instance.port, "world instance stopped");
+        true
+    }
 }
 
 /// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier, the
@@ -319,27 +366,34 @@ impl WorldManager {
 /// definition built from its recipe ([`crate::protocol::WorldDefinition::adventure`], its spawn's
 /// column in f15), the columns around the spawn ([`columns::adventure_entry`], those the world's
 /// model counts as the entry's) and `dungeon_map`, the dungeons its ground places on its map
-/// (`crate::world::host::WorldHost::entry_dungeon_map`); for any other world, `hub` itself.
+/// (`crate::world::host::WorldHost::entry_dungeon_map`); for the Shadow Tower's lobby and a run's
+/// world the same with the tower's definition, a run's of its floor's zone level `level`
+/// ([`crate::protocol::WorldDefinition::tower`]); for any other world, `hub` itself.
 pub(crate) fn adventure_entry(
     hub: &Arc<content::HubEntry>,
     world: &World,
     spawn: [i32; 3],
     dungeon_map: Option<&[u8]>,
+    level: Option<ZoneLevel>,
 ) -> Arc<content::HubEntry> {
-    let Some(tier_world) = trove_world::worlds::TierWorld::of_row(world) else {
-        return Arc::clone(hub);
-    };
-    let recipe = match tier_world.recipe() {
-        Ok(recipe) => recipe,
-        Err(error) => {
-            // The registry validates a world's recipe before it loads it: a bug.
-            tracing::error!(world = %world.id, %error, "the world's recipe is unknown; it gets the hub entry");
-            return Arc::clone(hub);
-        }
-    };
     let id = crate::protocol::wire_world_id(world.id.0);
     let column = [spawn[0], spawn[2]];
-    let definition = crate::protocol::WorldDefinition::adventure(id, &tier_world, &recipe, column);
+    let definition = match trove_world::worlds::TierWorld::of_row(world) {
+        Some(tier_world) => match tier_world.recipe() {
+            Ok(recipe) => {
+                crate::protocol::WorldDefinition::adventure(id, &tier_world, &recipe, column)
+            }
+            Err(error) => {
+                // The registry validates a world's recipe before it loads it: a bug.
+                tracing::error!(world = %world.id, %error, "the world's recipe is unknown; it gets the hub entry");
+                return Arc::clone(hub);
+            }
+        },
+        None => match crate::protocol::WorldDefinition::tower(id, world.kind, column, level) {
+            Some(definition) => definition,
+            None => return Arc::clone(hub),
+        },
+    };
     let descriptor = wire::WorldData {
         world_id: Some(id),
         world: definition.encode().into(),

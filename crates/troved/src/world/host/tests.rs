@@ -6391,7 +6391,7 @@ fn a_community_chest_is_shared_and_shown_with_what_it_holds() {
 }
 
 /// A one-room lair kit for every biome: a 9 × 9 floor, its boss in the middle (W13's tests).
-fn one_room_kits() -> trove_world::dungeons::Kits {
+pub(crate) fn one_room_kits() -> trove_world::dungeons::Kits {
     use std::path::PathBuf;
     use trove_content::blueprint::BoundingBox;
     use trove_content::dungeon::{
@@ -6414,7 +6414,7 @@ fn one_room_kits() -> trove_world::dungeons::Kits {
         path.clone(),
         PieceCells {
             cells,
-            carves: Vec::new(),
+            ..PieceCells::default()
         },
     );
     let tag = |number, pos| Joint {
@@ -8742,7 +8742,8 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
             .replace("trample_power: 1000", "trample_power: 777");
         let mobs = include_str!("../../../../../data/mobs.yaml");
         let biomes = include_str!("../../../../../data/biomes.yaml");
-        content.data = Arc::new(Data::parse(mobs, biomes, &tuning).unwrap());
+        let traps = include_str!("../../../../../data/traps.yaml");
+        content.data = Arc::new(Data::parse(mobs, biomes, &tuning, traps).unwrap());
         let keys = content.blocks.iter().map(|entry| entry.key.clone());
         let keys = keys.chain([key(TUFT, 8), key(DIRT, 1), key(HARD, 50)]);
         content.blocks = BlockCatalog::from_keys(keys).unwrap();

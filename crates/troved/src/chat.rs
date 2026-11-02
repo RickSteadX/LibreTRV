@@ -3,10 +3,12 @@
 //! command: troved carries it out and answers with a system line on the same AS connection
 //! ([`protocol::system_line`]). An empty `admin.chat_accounts`, the default, turns commands off.
 //!
-//! Every other line, a `!` line of any other account included, is relayed ([`relay`]) as the
-//! official server relayed lines: a player's line ([`protocol::player_line`]) to each listener's
-//! AS connection, and the same line back to the speaker, whose client shows its own line only so
-//! (OBSERVED, docs/research/s7-spawn-and-chat.md section 6.2). Who hears it goes by its channel:
+//! `!floor N`, from any player while troved has a tower, is answered the same way
+//! (`crate::tower::floor_line`). Every other line, a `!` line of any other account included, is
+//! relayed ([`relay`]) as the official server relayed lines: a player's line
+//! ([`protocol::player_line`]) to each listener's AS connection, and the same line back to the
+//! speaker, whose client shows its own line only so (OBSERVED,
+//! docs/research/s7-spawn-and-chat.md section 6.2). Who hears it goes by its channel:
 //!
 //! | Channel | Who gets the line |
 //! |---|---|

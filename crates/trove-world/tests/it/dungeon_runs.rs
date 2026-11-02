@@ -29,25 +29,41 @@ fn all_kinds() -> std::collections::BTreeSet<&'static str> {
     open.map(|&id| data.mob(id).name.as_str()).collect()
 }
 
+/// The room's traps, by its edges, with their voxels' data, value and quarter turn (bits 27 and
+/// 28): a blue line turret, a spike, a barricade, a red mortar, a falling trap over the spike turned
+/// to +x, a red line turret turned to -z and a blue mortar.
+const TRAPS: [([i32; 3], u16, u32); 7] = [
+    ([8, 1, 8], 152, 0),
+    ([0, 1, 8], 150, 0),
+    ([0, 1, 7], 157, 0),
+    ([8, 1, 0], 155, 1),
+    ([0, 3, 8], 156, 1 << 27),
+    ([5, 1, 8], 152, 1 | 2 << 27),
+    ([6, 1, 0], 155, 0),
+];
+
+/// The room's vanishing block, by its west wall, with no record.
+const VANISHING: [i32; 3] = [0, 1, 4];
+
 /// A one-room lair in every biome: a 9 × 9 floor, its boss in the middle, two mobs and the
-/// completion portal's spot around it.
+/// completion portal's spot around it, its [`TRAPS`] with bare records and its [`VANISHING`].
 fn kits() -> Kits {
     let path = PathBuf::from("room.blueprint");
-    let cells = (0..9)
+    let floor = (0..9)
         .flat_map(|x| (0..9).map(move |z| (x, z)))
         .filter(|&(x, z)| (x, z) != (0, 0))
-        .map(|(x, z)| PieceCell {
-            pos: [x, 0, z],
-            kind: 21,
-            data: 0x30_4050,
-        })
-        .collect();
+        .map(|(x, z)| ([x, 0, z], 21, 0x30_4050));
+    let cells = floor
+        .chain(TRAPS)
+        .chain([(VANISHING, 154, 0)])
+        .map(|(pos, kind, data)| PieceCell { pos, kind, data });
     let mut source = MemoryPieces::new();
     source.insert(
         path.clone(),
         PieceCells {
-            cells,
-            carves: Vec::new(),
+            cells: cells.collect(),
+            records: TRAPS.map(|(pos, ..)| (pos, vec![0x1E])).into(),
+            ..PieceCells::default()
         },
     );
     let tag = |number, pos| Joint {
@@ -73,7 +89,7 @@ fn kits() -> Kits {
             max: [8, 1, 8],
         },
         collisions: Vec::new(),
-        cells: 80,
+        cells: 86,
     };
     let kit = Kit {
         name: "room".into(),
@@ -87,6 +103,29 @@ fn kits() -> Kits {
         skipped: Vec::new(),
     };
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
+}
+
+/// A run's room on its pad carries its traps' records in its columns, as an adventure world's
+/// dungeon does: the client draws a trap, decoration or plant from its block entity.
+#[test]
+fn a_room_on_its_pad_carries_its_traps_records() {
+    use trove_world::pads::{PAD, Pads};
+
+    let kits = kits();
+    let kit = Arc::clone(&kits.list()[0]);
+    let layout = trove_world::dungeons::assemble(&kit, 0).unwrap();
+    let pads = Pads::new([(kit, layout)], kits.source().as_ref()).unwrap();
+    let mut bodies = Vec::new();
+    for x in (0..PAD).step_by(16) {
+        for z in (0..PAD).step_by(16) {
+            let column = pads.column([x, z], &template()).unwrap();
+            for k in 0..16 {
+                let records = column.records(k).unwrap();
+                bodies.extend(records.block_entities.into_iter().map(|record| record.body));
+            }
+        }
+    }
+    assert_eq!(bodies, vec![vec![0x1E]; TRAPS.len()]);
 }
 
 fn template() -> ShellTemplate {
@@ -113,6 +152,26 @@ fn content_with_chest() -> Arc<trove_world::WorldContent> {
         ..Default::default()
     };
     let prefabs = trove_content::tables::Prefabs::from_prefabs([chest]);
+    Arc::new((*content()).clone().with_prefabs(prefabs))
+}
+
+const FIREBALL: &str = "abilities/environment/trap_fireball_bullet";
+
+/// The content with the line turret's fireball as the install holds it: 22 % of its target's most
+/// health, a spell (FACT).
+fn content_with_fireball() -> Arc<trove_world::WorldContent> {
+    use trove_content::tables::{Prefab, Prefabs, Projectile};
+    let mut projectile = Projectile::default();
+    projectile.hit.hit.health_share = 0.22;
+    projectile.hit.hit.damage_type = 1;
+    let fireball = Prefab {
+        path: FIREBALL.into(),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(projectile),
+        gravity: Some(0.0),
+        ..Default::default()
+    };
+    let prefabs = Prefabs::from_prefabs([fireball]);
     Arc::new((*content()).clone().with_prefabs(prefabs))
 }
 
@@ -465,6 +524,558 @@ const BLOW: DamageInfo = DamageInfo {
     damage_type: 0,
     ..DamageInfo::DEFAULT
 };
+
+#[test]
+fn a_cleared_dungeon_s_turret_switches_off_and_its_barricade_goes_in_the_frame_its_boss_falls() {
+    use trove_content::kiwi::{self, Cell, ChunkCells, KiwiColumn};
+    use trove_world::{BlockPos, column_origin};
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content_with_fireball());
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    let [x, y, z] = dungeon.origin;
+    let placed = dungeon.layout.placed[0];
+    let traps = TRAPS.map(|(pos, ..)| {
+        let [px, py, pz] = placed.at(pos);
+        BlockPos::new(x + px, y + py, z + pz)
+    });
+    let (spike, barricade) = (traps[1], traps[2]);
+    let cells = |t: &Harness| -> [Cell; 7] {
+        let instance = t.registry.instance(world).unwrap();
+        traps.map(|pos| instance.cell_at(pos, false).unwrap())
+    };
+    let before = cells(&t);
+    assert_eq!(before.map(|cell| cell.kind), TRAPS.map(|(_, kind, _)| kind));
+    assert!(before.iter().all(|cell| cell.data >> 24 & 7 == 0), "on");
+    // Beside the boss: the dungeon wakes, and the boss falls to her blows.
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    t.registry.tick(start);
+    let mut now = start;
+    let frame = loop {
+        now += Duration::from_millis(40);
+        assert!(now < start + Duration::from_secs(5), "no clear");
+        t.registry
+            .strike(SessionId(1), Strike::Ability, Some(&BLOW), now, &everyone)
+            .unwrap();
+        let told = to(&t.registry.tick(now), 1);
+        if told.contains(&WorldEvent::DungeonsCleared) {
+            break told;
+        }
+    };
+    // One block change in that frame: the turrets and falling trap off, the barricade air, the
+    // spike as it was.
+    let changed: Vec<Vec<BlockPos>> = frame
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::BlocksChanged(changes) => Some(changes.iter().map(|c| c.pos).collect()),
+            _ => None,
+        })
+        .collect();
+    let mut moved: Vec<BlockPos> = traps.into_iter().filter(|&pos| pos != spike).collect();
+    moved.sort_unstable();
+    assert_eq!(changed, [moved]);
+    let after = cells(&t);
+    for (was, cell) in before.into_iter().zip(after) {
+        match was.kind {
+            150 => assert_eq!(cell, was),
+            157 => assert_eq!(cell.kind, 0),
+            _ => assert_eq!((cell.kind, cell.data), (was.kind, was.data | 7 << 24)),
+        }
+    }
+    // A column built now agrees, and the barricade's record is gone with it.
+    let instance = t.registry.instance(world).unwrap();
+    for (pos, cell) in traps.into_iter().zip(after) {
+        let origin = column_origin(pos.x, pos.z);
+        let blob = instance.column(origin, false).unwrap().unwrap().column;
+        let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
+        let chunk = &column.chunks[usize::try_from(pos.y / 16).unwrap()];
+        let local = [pos.x - origin[0], pos.y % 16, pos.z - origin[1]];
+        let [lx, ly, lz] = local.map(|v| usize::try_from(v).unwrap());
+        let index = ChunkCells::index(lx, ly, lz).unwrap();
+        assert_eq!(chunk.cells.as_ref().unwrap().get(index), Some(cell));
+        let records = chunk.records().unwrap().block_entities;
+        let recorded = records.iter().any(|record| record.pos == local);
+        assert_eq!(recorded, pos != barricade, "{pos}");
+    }
+    assert_eq!(instance.edit_count(), 0, "nothing for the store");
+    // Off, the turrets shoot no more, though their slots come by 7.5 s.
+    let mut shots = 0;
+    while now < start + Duration::from_secs(8) {
+        now += Duration::from_millis(40);
+        let told = to(&t.registry.tick(now), 1);
+        let trap_spawn = |event: &&WorldEvent| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.trap);
+        shots += told.iter().filter(trap_spawn).count();
+    }
+    assert_eq!(shots, 0);
+}
+
+#[test]
+fn a_blue_line_turret_looks_again_after_ten_seconds_then_shoots_on_its_slot() {
+    use trove_world::{BlockPos, HitForm, HitKind};
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content_with_fireball());
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    let [x, y, z] = dungeon.origin;
+    let instance = t.registry.instance(world).unwrap();
+    // A turret's cell and the way its front looks.
+    let turret = |trap: usize| {
+        let [px, py, pz] = dungeon.layout.placed[0].at(TRAPS[trap].0);
+        let pos = BlockPos::new(x + px, y + py, z + pz);
+        let cell = instance.cell_at(pos, false).unwrap();
+        (
+            pos,
+            trove_world::dungeons::turn([0, 0, 1], (cell.data >> 27 & 3) as u8),
+        )
+    };
+    let ((blue, front), (_, red)) = (turret(0), turret(5));
+    assert_eq!(red, front.map(|k| -k), "turned");
+    let [fx, fy, fz] = front;
+    let muzzle = BlockPos::new(blue.x + fx, blue.y + fy, blue.z + fz);
+    // Alice `away` blocks out of the blue one's front, on its floor.
+    let before = |away: i32| {
+        let at = blue.to_array().map(|at| at as f32);
+        [0, 1, 2].map(|k| at[k] + [0.5, 0.0, 0.5][k] + (front[k] * away) as f32)
+    };
+    let max = t.registry.player_health(SessionId(1)).unwrap().max;
+    step(&mut t, before(31));
+    // Woken at the clock's start, each first looks at its slot: the blue one at 3 s, the period's
+    // start, the red one 1.5 s later. 31 blocks off, Alice holds them back, and they look again 10 s
+    // later, when she stands 20 blocks off. At 16 s she puts a block in front of the blue one, which
+    // then holds fire. Their shots by time, out of each one's front:
+    let start = Instant::now();
+    let (mut shots, mut hurts, mut told) = (Vec::new(), Vec::new(), Vec::new());
+    for ms in (0..=20_000).step_by(20) {
+        if ms == 8_000 {
+            step(&mut t, before(20));
+        }
+        if ms == 16_000 {
+            t.edit(1, muzzle, STONE).unwrap();
+        }
+        let events = to(&t.registry.tick(start + Duration::from_millis(ms)), 1);
+        for event in &events {
+            match event {
+                WorldEvent::AbilityEntitySpawned(view) if view.trap => {
+                    assert_eq!(view.prefab, FIREBALL);
+                    shots.push((ms, view.velocity, view.entity));
+                }
+                WorldEvent::PlayerHurt {
+                    attacker: EntityId(0),
+                    kind: HitKind::Trap,
+                    form:
+                        HitForm::Effect {
+                            names_holder: false,
+                            flags: 0,
+                        },
+                    amount,
+                    ..
+                } => hurts.push((amount / max * 100.0).round()),
+                _ => {}
+            }
+        }
+        told.extend(events);
+    }
+    let along = |way: [i32; 3]| Some(way.map(|k| k as f32 * 10.0));
+    let times = shots.iter().map(|&(at, velocity, _)| (at, velocity));
+    assert_eq!(
+        times.collect::<Vec<_>>(),
+        [
+            (13_000, along(front)),
+            (14_500, along(red)),
+            (15_000, along(front)),
+            (16_500, along(red)),
+            (19_500, along(red))
+        ]
+    );
+    assert_eq!(hurts, [22.0, 22.0], "the blue one's");
+    // The first, stopped by her, goes with no stop told: on a player, a removal alone.
+    let first = shots[0].2;
+    let stopped = told
+        .iter()
+        .any(|event| matches!(event, WorldEvent::BulletStopped { bullet, .. } if *bullet == first));
+    let gone = told.iter().any(
+        |event| matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == first),
+    );
+    assert_eq!((stopped, gone), (false, true));
+}
+
+#[test]
+fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_round_her() {
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, BARE_EFFECT_COMPONENT, Effect, EffectBase, EffectDetail,
+        Explosion, ITEM_EFFECTS_USE, ItemEffects, MeleeShape, Prefab, Prefabs, Projectile, Spawner,
+        UseKind,
+    };
+    use trove_world::{HitForm, HitKind};
+    const BOMB: &str = "abilities/environment/trap_aimed_bomb_projectile";
+    const BLAST: &str = "abilities/environment/trap_aimed_bomb_explosion";
+    // The install's (FACT): the bomb, of team 2, falls at 10, meets players' bodies and lands
+    // nothing; its blast, of team 0, takes 5 % + 15 within 2.75 blocks, a spell.
+    let mut projectile = Projectile::default();
+    (projectile.group, projectile.impact_at_contact) = (64, true);
+    let mut hit = projectile.hit.clone();
+    projectile.hit.hit.damage_type = -1;
+    (hit.hit.health_share, hit.hit.flat, hit.hit.damage_type) = (0.05, 15, 1);
+    let spawner = Spawner {
+        prefab: BLAST.into(),
+        ..Spawner::default()
+    };
+    let bomb = Prefab {
+        path: BOMB.into(),
+        components: vec![0x2E, 0xAE, 0x146],
+        projectile: Some(projectile),
+        gravity: Some(-10.0),
+        team: Some(2),
+        spawner: Some(spawner),
+        ..Default::default()
+    };
+    let shape = Some(MeleeShape::Sphere { radius: 2.75 });
+    let explosion = Explosion {
+        hit,
+        shape,
+        offset: [0.0; 3],
+        max_targets: 100,
+    };
+    let blast = Prefab {
+        path: BLAST.into(),
+        components: vec![0x2E, 0xB2],
+        explosion: Some(explosion),
+        team: Some(0),
+        ..Default::default()
+    };
+    // A charm whose wearer holds `noaggro` (made up).
+    const CHARM: &str = "abilities/test/noaggro_charm";
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        factor: 1.0,
+    };
+    let noaggro = Prefab {
+        path: "abilities/test/noaggro".into(),
+        components: vec![BARE_EFFECT_COMPONENT],
+        effect: Some(Effect {
+            component: BARE_EFFECT_COMPONENT,
+            base,
+            detail: EffectDetail::Bare,
+        }),
+        tags: vec!["noaggro".into()],
+        ..Default::default()
+    };
+    let charm = AbilityUse {
+        path: CHARM.into(),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![noaggro.path.clone()],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let prefabs = Prefabs::from_prefabs([bomb, blast, noaggro]);
+    let uses = AbilityUses::from_uses([charm]).with_readiness(&prefabs);
+    let content = (*content()).clone().with_prefabs(prefabs);
+    let mut t = harness_with(
+        Store::open_in_memory().unwrap(),
+        Arc::new(content.with_abilities(uses)),
+    );
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    // Strong enough to outlast the room's mobs.
+    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(100_000.0);
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    // Alice stands still in the room 8 blocks in front of the red mortar, its mobs coming round her.
+    let [x, y, z] = dungeon.layout.placed[0].at([7, 1, 8]);
+    let [ox, oy, oz] = dungeon.origin.map(|k| k as f32);
+    step(
+        &mut t,
+        [ox + x as f32 + 0.5, oy + y as f32, oz + z as f32 + 0.5],
+    );
+    let start = Instant::now();
+    let max = t.registry.player_health(SessionId(1)).unwrap().max;
+    // She wears the charm for the first 5 s, so the blue mortar beside, its slot the period's
+    // start, holds fire at 4 s.
+    let mut told = Vec::new();
+    for ms in (0..8_000).step_by(40) {
+        let at = start + Duration::from_millis(ms);
+        let worn = match ms {
+            0 => Some(vec![(1, CHARM.to_owned())]),
+            5_000 => Some(Vec::new()),
+            _ => None,
+        };
+        if let Some(worn) = worn {
+            told.extend(to(&t.registry.wear(SessionId(1), worn, Vec::new(), at), 1));
+        }
+        told.extend(to(&t.registry.tick(at), 1));
+    }
+    let spawns: Vec<_> = told
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some(view),
+            _ => None,
+        })
+        .collect();
+    let [bomb, blast] = spawns[..] else {
+        panic!("{spawns:?}");
+    };
+    // The bomb at its first slot, 2 s into the 4 s period, with its prefab's team, 10 blocks a
+    // second for 4 s.
+    assert_eq!(
+        (bomb.prefab.as_str(), bomb.trap, bomb.team),
+        (BOMB, true, 2)
+    );
+    let six = start + Duration::from_secs(6);
+    assert_eq!(
+        (bomb.life, bomb.mask, bomb.start),
+        (Some(4.0), Some(11), six)
+    );
+    let speed = bomb
+        .velocity
+        .unwrap()
+        .map(|k| k * k)
+        .iter()
+        .sum::<f32>()
+        .sqrt();
+    assert!((speed - 10.0).abs() < 1e-3);
+    // Its blast takes its team, 2 over its prefab's 0, hits her in its own name and spares the
+    // mobs, one of which stood in it.
+    assert_eq!(
+        (blast.prefab.as_str(), blast.trap, blast.team),
+        (BLAST, true, 2)
+    );
+    let hurts: Vec<(EntityId, f64)> = told
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::PlayerHurt {
+                attacker,
+                kind: HitKind::Trap,
+                form: HitForm::Direct,
+                amount,
+                ..
+            } => Some((*attacker, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hurts, [(blast.entity, (max * 0.05).floor() + 15.0)]);
+    assert!(
+        !told
+            .iter()
+            .any(|event| matches!(event, WorldEvent::MobHit { .. }))
+    );
+    // Where each mob stood as the blast came.
+    let blasted = told.iter().position(
+        |event| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.entity == blast.entity),
+    );
+    let mut last = std::collections::BTreeMap::new();
+    for event in &told[..blasted.unwrap()] {
+        if let WorldEvent::MobMoved {
+            mob,
+            position,
+            velocity,
+            ..
+        } = event
+        {
+            last.insert(*mob, (*position, *velocity));
+        }
+    }
+    let inside = |&(at, v): &([f32; 3], [f32; 3])| {
+        let off = (0..3).map(|k| (at[k] - blast.position[k]).powi(2));
+        v == [0.0; 3] && off.sum::<f32>().sqrt() < 2.75
+    };
+    assert!(last.values().any(inside), "{last:?}");
+}
+
+#[test]
+fn a_falling_trap_warns_as_the_player_walks_under_it_and_drops_its_bomb_a_second_later() {
+    use trove_content::kiwi::{self, ChunkCells, KiwiColumn};
+    use trove_content::tables::{Prefab, Prefabs, Projectile};
+    use trove_world::{Block, BlockPos, column_origin};
+    const BOMB: &str = "abilities/environment/trap_falling";
+    // The install's bomb falls at 20 (FACT); made up, it lands nothing.
+    let bomb = Prefab {
+        path: BOMB.into(),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(Projectile::default()),
+        gravity: Some(-20.0),
+        ..Default::default()
+    };
+    let content = (*content()).clone();
+    let content = Arc::new(content.with_prefabs(Prefabs::from_prefabs([bomb])));
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content);
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(100_000.0);
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    let (placed, [x, y, z]) = (dungeon.layout.placed[0], dungeon.origin);
+    let cell_of = |pos| {
+        let [px, py, pz] = placed.at(pos);
+        BlockPos::new(x + px, y + py, z + pz)
+    };
+    let feet = |pos| {
+        let [x, y, z] = cell_of(pos).to_array().map(|k| k as f32);
+        [x + 0.5, y, z + 0.5]
+    };
+    let trap = cell_of(TRAPS[4].0);
+    let instance = t.registry.instance(world).unwrap();
+    let before = instance.cell_at(trap, false).unwrap();
+    // Alice stands 2 blocks beside the box under it, then walks in 2 s on.
+    step(&mut t, feet([6, 1, 6]));
+    let start = Instant::now();
+    let (mut changes, mut bombs) = (Vec::new(), Vec::new());
+    for ms in (0..4_000).step_by(40) {
+        if ms == 2_000 {
+            step(&mut t, feet([2, 1, 6]));
+        }
+        for event in to(&t.registry.tick(start + Duration::from_millis(ms)), 1) {
+            match event {
+                WorldEvent::BlocksChanged(changed) if changed.iter().any(|c| c.pos == trap) => {
+                    let instance = t.registry.instance(world).unwrap();
+                    let cell = instance.cell_at(trap, false).unwrap();
+                    changes.push((ms, cell.kind, cell.data));
+                }
+                WorldEvent::AbilityEntitySpawned(view) if view.trap => bombs.push((ms, view)),
+                _ => {}
+            }
+        }
+    }
+    // Its warning, value 1, then 1 s later air keeping that value, and its bomb drops from the
+    // middle of its bottom face drifting along its front.
+    assert_eq!(changes, [(2_000, 156, before.data + 1), (3_000, 0, 1)]);
+    let [(3_000, bomb)] = &bombs[..] else {
+        panic!("{bombs:?}");
+    };
+    let [bx, by, bz] = trap.to_array().map(|k| k as f32);
+    assert_eq!(
+        (bomb.prefab.as_str(), bomb.position),
+        (BOMB, [bx + 0.5, by, bz + 0.5])
+    );
+    let front = trove_world::dungeons::turn([0, 0, 1], (before.data >> 27 & 3) as u8);
+    let drift = front.map(|k| k as f32 * 0.1);
+    assert_eq!(
+        (bomb.velocity, bomb.mask, bomb.life),
+        (Some(drift), Some(11), None)
+    );
+    // A column built now shows the air without the trap's record, and so it stays under the
+    // block Alice puts there.
+    let shown = |t: &Harness| {
+        let instance = t.registry.instance(world).unwrap();
+        let origin = column_origin(trap.x, trap.z);
+        let blob = instance.column(origin, false).unwrap().unwrap().column;
+        let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
+        let chunk = &column.chunks[usize::try_from(trap.y / 16).unwrap()];
+        let local = [trap.x - origin[0], trap.y % 16, trap.z - origin[1]];
+        let [lx, ly, lz] = local.map(|v| usize::try_from(v).unwrap());
+        let index = ChunkCells::index(lx, ly, lz).unwrap();
+        let kind = chunk.cells.as_ref().unwrap().get(index).unwrap().kind;
+        let records = chunk.records().unwrap().block_entities;
+        (kind, records.iter().any(|record| record.pos == local))
+    };
+    assert_eq!(shown(&t), (0, false));
+    let instance = t.registry.instance(world).unwrap();
+    assert_eq!(instance.edit_count(), 0, "nothing for the store");
+    t.edit(1, trap, STONE).unwrap();
+    let (kind, recorded) = shown(&t);
+    assert!(kind != 0 && !recorded, "{kind}");
+    // Alice takes another dungeon's falling trap away: its bomb drops at once.
+    let (_, other) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(1);
+    let [px, py, pz] = other.layout.placed[0].at(TRAPS[4].0);
+    let [ox, oy, oz] = other.origin;
+    let taken = t.edit(1, BlockPos::new(ox + px, oy + py, oz + pz), Block::Air);
+    let dropped = to(&taken.unwrap().events, 1).into_iter().filter(
+        |event| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.prefab == BOMB),
+    );
+    assert_eq!(dropped.count(), 1);
+}
+
+#[test]
+fn a_vanishing_block_a_player_touches_from_the_side_turns_to_air_3_7_s_later() {
+    use trove_content::kiwi::{self, ChunkCells, KiwiColumn};
+    use trove_world::{BlockPos, block_kinds::variant, column_origin, motion::PLAYER_BOUNDS};
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    let placed = dungeon.layout.placed[0];
+    let (at, beside) = (placed.at(VANISHING), placed.at([1, 1, 4]));
+    let [x, y, z] = [0, 1, 2].map(|k| dungeon.origin[k] + at[k]);
+    let block = BlockPos::new(x, y, z);
+    let instance = t.registry.instance(world).unwrap();
+    let before = instance.cell_at(block, false).unwrap();
+    assert_eq!(before.kind, 154);
+    // Alice beside it on the floor, her box 0.005 off its side.
+    let off = 0.505 + PLAYER_BOUNDS[0] / 2.0;
+    let out = [beside[0] - at[0], beside[2] - at[2]].map(|k| k as f32 * off);
+    let feet = Position::new(x as f32 + 0.5 + out[0], y as f32, z as f32 + 0.5 + out[1]);
+    let start = Instant::now();
+    t.registry
+        .move_player_at(SessionId(1), feet, Rotation::default(), [0.0; 3], start)
+        .unwrap();
+    let mut changes = Vec::new();
+    for ms in (0..5_000).step_by(50) {
+        for event in to(&t.registry.tick(start + Duration::from_millis(ms)), 1) {
+            if let WorldEvent::BlocksChanged(changed) = event
+                && changed.iter().any(|c| c.pos == block)
+            {
+                let cell = t.registry.instance(world).unwrap().cell_at(block, false);
+                changes.push((ms, cell.map(|cell| (cell.kind, cell.data))));
+            }
+        }
+    }
+    // 3.7 s on, air keeping its value; a column built now agrees, and the store holds nothing.
+    let air = Some((0, variant(before.data)));
+    assert_eq!(changes, [(3_700, air)]);
+    let instance = t.registry.instance(world).unwrap();
+    let origin = column_origin(x, z);
+    let blob = instance.column(origin, false).unwrap().unwrap().column;
+    let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
+    let chunk = &column.chunks[usize::try_from(y / 16).unwrap()];
+    let [lx, ly, lz] = [x - origin[0], y % 16, z - origin[1]].map(|v| usize::try_from(v).unwrap());
+    let index = ChunkCells::index(lx, ly, lz).unwrap();
+    let shown = chunk.cells.as_ref().unwrap().get(index);
+    let shown = shown.map(|cell| (cell.kind, cell.data));
+    assert_eq!(shown, air);
+    assert_eq!(instance.edit_count(), 0, "nothing for the store");
+}
 
 /// Alice (session 1) in an Adept world of [`content_for_shots`], her bullets at their shooter's
 /// speed, after her blows felled its dungeon's boss: the world, her entity, the chest the boss

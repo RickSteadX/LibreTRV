@@ -9,7 +9,7 @@ use trove_content::tables::{
     DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, DamageParameters, EffectDetail, Prefab,
 };
 
-use super::{Application, Ask, Effect, EffectStore, Refresh, Via};
+use super::{Application, Ask, Effect, EffectStore, NO_CASTER, Refresh, Via};
 use crate::content::WorldContent;
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
@@ -144,7 +144,7 @@ impl Sim {
 
     /// Queues the ticks each damage over time among `ids` owes at `now`: one for each point of its
     /// grid that `now` reached before its end, a live holder's, its grid moved on; one whose
-    /// caster is missing ticks no more.
+    /// caster is missing, but no one's on a player, ticks no more.
     pub(super) fn owe_ticks(&mut self, ids: &[EntityId], now: Instant) {
         let mut due = Vec::new();
         let mut moved = Vec::new();
@@ -159,9 +159,10 @@ impl Sim {
             if next > now || !self.live(effect.holder) {
                 continue;
             }
-            // Its caster is a player or a mob of the instance.
+            // Its caster is a player or a mob of the instance, or no one on a player (a trap's).
             let present = self.ents.session.contains_key(&effect.caster)
-                || self.ents.brain.contains_key(&effect.caster);
+                || self.ents.brain.contains_key(&effect.caster)
+                || (effect.caster == NO_CASTER && self.ents.session.contains_key(&effect.holder));
             let step = self
                 .content
                 .prefabs

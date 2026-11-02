@@ -669,7 +669,7 @@ biome, a depth counted from the column's highest ground cell:
 - A cave's cells are air for the instance as for the client (`AdventureGround::solid`); under an opening a
   column's top is its shaft's bottom, over surface ore its top cell (`AdventureGround::top_solid`).
 
-The ground's version is 10 (`adventure/10`).
+The ground's version is 13 (`adventure/13`).
 
 ### What stays ours
 
@@ -726,7 +726,11 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   within 3 blocks of the pieces. The pieces' cells take their places over the ground; a carve's cell and a spot
   tag's are air. A colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire bit 29,
   as in the official dungeons, so only a blast breaks a wall and it gives nothing
-  ([research/drops.md](research/drops.md) section 1).
+  ([research/drops.md](research/drops.md) section 1). Every cell keeps its voxel's fourth byte in wire bits 24 to
+  28, its quarter turn turned with its piece; a voxel an entity record stands on (a trap, decoration or plant)
+  stands with the record as its block entity, beside the plants' in the chunk, but stations, NPCs, signs,
+  portals and LEDs (kinds 5, 7, 61, 76, 77, 94) are left out with theirs (the owner's choice), as are the
+  unnamed kinds 66, 72 and 82 until a capture shows them drawn; small spikes are hard (value 8) and turrets on.
 - The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex.
 
 With the owner's kits, 170 of the 173 kits that read assemble, and the Novice, Adept and Master worlds of the
@@ -738,8 +742,10 @@ Tests: the assembler's rules (`crates/trove-world/src/dungeons/tests.rs`); a gro
 floor in their footprints, the column agreeing with a cell read alone, the boss's spot in the room's air over a
 carve, nothing growing on it, the same dungeons each time, and a ground without kits unchanged
 (`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); a wall and a tree's cells as the client is
-sent them (`a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not`); troved's own lairs from
-the install standing in a world.
+sent them (`a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not`); a lair's traps
+turned and its decoration, with their records beside the plants', and no station
+(`a_lair_s_traps_and_decorations_stand_with_their_records_beside_the_plants`);
+troved's own lairs from the install standing in a world.
 
 ## 10. Cornerstone lots
 

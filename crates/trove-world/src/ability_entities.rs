@@ -29,8 +29,8 @@
 //! Its 0x140 may hold an aura, a 0x108 of its own shape, and its impact 0x108s whose `IsOwner`
 //! finder puts buffs on its owner within reach ([`crate::effects`], [`finder`]): a catch.
 //!
-//! What a spawn threw with no flight of its own falls and rests, and a 0x244 pulses about it
-//! (`beam`). A 0x162 goes at any entity's birth (`minion`'s module docs).
+//! What a spawn threw with no flight of its own falls and rests, and a 0x244 and a 0x158 pulse
+//! about it (`beam`). A 0x162 goes at any entity's birth (`minion`'s module docs).
 //!
 //! `Instance::fire` fires a shot's bullet: the shooter's 0xBA f8 prefabs in turn by the shot's
 //! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
@@ -44,14 +44,17 @@
 //! f4's gravity, for f16 when above 0, its mask 0x40F (FACT `FUN_140659d10`, `FUN_14065a440`; no
 //! stat 27). `FIRE_SPACING` caps a player at three bullets per 0.1 s of arrivals. A
 //! `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8), a mob's its swing
-//! (`Sim::mob_shot`). `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, a `Basic`
-//! place's offset from there (FACT `FUN_14086bfc0`), its flags
-//! handing on the caster, the team and the stats (INFERRED), or from a `RandomVelocity` place
-//! throws them from its offset at its velocity turned by a yaw and times a factor, each drawn in
-//! its range with the instance's dice (INFERRED, one seed of S1's Mini Bloom), or from a `Ring`
-//! place sets them evenly round a start the dice draw, each at f0 from the holder, f2 from there,
-//! at f1 turned as its way out (OBSERVED, every group of the new capture); an item's cast is
-//! its player's (ours). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`.
+//! (`Sim::mob_shot`); a trap's ([`crate::traps`]) hits as a trap, rolling nothing, in the effect
+//! form of no source, a blast of it in the direct form in its own name, and its stop on a block is
+//! told as a mob's bullet's (OBSERVED: a removal alone on a player); its impact is a trap's, of its
+//! team. `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, a `Basic` place's offset
+//! from there (FACT `FUN_14086bfc0`), its flags handing on the caster, the team and the stats
+//! (INFERRED), or from a `RandomVelocity` place throws them from its offset at its velocity turned
+//! by a yaw and times a factor, each drawn in its range with the instance's dice (INFERRED, one
+//! seed of S1's Mini Bloom), or from a `Ring` place sets them evenly round a start the dice draw,
+//! each at f0 from the holder, f2 from there, at f1 turned as its way out (OBSERVED, every group of
+//! the new capture); an item's cast is its player's (ours). Spawn chains stop at `MAX_SPAWN_DEPTH`,
+//! an instance at `MAX_ENTITIES`, the traps' entities counted apart.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
@@ -81,7 +84,7 @@ use trove_content::tables::{
 
 use crate::abilities::Fire;
 use crate::combat::{HitForm, HitKind, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
-use crate::effects::{SpawnRequest, Via};
+use crate::effects::{NO_CASTER, SpawnRequest, Via};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
@@ -95,6 +98,7 @@ use contact::{Flown, Walk};
 pub use minion::MinionView;
 pub(crate) use minion::{DEATH_LINGER, Minion};
 use sweep::Body;
+pub(crate) use turret::NO_AGGRO;
 
 mod beam;
 pub(crate) mod cells;
@@ -176,7 +180,8 @@ pub(crate) const BASIC_PLACE: &str = trove_content::tables::BASIC;
 pub(crate) const NEVER_APPLIED: i64 = -1;
 
 /// Most cast entities (the owner store) one instance holds, its mobs, players, props and allies
-/// not among them (ours, against content that spawns without end).
+/// not among them, and as many again for its traps' (ours, against content that spawns without
+/// end; apart, so that a busy dungeon's traps never take the casters' room).
 pub(crate) const MAX_ENTITIES: usize = 512;
 
 /// How deep one spawn's chain goes, an entity's birth spawning another's (ours: the ice mage's
@@ -430,6 +435,11 @@ pub struct AbilityEntityView {
     pub scale: Option<f32>,
     /// The collision mask its spawner set, 0xAE f6.
     pub mask: Option<i64>,
+    /// The life its spawner set, 0xAE f2; `None` keeps the prefab's.
+    pub life: Option<f32>,
+    /// Whether a trap cell spawned it, which sets its life and mask before its birth, so they go
+    /// in the spawn (FACT, exe 103-457 `FUN_14055cf30`, `FUN_140555740`, `FUN_140558cd0`).
+    pub trap: bool,
     /// The stats it inherited from its caster.
     pub stats: Option<InheritedStats>,
     /// A fuse's health at its birth, 0x02 f22 (OBSERVED 2 of 2: its MaxHealth).
@@ -506,6 +516,8 @@ pub(crate) struct EntitySpawn {
     pub(crate) hit: ShotHit,
     /// A mob's bullet's hit, its mob's swing ([`Sim::mob_shot`]); `None` for any other.
     pub(crate) swing: Option<DamageInfo>,
+    /// Whether a trap cell spawns it ([`AbilityEntityView::trap`]).
+    pub(crate) trap: bool,
 }
 
 impl EntitySpawn {
@@ -531,6 +543,7 @@ impl EntitySpawn {
             turns_on: None,
             hit: ShotHit::Full,
             swing: None,
+            trap: false,
         }
     }
 }
@@ -631,8 +644,9 @@ impl Sim {
     /// Whether what the chain rooted at `root` casts hurts `target` (the owner's rule, 2026-10-29):
     /// by the sides of the two chains' roots, never by team, since every player is team 1. A
     /// dungeon prop is hurt by a player's chain alone, a mob's by no mob's, a player's by a
-    /// player's only in a PvP world; any other pair is hostile, but for one chain's own entities,
-    /// a player's minions among them (FACT `FUN_140784200`: the caster's own entity is a friend).
+    /// player's only in a PvP world, a chain cast by no one, a trap's, hurts players' alone (ours);
+    /// any other pair is hostile, but for one chain's own entities, a player's minions among them
+    /// (FACT `FUN_140784200`: the caster's own entity is a friend).
     fn hostile(&self, root: EntityId, target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
             return self.ents.session.contains_key(&root);
@@ -640,6 +654,9 @@ impl Sim {
         let target = root_of(&self.ents, target);
         if target == root {
             return false;
+        }
+        if root == NO_CASTER {
+            return self.ents.session.contains_key(&target);
         }
         let brain = &self.ents.brain;
         match (brain.contains_key(&root), brain.contains_key(&target)) {
@@ -988,6 +1005,7 @@ impl Sim {
             events.extend(self.text_keys(blocks, id, now));
             self.fall(blocks, id, now);
             events.extend(self.beam(blocks, id, now));
+            events.extend(self.area(blocks, id, now));
             events
         }
     }
@@ -1011,7 +1029,7 @@ impl Sim {
             return Vec::new();
         };
         let elapsed = now.saturating_duration_since(spawned.born).as_secs_f32();
-        let swing = flight.swing.is_some();
+        let (swing, trap) = (flight.swing.is_some(), spawned.trap);
         let heals = !swing && flight.hit == ShotHit::Full && projectile.heal.heals();
         // A mob's bullet hits players alone: once its mob is removed, `Sim::hostile` takes the
         // chain for a player's. A friend is a player or the caster's own (FACT `FUN_140784200`).
@@ -1058,10 +1076,12 @@ impl Sim {
         };
         let hit = flight.hit;
         let last = match end {
-            Flown::Stopped(stop) if swing => Some(WorldEvent::BulletStopped {
-                bullet: id,
-                velocity: stop_velocity(&flight, elapsed, stop.rest),
-            }),
+            Flown::Stopped(stop) if swing || (trap && stop.on_block) => {
+                Some(WorldEvent::BulletStopped {
+                    bullet: id,
+                    velocity: stop_velocity(&flight, elapsed, stop.rest),
+                })
+            }
             _ => None,
         };
         // Written back before any spawn reads where it is.
@@ -1083,7 +1103,8 @@ impl Sim {
             }
             Flown::On | Flown::Fell(_) => None,
         };
-        // A mob's bullet is told its last velocity in the tick it stops (`Sim::mob_shot`).
+        // A mob's bullet, or a trap's on a block, is told its last velocity in the tick it stops
+        // (module docs).
         if let Some(last) = last {
             let told = self.ents.told.get(&id).map_or(&[][..], Vec::as_slice);
             events.extend(self.to_told(told, &last));
@@ -1112,9 +1133,13 @@ impl Sim {
             Some(rest) if prefabs.get(&impact.prefab).is_some_and(stands) => rest,
             _ => at,
         };
+        // A trap's impact is a trap's, with its projectile's team, its prefab's (module docs).
+        let trap = self.ents.spawned.get(&walk.id).is_some_and(|s| s.trap);
         let spawn = EntitySpawn {
             yaw,
+            team: walk.prefab.team.filter(|_| trap),
             inherit: (!impact.stats.is_empty()).then(|| impact.stats.clone()),
+            trap,
             ..EntitySpawn::new(&impact.prefab, at, walk.caster)
         };
         self.spawn_at(walk.blocks, spawn, walk.now, walk.depth + 1)
@@ -1229,16 +1254,26 @@ impl Sim {
             debug_assert!(false, "a dealer through an entity always answers");
             return Vec::new();
         };
-        // A mob's bullet hits as its mob's swing, on today's path, rolling nothing.
+        // A mob's bullet hits as its mob's swing, on today's path, rolling nothing; a trap's
+        // entity as a trap, in the effect form of no source, but a blast in the direct form
+        // naming itself (module docs).
         let swing = self
             .ents
             .projectile
             .get(&entity)
             .is_some_and(|flight| flight.swing.is_some());
+        let trap = self.ents.spawned.get(&entity).is_some_and(|s| s.trap);
+        let blast = trap && self.ents.blast.contains_key(&entity);
         let dealer = if swing {
             Dealer {
                 kind: HitKind::Mob,
                 path: HitPath::Today,
+                ..dealer
+            }
+        } else if trap {
+            Dealer {
+                kind: HitKind::Trap,
+                entity: if blast { entity } else { dealer.entity },
                 ..dealer
             }
         } else {
@@ -1249,10 +1284,18 @@ impl Sim {
             debug!(caster = %caster, "an ability entity's type-4 hit without a class; nothing lands");
             return Vec::new();
         };
+        let form = if trap && !blast {
+            HitForm::Effect {
+                names_holder: false,
+                flags: hit.hit.flags,
+            }
+        } else {
+            HitForm::Direct
+        };
         let blow = Hit {
             dealer,
             damage: hit.hit,
-            form: HitForm::Direct,
+            form,
             tags: &[],
         };
         let mut events = Vec::new();
@@ -1260,7 +1303,11 @@ impl Sim {
         for target in targets {
             // A hit of damage type −1 is never applied; its f16 still goes on (module docs).
             if dealt.damage_type != NEVER_APPLIED {
-                let rolls = if swing { Rolls::Never } else { Rolls::Own };
+                let rolls = if swing || trap {
+                    Rolls::Never
+                } else {
+                    Rolls::Own
+                };
                 let Some(landing) = self.land(target.entity, &blow, now, rolls) else {
                     continue;
                 };
@@ -1366,7 +1413,13 @@ impl Sim {
             debug!(prefab = %spawn.prefab, "an ability entity the content does not hold; not spawned");
             return Vec::new();
         };
-        if depth > MAX_SPAWN_DEPTH || self.ents.owner.len() >= MAX_ENTITIES {
+        let traps = self.ents.spawned.values().filter(|s| s.trap).count();
+        let held = if spawn.trap {
+            traps
+        } else {
+            self.ents.owner.len().saturating_sub(traps)
+        };
+        if depth > MAX_SPAWN_DEPTH || held >= MAX_ENTITIES {
             debug!(prefab = %spawn.prefab, depth, "too many ability entities; not spawned");
             return Vec::new();
         }
@@ -1443,6 +1496,8 @@ impl Sim {
                 start: now,
                 scale: spawn.scale,
                 mask: spawn.mask,
+                life: spawn.life,
+                trap: spawn.trap,
                 stats: inherited.filter(|stats| !stats.listed.is_empty()),
                 health: sheet.map(|sheet| f64::from(sheet[2])),
                 effects: self.held_from_birth(id),
@@ -1624,7 +1679,7 @@ pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// `way` made one block long; `None` for one of no length or not finite.
-fn unit(way: [f32; 3]) -> Option<[f32; 3]> {
+pub(crate) fn unit(way: [f32; 3]) -> Option<[f32; 3]> {
     let length = distance([0.0; 3], way);
     (length.is_finite() && length > f32::EPSILON).then(|| way.map(|axis| axis / length))
 }

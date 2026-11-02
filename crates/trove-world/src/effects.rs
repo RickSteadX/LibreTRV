@@ -19,8 +19,9 @@
 //! prefab from the same caster is refreshed. Otherwise the effect is added, in map f0 for a hit's
 //! f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with
 //! f20 false, refreshes a copy with the source 0 whatever item cast it (ours), so a client's item
-//! ids cannot stack copies; a worn item's refreshes none (FACT). [`Application`] says what became
-//! of each prefab the apply reached, and `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
+//! ids cannot stack copies; a worn item's refreshes none (FACT), nor a 0x158's by no one (FACT,
+//! `Sim::apply_area`). [`Application`] says what became of each prefab the apply reached, and
+//! `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
 //!
 //! A holder's tags are its own prefab's plus those of the effects it holds (INFERRED: a stun's
 //! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
@@ -1311,6 +1312,27 @@ impl Sim {
             parent: None,
         };
         self.apply_asked(ask, prefab, Via::Applier, now)
+    }
+
+    /// Applies `prefab` to `holder` as a 0x158's pulse puts it on
+    /// ([`trove_content::tables::AreaEffect`]): as a hit's f16 at `now`, by `caster` as
+    /// [`Sim::apply`] does, or with `None` by no one, refreshing no held copy (FACT `FUN_1406c2010`
+    /// skips the refresh, `FUN_1406c0560`).
+    pub(crate) fn apply_area(
+        &mut self,
+        holder: EntityId,
+        caster: Option<EntityId>,
+        prefab: &str,
+        now: Instant,
+    ) -> Application {
+        let ask = Ask {
+            holder,
+            caster: caster.unwrap_or(NO_CASTER),
+            source: None,
+            refresh: caster.map_or(Refresh::Never, |_| Refresh::Caster),
+            parent: None,
+        };
+        self.apply_asked(ask, prefab, Via::Hit, now)
     }
 }
 

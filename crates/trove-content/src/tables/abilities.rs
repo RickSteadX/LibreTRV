@@ -145,8 +145,9 @@ pub const RUN_USES: [u64; 9] = [
 /// adds the picker's 0x144 and the 0x224 it wears; its step A3 the cooldown change 0x22C; its step
 /// A4 the returning projectile 0x22A; its step A5a the fan 0x2FC; its step A7 the beam 0x244; its
 /// step A8b the hides 0x298 and 0x216 and the familiar 0x9A; its step A12a the pick 0x226; its step
-/// A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156.
-pub const RUN: [u64; 51] = [
+/// A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156; the dungeon traps' step
+/// P5 the area 0x158.
+pub const RUN: [u64; 52] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -172,6 +173,7 @@ pub const RUN: [u64; 51] = [
     super::RETURNER_COMPONENT,
     super::EXPLOSION_COMPONENT,
     super::BEAM_COMPONENT,
+    super::AREA_EFFECT_COMPONENT,
     super::TIMED_REMOVAL_COMPONENT,
     super::AT_SPAWN_COMPONENT,
     super::SPAWNER_COMPONENT,
@@ -865,9 +867,9 @@ pub struct Readiness {
     pub missing: Vec<String>,
     /// Prefabs the chain names whose files do not parse ([`Prefabs::unreadable`]).
     pub unreadable: Vec<String>,
-    /// The item or the prefabs of the chain with a finder or an explosion of no shape (none,
-    /// kind 0 or a kind [`super::MeleeShape`] does not know). A projectile's may be none: the ice
-    /// mage's icicle hits nothing itself.
+    /// The item or the prefabs of the chain with a finder, an explosion, a 0x244 or a 0x158 of no
+    /// shape (none, kind 0 or a kind [`super::MeleeShape`] does not know). A projectile's may be
+    /// none: the ice mage's icicle hits nothing itself.
     pub shapeless: Vec<String>,
     /// Finder, inline effect, 0x11A place, brain, 0x11E and condition classes the engine does not
     /// run.
@@ -893,7 +895,24 @@ impl Readiness {
     /// What `ability` needs, with `effects` the prefabs it reaches (module docs).
     #[must_use]
     pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
-        let reach = effects.reach(ability.reaches());
+        Self::reaching(ability, ability.reaches(), effects)
+    }
+
+    /// What the chain from the prefab at `path` needs with no item, as a trap cell spawns it
+    /// (ours): [`Readiness::of`] an item that names it alone, with no use, so that
+    /// [`Readiness::chain_ready`] answers.
+    #[must_use]
+    pub fn of_chain(path: &str, effects: &Prefabs) -> Self {
+        let item = AbilityUse {
+            path: prefab_key(path),
+            ..AbilityUse::default()
+        };
+        Self::reaching(&item, vec![path], effects)
+    }
+
+    /// What `ability` needs, the chain the prefabs from `start` reach.
+    fn reaching<'a>(ability: &'a AbilityUse, start: Vec<&'a str>, effects: &'a Prefabs) -> Self {
+        let reach = effects.reach(start);
         let mut kinds: BTreeSet<u64> = ability
             .components
             .iter()
@@ -977,7 +996,11 @@ impl Readiness {
                 .beam
                 .as_ref()
                 .is_some_and(|beam| beam.shape.is_none());
-            if finder_shapeless || explosion_shapeless || beam_shapeless {
+            let area_shapeless = prefab
+                .area_effect
+                .as_ref()
+                .is_some_and(|area| area.shape.is_none());
+            if finder_shapeless || explosion_shapeless || beam_shapeless || area_shapeless {
                 shapeless.push(prefab.path.clone());
             }
             let unrun_shape = prefab
@@ -1086,8 +1109,13 @@ impl Readiness {
     /// Whether the engine can run all of it (module docs).
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.use_kind.is_some_and(|kind| RUN_USES.contains(&kind))
-            && self.unknown().next().is_none()
+        self.use_kind.is_some_and(|kind| RUN_USES.contains(&kind)) && self.chain_ready()
+    }
+
+    /// Whether the engine can run all of it but its use (module docs; [`Readiness::of_chain`]).
+    #[must_use]
+    pub fn chain_ready(&self) -> bool {
+        self.unknown().next().is_none()
             && self.missing.is_empty()
             && self.unreadable.is_empty()
             && self.shapeless.is_empty()

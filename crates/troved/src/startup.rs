@@ -54,7 +54,8 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 use trove_codec::FoundOffsets;
-use trove_content::dungeon::{KitLimits, load_kits, load_lairs};
+use trove_content::dungeon::{KitLimits, load_kits, load_lairs, load_rooted};
+use trove_content::tables::FloorSets;
 use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
@@ -62,6 +63,7 @@ use trove_world::WorldContent;
 use trove_world::adventure::Decorations;
 use trove_world::data::Data;
 use trove_world::dungeons::{FilePieces, Kits, own_lairs};
+use trove_world::tower::{Tower, TowerData};
 use trove_world::worlds::Biome;
 
 use crate::config::{Config, ContentSource};
@@ -118,6 +120,8 @@ pub struct Prepared {
     /// The dungeon kits the adventure worlds place ([`load_dungeons`]): `world.dungeons`'s, or
     /// troved's own lairs; `None` on the placeholder content.
     pub dungeons: Option<Kits>,
+    /// The Shadow Tower of `world.dungeons`'s kits ([`load_tower`]); `None` without them.
+    pub tower: Option<Arc<Tower>>,
     /// The spawn templates, when `world.spawn_templates` names a file.
     pub spawn_templates: Option<Arc<SpawnTemplates>>,
     /// The store's product books, when `world.product_books` names a file.
@@ -644,6 +648,34 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
     Ok(Some(kits.join(lairs)))
 }
 
+/// Step 6 too: the Shadow Tower (`trove_world::tower`) of `kits`, the kits of `world.dungeons`,
+/// its lobby and Pinnacles read from that folder too, and the install's floor sets; `None`, with
+/// a warning, when any of it does not read, and without `world.dungeons`.
+pub fn load_tower(config: &Config, kits: Option<&Kits>) -> Option<Arc<Tower>> {
+    let (folder, kits) = (config.world.dungeons.as_ref()?, kits?);
+    let sets = Install::open(&config.install.path)
+        .and_then(|install| FloorSets::load(&install))
+        .map_err(|error| error.to_string());
+    let read = |rooted: &trove_world::tower::Rooted| {
+        let limits = KitLimits::DEFAULT;
+        load_rooted(&folder.join(&rooted.kit), &rooted.root, &limits).map_err(|e| e.to_string())
+    };
+    let tower = sets.and_then(|sets| {
+        let data = TowerData::builtin().clone();
+        Tower::new(data, &sets, kits, read).map_err(|error| error.to_string())
+    });
+    match tower {
+        Ok(tower) => {
+            info!(lobby = ?tower.lobby(), "the Shadow Tower's lobby stands on world.dungeons' kit");
+            Some(Arc::new(tower))
+        }
+        Err(error) => {
+            warn!(%error, "no Shadow Tower: the atlas's lobby is refused");
+            None
+        }
+    }
+}
+
 /// The kits of `world.dungeons`, or troved's own lairs without it.
 fn kits_of_dungeons(config: &Config) -> Result<Kits, StartupError> {
     if let Some(folder) = &config.world.dungeons {
@@ -893,6 +925,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     }
     let decorations = load_decorations(config)?;
     let dungeons = load_dungeons(config)?;
+    let tower = load_tower(config, dungeons.as_ref());
     if let Some(decorations) = &decorations {
         info!(
             decorations = decorations.len(),
@@ -943,6 +976,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         mobs,
         decorations,
         dungeons,
+        tower,
         spawn_templates,
         product_books,
         map_columns,

@@ -525,6 +525,9 @@ async fn session_data(
             };
             let text = line.chat.text.expose();
             let data = &shared.world_content.data;
+            if let Some(reply) = crate::tower::floor_line(shared, session.account.id, text) {
+                return conn.send(&protocol::system_line(session.id, &reply)).await;
+            }
             match shared.chat_accounts.command(session.account.id, text, data) {
                 Some(parsed) => crate::chat::answer(shared, conn, session, parsed).await?,
                 None => crate::chat::relay(shared, conn, session, text, &line.chat.channel).await?,

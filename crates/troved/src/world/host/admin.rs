@@ -33,7 +33,7 @@
 //! instance in memory and do not survive a restart.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, error, warn};
 use trove_content::blueprint::Blueprint;
@@ -44,6 +44,7 @@ use trove_store::{
 use trove_world::cornerstone_file::LotBuild;
 use trove_world::data::MobId;
 use trove_world::inventory::{ContainerKind, Inventory};
+use trove_world::pads::Pads;
 use trove_world::worlds::{TierRefusal, ZoneLevel};
 use trove_world::{
     Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
@@ -451,6 +452,7 @@ impl WorldHost {
             dungeon_map: self.entry_dungeon_map(world.id),
             world,
             spawn,
+            level: None,
         })
     }
 
@@ -601,6 +603,7 @@ impl WorldHost {
             dungeon_map: self.entry_dungeon_map(world),
             world: row,
             spawn,
+            level: None,
         })
     }
 
@@ -639,7 +642,96 @@ impl WorldHost {
             dungeon_map: self.entry_dungeon_map(world.id),
             world,
             spawn,
+            level: None,
         })
+    }
+
+    /// A world made for one run of `pads`, its rooms, named after `label`
+    /// ([`trove_world::Registry::open_run`]), loaded with its entry's columns encoded; its floor's
+    /// zone level is `level`.
+    pub(crate) fn serve_run(
+        &mut self,
+        store: &mut Store,
+        pads: Pads,
+        label: &str,
+        level: Option<ZoneLevel>,
+    ) -> Result<HostedWorld, WorldError> {
+        let id = self.registry.open_run(store, pads, label)?;
+        let hosted = self.hosted(store, id)?;
+        Ok(HostedWorld { level, ..hosted })
+    }
+
+    /// The Shadow Tower's lobby ([`trove_world::Registry::lobby_world`]), loaded with its entry's
+    /// columns encoded.
+    pub(crate) fn serve_lobby(&mut self, store: &mut Store) -> Result<HostedWorld, WorldError> {
+        let id = self.registry.lobby_world(store)?;
+        self.hosted(store, id)
+    }
+
+    /// The loaded world `id`, its entry's columns encoded, as troved serves it.
+    fn hosted(&self, store: &mut Store, id: WorldId) -> Result<HostedWorld, WorldError> {
+        let world = store
+            .worlds()
+            .get(id)?
+            .ok_or(WorldError::UnknownWorld(id))?;
+        self.warm_adventure(id);
+        let spawn = self
+            .registry
+            .instance(id)
+            .map(|instance| block_of(instance.spawn()));
+        Ok(HostedWorld {
+            world,
+            spawn,
+            dungeon_map: None,
+            level: None,
+        })
+    }
+
+    /// Takes `count` of `prefab` from `account`'s player for opening a Shadow Tower run, as a
+    /// craft takes an ingredient ([`Registry::take_prefab`]), the change told; whether it held
+    /// them. With `back`, gives them back instead. A fee of the game's: not audited.
+    pub(crate) fn charge(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        prefab: &str,
+        count: u64,
+        back: bool,
+    ) -> bool {
+        let starter = self.entry.starter_items();
+        let changed = if back {
+            let stack = trove_world::ItemStack::new(prefab, u32::try_from(count).unwrap_or(0));
+            self.registry
+                .grant_items(store, account, &[stack], &starter)
+        } else {
+            self.registry
+                .take_prefab(store, account, prefab, count, &starter)
+        };
+        match changed {
+            Ok(change) => {
+                self.route(change.events, None);
+                true
+            }
+            Err(error) => {
+                debug!(%error, back, "no Shadow Tower fee");
+                false
+            }
+        }
+    }
+
+    /// The run's worlds whose players have all been gone `linger` at `now`, ended
+    /// ([`trove_world::Registry::end_idle_runs`]).
+    pub(crate) fn end_idle_runs(
+        &mut self,
+        store: &mut Store,
+        now: Instant,
+        linger: Duration,
+    ) -> Vec<WorldId> {
+        let ended = self.registry.end_idle_runs(store, now, linger);
+        for world in &ended {
+            self.clocks.remove(world);
+        }
+        ended
     }
 
     /// `world.create --tier`: creates the adventure world of `tier` from its recipe and `seed`
@@ -670,6 +762,7 @@ impl WorldHost {
             dungeon_map: self.entry_dungeon_map(world.id),
             world,
             spawn,
+            level: None,
         })
     }
 

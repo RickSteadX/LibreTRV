@@ -25,11 +25,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use trove_content::dungeon::{
     COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, PieceCell, PieceCells, PieceShape,
-    load_piece_cells,
+    TRAP_KINDS, load_piece_cells,
 };
 
+use crate::block_kinds;
 use crate::columns::{HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, SOLID_LIGHT};
 use crate::error::WorldError;
+use crate::geom::BlockPos;
+use crate::objects::ObjectSpec;
 use crate::worldgen::mix;
 use crate::worlds::Biome;
 
@@ -894,9 +897,31 @@ impl PlacedDungeon {
         })
     }
 
-    /// Its cells in the world by block column: `Some` a block, `None` a carve's air or a spot's
-    /// (INFERRED: a mob or the boss stands at its tag). A later piece's cell takes an earlier
-    /// one's place; a cell takes a carve's.
+    /// The objects its pieces place ([`trove_content::dungeon::PieceObject`]), in the world, each
+    /// turned with its piece.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    pub fn objects(&self, source: &dyn PieceSource) -> Result<Vec<ObjectSpec>, WorldError> {
+        let mut objects = Vec::new();
+        for placed in &self.layout.placed {
+            for object in &source.cells(&self.kit.pieces[placed.piece].shape)?.objects {
+                let [x, y, z] = self.world(placed.at(object.pos));
+                objects.push(ObjectSpec {
+                    path: object.prefab.clone(),
+                    cell: BlockPos::new(x, y, z),
+                    // A piece's quarter turn is a stamp's (`turn`), an object's the other way.
+                    rotation: (object.turns + inverse(placed.turns)) & 3,
+                });
+            }
+        }
+        Ok(objects)
+    }
+
+    /// Its cells in the world by block column, with their records and where its traps stand:
+    /// `Some` a block, `None` a carve's air or a spot's (INFERRED: a mob or the boss stands at its
+    /// tag). A later piece's cell takes an earlier one's place; a cell takes a carve's.
     ///
     /// # Errors
     ///
@@ -904,6 +929,7 @@ impl PlacedDungeon {
     pub fn cells(&self, source: &dyn PieceSource) -> Result<DungeonCells, WorldError> {
         let mut columns: HashMap<(i32, i32), HashMap<i32, Option<trove_content::kiwi::Cell>>> =
             HashMap::new();
+        let mut records: HashMap<[i32; 3], Vec<u8>> = HashMap::new();
         for placed in &self.layout.placed {
             let shape = &self.kit.pieces[placed.piece].shape;
             let cells = source.cells(shape)?;
@@ -923,40 +949,80 @@ impl PlacedDungeon {
                 columns
                     .entry((x, z))
                     .or_default()
-                    .insert(y, Some(world_cell(cell)));
+                    .insert(y, Some(world_cell(cell, placed.turns)));
+                // A cell's record goes with it, so a later piece's cell takes the earlier one's.
+                match cells.records.get(&cell.pos) {
+                    Some(record) => records.insert([x, y, z], record.clone()),
+                    None => records.remove(&[x, y, z]),
+                };
             }
         }
+        let mut carried: HashMap<(i32, i32), RecordColumn> = HashMap::new();
+        for ([x, y, z], record) in records {
+            carried.entry((x, z)).or_default().push((y, record));
+        }
+        let mut traps: Vec<[i32; 3]> = columns
+            .iter()
+            .flat_map(|(&(x, z), cells)| cells.iter().map(move |(&y, cell)| ([x, y, z], *cell)))
+            .filter(|(_, cell)| cell.is_some_and(|cell| TRAP_KINDS.contains(&cell.kind)))
+            .map(|(at, _)| at)
+            .collect();
+        traps.sort_unstable();
         Ok(DungeonCells {
+            traps,
             columns: columns
                 .into_iter()
                 .map(|(at, cells)| {
-                    let mut cells: Vec<(i32, Option<trove_content::kiwi::Cell>)> = cells
-                        .into_iter()
-                        .filter(|(y, _)| (0..256).contains(y))
-                        .collect();
-                    cells.sort_unstable_by_key(|(y, _)| *y);
-                    (at, cells)
+                    (
+                        at,
+                        rising(cells.into_iter().filter(|(y, _)| (0..256).contains(y))),
+                    )
                 })
+                .collect(),
+            records: carried
+                .into_iter()
+                .map(|(at, records)| (at, rising(records)))
                 .collect(),
         })
     }
 }
 
-/// The cell a piece's voxel writes in the world: a colour voxel (21, 24) as a structure, kind 23,
-/// so that only a blast breaks it, and every cell with the no-item bit, whatever its kind.
-/// OBSERVED: the official dungeons hold kind-23 cells, all with the bit, and no kind 24, where the
-/// kits hold types 21 and 24 and no 23; inside the dungeons' boxes 66 to 96 % of the grass carries
-/// the bit against 0.7 % outside, and snow and ice carry it inside the tundra boxes
-/// (docs/research/drops.md section 1). A kit's dirt and stone get it too (INFERRED: the boxes'
-/// dirt and stone never carry it, but the terrain's mixes in, so their official form is UNKNOWN).
-fn world_cell(cell: &PieceCell) -> trove_content::kiwi::Cell {
+/// `cells` by height, rising.
+fn rising<T>(cells: impl IntoIterator<Item = (i32, T)>) -> Vec<(i32, T)> {
+    let mut cells: Vec<(i32, T)> = cells.into_iter().collect();
+    cells.sort_unstable_by_key(|(y, _)| *y);
+    cells
+}
+
+/// The cell a piece's voxel writes in the world, its piece turned `turns`: a colour voxel (21, 24)
+/// as a structure, kind 23, so that only a blast breaks it, and every cell with the no-item bit,
+/// whatever its kind. OBSERVED: the official dungeons hold kind-23 cells, all with the bit, and no
+/// kind 24, where the kits hold types 21 and 24 and no 23; inside the dungeons' boxes 66 to 96 % of
+/// the grass carries the bit against 0.7 % outside, and snow and ice carry it inside the tundra
+/// boxes (docs/research/drops.md section 1). A kit's dirt and stone get it too (INFERRED: the
+/// boxes' dirt and stone never carry it, but the terrain's mixes in, so their official form is
+/// UNKNOWN).
+///
+/// Its quarter turn, wire bits 27 and 28, turns with its piece (INFERRED from the captured lairs,
+/// the traps research of 2026-11-02). Small spikes (value 0) are written hard, as the official
+/// dungeons' are (OBSERVED; the owner's choice of 2026-11-02), and a switched trap starts on:
+/// being off is a state of the running world, not of a piece ([`block_kinds::SWITCHED_TRAPS`]).
+fn world_cell(cell: &PieceCell, turns: u8) -> trove_content::kiwi::Cell {
     let kind = match cell.kind {
         21 | 24 => HARD_PLAZA_KIND,
         kind => kind,
     };
+    let turn = ((cell.data >> 27) + u32::from(turns)) & 3;
+    let mut data = (cell.data & !(3 << 27)) | turn << 27;
+    if kind == block_kinds::SPIKES_KIND && block_kinds::variant(data) == 0 {
+        data |= block_kinds::HARD_SPIKES;
+    }
+    if block_kinds::SWITCHED_TRAPS.contains(&kind) {
+        data &= !block_kinds::SWITCHED_OFF;
+    }
     trove_content::kiwi::Cell {
         kind,
-        data: cell.data | NO_ITEM_CELL_BIT,
+        data: data | NO_ITEM_CELL_BIT,
         light: SOLID_LIGHT,
     }
 }
@@ -964,17 +1030,34 @@ fn world_cell(cell: &PieceCell) -> trove_content::kiwi::Cell {
 /// A block column of a dungeon's cells, rising: `Some` a block, `None` a carve's air.
 type CellColumn = Vec<(i32, Option<trove_content::kiwi::Cell>)>;
 
-/// A placed dungeon's cells, by block column, rising.
+/// A block column of the block entities a dungeon's cells carry, rising: height and body.
+type RecordColumn = Vec<(i32, Vec<u8>)>;
+
+/// A placed dungeon's cells and the block entities they carry, by block column, rising.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DungeonCells {
     columns: HashMap<(i32, i32), CellColumn>,
+    records: HashMap<(i32, i32), RecordColumn>,
+    traps: Vec<[i32; 3]>,
 }
 
 impl DungeonCells {
+    /// Where its trap cells stand ([`TRAP_KINDS`]), in order.
+    #[must_use]
+    pub fn traps(&self) -> &[[i32; 3]] {
+        &self.traps
+    }
+
     /// The cells of the block column `(x, z)`: `Some` a block, `None` air.
     #[must_use]
     pub fn column(&self, x: i32, z: i32) -> &[(i32, Option<trove_content::kiwi::Cell>)] {
         self.columns.get(&(x, z)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The block entities its cells carry in the block column `(x, z)`: height and body.
+    #[must_use]
+    pub fn records(&self, x: i32, z: i32) -> &[(i32, Vec<u8>)] {
+        self.records.get(&(x, z)).map_or(&[], Vec::as_slice)
     }
 
     /// The cell at `(x, y, z)`, if the dungeon holds one there.

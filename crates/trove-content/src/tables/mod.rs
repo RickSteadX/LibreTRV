@@ -1,7 +1,8 @@
 //! Server-facing tables extracted from binfabs with the doc §4.5 grammar: the class list, the block
 //! palette, the language strings, the items with what gear needs besides them (the power rank
 //! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
-//! and what crafting needs (the recipes, the stations, the professions and the claims).
+//! what crafting needs (the recipes, the stations, the professions and the claims), and the Shadow
+//! Tower's floor sets.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -32,6 +33,7 @@ mod shots;
 mod stations;
 mod swing;
 mod throw_points;
+mod tower;
 
 pub use abilities::Picker;
 pub use abilities::{
@@ -72,7 +74,7 @@ pub use effects::{
     Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT, TRANSFORM_COMPONENT,
     TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
-pub use effects::{BASIC, BEAM_COMPONENT, Beam, RING, Ring};
+pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
@@ -119,3 +121,4 @@ pub use swing::{
 pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,
 };
+pub use tower::{FLOOR_SETS_PATH, FloorLevel, FloorSet, FloorSets};

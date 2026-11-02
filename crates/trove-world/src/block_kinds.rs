@@ -332,13 +332,46 @@ pub fn hardness(kind: u16, variant: u32) -> u32 {
         RESOURCE_KIND => resource_hardness(variant),
         // The spikes are 500 hard when bit 11 of the stored data word is set, wire data bit 3
         // (FACT, `FUN_14056c5c0`; world.md section 2.1 for the bit order).
-        SPIKES_KIND if variant & 0x8 != 0 => 500,
+        SPIKES_KIND if variant & HARD_SPIKES != 0 => 500,
         _ => row(kind).1,
     }
 }
 
 /// The spikes' kind (`$Block_Spikes_name`).
-const SPIKES_KIND: u16 = 150;
+pub const SPIKES_KIND: u16 = 150;
+
+/// The spikes' value bit that makes them 500 hard ([`hardness`]).
+pub const HARD_SPIKES: u32 = 0x8;
+
+/// The traps that do nothing while wire data bits 24 to 26 hold 7, switched off: the line, flame
+/// and aimed turrets and the falling trap (FACT, exe 103-457, their behaviours' first test).
+pub const SWITCHED_TRAPS: [u16; 4] = [152, 153, 155, 156];
+
+/// A switched trap's data bits switched off ([`SWITCHED_TRAPS`]): wire bits 24 to 26 at 7.
+pub const SWITCHED_OFF: u32 = 7 << 24;
+
+/// The box of a cell of `kind` and data word `data` that a touch meets, its corners in the cell
+/// (the type's slot +0x50, FACT `FUN_14056c550`): the spikes' floor half, or with wire data bits
+/// 24 to 26 set their wall half, turned by the cell's quarter turn about its centre (FACT): the
+/// half behind its front, the turned +z (INFERRED, the turn of `FUN_140918950` as
+/// [`crate::dungeons::turn`]'s); any other kind's whole cube (INFERRED).
+#[must_use]
+pub fn touch_box(kind: u16, data: u32) -> ([f32; 3], [f32; 3]) {
+    if kind != SPIKES_KIND {
+        return ([0.0; 3], [1.0; 3]);
+    }
+    if data >> 24 & 7 == 0 {
+        return ([0.0; 3], [1.0, 0.5, 1.0]);
+    }
+    let [x, _, z] = crate::dungeons::turn([0, 0, 1], (data >> 27 & 3) as u8);
+    let behind = |front: i32| match front {
+        1 => [0.0, 0.5],
+        -1 => [0.5, 1.0],
+        _ => [0.0, 1.0],
+    };
+    let ([x0, x1], [z0, z1]) = (behind(x), behind(z));
+    ([x0, 0.0, z0], [x1, 1.0, z1])
+}
 
 /// Kind 151, whose maximum health its value decides (`FUN_140556740`).
 const KIND_151: u16 = 151;
@@ -685,5 +718,17 @@ mod tests {
         assert_eq!(max_health(RESOURCE_KIND, variant(0x4000_0001)), 80);
         // Kind 27 is not stone.
         assert_ne!(max_health(RESOURCE_KIND, 0), max_health(FALLBACK_KIND, 0));
+    }
+
+    #[test]
+    fn a_wall_spike_touches_with_the_half_behind_its_turned_front() {
+        let wall = |turns: u32| touch_box(SPIKES_KIND, 1 << 24 | turns << 27);
+        assert_eq!(wall(0), ([0.0, 0.0, 0.0], [1.0, 1.0, 0.5]));
+        assert_eq!(wall(1), ([0.0, 0.0, 0.0], [0.5, 1.0, 1.0]));
+        assert_eq!(wall(2), ([0.0, 0.0, 0.5], [1.0, 1.0, 1.0]));
+        assert_eq!(wall(3), ([0.5, 0.0, 0.0], [1.0, 1.0, 1.0]));
+        // A floor spike's lower half whatever its turn; a turret's whole cube.
+        assert_eq!(touch_box(SPIKES_KIND, 3 << 27), ([0.0; 3], [1.0, 0.5, 1.0]));
+        assert_eq!(touch_box(152, 1 << 27), ([0.0; 3], [1.0; 3]));
     }
 }

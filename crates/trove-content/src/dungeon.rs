@@ -9,12 +9,14 @@
 //! download): a plug (type [`PLUG`]) joins the piece to a socket (type [`SOCKET`]) of another one
 //! with the same number, a tag (type [`TAG`] or [`TAG_OTHER`]) marks a gameplay spot or, numbered 5
 //! or 6, a collision volume, a carve (type [`CARVE`]) is air the piece cuts. Each one's number is its colour's blue byte and its quarter turn
-//! bits 3 and 4 of the fourth byte ([`Joint`]). Every other voxel is the piece's own block, except
-//! an entity anchor (a voxel an entity record stands on), which needs an object record troved does
-//! not write ([`PieceShape::cells`]).
+//! bits 3 and 4 of the fourth byte ([`Joint`]). Every other voxel is the piece's own block, an
+//! entity record standing on it its block entity, except an anchor of a kind troved leaves out
+//! ([`LEFT_OUT_ANCHORS`]); a record that names a prefab and stands on no cell kept is an object
+//! the piece places ([`PieceObject`]).
 //!
 //! A lone blueprint holding a plug of number 0 is a one-piece lair kit ([`load_lairs`]: the lairs
-//! `trovecap lairs` cut from captures).
+//! `trovecap lairs` cut from captures), and a folder of pieces without a `.dungeon` file a kit
+//! rooted at the piece named ([`load_rooted`]).
 //!
 //! The files are untrusted data (a folder the owner names in troved's configuration): every read is
 //! bounded ([`KitLimits`]), only regular files directly in the folder are read, a name that is not a
@@ -24,7 +26,7 @@
 //! their cells, which [`load_piece_cells`] reads again from the file when a placed dungeon needs
 //! them, since the owner's 179 kits hold some 80 million voxels.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -49,6 +51,18 @@ pub const COLLISION_LARGE: (u8, i32) = (6, 9);
 pub const COLLISION_HEIGHT: i32 = 8;
 /// A carve: air the piece cuts out of what lies there.
 pub const CARVE: u16 = 39;
+/// The trap block types, spikes (150) to the air current source (158) (FACT, the client's block
+/// registrations).
+pub const TRAP_KINDS: std::ops::RangeInclusive<u16> = 150..=158;
+
+/// The anchor kinds a piece leaves out, cell and record together (ours, the owner's choice of
+/// 2026-11-02): the game-object block (5) and the chest (61), whose records name stations and
+/// NPCs, the sign (7), kind 76 and the switchable portal (77), whose records hold two sections,
+/// and the LED (94); and, until a capture shows them drawn, the unnamed kinds 66, 72 and 82, which
+/// collide (ours: a cell the client drew nothing for would be an invisible wall). Every other
+/// anchor stands with its record, as the official map's decorations, plants and traps do
+/// (OBSERVED, the lairs research of 2026-11-01).
+pub const LEFT_OUT_ANCHORS: [u16; 9] = [5, 7, 61, 66, 72, 76, 77, 82, 94];
 
 /// What a kit's reading may take; ours, each well above the owner's download (largest piece
 /// 127 × 182 × 126, at most a few hundred piece sections a kit).
@@ -261,17 +275,35 @@ pub struct PieceCell {
     pub pos: [i32; 3],
     /// The voxel's type.
     pub kind: u16,
-    /// `0xRRGGBB`.
+    /// `0xRRGGBB`, and the fourth byte's bits 0 to 4 in bits 24 to 28, its quarter turn in 27 and
+    /// 28, as the official map's cells hold them (INFERRED from the captured lairs, the traps
+    /// research of 2026-11-02).
     pub data: u32,
 }
 
-/// A piece's cells and carves.
+/// An object a piece places: an entity record that names a prefab, on its anchor's cell, turned
+/// by the anchor's `w` bits 3 and 4 (INFERRED, as troved's stamps read them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceObject {
+    /// The anchor's cell, in the piece's own coordinates.
+    pub pos: [i32; 3],
+    /// The prefab ([`blueprint::BlueprintEntity::prefab_path`]).
+    pub prefab: String,
+    /// Its quarter turns.
+    pub turns: u8,
+}
+
+/// A piece's cells, carves and objects.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PieceCells {
     /// The blocks it writes.
     pub cells: Vec<PieceCell>,
     /// The air it cuts.
     pub carves: Vec<[i32; 3]>,
+    /// The entity records its cells carry, by cell: each one's block entity body.
+    pub records: BTreeMap<[i32; 3], Vec<u8>>,
+    /// The objects it places.
+    pub objects: Vec<PieceObject>,
 }
 
 fn joint(voxel: &blueprint::Voxel) -> Joint {
@@ -282,26 +314,56 @@ fn joint(voxel: &blueprint::Voxel) -> Joint {
     }
 }
 
-/// A piece's cells and carves from its blueprint: every voxel but the special ones and the entity
-/// anchors.
+/// A piece's cells and carves from its blueprint: every voxel but the special ones and the
+/// anchors left out ([`LEFT_OUT_ANCHORS`]); and its objects, the records that name a prefab and
+/// stand on no cell kept.
 #[must_use]
 pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
-    let anchors: BTreeSet<[i32; 3]> = blueprint.entities.iter().map(|e| e.pos).collect();
+    let anchors: BTreeMap<[i32; 3], &Vec<u8>> = blueprint
+        .entities
+        .iter()
+        .map(|e| (e.pos, &e.data))
+        .collect();
+    let mut turns = BTreeMap::new();
     let mut out = PieceCells::default();
     for voxel in &blueprint.voxels {
+        let record = anchors.get(&voxel.pos);
         match voxel.block_type {
             PLUG | SOCKET | TAG | TAG_OTHER => {}
             CARVE => out.carves.push(voxel.pos),
-            _ if anchors.contains(&voxel.pos) => {}
-            kind => out.cells.push(PieceCell {
-                pos: voxel.pos,
-                kind,
-                data: u32::from(voxel.colour.r) << 16
-                    | u32::from(voxel.colour.g) << 8
-                    | u32::from(voxel.colour.b),
-            }),
+            kind if record.is_some() && LEFT_OUT_ANCHORS.contains(&kind) => {
+                turns.insert(voxel.pos, (voxel.flags >> 3) & 3);
+            }
+            kind => {
+                if let Some(record) = record {
+                    out.records.insert(voxel.pos, record.to_vec());
+                }
+                out.cells.push(PieceCell {
+                    pos: voxel.pos,
+                    kind,
+                    data: u32::from(voxel.flags & 0x1F) << 24
+                        | u32::from(voxel.colour.r) << 16
+                        | u32::from(voxel.colour.g) << 8
+                        | u32::from(voxel.colour.b),
+                });
+            }
         }
     }
+    // A record kept with its cell is that block's entity, drawn by the client, not an object.
+    let kept = &out.records;
+    let objects = blueprint
+        .entities
+        .iter()
+        .filter(|entity| !kept.contains_key(&entity.pos))
+        .filter_map(|entity| {
+            Some(PieceObject {
+                pos: entity.pos,
+                prefab: entity.prefab_path()?.to_owned(),
+                turns: turns.get(&entity.pos).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+    out.objects = objects;
     out
 }
 
@@ -699,6 +761,59 @@ fn lair_kit(shape: PieceShape) -> Kit {
         }),
         skipped: Vec::new(),
     }
+}
+
+/// Reads a folder without a `.dungeon` file as a dungeon kit rooted at its piece `root` (the
+/// owner's Shadow Tower boss rooms): each blueprint directly in it is a piece of one use, and of
+/// the pieces with plug 0 only `root` is kept, so the others join on its sockets by plug number.
+/// A piece that cannot be read is skipped and listed in [`Kit::skipped`].
+///
+/// # Errors
+///
+/// [`KitError`] when the folder cannot be listed, holds more blueprints than `max_pieces`, or
+/// `root` is not a readable piece with plug 0.
+pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit, KitError> {
+    let files = files_in(folder)?;
+    let blueprints: Vec<(&str, &PathBuf)> = files
+        .iter()
+        .filter_map(|(name, path)| Some((name.strip_suffix(".blueprint")?, path)))
+        .collect();
+    if blueprints.len() > limits.max_pieces {
+        return Err(KitError::TooLarge {
+            what: "piece files",
+            size: blueprints.len() as u64,
+            limit: limits.max_pieces as u64,
+        });
+    }
+    let root = root.to_ascii_lowercase();
+    let mut pieces = Vec::new();
+    let mut skipped = Vec::new();
+    for (name, path) in blueprints {
+        let shape = read_blueprint(path, name, limits)
+            .and_then(|blueprint| piece_shape(name, path, &blueprint));
+        match shape {
+            Ok(shape) if shape.plug.number == 0 && name != root => {}
+            Ok(shape) => pieces.push(KitPiece {
+                shape: std::sync::Arc::new(shape),
+                quantity: 1,
+                weight: 1.0,
+            }),
+            Err(error) => skipped.push((name.to_owned(), error.to_string())),
+        }
+    }
+    if !pieces.iter().any(|piece| piece.shape.plug.number == 0) {
+        return Err(KitError::NoRoot);
+    }
+    Ok(Kit {
+        name: folder
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default(),
+        kind: KitKind::Dungeon,
+        pieces,
+        bounds: None,
+        skipped,
+    })
 }
 
 /// Reads a piece's cells again from its file (the kit keeps shapes only).

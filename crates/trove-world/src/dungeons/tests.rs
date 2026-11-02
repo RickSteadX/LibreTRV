@@ -50,7 +50,7 @@ fn piece(
         path,
         PieceCells {
             cells,
-            carves: Vec::new(),
+            ..PieceCells::default()
         },
     );
     Arc::new(shape)

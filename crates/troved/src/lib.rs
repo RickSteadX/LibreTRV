@@ -86,6 +86,7 @@ pub(crate) mod sessions;
 pub mod startup;
 pub(crate) mod store_actor;
 pub(crate) mod token;
+pub(crate) mod tower;
 pub(crate) mod travel;
 pub mod world;
 

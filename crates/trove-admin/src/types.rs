@@ -1314,6 +1314,10 @@ pub enum WorldKind {
     Hub,
     /// An adventure world reached through a portal.
     Adventure,
+    /// A world troved made for one Shadow Tower run; it goes when the run ends.
+    Run,
+    /// The Shadow Tower's lobby, which troved makes.
+    TowerLobby,
 }
 
 impl WorldKind {
@@ -1322,6 +1326,8 @@ impl WorldKind {
         match self {
             Self::Hub => "hub",
             Self::Adventure => "adventure",
+            Self::Run => "run",
+            Self::TowerLobby => "tower_lobby",
         }
     }
 }

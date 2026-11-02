@@ -230,7 +230,7 @@ impl Instance {
         let blocks = Blocks::new(
             &self.config.bounds,
             &*self.generator,
-            (&self.edits, &self.plots),
+            (&self.edits, &self.plots, &self.transient),
             &self.content.blocks,
             self.is_open(),
         );

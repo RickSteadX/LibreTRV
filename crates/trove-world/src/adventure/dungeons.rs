@@ -331,7 +331,7 @@ impl AdventureGround {
     }
 
     /// A placed dungeon's cells, kept while a few are.
-    pub(super) fn dungeon_cells(&self, dungeon: &PlacedDungeon) -> Arc<DungeonCells> {
+    pub(crate) fn dungeon_cells(&self, dungeon: &PlacedDungeon) -> Arc<DungeonCells> {
         let key = dungeon.origin;
         if let Some(found) = self
             .dungeons

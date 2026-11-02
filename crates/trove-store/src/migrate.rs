@@ -37,6 +37,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(9, "0009_dead_residents.sql"),
     migration!(10, "0010_object_items.sql"),
     migration!(11, "0011_cornerstone_slots.sql"),
+    migration!(12, "0012_run_worlds.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -266,6 +267,40 @@ mod tests {
         insert("zq-c", 3, 1).unwrap();
         assert!(insert("zq-d", 3, 1).is_err(), "one world per tier");
         insert("zq-e", 15, 1).unwrap();
+    }
+
+    #[test]
+    fn an_older_store_keeps_its_worlds_and_what_names_them_as_the_kinds_widen() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for migration in MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version <= 11)
+        {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('zq-hub', 'hub', '2026-10-21T00:00:00Z');
+             INSERT INTO protected_areas (world_id, min_x, min_y, min_z, max_x, max_y, max_z, created_at)
+                 VALUES (1, 0, 0, 0, 1, 1, 1, '2026-10-21T00:00:00Z');",
+        )
+        .unwrap();
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
+        let counts = "SELECT (SELECT count(*) FROM worlds), (SELECT count(*) FROM protected_areas)";
+        let counts = conn.query_row(counts, [], |row| Ok((row.get(0)?, row.get(1)?)));
+        assert_eq!(counts.unwrap(), (1i64, 1i64));
+        conn.execute(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('zq-run', 'run', '2026-11-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            conn.execute("DELETE FROM worlds WHERE name = 'zq-hub'", [])
+                .is_err(),
+            "its area still names it"
+        );
     }
 
     #[test]

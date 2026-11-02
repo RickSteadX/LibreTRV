@@ -665,15 +665,20 @@ fn admin_kind(kind: WorldKind) -> Option<trove_admin::WorldKind> {
     match kind {
         WorldKind::Hub => Some(trove_admin::WorldKind::Hub),
         WorldKind::Adventure => Some(trove_admin::WorldKind::Adventure),
+        WorldKind::Run => Some(trove_admin::WorldKind::Run),
+        WorldKind::TowerLobby => Some(trove_admin::WorldKind::TowerLobby),
         // trove-admin has no cornerstone kind yet, and troved never creates such worlds.
         WorldKind::Cornerstone => None,
     }
 }
 
+/// The store's kind of `kind` (`world.create` refuses the kinds troved makes alone).
 fn store_kind(kind: trove_admin::WorldKind) -> WorldKind {
     match kind {
         trove_admin::WorldKind::Hub => WorldKind::Hub,
         trove_admin::WorldKind::Adventure => WorldKind::Adventure,
+        trove_admin::WorldKind::Run => WorldKind::Run,
+        trove_admin::WorldKind::TowerLobby => WorldKind::TowerLobby,
     }
 }
 
@@ -2009,21 +2014,13 @@ impl Backend {
                 None => Ok(host.create_world(store, actor, &name, kind, Some(seed_in(seed)))?),
             })
             .await?;
-        let world = hosted.world;
-        let dungeon_map = hosted.dungeon_map;
+        let world = hosted.world.clone();
         let Some(spawn) = hosted.spawn else {
             return Err(AdminError::internal(
                 "the world was created but cannot be loaded; see troved's log",
             ));
         };
-        let instance = worlds.start(
-            &self.shared,
-            world.clone(),
-            spawn,
-            dungeon_map.as_deref(),
-            slot,
-            bound,
-        );
+        let instance = worlds.start(&self.shared, hosted, spawn, slot, bound);
         info!(world = %world.id, port = instance.port, "world created by an admin");
         let areas = self
             .store(move |store| Ok(store.worlds().protected_areas(world.id)?.len()))

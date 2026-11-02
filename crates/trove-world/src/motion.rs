@@ -17,6 +17,7 @@ use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::guard::{self, EditCause, PLACE_DAMAGE_TYPE};
 use crate::terrain::TerrainGenerator;
+use crate::traps::Transient;
 use crate::wear::BlockTool;
 
 /// How high a step a box climbs as it moves into it, in blocks: the client lifts the box by
@@ -50,6 +51,13 @@ pub trait Terrain {
 
 /// A box's least and greatest corners.
 pub type Aabb = ([f32; 3], [f32; 3]);
+
+/// A player's collision box, its width, height and depth in blocks, standing on its position:
+/// component 0x2A field 0, the box the client's movement sweeps against the blocks (FACT,
+/// `FUN_1408fb7b0`, `FUN_1405f28e0`). (0.43, 1.1, 0.43) in every player entity of the goldens but
+/// the one of scale 0.75, whose box was 1.5 times as large (OBSERVED); the client's default is
+/// (1, 1, 1).
+pub const PLAYER_BOUNDS: [f32; 3] = [0.43, 1.1, 0.43];
 
 /// The box of `bounds` (width, height, depth) standing on `feet`, as the client puts a body's box
 /// on its position (FACT, `FUN_1405f28e0`, the bounds of component 0x2A).
@@ -157,6 +165,7 @@ pub struct Blocks<'a> {
     generator: &'a dyn TerrainGenerator,
     edits: &'a EditLayer,
     plots: &'a Plots,
+    transient: &'a Transient,
     catalog: &'a BlockCatalog,
     /// Whether the open variant of the map columns is in force (the protection switch is off): the
     /// variant [`Terrain::solid`] collides with, while [`Blocks::cell_at`] is told its own.
@@ -164,34 +173,38 @@ pub struct Blocks<'a> {
 }
 
 impl<'a> Blocks<'a> {
-    /// The blocks of the world within `bounds` that `generator` makes and `placed`, its edits and
-    /// the cornerstones on its plots, change, their cells from `catalog`, the open variant when
-    /// `open`.
+    /// The blocks of the world within `bounds` that `generator` makes and `placed`, its edits,
+    /// the cornerstones on its plots and the cells the server changed, change, their cells from
+    /// `catalog`, the open variant when `open`.
     pub(crate) fn new(
         bounds: &'a trove_store::Aabb,
         generator: &'a dyn TerrainGenerator,
-        placed: (&'a EditLayer, &'a Plots),
+        placed: (&'a EditLayer, &'a Plots, &'a Transient),
         catalog: &'a BlockCatalog,
         open: bool,
     ) -> Self {
-        let (edits, plots) = placed;
+        let (edits, plots, transient) = placed;
         Self {
             bounds,
             generator,
             edits,
             plots,
+            transient,
             catalog,
             open,
         }
     }
 
-    /// The block visible at `pos` ([`crate::Instance::block_at`]).
+    /// The block visible at `pos` ([`crate::Instance::block_at`]): air where the server made it so.
     pub(crate) fn block_at(&self, pos: BlockPos) -> Block {
         if !pos.is_in(self.bounds) {
             return Block::Air;
         }
         if let Some(block) = self.plots.block_at(pos) {
             return block;
+        }
+        if self.edits.get(pos).is_none() && self.transient.get(pos).is_some_and(|c| !c.is_solid()) {
+            return Block::Air;
         }
         self.world_block_at(pos)
     }
@@ -216,8 +229,13 @@ impl<'a> Blocks<'a> {
         if let Some(shown) = self.plots.shown_at(pos) {
             return shown.cell(self.catalog);
         }
-        // No cornerstone shows it: the generated terrain's but for an edit.
-        if self.edits.get(pos).is_none()
+        // No cornerstone shows it: the server's change, else the generated terrain's, but for an
+        // edit.
+        let edited = self.edits.get(pos).is_some();
+        if !edited && let Some(cell) = self.transient.get(pos) {
+            return Some(cell);
+        }
+        if !edited
             && let Some(cell) = self
                 .generator
                 .columns()

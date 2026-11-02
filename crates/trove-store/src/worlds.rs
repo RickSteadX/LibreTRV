@@ -26,6 +26,10 @@ text_enum! {
         Adventure => "adventure",
         /// A player's cornerstone world.
         Cornerstone => "cornerstone",
+        /// A world made for one run, gone with its rows when the run ends ([`Worlds::delete`]).
+        Run => "run",
+        /// The Shadow Tower's lobby.
+        TowerLobby => "tower_lobby",
     }
 }
 
@@ -493,6 +497,49 @@ impl Worlds<'_> {
         tx.commit()?;
         info!(world = %world, chunks, objects, %actor, "world regenerated");
         Ok(WorldReset { chunks, objects })
+    }
+
+    /// Deletes the run's world `world` ([`WorldKind::Run`]) and every row of its own: its edits,
+    /// placed objects and what they hold, protected areas, placed dungeons and killed residents.
+    /// Audited as `world.delete`. A world of any other kind is refused: only a run's goes.
+    pub fn delete(&mut self, actor: Actor, world: WorldId) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        let row = load_world(&tx, world)?;
+        if row.kind != WorldKind::Run {
+            return Err(StoreError::InvalidInput(format!(
+                "world {world} is a {} world; only a run's world is deleted",
+                row.kind
+            )));
+        }
+        tx.execute(
+            "DELETE FROM chest_items WHERE object_id IN
+                 (SELECT id FROM placed_objects WHERE world_id = ?1)",
+            [world],
+        )?;
+        for table in [
+            "placed_objects",
+            "chunk_edits",
+            "protected_areas",
+            "world_dungeons",
+            "dead_residents",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE world_id = ?1"), [world])?;
+        }
+        tx.execute("DELETE FROM worlds WHERE id = ?1", [world])?;
+        let note = format!("run {:?}", row.name);
+        audit::append(
+            &tx,
+            actor,
+            &AuditRecord {
+                action: "world.delete",
+                target: Some(&world.audit_target()),
+                note: Some(&note),
+                ..AuditRecord::default()
+            },
+        )?;
+        tx.commit()?;
+        info!(world = %world, %actor, "world deleted");
+        Ok(())
     }
 
     /// The home blocks of `world`'s residents that were killed ([`Worlds::bury_residents`]), in

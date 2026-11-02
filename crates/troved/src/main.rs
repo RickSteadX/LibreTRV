@@ -92,6 +92,9 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(dungeons) = prepared.dungeons {
             builder = builder.dungeons(dungeons);
         }
+        if let Some(tower) = prepared.tower {
+            builder = builder.tower(tower);
+        }
         if let Some(templates) = prepared.spawn_templates {
             builder = builder.spawn_templates(templates);
         }

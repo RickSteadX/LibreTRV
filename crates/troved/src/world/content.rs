@@ -60,8 +60,8 @@ use trove_codec::generated::exe_103_457 as wire;
 use trove_store::{WorldKind, mask_glyph_id};
 
 pub use self::atlas::{
-    ATLAS_SERVICE, HUB_ITEM, HUB_ITEM_ID, HUB_NODE, TIER_ITEM, atlas_body, item_tier, node_key,
-    tier_item_id,
+    ATLAS_SERVICE, HUB_ITEM, HUB_ITEM_ID, HUB_NODE, LOBBY_ITEM_ID, LOBBY_LEVEL, TIER_ITEM,
+    atlas_body, item_tier, node_key, tier_item_id,
 };
 pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,

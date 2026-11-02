@@ -170,6 +170,9 @@ pub struct InstanceSetup {
     pub generator: Box<dyn TerrainGenerator>,
     /// Protected areas to define when the world is created (not when it is loaded).
     pub initial_protection: Vec<InitialArea>,
+    /// Objects of the server, outside the guard, placed when the world loads holding no placed
+    /// object (at its first load, after a reset) and placed anew by a reset of the loaded world.
+    pub initial_objects: Vec<crate::objects::ObjectSpec>,
 }
 
 impl fmt::Debug for InstanceSetup {
@@ -178,6 +181,7 @@ impl fmt::Debug for InstanceSetup {
             .field("config", &self.config)
             .field("generator", &self.generator.profile_id())
             .field("initial_protection", &self.initial_protection)
+            .field("initial_objects", &self.initial_objects.len())
             .finish()
     }
 }
@@ -276,6 +280,8 @@ pub(crate) struct Player {
     pub(crate) crafting: Crafting,
     /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
     pub(crate) liquid: Liquid,
+    /// The trap cells it touches ([`crate::traps`]): none at its join.
+    pub(crate) touching: crate::traps::Touching,
 }
 
 impl Player {
@@ -457,6 +463,8 @@ pub struct Instance {
     content: Arc<WorldContent>,
     areas: Vec<Protection>,
     edits: EditLayer,
+    /// The cells the server changed, never saved ([`crate::traps`]).
+    pub(crate) transient: crate::traps::Transient,
     /// The plots and the cornerstones standing on them.
     plots: Plots,
     /// Placed objects, by id, each with the entity id it is shown with once it was shown
@@ -473,7 +481,7 @@ pub struct Instance {
     /// The loot cubes in flight and the players' notices due ([`crate::loot`]).
     loot: LootClock,
     /// The woken dungeons ([`crate::dungeon_runs`]).
-    runs: crate::dungeon_runs::Runs,
+    pub(crate) runs: crate::dungeon_runs::Runs,
     /// What each account has seen of the world while it is loaded, in an adventure world
     /// ([`crate::explored`]).
     explored: BTreeMap<AccountId, crate::explored::Explored>,
@@ -561,7 +569,7 @@ impl Instance {
         content: Arc<WorldContent>,
         ids: EntityIds,
     ) -> Result<Self, WorldError> {
-        if !matches!(world.kind, WorldKind::Hub | WorldKind::Adventure) {
+        if world.kind == WorldKind::Cornerstone {
             return Err(WorldError::UnsupportedKind {
                 world: world.id,
                 kind: world.kind,
@@ -615,6 +623,7 @@ impl Instance {
             content,
             areas,
             edits,
+            transient: crate::traps::Transient::default(),
             plots,
             objects,
             object_cells,
@@ -842,7 +851,7 @@ impl Instance {
         Blocks::new(
             &self.config.bounds,
             &*self.generator,
-            (&self.edits, &self.plots),
+            (&self.edits, &self.plots, &self.transient),
             &self.content.blocks,
             self.is_open(),
         )
@@ -850,11 +859,11 @@ impl Instance {
 
     /// The map column at `origin` (a multiple of 16 on both axes) as the client is sent it now:
     /// the terrain's column opened when `open` ([`ColumnTerrain::encode_column`]), with the cell
-    /// of every position inside it that a world edit holds or a cornerstone shows baked in, as
-    /// [`Instance::cell_at`] gives it. A placed object stands on air, so its cell is air. A plot's
-    /// column has the plot's id as its owner in both variants (fields 4 and 5; OBSERVED on every
-    /// lot column of the goldens, claimed or not). `None` when the world's terrain is not made of
-    /// map columns.
+    /// of every position inside it that a world edit holds, a cornerstone shows or the server
+    /// changed ([`crate::traps`]) baked in, as [`Instance::cell_at`] gives it. A placed object
+    /// stands on air, so its cell is air. A plot's column has the plot's id as its owner in both
+    /// variants (fields 4 and 5; OBSERVED on every lot column of the goldens, claimed or not).
+    /// `None` when the world's terrain is not made of map columns.
     pub fn column(
         &self,
         origin: [i32; 2],
@@ -891,7 +900,8 @@ impl Instance {
     }
 
     /// The cells of the positions inside the column at `origin` that the world's edits hold, when
-    /// `edits`, or a cornerstone shows, by column index ([`index_in_column`]), in index order.
+    /// `edits`, a cornerstone shows or the server changed, by column index ([`index_in_column`]),
+    /// in index order.
     fn baked_cells(&self, origin: [i32; 2], edits: bool) -> Vec<(u32, Cell)> {
         let blocks = &self.content.blocks;
         // A lot is one column (crate::cornerstone); its cornerstone's cells come in index order.
@@ -911,13 +921,18 @@ impl Instance {
         };
         // An edit under a cell the cornerstone shows is not seen.
         let unseen = |index: &u32| cells.binary_search_by_key(index, |&(at, _)| at).is_err();
-        let edited: Vec<(u32, Cell)> = edited
+        let mut edited: Vec<(u32, Cell)> = edited
             .into_iter()
             .filter_map(|pos| {
                 let index = index_in_column(origin, pos).filter(unseen)?;
                 Some((index, block_cell(blocks, self.block_at(pos))?))
             })
             .collect();
+        // A cell the server changed, where no edit holds it either (crate::traps).
+        let changed = self.transient.in_column(origin).filter(|(index, _)| {
+            unseen(index) && self.edits.get(pos_in_column(origin, *index)).is_none()
+        });
+        edited.extend(changed);
         if !edited.is_empty() {
             cells.extend(edited);
             cells.sort_unstable_by_key(|&(index, _)| index);
@@ -1155,6 +1170,7 @@ impl Instance {
             bar_tags: Vec::new(),
             crafting: arrival.crafting,
             liquid: Liquid::default(),
+            touching: crate::traps::Touching::default(),
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1309,6 +1325,7 @@ impl Instance {
         events.extend(self.explore(session, account, position.to_array(), false));
         if let Some(now) = moved_at.or(self.last_tick) {
             events.extend(self.follow_liquid(session, now));
+            events.extend(self.follow_touches(session, now));
         }
         trace!(world = %self.world.id, session = %session, "player moved");
         Ok(events)
@@ -1364,6 +1381,7 @@ impl Instance {
     ) -> Result<EditApplied, WorldError> {
         let editor = self.account_of(session)?;
         let current = self.block_at(pos);
+        let before = self.cell_at(pos, self.is_open());
         let reject = |reason| {
             WorldError::EditRejected(EditRejection {
                 pos,
@@ -1407,10 +1425,16 @@ impl Instance {
         }
         let change = BlockChange { pos, block };
         debug!(world = %self.world.id, session = %session, %pos, %block, ?target, "block edited");
+        let mut events = self.to_others(session, &WorldEvent::BlocksChanged(vec![change]));
+        // A falling trap taken away drops its bomb, in an adventure world alone (crate::traps).
+        let drops = block.is_air() && self.kind() == WorldKind::Adventure;
+        if let (true, Some(cell), Some(now)) = (drops, before, self.last_tick) {
+            events.extend(self.drop_bomb(pos, cell, now));
+        }
         Ok(EditApplied {
             change: Some(change),
             target,
-            events: self.to_others(session, &WorldEvent::BlocksChanged(vec![change])),
+            events,
         })
     }
 
@@ -2156,6 +2180,13 @@ impl Instance {
                 shown.extend(self.prop_shown(id));
             }
         }
+        let cells = ground.dungeon_cells(&dungeon);
+        let traps = cells
+            .traps()
+            .iter()
+            .map(|&[x, y, z]| BlockPos::new(x, y, z));
+        let traps: Vec<BlockPos> = traps.collect();
+        let shots = self.schedule_shots(&traps, now);
         self.runs.runs.insert(
             origin,
             Run {
@@ -2163,6 +2194,8 @@ impl Instance {
                 biome,
                 boss,
                 mobs,
+                traps,
+                shots,
                 quiet_since: None,
             },
         );
@@ -2472,7 +2505,7 @@ impl Instance {
     }
 
     /// Clears the woken dungeon at `origin` when its boss died: its chest where the boss fell,
-    /// its completion portals.
+    /// its completion portals, its traps off ([`Instance::clear_traps`]).
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, RunProp, stand};
         let Some(run) = self.runs.runs.get(&origin) else {
@@ -2491,6 +2524,7 @@ impl Instance {
             },
         };
         let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
+        let traps = run.traps.clone();
         let mut props = vec![(Prop::Chest(run.biome), fell)];
         if roster.completions.is_empty() {
             props.push((Prop::Completion, [fell[0] + 3.0, fell[1], fell[2]]));
@@ -2512,6 +2546,7 @@ impl Instance {
             events.extend(shown.iter().flat_map(|event| self.to_all(event)));
         }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
+        events.extend(self.clear_traps(&traps));
         if let Some(run) = self.runs.runs.get_mut(&origin) {
             run.boss = None;
             debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon was cleared");
@@ -2846,7 +2881,8 @@ impl Instance {
 
     /// The tick at `now` (crate::mobs, crate::combat, crate::wear): every mob thinks and the
     /// players are told what it does, dead mobs whose time is up go away, mobs' swings land, the
-    /// spawns the damage over time's hits asked for are born and the bullets and ability entities
+    /// spawns the damage over time's hits asked for are born, the dungeons' turrets shoot
+    /// ([`crate::traps`]) and the bullets and ability entities
     /// fly, hit and go ([`crate::ability_entities`]), hurt players heal, worn blocks
     /// regrow, dead players learn that they may respawn and claimed cornerstones rise
     /// ([`Instance::raise_cornerstones`]); last, the players' interactions run
@@ -2883,9 +2919,14 @@ impl Instance {
         events.extend(sim.run_spawns(&blocks, periodic.spawns, now));
         events.extend(sim.run_spawns(&blocks, picked.spawns, now));
         events.extend(sim.run_spawns(&blocks, damage.spawns, now));
+        // The traps' shots, swept at their births over where the mobs stand (crate::traps).
+        events.extend(self.tick_traps(now));
+        let (sim, blocks) = self.sim_and_blocks();
         events.extend(sim.flights(&blocks, now));
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).
         self.runs.fallen.extend(fallen);
+        events.extend(self.tick_touches(now));
+        events.extend(self.tick_vanishing(now));
         events.extend(self.regenerate(now));
         events.extend(self.regrow(now));
         events.extend(self.allow_respawns(now));

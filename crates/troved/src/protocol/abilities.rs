@@ -25,6 +25,7 @@
 //! | a hit that took nothing | [`nothing_dealt`] | `OnDamageDealt (target, 0)`, field 4 1, alone | FACT `DamageReceived` goes out only when health or energy was taken (note 3.8); OBSERVED 28 to the owner |
 //! | a player's bullet | [`super::bullet_spawn_of`] | form A with f6 the owner and f7 the draw; 0x2E {f0 origin, f1 velocity, f6 rotation}, 0xAE {f1 clock, f2 life}, 0x0C {f0 owner, f1 1}, 0x28 {f0 true} | OBSERVED 112 of 112 `iceshards_bullet` spawns; f7 by the value rule, the 54 draws above `i64::MAX` as wire 2 and the 58 below as wire 3 |
 //! | an ability entity | [`ability_entity_spawn`] | form A without f6 or f7: 0x2E {f0, f6}, 0xAE {f1} for what flies, 0x4A {f0} and 0x178 {f4, f5} for a model, 0x0C {f0 caster, f2 parent}, 0x0E f0 the inherited stats, 0x102 f1 the effects it holds at its birth; then an update {0x2E f4 scale, 0xAE f6 mask} where its spawner sets them | OBSERVED 108, 0x0C f0 the ice mage in all: 54 explosions, 27 icicles, 27 impact entities; each icicle's update in its spawn's frame, 0xAE f6 1 (27 of 27) |
+//! | a trap's shot, flame or bomb | [`ability_entity_spawn`], [`AbilityEntitySpawn::trap`] | form A without f6 or f7: 0x2E {f0, f1, f6 but at turn 0}, 0xAE {f1 clock, f2 life, f6 mask} for what flies, 0x0C {f1} only for a team its prefab does not hold | OBSERVED in the 103-459 Boomeranger capture: 74 fireballs with 0xAE f2 3.0 and f6 0xB, no 0x0C but on the mortar's blasts |
 //! | its removal | [`super::object_despawn`] | `WORLD_ENTITY_POSITION {0, 1 to 3 the cell}` | OBSERVED 220 of 220 removals of the bullets and ability entities |
 //!
 //! Which effect map holds what is INFERRED (note 3.6): an effect a hit's f16 applies lands in f0,
@@ -662,6 +663,10 @@ pub struct AbilityEntitySpawn<'a> {
     /// only (FACT the spawner sets it; INFERRED its meaning; note section 4.2). `None` leaves it
     /// at the prefab's.
     pub mask: Option<i64>,
+    /// Its life in seconds, 0xAE f2, in a trap's spawn; `None` leaves it at the prefab's.
+    pub life: Option<f32>,
+    /// Whether a trap cell spawned it, in the trap's form ([`ability_entity_spawn`]).
+    pub trap: bool,
 }
 
 /// The 0x0E of an ability entity's inherited stats.
@@ -694,6 +699,10 @@ fn inherited_stats(stats: InheritedStats<'_>) -> Result<Delta, BuildError> {
 ///   sets after the spawn (FACT, note section 4.2), as the official server sent it (OBSERVED:
 ///   every icicle, in its spawn's frame, 0x2E f4 0.5 and 0xAE f6 1, 27 of 27).
 ///
+/// A trap's spawn ([`AbilityEntitySpawn::trap`]) carries its life and mask in its 0xAE, as the trap
+/// sets them before the entity is added (FACT, exe 103-457 `FUN_14055cf30`), no rotation at turn 0
+/// and 0x0C {f1} only for a team its prefab does not hold (OBSERVED, the module docs' table).
+///
 /// It goes as [`super::object_despawn`].
 ///
 /// # Errors
@@ -707,7 +716,7 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
     if let Some(velocity) = spawn.velocity {
         transform.set(1, Val::Floats(velocity.to_vec()))?;
     }
-    if let Some(yaw) = spawn.yaw {
+    if let Some(yaw) = spawn.yaw.filter(|&yaw| !spawn.trap || yaw != 0.0) {
         transform.set(6, Val::Floats(yaw_quaternion(yaw).to_vec()))?;
     }
     run.push_delta(&transform);
@@ -717,6 +726,12 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
         // server in every icicle spawn (OBSERVED, 27 of 27).
         #[allow(clippy::cast_possible_truncation)]
         projectile.set_observed(0, 1, Val::F32(world_time as f32))?;
+        if let Some(life) = spawn.life.filter(|_| spawn.trap) {
+            projectile.set(2, Val::F32(life))?;
+        }
+        if let Some(mask) = spawn.mask.filter(|_| spawn.trap) {
+            projectile.set(6, Val::Int(mask))?;
+        }
         run.push_delta(&projectile);
     }
     if let Some(model) = spawn.model {
@@ -725,14 +740,18 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
         run.push_delta(&blueprint);
     }
     let mut team = Delta::new(wires::TEAM)?;
-    team.set(0, Val::I64(signed(spawn.caster)))?;
+    if !spawn.trap {
+        team.set(0, Val::I64(signed(spawn.caster)))?;
+    }
     if let Some(number) = spawn.team {
         team.set(1, Val::I64(number))?;
     }
     if let Some(parent) = spawn.parent {
         team.set(2, Val::I64(signed(parent)))?;
     }
-    run.push_delta(&team);
+    if !team.is_empty() {
+        run.push_delta(&team);
+    }
     if let Some(health) = spawn.health {
         let mut body = Delta::new(wires::HEALTH)?;
         body.set(22, Val::F64(health))?;
@@ -772,14 +791,16 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
         run.bytes(),
         spawn.position,
     )];
-    if spawn.scale.is_some() || spawn.mask.is_some() {
+    // Anyone's but a trap's mask goes in the update after its spawn.
+    let later = spawn.mask.filter(|_| !spawn.trap);
+    if spawn.scale.is_some() || later.is_some() {
         let mut set = UpdateBuilder::new();
         if let Some(scale) = spawn.scale {
             let mut transform = Delta::new(wires::TRANSFORM)?;
             transform.set(4, Val::F32(scale))?;
             set.push_delta(&transform);
         }
-        if let Some(mask) = spawn.mask {
+        if let Some(mask) = later {
             let mut projectile = Delta::new(wires::PROJECTILE)?;
             projectile.set(6, Val::Int(mask))?;
             set.push_delta(&projectile);

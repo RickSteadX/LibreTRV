@@ -1,6 +1,6 @@
 //! The game data that is ours or seen on the wire, read from the repository's `data/` files:
-//! mobs.yaml (who), biomes.yaml (where) and tuning.yaml (how strong and how quick). Each value's
-//! source is the comment beside it there, not here.
+//! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick) and traps.yaml
+//! (the trap blocks). Each value's source is the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
@@ -343,6 +343,113 @@ pub struct Cornerstones {
     pub light_step: Duration,
 }
 
+/// A trap block's row (traps.yaml's `kinds`, [`crate::traps`]): its behaviour.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "behaviour", rename_all = "snake_case")]
+pub enum Trap {
+    /// It acts on a player whose box meets its cell.
+    Touch(Touch),
+    /// It shoots out of its front while its dungeon is awake ([`crate::traps`]).
+    Line(Line),
+    /// It lobs at the nearest player while its dungeon is awake ([`crate::traps`]).
+    Aimed(Aimed),
+    /// It drops on a player under it while its dungeon is awake ([`crate::traps`]).
+    Falling(Falling),
+    /// It stands until its dungeon is cleared, then turns to air ([`crate::traps`]).
+    Gate,
+}
+
+/// A line row's shot (traps.yaml): its `prefab` out of its cell's front once a `period`, in its
+/// value's slot, value × `step`, at `speed` along its front and for `life` seconds when it flies.
+#[allow(missing_docs)] // traps.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Line {
+    pub prefab: String,
+    #[serde(rename = "period_ms", deserialize_with = "millis")]
+    pub period: Duration,
+    #[serde(rename = "step_ms", deserialize_with = "millis")]
+    pub step: Duration,
+    #[serde(default)]
+    pub speed: f32,
+    pub life: Option<f32>,
+}
+
+/// An aimed row's shot (traps.yaml): for a cell of a value below `values_below`, its `prefab` once
+/// a `period`, in its value's slot, (value & 3) × `step`, lobbed at `speed` under the prefab's
+/// gravity for `life` seconds, when its path comes within `near` of where its target will be.
+#[allow(missing_docs)] // traps.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Aimed {
+    pub prefab: String,
+    pub values_below: u32,
+    #[serde(rename = "period_ms", deserialize_with = "millis")]
+    pub period: Duration,
+    #[serde(rename = "step_ms", deserialize_with = "millis")]
+    pub step: Duration,
+    pub speed: f32,
+    pub life: f32,
+    pub near: f32,
+}
+
+/// A falling row's drop (traps.yaml): with a player in its cell's box grown `side` in x and z and
+/// `below` down, its value goes to 1, and `drop_after` later its cell to air as its `prefab` drops
+/// drifting `drift` along its front; with a player near but none in it, it looks again `look`
+/// later.
+#[allow(missing_docs)] // traps.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Falling {
+    pub prefab: String,
+    #[serde(rename = "look_ms", deserialize_with = "millis")]
+    pub look: Duration,
+    #[serde(rename = "drop_after_ms", deserialize_with = "millis")]
+    pub drop_after: Duration,
+    pub side: f32,
+    pub below: f32,
+    pub drift: f32,
+}
+
+/// What every trap that shoots or drops shares (traps.yaml's `shared`, [`crate::traps`]).
+#[allow(missing_docs)] // traps.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrapShared {
+    pub reach: f32,
+    #[serde(rename = "idle_look_ms", deserialize_with = "millis")]
+    pub idle_look: Duration,
+    pub muzzle: f32,
+    pub mask: i64,
+}
+
+/// What a touch trap does to a player whose box meets its cell (traps.yaml's `on_touch`).
+#[allow(missing_docs)] // traps.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "on_touch", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Touch {
+    /// It hurts it by a `share` of its most health, picked by the cell's value & 7 (none past the
+    /// list), and again every `repeat` while it touches one.
+    Hit {
+        share: Vec<f32>,
+        #[serde(rename = "repeat_ms", deserialize_with = "millis")]
+        repeat: Duration,
+    },
+    /// Its cell turns to air `after` its first touch.
+    Vanish {
+        #[serde(rename = "after_ms", deserialize_with = "millis")]
+        after: Duration,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrapsFile {
+    shared: TrapShared,
+    #[serde(deserialize_with = "unique")]
+    kinds: BTreeMap<u16, Trap>,
+}
+
 /// tuning.yaml, read and checked ([`Data::tuning`]).
 #[allow(missing_docs)] // tuning.yaml's sections
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -388,12 +495,14 @@ pub struct Data {
     props: Props,
     boss_moves: BossMoves,
     tuning: Tuning,
+    traps: BTreeMap<u16, Trap>,
+    trap_shared: TrapShared,
 }
 
 /// Why data files were refused: the file, and what is wrong (serde gives the line and column).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct DataError(String);
+pub struct DataError(pub(crate) String);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -445,6 +554,7 @@ struct BiomeRow {
 const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
 const BIOMES_YAML: &str = include_str!("../../../data/biomes.yaml");
 const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
+const TRAPS_YAML: &str = include_str!("../../../data/traps.yaml");
 
 impl Data {
     /// The data files built into the binary.
@@ -454,18 +564,19 @@ impl Data {
     /// Never: they are checked by this module's test.
     pub fn builtin() -> &'static Arc<Self> {
         static BUILTIN: LazyLock<Arc<Data>> = LazyLock::new(|| {
-            Arc::new(Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML).expect("built-in data"))
+            let data = Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML, TRAPS_YAML);
+            Arc::new(data.expect("built-in data"))
         });
         &BUILTIN
     }
 
-    /// The data of the three files' texts.
+    /// The data of the four files' texts.
     ///
     /// # Errors
     ///
     /// A [`DataError`] naming the file: a text that does not parse, a name that resolves to
     /// nothing, or a number that is not above 0.
-    pub fn parse(mobs: &str, biomes: &str, tuning: &str) -> Result<Self, DataError> {
+    pub fn parse(mobs: &str, biomes: &str, tuning: &str, traps: &str) -> Result<Self, DataError> {
         let (mobs_text, tuning_text) = (mobs, tuning);
         let mobs: MobsFile = read("mobs.yaml", mobs)?;
         let biomes: BiomesFile = read("biomes.yaml", biomes)?;
@@ -473,6 +584,8 @@ impl Data {
         let moves: serde_norway::Value = read("mobs.yaml", mobs_text)?;
         above_zero_all("mobs.yaml", "boss_moves", &moves["boss_moves"])?;
         above_zero_all("tuning.yaml", "", &read("tuning.yaml", tuning_text)?)?;
+        above_zero_all("traps.yaml", "", &read("traps.yaml", traps)?)?;
+        let traps: TrapsFile = read("traps.yaml", traps)?;
         let defaults = mobs.defaults;
         let roster: Vec<Mob> = mobs
             .roster
@@ -526,6 +639,8 @@ impl Data {
             props: biomes.props,
             boss_moves: mobs.boss_moves,
             tuning,
+            traps: traps.kinds,
+            trap_shared: traps.shared,
         };
         data.check()?;
         Ok(data)
@@ -687,6 +802,18 @@ impl Data {
         &self.tuning
     }
 
+    /// The row of the trap cells of `kind` (traps.yaml); `None` for a kind that is no trap.
+    #[must_use]
+    pub fn trap(&self, kind: u16) -> Option<&Trap> {
+        self.traps.get(&kind)
+    }
+
+    /// What every trap that shoots or drops shares (traps.yaml's `shared`).
+    #[must_use]
+    pub fn trap_shared(&self) -> &TrapShared {
+        &self.trap_shared
+    }
+
     /// troved's base stats of a player when no base-stats file is given: the client's constructor
     /// array ([`crate::stats::client_base_stats`]) with tuning.yaml's player base stats over it.
     #[must_use]
@@ -830,16 +957,19 @@ mod tests {
         assert_eq!(data.find("Fae"), None, "names are exact");
         let broken = BIOMES_YAML.replacen("boss: boss_dino", "boss: boss_dinosaur", 1);
         assert_eq!(
-            Data::parse(MOBS_YAML, &broken, TUNING_YAML),
+            Data::parse(MOBS_YAML, &broken, TUNING_YAML, TRAPS_YAML),
             Err(DataError(
                 "biomes.yaml: boss_dinosaur is not a mob of mobs.yaml".to_owned()
             ))
         );
         let twice = MOBS_YAML.replacen("    6: 5.0", "    8: 5.0", 1);
-        let refused = Data::parse(&twice, BIOMES_YAML, TUNING_YAML).unwrap_err();
+        let refused = Data::parse(&twice, BIOMES_YAML, TUNING_YAML, TRAPS_YAML).unwrap_err();
         assert!(refused.0.contains("8 comes twice"), "{refused}");
         let none = TUNING_YAML.replacen("awake_cap: 40", "awake_cap: 0", 1);
-        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &none).unwrap_err();
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &none, TRAPS_YAML).unwrap_err();
         assert_eq!(refused.0, "tuning.yaml: spawner.awake_cap is not above 0");
+        let typo = TRAPS_YAML.replacen("repeat_ms", "repeats_ms", 1);
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML, &typo).unwrap_err();
+        assert!(refused.0.contains("repeats_ms"), "{refused}");
     }
 }

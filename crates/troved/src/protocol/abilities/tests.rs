@@ -531,6 +531,8 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         effects: &[],
         scale: Some(0.75),
         mask: Some(1),
+        life: None,
+        trap: false,
     };
     let birth = ability_entity_spawn(&icicle).unwrap();
     assert_eq!(birth.len(), 2, "the spawn and its spawner's settings");
@@ -642,6 +644,8 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
         effects: &[],
         scale: None,
         mask: None,
+        life: None,
+        trap: false,
     };
     let birth = ability_entity_spawn(&explosion).unwrap();
     assert_eq!(birth.len(), 1);
@@ -784,4 +788,54 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
             .collect::<Vec<_>>(),
         [0, 1, 2, 3]
     );
+}
+
+#[test]
+fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_when_turned() {
+    let fireball = AbilityEntitySpawn {
+        entity: 0x0003_0004,
+        prefab: "abilities/zq/made_up_trap_bullet",
+        position: [70.5, 90.5, -11.4],
+        yaw: Some(0.0),
+        world_time: Some(853.5),
+        velocity: Some([0.0, 0.0, 10.0]),
+        model: None,
+        caster: 0,
+        team: None,
+        parent: None,
+        stats: None,
+        health: None,
+        capped_at: None,
+        effects: &[],
+        scale: None,
+        mask: Some(0xB),
+        life: Some(3.0),
+        trap: true,
+    };
+    let birth = ability_entity_spawn(&fireball).unwrap();
+    assert_eq!(birth.len(), 1, "the spawn alone");
+    let (numbers, _, run) = spawn_parts(&birth[0]);
+    assert_eq!(numbers, [0, 1, 2, 3, 4, 5]);
+    let view = UpdateView::parse(&run).unwrap();
+    assert_eq!(
+        view.wires().collect::<Vec<_>>(),
+        [wires::TRANSFORM, wires::PROJECTILE]
+    );
+    assert_eq!(view.component(wires::TRANSFORM).unwrap().fields(0), [0, 1]);
+    let projectile = view.component(wires::PROJECTILE).unwrap();
+    assert_eq!(projectile.notes(), [Note::NeverSent { section: 0, num: 1 }]);
+    assert_eq!(projectile.fields(0), [1, 2, 6]);
+    assert_eq!(projectile.get(0, 2), Some(Val::F32(3.0)));
+    assert_eq!(projectile.get(0, 6), Some(Val::Int(0xB)));
+    // Turned, it carries its rotation; of a team its prefab does not hold, 0x0C f1 alone.
+    let turned = AbilityEntitySpawn {
+        yaw: Some(std::f32::consts::FRAC_PI_2),
+        team: Some(2),
+        ..fireball
+    };
+    let (_, _, run) = spawn_parts(&ability_entity_spawn(&turned).unwrap()[0]);
+    let view = UpdateView::parse(&run).unwrap();
+    let fields = |wire| view.component(wire).unwrap().fields(0);
+    assert_eq!(fields(wires::TRANSFORM), [0, 1, 6]);
+    assert_eq!(fields(wires::TEAM), [1]);
 }

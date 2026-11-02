@@ -1,0 +1,76 @@
+# The Shadow Tower: what no install file holds (trove_world::tower). Each floor's flux, levels and world tags
+# by difficulty are floor_sets.binfab's. Each row's source is the comment beside it: WIKI (the fandom pages the
+# owner saved, ST the Shadow Tower's, else the Titan's), FACT (the install or the exe), OBSERVED (the owner's
+# kits), INFERRED, the owner, or ours. Names are in full, since a boss's word differs between items, prefabs
+# and tags. Per difficulty the lists run Normal, Hard, Ultra.
+rooms: 3                       # WIKI ST: 3 sets of arenas or dungeons before the Titan's room; the owner: dungeons
+linger: 60                     # ours: a run's world goes this many seconds after its last player leaves
+party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
+party_window: 30               # ours: a player at a portal of a run's difficulty this many seconds after it opened joins it
+flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
+lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the owner's lobby kit, one piece
+# FACT: the floor portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the owner's lobby places 5 of each.
+portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeable/portal/shadowtower_battlefloors_hard_interactive,
+          placeable/portal/shadowtower_battlefloors_ultra_interactive]
+# OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool.
+kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
+       shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,
+       shadowdungeon_frozencavern, shadowdungeon_lightdarkness, shadowdungeon_neonprison, shadowdungeon_nightmare,
+       shadowdungeon_riverstyx, shadowdungeon_shadowtemple, shadowdungeon_shadowtemple2, shadowdungeon_train,
+       shadowdungeon_tree, shadowdungeon_underthesea, shadowdungeon_titan]
+# WIKI ST: the five "Normal floor types", the first skulls' waves: 6 mobs, then 2 mini bosses. The prefabs are
+# INFERRED from the wiki's names through their trophies' names.
+floor_types:
+  - mobs: {npc/spider_shadow: 2, npc/biped_shadow: 4}
+    mini_bosses: {npc/shadow_knight: 2}
+  - mobs: {npc/boot_shadow: 2, npc/crab_shadowking_shadowtower: 2, npc/crab_shadow_shadowtower: 2}
+    mini_bosses: {npc/scissorhand_shadow_boss: 2}
+  - mobs: {npc/biped_shadowshroom_knight_shadowtower: 2, npc/biped_shadowshroom_wizard_shadowtower: 2,
+           npc/biped_shadowshroom_rogue_shadowtower: 2}
+    mini_bosses: {npc/biped_shadowshroom_king_shadowtower: 1, npc/biped_shadowshroom_queen_shadowtower: 1}  # INFERRED: blank cells
+  - mobs: {npc/wraith_shadow: 2, npc/spider_shadow: 2, npc/bee_shadowshoot: 2}
+    mini_bosses: {npc/punchbot_shadow_boss: 2}
+  - mobs: {npc/bat_shadow: 2, npc/bee_shadow: 2, npc/bee_shadowshoot: 2}
+    mini_bosses: {npc/griffon_shadow_boss: 2}
+dream_monster: npc/dream_monster_boss    # WIKI ST: the second totem's one wave
+# WIKI: one Titan a floor, floors 1 to 6 in order. set: floor_sets' boss scenario. pinnacle: the Titan's room, a
+# kit folder without a .dungeon file and its root piece (OBSERVED: no trap or gate in them; INFERRED from the
+# names which Titan's). loot: the vault's item (FACT names). souls: the first vault of the week (WIKI). phases:
+# the health percentages a new phase starts below (WIKI).
+floors:
+  - set: shadow_tower_boss_spikewalker
+    titan: npc/shadowtitan/spikewalker
+    pinnacle: {kit: shadowtower_bossarena, root: boss}
+    loot: [item/shadowkey_loot_spikewalker, item/shadowkey_hard_loot_spikewalker, item/shadowkey_ultra_loot_spikewalker]
+    souls: {item/crafting/titansoul: [1, 2, 3]}
+    phases: [50]                 # WIKI: Stage 2
+  - set: shadow_tower_boss_prophet
+    titan: npc/shadowtitan/prophet
+    pinnacle: {kit: shadowtower_bossarena, root: boss}
+    loot: [item/shadowkey_loot_prophet, item/shadowkey_hard_loot_prophet, item/shadowkey_ultra_loot_prophet]
+    souls: {item/crafting/titansoul: [1, 2, 3]}
+    phases: [50]                 # WIKI: Stage 2
+  - set: shadow_tower_boss_pinatagod
+    titan: npc/shadowtitan/pinatagod
+    pinnacle: {kit: shadowtower_bossarena, root: boss}
+    loot: [item/shadowkey_loot_pinata, item/shadowkey_hard_loot_pinata, item/shadowkey_ultra_loot_pinata]
+    souls: {item/crafting/titansoul: [1, 3, 5]}
+    phases: []                   # INFERRED no stage from the wiki's steps of summons and lost parts
+  - set: shadow_tower_boss_hydra
+    titan: npc/shadowtitan/hydra
+    pinnacle: {kit: shadowtower_drownedchamber, root: boss_01}  # INFERRED: boss_02 adds the direct-to-boss era's key mold
+    loot: [item/shadowkey_loot_hydra, item/shadowkey_hard_loot_hydra, item/shadowkey_ultra_loot_hydra]
+    souls: {item/crafting/titansoul: [1, 3, 5]}
+    phases: [50]                 # INFERRED a stage from the wiki's 50 %, where a head falls and its multispit goes
+  - set: shadow_tower_boss_dreadnought
+    titan: npc/shadowtitan/dreadnought
+    pinnacle: {kit: shadowtower_bossarena_dreadnought, root: boss}
+    loot: [item/shadowkey_loot_dreadnought, item/shadowkey_hard_loot_dreadnought, item/shadowkey_ultra_loot_dreadnought]
+    souls: {item/crafting/titansoul: [1, 3, 5]}
+    phases: [80, 60, 40, 20]
+  - set: shadow_tower_boss_moon
+    titan: npc/shadowtitan/luna
+    pinnacle: {kit: shadowdungeon_moonaltar, root: boss}
+    loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
+    souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
+    phases: [80, 60, 40]

@@ -98,7 +98,7 @@ fn adventure_ground_is_deterministic() {
     // Bare ground: the digest of no decoration, FNV-1a's start.
     assert_eq!(
         a.profile(),
-        "adventure/10 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
+        "adventure/13 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
     );
     assert_ne!(a.profile(), ground(4, 77).profile());
 }
@@ -1200,6 +1200,7 @@ fn made_up_kits() -> crate::dungeons::Kits {
             PieceCells {
                 cells,
                 carves: vec![[4, -1, 4]],
+                ..PieceCells::default()
             },
         );
         let shape = PieceShape {
@@ -1401,6 +1402,97 @@ fn captured_lairs_stand_in_their_biomes_by_design_with_their_bosses_in_their_sun
     // highlands_2, which reaches past a lair's bounds, or the castle.
     let [one, two, castle] = ["highlands_1", "highlands_2", "castle"].map(|d| designs[d]);
     assert!(one < 2 * two.min(castle), "{designs:?}");
+}
+
+#[test]
+fn a_lair_s_traps_and_decorations_stand_with_their_records_beside_the_plants() {
+    use crate::block_kinds::PLANTS;
+    use crate::dungeons::{FilePieces, Kits};
+    use trove_content::blueprint::{BlueprintEntity, Colour, Voxel, encode};
+    use trove_content::dungeon::{KitLimits, PLUG, TRAP_KINDS, load_lairs};
+    // On a floor by the plug, each with a record: a line turret turned once and cut while off
+    // (fourth byte 8 | 7), a plain spike and a barricade, each a bare one; a decoration, its
+    // record naming its prefab, and a station.
+    let voxel = |pos, block_type, b, flags| Voxel {
+        pos,
+        block_type,
+        colour: Colour { r: 0, g: 0, b },
+        flags,
+    };
+    let deco = b"\x68\x04deco\x1e".to_vec();
+    let anchors = [
+        ([0, 0, 2], 152, 1, 8 | 7, vec![0x1E]),
+        ([2, 0, 0], 150, 0, 0, vec![0x1E]),
+        ([-2, 0, 0], 157, 0, 0, vec![0x1E]),
+        ([0, 0, -2], 4, 0, 0, deco.clone()),
+        ([1, 0, -1], 5, 0, 0, b"\x08\x07station\x1e".to_vec()),
+    ];
+    let floor = (-2..=2).flat_map(|x| (-2..=2).map(move |z| voxel([x, -1, z], 21, 0x30, 0)));
+    let anchored = anchors.iter().map(|a| voxel(a.0, a.1, a.2, a.3));
+    let voxels = floor.chain([voxel([0, 0, 0], PLUG, 0, 0)]).chain(anchored);
+    let records = anchors.iter().map(|(pos, .., body)| BlueprintEntity {
+        pos: *pos,
+        data: body.clone(),
+    });
+    let lair = trove_content::Blueprint::from_voxels(voxels, records.collect());
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("highlands_1_A.blueprint");
+    std::fs::write(path, encode(&lair).unwrap()).unwrap();
+    let (lairs, _) = load_lairs(folder.path(), &KitLimits::DEFAULT).unwrap();
+    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(KitLimits::DEFAULT)));
+    let hexes: Vec<Hex> = (2..=4).flat_map(|ring| Hex::ORIGIN.ring(ring)).collect();
+    let g = ground(1, 1)
+        .with_dungeons(lairs)
+        .with_placed(hexes.iter().map(|&hex| (hex, "highlands_1_a".to_owned())));
+    let (mut turns, mut plants) = (std::collections::BTreeSet::new(), 0);
+    for dungeon in hexes.iter().filter_map(|&hex| g.dungeon_of(hex)) {
+        let placed = dungeon.layout.placed[0];
+        let at = |p| {
+            let [x, y, z] = placed.at(p);
+            let [ox, oy, oz] = dungeon.origin;
+            [x + ox, y + oy, z + oz]
+        };
+        // The turret faces its own turn plus its piece's, and is on; the spike is hard.
+        let [x, y, z] = at([0, 0, 2]);
+        let turret = g.cell(x, y, z);
+        let turn = u32::from((1 + placed.turns) & 3);
+        assert_eq!((turret.kind, turret.data >> 24 & 0x1F), (152, turn << 3));
+        let [sx, sy, sz] = at([2, 0, 0]);
+        let spike = g.cell(sx, sy, sz);
+        assert_eq!((spike.kind, spike.data & 0x00FF_FFFF), (150, 8));
+        let [bx, by, bz] = at([-2, 0, 0]);
+        assert_eq!(g.cell(bx, by, bz).kind, 157);
+        turns.insert(placed.turns);
+        // The decoration stands with its record; the station leaves neither cell nor record.
+        let stands = |p| {
+            let [x, y, z] = at(p);
+            let origin = column_origin(x, z);
+            let k = usize::try_from(y / 16).unwrap();
+            let records = g.column(origin).unwrap().records(k).unwrap().block_entities;
+            let local = [x - origin[0], y % 16, z - origin[1]];
+            let body = records.into_iter().find(|r| r.pos == local);
+            (g.cell(x, y, z).kind, body.map(|r| r.body))
+        };
+        assert_eq!(stands([0, 0, -2]), (4, Some(deco.clone())));
+        assert_eq!(stands([1, 0, -1]), (0, None));
+        // The turret's chunk holds its record, and the plants' around it.
+        let origin = column_origin(x, z);
+        let column = g.column(origin).unwrap();
+        let k = usize::try_from(y / 16).unwrap();
+        let records = column.records(k).unwrap().block_entities;
+        let local = [x - origin[0], y % 16, z - origin[1]];
+        assert!(records.iter().any(|r| r.pos == local && r.body == [0x1E]));
+        for record in &records {
+            let [lx, ly, lz] = record.pos.map(|v| usize::try_from(v).unwrap());
+            let kind = column.cell(lx, k * 16 + ly, lz).unwrap().kind;
+            assert!(
+                PLANTS.contains(&kind) || TRAP_KINDS.contains(&kind) || kind == 4,
+                "{kind}"
+            );
+            plants += usize::from(PLANTS.contains(&kind));
+        }
+    }
+    assert!(turns.len() > 1 && plants > 0, "{turns:?} {plants}");
 }
 
 /// Trees of a made-up blueprint under every name the biomes grow: a trunk of kind 21, five

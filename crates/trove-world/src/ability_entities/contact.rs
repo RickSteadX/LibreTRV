@@ -113,6 +113,8 @@ pub(crate) struct Stop {
     pub(crate) rest: [f32; 3],
     /// Where its impact goes; `None` for none.
     pub(crate) impact_at: Option<[f32; 3]>,
+    /// Whether a block stopped it, else a body.
+    pub(crate) on_block: bool,
 }
 
 /// How a projectile's sweep ended.
@@ -234,7 +236,8 @@ impl Sim {
         let pierces = flight.pierce & body.group != 0 || self.holds_tag(target.entity, PIERCE_TAG);
         // Hit already: no second hit, and a bare stop unless it pierces.
         if flight.touched.bodies.contains(&target.entity) {
-            return (Vec::new(), (!pierces).then(|| stop_at(contact, None)));
+            let stop = (!pierces).then(|| stop_at(contact, None, false));
+            return (Vec::new(), stop);
         }
         let events = self.hit_at_contact(walk, flight, contact, target);
         if pierces && flight.touched.bodies.len() <= MAX_PIERCED {
@@ -360,7 +363,7 @@ impl Sim {
             turn(walk, flight, contact.point, contact.normal);
             return (events, None);
         }
-        (events, Some(stop_at(contact, Some(contact.point))))
+        (events, Some(stop_at(contact, Some(contact.point), true)))
     }
 
     /// One hit of `attack` at `now` on the block at `pos` by the chain `root` roots, a bullet's
@@ -490,11 +493,15 @@ fn body_stop(walk: &Walk<'_>, contact: &Contact, target: Target) -> Stop {
     } else {
         projectile.impact_at_contact.then_some(contact.point)
     };
-    stop_at(contact, impact_at)
+    stop_at(contact, impact_at, false)
 }
 
-/// A stop at `contact`, its impact at `impact_at` (module docs).
-fn stop_at(contact: &Contact, impact_at: Option<[f32; 3]>) -> Stop {
+/// A stop at `contact`, its impact at `impact_at`, on a block or a body (module docs).
+fn stop_at(contact: &Contact, impact_at: Option<[f32; 3]>, on_block: bool) -> Stop {
     let rest = [0, 1, 2].map(|axis| contact.point[axis] + REST_OFFSET * contact.normal[axis]);
-    Stop { rest, impact_at }
+    Stop {
+        rest,
+        impact_at,
+        on_block,
+    }
 }

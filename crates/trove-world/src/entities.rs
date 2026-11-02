@@ -20,7 +20,7 @@
 //! - `projectile`, 0xAE and 0x2E f3: its flight; `blast`, 0xB2: whether it has hit, only when it
 //!   has no projectile; `lifetime`, 0x142 f0: when it goes; `removal`: when a 0x220 has it go
 //!   ([`crate::effects`]); `fall`, 0x2E f1 and f3: what was thrown with no flight of its own, until
-//!   it rests; `pulsed`, 0x244: its last pulse ([`crate::ability_entities`]);
+//!   it rests; `pulsed`, 0x244 or 0x158: its last pulse ([`crate::ability_entities`]);
 //! - `stopped`: where it rests once stopped; `told`: who was told of its birth;
 //! - `body`, 0x0A f4 (the capsule), f11 and f12: what a sweep can touch of it, a mob's from its
 //!   seed, a player's [`Body::PLAYER`], a prop's from its prefab's capsule;
@@ -94,6 +94,10 @@ pub(crate) struct Spawned {
     pub(crate) prefab: String,
     /// Its birth, on the instance's clock.
     pub(crate) born: Instant,
+    /// Whether a trap cell spawned it, whose hits are a trap's ([`crate::traps`]).
+    pub(crate) trap: bool,
+    /// The collision mask its spawner set, `None` for its prefab's.
+    pub(crate) mask: Option<i64>,
 }
 
 /// Where an entity is, 0x2E f0 and f6.

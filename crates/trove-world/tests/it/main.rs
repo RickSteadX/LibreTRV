@@ -30,5 +30,7 @@ mod stamps;
 mod stats;
 mod streaming;
 mod switches;
+mod tower;
 mod transfer;
+mod traps;
 mod worlds;

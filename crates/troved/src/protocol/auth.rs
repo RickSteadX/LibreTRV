@@ -114,13 +114,14 @@ pub struct WorldInfo {
 }
 
 /// `NM_WORLD_INFO` field 4 for a world kind: 10 for the hub, 12 for an adventure world
-/// (INFERRED from S1's pair and from `WORLD_TRANSFER`, s2b-s7a sections 3.1 and 6); `None`, and
-/// the field left out, for a kind S1 did not show.
+/// (INFERRED from S1's pair and from `WORLD_TRANSFER`, s2b-s7a sections 3.1 and 6), and for the
+/// Shadow Tower's worlds (ours: the client knows type 12 works); `None`, and the field left out,
+/// for a kind S1 did not show.
 #[must_use]
 pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
     match kind {
         WorldKind::Hub => Some(10),
-        WorldKind::Adventure => Some(12),
+        WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby => Some(12),
         _ => None,
     }
 }

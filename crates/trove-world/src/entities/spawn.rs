@@ -84,7 +84,13 @@ impl Entities {
             Birth::Mob { seed, view, born } => {
                 if let Some(prefab) = &seed.prefab {
                     let path = prefab.path.clone();
-                    self.spawned.insert(id, Spawned { prefab: path, born });
+                    let spawned = Spawned {
+                        prefab: path,
+                        born,
+                        trap: false,
+                        mask: None,
+                    };
+                    self.spawned.insert(id, spawned);
                     if !prefab.tags.is_empty() {
                         self.tags.insert(id, prefab.tags.clone());
                     }
@@ -136,8 +142,16 @@ impl Entities {
                 told,
                 born,
             } => {
-                let path = prefab.path.clone();
-                self.spawned.insert(id, Spawned { prefab: path, born });
+                let (path, trap, mask) = (prefab.path.clone(), spawn.trap, spawn.mask);
+                self.spawned.insert(
+                    id,
+                    Spawned {
+                        prefab: path,
+                        born,
+                        trap,
+                        mask,
+                    },
+                );
                 let (at, yaw) = (spawn.position, spawn.yaw);
                 self.place.insert(id, Place { at, yaw });
                 self.owner.insert(id, spawn.caster);
@@ -166,8 +180,16 @@ impl Entities {
                 told,
                 born,
             } => {
-                let path = prefab.path.clone();
-                self.spawned.insert(id, Spawned { prefab: path, born });
+                let (path, trap, mask) = (prefab.path.clone(), spawn.trap, spawn.mask);
+                self.spawned.insert(
+                    id,
+                    Spawned {
+                        prefab: path,
+                        born,
+                        trap,
+                        mask,
+                    },
+                );
                 let (at, yaw) = (spawn.position, spawn.yaw);
                 self.place.insert(id, Place { at, yaw });
                 self.owner.insert(id, spawn.caster);

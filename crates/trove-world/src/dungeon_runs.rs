@@ -10,8 +10,9 @@
 //!   cleared dungeon wakes without its boss.
 //! - When its boss dies the dungeon is cleared: a chest ([`Prop::Chest`]) appears where the boss
 //!   fell and a completion portal ([`Prop::Completion`]) at each completion spot, at most
-//!   `portals`, or beside the chest when it has none. It stays cleared while the world is
-//!   loaded.
+//!   `portals`, or beside the chest when it has none, and its traps switch off
+//!   ([`crate::traps`]). It stays cleared while the world is loaded. Its turrets shoot while it
+//!   is awake ([`crate::traps`]).
 //! - The chest breaks: each hit that lands on it takes biomes.yaml's `chest_per_hit` (1) of its
 //!   prefab's MaxHealth in whole hits ([`crate::WorldContent::chest_health`]), whether a strike's
 //!   (landed last; a shot's only when it met no mob or player) or a player's engine hit, and
@@ -43,6 +44,7 @@ use std::time::{Duration, Instant};
 use crate::data::Dungeons;
 use crate::dungeons::{PlacedDungeon, Spot};
 use crate::events::EntityId;
+use crate::geom::BlockPos;
 use crate::worlds::Biome;
 
 /// How long after their births a dungeon's mobs are activated (OBSERVED: 40 ms after `!spawn`'s
@@ -146,6 +148,10 @@ pub(crate) struct Run {
     pub(crate) boss: Option<EntityId>,
     /// Its mobs, the boss among them.
     pub(crate) mobs: Vec<EntityId>,
+    /// Where its trap cells stand ([`crate::dungeons::DungeonCells::traps`]).
+    pub(crate) traps: Vec<BlockPos>,
+    /// When each of its shooting and falling traps looks next ([`crate::traps`]).
+    pub(crate) shots: BTreeMap<BlockPos, Instant>,
     /// Since when no player has been near it.
     pub(crate) quiet_since: Option<Instant>,
 }
@@ -173,6 +179,10 @@ pub(crate) struct Runs {
     pub(crate) fallen: Vec<(EntityId, [f32; 3])>,
     /// The chests broken and when they go, and where they stood.
     pub(crate) broken: Vec<(Instant, EntityId, [f32; 3])>,
+    /// The traps' clock's start, the first tick's ([`crate::traps`]).
+    pub(crate) epoch: Option<Instant>,
+    /// The vanishing cells a player touched, and when each goes ([`crate::traps`]).
+    pub(crate) vanishing: BTreeMap<BlockPos, Instant>,
 }
 
 /// The centre of the block cell `at`, on its floor: where a mob or prop of a spot stands.

@@ -769,6 +769,23 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert!(uses.len() > 100, "{} abilities", uses.len());
 }
 
+/// Dungeon traps, read from the install: the four prefabs trap cells spawn (data/traps.yaml) run
+/// whole with no item, so no trap stands silent.
+#[test]
+fn the_trap_blocks_prefabs_run_whole() {
+    let (_, _, prefabs) = require_tables!();
+    for name in [
+        "trap_fireball_bullet",
+        "trap_flamethrower",
+        "trap_aimed_bomb_projectile",
+        "trap_falling",
+    ] {
+        let readiness =
+            tables::Readiness::of_chain(&format!("abilities/environment/{name}"), prefabs);
+        assert!(readiness.chain_ready(), "{name}: {readiness:?}");
+    }
+}
+
 /// The fuses run by their data (strike B4): a bag's big bomb on the engine, and the Boomeranger's
 /// bomb, whose chain runs while its own f24 keeps it off until its class's step.
 #[test]

@@ -130,6 +130,8 @@ pub struct Options {
     /// The world content (`world.content`): the placeholder tables, without an item catalog,
     /// when `None`.
     pub world_content: Option<Arc<trove_world::WorldContent>>,
+    /// The Shadow Tower; none by default.
+    pub tower: Option<Arc<trove_world::tower::Tower>>,
 }
 
 impl Default for Options {
@@ -152,6 +154,7 @@ impl Default for Options {
             product_books: None,
             blueprints: None,
             world_content: None,
+            tower: None,
         }
     }
 }
@@ -174,6 +177,7 @@ struct Settings {
     product_books: Option<Arc<troved::world::content::ProductBooks>>,
     blueprints: Option<Arc<troved::Blueprints>>,
     world_content: Option<Arc<trove_world::WorldContent>>,
+    tower: Option<Arc<trove_world::tower::Tower>>,
 }
 
 /// The hub entry troved's tests serve unless they bring their own: the synthetic one, whose
@@ -228,6 +232,7 @@ impl Harness {
                 product_books: options.product_books,
                 blueprints: options.blueprints,
                 world_content: options.world_content,
+                tower: options.tower,
             },
         };
         let server = harness.builder().store(store).start().await.unwrap();
@@ -285,6 +290,9 @@ impl Harness {
         }
         if let Some(content) = &settings.world_content {
             builder = builder.world_content(Arc::clone(content));
+        }
+        if let Some(tower) = &settings.tower {
+            builder = builder.tower(Arc::clone(tower));
         }
         builder
     }

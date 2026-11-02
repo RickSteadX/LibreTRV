@@ -163,6 +163,8 @@ pub enum HitKind {
     Ability,
     /// A player's shot.
     Shot,
+    /// A trap's, or another effect's on a player, cast by no one ([`crate::traps`]).
+    Trap,
 }
 
 impl HitKind {
@@ -179,7 +181,7 @@ impl HitKind {
     pub fn factor(self, combat: &Combat) -> f64 {
         match self {
             Self::Ability => combat.ability_factor,
-            Self::Mob | Self::Swing | Self::Shot => 1.0,
+            Self::Mob | Self::Swing | Self::Shot | Self::Trap => 1.0,
         }
     }
 }
@@ -201,7 +203,8 @@ pub enum HitForm {
     /// "the attacker is the holder" and its f18 (the record's flags, rec+0x80) `|= 1`; f21 puts
     /// the attacker in the record's +0x38, and with +0x38 at 0 `FUN_1408bfb90` sends the target
     /// `SetHitInvincibility (uint 2)` (OBSERVED (0, P, 0, 1) 61 times, each with
-    /// `SetHitInvincibility` on its target).
+    /// `SetHitInvincibility` on its target). A spike's hit takes it too, its +0x38 the player
+    /// itself and its flags 0 ([`crate::traps`]).
     Effect {
         /// Whether +0x38 names the holder: on an effect its caster holds itself, or one cast by no
         /// one (OBSERVED S1: (0, 0, H, 1) on the bloom its death killed).

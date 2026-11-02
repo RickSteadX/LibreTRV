@@ -76,7 +76,9 @@ fn wire_state(state: trove_world::MobState, walk_slow: f32) -> protocol::MobStat
 fn wire_kind(kind: trove_world::HitKind) -> protocol::HitKind {
     match kind {
         trove_world::HitKind::Swing | trove_world::HitKind::Ability => protocol::HitKind::Melee,
-        trove_world::HitKind::Shot | trove_world::HitKind::Mob => protocol::HitKind::Other,
+        trove_world::HitKind::Shot | trove_world::HitKind::Mob | trove_world::HitKind::Trap => {
+            protocol::HitKind::Other
+        }
     }
 }
 
@@ -1688,6 +1690,8 @@ impl WorldHost {
             effects: &effects,
             scale: view.scale,
             mask: view.mask,
+            life: view.life,
+            trap: view.trap,
         };
         protocol::ability_entity_spawn(&spawn)
             .inspect_err(|error| error!(%error, "an ability entity's birth could not be built"))

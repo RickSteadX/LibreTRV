@@ -1898,8 +1898,8 @@ pub(crate) fn block_entities_at(
 /// updates of `block_entities` and without the world's edits, which follow at the join
 /// (`crate::world::host::WorldHost::join`); each `MAPDATA_BLOCK_CHANGE` opened in the open variant
 /// (the hub capture's entry has 5); every other message as it is. With generated ground (the
-/// hub's behind its plaza, an adventure world's) every entry origin goes out from the model, a
-/// stub ([`map_stub`]) included, and a block change in
+/// hub's behind its plaza, an adventure world's, a run's or the lobby's pads) every entry origin
+/// goes out from the model, a stub ([`map_stub`]) included, and a block change in
 /// generated ground is left out (module docs, "The ground behind the plaza"); otherwise an origin
 /// the model lacks goes out as captured. A column that does not encode (none does at startup,
 /// `warm`) goes out as captured. The world host makes it for the map-data connections
@@ -1911,10 +1911,9 @@ pub(crate) fn entry_map_data(
     open: bool,
     messages: Vec<RawMessage>,
 ) -> Vec<RawMessage> {
-    // The hub's ground behind its plaza, or an adventure world's.
-    let generated = terrain
-        .set()
-        .is_some_and(|set| set.generator().is_some() || set.adventure_ground().is_some());
+    // The hub's ground behind its plaza, an adventure world's, or a run's or the Shadow Tower
+    // lobby's rooms on their pads: every origin beyond the set's own columns the model's.
+    let generated = terrain.set().is_some_and(|set| set.beyond().is_generated());
     let mut sent = Vec::with_capacity(messages.len());
     let mut left_out = 0usize;
     for mut message in messages {
@@ -3974,6 +3973,31 @@ pub(crate) mod tests {
             HubModel::with_plaza(&[], &[], None, GenSettings::default()),
             Err(ColumnsError::NoColumns)
         ));
+    }
+
+    /// A run's or the lobby's rooms on their pads are generated ground: a stub of the entry goes
+    /// out as the ground's column, since the client waits at its loading screen for every column
+    /// of its manifest (OBSERVED on rig 2, 2026-11-02, before this held).
+    #[test]
+    fn a_pads_worlds_entry_goes_out_from_its_ground() {
+        use trove_world::ShellTemplate;
+        use trove_world::pads::Pads;
+
+        let kits = crate::world::host::tests::one_room_kits();
+        let kit = Arc::clone(&kits.list()[0]);
+        let layout = trove_world::dungeons::assemble(&kit, 0).unwrap();
+        let pads = Arc::new(Pads::new([(kit, layout)], kits.source().as_ref()).unwrap());
+        let column = pads.spawn_column();
+        let entry = adventure_entry(column);
+        let set = ColumnSet::pads(pads, entry.clone(), ShellTemplate::blank()).unwrap();
+        let blocks = crate::world::tables::placeholder();
+        let terrain = ColumnTerrain::from_set(set, &blocks.blocks, column).unwrap();
+        let [x, z] = entry[0];
+        let encode = |origin| Some(terrain.encode_column(origin, false, &[]));
+        let none = BlockEntities::new();
+        let sent = entry_map_data(&terrain, encode, &none, false, vec![map_stub(x, z)]);
+        assert_eq!(sent.len(), 1);
+        assert!(typed_column(&sent[0]).is_ok(), "a column, not the stub");
     }
 
     #[test]

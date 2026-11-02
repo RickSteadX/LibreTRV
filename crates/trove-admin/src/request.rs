@@ -1500,6 +1500,13 @@ impl Request {
                     "account.reset_profile requires \"confirm\": true",
                 ));
             }
+            Self::WorldCreate(params)
+                if matches!(params.kind, WorldKind::Run | WorldKind::TowerLobby) =>
+            {
+                Err(InvalidValue::new(
+                    "run and tower_lobby worlds are troved's own",
+                ))
+            }
             Self::WorldCreate(params) => match (&params.name, params.tier) {
                 (Some(_), None) => Ok(()),
                 (None, Some(tier)) if tier > WORLD_TIER_MAX => Err(InvalidValue::new(format!(
@@ -2467,6 +2474,7 @@ mod tests {
             create(None, WorldKind::Hub, Some(0)),
             create(Some("forest"), WorldKind::Adventure, Some(0)),
             create(None, WorldKind::Adventure, None),
+            create(Some("forest"), WorldKind::Run, None),
         ] {
             assert_eq!(refused.unwrap_err().code, AdminError::INVALID_PARAMS);
         }

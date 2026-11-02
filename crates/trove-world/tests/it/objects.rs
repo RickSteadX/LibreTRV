@@ -1,16 +1,18 @@
 //! Placed objects (docs/showcase.md W7): the guard and the cell's occupancy, every player told,
-//! removal by the owner or an admin, the admin's audit rows, a restart and an admin reset.
+//! removal by the owner or an admin, the admin's audit rows, a restart and an admin reset, and a
+//! world's initial objects.
 
 use std::time::Instant;
 
 use trove_store::{Store, WorldId};
 use trove_world::{
     BlockPos, EntityId, ObjectId, ObjectSpec, ObjectView, RejectReason, SessionId, WorldError,
-    WorldEvent,
+    WorldEvent, WorldFactory, WorldSpec,
 };
 
 use crate::common::{
-    BLUE, EAST, Harness, SURFACE, WEST, admin, joined_entity, plot_at, recipients, server, to,
+    BLUE, EAST, Harness, SURFACE, WEST, admin, content, flat_worlds, joined_entity, plot_at,
+    recipients, server, to,
 };
 
 const STATION: &str = "placeable/crafting/forge_interactive";
@@ -402,4 +404,42 @@ fn an_admin_reset_takes_the_objects_away() {
     }));
     assert_eq!(t.hub().object_count(), 0);
     assert!(t.store.objects().list(t.hub).unwrap().is_empty());
+}
+
+/// A hub whose setup holds one station and, on the station's cell, a plant: the station stands
+/// from its first load, and anew after a reset, for the player in it too.
+#[test]
+fn a_worlds_initial_objects_stand_again_after_a_reset() {
+    let content = content();
+    let flat = flat_worlds(&content.blocks);
+    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        let object = |path: &str| ObjectSpec {
+            path: path.to_owned(),
+            cell: spot(40, 40),
+            rotation: 0,
+        };
+        setup.initial_objects = vec![object(STATION), object(DECO)];
+        Ok(setup)
+    });
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
+    let station = |t: &mut Harness| t.store.objects().list(t.hub).unwrap()[0].path.clone();
+    assert_eq!(t.hub().object_count(), 1);
+    assert_eq!(station(&mut t), STATION);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let outcome = t
+        .registry
+        .admin_reset(&mut t.store, admin(), t.hub)
+        .unwrap();
+    assert_eq!(outcome.removed_objects, 1);
+    assert_eq!(t.hub().object_count(), 1);
+    assert_eq!(station(&mut t), STATION);
+    let shown = to(&outcome.events, 1);
+    assert!(
+        shown
+            .iter()
+            .any(|event| matches!(event, WorldEvent::ObjectPlaced(_))),
+        "{shown:?}"
+    );
 }

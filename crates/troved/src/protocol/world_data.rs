@@ -37,11 +37,19 @@
 //! the capture of 2026-10-26, three worlds of levels 0, 3 and 12): its name key
 //! `<the level's key> $AdventureWorld`, the scenario's name `adventureportal_zonelevel_<level>`,
 //! the display key `$AdventureWorld`, mode 12, the level in f14 and f25 and the spawn's `y` -1.
+//!
+//! The Shadow Tower's lobby and a run's world get one zone over the whole world
+//! ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
+//! (FACT keys; INFERRED slots), the hubs' levels in the lobby and the floor's in a run (its floor
+//! set's, INFERRED a zone level) where a world of a tier has its tier's, and no lighting, music or
+//! biome, whose official values are UNKNOWN. The Pinnacle's own zone name (design section 2 row
+//! 5) waits for the Pinnacle (T7).
 
 use trove_codec::{Message, RawMessage};
 use trove_entity::{ObjectBuilder, Val};
-use trove_world::worlds::{Recipe, TierWorld};
-use trove_world::zones::{CellSeeds, ScenarioSpec, ZoneRule};
+use trove_store::WorldKind;
+use trove_world::worlds::{Recipe, TierWorld, ZoneLevel};
+use trove_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule};
 
 use super::wire;
 
@@ -72,6 +80,21 @@ pub const ADVENTURE_DISPLAY: &str = "$AdventureWorld";
 /// Zone f29 of a zone whose dungeons stand on two levels (FACT, the map's marker pick
 /// `FUN_1407cd070`, research/w2-zone-layout-and-map.md section 6).
 pub const TWO_LEVELS: i64 = 1;
+
+/// The Shadow Tower's name and display key, world definition f7 and scenario f19 (FACT, the
+/// language's "Shadow Tower").
+pub const TOWER_DISPLAY: &str = "$ShadowTower";
+
+/// The scenario name and the zone of the Shadow Tower's lobby: the lobby portal's world key
+/// (FACT) and the atlas item's name.
+pub const LOBBY_SCENARIO: (&str, &str) = (
+    "shadowtower_lobby",
+    "$prefabs_placeable_portal_shadowtower_lobby_name",
+);
+
+/// The scenario name and the zone of a run's world: the floors' scenario of floor_sets and the
+/// tower's portals (FACT), and the objective of a Shadow Dungeon (FACT).
+pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDungeon");
 
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the world definition's fields are in the component schema, of their types";
@@ -198,6 +221,61 @@ impl WorldDefinition {
                 zones,
             },
         }
+    }
+
+    /// The definition of the Shadow Tower's world `kind` (its lobby or a run's), whose id on the
+    /// wire is `id`, with its spawn's column at `spawn` and, for a run, its floor's zone level
+    /// `level` (module docs); `None` for another kind.
+    #[must_use]
+    pub fn tower(
+        id: i64,
+        kind: WorldKind,
+        spawn: [i32; 2],
+        level: Option<ZoneLevel>,
+    ) -> Option<Self> {
+        let (scenario_name, zone) = match kind {
+            WorldKind::TowerLobby => LOBBY_SCENARIO,
+            WorldKind::Run => RUN_SCENARIO,
+            _ => return None,
+        };
+        let level = level.map(|level| i32::from(level.get()));
+        let zone = Zone {
+            // The first zone takes every hex no rule gives another (FACT, w2 section 4).
+            rule: ZoneRule::new(Placement::Ring, 0, 0),
+            name: zone.to_owned(),
+            biome: String::new(),
+            // The hubs' zones hold 0 under their worlds' -1 (OBSERVED, w2 section 7).
+            level: level.unwrap_or(0),
+            lighting: String::new(),
+            music: String::new(),
+            colour: 0,
+            sprite: 0,
+            on_map: false,
+            effects: String::new(),
+            tags: Vec::new(),
+            key: String::new(),
+            two_levels: false,
+        };
+        Some(Self {
+            id,
+            name: TOWER_DISPLAY.to_owned(),
+            scenario_name: scenario_name.to_owned(),
+            seed: 0,
+            cell_seeds: CellSeeds::Integer,
+            level: level.unwrap_or(NO_ZONE_LEVEL),
+            spawn: [spawn[0], -1, spawn[1]],
+            requirement_level: level.unwrap_or(NO_ZONE_LEVEL),
+            scenario: Scenario {
+                display: TOWER_DISPLAY.to_owned(),
+                mode: ADVENTURE_MODE,
+                // One zone: the grid's numbers do not matter (ours).
+                hex_size: [290.0; 2],
+                jitter_factor: 0.0,
+                noise_scale: [1.0; 2],
+                ring_random: false,
+                zones: vec![zone],
+            },
+        })
     }
 
     /// The layout the client computes from this definition, for [`trove_world::zones::ZoneLayout`]

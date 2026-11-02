@@ -89,6 +89,27 @@ impl Registry {
         })
     }
 
+    /// Takes `count` of the prefab `prefab` from `account`'s player as a craft takes an
+    /// ingredient ([`Inventory::take_prefab`]): a fee of the game's, such as the Shadow Tower's
+    /// flux. `starter` is what a new account holds (module docs).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::grant_items`]: fewer held.
+    pub fn take_prefab(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        prefab: &str,
+        count: u64,
+        starter: &[(ContainerKind, usize, ItemStack)],
+    ) -> Result<HeldChange, GrantError> {
+        let items = self.content().items.clone();
+        self.change_items(store, account, starter, |inventory| {
+            Ok(inventory.take_prefab(prefab, count, &items)?)
+        })
+    }
+
     /// What `account`'s player holds: its live inventory in a world, else its stored items as a
     /// join would load them, a new account's starter items included (written then, as a join
     /// writes them). `starter` is what a new account holds.

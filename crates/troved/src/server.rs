@@ -28,6 +28,7 @@ use trove_store::{
 };
 use trove_world::adventure::Decorations;
 use trove_world::dungeons::Kits;
+use trove_world::tower::Tower;
 use trove_world::{EntityIds, ShellTemplate, WorldContent, WorldError};
 
 use crate::admin::Backend;
@@ -283,6 +284,7 @@ pub struct ServerBuilder {
     blueprints: Option<Arc<Blueprints>>,
     decorations: Option<Arc<Decorations>>,
     dungeons: Option<Kits>,
+    tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
     stream_pacing: StreamPacing,
     player_death: bool,
@@ -352,6 +354,7 @@ impl ServerBuilder {
             blueprints: None,
             decorations: None,
             dungeons: None,
+            tower: None,
             adventure_stream: MapStreamSettings::default(),
             stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
@@ -569,6 +572,14 @@ impl ServerBuilder {
     #[must_use]
     pub fn dungeons(mut self, dungeons: Kits) -> Self {
         self.dungeons = Some(dungeons);
+        self
+    }
+
+    /// The Shadow Tower: its lobby and runs (`crate::tower`; for the binary, of `world.dungeons`'s
+    /// kits, `crate::startup::load_tower`); none by default, and the atlas's lobby is refused.
+    #[must_use]
+    pub fn tower(mut self, tower: Arc<Tower>) -> Self {
+        self.tower = Some(tower);
         self
     }
 
@@ -948,9 +959,12 @@ impl ServerBuilder {
                 .map_or_else(ShellTemplate::blank, |set| set.template().clone()),
             decorations: self.decorations.clone().unwrap_or_default(),
             dungeons: self.dungeons.clone().unwrap_or_default(),
+            tower: self.tower.clone(),
             stream: self.adventure_stream,
         };
         info!("other players see each player's built entity, less what only its owner gets");
+        let (tower_asks, asked) = tokio::sync::mpsc::unbounded_channel();
+        let host_tower = self.tower.clone();
         let (worlds, column_world) = store
             .start_worlds(move |store| {
                 // Players at any distance, as the official server replicates them.
@@ -973,6 +987,9 @@ impl ServerBuilder {
                     if let Some(mobs) = host_mobs {
                         host.set_mobs(mobs);
                     }
+                    if let Some(tower) = host_tower {
+                        host.set_tower(tower, tower_asks);
+                    }
                     let column_world = host.column_world();
                     (host, (worlds, column_world))
                 })
@@ -991,6 +1008,20 @@ impl ServerBuilder {
                 worlds: worlds.len(),
                 ports: self.world_port_count,
             });
+        }
+        if self.tower.is_some() {
+            // The lobby keeps a port once made; a run takes one while it lasts.
+            let lobby = worlds
+                .iter()
+                .any(|hosted| hosted.world.kind == WorldKind::TowerLobby);
+            let kept = worlds.len() + usize::from(!lobby);
+            if usize::from(self.world_port_count) <= kept {
+                warn!(
+                    ports = self.world_port_count,
+                    worlds = kept,
+                    "no world port is left for a Shadow Tower run: raise world.port_count"
+                );
+            }
         }
         let chat_accounts = ChatAccounts::new(self.chat_accounts.iter().copied());
         if !chat_accounts.is_empty() {
@@ -1048,7 +1079,7 @@ impl ServerBuilder {
                 continue;
             };
             let bound = manager.bind(slot).await?;
-            bound_worlds.push((hosted.world, spawn, hosted.dungeon_map, slot, bound));
+            bound_worlds.push((hosted, spawn, slot, bound));
         }
 
         let daemon_uid = trove_admin::access::current_euid().unwrap_or(u32::MAX);
@@ -1076,6 +1107,7 @@ impl ServerBuilder {
             mobs: self.mobs.clone(),
             class_page,
             blueprints: self.blueprints.clone(),
+            tower: self.tower.clone().map(crate::tower::Desk::new),
             puppets: crate::world::puppets::Puppets::default(),
             hub_entry: entry,
             notifier: Arc::clone(&notifier),
@@ -1095,13 +1127,14 @@ impl ServerBuilder {
         let mut as_addrs = Vec::with_capacity(as_listeners.len());
         for (listener, addr) in as_listeners {
             as_addrs.push(addr);
-            spawn_accept(&shared, listener, "as", crate::auth::serve);
+            let stop = shared.shutdown.clone();
+            spawn_accept(&shared, listener, "as", stop, crate::auth::serve);
         }
-        for (world, spawn, dungeon_map, slot, bound) in bound_worlds {
-            shared
-                .worlds
-                .start(&shared, world, spawn, dungeon_map.as_deref(), slot, bound);
+        for (hosted, spawn, slot, bound) in bound_worlds {
+            shared.worlds.start(&shared, hosted, spawn, slot, bound);
         }
+        crate::travel::watch_runs(&shared);
+        crate::tower::serve(&shared, asked);
 
         let (admin_path, admin_task) = match (self.admin, admin_listener) {
             (Some(admin), Some(listener)) => {
@@ -1270,6 +1303,8 @@ pub(crate) struct Shared {
     pub(crate) class_page: ClassPage,
     /// The blueprints `!stamp` places (`crate::world::stamp`).
     pub(crate) blueprints: Option<Arc<Blueprints>>,
+    /// The Shadow Tower troved serves (`crate::tower`).
+    pub(crate) tower: Option<crate::tower::Desk>,
     /// Players troved runs itself, for tests (`crate::world::puppets`).
     pub(crate) puppets: crate::world::puppets::Puppets,
     /// What a player entering a world gets, and the players troved builds into it
@@ -1337,14 +1372,17 @@ impl Shared {
 
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-/// Accepts connections on `listener` until shutdown. Every connection is checked against the
-/// ACL and the per-address limit before any byte is read; refused ones are dropped at once.
+/// Accepts connections on `listener` until `stop` is cancelled (at shutdown, or a run's world's
+/// end), then closes it. Every connection is checked against the ACL and the per-address limit
+/// before any byte is read; refused ones are dropped at once.
 pub(crate) fn spawn_accept<F, Fut>(
     shared: &Arc<Shared>,
     listener: TcpListener,
     role: &'static str,
+    stop: CancellationToken,
     handler: F,
-) where
+) -> JoinHandle<()>
+where
     F: Fn(Arc<Shared>, TcpStream, SocketAddr, ConnPermit) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
@@ -1353,7 +1391,7 @@ pub(crate) fn spawn_accept<F, Fut>(
         let shared = task_shared;
         loop {
             let accepted = tokio::select! {
-                () = shared.shutdown.cancelled() => break,
+                () = stop.cancelled() => break,
                 accepted = listener.accept() => accepted,
             };
             match accepted {
@@ -1393,7 +1431,7 @@ pub(crate) fn spawn_accept<F, Fut>(
             }
         }
         debug!(role, "listener closed");
-    });
+    })
 }
 
 /// One world instance as [`RunningServer::worlds`] reports it.
@@ -1423,7 +1461,7 @@ pub enum RunError {
 
 /// A started server.
 pub struct RunningServer {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     as_addrs: Vec<SocketAddr>,
     admin_path: Option<PathBuf>,
     admin_task: Option<JoinHandle<io::Result<()>>>,

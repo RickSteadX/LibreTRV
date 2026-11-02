@@ -15,7 +15,7 @@
 //! |---|---|---|
 //! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C); each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
-//! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
+//! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
@@ -110,6 +110,9 @@ pub const AREA_CAP_COMPONENT: u64 = 0x162;
 /// The pulses of a standing shape's hits (index 290, the exe's `beamdamage`; FACT `FUN_140611760`,
 /// `FUN_1406110b0`, target/agents/notes/boom/xreads.md X1).
 pub const BEAM_COMPONENT: u64 = 0x244;
+/// The area that applies an effect to the hostiles in its shape (index 172; FACT `FUN_1406e4fd0`,
+/// `FUN_1406e4ec0`, `FUN_1406e4e10`): one section, no effect base.
+pub const AREA_EFFECT_COMPONENT: u64 = 0x158;
 /// The scale by health (index 350; FACT `FUN_14072cfe0`, target/agents/notes/chloro/map-exe.md
 /// section 4).
 pub const SCALE_COMPONENT: u64 = 0x2BC;
@@ -370,6 +373,8 @@ pub struct Prefab {
     pub explosion: Option<Explosion>,
     /// 0x244.
     pub beam: Option<Beam>,
+    /// 0x158.
+    pub area_effect: Option<AreaEffect>,
     /// 0x142 f0: the seconds after which it removes itself (default −1, never).
     pub lifetime: Option<f64>,
     /// 0x220 f0: the seconds after which it has its holder removed (default −1, never).
@@ -669,6 +674,13 @@ impl Prefab {
             scale: first_of(TRANSFORM_COMPONENT).map(|object| float(&object, 4).unwrap_or(1.0)),
             explosion: first_of(EXPLOSION).map(|object| Explosion::read(&object)),
             beam: first_of(BEAM_COMPONENT).map(|object| Beam::read(&object)),
+            area_effect: first_of(AREA_EFFECT_COMPONENT).map(|object| AreaEffect {
+                effect: object.str(0).map(prefab_key).unwrap_or_default(),
+                by_holder: boolean(&object, 1, true),
+                period: float(&object, 2).unwrap_or(1.0),
+                delay: float(&object, 3).unwrap_or(0.0),
+                shape: object.get(4).and_then(Value::as_object).and_then(shape),
+            }),
             lifetime: first_of(TIMED_REMOVAL_COMPONENT)
                 .map(|object| double(&object, 0).unwrap_or(-1.0)),
             sets_removal: first_of(SET_REMOVAL_COMPONENT)
@@ -772,9 +784,9 @@ impl Prefab {
     }
 
     /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
-    /// lists and entries, what it spawns and applies at spawn, its brain's abilities and a
-    /// shooter's bullets. Not the abilities a swap puts on the bar ([`Swap`]), which are abilities
-    /// of their own.
+    /// lists and entries, what it spawns and applies at spawn or in its area, its brain's
+    /// abilities and a shooter's bullets. Not the abilities a swap puts on the bar ([`Swap`]),
+    /// which are abilities of their own.
     #[must_use]
     pub fn reaches(&self) -> Vec<&str> {
         let mut out: Vec<&str> = self
@@ -797,6 +809,7 @@ impl Prefab {
         }
         out.extend(self.text_keys.iter().map(|key| key.effect.as_str()));
         out.extend(self.pickup_effects.iter().map(String::as_str));
+        out.extend(self.area_effect.iter().map(|area| area.effect.as_str()));
         if let Some(spawner) = &self.spawner {
             out.push(&spawner.prefab);
             out.extend(spawner.field_9.iter().map(String::as_str));
@@ -2038,6 +2051,25 @@ impl Beam {
     pub fn runs_all(&self) -> bool {
         self.stays && self.hit.hit.block_damage == 0
     }
+}
+
+/// The area 0x158 (FACT, exe 103-457): its first pulse f3 seconds after it enters the world
+/// (`FUN_1406e5140`), then one each tick a period on from the last (`FUN_1406e4fd0`), on the
+/// authority alone; each applies f0 to every hostile its shape meets at its entity's place, with
+/// no once-only set (`FUN_1406e4ec0`, `FUN_1406e4e10`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AreaEffect {
+    /// Field 0: the effect.
+    pub effect: String,
+    /// Field 1 (default true): applied as a hit's f16, by its entity's caster or the entity
+    /// without one (`FUN_1406c21c0`); else by no one, refreshing no held copy (`FUN_1406c2010`).
+    pub by_holder: bool,
+    /// Field 2 (default 1): seconds between pulses.
+    pub period: f32,
+    /// Field 3 (default 0): seconds to the first.
+    pub delay: f32,
+    /// Field 4: its shape about the entity.
+    pub shape: Option<MeleeShape>,
 }
 
 impl Explosion {

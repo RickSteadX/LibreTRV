@@ -128,6 +128,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
 use trove_content::tables::{BlockConverter, EffectMappings, ItemDef, UseKind, prefab_key};
@@ -141,14 +142,16 @@ use trove_world::attack::{AttackReach, converter_tool};
 use trove_world::combat::MeleeReach;
 use trove_world::dungeons::Kits;
 use trove_world::inventory::{ContainerKind, resolve_global};
+use trove_world::tower::Tower;
 use trove_world::wear::BlockTool;
-use trove_world::worlds::TierWorld;
+use trove_world::worlds::{TierWorld, ZoneLevel};
 use trove_world::{
     AdventureGround, Block, BlockId, BlockPos, ClassId, ColumnSet, ColumnTerrain, EditApplied,
     EntityId, EntityIds, FlatWorlds, InventoryError, InventoryRequest, ObjectView, Outgoing,
     PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId, ShellTemplate,
     StreamSettings, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, provisional,
 };
+use trove_world::{InitialArea, InstanceSetup};
 
 use crate::protocol;
 use crate::world::actions::{self, PickedSwings, PlannedSwing, SwingHit, SwingPlan, WorldClock};
@@ -305,6 +308,8 @@ pub(crate) struct AdventureGrounds {
     pub(crate) decorations: Arc<Decorations>,
     /// The dungeon kits its ground places; none on content without them.
     pub(crate) dungeons: Kits,
+    /// The Shadow Tower, whose lobby a [`WorldKind::TowerLobby`] world stands on.
+    pub(crate) tower: Option<Arc<Tower>>,
     /// Its columns past the entry's go to a player as it walks, within this radius.
     pub(crate) stream: StreamSettings,
 }
@@ -317,6 +322,7 @@ impl AdventureGrounds {
             template: ShellTemplate::blank(),
             decorations: Arc::new(Decorations::default()),
             dungeons: Kits::none(),
+            tower: None,
             stream: StreamSettings::default(),
         }
     }
@@ -354,6 +360,9 @@ pub(crate) struct HostedWorld {
     /// For an adventure world of a tier, its map's dungeons as its entry lists them
     /// ([`WorldHost::entry_dungeon_map`]).
     pub(crate) dungeon_map: Option<Vec<u8>>,
+    /// For a run's world, its floor's zone level, which its entry's definition gives
+    /// (`crate::protocol::WorldDefinition::tower`).
+    pub(crate) level: Option<ZoneLevel>,
 }
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's chosen collectables:
@@ -675,6 +684,8 @@ pub(crate) struct WorldHost {
     /// The messages of the engine pass under way, by player, which go out at its end
     /// ([`WorldHost::route_engine`]); `None` outside one.
     pass: Option<BTreeMap<SessionId, Pass>>,
+    /// The Shadow Tower, and where its floor portals' uses go ([`WorldHost::set_tower`]).
+    tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
 }
 
 /// One player's messages of an engine pass: its world events, its block hits and regrowth, which
@@ -935,9 +946,32 @@ impl WorldHost {
                 })
             }
         };
-        // An adventure world of a tier is generated (docs/worlds-plan.md step W7).
+        // An adventure world of a tier is generated (docs/worlds-plan.md step W7); a run's world
+        // is its rooms on their pads, and the Shadow Tower's lobby the tower's lobby with its
+        // objects, each streamed as an adventure world, every block protected.
         let content = Arc::clone(&world_content);
         let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+            let tower = adventure.tower.as_ref();
+            let lobby = tower.filter(|_| spec.kind == WorldKind::TowerLobby);
+            if let Some(pads) = spec.pads.or(lobby.map(|tower| tower.lobby())) {
+                let column = pads.spawn_column();
+                let entry = columns::adventure_entry(column);
+                let set = ColumnSet::pads(Arc::clone(pads), entry, adventure.template.clone())?;
+                let mut config = tiered.adventure.config.clone();
+                config.bounds = pads.bounds();
+                config.stream = Some(adventure.stream);
+                return Ok(InstanceSetup {
+                    config,
+                    generator: Box::new(ColumnTerrain::from_set(set, &content.blocks, column)?),
+                    initial_protection: vec![InitialArea {
+                        bounds: pads.bounds(),
+                        label: format!("a {} world", spec.kind),
+                    }],
+                    initial_objects: lobby
+                        .map(|tower| tower.lobby_objects().to_vec())
+                        .unwrap_or_default(),
+                });
+            }
             let Some(world) = spec.tier.filter(|_| spec.kind == WorldKind::Adventure) else {
                 return factory.setup(spec);
             };
@@ -974,7 +1008,14 @@ impl WorldHost {
         let mut worlds = Vec::new();
         let mut tier_worlds = Vec::new();
         for world in store.worlds().list()? {
-            if world.tier.is_some() {
+            // A run does not outlive troved: what is left of one goes.
+            if world.kind == WorldKind::Run {
+                if let Err(error) = store.worlds().delete(Actor::server(), world.id) {
+                    warn!(world = %world.id, %error, "a run's world left from before stays");
+                }
+                continue;
+            }
+            if world.tier.is_some() || world.kind == WorldKind::TowerLobby {
                 tier_worlds.push(world.id);
             }
             let spawn = match registry.load(store, world.id) {
@@ -982,6 +1023,16 @@ impl WorldHost {
                     .instance(world.id)
                     .map(|instance| block_of(instance.spawn())),
                 Err(error) if world.id == hub => return Err(error),
+                Err(error) if world.kind == WorldKind::TowerLobby => {
+                    error!(
+                        world = %world.id,
+                        %error,
+                        "the Shadow Tower's lobby cannot be loaded and is not served: it stands \
+                         on world.dungeons' lobby kit, so restart troved once that reads (a \
+                         `trovectl world reset` of it places its objects anew)"
+                    );
+                    None
+                }
                 Err(error) => {
                     error!(
                         world = %world.id,
@@ -998,6 +1049,7 @@ impl WorldHost {
                 world,
                 spawn,
                 dungeon_map,
+                level: None,
             });
         }
         let host = Self {
@@ -1022,6 +1074,7 @@ impl WorldHost {
             transform_period: TRANSFORM_PERIOD,
             stream_pacing: StreamPacing::OFFICIAL,
             pass: None,
+            tower: None,
         };
         for world in tier_worlds {
             host.warm_adventure(world);
@@ -1445,11 +1498,10 @@ impl WorldHost {
         if self.claim_on_wire(store, session, subject) {
             return;
         }
-        let portal = u64::try_from(subject)
-            .ok()
-            .and_then(|subject| self.registry.portal_use(session, Some(EntityId(subject))));
-        if let Some(to) = portal {
-            self.through_portal(session, to);
+        let named = u64::try_from(subject).ok().map(EntityId);
+        match named.and_then(|named| self.registry.portal_use(session, Some(named))) {
+            Some(to) => self.through_portal(session, to),
+            None => self.tower_portal(session, named, Instant::now()),
         }
         let cancel = protocol::cancel_interaction(entity.0, counter);
         self.deliver_frame(session, vec![cancel.clone()], Delivery::Lossy);
@@ -1548,10 +1600,11 @@ impl WorldHost {
                 // The Loot key at a dungeon's exit portal, when it looted nothing
                 // (trove_world::dungeon_runs).
                 let named = u64::try_from(cube).ok().filter(|&id| id != 0).map(EntityId);
-                if looted == 0
-                    && let Some(to) = self.registry.portal_use(session, named)
-                {
-                    self.through_portal(session, to);
+                if looted == 0 {
+                    match self.registry.portal_use(session, named) {
+                        Some(to) => self.through_portal(session, to),
+                        None => self.tower_portal(session, named, now),
+                    }
                 }
                 looted
             }
@@ -1559,6 +1612,51 @@ impl WorldHost {
                 debug!(session = %session, %error, "loot of a player in no world");
                 0
             }
+        }
+    }
+
+    /// Sends the uses of the Shadow Tower's floor portals to `asks` ([`crate::tower`]).
+    pub(crate) fn set_tower(
+        &mut self,
+        tower: Arc<Tower>,
+        asks: UnboundedSender<crate::tower::Ask>,
+    ) {
+        self.tower = Some((tower, asks));
+    }
+
+    /// The Shadow Tower's floor portal at hand for `session`'s player in the lobby, the placed
+    /// object `named` or the nearest of the tower's portals within the dungeons' portal reach: its
+    /// use goes to troved's tower with `now` ([`crate::tower`]).
+    fn tower_portal(&self, session: SessionId, named: Option<EntityId>, now: Instant) {
+        let Some((tower, asks)) = &self.tower else {
+            return;
+        };
+        let world = self.registry.world_of(session);
+        let instance = world.and_then(|world| self.registry.instance(world));
+        let lobby = instance.filter(|at| at.world().kind == WorldKind::TowerLobby);
+        let Some((instance, player)) = lobby.and_then(|at| Some((at, at.player(session)?))) else {
+            return;
+        };
+        let reach = self.registry.content().data.tuning().dungeons.portal_reach;
+        let away = |cell: BlockPos| {
+            let [x, y, z] = cell.to_array().map(|at| at as f32 + 0.5);
+            let at = player.position;
+            ((x - at.x).powi(2) + (y - at.y).powi(2) + (z - at.z).powi(2)).sqrt()
+        };
+        let portals = instance
+            .objects()
+            .filter(|object| named.is_none_or(|e| object.entity == Some(e)));
+        let nearest = portals
+            .filter_map(|object| Some((tower.portal(&object.path)?, away(object.cell))))
+            .filter(|(_, away)| *away <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((difficulty, _)) = nearest {
+            let account = player.account;
+            let _ = asks.send(crate::tower::Ask {
+                account,
+                difficulty,
+                at: now,
+            });
         }
     }
 
@@ -4667,4 +4765,4 @@ impl WorldHost {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -6025,6 +6025,104 @@ fn a_beam_pulses_at_its_first_tick_and_each_period_as_it_grows_and_a_cap_takes_t
     assert_eq!(fourth, [oldest]);
 }
 
+/// Dungeon traps step P5, on the install's numbers. A trap's flame pulses 0.5 s after its birth,
+/// then every 0.25 s while it lives, each pulse putting a burn of its own on the player in its
+/// capsule, by no one; the mob in it takes nothing.
+#[test]
+fn a_trap_s_flame_burns_the_player_in_it_at_each_pulse_and_spares_the_mob_in_it() {
+    const FLAME: &str = "abilities/environment/trap_flamethrower";
+    const FLAME_BURN: &str = "abilities/environment/trap_flamethrower_damage";
+    let flame = Prefab {
+        path: prefab_key(FLAME),
+        components: vec![0x2E, 0x158, 0x142],
+        lifetime: Some(1.5),
+        area_effect: Some(trove_content::tables::AreaEffect {
+            effect: prefab_key(FLAME_BURN),
+            by_holder: false,
+            period: 0.25,
+            delay: 0.5,
+            shape: Some(MeleeShape::Lengthwise {
+                radius: 0.5,
+                length: 5.5,
+            }),
+        }),
+        ..Prefab::default()
+    };
+    // 5 % of most health at once and every 0.5 s for 1.5 s.
+    let share = DamageParameters {
+        hit: DamageInfo {
+            health_share: 0.05,
+            ..DamageInfo::DEFAULT
+        },
+        ..hit(0, "")
+    };
+    let damage = DamageOverTime {
+        start: share.clone(),
+        end: hit(0, ""),
+        tick: share,
+        interval: 0.5,
+    };
+    let detail = EffectDetail::Damage(Box::new(damage));
+    let burn = effect(FLAME_BURN, 0x138, 1.5, &[], detail);
+    let mut rig = Rig::new(vec![], vec![flame, burn]);
+    let alice = rig.join(1);
+    rig.join(2);
+    // On one line at z 0.5: the flame at x 0.5 facing +x, a mob that swings for nothing at 2.5,
+    // Alice at 4.5; Bob far behind it.
+    let harmless = MobSeed {
+        swing: DamageInfo::DEFAULT,
+        ..testmob()
+    };
+    let mob = rig.mob_at(harmless, 2.5, 0.5);
+    rig.place(2, -20.5, 0.5);
+    rig.place(1, 4.5, 0.5);
+    let spawn = EntitySpawn {
+        yaw: Some(std::f32::consts::FRAC_PI_2),
+        mask: Some(0xB),
+        trap: true,
+        ..EntitySpawn::new(FLAME, [0.5, GROUND + 0.5, 0.5], NO_CASTER)
+    };
+    let mut told = rig.spawn(spawn, 0);
+    for ms in (1..=80).map(|k| 40 * k) {
+        told.extend(rig.tick(ms));
+    }
+    let max = rig.registry.player_health(SessionId(1)).unwrap().max;
+    let burns: Vec<EntityId> = to(&told, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::EffectAdded { holder, prefab, .. } if *prefab == prefab_key(FLAME_BURN) => {
+                Some(*holder)
+            }
+            _ => None,
+        })
+        .collect();
+    let hurts: Vec<f64> = to(&told, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::PlayerHurt {
+                victim,
+                attacker: EntityId(0),
+                kind: HitKind::Trap,
+                form:
+                    HitForm::Effect {
+                        names_holder: true,
+                        flags: 1,
+                    },
+                amount,
+                ..
+            } if *victim == alice => Some((amount / max * 100.0).round()),
+            _ => None,
+        })
+        .collect();
+    // One burn at each of its four pulses, each its start hit and two ticks.
+    assert_eq!(burns, [alice; 4]);
+    assert_eq!(hurts, [5.0; 12]);
+    assert!(mobs_hit(&told).is_empty(), "{told:?}");
+    let at = rig.view().sim.at(mob, rig.at(3_200)).unwrap();
+    let in_flame = (1.0..=6.0).contains(&at[0]) && (at[2] - 0.5).abs() < 0.5;
+    assert!(in_flame, "{at:?}");
+}
+
 /// Boomeranger step A7. What a player wears as a mode 5 catch of a key's 0x11A comes with the first
 /// spawn, a unique effect, and is left alone by the next, whose spawn still goes, until it ends.
 #[test]

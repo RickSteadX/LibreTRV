@@ -120,7 +120,7 @@ pub enum WorldError {
     #[error("no world is named {0:?}")]
     UnknownWorldName(String),
     /// The world exists but its kind cannot be instanced here.
-    #[error("world {world} is a {kind} world; only hub and adventure worlds run as instances")]
+    #[error("world {world} is a {kind} world, which does not run as an instance")]
     UnsupportedKind {
         /// The world.
         world: WorldId,

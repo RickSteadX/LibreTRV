@@ -111,7 +111,7 @@ use underground::{
     SURFACE_ORE_STEP, narrowing, unit,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/10`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/13`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes.
 /// Version 2 adds the decorations, version 3 the plants, version 4 the caves and the ore, version
 /// 5 narrows the caves' mouths, version 6 gathers the caves into regions under a roof, opens them
@@ -120,8 +120,11 @@ use underground::{
 /// them in place of the passages, keeps decorations off cliffs' edges and mixes souls into the
 /// ore; version 8 gives the decorations' glass and glow and the dungeons' cells the no-item bit,
 /// and the dungeons' colour cells kind 23 ([`crate::columns::marked_cell`]); version 9 gives the
-/// water under the sea's top cell [`DEEP_WATER`]; version 10 opens a dungeon's spot tags' cells.
-pub const ADVENTURE_VERSION: u32 = 10;
+/// water under the sea's top cell [`DEEP_WATER`]; version 10 opens a dungeon's spot tags' cells;
+/// version 11 writes a dungeon's traps with their block entities and its cells' fourth byte,
+/// version 12 its decorations and plants with theirs, version 13 leaves out its anchors of kinds
+/// 66, 72 and 82 again.
+pub const ADVENTURE_VERSION: u32 = 13;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;
@@ -2261,8 +2264,9 @@ impl AdventureGround {
                 }
             }
         }
-        // The dungeons' cells over all of it.
+        // The dungeons' cells over all of it, and the records they carry (no two dungeons meet).
         let mut built: PointMap<(usize, usize, i32), Cell> = PointMap::default();
+        let mut carried = Vec::new();
         for dungeon in self.dungeons_by_column(origin).iter() {
             let cells = self.dungeon_cells(dungeon);
             for x in 0..edge {
@@ -2273,6 +2277,8 @@ impl AdventureGround {
                         let air = if y <= floor { CAVE_AIR } else { AIR_CELL };
                         built.entry((x, z, y)).or_insert(cell.unwrap_or(air));
                     }
+                    let records = cells.records(wx, wz).iter();
+                    carried.extend(records.map(|(y, body)| ((x, z, *y), body.clone())));
                 }
             }
         }
@@ -2299,10 +2305,9 @@ impl AdventureGround {
                 };
                 held.copied().unwrap_or_else(|| profile.cell(y))
             })?;
-        // A block entity on every plant a decoration or ore left, by chunk, in the order of their
-        // cells.
-        let mut records: std::collections::BTreeMap<usize, Vec<(i32, i32, i32)>> =
-            std::collections::BTreeMap::new();
+        // A block entity on every plant a decoration, ore or dungeon left and on every dungeon cell
+        // that carries one.
+        let mut plants = Vec::new();
         for x in 0..edge {
             for z in 0..edge {
                 let profile = &profiles[x * edge + z];
@@ -2314,29 +2319,10 @@ impl AdventureGround {
                 {
                     continue;
                 }
-                // Within the column: the conversions are exact.
-                let k = (y / COLUMN_EDGE) as usize;
-                records
-                    .entry(k)
-                    .or_default()
-                    .push((y % COLUMN_EDGE, z as i32, x as i32));
+                plants.push(((x, z, y), PLANT_BODY.to_vec()));
             }
         }
-        for (k, mut cells) in records {
-            cells.sort_unstable();
-            let block_entities = cells
-                .into_iter()
-                .map(|(y, z, x)| trove_content::kiwi::BlockEntityRecord {
-                    pos: [x, y, z],
-                    body: PLANT_BODY.to_vec(),
-                })
-                .collect();
-            let records = trove_content::kiwi::ChunkRecords {
-                block_entities,
-                entities: Vec::new(),
-            };
-            column.set_records(k, &records)?;
-        }
+        column.set_block_entities(plants.into_iter().chain(carried))?;
         Ok(column)
     }
 
