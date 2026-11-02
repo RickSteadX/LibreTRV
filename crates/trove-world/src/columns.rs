@@ -1116,6 +1116,14 @@ impl Beyond {
         }
     }
 
+    /// A run's rooms on their pads, when the ground is that.
+    pub fn pads(&self) -> Option<&Arc<Pads>> {
+        match self {
+            Self::Pads(pads) => Some(pads),
+            Self::Flat(_) | Self::Generated(_) | Self::Adventure(_) => None,
+        }
+    }
+
     /// Whether every origin beyond the set's columns is generated, not the flat column.
     pub fn is_generated(&self) -> bool {
         !matches!(self, Self::Flat(_))

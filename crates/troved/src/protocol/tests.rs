@@ -2114,6 +2114,14 @@ fn a_dungeons_props_spawn_in_the_official_form() {
         parse_object_spawn(&chest).unwrap().asset_path.as_deref(),
         Some("gameplay/chest_quest_standard_small")
     );
+    // A Shadow Tower room's chest: its health, and no tags.
+    let shadow = data.prop_prefab(Prop::ShadowChest);
+    let shadow = round_trip(&prop_spawn(90_003, shadow, Prop::ShadowChest, at, 3));
+    let field = shadow.fields.iter().find(|field| field.num == 1);
+    let field = field.and_then(|field| field.value.as_bytes()).unwrap();
+    let view = UpdateView::parse(field).unwrap();
+    assert!(view.component(0xD4).is_none());
+    assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
 }
 
 #[test]

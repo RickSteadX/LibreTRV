@@ -1269,6 +1269,7 @@ pub fn health_update(entity: u64, health: f64) -> RawMessage {
 /// effect troved leaves out). The chest's prefab holds a current health of -1, so a chest spawned
 /// without one is dead to the client, which does not draw it (FACT, its 0x02 field 22; OBSERVED
 /// on rig 2, 2026-10-27).
+/// A Shadow Tower room's chest carries no tags.
 ///
 /// # Panics
 ///
@@ -1293,6 +1294,8 @@ pub fn prop_spawn(
         tags.set(1, Val::List(vec![Val::Str(biome.name().to_owned())]))
             .expect("the tags");
         run.push(&tags);
+    }
+    if prop.is_chest() {
         let mut health_body = Body::new(wires::HEALTH).expect(IN_SCHEMA);
         health_body
             .set(22, Val::F64(f64::from(health)))

@@ -2864,7 +2864,8 @@ impl WorldHost {
     /// is drained, in session order ([`WorldHost::drain_inbox`]), then trove-world's tick
     /// ([`Registry::tick`]) moves the mobs, lands their swings, takes the dead away, heals hurt
     /// players, runs the abilities, effects and bullets of the engine, which never become
-    /// [`Strike`]s, and regrows worn blocks. Its events go out as the encode table says
+    /// [`Strike`]s, and regrows worn blocks; the run's rooms it cleared open their next portals
+    /// ([`Registry::open_next_portals`]). Its events go out as the encode table says
     /// ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a lost stop
     /// would leave it walking on in that client), the positions on the way may be. A block a
     /// bullet or a blast wore out goes after them ([`WorldHost::route_engine`]). Last, what waits
@@ -2877,7 +2878,8 @@ impl WorldHost {
         for session in sessions {
             self.drain_inbox(store, session);
         }
-        let events = self.registry.tick(now);
+        let mut events = self.registry.tick(now);
+        events.extend(self.registry.open_next_portals(store));
         self.route_engine(store, events, now);
         for member in self.members.values_mut() {
             let pushed = member.world.flush();

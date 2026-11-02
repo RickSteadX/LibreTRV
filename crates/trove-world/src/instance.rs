@@ -520,6 +520,12 @@ fn ground_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::AdventureGr
         .and_then(|set| set.adventure_ground())
 }
 
+/// The run's rooms on their pads `generator`'s terrain is made of, if it is.
+fn pads_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::pads::Pads>> {
+    let set = generator.columns().and_then(ColumnTerrain::set);
+    set.and_then(|set| set.beyond().pads())
+}
+
 impl Instance {
     /// The world with its terrain settings recorded as the generator's (`profile_id`), when they
     /// differ from those stored. A change of the generator (a new ground version, other dungeon
@@ -2041,9 +2047,15 @@ impl Instance {
         ground_of(&*self.generator).cloned()
     }
 
-    /// The dungeons' part of the tick ([`crate::dungeon_runs`]): those players come near wake,
-    /// those whose boss died are cleared, those nobody is near sleep. Every player present is
-    /// told what appears and goes.
+    /// The run's rooms on their pads the world's terrain is made of, if it is.
+    #[must_use]
+    pub fn pads(&self) -> Option<&Arc<crate::pads::Pads>> {
+        pads_of(&*self.generator)
+    }
+
+    /// The dungeons' part of the tick ([`crate::dungeon_runs`]): those players come near wake, an
+    /// adventure ground's or a run's rooms, those won are cleared, those nobody is near sleep.
+    /// Every player present is told what appears and goes.
     fn tick_dungeons(&mut self, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().dungeons;
         let mut events = self.activate_due(now);
@@ -2052,10 +2064,12 @@ impl Instance {
             return events;
         }
         self.runs.next_check = Some(now + tuning.check);
-        let Some(ground) = self.adventure_ground() else {
+        let ground = self.adventure_ground();
+        let pads = self.pads().cloned();
+        if ground.is_none() && pads.is_none() {
             self.runs.fallen.clear();
             return events;
-        };
+        }
         let near: Vec<[f32; 3]> = self
             .sim
             .players
@@ -2067,9 +2081,20 @@ impl Instance {
         for at in &near {
             #[allow(clippy::cast_possible_truncation)]
             let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
-            for dungeon in ground.dungeons_covering(x, z, tuning.wake_reach) {
+            let reach = tuning.wake_reach;
+            let dungeons = ground
+                .iter()
+                .flat_map(|ground| ground.dungeons_covering(x, z, reach));
+            let mut covering: Vec<_> = dungeons.map(|dungeon| (dungeon, None)).collect();
+            // A run's rooms, not the lobby's.
+            if let Some(pads) = &pads {
+                let rooms = pads.rooms().iter().take(pads.runs().len()).enumerate();
+                let rooms = rooms.filter(|(_, room)| room.covers(x, z, reach));
+                covering.extend(rooms.map(|(pad, room)| (Arc::clone(room), Some(pad))));
+            }
+            for (dungeon, room) in covering {
                 if !self.runs.runs.contains_key(&dungeon.origin) {
-                    events.extend(self.wake(&ground, dungeon, now));
+                    events.extend(self.wake(ground.as_deref(), dungeon, room, now));
                 }
             }
         }
@@ -2106,25 +2131,47 @@ impl Instance {
         events
     }
 
-    /// Wakes `dungeon`: its boss (unless it was cleared), elites and mobs come into being.
+    /// Wakes `dungeon`, of the adventure ground `ground` or the run's room `room`: its boss
+    /// (unless it was cleared), elites and mobs come into being. A run's room wakes with its mobs
+    /// alone, at its enemy spots in turn, none once it was cleared (Shadow Tower step T4).
     fn wake(
         &mut self,
-        ground: &crate::AdventureGround,
+        ground: Option<&crate::AdventureGround>,
         dungeon: Arc<crate::dungeons::PlacedDungeon>,
+        room: Option<usize>,
         now: Instant,
     ) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, Run, RunProp, stand};
         use crate::mobs::MobRank;
         let origin = dungeon.origin;
-        let biome = ground
-            .zone_at(origin[0], origin[2])
-            .map_or(crate::worlds::Biome::Highlands, |zone| {
-                ground.recipe().zones[zone].biome
-            });
-        let level = ground.world().tier.get();
+        let pads = self.pads().cloned();
+        let cells = match (room, ground) {
+            (Some(room), _) => pads.as_ref().and_then(|pads| pads.cells(room)).cloned(),
+            (None, Some(ground)) => Some(ground.dungeon_cells(&dungeon)),
+            (None, None) => None,
+        };
+        let Some(cells) = cells else {
+            return Vec::new();
+        };
+        let zone = ground.and_then(|ground| Some((ground, ground.zone_at(origin[0], origin[2])?)));
+        let biome = zone.map_or(crate::worlds::Biome::Highlands, |(ground, zone)| {
+            ground.recipe().zones[zone].biome
+        });
+        let mut level = ground.map_or(0, |ground| ground.world().tier.get());
         let kinds = self.content.data.biome(biome);
-        let roster = Roster::of(&dungeon, &self.content.data.tuning().dungeons);
+        let mut roster = Roster::of(&dungeon, &self.content.data.tuning().dungeons);
         let cleared = self.runs.cleared.contains(&origin);
+        let (mut enemies, mut chest) = (vec![kinds.dungeon_mob], Prop::Chest(biome));
+        if let Some(run) = room.and_then(|room| pads.as_ref()?.runs().get(room)) {
+            let data = &self.content.data;
+            let kinds = run.mobs.iter().filter_map(|mob| data.by_prefab(mob));
+            enemies = kinds.collect();
+            (roster.boss, roster.elites, level) = (None, Vec::new(), run.level);
+            if cleared {
+                roster.enemies.clear();
+            }
+            chest = Prop::ShadowChest;
+        }
         let mut wanted: Vec<(MobSeed, [i32; 3], bool)> = Vec::new();
         if let Some(at) = roster.boss.filter(|_| !cleared) {
             wanted.push((
@@ -2141,17 +2188,15 @@ impl Instance {
                 false,
             ));
         }
-        for &at in &roster.enemies {
+        for (&at, &kind) in roster.enemies.iter().zip(enemies.iter().cycle()) {
             wanted.push((
-                self.content
-                    .mob_seed(kinds.dungeon_mob, level, MobRank::Normal),
+                self.content.mob_seed(kind, level, MobRank::Normal),
                 at,
                 false,
             ));
         }
         let max = self.content.data.tuning().world.max_mobs;
-        let room = max.saturating_sub(self.mob_count());
-        wanted.truncate(room);
+        wanted.truncate(max.saturating_sub(self.mob_count()));
         let mut boss = None;
         let mut mobs = Vec::new();
         let mut born = Vec::new();
@@ -2180,7 +2225,6 @@ impl Instance {
                 shown.extend(self.prop_shown(id));
             }
         }
-        let cells = ground.dungeon_cells(&dungeon);
         let traps = cells
             .traps()
             .iter()
@@ -2191,7 +2235,8 @@ impl Instance {
             origin,
             Run {
                 dungeon,
-                biome,
+                chest,
+                room,
                 boss,
                 mobs,
                 traps,
@@ -2212,15 +2257,16 @@ impl Instance {
     }
 
     /// Where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]): for a
-    /// completion portal the start of its dungeon, for a teleporter its partner; the portal
-    /// `named` within tuning.yaml's `dungeons.portal_reach`, or without one the nearest within that
-    /// reach; `None` when there is none.
+    /// completion portal the start of its dungeon, for a teleporter its partner, for a run's
+    /// room's open next portal the next room's start; the portal `named` within tuning.yaml's
+    /// `dungeons.portal_reach`, or without one the nearest within that reach; `None` when there
+    /// is none.
     pub(crate) fn portal_use(
         &self,
         session: SessionId,
         named: Option<EntityId>,
     ) -> Option<[f32; 3]> {
-        use crate::dungeon_runs::{Prop, start_of};
+        use crate::dungeon_runs::{Prop, stand};
         let reach = self.content.data.tuning().dungeons.portal_reach;
         let player = self.sim.players.get(&session)?;
         if player.death.is_some() {
@@ -2234,17 +2280,43 @@ impl Instance {
             }
             None => self.props_by_run(),
         };
-        props
+        let props = props
             .into_iter()
             .filter(|(_, prop)| matches!(prop.prop, Prop::Completion | Prop::Teleporter))
             .filter_map(|(id, prop)| Some((self.sim.ents.place.get(&id)?.at, prop)))
-            .map(|(position, prop)| (crate::mobs::distance(at, position), position, prop))
-            .filter(|(away, _, _)| *away <= reach)
+            .filter_map(|(position, prop)| match prop.prop {
+                Prop::Teleporter => Some((position, prop.partner.unwrap_or(position))),
+                _ => Some((position, self.start_of_run(self.runs.runs.get(&prop.run)?))),
+            });
+        // A run's room's next portal once open, to the next room's start.
+        let runs = self.pads().map_or(&[][..], |pads| pads.runs());
+        let pairs = runs.iter().zip(runs.iter().skip(1));
+        let next = pairs.filter_map(|(run, after)| {
+            let (closed, open) = run.next.as_ref()?;
+            let portal = self.object_at(closed.cell)?;
+            let named = named.is_none_or(|named| portal.entity == Some(named));
+            (portal.path == *open && named).then(|| (stand(closed.cell.to_array()), after.start))
+        });
+        props
+            .chain(next)
+            .map(|(position, to)| (crate::mobs::distance(at, position), to))
+            .filter(|(away, _)| *away <= reach)
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .and_then(|(_, position, prop)| match prop.prop {
-                Prop::Teleporter => Some(prop.partner.unwrap_or(position)),
-                _ => Some(start_of(&self.runs.runs.get(&prop.run)?.dungeon)),
-            })
+            .map(|(_, to)| to)
+    }
+
+    /// Where `run`'s dungeon starts: a run's room's start ([`crate::pads::RoomRun::start`]), else
+    /// [`start_of`].
+    fn start_of_run(&self, run: &crate::dungeon_runs::Run) -> [f32; 3] {
+        let room = run.room.and_then(|room| self.pads()?.runs().get(room));
+        let start = || crate::dungeon_runs::start_of(&run.dungeon);
+        room.map_or_else(start, |room| room.start)
+    }
+
+    /// The next portals of the run's rooms cleared since the last call, closed, each with the
+    /// prefab it opens to ([`crate::Registry::open_next_portals`]).
+    pub(crate) fn take_opened(&mut self) -> Vec<(ObjectSpec, String)> {
+        std::mem::take(&mut self.runs.opened)
     }
 
     /// The spawner's part of the tick ([`crate::spawner`]): the residents killed are gone for
@@ -2458,7 +2530,7 @@ impl Instance {
     fn spawn_prop(&mut self, id: EntityId, prop: crate::dungeon_runs::RunProp, at: [f32; 3]) {
         let data = &self.content.data;
         let prefab = self.content.prefabs.get(data.prop_prefab(prop.prop));
-        let chest = matches!(prop.prop, crate::dungeon_runs::Prop::Chest(_));
+        let chest = prop.prop.is_chest();
         let per_hit = chest.then(|| f64::from(data.chest_per_hit()));
         let birth = crate::entities::Birth::Prop {
             prefab,
@@ -2504,34 +2576,44 @@ impl Instance {
             .collect()
     }
 
-    /// Clears the woken dungeon at `origin` when its boss died: its chest where the boss fell,
-    /// its completion portals, its traps off ([`Instance::clear_traps`]).
+    /// Clears the woken dungeon at `origin` when its boss died, or a run's room once every mob it
+    /// woke with is gone (ours, until its totems): its chest where the boss fell or at the room's
+    /// boss spot, its completion portals, its traps off ([`Instance::clear_traps`]), and the room's
+    /// next portal to open.
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, RunProp, stand};
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
         };
-        let Some(boss) = run.boss else {
-            return Vec::new();
-        };
-        let fell = match self.sim.ents.brain.get(&boss) {
-            Some(_) if !self.sim.ents.dead(boss) => return Vec::new(),
-            Some(mind) => mind.ai.position(now),
-            // Gone since its death, or taken away by an admin (then no chest).
-            None => match self.runs.fallen.iter().find(|(mob, _)| *mob == boss) {
-                Some(&(_, at)) => at,
+        let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
+        let alive =
+            |mob: &EntityId| self.sim.ents.brain.contains_key(mob) && !self.sim.ents.dead(*mob);
+        let (fell, next) = match run.room {
+            // Once, and not for a room that woke with no mob (a Pinnacle, until T7).
+            Some(_) if self.runs.cleared.contains(&origin) || run.mobs.is_empty() => {
+                return Vec::new();
+            }
+            Some(_) if run.mobs.iter().any(alive) => return Vec::new(),
+            Some(room) => {
+                let pads = self.pads();
+                let next = pads.and_then(|pads| pads.runs().get(room)?.next.clone());
+                let start = self.start_of_run(run);
+                (roster.boss.map_or(start, stand), next)
+            }
+            None => match self.boss_fell(run.boss, now) {
+                Some(fell) => (fell, None),
                 None => return Vec::new(),
             },
         };
-        let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
         let traps = run.traps.clone();
-        let mut props = vec![(Prop::Chest(run.biome), fell)];
+        let mut props = vec![(run.chest, fell)];
         if roster.completions.is_empty() {
             props.push((Prop::Completion, [fell[0] + 3.0, fell[1], fell[2]]));
         }
         let completions = roster.completions.iter();
         props.extend(completions.map(|&at| (Prop::Completion, stand(at))));
         self.runs.cleared.insert(origin);
+        self.runs.opened.extend(next);
         let mut events = Vec::new();
         for (prop, at) in props {
             let id = self.sim.ids.next();
@@ -2552,6 +2634,21 @@ impl Instance {
             debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon was cleared");
         }
         events
+    }
+
+    /// Where the boss `boss` fell, once it died: `None` while it lives, and for one taken away by
+    /// an admin.
+    fn boss_fell(&self, boss: Option<EntityId>, now: Instant) -> Option<[f32; 3]> {
+        let boss = boss?;
+        match self.sim.ents.brain.get(&boss) {
+            Some(_) if !self.sim.ents.dead(boss) => None,
+            Some(mind) => Some(mind.ai.position(now)),
+            // Gone since its death, or taken away by an admin (then no chest).
+            None => {
+                let fallen = self.runs.fallen.iter().find(|(mob, _)| *mob == boss);
+                fallen.map(|&(_, at)| at)
+            }
+        }
     }
 
     /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props go.
@@ -2965,16 +3062,20 @@ impl Instance {
         told
     }
 
-    /// The respawn of `session`'s dead player (crate::combat): it lives again at the world's spawn
-    /// with its most health, and every player present is told; then the effects of the items it
-    /// wears go on again at `now` (`Instance::put_on_worn`), since its death ended them. Refused
-    /// while it lives or before its respawn is allowed.
+    /// The respawn of `session`'s dead player (crate::combat): it lives again at the world's spawn,
+    /// in a run's world at the start of the room it died in, with its most health, and every
+    /// player present is told; then the effects of the items it wears go on again at `now`
+    /// (`Instance::put_on_worn`), since its death ended them. Refused while it lives or before its
+    /// respawn is allowed.
     pub(crate) fn respawn(
         &mut self,
         session: SessionId,
         now: Instant,
     ) -> Result<Vec<Outgoing>, RespawnRefusal> {
-        let spawn = self.spawn();
+        let player = self.sim.players.get(&session);
+        let room = player.and_then(|player| self.pads()?.run_at(player.position.x));
+        let start = room.map(|room| room.start);
+        let spawn = start.map_or_else(|| self.spawn(), |[x, y, z]| Position::new(x, y, z));
         let sim = &mut self.sim;
         let player = sim
             .players

@@ -4,11 +4,12 @@
 //! A player touches a cell of a touch row when its box, grown by [`TOUCH_SKIN`], meets the cell's
 //! own box ([`block_kinds::touch_box`]), looked at each of its moves and at the tick (FACT,
 //! component 0x26: `FUN_1408f7070` at each update, the cells still met again every second by
-//! `FUN_1408f6da0`). Only a living player in an adventure world touches (ours; a mob neither, as
-//! the exe's spikes skip anything with a brain). A hit row's cell hurts it by its share of its
-//! most health (`Sim::spiked`), at most once a `repeat` whatever it touches, and again
-//! each `repeat` while it touches one, the largest share of those it meets (ours: the client's hit
-//! window is UNKNOWN; OBSERVED two hits 0.98 s apart while crossing a spike field for 1.2 s). No
+//! `FUN_1408f6da0`). Only a living player in an adventure world or a Shadow Tower run's touches
+//! (ours; a mob neither, as the exe's spikes skip anything with a brain). A hit row's cell hurts
+//! it by its share of its most health (`Sim::spiked`), at most once a `repeat` whatever it
+//! touches, and again each `repeat` while it touches one, the largest share of those it meets
+//! (ours: the client's hit window is UNKNOWN; OBSERVED two hits 0.98 s apart while crossing a
+//! spike field for 1.2 s). No
 //! bounce is sent: the player's own client works it out (INFERRED, the exe's code path). A vanish
 //! row's cell of the ground goes to air `after` its first touch, from any side, keeping its value
 //! (OBSERVED; FACT that the client runs nothing for it); each cell on its own (ours, U2), and one a
@@ -131,7 +132,8 @@ impl Instance {
             return Vec::new();
         };
         let (entity, feet) = (player.entity, player.position.to_array());
-        let touches = player.in_play() && self.kind() == WorldKind::Adventure;
+        let kind = self.kind();
+        let touches = player.in_play() && matches!(kind, WorldKind::Adventure | WorldKind::Run);
         let (hurt, vanish) = if touches {
             self.touches(entity, feet)
         } else {

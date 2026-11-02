@@ -421,7 +421,7 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
     let content = trove_world::WorldContent::from_install(&install, "en").expect("its content");
     let kinds = &content.mob_kinds;
     let bodies: Vec<_> = kinds.values().filter_map(|kind| kind.body).collect();
-    assert_eq!((bodies.len(), kinds.len()), (41, 41));
+    assert_eq!((bodies.len(), kinds.len()), (53, 53));
     assert!(
         bodies
             .iter()

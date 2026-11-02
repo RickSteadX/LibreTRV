@@ -512,9 +512,10 @@ mod tests {
             Instant::now()
         });
         let left = leave.await.unwrap();
+        // Checked at once: troved's own check, waiting out the lobby's making, would count later.
+        end_idle_runs(&shared, move || left).await;
         // An empty lobby is no run: it stays however long it is empty.
         serve_lobby(&shared).await.unwrap();
-        end_idle_runs(&shared, move || left).await;
         end_idle_runs(&shared, move || left + linger - Duration::from_secs(1)).await;
         assert!(served(&shared, world).is_some());
         end_idle_runs(&shared, move || left + linger + Duration::from_secs(1)).await;

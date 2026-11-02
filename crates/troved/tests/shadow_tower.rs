@@ -3,8 +3,10 @@
 //! refuses one below it; the Loot key at a Normal floor portal takes the floor's Normal flux once
 //! from a player who holds twice that and opens floor 1, of its zone level, whose first room it
 //! lands in; a second player at another Normal portal joins that run free; a third, holding the
-//! Normal flux but not the Hard, is refused at the Hard portal. The kits, the floor sets, the flux,
-//! the party window and the power rank's mastery are made up.
+//! Normal flux but not the Hard, is refused at the Hard portal. In the first room the opener is
+//! shown its next portal closed; once the room's mobs are gone the closed one goes and the open
+//! one comes, and the Loot key there teleports the opener on (step T4). The kits, the floor sets,
+//! the flux, the party window and the power rank's mastery are made up.
 
 mod support;
 
@@ -44,16 +46,22 @@ const FLUX: i64 = 50;
 const LEVEL: i64 = 7;
 
 /// The built-in tower data's tower of one made-up room, with a party window of 10 minutes: a
-/// 9 × 9 floor, its plug at a corner, a mini boss and a boss, and beside its start two Normal
-/// portals and a Hard one; the floor sets' Normal flux is [`FLUX`] and their Normal level
-/// [`LEVEL`], the Hard's and Ultra's above.
+/// 9 × 9 floor, its plug at a corner, a mob, a mini boss and a boss, beside its start two Normal
+/// portals and a Hard one, and its next portal; the floor sets' Normal flux is [`FLUX`] and their
+/// Normal level [`LEVEL`], the Hard's and Ultra's above.
 fn tower() -> Arc<Tower> {
     let data = TowerData {
         party_window: 600,
         ..TowerData::builtin().clone()
     };
     let [normal, hard, _] = &data.portals;
-    let objects = [(normal, [3, 1, 0]), (normal, [0, 1, 3]), (hard, [2, 1, 2])];
+    let next = &data.next.open;
+    let objects = [
+        (normal, [3, 1, 0]),
+        (normal, [0, 1, 3]),
+        (hard, [2, 1, 2]),
+        (next, [6, 1, 6]),
+    ];
     let objects = objects.map(|(prefab, pos)| PieceObject {
         pos,
         prefab: prefab.clone(),
@@ -84,7 +92,11 @@ fn tower() -> Arc<Tower> {
         path,
         plug: joint(0, [0, 0, 0]),
         sockets: Vec::new(),
-        tags: vec![joint(3, [2, 1, 6]), joint(4, [4, 1, 6])],
+        tags: vec![
+            joint(1, [6, 1, 2]),
+            joint(3, [2, 1, 6]),
+            joint(4, [4, 1, 6]),
+        ],
         bounds: BoundingBox {
             min: [0, 0, 0],
             max: [8, 1, 8],
@@ -224,6 +236,7 @@ async fn a_lobby_portal_opens_a_run_for_its_flux_and_a_second_player_joins_it() 
     let harness = Harness::start_with(Options {
         world_content: Some(content()),
         tower: Some(tower()),
+        mobs: Some(Arc::new(troved::world::content::MobCatalog::synthetic())),
         adventure_stream: Some(troved::MapStreamSettings { radius: 32 }),
         ..Options::default()
     })
@@ -296,6 +309,26 @@ async fn a_lobby_portal_opens_a_run_for_its_flux_and_a_second_player_joins_it() 
         .filter(|slot| slot.prefab.as_ref() == Some(&data.flux));
     let flux: u32 = flux.map(|slot| slot.count).sum();
     assert_eq!(i64::from(flux), FLUX, "one run's flux is gone");
+
+    // Its next portal stands closed until its mob, woken, is gone, then open, leading on.
+    let closed = shown(first, &data.next.closed, 1).await;
+    shown(first, "npc/", 1).await;
+    let despawn = Request::MobDespawn(trove_admin::AccountParams {
+        account: AccountRef::Id(trove_admin::AccountId(*opener)),
+    });
+    admin.call(&despawn).await.unwrap();
+    let gone = |event: &Event| match event {
+        Event::EntityLeft { entity_id, .. } => i64::try_from(*entity_id) == Ok(closed),
+        _ => false,
+    };
+    first.wait_for_event(CHANGE, gone).await.unwrap();
+    let open = shown(first, &data.next.open, 1).await;
+    loot(first, open).await;
+    let teleport = |event: &Event| match event {
+        Event::NetEvent { name, .. } => name.as_deref() == Some("TeleportTo"),
+        _ => false,
+    };
+    first.wait_for_event(CHANGE, teleport).await.unwrap();
 
     // A second player at the other Normal portal joins that run, free.
     loot(second, normal_second).await;

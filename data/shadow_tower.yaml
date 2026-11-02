@@ -12,6 +12,12 @@ lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the owner's l
 # FACT: the floor portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the owner's lobby places 5 of each.
 portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeable/portal/shadowtower_battlefloors_hard_interactive,
           placeable/portal/shadowtower_battlefloors_ultra_interactive]
+# FACT: "Venture deeper" to the next room, closed and open; OBSERVED: every dungeon kit places the open one.
+next: {closed: placeable/portal/arena_shadow_tower_next_closed_interactive, open: placeable/portal/arena_shadow_tower_next_interactive}
+left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeon Reset Switch, of the later tower (WEB S69)
+# OBSERVED: these kits have no exit spot (tag 11) and stand their next portal in sa_market, past the boss; their
+# sa_spawn holds a teleporter end (tag 7) and nothing else. Ours, from its name: the room starts there.
+starts: {shadowdungeon_titan: sa_spawn, shadowdungeon_lightdarkness: sa_spawn}
 # OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool.
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
        shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,

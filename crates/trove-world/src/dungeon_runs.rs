@@ -34,6 +34,11 @@
 //!   dungeon's start ([`start_of`]).
 //! - When no living player has been within `wake_reach` of it for `sleep_after`, it sleeps:
 //!   its mobs and props go.
+//! - A Shadow Tower room ([`crate::pads::RoomRun`], step T4) wakes without a boss or elites, its
+//!   enemy spots taking its floor type's mobs at its floor's level, and is cleared once every mob
+//!   it woke with is gone (ours, until its totems): a shadow chest ([`Prop::ShadowChest`]) at its
+//!   boss spot, its completion portals and its next portal opened. Its completion portals take a
+//!   player to its start, and its open next portal to the next room's.
 //!
 //! The dungeons are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`).
 
@@ -61,6 +66,16 @@ pub enum Prop {
     Completion,
     /// One end of a teleporter pair.
     Teleporter,
+    /// A Shadow Tower room's chest.
+    ShadowChest,
+}
+
+impl Prop {
+    /// Whether it is a chest, which hits break.
+    #[must_use]
+    pub const fn is_chest(self) -> bool {
+        matches!(self, Self::Chest(_) | Self::ShadowChest)
+    }
 }
 
 /// Where a dungeon starts, which its completion portals take a player to (module docs): its exit
@@ -143,7 +158,10 @@ impl Roster {
 #[derive(Debug, Clone)]
 pub(crate) struct Run {
     pub(crate) dungeon: Arc<PlacedDungeon>,
-    pub(crate) biome: Biome,
+    /// The chest its clear leaves.
+    pub(crate) chest: Prop,
+    /// A run's room: its pad ([`crate::pads::Pads::runs`]).
+    pub(crate) room: Option<usize>,
     /// Its boss while it lives.
     pub(crate) boss: Option<EntityId>,
     /// Its mobs, the boss among them.
@@ -183,6 +201,9 @@ pub(crate) struct Runs {
     pub(crate) epoch: Option<Instant>,
     /// The vanishing cells a player touched, and when each goes ([`crate::traps`]).
     pub(crate) vanishing: BTreeMap<BlockPos, Instant>,
+    /// The next portals of the rooms cleared, closed, and what they open to
+    /// ([`crate::Registry::open_next_portals`]).
+    pub(crate) opened: Vec<(crate::objects::ObjectSpec, String)>,
 }
 
 /// The centre of the block cell `at`, on its floor: where a mob or prop of a spot stands.

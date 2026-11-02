@@ -71,3 +71,16 @@ roster:
   - {name: trog, prefab: npc/trog_ape}                         # ours
   - {name: jade_beetle, prefab: npc/beetle_jade}               # ours
   - {name: viking_skeleton, prefab: npc/biped_skeleton_viking} # ours
+  # The Shadow Tower's floor types' mobs (shadow_tower.yaml): WIKI names, INFERRED prefabs.
+  - {name: shadow_drone, prefab: npc/biped_shadow}
+  - {name: shadow_spider, prefab: npc/spider_shadow}
+  - {name: shadow_boot, prefab: npc/boot_shadow}
+  - {name: shadow_crab, prefab: npc/crab_shadow_shadowtower}
+  - {name: shadow_king_crab, prefab: npc/crab_shadowking_shadowtower}
+  - {name: shadowshroom_knight, prefab: npc/biped_shadowshroom_knight_shadowtower}
+  - {name: shadowshroom_wizard, prefab: npc/biped_shadowshroom_wizard_shadowtower}
+  - {name: shadowshroom_rogue, prefab: npc/biped_shadowshroom_rogue_shadowtower}
+  - {name: shadow_spectre, prefab: npc/wraith_shadow}
+  - {name: stingshot, prefab: npc/bee_shadowshoot}
+  - {name: shocksting, prefab: npc/bee_shadow}
+  - {name: shadow_bat, prefab: npc/bat_shadow}

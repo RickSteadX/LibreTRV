@@ -2,7 +2,9 @@
 //! everywhere else. Room `i`'s root plug stands on pad `i`, in a row along x; a pad is a dungeon's
 //! box ([`Bounds::of`], FACT) rounded up to whole map columns, so no two rooms share a column, its
 //! plug as high above `y` 0 as the box reaches below it, so the whole box lies in the world's
-//! cells. A room's cells are its placed dungeon's ([`PlacedDungeon::cells`]). The pads are ours.
+//! cells. A room's cells are its placed dungeon's ([`PlacedDungeon::cells`]), and the world places
+//! its objects ([`PlacedDungeon::objects`]). The pads are ours. A Shadow Tower run's rooms come
+//! with how each runs ([`RoomRun`], step T4).
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,9 +14,11 @@ use trove_content::kiwi::Cell;
 use trove_store::Aabb;
 
 use crate::columns::{AIR_CELL, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ShellTemplate};
-use crate::dungeon_runs::start_of;
-use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, PlacedDungeon};
+use crate::dungeon_runs::{stand, start_of};
+use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, PlacedDungeon, Spot};
 use crate::error::WorldError;
+use crate::objects::ObjectSpec;
+use crate::tower::{Next, TowerData};
 
 /// A pad's width along x and z: a dungeon's box, rounded up to whole map columns.
 pub const PAD: i32 = {
@@ -22,10 +26,29 @@ pub const PAD: i32 = {
     (max[0] - min[0] + COLUMN_EDGE) / COLUMN_EDGE * COLUMN_EDGE
 };
 
+/// How a Shadow Tower run's room runs ([`crate::dungeon_runs`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoomRun {
+    /// Where its players arrive and respawn, and where its completion portals take them: beside
+    /// the teleporter end of the piece shadow_tower.yaml's `starts` names for its kit, else its
+    /// exit spot (tag 11), else beside its next portal, else as [`start_of`] (OBSERVED: of the
+    /// owner's 20 kits, 5 have no tag 11 and their cell above the root's plug lies in a wall or
+    /// over no floor; three stand their next portal in the part they start in, two past the boss).
+    pub start: [f32; 3],
+    /// The prefabs of the mobs its enemy spots take, in turn.
+    pub mobs: Vec<String>,
+    /// Its floor's zone level.
+    pub level: u8,
+    /// Its next portal as it stands, closed, and the prefab it opens to at the room's clear.
+    pub next: Option<(ObjectSpec, String)>,
+}
+
 /// A run's rooms on their pads.
 pub struct Pads {
     rooms: Vec<Arc<PlacedDungeon>>,
-    cells: Vec<DungeonCells>,
+    cells: Vec<Arc<DungeonCells>>,
+    objects: Vec<Vec<ObjectSpec>>,
+    runs: Vec<RoomRun>,
 }
 
 impl fmt::Debug for Pads {
@@ -48,12 +71,13 @@ impl Pads {
         source: &dyn PieceSource,
     ) -> Result<Self, WorldError> {
         let Bounds { min, .. } = Bounds::of(KitKind::Dungeon);
-        let (mut placed, mut cells) = (Vec::new(), Vec::new());
+        let (mut placed, mut cells, mut objects) = (Vec::new(), Vec::new(), Vec::new());
         for (pad, (kit, layout)) in rooms.into_iter().enumerate() {
             let x = i32::try_from(pad).ok().and_then(|pad| pad.checked_mul(PAD));
             let x = x.ok_or_else(|| WorldError::InvalidContent("too many rooms".into()))?;
             let room = PlacedDungeon::new(kit, layout, [x - min[0], -min[1], -min[2]]);
-            cells.push(room.cells(source)?);
+            cells.push(Arc::new(room.cells(source)?));
+            objects.push(room.objects(source)?);
             placed.push(Arc::new(room));
         }
         if placed.is_empty() {
@@ -62,7 +86,46 @@ impl Pads {
         Ok(Self {
             rooms: placed,
             cells,
+            objects,
+            runs: Vec::new(),
         })
+    }
+
+    /// These rooms as a Shadow Tower run's of `tower`'s data ([`RoomRun`]), at zone level
+    /// `level`: room `i`'s enemy spots take `mobs[i]` in turn, its objects of a prefab the data
+    /// leaves out go, and its first open next portal stands as the closed one.
+    #[must_use]
+    pub fn with_runs(mut self, level: u8, mobs: Vec<Vec<String>>, tower: &TowerData) -> Self {
+        let Next { closed, open } = &tower.next;
+        let rooms = self.rooms.iter().zip(&self.cells);
+        let rooms = rooms.zip(&mut self.objects).zip(mobs);
+        let is = |object: &ObjectSpec, prefab: &str| object.path.eq_ignore_ascii_case(prefab);
+        for (((room, cells), objects), mobs) in rooms {
+            objects.retain(|object| !tower.left_out.iter().any(|out| is(object, out)));
+            let portal = objects.iter_mut().find(|object| is(object, open));
+            let next = portal.map(|portal| {
+                closed.clone_into(&mut portal.path);
+                (portal.clone(), open.clone())
+            });
+            let piece = tower.starts.get(&room.kit.name);
+            let spots = piece.map(|piece| room.spots_in(piece)).unwrap_or_default();
+            let teleporter = spots.iter().find(|(spot, _)| *spot == Spot::Teleporter);
+            let exit = room.spots().iter().any(|(spot, _)| *spot == Spot::Exit);
+            let portal = next.as_ref().map(|(portal, _)| portal.cell.to_array());
+            let start = match (teleporter, portal) {
+                (Some(&(_, at)), _) => beside(cells, objects, at),
+                (None, Some(at)) if !exit => beside(cells, objects, at),
+                _ => start_of(room),
+            };
+            let run = RoomRun {
+                start,
+                mobs,
+                level,
+                next,
+            };
+            self.runs.push(run);
+        }
+        self
     }
 
     /// The rooms, by pad.
@@ -78,10 +141,37 @@ impl Pads {
         Aabb::from_corners([0, 0, 0], [pads * PAD - 1, COLUMN_HEIGHT - 1, PAD - 1])
     }
 
-    /// Where players appear: the first room's start ([`start_of`]).
+    /// How a Shadow Tower run's rooms run, by pad; none for the lobby.
+    #[must_use]
+    pub fn runs(&self) -> &[RoomRun] {
+        &self.runs
+    }
+
+    /// The run's room whose pad holds `x`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn run_at(&self, x: f32) -> Option<&RoomRun> {
+        let pad = usize::try_from((x.floor() as i32).div_euclid(PAD)).ok()?;
+        self.runs.get(pad)
+    }
+
+    /// The cells of room `room`'s placed dungeon.
+    #[must_use]
+    pub fn cells(&self, room: usize) -> Option<&Arc<DungeonCells>> {
+        self.cells.get(room)
+    }
+
+    /// The objects the rooms place, room by room.
+    #[must_use]
+    pub fn objects(&self) -> Vec<ObjectSpec> {
+        self.objects.concat()
+    }
+
+    /// Where players appear: the first room's start ([`RoomRun::start`], else [`start_of`]).
     #[must_use]
     pub fn spawn(&self) -> [f32; 3] {
-        start_of(&self.rooms[0])
+        let run = self.runs.first();
+        run.map_or_else(|| start_of(&self.rooms[0]), |run| run.start)
     }
 
     /// The block column `spawn` stands in.
@@ -136,4 +226,24 @@ impl Pads {
         let kits = self.rooms.iter().map(|room| room.kit.name.as_str());
         format!("pads/1 rooms={}", kits.collect::<Vec<_>>().join(","))
     }
+}
+
+/// Where a player stands beside the cell `at` of a room of `cells`: the first cell beside it in x
+/// and z, else on a diagonal, with a block under it, air at its feet and head and none of
+/// `objects` (ours: an object's collision is unknown), else `at` itself.
+fn beside(cells: &DungeonCells, objects: &[ObjectSpec], at: [i32; 3]) -> [f32; 3] {
+    let [x, y, z] = at;
+    let solid = |x, y, z| matches!(cells.at(x, y, z), Some(Some(cell)) if cell.is_solid());
+    let taken = |cell: [i32; 3]| objects.iter().any(|object| object.cell.to_array() == cell);
+    let free = |&[x, z]: &[i32; 2]| {
+        solid(x, y - 1, z) && !solid(x, y, z) && !solid(x, y + 1, z) && !taken([x, y, z])
+    };
+    let axes = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    let diagonals = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+    let mut sides = axes
+        .iter()
+        .chain(&diagonals)
+        .map(|[dx, dz]| [x + dx, z + dz]);
+    let [x, z] = sides.find(free).unwrap_or([x, z]);
+    stand([x, y, z])
 }

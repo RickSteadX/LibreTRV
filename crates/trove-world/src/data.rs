@@ -481,6 +481,7 @@ struct Props {
     chest_per_hit: u8,
     completion: String,
     teleporter: String,
+    shadow_chest: String,
 }
 
 /// The data files, read and checked.
@@ -750,6 +751,13 @@ impl Data {
         self.mobs.iter().position(|mob| mob.name == name).map(MobId)
     }
 
+    /// The id of the mob whose prefab is `prefab`, exactly, the first in the roster.
+    #[must_use]
+    pub fn by_prefab(&self, prefab: &str) -> Option<MobId> {
+        let of = |mob: &Mob| mob.prefab == prefab;
+        self.mobs.iter().position(of).map(MobId)
+    }
+
     /// The mob named `name`, exactly.
     #[must_use]
     pub fn named(&self, name: &str) -> Option<&Mob> {
@@ -787,6 +795,7 @@ impl Data {
             Prop::Chest(_) => &self.props.chest,
             Prop::Completion => &self.props.completion,
             Prop::Teleporter => &self.props.teleporter,
+            Prop::ShadowChest => &self.props.shadow_chest,
         }
     }
 

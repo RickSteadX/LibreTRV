@@ -865,6 +865,20 @@ impl PlacedDungeon {
             .collect()
     }
 
+    /// Its spots in the world in its pieces named `piece`, in placing order.
+    #[must_use]
+    pub fn spots_in(&self, piece: &str) -> Vec<(Spot, [i32; 3])> {
+        let placed = self.layout.placed.iter();
+        let placed = placed.map(|placed| (placed, &self.kit.pieces[placed.piece].shape));
+        let placed = placed.filter(|(_, shape)| shape.name == piece);
+        let tags = placed.flat_map(|(placed, shape)| {
+            let tags = shape.tags.iter();
+            tags.map(|tag| (tag.number, placed.at(tag.pos)))
+        });
+        let spots = tags.filter_map(|(tag, at)| Some((Spot::of(tag)?, self.world(at))));
+        spots.collect()
+    }
+
     /// Its pieces' footprints in the world, the lowest x and z and the highest, both inclusive.
     #[must_use]
     pub fn footprints(&self) -> &[([i32; 2], [i32; 2])] {

@@ -182,11 +182,7 @@ async fn open_run(
         }
         Err(_) => return Err(protocol::WORLD_NOT_FOUND),
     };
-    let starts: Vec<[f32; 3]> = pads
-        .rooms()
-        .iter()
-        .map(|room| trove_world::dungeon_runs::start_of(room))
-        .collect();
+    let starts: Vec<[f32; 3]> = pads.runs().iter().map(|room| room.start).collect();
     info!(floor, ?difficulty, rooms = %pads.profile(), ?starts, "a Shadow Tower run planned");
     let label = format!("floor{floor}-{difficulty:?}").to_ascii_lowercase();
     Ok(travel::serve_run(shared, pads, label, zone).await?.world.id)

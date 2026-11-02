@@ -1428,8 +1428,9 @@ impl Registry {
 
     /// Makes a world for one run of `pads`, its rooms, and loads it: a [`WorldKind::Run`] named
     /// `<label>-<n>`, the lowest `n` free, audited with [`RegistryOptions::server`], the
-    /// factory's terrain and settings for it. It is never loaded again: it goes once its players
-    /// have ([`Registry::end_idle_runs`]), and troved deletes what is left of it at its next start.
+    /// factory's terrain and settings for it, the rooms' objects placed ([`Pads::objects`]). It is
+    /// never loaded again: it goes once its players have ([`Registry::end_idle_runs`]), and troved
+    /// deletes what is left of it at its next start.
     ///
     /// # Errors
     ///
@@ -1458,7 +1459,8 @@ impl Registry {
             placed: &[],
             pads: Some(&pads),
         };
-        let setup = self.factory.setup(&spec)?;
+        let mut setup = self.factory.setup(&spec)?;
+        setup.initial_objects.extend(pads.objects());
         let actor = self.options.server;
         let made = self
             .create_with(store, actor, &spec, &setup)
@@ -2456,8 +2458,12 @@ impl Registry {
         }
         let ground = instance.adventure_ground();
         let level = ground.map_or(1, |ground| ground.world().tier.get());
+        let pads = instance.pads().cloned();
         let mut events = Vec::new();
         for crate::instance::Broken { by, at, .. } in broken {
+            // A run's room's chest, at its floor's level.
+            let room = pads.as_ref().and_then(|pads| pads.run_at(at[0]));
+            let level = room.map_or(level, |room| room.level);
             let seed = self.dice.roll();
             let items = crate::drops::of_chest(&self.content, level, seed);
             if items.is_empty() {
@@ -2476,10 +2482,42 @@ impl Registry {
         events
     }
 
-    /// Where a dungeon's completion portal takes the player of `session` (the "Dungeon Exit
-    /// Portal" of [`crate::dungeon_runs`]): the portal `named`, or without one the nearest, within
-    /// tuning.yaml's `dungeons.portal_reach`; `None` when no portal is in reach (or the player is
-    /// in no world, or dead).
+    /// The next portals of the run's rooms cleared since the last call open
+    /// ([`crate::dungeon_runs`]): each closed one goes from the store and its world, and the open
+    /// one stands in its cell, the server's, shown to every player who holds its column. troved
+    /// calls it after each tick. A store that refuses is logged, the portal left closed, or gone.
+    pub fn open_next_portals(&mut self, store: &mut Store) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        for (&world, instance) in &mut self.instances {
+            for (closed, open) in instance.take_opened() {
+                let Some(id) = instance.object_at(closed.cell).map(|object| object.id) else {
+                    continue;
+                };
+                let open = NewObject {
+                    path: open,
+                    pos: closed.cell.to_array(),
+                    rotation: closed.rotation,
+                    owner: None,
+                    item: None,
+                };
+                if let Err(error) = store.objects().remove(id) {
+                    warn!(world = %world, %error, "a run's next portal stays closed");
+                    continue;
+                }
+                events.extend(instance.take_object(id).into_iter().flat_map(|(_, e)| e));
+                match store.objects().place(world, &open) {
+                    Ok(placed) => events.extend(instance.add_object(ObjectView::from(placed)).1),
+                    Err(error) => warn!(world = %world, %error, "a run's next portal is gone"),
+                }
+            }
+        }
+        events
+    }
+
+    /// Where a dungeon's completion portal, teleporter or a run's room's open next portal takes the
+    /// player of `session` ([`crate::dungeon_runs`]): the portal `named`, or without one the
+    /// nearest, within tuning.yaml's `dungeons.portal_reach`; `None` when no portal is in reach (or
+    /// the player is in no world, or dead).
     #[must_use]
     pub fn portal_use(&self, session: SessionId, named: Option<EntityId>) -> Option<[f32; 3]> {
         let world = self.world_of(session)?;

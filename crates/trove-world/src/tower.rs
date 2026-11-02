@@ -43,6 +43,15 @@ pub struct FloorType {
     pub mini_bosses: BTreeMap<String, u8>,
 }
 
+/// A room's next portal: the closed prefab it stands as until the room's clear, and the open one.
+#[allow(missing_docs)] // shadow_tower.yaml's keys
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Next {
+    pub closed: String,
+    pub open: String,
+}
+
 /// A kit folder without a `.dungeon` file and its root piece: a Titan's room, the lobby.
 #[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -83,6 +92,11 @@ pub struct TowerData {
     pub lobby: Rooted,
     /// The lobby's floor portals, by difficulty.
     pub portals: [String; 3],
+    pub next: Next,
+    /// The prefabs of the objects a room's kit places that its world leaves out.
+    pub left_out: Vec<String>,
+    /// By kit, the piece whose teleporter end its rooms start beside ([`crate::pads::RoomRun`]).
+    pub starts: BTreeMap<String, String>,
     pub kits: Vec<String>,
     pub floor_types: Vec<FloorType>,
     pub dream_monster: String,
@@ -126,8 +140,8 @@ impl TowerData {
         Ok(data)
     }
 
-    /// Every prefab it names: the mobs, the Titans, the vaults' items, the souls, the flux and
-    /// the portals.
+    /// Every prefab it names: the mobs, the Titans, the vaults' items, the souls, the flux, the
+    /// portals and those left out.
     pub fn prefabs(&self) -> impl Iterator<Item = &str> {
         let mobs = self
             .floor_types
@@ -141,6 +155,8 @@ impl TowerData {
         mobs.chain(floors)
             .chain([&self.dream_monster, &self.flux])
             .chain(&self.portals)
+            .chain([&self.next.closed, &self.next.open])
+            .chain(&self.left_out)
             .map(String::as_str)
     }
 }
@@ -166,7 +182,9 @@ impl Tower {
     /// # Errors
     ///
     /// [`WorldError::InvalidContent`] for a floor that `sets` lacks, or holds with other than three
-    /// difficulties, a Pinnacle or lobby that does not read, or a lobby that does not assemble.
+    /// difficulties, a Pinnacle or lobby that does not read, a lobby that does not assemble, a
+    /// floor type's mob that data/mobs.yaml's roster lacks, or a pool's kit without the piece its
+    /// rooms start in.
     pub fn new(
         data: TowerData,
         sets: &FloorSets,
@@ -186,13 +204,26 @@ impl Tower {
             levels.push(set.levels.clone());
             pinnacles.push(rooted(&floor.pinnacle)?);
         }
+        let roster = crate::data::Data::builtin();
+        let mut mobs = data.floor_types.iter().flat_map(|kind| kind.mobs.keys());
+        if let Some(mob) = mobs.find(|mob| roster.by_prefab(mob).is_none()) {
+            return Err(invalid(format!("data/mobs.yaml's roster holds no {mob}")));
+        }
         let named = |kit: &&Arc<Kit>| data.kits.contains(&kit.name);
-        let pool = kits.list().iter().filter(named).cloned().collect();
+        let pool: Vec<Arc<Kit>> = kits.list().iter().filter(named).cloned().collect();
+        for kit in &pool {
+            let Some(start) = data.starts.get(&kit.name) else {
+                continue;
+            };
+            if !kit.pieces.iter().any(|piece| piece.shape.name == *start) {
+                return Err(invalid(format!("{} holds no {start}", kit.name)));
+            }
+        }
         let source = Arc::clone(kits.source());
         let lobby = rooted(&data.lobby)?;
         let layout = assemble(&lobby, 0).ok_or_else(|| invalid("its lobby".into()))?;
         let lobby = Pads::new([(lobby, layout)], source.as_ref())?;
-        let lobby_objects = lobby.rooms()[0].objects(source.as_ref())?;
+        let lobby_objects = lobby.objects();
         Ok(Self {
             data,
             levels,
@@ -235,15 +266,28 @@ impl Tower {
     }
 
     /// A run of floor `floor` at `difficulty`, by the draws of `seed` ([`TowerPlan::of`]), its
-    /// rooms on their pads; their pieces are read now.
+    /// rooms on their pads as a run's ([`Pads::with_runs`]), at floor_sets' level (INFERRED a
+    /// zone level, equal in every row), a dungeon's enemy spots taking its floor type's mobs;
+    /// their pieces are read now.
     ///
     /// # Errors
     ///
     /// As [`TowerPlan::of`] and [`Pads::new`].
     pub fn run(&self, floor: usize, difficulty: Difficulty, seed: u64) -> Result<Pads, WorldError> {
         let plan = TowerPlan::of(self, floor, difficulty, seed)?;
+        let level = u8::try_from(plan.level.levels[0]).unwrap_or(0);
+        let types = &self.data.floor_types;
+        // A floor type's mobs, each as many times as its count.
+        let mobs = plan.rooms.iter().map(|room| {
+            let kind = room.floor_type.and_then(|kind| types.get(kind));
+            let mobs = kind.into_iter().flat_map(|kind| &kind.mobs);
+            let mobs = mobs.flat_map(|(mob, &count)| std::iter::repeat_n(mob, count.into()));
+            mobs.cloned().collect()
+        });
+        let mobs = mobs.collect();
         let rooms = plan.rooms.into_iter().map(|room| (room.kit, room.layout));
-        Pads::new(rooms, self.source.as_ref())
+        let pads = Pads::new(rooms, self.source.as_ref())?;
+        Ok(pads.with_runs(level, mobs, &self.data))
     }
 
     /// Its data.

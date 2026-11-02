@@ -375,7 +375,7 @@ const CHEST: crate::dungeon_runs::Prop =
 /// community chests and the allies of the item catalog.
 fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String> {
     use crate::dungeon_runs::Prop;
-    let props = [CHEST, Prop::Completion, Prop::Teleporter];
+    let props = [CHEST, Prop::Completion, Prop::Teleporter, Prop::ShadowChest];
     data.roster()
         .map(|(_, mob)| mob.prefab.clone())
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
