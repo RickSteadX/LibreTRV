@@ -46,7 +46,7 @@ pub(crate) const VOLLEY: usize = 2;
 pub(crate) const RETRY_SHARE: f32 = 0.25;
 
 /// `ActionTimeMod`, the stat a brain's action time is multiplied by (FACT `FUN_14077a410`).
-const ACTION_TIME_MOD: usize = 24;
+pub(super) const ACTION_TIME_MOD: usize = 24;
 
 /// A turret's use under way: when it began and how many of its shot events fired.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,14 +85,14 @@ impl Sim {
     }
 
     /// The players told of `id`'s birth.
-    fn told_of(&self, id: EntityId) -> Vec<SessionId> {
+    pub(super) fn told_of(&self, id: EntityId) -> Vec<SessionId> {
         self.ents.told.get(&id).cloned().unwrap_or_default()
     }
 
-    /// What the turret `id` may take at `now`, nearest first, then by id (module docs).
-    fn foes(&self, id: EntityId, now: Instant) -> Vec<EntityId> {
-        let (Some(minion), Some(place)) = (self.ents.minion.get(&id), self.ents.place.get(&id))
-        else {
+    /// What the minion `id` may take at `now` within `reach`, nearest first, then by id (module
+    /// docs).
+    pub(super) fn foes(&self, id: EntityId, now: Instant, reach: f32) -> Vec<EntityId> {
+        let Some(place) = self.ents.place.get(&id) else {
             return Vec::new();
         };
         let mut near: Vec<(f32, EntityId)> = self
@@ -104,7 +104,7 @@ impl Sim {
                     && !self.holds_tag(target.entity, NO_AGGRO)
             })
             .map(|target| (distance(place.at, target.feet), target.entity))
-            .filter(|&(away, _)| away <= minion.behaviour.reach)
+            .filter(|&(away, _)| away <= reach)
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         near.into_iter().map(|(_, entity)| entity).collect()
@@ -112,7 +112,8 @@ impl Sim {
 
     /// The turret `id`'s pick of its target at `now` (module docs), told when it changes.
     fn pick(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
-        let foes = self.foes(id, now);
+        let reach = self.ents.minion.get(&id).map_or(0.0, |m| m.behaviour.reach);
+        let foes = self.foes(id, now, reach);
         let Some(minion) = self.ents.minion.get_mut(&id) else {
             return Vec::new();
         };
@@ -225,7 +226,8 @@ impl Sim {
         if let (Some(shooter), Some(times)) = (shooter, times) {
             let due = times.shots.iter().skip(fired);
             for shot in due.take_while(|shot| shot.time <= elapsed) {
-                events.extend(self.volley(blocks, id, (shooter, shot.origin, fired), now));
+                let volley = (shooter, shot.origin, fired);
+                events.extend(self.volley(blocks, id, volley, VOLLEY, now));
                 fired += 1;
             }
             lasts = elapsed < times.duration;
@@ -236,13 +238,14 @@ impl Sim {
         events
     }
 
-    /// One volley of the turret `id` at `now` over `blocks` (module docs): of `shooter`, from its
-    /// bone at `bone` in the model's frame, the use's shot `number`.
-    fn volley(
+    /// One volley of `count` bullets of the minion `id` at `now` over `blocks` (module docs): of
+    /// `shooter`, from its bone at `bone` in the model's frame, the use's shot `number`.
+    pub(super) fn volley(
         &mut self,
         blocks: &Blocks,
         id: EntityId,
         (shooter, bone, number): (&Shooter, [f32; 3], usize),
+        count: usize,
         now: Instant,
     ) -> Vec<Outgoing> {
         let (Some(place), Some(stats)) = (self.ents.place.get(&id), self.ents.stats.get(&id))
@@ -265,8 +268,8 @@ impl Sim {
             .unwrap_or([yaw.sin(), 0.0, yaw.cos()]);
         let velocity = way.map(|axis| axis * speed);
         let mut events = Vec::new();
-        for k in 0..VOLLEY {
-            let turn = (number * VOLLEY + k) % shooter.bullets.len().max(1);
+        for k in 0..count {
+            let turn = (number * count + k) % shooter.bullets.len().max(1);
             let Some(bullet) = shooter.bullets.get(turn) else {
                 break;
             };

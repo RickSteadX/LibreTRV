@@ -49,6 +49,8 @@
 //! | an ally follows its player (the tick) | [`WorldEvent::AllyMoved`] at each start, turn, change of pace, stop and catch-up | every player present |
 //! | a player's `Loot` ([`crate::Registry::loot`]) | [`WorldEvent::LootPickedUp`] per cube looted, then [`WorldEvent::InventoryChanged`] as for loot given | every player present; the change as for loot given |
 //! | a loot cube's flight is over, or a waiting cube's lifetime or its owner's presence (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
+//! | a 0x1D4's drop ([`crate::effects`]), then its cubes' pick-up by the server (the tick), each with its item's effects | [`WorldEvent::LootSpawned`] per cube per player near, then [`WorldEvent::LootPickedUp`] and [`WorldEvent::LootGone`] | every player present |
+//! | a 0x156 on a player begins or ends ([`crate::effects`]) | [`WorldEvent::PlayerResized`] | every player present |
 //! | a player's collected loot, tuning.yaml's `loot.notice_after_ms` after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
 //! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
 //! | a player's inventory request | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
@@ -75,8 +77,9 @@
 //! | the tick, after the chests' loot: each player's crafting histories whose timepoint passed ([`crate::crafting`]) | [`WorldEvent::CraftingReset`] | that player |
 //! | the tick, after the resets: each player's craft ([`crate::Registry::begin_craft`]); its interrupt ([`crate::Registry::interrupt_craft`]) | [`WorldEvent::CraftStarted`] at the first tick after its request, then [`WorldEvent::Crafted`] at each tick that made items and at its end, with the slots they changed and what the host grants; at an interrupt the items due, then the end | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
 //! | a heal that restores health, a 0x1D6's add or a projectile's friendly hit ([`crate::effects`], [`crate::ability_entities`]), its effects first; on a player its energy | [`WorldEvent::Healed`], then [`WorldEvent::Scaled`] when a 0x2BC its target holds moved far enough; [`WorldEvent::EnergySet`] | every player present; the player alone |
-//! | a minion's birth, a spawn of a creature prefab ([`crate::ability_entities`]); its first tick | [`WorldEvent::MinionSpawned`], then [`WorldEvent::AbilityEntityGone`] per minion its 0x162 took away, then what its birth's effects and spawns tell; [`WorldEvent::MinionActivated`] | every player present; the players told of its birth who are still present |
+//! | a minion's birth, a spawn of a creature prefab ([`crate::ability_entities`]); its first tick | [`WorldEvent::MinionSpawned`], then [`WorldEvent::AbilityEntityGone`] per minion its 0x162 took away, then what its birth's effects and spawns tell; [`WorldEvent::MinionActivated`] or a walker's [`WorldEvent::WalkerActivated`] | every player present; the players told of its birth who are still present |
 //! | a minion's tick: a text key of the state a 0x2BA plays on it ([`crate::ability_entities`]) | what the key's effect's apply tells (the rows on effects) | as there |
+//! | a walking minion's tick after its first ([`crate::ability_entities`]) | what it does: [`WorldEvent::WalkerState`], [`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobVelocity`], [`WorldEvent::MobTurned`], [`WorldEvent::MinionCooled`], [`WorldEvent::MinionUsed`], its use's [`WorldEvent::MobCast`], then what its hits tell (as a projectile's sweep's) | the players told of its birth who are still present; its hits as there |
 //! | a turret minion's tick after its first ([`crate::ability_entities`]) | its volleys' [`WorldEvent::BulletFired`] and what their first sweeps tell, then [`WorldEvent::MinionTargeted`] on a new target, [`WorldEvent::MinionTurned`], [`WorldEvent::MinionUsed`] | every player present; the turret's own, the players told of its birth who are still present |
 //! | the tick: a bullet or an ability entity goes; a projectile's sweep: it falls below y −10; its caster's leave or its mob's `!despawn` | [`WorldEvent::AbilityEntityGone`] | the players told of its birth who are still present |
 //!
@@ -733,9 +736,10 @@ pub enum WorldEvent {
         mask: i64,
     },
     /// Loot fell as a cube that waits for its owner's `Loot` ([`crate::loot::LootCube`], its
-    /// `collects_itself` false): it appears tossed up, holding its item, and stays.
+    /// `collects_itself` false), or a drop's that the server picks up ([`crate::effects`]): it
+    /// appears tossed up, holding its item, and stays.
     LootSpawned(crate::loot::LootCube),
-    /// A waiting cube was looted: it flies to `collector` over `flight` seconds, then goes
+    /// A waiting cube was looted or a drop's picked up: it flies to `collector` over `flight` seconds, then goes
     /// ([`WorldEvent::LootGone`]).
     LootPickedUp {
         /// The cube.
@@ -1034,6 +1038,24 @@ pub enum WorldEvent {
         /// The minion.
         minion: EntityId,
     },
+    /// A walking minion's activation, at its first tick: a mob's, its brain's state component's
+    /// (OBSERVED 24 of 24 walkers, the new capture).
+    WalkerActivated {
+        /// The minion.
+        minion: EntityId,
+        /// Its brain's class, 0xDE f0's.
+        brain: String,
+    },
+    /// A walking minion's AI state changed: a mob's form, on its brain's state component
+    /// (crate::ability_entities's `walker`).
+    WalkerState {
+        /// The minion.
+        minion: EntityId,
+        /// Its brain's class, 0xDE f0's.
+        brain: String,
+        /// Its state.
+        state: MobState,
+    },
     /// A turret minion took a target, or lost it: 0x56 f8 and f18, 0x76 its state (OBSERVED, the
     /// plants of golden C).
     MinionTargeted {
@@ -1058,6 +1080,14 @@ pub enum WorldEvent {
         /// Its slot.
         slot: u8,
     },
+    /// A walking minion's ability cooled: `CooldownComplete`, the ability's path with two empty
+    /// strings (OBSERVED 5 of 5 on phoenixes).
+    MinionCooled {
+        /// The minion.
+        minion: EntityId,
+        /// The ability's prefab.
+        path: String,
+    },
     /// What a 0x2BC its entity holds changed of its drawn size ([`crate::effects`]): 0x2E f4,
     /// 0x0A f4's f1 and f2, 0x2A f0, each in one update (OBSERVED 56 of 56, golden C).
     Scaled {
@@ -1069,6 +1099,13 @@ pub enum WorldEvent {
         capsule: Option<[f32; 2]>,
         /// Its box, 0x2A f0, when its prefab has one.
         bounds: Option<[f32; 3]>,
+    },
+    /// A 0x156 on a player began or ended ([`crate::effects`]): its size is `factor` times its own.
+    PlayerResized {
+        /// The player's entity.
+        player: EntityId,
+        /// What its held scales make.
+        factor: f32,
     },
     /// A bullet or an ability entity went, where it was: `WORLD_ENTITY_POSITION`
     /// (OBSERVED 220 of 220 removals, docs/research/abilities-icemage.md section 3.7).

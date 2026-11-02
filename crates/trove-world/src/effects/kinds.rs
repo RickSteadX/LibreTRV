@@ -43,6 +43,10 @@ impl KindState {
                 scale: Some(scale.factor),
                 ..Self::default()
             },
+            EffectDetail::Resize { factor, .. } => Self {
+                scale: Some(*factor),
+                ..Self::default()
+            },
             _ => Self::default(),
         }
     }
@@ -113,6 +117,7 @@ impl Sim {
             self.start_damage(&effect);
         }
         self.tell_slot_hide(&effect, events);
+        self.tell_resized(&effect, events);
     }
 
     /// The kind's end of `effect`, just taken from the store, told or silent.
@@ -125,6 +130,7 @@ impl Sim {
         }
         if told {
             self.tell_slot_hide(effect, events);
+            self.tell_resized(effect, events);
         }
     }
 }

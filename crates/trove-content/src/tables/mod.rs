@@ -37,9 +37,9 @@ pub use abilities::Picker;
 pub use abilities::{
     AbilityUse, AbilityUses, BRAIN_CLASSES, FAN_USE, FINDER_CLASSES, Fan, IGNORED,
     INLINE_EFFECT_CLASSES, ITEM_COMPONENTS, ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE,
-    Launcher, MINION_KINDS, Melee, NAMED_MODIFIERS_COMPONENT, NamedModifier, PASSIVE,
-    REQUIREMENTS_COMPONENT, RUN, RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE, SPAWN_PLACES,
-    SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, Thrower, UseKind,
+    Launcher, MINION_KINDS, Melee, NAMED_MODIFIERS_COMPONENT, NEVER_HOLDING, NamedModifier,
+    PASSIVE, REQUIREMENTS_COMPONENT, RUN, RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE,
+    SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, Thrower, UseKind,
 };
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
@@ -72,10 +72,12 @@ pub use effects::{
     Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT, TRANSFORM_COMPONENT,
     TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
-pub use effects::{BEAM_COMPONENT, Beam, RING, Ring};
+pub use effects::{BASIC, BEAM_COMPONENT, Beam, RING, Ring};
 pub use effects::{
-    COOLDOWN_CHANGE_COMPONENT, CooldownChange, EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility,
-    HOLDER_HIDE_COMPONENT, SLOT_HIDE_COMPONENT, SlotHide,
+    COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
+    EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
+    PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect, SLOT_HIDE_COMPONENT,
+    SlotHide,
 };
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, item_rarity, item_type, profession,
@@ -96,7 +98,7 @@ pub use look::{
 };
 pub use loot::{AppearanceGroup, AppearancePool, AppearancePools, LOOT_DIR, appearance_pool};
 pub use mastery::{MASTERY_PATH, MasteryReward, MasteryTable, reward_kind};
-pub use melee::{MELEE_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape, MeleeVolume};
+pub use melee::{BrainSwing, MELEE_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape, MeleeVolume};
 pub use palette::{
     BLOCK_MAPPING_PATH, BlockPalette, GENERIC_COLOUR_DIRS, GENERIC_MATERIAL_DIR,
     GENERIC_MATERIAL_PREFIXES, PaletteEntry, generic_blocks, load_block_palette,
@@ -111,7 +113,9 @@ pub use stations::{
     CRAFTING_COMPONENT, Category, INTERACTION_REQUIREMENT_COMPONENT, PROFESSION_DIR,
     ProfessionTier, Professions, STATION_COMPONENT, Station, StationBook,
 };
-pub use swing::{MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle, SwingPath, SwingSample, Swings};
+pub use swing::{
+    CreatureSwings, MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle, SwingPath, SwingSample, Swings,
+};
 pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,
 };

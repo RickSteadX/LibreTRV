@@ -9,9 +9,9 @@ use std::sync::Arc;
 use trove_content::Install;
 
 use trove_content::tables::{
-    self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots, GemSlots,
-    GemTiers, ItemCatalog, LanguageTable, MasteryTable, PowerRankTable, Prefabs, Professions,
-    RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots,
+    CreatureSwings, GemSlots, GemTiers, ItemCatalog, LanguageTable, MasteryTable, PowerRankTable,
+    Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -74,6 +74,9 @@ pub struct WorldContent {
     /// When the creatures of [`WorldContent::prefabs`] that shoot fire ([`CreatureShots`]); empty
     /// unless read, when a minion's use fires nothing.
     pub shots: CreatureShots,
+    /// When the walking creatures of [`WorldContent::prefabs`] swing ([`CreatureSwings`]); empty
+    /// unless read, when a walker's use hits nothing.
+    pub swings: CreatureSwings,
     /// When the animations a 0x2BA plays on a creature of [`WorldContent::prefabs`] reach its text
     /// keys ([`CreatureKeys`]); empty unless read, when a played animation fires no key.
     pub keys: CreatureKeys,
@@ -117,6 +120,7 @@ impl WorldContent {
             attacks: BlockAttacks::default(),
             throw_points: ThrowPoints::default(),
             shots: CreatureShots::default(),
+            swings: CreatureSwings::default(),
             keys: CreatureKeys::default(),
             shot_keys: ShotKeys::default(),
             data: Arc::clone(crate::data::Data::builtin()),
@@ -292,6 +296,7 @@ impl WorldContent {
         let professions = Professions::load(install)?;
         let claims = Claims::load(install)?;
         let shots = CreatureShots::load(install, &prefabs);
+        let swings = CreatureSwings::load(install, &abilities, &prefabs);
         let keys = CreatureKeys::load(install, &prefabs);
         let shot_keys = ShotKeys::load(install, &abilities);
         tracing::info!(
@@ -332,6 +337,7 @@ impl WorldContent {
             attacks,
             throw_points,
             shots,
+            swings,
             keys,
             shot_keys,
             data,

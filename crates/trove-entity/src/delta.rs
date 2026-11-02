@@ -20,13 +20,15 @@ use crate::wires;
 /// client's writer leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2
 /// of docs/refactor.md reads the visitor of the component reader `FUN_1408c5f30` (R1), and its
 /// answer lands here.
-const OBSERVED: [(u64, usize, u64); 5] = [
+const OBSERVED: [(u64, usize, u64); 6] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
     (wires::LOCOMOTION, 0, 0),
     // The key of the state a mob's behaviour is in, in every state change and in the activation
     // after its birth (OBSERVED, s8-mob-motion.md section 3.3, s7-spawn-and-chat.md section 4.1).
     (wires::BEHAVIOUR, 0, 0),
+    // The same of `minionMelee`'s states, a phoenix's (OBSERVED 109 updates, the new capture N).
+    (wires::MINION_BEHAVIOUR, 0, 0),
     // A player's movement keys, in the official updates of other players' input with their
     // locomotion state (OBSERVED 4,905 times over 50 players in the hub capture of 2026-10-21,
     // docs/research/s7-net-events.md section 3.5).

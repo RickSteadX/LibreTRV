@@ -119,6 +119,8 @@ loot:
   notice_items: 5             # the most items a notice names; OBSERVED: 1 to 5 entries
   lifetime_ms: 300000         # a cube waits this long for its owner; ours: the official one is UNKNOWN
   chest_reach: 12.0           # a player this near a chest uses it; ours
+  pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN
+  pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side; OBSERVED 417 tossed of 425 cubes
 
 # Experience (trove_world::progress).
 xp:

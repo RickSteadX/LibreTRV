@@ -7,11 +7,18 @@
 //! prefab's 0x2E f4, 0x2A f0 and 0x0A capsule times the factor, the capsule's height twice that
 //! (OBSERVED, golden C: {s, 2s} on the plants' capsule of radius 1 and height 1; which part doubles
 //! is UNKNOWN). The body troved sweeps stays the prefab's, as a mob's.
+//!
+//! The scale 0x156, the class 0x2BC derives from: its s1.f3 times its holder's 0x2E f4, 0x2A f0 and
+//! shape from its start to its end (FACT `FUN_140736f10`, `FUN_140737100`). No capture has one, so
+//! a player's size and box go to those who see it as a growth's do. Its capsule, which the client
+//! takes from its class (FACT `FUN_1406485e0`), stays (ours). The engine runs one on a player alone
+//! (`Readiness`, trove-content).
 
 use std::sync::Arc;
 
-use trove_content::tables::{EffectDetail, GrowthScale};
+use trove_content::tables::{EffectDetail, GrowthScale, RESIZE_COMPONENT};
 
+use super::Effect;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 
@@ -71,6 +78,25 @@ impl Sim {
             }
         }
         events
+    }
+
+    /// Tells those who see `effect`'s holder its size, when `effect` is a 0x156 that just began or
+    /// ended (module docs).
+    pub(super) fn tell_resized(&self, effect: &Effect, events: &mut Vec<Outgoing>) {
+        if effect.component != RESIZE_COMPONENT {
+            return;
+        }
+        let told = WorldEvent::PlayerResized {
+            player: effect.holder,
+            factor: self.size_factor(effect.holder),
+        };
+        events.extend(self.to_viewers(effect.holder, &told));
+    }
+
+    /// What the scales `holder` holds make of its size.
+    pub(crate) fn size_factor(&self, holder: EntityId) -> f32 {
+        let factors = self.effects.on(holder).filter_map(|held| held.state.scale);
+        factors.product()
     }
 
     /// `entity`'s drawn size at the factor `factor` (module docs); `None` for one born of no

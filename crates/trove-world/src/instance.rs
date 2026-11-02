@@ -2864,6 +2864,8 @@ impl Instance {
         events.extend(fired.events);
         let periodic = self.sim.tick_periodic(now);
         events.extend(periodic.events);
+        let picked = self.sim.tick_pickups(now);
+        events.extend(picked.events);
         // docs/abilities-plan.md step 5: the damage over time's ticks and end hits, after the ends.
         let damage = self.sim.tick_damage(now);
         events.extend(damage.events);
@@ -2879,6 +2881,7 @@ impl Instance {
         // (crate::ability_entities).
         events.extend(sim.run_spawns(&blocks, fired.spawns, now));
         events.extend(sim.run_spawns(&blocks, periodic.spawns, now));
+        events.extend(sim.run_spawns(&blocks, picked.spawns, now));
         events.extend(sim.run_spawns(&blocks, damage.spawns, now));
         events.extend(sim.flights(&blocks, now));
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).

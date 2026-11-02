@@ -1088,6 +1088,7 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
             field_14: Vec::new(),
             field_18: Vec::new(),
             flags: [true, true, true, false, false, false],
+            ..SpawnPrefabs::default()
         }),
     );
     let burn = dot(

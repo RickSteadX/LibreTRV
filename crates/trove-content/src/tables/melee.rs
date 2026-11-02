@@ -33,6 +33,10 @@
 use crate::binfab::{self, Object, Value};
 
 use super::attacks::MELEE_COMPONENT;
+use super::{MELEE_STATE_FIELD, Modifier, NamedModifier};
+
+/// MovementSpeed, the stat a swing's slow takes (FACT, the stat names of `FUN_140873600`).
+const MOVEMENT_SPEED: i64 = 8;
 
 /// The melee component's field holding its shape (FACT, module docs).
 pub const MELEE_SHAPE_FIELD: u64 = 22;
@@ -132,6 +136,46 @@ pub struct MeleeVolume {
     pub shape: MeleeShape,
     /// Field 15, when not empty.
     pub bone: Option<String>,
+}
+
+/// What a brain's melee ability does beside its volume and its hit ([`super::Prefab::swing`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BrainSwing {
+    /// Field 7: the animation state it plays, whose text events time its hits.
+    pub state: String,
+    /// Field 19: the factor on the swinger's MovementSpeed while it plays (FACT, as a player's
+    /// [`super::Melee::cast_modifiers`]; OBSERVED, on at the use, off 1.3 s on, 69 chickens' uses).
+    pub slow: Option<f32>,
+    /// Field 23: its cooldown in seconds, 0 for none (OBSERVED, a phoenix's next use 3.52 s or more
+    /// after the last, its `CooldownComplete` at 3.52 s, 5 of 5).
+    pub cooldown: f64,
+    /// Whether it holds what a walker does not run: another modifier in field 19 or a second bone
+    /// (field 20).
+    pub unread: bool,
+}
+
+/// The [`BrainSwing`] of the ability prefab `entity`, if it has a melee component.
+pub(super) fn swing_of(entity: &binfab::Entity<&[u8]>) -> Option<BrainSwing> {
+    let doc = binfab::parse_sections(entity.component(MELEE_COMPONENT)?);
+    let section = doc.sections.get(1).or(doc.sections.first())?;
+    let modifiers = section
+        .get(19)
+        .and_then(Value::as_object)
+        .map(|group| Modifier::read_list(group, 0))
+        .unwrap_or_default();
+    let (slow, other) = match modifiers.as_slice() {
+        [] => (None, false),
+        [one] if one.stat == MOVEMENT_SPEED && one.op == NamedModifier::MULTIPLY => {
+            (Some(one.amount), false)
+        }
+        _ => (None, true),
+    };
+    Some(BrainSwing {
+        state: section.str(MELEE_STATE_FIELD).unwrap_or("").to_owned(),
+        slow,
+        cooldown: section.get(23).and_then(Value::as_f64).unwrap_or(0.0),
+        unread: other || section.str(20).is_some_and(|bone| !bone.is_empty()),
+    })
 }
 
 /// The melee volume of the ability prefab `entity` ([`super::Prefab::melee`]), if it has a melee

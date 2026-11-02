@@ -45,7 +45,7 @@ pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
 use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
-    HUB_TAG, MinionBirth, MobCatalog, OwnIds, PlayerProfile, minion_birth,
+    HUB_TAG, MinionBirth, MobCatalog, OwnIds, PlayerProfile, minion_birth, minion_states_wire,
 };
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
@@ -336,10 +336,11 @@ impl WorldHost {
     /// | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick, at most its speed | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets); ours the cap |
     /// | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
     /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics INFERRED |
-    /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's | world, reliable | OBSERVED (each of the firefly's shots in S1) |
+    /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's; a walker's use's too | world, reliable | OBSERVED (each of the firefly's shots in S1; 69 chickens' uses, the new capture) |
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
     /// | `MobState` | the AI state's update ([`protocol::mob_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
     /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a minion's without the 0x16 first-use touch, as a mob's | world, reliable | OBSERVED (s8-mob-attacks section 2.1; the chloromancer golden of 2026-10-31, 6 of 6 plants that fired) |
+    /// | `MinionCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes) |
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
     /// | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
@@ -366,7 +367,7 @@ impl WorldHost {
     /// | `AllyMoved` | a mob's start or stop with the change of its pace's modifiers ([`protocol::ally_motion`]) | world, reliable | OBSERVED (S1's and the hub-world golden's allies, gear-items.md section 6.3) |
     /// | `SlotHidden` | `WORLD_ENTITY_UPDATE` of the player with its slot's 0x84 f2 ([`protocol::slot_hide_update`]) | world, reliable | FACT form (`FUN_1407c1db0`), never seen for a slot of 28 |
     /// | `AllyGone` | `WORLD_ENTITY_POSITION` with its cell ([`protocol::object_despawn`]) | world, reliable | INFERRED (a mob's removal) |
-    /// | `LootSpawned` | the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 with its own section's field 7 false and its item's own values ([`protocol::loot_cube_spawn`]) and its toss `SetVelocity` | world, reliable | OBSERVED forms (S1's 57 cubes that did not collect themselves; gear-inventory.md section 5.2) |
+    /// | `LootSpawned` | the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 with its own section's field 7 false, true on a drop's, and its item's own values ([`protocol::loot_cube_spawn`]) and its toss `SetVelocity` | world, reliable | OBSERVED forms (S1's 57 cubes that did not collect themselves; gear-inventory.md section 5.2; a drop's, 45 cubes of 103-459) |
     /// | `LootPickedUp` | the cube's collection by its looter, as for `LootCollected` ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED (S1: 1.75 to 11.75 s after the spawn, once the player looted) |
     /// | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
     /// | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys, counts and build-bag flags ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
@@ -386,7 +387,10 @@ impl WorldHost {
     /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2; a minion's, 12 of 12 plants in the chloromancer golden of 2026-10-31) |
     /// | `MinionSpawned` | its form-A spawn with the overrides of [`crate::world::content::minion_birth`], its stats the listed ones, 0x162 f5 its birth in the recipient's world clock and the parts its owner's worn skin hangs on its skeleton | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 12 of 12 plants) |
     /// | `MinionActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::minion_activation`] ([`protocol::object_activation`]) | world, reliable | OBSERVED (same golden, 12 of 12) |
+    /// | `WalkerActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::walker_activation`] | world, reliable | OBSERVED (the new capture, 24 of 24 walkers) |
+    /// | `WalkerState` | [`protocol::walker_state`], 0x56, 0x0E and the brain's states as a mob's | world, reliable | OBSERVED (same capture); the key on a change only, ours |
     /// | `Scaled` | `WORLD_ENTITY_UPDATE` of 0x2E f4, 0x0A f4 and 0x2A f0 ([`protocol::scale_update`]) | world, reliable | OBSERVED (same golden, 56 of 56) |
+    /// | `PlayerResized` | the same of the player's scale and box times its factor, no capsule | world, reliable | FACT what changes (`FUN_140736f10`); the form INFERRED from `Scaled`, no capture has one |
     /// | `MinionTargeted` | `WORLD_ENTITY_UPDATE` of 0x56 f8 and f18 and 0x76's state ([`protocol::minion_target`]) | world, reliable | OBSERVED (same golden); the state FACT |
     /// | `MinionTurned` | `SetRotationLocal` and `WORLD_ENTITY_UPDATE` of 0x2E f6 ([`protocol::facing_update`]), in one frame | world, reliable: a minion stands, so nothing later carries a lost turn, where a mob's next motion does (`MobTurned`, lossy) | OBSERVED (same golden, 15 of each) |
     pub(super) fn encode(
@@ -615,6 +619,15 @@ impl WorldHost {
             | WorldEvent::MinionUsed { minion: mob, slot } => {
                 one(protocol::mob_attack(mob.0, u64::from(*slot)), world)
             }
+            WorldEvent::MinionCooled { minion, path } => one(
+                protocol::cooldown_complete(
+                    minion.0,
+                    bytes::Bytes::copy_from_slice(path.as_bytes()),
+                    "",
+                    "",
+                ),
+                world,
+            ),
             WorldEvent::MobHealed { mob, health } | WorldEvent::MobHealth { mob, health } => {
                 one(protocol::health_update(mob.0, *health), world)
             }
@@ -815,7 +828,7 @@ impl WorldHost {
                     }
                 };
                 let mut frame = vec![spawn, protocol::set_velocity(cube.cube.0, cube.toss)];
-                if cube.collects_itself {
+                if matches!(event, WorldEvent::LootCollected(_)) {
                     frame.push(protocol::loot_cube_collected(
                         cube.cube.0,
                         cube.owner.0,
@@ -1307,6 +1320,7 @@ impl WorldHost {
         let world = Via::World(Delivery::Reliable);
         let one = |message: RawMessage| vec![(vec![message], world)];
         let at = |instant| self.world_time_at(to, instant);
+        let data = &self.registry.content().data;
         let effects = |holder: EntityId, map, change, size| {
             let change = protocol::EffectMapChange {
                 map: wire_map(map),
@@ -1567,12 +1581,31 @@ impl WorldHost {
                 minion.0,
                 MobCatalog::minion_activation(),
             )),
+            WorldEvent::WalkerActivated { minion, brain } => one(protocol::object_activation(
+                minion.0,
+                MobCatalog::walker_activation(data, brain),
+            )),
+            WorldEvent::WalkerState {
+                minion,
+                brain,
+                state,
+            } => one(protocol::walker_state(
+                minion.0,
+                minion_states_wire(brain),
+                wire_state(*state, data.tuning().ai.walk_slow),
+            )),
             WorldEvent::Scaled {
                 entity,
                 scale,
                 capsule,
                 bounds,
             } => one(protocol::scale_update(entity.0, *scale, *capsule, *bounds)),
+            WorldEvent::PlayerResized { player, factor } => one(protocol::scale_update(
+                player.0,
+                data.player_scale() * factor,
+                None,
+                Some(crate::world::content::PLAYER_BOUNDS.map(|side| side * factor)),
+            )),
             WorldEvent::MinionTargeted { minion, target } => one(protocol::minion_target(
                 minion.0,
                 target.map(|target| target.0),
@@ -1684,19 +1717,24 @@ impl WorldHost {
                 Some(self.entry.players().creature_parts(&profile, skeleton))
             })
             .unwrap_or_default();
+        let items: Vec<(&str, u64)> = view
+            .items
+            .iter()
+            .map(|(id, path)| (path.as_str(), id.0))
+            .collect();
         let birth = MinionBirth {
             position: view.position,
+            velocity: view.velocity,
             yaw: view.yaw,
-            item: view
-                .item
-                .as_ref()
-                .map(|(id, path)| (path.as_str(), id.0, view.slots as u64)),
+            items: &items,
+            slots: view.slots as u64,
             home: view.home,
             owner: view.owner.0,
             team: view.team,
             stats: &listed,
             brain: &view.brain,
-            born: self.world_time_at(to, view.start),
+            born: view.start.map(|start| self.world_time_at(to, start)),
+            health: view.health,
             parts: &parts,
         };
         protocol::object_spawn(

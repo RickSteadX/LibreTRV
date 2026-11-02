@@ -246,6 +246,9 @@ pub struct Loot {
     #[serde(rename = "lifetime_ms", deserialize_with = "millis")]
     pub lifetime: Duration,
     pub chest_reach: f32,
+    #[serde(rename = "pickup_after_ms", deserialize_with = "millis")]
+    pub pickup_after: Duration,
+    pub pickup_toss_out: f32,
 }
 
 /// Experience (tuning.yaml's `xp`).

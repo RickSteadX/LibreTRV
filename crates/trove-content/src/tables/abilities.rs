@@ -50,7 +50,7 @@
 //! unparsed prefab, each finder and explosion has a shape, its finders', inline effects',
 //! 0x11A places', brains', brain uses' and conditions' classes are ones it runs
 //! ([`FINDER_CLASSES`], [`INLINE_EFFECT_CLASSES`], [`SPAWN_PLACES`], [`BRAIN_CLASSES`],
-//! [`BRAIN_USES`]), no prefab holds a field it
+//! [`BRAIN_USES`], [`NEVER_HOLDING`]), no prefab holds a field it
 //! does not run ([`Readiness::unread`]), a thrower's client predicts its throw (f12) without
 //! f22 (UNKNOWN), fuel or a mask in f25 ([`Thrower::runs_all`]), a launcher has no cost or
 //! mask ([`Launcher::runs_all`]), a melee use reaches nothing, since a swing only strikes, and a
@@ -64,8 +64,9 @@ use super::effects::{
     wholes,
 };
 use super::{
-    ABILITY_PREFABS, CLASS_DIR, Condition, DamageParameters, EffectDetail, EquipmentAbility,
-    Finder, GRAPH_MODE, ItemCatalog, Modifier, Prefab, Prefabs, Spawner,
+    ABILITY_PREFABS, Behaviour, CLASS_DIR, Condition, DamageParameters, EffectDetail,
+    EquipmentAbility, Finder, GRAPH_MODE, ItemCatalog, Modifier, Prefab, Prefabs, Sequence,
+    Spawner,
 };
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
@@ -113,7 +114,7 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// class): the shooter, the summon and the self-cast, and the item effects of a passive (step 9).
 /// The thrower joined at strike step B2, the launcher at B3. The melee use joined at the
 /// Boomeranger's step A2, on an item a picker plays, which troved's swings run; it is not in [`RUN`],
-/// since a 0x6C further down a chain is a minion's attack, which nothing runs yet. The fan joined
+/// since a 0x6C further down a chain is a minion's attack, which `walker_uses` reads apart. The fan joined
 /// at its step A5a, the familiar at A8b ([`AbilityUse::familiar`]), which stands by and is
 /// never begun. An ability whose use is none of them is not engine-ready, whatever its chain.
 pub const RUN_USES: [u64; 9] = [
@@ -143,8 +144,9 @@ pub const RUN_USES: [u64; 9] = [
 /// `Registry::swaps`), read before for the class gem's alone (step 11). The Boomeranger's step A1
 /// adds the picker's 0x144 and the 0x224 it wears; its step A3 the cooldown change 0x22C; its step
 /// A4 the returning projectile 0x22A; its step A5a the fan 0x2FC; its step A7 the beam 0x244; its
-/// step A8b the hides 0x298 and 0x216 and the familiar 0x9A.
-pub const RUN: [u64; 46] = [
+/// step A8b the hides 0x298 and 0x216 and the familiar 0x9A; its step A12a the pick 0x226; its step
+/// A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156.
+pub const RUN: [u64; 51] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -156,6 +158,11 @@ pub const RUN: [u64; 46] = [
     super::STAT_EFFECT_COMPONENT,
     super::SHIELD_EFFECT_COMPONENT,
     super::STUN_COMPONENT,
+    super::RANDOM_EFFECT_COMPONENT,
+    super::DROP_COMPONENT,
+    super::DROP_TABLE_COMPONENT,
+    super::PICKUP_COMPONENT,
+    super::RESIZE_COMPONENT,
     super::DAMAGE_OVER_TIME_COMPONENT,
     super::APPLY_EFFECTS_COMPONENT,
     super::INTERCEPT_COMPONENT,
@@ -212,7 +219,7 @@ pub const IGNORED: [(u64, &str); 2] = [
 /// Components with no behaviour for the server, each with why and its mark (their data is read
 /// where the engine needs it). An ability that reaches one runs; the census reports which ready
 /// abilities rest on an INFERRED reason.
-pub const PASSIVE: [(u64, &str); 39] = [
+pub const PASSIVE: [(u64, &str); 40] = [
     (
         0x276,
         "the third swing's hit parameters (FACT, census exe 12: hits of the item of its s1.f3): \
@@ -320,6 +327,11 @@ pub const PASSIVE: [(u64, &str); 39] = [
         "footstep and landing sounds the client plays (FACT `FUN_140275850`)",
     ),
     (
+        0x1CA,
+        "the sound and particle mappings the client plays (FACT `costume.rs`, troved; OBSERVED, \
+         a creature's own holds one sound)",
+    ),
+    (
         0x40,
         "death visuals the client plays (FACT `FUN_140240470`, `PlayDyingEffects`)",
     ),
@@ -382,9 +394,9 @@ pub const PASSIVE: [(u64, &str); 39] = [
     ),
     (
         0x262,
-        "an array, empty on every minion (FACT, the install), that the emote and effect code \
-         reads (FACT `FUN_140777150`, `FUN_140775460`); its meaning UNKNOWN, its emptiness \
-         INFERRED to mean nothing",
+        "an array, empty on most minions and [5] on a phoenix's and a fairy's (FACT, the install), \
+         that the emote and effect code reads (FACT `FUN_140777150`, `FUN_140775460`); its \
+         meaning UNKNOWN, the client's from the prefab (INFERRED)",
     ),
     (
         0x2D2,
@@ -400,6 +412,24 @@ pub const FINDER_CLASSES: [&str; 8] = [
     "Chunk", "SetAll", "Hostile", "Hurtable", "Friendly", "IsOwner", "Random", "None",
 ];
 
+/// The conditions' classes a chain may hold though the engine does not read them, each with its
+/// reason: [`Condition::Other`] never holds (ours), which is right while their roots are out of
+/// scope (the design's section 2.8).
+pub const NEVER_HOLDING: [(&str, &str); 3] = [
+    (
+        "WorldType",
+        "with a tag of its prestige ring: the rings' mods are out of scope (the urn's overstuffed)",
+    ),
+    (
+        "activeclass",
+        "the prestige roots' gate: they are out of scope",
+    ),
+    (
+        "subclasspowerrank",
+        "the subclass tiers' gate: the subclass wire is out of scope",
+    ),
+];
+
 /// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, which applies its
 /// list as 0x5C does (INFERRED from its fields, the note's section 4.2), and a fuse's 0x12C and
 /// 0x13C (strike step B4), and a melee boomerang's aura, the 0x108 inlined (Boomeranger step A5b).
@@ -413,16 +443,79 @@ pub const INLINE_EFFECT_CLASSES: [&str; 4] = [
 /// The places of 0x11A the engine runs, ASCII case ignored: `Basic`, at the holder (the note's
 /// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), and the
 /// cyclone's `Ring`, set round it (Boomeranger step A7).
-pub const SPAWN_PLACES: [&str; 3] = ["Basic", super::RANDOM_VELOCITY, super::RING];
+pub const SPAWN_PLACES: [&str; 3] = [super::BASIC, super::RANDOM_VELOCITY, super::RING];
 
 /// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
-/// `turret` and the `immobile` of the lasher and the bloom, which does nothing (chloromancer
-/// steps C4 and C6).
-pub const BRAIN_CLASSES: [&str; 2] = ["turret", "immobile"];
+/// `turret`, the `immobile` of the lasher and the bloom, which does nothing (chloromancer steps
+/// C4 and C6), and the walkers' `meleeBasic` and `minionMelee` (Boomeranger step A10).
+pub const BRAIN_CLASSES: [&str; 4] = ["turret", "immobile", "meleeBasic", "minionMelee"];
 
 /// The 0x11E classes the engine runs, ASCII case ignored: `Shoot`, whose ability a turret fires
-/// at its target (chloromancer step C6).
-pub const BRAIN_USES: [&str; 1] = ["Shoot"];
+/// at its target (chloromancer step C6), and a walker's `AreaPhysics` (Boomeranger step A11).
+pub const BRAIN_USES: [&str; 2] = ["Shoot", AREA_PHYSICS];
+
+/// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
+/// On any other prefab the engine does not run it.
+const AREA_PHYSICS: &str = "AreaPhysics";
+
+/// Whether `prefab` swings as a brain's ability ([`AREA_PHYSICS`]).
+fn swings(prefab: &Prefab) -> bool {
+    let class = prefab.brain_use.as_deref();
+    class.is_some_and(|class| class.eq_ignore_ascii_case(AREA_PHYSICS))
+}
+
+/// The abilities a walker's brain uses, by their prefab keys; `None` for anything else: another
+/// brain, a condition that may not hold, or an ability that neither swings whole nor shoots as a
+/// brain's use (`walker`, trove-world).
+fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
+    if !prefab.behaviour.as_ref()?.walks() || prefab.sequences.is_empty() {
+        return None;
+    }
+    let mut uses = Vec::new();
+    for Sequence {
+        abilities,
+        condition,
+        ..
+    } in &prefab.sequences
+    {
+        if !matches!(condition, None | Some(Condition::Always)) {
+            return None;
+        }
+        for ability in abilities {
+            let used = effects.get(ability)?;
+            let whole = swings(used)
+                && used.melee.is_some()
+                && used.swing.as_ref().is_some_and(|swing| !swing.unread);
+            let plain =
+                |shooter: &Shooter| shooter.cast_modifiers.is_empty() && shooter.cooldown == 0.0;
+            let shoots = used.shooter.as_ref().is_some_and(plain)
+                && used
+                    .brain_use
+                    .as_deref()
+                    .is_some_and(|class| class.eq_ignore_ascii_case("Shoot"));
+            if !(whole || shoots) {
+                return None;
+            }
+            uses.push(prefab_key(ability));
+        }
+    }
+    Some(uses)
+}
+
+/// Whether the engine runs the f14 of `spawn`: stat effects on walkers (`walker`, trove-world).
+fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
+    let stats = |path: &String| {
+        let effect = effects.get(path).and_then(|mods| mods.effect.as_ref());
+        effect.is_some_and(|effect| matches!(effect.detail, EffectDetail::Stats(_)))
+    };
+    let walker = |path: &String| {
+        let behaviour = effects
+            .get(path)
+            .and_then(|minion| minion.behaviour.as_ref());
+        behaviour.is_some_and(Behaviour::walks)
+    };
+    spawn.field_14.iter().all(stats) && spawn.prefabs.iter().all(walker)
+}
 
 /// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
 /// fuse ([`Prefab::is_fuse`]): elsewhere health is born without vitals, a brain does not act, and
@@ -783,11 +876,16 @@ pub struct Readiness {
     /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C), a 0x12C with an event or gate it does not
     /// run ([`super::Trigger::unread`]), a 0x108 without a finder whose shape sits aside
     /// ([`super::Pulse::aside`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
-    /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, or one of
-    /// [`MINION_KINDS`] on a prefab that is no minion. The item too, as a thrower its client does
-    /// not predict, with f22, or with fuel or a mask in f25 the engine does not run yet
-    /// ([`Thrower::runs_all`]), or with a 0x11E whose class the table does not hold, or a launcher
-    /// with a cost or a mask ([`Launcher::runs_all`]).
+    /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
+    /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
+    /// ([`super::PickupDrop::unread`]), a 0x156 but one a pickup puts on its taker, a player, and on
+    /// its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, one of
+    /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers,
+    /// a walker whose brain uses anything but whole swings and plain shots (`walker_uses`), or an
+    /// `AreaPhysics` on another. The item too, as a thrower its client does not predict, with f22,
+    /// or with fuel or a mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a
+    /// 0x11E whose class the table does not hold, or a launcher with a cost or a mask
+    /// ([`Launcher::runs_all`]).
     pub unread: Vec<String>,
 }
 
@@ -830,12 +928,32 @@ impl Readiness {
         if ability.components.contains(&super::BRAIN_USE_COMPONENT) {
             let own = effects.get(&ability.path);
             match own.and_then(|own| own.brain_use.as_deref()) {
-                Some(class) => named.push((class, &BRAIN_USES[..])),
-                None => unread.push(ability.path.clone()),
+                Some(class) if !class.eq_ignore_ascii_case(AREA_PHYSICS) => {
+                    named.push((class, &BRAIN_USES[..]));
+                }
+                _ => unread.push(ability.path.clone()),
             }
         }
+        let swung: BTreeSet<String> = reach
+            .prefabs
+            .iter()
+            .filter_map(|prefab| walker_uses(prefab, effects))
+            .flatten()
+            .collect();
+        let taken: BTreeSet<&str> = reach
+            .prefabs
+            .iter()
+            .flat_map(|prefab| prefab.pickup_effects.iter().map(String::as_str))
+            .collect();
         for prefab in &reach.prefabs {
-            kinds.extend(prefab.components.iter().copied());
+            let runs_swing = swung.contains(&prefab.path);
+            kinds.extend(
+                prefab
+                    .components
+                    .iter()
+                    .copied()
+                    .filter(|kind| !(runs_swing && *kind == super::MELEE_COMPONENT)),
+            );
             finders.extend(prefab.finder.iter());
             if let Some(at_spawn) = &prefab.at_spawn {
                 classes.extend(at_spawn.inline.iter().map(|inline| inline.class.as_str()));
@@ -872,10 +990,20 @@ impl Readiness {
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
                 Some(EffectDetail::Spawn(spawn)) => {
                     named.push((spawn.place.as_str(), &SPAWN_PLACES[..]));
-                    false
+                    spawn.turned || (!spawn.field_14.is_empty() && !runs_mods(spawn, effects))
+                }
+                Some(EffectDetail::Random(random)) => !random.runs_all(),
+                Some(EffectDetail::Resize { other_parts, .. }) => {
+                    *other_parts || !taken.contains(prefab.path.as_str())
                 }
                 _ => false,
             };
+            let unrun_drop = (prefab.has(super::DROP_COMPONENT)
+                || prefab.has(super::DROP_TABLE_COMPONENT))
+                && !matches!(
+                    prefab.effect.as_ref().map(|effect| &effect.detail),
+                    Some(EffectDetail::Drop(drop)) if !drop.unread
+                );
             let held_hide = prefab.has(super::HOLDER_HIDE_COMPONENT)
                 && !matches!(
                     prefab.effect.as_ref().map(|effect| &effect.detail),
@@ -887,7 +1015,18 @@ impl Readiness {
                     .filter(|kind| !(**kind == HEALTH && prefab.is_fuse()))
                     .any(|kind| prefab.has(*kind));
             let unrun_beam = prefab.beam.as_ref().is_some_and(|beam| !beam.runs_all());
-            if unrun || unrun_shape || unrun_trigger || unrun_beam || stray || held_hide {
+            let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
+            let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
+                || (swings(prefab) && !runs_swing);
+            if unrun
+                || unrun_shape
+                || unrun_trigger
+                || unrun_beam
+                || stray
+                || held_hide
+                || unrun_brain
+                || unrun_drop
+            {
                 unread.push(prefab.path.clone());
             }
             if let Some(behaviour) = &prefab.behaviour {
@@ -899,7 +1038,11 @@ impl Readiness {
             let sequences = prefab.sequences.iter().filter_map(|s| s.condition.as_ref());
             let requirements = prefab.requirements.iter().flat_map(|r| &r.conditions);
             for condition in sequences.chain(requirements) {
-                if let Condition::Other(class) = condition {
+                if let Condition::Other(class) = condition
+                    && !NEVER_HOLDING
+                        .iter()
+                        .any(|(never, _)| never.eq_ignore_ascii_case(class))
+                {
                     named.push((class.as_str(), &[]));
                 }
             }
@@ -2433,7 +2576,10 @@ mod tests {
             }
         };
         assert!(with(&minion("Turret")).is_ready());
-        assert_eq!(with(&minion("meleeBasic")).unknown_classes, ["meleeBasic"]);
+        assert_eq!(
+            with(&minion("throwerBasic")).unknown_classes,
+            ["throwerBasic"]
+        );
         // A minion's kind on what is no minion does not run.
         let bodied = with(&|snare| {
             snare.components.push(0x02);
@@ -2457,6 +2603,71 @@ mod tests {
         assert!(gated(rank).is_ready());
         let zoned = gated(Condition::Other("ZoneTag".into()));
         assert_eq!(zoned.unknown_classes, ["ZoneTag"]);
+        // A gate of a root out of scope never holds, so it asks for nothing.
+        assert!(gated(Condition::Other("worldtype".into())).is_ready());
+        // A pick runs with its fields' defaults alone, and a chain goes on through its entries.
+        let pick = |as_hit: bool, entry: &str| {
+            let mut changed = prefabs.clone();
+            changed[1].effect = Some(tables::Effect {
+                component: tables::RANDOM_EFFECT_COMPONENT,
+                detail: EffectDetail::Random(tables::RandomEffect {
+                    entries: vec![(entry.to_owned(), 1.0)],
+                    as_hit,
+                    field_2: true,
+                }),
+                ..changed[1].effect.clone().unwrap()
+            });
+            changed[1].components.push(tables::RANDOM_EFFECT_COMPONENT);
+            readiness_of(&uses, &Prefabs::from_prefabs(changed))
+        };
+        assert!(pick(true, "abilities/zq/snare").is_ready());
+        assert_eq!(
+            pick(false, "abilities/zq/snare").unread,
+            ["abilities/zq/snare"]
+        );
+        assert_eq!(
+            pick(true, "abilities/zq/gone").missing,
+            ["abilities/zq/gone"]
+        );
+        // A drop runs whole, and a scale only as what a pickup puts on its taker.
+        let turned = |prefab: &mut tables::Prefab, component, detail| {
+            prefab.components.push(component);
+            let base = prefab.effect.take().unwrap().base;
+            prefab.effect = Some(tables::Effect {
+                component,
+                base,
+                detail,
+            });
+        };
+        let scale = EffectDetail::Resize {
+            factor: 2.0,
+            other_parts: false,
+        };
+        let dropped = |unread: bool| {
+            let mut changed = prefabs.clone();
+            let mut grown = changed[1].clone();
+            grown.path = "abilities/zq/grown".into();
+            turned(&mut grown, tables::RESIZE_COMPONENT, scale.clone());
+            let drop = tables::PickupDrop {
+                item: "abilities/zq/item".into(),
+                unread,
+                ..tables::PickupDrop::default()
+            };
+            let drop = EffectDetail::Drop(drop);
+            turned(&mut changed[1], tables::DROP_COMPONENT, drop);
+            changed.push(grown);
+            changed.push(tables::Prefab {
+                path: "abilities/zq/item".into(),
+                components: vec![tables::PICKUP_COMPONENT],
+                pickup_effects: vec!["abilities/zq/grown".into()],
+                ..tables::Prefab::default()
+            });
+            readiness_of(&uses, &Prefabs::from_prefabs(changed))
+        };
+        assert!(dropped(false).is_ready());
+        assert_eq!(dropped(true).unread, ["abilities/zq/snare"]);
+        let on_a_hit = with(&|snare| turned(snare, tables::RESIZE_COMPONENT, scale.clone()));
+        assert_eq!(on_a_hit.unread, ["abilities/zq/snare"]);
         // A 0x11A spawns at its holder or throws from it.
         let spawner = |place: &'static str| {
             let body = body(vec![
@@ -2485,7 +2696,44 @@ mod tests {
             readiness_of(&uses, &Prefabs::from_prefabs(changed))
         };
         assert!(armed("Shoot").is_ready());
-        assert_eq!(armed("AreaPhysics").unknown_classes, ["AreaPhysics"]);
+        assert_eq!(armed("AreaPhysics").unread, ["abilities/zq/shoot"]);
+        // A walker runs its sequences of whole `AreaPhysics` swings and the stat effects of its
+        // spawn's f14.
+        let swing = tables::BrainSwing::default();
+        let walking = |change: &dyn Fn(&mut [tables::Prefab])| {
+            let mut changed = prefabs.clone();
+            minion("meleeBasic")(&mut changed[1]);
+            changed[1].sequences = vec![tables::Sequence {
+                abilities: vec!["abilities/zq/peck".into()],
+                weight: 1,
+                condition: None,
+            }];
+            changed.push(tables::Prefab {
+                path: "abilities/zq/peck".into(),
+                components: vec![tables::MELEE_COMPONENT, tables::BRAIN_USE_COMPONENT],
+                brain_use: Some("AreaPhysics".into()),
+                melee: Some(tables::MeleeVolume {
+                    shape: tables::MeleeShape::Sphere { radius: 1.0 },
+                    bone: None,
+                }),
+                swing: Some(swing.clone()),
+                ..tables::Prefab::default()
+            });
+            change(&mut changed);
+            readiness_of(&uses, &Prefabs::from_prefabs(changed))
+        };
+        assert!(walking(&|_| ()).is_ready());
+        let unread = walking(&|chain| chain[2].swing.as_mut().unwrap().unread = true);
+        assert_eq!(
+            unread.unknown().collect::<Vec<_>>(),
+            [tables::MELEE_COMPONENT]
+        );
+        let two = walking(&|chain| chain[1].sequences.push(chain[1].sequences[0].clone()));
+        assert!(two.is_ready());
+        let gated = walking(&|chain| {
+            chain[1].sequences[0].condition = Some(Condition::Other("tags".into()));
+        });
+        assert!(gated.unread.contains(&"abilities/zq/snare".to_owned()));
     }
 
     #[test]

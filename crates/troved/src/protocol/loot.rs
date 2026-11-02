@@ -57,9 +57,9 @@ fn field(number: u64, value: Value<'_>) -> Field<'_> {
 /// item's prefab path, field 6 the item, built by the client from that prefab under the cube's
 /// item id with the item's own values over it (a rolled piece's rarity and rolls, a gem's tier:
 /// the client reads its rarity off it, FACT section 5.1), field 7 whether it collects itself,
-/// field 8 its flight time, 0 until collected, and fields 9 to 13 at the client's defaults,
-/// every field the official cube carried (OBSERVED; the official item rode whole, an embedded
-/// entity of the item's prefab).
+/// field 8 its flight time, 0 until collected, field 10 a drop's sound (OBSERVED), and fields 9 to
+/// 13 otherwise at the client's defaults, every field the official cube carried (OBSERVED; the
+/// official item rode whole, an embedded entity of the item's prefab).
 ///
 /// # Errors
 ///
@@ -83,7 +83,7 @@ pub fn loot_cube_spawn(cube: &LootCube) -> Result<RawMessage, BuildError> {
                 field(7, int(i64::from(cube.collects_itself))),
                 field(8, Value::Fixed64(0.0f64.to_bits())),
                 field(9, Value::Bytes(b"")),
-                field(10, Value::Bytes(b"")),
+                field(10, Value::Bytes(cube.sound.as_bytes())),
                 field(11, int(0)),
                 field(12, Value::Fixed32(1.0f32.to_bits())),
                 field(13, Value::Bytes(b"")),
@@ -189,6 +189,7 @@ mod tests {
             at: trove_world::Position::new(20.5, 33.5, -4.5),
             toss: [7.0, 7.0, 0.0],
             flight: 0.0,
+            sound: String::new(),
         }
     }
 

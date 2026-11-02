@@ -3209,10 +3209,10 @@ mod tests {
     /// class's alone (docs/abilities-plan.md, "Rules for every step"): the ice mage's five begun
     /// abilities, the chloromancer's basic shot, its four seeds and Empowered Growth (chloromancer
     /// steps C8 and C9), and what the Boomeranger's pickers begin on either weapon but the swings,
-    /// its urn and bawk bombs refused (Boomeranger step A9); each class's worn list is its passive,
-    /// the chloromancer's Mini Bloom since step C10, the Boomeranger's fairy beside it. The other
-    /// `Full` ones are the bag throwers (strike step B2); the
-    /// class throws equip, and the rest are unpredicted or not engine-ready. A `DamageOnly` one
+    /// bawk bombs among them since step A11, its urn since step A13 (Boomeranger step A9); each
+    /// class's worn list is its passive, the chloromancer's Mini Bloom since step C10, the
+    /// Boomeranger's fairy beside it. The other `Full` ones are the bag throwers (strike step B2); the class
+    /// throws equip, and the rest are unpredicted or not engine-ready. A `DamageOnly` one
     /// would be another class's basic shot: on its own bar at slot type 17 and a 0xBA, so no melee
     /// class's basic attack, and not the shadow hunter's arrow, whose hit deals nothing, nor a shot
     /// of a bar with an [`UNFOLLOWED_DRAWS`] component (the gunslinger's 0xC8, the dino tamer's
@@ -3253,9 +3253,10 @@ mod tests {
         let alone = |path: &&String| kits.contains(*path) && !others.contains(*path);
         assert!(full.iter().all(alone));
         let kit: Vec<String> = [
-            "adventurer/revamp/basic_attack_bow adventurer/revamp/bomb_bow",
+            "adventurer/revamp/basic_attack_bow adventurer/revamp/bawk_bomb_bow",
+            "adventurer/revamp/bawk_bomb_melee adventurer/revamp/bomb_bow",
             "adventurer/revamp/bomb_melee adventurer/revamp/boomerang_bow",
-            "adventurer/revamp/boomerang_melee",
+            "adventurer/revamp/boomerang_melee adventurer/revamp/random_throw",
             "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
             "chloromancer/spawn_random_seedlings",
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
@@ -3307,11 +3308,84 @@ mod tests {
         let blade = abilities.get("abilities/adventurer/revamp/basic_attack_melee");
         assert!(blade.is_some_and(|blade| matches!(blade.kind, UseKind::Melee(_))));
         assert!(abilities.engine_ready("abilities/adventurer/revamp/basic_attack_melee"));
-        for unready in ["random_throw", "bawk_bomb_bow", "bawk_bomb_melee"] {
-            let path = format!("abilities/adventurer/revamp/{unready}");
-            assert!(!abilities.engine_ready(&path), "{path}");
-        }
+        let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
+        assert!(abilities.engine_ready(&revamp("random_throw")));
+        assert!(abilities.engine_ready(&revamp("bawk_bomb_bow")));
+        assert!(abilities.engine_ready(&revamp("bawk_bomb_melee")));
+        // A dragon's cannon, whose 0x156 goes on what it hits, stays out (Boomeranger step A13).
+        assert!(!abilities.engine_ready("abilities/dragon/bat_cannon"));
+        let drop_of = |name: &str| {
+            let found = prefabs.get(&revamp(name)).and_then(|p| p.effect.as_ref());
+            let Some(trove_content::tables::EffectDetail::Drop(drop)) = found.map(|e| &e.detail)
+            else {
+                panic!("a 0x1D4 with its 0x4E")
+            };
+            let item = prefabs.get(&drop.item).unwrap();
+            (drop.count, drop.reach, item.pickup_effects.len())
+        };
+        assert_eq!(
+            drop_of("random_throw_effect_heal_powerup_spawn"),
+            (5, 45.0, 1)
+        );
+        assert_eq!(
+            drop_of("random_throw_effect_energy_powerup_spawn"),
+            (5, 45.0, 1)
+        );
+        assert_eq!(
+            drop_of("random_throw_effect_super_buff_spawn"),
+            (3, 45.0, 2)
+        );
+        let slots = |creature: &str| {
+            let creature = prefabs.get(&revamp(creature)).unwrap();
+            creature.brain_abilities().len()
+        };
+        assert_eq!(slots("random_throw_effect_minion_chuck_pinzo"), 3);
+        assert_eq!(slots("random_throw_effect_minion_luna_stars"), 3);
+        assert_eq!(slots("random_throw_effect_minion_jellyfish"), 3);
+        let strike = prefabs.get(&revamp("random_throw_effect_phoenix_strike"));
+        let cooldown = strike.and_then(|strike| Some(strike.swing.as_ref()?.cooldown));
+        assert_eq!(cooldown, Some(3.5));
+        // A bawk chicken's swing, by its animation (Boomeranger step A11).
+        let swings = trove_content::tables::CreatureSwings::load(&install, &abilities, &prefabs);
+        let peck = revamp("bawk_bomb_effect_minion_attack_bow");
+        let swing = swings.get(&revamp("bawk_bomb_effect_minion_bow"), &peck);
+        let swing = swing.expect("read");
+        assert_eq!(
+            (swing.state.as_str(), swing.hit_windows().len()),
+            ("melee", 1)
+        );
+        let slow = prefabs
+            .get(&peck)
+            .and_then(|peck| peck.swing.as_ref()?.slow);
+        assert_eq!(slow, Some(0.5));
         assert_eq!(engine.pickers.len(), 3);
+        // A chicken's numbers, which its mind reads (Boomeranger step A10).
+        let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
+        let chicken = chicken.expect("the urn reaches it");
+        let brain = chicken.behaviour.as_ref().expect("a brain");
+        assert_eq!(
+            (brain.class.as_str(), brain.reach, brain.give_up),
+            ("meleeBasic", 2.0, 5.0)
+        );
+        assert_eq!((chicken.search, chicken.lifetime), (Some(14.0), Some(12.0)));
+        // The urn's two lists, which differ in the multi pot alone (Boomeranger step A12a).
+        let weights = |list: &str| -> Vec<f32> {
+            let list = prefabs
+                .get(&revamp(list))
+                .and_then(|list| list.effect.as_ref());
+            match list.map(|list| &list.detail) {
+                Some(trove_content::tables::EffectDetail::Random(random)) => {
+                    random.entries.iter().map(|entry| entry.1).collect()
+                }
+                _ => panic!("a 0x226"),
+            }
+        };
+        let mut urn = [
+            1.5, 1.5, 1.5, 1.5, 0.75, 0.35, 0.75, 0.5, 1.0, 0.1, 0.01, 0.0001,
+        ];
+        assert_eq!(weights("random_throw_effect_spawn_random"), urn);
+        urn[8] = 0.5;
+        assert_eq!(weights("random_throw_effect_multi_pot_spawn_random"), urn);
         // The worn list's rule (`WorldHost::worn`) over each listed class's own bar: Coldhearted,
         // Mini Bloom, and the Boomeranger's passive and fairy.
         let worn = |class| -> Vec<&str> {

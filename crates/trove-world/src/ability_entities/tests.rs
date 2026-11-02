@@ -7,21 +7,22 @@
 //! it awake or gone.
 
 use crate::data::Data;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     AbilityUse, AbilityUses, Applies, ApplyEffects, AreaCap, AtSpawn, Beam, Behaviour,
-    BlockPalette, BodyCapsule, ClassGear, ClassInfo, Clip, Condition, CooldownChange, DamageInfo,
-    DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail, Explosion,
-    FAN_USE, FINDER_COMPONENT, Fan, Finder, GRAPH_MODE, GrowthScale, HealingParameters,
+    BlockPalette, BodyCapsule, BrainSwing, ClassGear, ClassInfo, Clip, Condition, CooldownChange,
+    DamageInfo, DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail,
+    Explosion, FAN_USE, FINDER_COMPONENT, Fan, Finder, GRAPH_MODE, GrowthScale, HealingParameters,
     ITEM_EFFECTS_USE, InlineEffect, Intercept, InterceptEntry, ItemEffects, KeyTimes, LAUNCHER_USE,
-    Launcher, MELEE_COMPONENT, Melee, MeleeShape, Modifier, PaletteEntry, Periodic, PlayAnimation,
-    Prefab, Prefabs, Projectile, Pulse, Requirements, Returner, RigidBody, Ring, SELF_CAST_USE,
-    SLOT_SWAP_COMPONENT, SUMMON_USE, SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter,
-    ShotEvent, ShotTimes, SlotHide, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap,
-    THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
+    Launcher, MELEE_COMPONENT, Melee, MeleeShape, MeleeVolume, Modifier, PaletteEntry, Periodic,
+    PickupDrop, PlayAnimation, Prefab, Prefabs, Projectile, Pulse, RandomEffect, Requirements,
+    Returner, RigidBody, Ring, SELF_CAST_USE, SLOT_SWAP_COMPONENT, SUMMON_USE, SWAP_COMPONENT,
+    SelfCast, Sequence, Shield, Shooter, ShotEvent, ShotTimes, SlotHide, SpawnPrefabs, Spawner,
+    StatEffect, Stun, Summon, Swap, SwingPath, SwingSample, THROWER_USE, TextKey, ThrowPoint,
+    Thrower, Trigger, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -268,6 +269,7 @@ fn spawner(path: &str, spawns: &str, immunity: &[&str]) -> Prefab {
             field_14: Vec::new(),
             field_18: Vec::new(),
             flags: [true, true, true, false, false, false],
+            ..SpawnPrefabs::default()
         }),
     )
 }
@@ -3188,6 +3190,7 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         field_14: Vec::new(),
         field_18: Vec::new(),
         flags: [true, true, true, false, false, false],
+        ..SpawnPrefabs::default()
     });
     let lit = effect(LIT, 0x11A, -1.0, &[], spawn);
     let mut capsule = blast(CAPSULE, 1.0, 100);
@@ -3791,10 +3794,7 @@ fn a_seeds_plant_stands_on_the_ground_grows_to_full_by_itself_and_a_fourth_of_on
         near(x, 0.5) && y == GROUND + 0.001 && near(z, 1.999),
         "{y} {z}"
     );
-    assert_eq!(
-        plant.item.map(|(_, path)| path).unwrap(),
-        "abilities/test/plant_shoot"
-    );
+    assert_eq!(plant.items[0].1, "abilities/test/plant_shoot");
     let id = plant.entity;
     // Activated at the next tick.
     let activated: Vec<u64> = ticks
@@ -4598,6 +4598,7 @@ fn bloom_rig() -> Rig {
         field_14: Vec::new(),
         field_18: Vec::new(),
         flags: [true, false, true, false, false, false],
+        ..SpawnPrefabs::default()
     });
     let mut seed = icicle();
     seed.path = prefab_key(BLOOM_SEED);
@@ -5868,11 +5869,27 @@ fn wearing_ring(
     (spawned, life): (Prefab, f64),
     also: (&[&str], Vec<Prefab>),
 ) -> (Rig, EntityId) {
+    wearing_ring_in(
+        (ring, count),
+        (spawned, life),
+        also,
+        (&[], |content| content),
+    )
+}
+
+/// [`wearing_ring`] with its spawns' f14 `mods` and its content changed by `change`.
+fn wearing_ring_in(
+    (ring, count): (Ring, usize),
+    (spawned, life): (Prefab, f64),
+    also: (&[&str], Vec<Prefab>),
+    (mods, change): (&[&str], impl FnOnce(WorldContent) -> WorldContent),
+) -> (Rig, EntityId) {
     let spawn = SpawnPrefabs {
         place: "Ring".to_owned(),
         ring: Some(ring),
         prefabs: vec![prefab_key(THROWN); count],
         stats: vec![1],
+        field_14: mods.iter().map(|path| prefab_key(path)).collect(),
         flags: [true, true, true, false, false, false],
         ..SpawnPrefabs::default()
     };
@@ -5888,7 +5905,8 @@ fn wearing_ring(
         worn.effects
             .extend(also.0.iter().map(|path| prefab_key(path)));
     }
-    let mut rig = Rig::new(vec![charm], [vec![keys, spawn, spawned], also.1].concat());
+    let prefabs = [vec![keys, spawn, spawned], also.1].concat();
+    let mut rig = Rig::with_content(vec![charm], prefabs, change);
     let alice = rig.join(1);
     let now = rig.at(0);
     rig.registry
@@ -6340,4 +6358,1385 @@ fn a_familiar_follows_beside_a_pet_and_goes_for_a_hide_and_off_the_bar() {
     rig.registry
         .wear(SessionId(1), Vec::new(), Vec::new(), rig.at(2_600));
     assert_eq!(gone(&rig.tick(2_640)), [fairy]);
+}
+
+// ----- a walking minion (the Boomeranger's step A10) -----
+
+use super::turret::NO_AGGRO;
+use crate::data::Ai;
+use crate::mobs::MobState;
+
+/// A rig whose player 1 wears [`RING_KEY`] throwing one chicken: a `meleeBasic` minion, full at its
+/// birth, of made-up numbers, alive 12 s.
+fn chicken_rig() -> (Rig, EntityId) {
+    wearing_chicken(&[], Vec::new(), |content| content)
+}
+
+/// [`chicken_rig`] with the f14 `mods`, `also` beside it and its content changed by `change`.
+fn wearing_chicken(
+    mods: &[&str],
+    also: Vec<Prefab>,
+    change: impl FnOnce(WorldContent) -> WorldContent,
+) -> (Rig, EntityId) {
+    let ring = Ring {
+        radius: 1.0,
+        velocity: [0.0, 4.0, 3.0],
+        offset: [0.0, 0.5, 0.0],
+    };
+    wearing_ring_in((ring, 1), (chicken(), 12.0), (&[], also), (mods, change))
+}
+
+/// A `meleeBasic` minion, full at its birth, of made-up numbers.
+fn chicken() -> Prefab {
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[0] = 50.0;
+    stats[2] = 100.0;
+    stats[8] = 60.0;
+    stats[12] = 1.0;
+    stats[24] = 1.0;
+    stats[27] = 1.0;
+    Prefab {
+        kind: 0x58,
+        components: vec![0x02, 0x0E, 0x16, 0x2A, 0x2E, 0x56, 0x142, 0xDE],
+        health: Some(-1.0),
+        stats: Some(stats),
+        bounds: Some([0.5, 1.0, 0.5]),
+        behaviour: Some(Behaviour {
+            class: "meleeBasic".into(),
+            reach: 2.0,
+            give_up: 1.0,
+            ..Behaviour::DEFAULT
+        }),
+        search: Some(14.0),
+        action_time: Some(0.5),
+        slots: Some(16),
+        sequences: vec![Sequence {
+            abilities: vec!["abilities/test/chicken_peck".into()],
+            weight: 1,
+            condition: None,
+        }],
+        tags: vec![NO_AGGRO.into()],
+        ..Prefab::default()
+    }
+}
+
+/// [`testmob`] that stands where it is born, whoever comes near.
+fn standing_mob() -> MobSeed {
+    let seed = testmob();
+    MobSeed {
+        ai: Ai {
+            aggro_radius: 0.0,
+            p_start: 0.0,
+            p_turn: 0.0,
+            ..seed.ai
+        },
+        ..seed
+    }
+}
+
+/// The path of a use of `ability` at the feet, of `duration` and the text `events`.
+fn swing_path(ability: &str, duration: f32, events: &[(f32, &str)]) -> SwingPath {
+    let pose = |time| SwingSample {
+        time,
+        position: [0.0; 3],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    };
+    SwingPath {
+        ability: prefab_key(ability),
+        state: "melee".into(),
+        variant: "melee".into(),
+        animation: String::new(),
+        bone: String::new(),
+        duration,
+        at_attack_speed: false,
+        events: events.iter().map(|&(at, e)| (at, e.to_owned())).collect(),
+        samples: vec![pose(0.0), pose(duration)],
+    }
+}
+
+/// A brain's melee `ability`, off a bone, of the hit `hit` in `shape`.
+fn brain_swing(ability: &str, hit: DamageInfo, shape: MeleeShape, cooldown: f64) -> Prefab {
+    let hit = DamageParameters {
+        hit,
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    Prefab {
+        path: prefab_key(ability),
+        hits: vec![(0x6C, 0, hit)],
+        melee: Some(MeleeVolume { shape, bone: None }),
+        swing: Some(BrainSwing {
+            state: "melee".into(),
+            cooldown,
+            ..BrainSwing::default()
+        }),
+        ..Prefab::default()
+    }
+}
+
+/// A sequence of `abilities` of `weight`.
+fn brain_sequence(abilities: &[&str], weight: u32) -> Sequence {
+    Sequence {
+        abilities: abilities.iter().map(|&path| path.to_owned()).collect(),
+        weight,
+        condition: None,
+    }
+}
+
+/// What a rig told session 1 of a walker (at, ...).
+#[derive(Default)]
+struct WalkerRun {
+    /// Its uses, by slot.
+    uses: Vec<(u64, u8)>,
+    /// Its abilities told cooled.
+    cooled: Vec<(u64, String)>,
+    /// Its hits: the target and the amount.
+    hits: Vec<(u64, EntityId, f64)>,
+    /// Its bullets' births: their velocity.
+    shots: Vec<(u64, [f32; 3])>,
+    /// The blocks worn.
+    worn: Vec<BlockPos>,
+    /// Who took an effect of it.
+    marked: Vec<EntityId>,
+}
+
+/// [`WalkerRun`] of the walker `id`, `ticks` each 40 ms, its dice landing at `roll` at each.
+fn walker_run(rig: &mut Rig, id: EntityId, roll: f32, ticks: std::ops::Range<u64>) -> WalkerRun {
+    let mut run = WalkerRun::default();
+    for tick in ticks {
+        let ms = 10 + tick * 40;
+        rig.instance().sim.dice = Dice::landing_at(roll);
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::MinionUsed { minion, slot } if *minion == id => {
+                    run.uses.push((ms, *slot));
+                }
+                WorldEvent::MinionCooled { minion, path } if *minion == id => {
+                    run.cooled.push((ms, path.clone()));
+                }
+                WorldEvent::MobHit {
+                    mob,
+                    attacker,
+                    amount,
+                    ..
+                } if *attacker == id => run.hits.push((ms, *mob, *amount)),
+                WorldEvent::BulletFired {
+                    owner, velocity, ..
+                } if *owner == id => run.shots.push((ms, *velocity)),
+                WorldEvent::BlockDamaged { pos, .. } => run.worn.push(*pos),
+                WorldEvent::EffectAdded { holder, caster, .. } if *caster == id => {
+                    run.marked.push(*holder);
+                }
+                _ => {}
+            }
+        }
+    }
+    run
+}
+
+/// Boomeranger step A10. A chicken thrown by a ring falls, steering, and walks to the nearest
+/// hostile mob, past a nearer `noaggro` one, stops at its reach, uses its slot 0 on its action time,
+/// takes a nearer mob at its next pick, and goes at 12 s.
+#[test]
+fn a_chicken_falls_walks_to_the_nearest_foe_stops_at_its_reach_and_goes_with_its_life() {
+    let (mut rig, alice) = chicken_rig();
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let ignored = MobSeed {
+        prefab: Some(Arc::new(Prefab {
+            path: "npc/test/ignored".into(),
+            tags: vec![NO_AGGRO.into()],
+            ..Prefab::default()
+        })),
+        ..standing_mob()
+    };
+    rig.mob_at(ignored, 5.5, 0.5);
+    let far = rig.mob_at(standing_mob(), 12.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let view = sown(&told)[0].clone();
+    assert_ne!(view.velocity, [0.0; 3]);
+    assert_eq!((view.health, view.start), (Some(100.0), None));
+    let id = view.entity;
+    let (mut chases, mut stops, mut used, mut rose) = (Vec::new(), Vec::new(), 0, false);
+    let (mut nearer, mut gone_at) = (None, None);
+    for tick in 1..320u64 {
+        // A mob comes nearer than the one it stands at.
+        if tick == 150 {
+            nearer = Some(rig.mob_at(standing_mob(), 10.5, 0.5));
+        }
+        let ms = 10 + tick * 40;
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::WalkerState { minion, state, .. } if *minion == id => {
+                    chases.push(*state);
+                }
+                WorldEvent::MobVelocity { mob, velocity } if *mob == id => {
+                    rose |= velocity[1] > 0.0;
+                }
+                WorldEvent::MobMoved {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                } if *mob == id && *velocity == [0.0; 3] => stops.push(*position),
+                WorldEvent::MinionUsed { minion, .. } if *minion == id => used += 1,
+                WorldEvent::AbilityEntityGone { entity, .. } if *entity == id => {
+                    gone_at.get_or_insert(ms);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(rose, "told its velocity on its way up");
+    let chase = |target| MobState::Chase { target };
+    assert_eq!(chases, [chase(far), chase(nearer.unwrap())]);
+    let stop = stops
+        .iter()
+        .find(|at| (at[0] - 12.5).hypot(at[2] - 0.5) <= 2.0);
+    assert!(stop.is_some_and(|at| near(at[1], GROUND)), "{stops:?}");
+    assert!(used > 2, "one use a 0.5 s action, {used}");
+    assert!(
+        (12_000..12_100).contains(&(gone_at.unwrap() - 10)),
+        "{gone_at:?}"
+    );
+}
+
+/// Boomeranger step A10. A chicken beside another player makes no target of a player: with no mob
+/// near, it wanders at a walk and fights no one, in a world without PvP.
+#[test]
+fn a_chicken_makes_no_foe_of_a_player_and_wanders_at_a_walk() {
+    let (mut rig, alice) = chicken_rig();
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 4.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let id = sown(&told)[0].entity;
+    let mut walked = false;
+    for tick in 1..290u64 {
+        for event in to(&rig.tick(10 + tick * 40), 1) {
+            match event {
+                WorldEvent::WalkerState { minion, .. }
+                | WorldEvent::MinionUsed { minion, .. }
+                | WorldEvent::PlayerHurt {
+                    attacker: minion, ..
+                } => {
+                    assert_ne!(*minion, id, "{event:?}");
+                }
+                WorldEvent::MobMoved { mob, velocity, .. }
+                    if *mob == id && *velocity != [0.0; 3] =>
+                {
+                    assert!(near(velocity[0].hypot(velocity[2]), 6.0 * 0.3));
+                    walked = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(walked);
+}
+
+/// Boomeranger step A10. A walker nearer its target than its 0xDE f0 backs away, then stands at or
+/// under its hold.
+#[test]
+fn a_walker_too_near_its_target_backs_away_and_stands_within_its_hold() {
+    let creature = Prefab {
+        behaviour: Some(Behaviour {
+            class: "meleeBasic".into(),
+            reach: 2.0,
+            near: 1.5,
+            give_up: 1.0,
+            ..Behaviour::DEFAULT
+        }),
+        ..chicken()
+    };
+    let ring = Ring {
+        radius: 1.0,
+        velocity: [0.0; 3],
+        offset: [0.0; 3],
+    };
+    let (mut rig, alice) = wearing_ring_in(
+        (ring, 1),
+        (creature, 12.0),
+        (&[], Vec::new()),
+        (&[], |content: WorldContent| content),
+    );
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let view = sown(&told)[0].clone();
+    let mob = rig.mob_at(standing_mob(), view.position[0] + 0.5, view.position[2]);
+    let now = rig.at(0);
+    let foe = rig.instance().sim.at(mob, now).unwrap();
+    assert!(crate::mobs::distance(view.position, foe) < 1.5);
+    let (mut backed, mut stood) = (false, None);
+    for tick in 1..100u64 {
+        for event in to(&rig.tick(10 + tick * 40), 1) {
+            if let WorldEvent::MobMoved {
+                mob,
+                position,
+                velocity,
+                ..
+            } = event
+                && *mob == view.entity
+            {
+                backed |= velocity[0] < 0.0;
+                stood = (*velocity == [0.0; 3]).then_some(*position);
+            }
+        }
+    }
+    assert!(backed, "it moves off the mob");
+    let stood = stood.expect("it stops");
+    let away = crate::mobs::distance(stood, foe);
+    // Its hold, reach² − 0.3 × (reach² − near²).
+    assert!((1.5..=3.475f32.sqrt()).contains(&away), "{away}");
+}
+
+/// Boomeranger step A11. A chicken is born under its spawn's mod, told in its birth's frame. Its use
+/// slows it to the animation's end and in the hit window takes each mob in its shape once, a hit of
+/// its 0x6C by the minion, with its stats and the mod's stat 12, told by f22; its next use hits anew.
+#[test]
+fn a_chicken_hits_what_its_use_reaches_once_a_use_with_its_stats_under_its_spawns_mod() {
+    const MOD: &str = "abilities/test/chicken_mod";
+    const PECK: &str = "abilities/test/chicken_peck";
+    let modifier = Modifier {
+        stat: 12,
+        op: 1,
+        amount: 1.0,
+        label: "minionmod".into(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let stats = EffectDetail::Stats(StatEffect {
+        modifiers: vec![modifier],
+        holder_is_source: false,
+    });
+    let hit = DamageInfo {
+        damage_type: 0,
+        factor: 2.0,
+        text: 4,
+        ..DamageInfo::DEFAULT
+    };
+    let peck = Prefab {
+        path: prefab_key(PECK),
+        hits: vec![(
+            0x6C,
+            0,
+            DamageParameters {
+                hit,
+                on_hit: String::new(),
+                second_effect: String::new(),
+            },
+        )],
+        melee: Some(MeleeVolume {
+            shape: MeleeShape::Sphere { radius: 2.0 },
+            bone: None,
+        }),
+        swing: Some(BrainSwing {
+            state: "melee".into(),
+            slow: Some(0.5),
+            ..BrainSwing::default()
+        }),
+        ..Prefab::default()
+    };
+    let path = swing_path(PECK, 0.8, &[(0.2, "hit_begin"), (0.6, "hit_end")]);
+    let (mut rig, alice) = wearing_chicken(
+        &[MOD],
+        vec![effect(MOD, 0x110, -1.0, &[], stats), peck],
+        |mut content| {
+            let key = (prefab_key(THROWN), prefab_key(PECK));
+            // Another creature's swing of the same ability, with no window, is not this one's.
+            let other = (prefab_key("abilities/other"), prefab_key(PECK));
+            let others = swing_path(PECK, 0.8, &[]);
+            content.swings = [(key, path), (other, others)].into_iter().collect();
+            content
+        },
+    );
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob_at(standing_mob(), 6.5, 0.5);
+    let far = rig.mob_at(standing_mob(), 60.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let id = sown(&told)[0].entity;
+    let sheet = to(&told, 1).into_iter().find_map(|event| match event {
+        WorldEvent::MobSheetChanged { mob, change } if *mob == id => Some(change.clone()),
+        _ => None,
+    });
+    let sheet = sheet.expect("told in its birth's frame");
+    assert_eq!((sheet.added[0].0, sheet.size), (2, 1));
+    assert_eq!(sheet.added[0].1.modifier.stat, 12);
+    let (mut uses, mut slows, mut hits) = (Vec::new(), Vec::new(), Vec::new());
+    for tick in 1..150u64 {
+        let ms = 10 + tick * 40;
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::MinionUsed { minion, .. } if *minion == id => uses.push(ms),
+                WorldEvent::MobCast { mob, slow, .. } if *mob == id => slows.push((ms, *slow)),
+                WorldEvent::MobHit {
+                    mob,
+                    attacker,
+                    amount,
+                    text,
+                    owner,
+                    ..
+                } if *attacker == id => {
+                    assert_eq!((*text, *owner), (4, Some(alice)));
+                    hits.push((ms, *mob, *amount));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(uses.len() >= 2, "{uses:?}");
+    assert!(uses[1] - uses[0] >= 800, "a use plays out: {uses:?}");
+    assert_eq!(slows[0], (uses[0], Some(0.5)));
+    assert_eq!(slows[1].1, None);
+    assert!((800..880).contains(&(slows[1].0 - uses[0])), "{slows:?}");
+    let in_use = |use_at: u64| {
+        hits.iter()
+            .filter(move |hit| (use_at..use_at + 800).contains(&hit.0))
+    };
+    let first: Vec<_> = in_use(uses[0]).collect();
+    assert_eq!(first.len(), 1, "{hits:?}");
+    assert!((200..=240).contains(&(first[0].0 - uses[0])), "{hits:?}");
+    assert_eq!(first[0].1, mob);
+    assert!(hits.iter().all(|hit| hit.1 != far));
+    assert_eq!(in_use(uses[1]).count(), 1, "{hits:?}");
+    // Its stat 0 × f12 × stat 12, its 1 and the mod's 1.
+    assert_eq!(first[0].2, 200.0, "{hits:?}");
+}
+
+/// Boomeranger step A12b. A creature's birth fills a slot for each ability of its sequences, each
+/// once. Its use draws a sequence by weight, plays each ability in turn from the end of the last, in
+/// its own slot: a window's hit, two `hit`s that take a mob once and wear a block once, or a shooter's
+/// one bullet at its shot event, at its target.
+#[test]
+fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_slot() {
+    const CUT: &str = "abilities/test/creature_cut";
+    const STOMP: &str = "abilities/test/creature_stomp";
+    const FLING: &str = "abilities/test/creature_fling";
+    const STAR: &str = "abilities/test/creature_star";
+    let damage = |factor| DamageInfo {
+        damage_type: 0,
+        factor,
+        text: 4,
+        ..DamageInfo::DEFAULT
+    };
+    let stomped = DamageInfo {
+        block_damage: 10,
+        power: Some(500),
+        ..damage(3.0)
+    };
+    let wedge = MeleeShape::Wedge {
+        near: 4.0,
+        far: 4.0,
+        length: 8.0,
+        height: 2.0,
+    };
+    let cut = brain_swing(CUT, damage(2.0), MeleeShape::Sphere { radius: 6.0 }, 0.0);
+    let UseKind::Shooter(thrower) = shooter(10.0, 2.0).kind else {
+        unreachable!()
+    };
+    let fling = Prefab {
+        path: prefab_key(FLING),
+        shooter: Some(Shooter {
+            bullets: vec![STAR.into()],
+            ..thrower
+        }),
+        ..Prefab::default()
+    };
+    let star = projectile(STAR, 0x40F, None, hit(0, ""), 0.0);
+    let run = |roll| {
+        let creature = Prefab {
+            sequences: vec![
+                brain_sequence(&[CUT, STOMP], 2),
+                brain_sequence(&[CUT], 1),
+                brain_sequence(&[FLING], 1),
+            ],
+            ..chicken()
+        };
+        let ring = Ring {
+            radius: 1.0,
+            velocity: [0.0; 3],
+            offset: [0.0; 3],
+        };
+        let stomp = brain_swing(STOMP, stomped, wedge, 0.0);
+        let swings = [
+            (
+                CUT,
+                swing_path(CUT, 0.4, &[(0.1, "hit_begin"), (0.2, "hit_end")]),
+            ),
+            (STOMP, swing_path(STOMP, 0.8, &[(0.2, "hit"), (0.4, "hit")])),
+        ];
+        let shot = ShotEvent {
+            time: 0.2,
+            origin: [0.0, 1.0, 0.0],
+        };
+        let times = ShotTimes {
+            duration: 0.5,
+            shots: vec![shot],
+        };
+        let (mut rig, alice) = wearing_ring_in(
+            (ring, 1),
+            (creature, 12.0),
+            (&[], vec![cut.clone(), stomp, fling.clone(), star.clone()]),
+            (&[], |mut content: WorldContent| {
+                content.swings = swings
+                    .into_iter()
+                    .map(|(ability, path)| ((prefab_key(THROWN), prefab_key(ability)), path))
+                    .collect();
+                content.shots = [((prefab_key(THROWN), prefab_key(FLING)), times)]
+                    .into_iter()
+                    .collect();
+                content
+            }),
+        );
+        rig.join(2);
+        rig.place(1, 0.5, 0.5);
+        let mob = rig.mob_at(standing_mob(), 4.5, 0.5);
+        let told = ring_key(&mut rig, alice, 10);
+        let view = sown(&told)[0].clone();
+        let filled: Vec<&str> = view.items.iter().map(|(_, path)| path.as_str()).collect();
+        assert_eq!(
+            (filled.as_slice(), view.slots),
+            (&[CUT, STOMP, FLING][..], 16)
+        );
+        let run = walker_run(&mut rig, view.entity, roll, 1..100);
+        (mob, run)
+    };
+    // 0.1 × 4 lands in the first, of weight 2.
+    let (mob, first) = run(0.1);
+    let uses = &first.uses;
+    assert_eq!(
+        uses[..4].iter().map(|used| used.1).collect::<Vec<_>>(),
+        [0, 1, 0, 1]
+    );
+    assert!((400..480).contains(&(uses[1].0 - uses[0].0)), "{uses:?}");
+    assert!(first.shots.is_empty(), "{:?}", first.shots);
+    let within = |from: u64, to: u64| {
+        first
+            .hits
+            .iter()
+            .filter(move |hit| (from..to).contains(&hit.0))
+            .map(|hit| (hit.1, hit.2))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(within(uses[0].0, uses[1].0), [(mob, 100.0)]);
+    // Its two `hit`s take the mob once, and each block once.
+    assert_eq!(within(uses[1].0, uses[2].0), [(mob, 150.0)]);
+    let in_stomp = first.worn.len() / uses.iter().filter(|used| used.1 == 1).count();
+    assert!(in_stomp > 0, "{:?}", first.worn);
+    let once: BTreeSet<_> = first.worn.iter().take(in_stomp).collect();
+    assert_eq!(once.len(), in_stomp, "{:?}", first.worn);
+    // 0.6 × 4 in the second.
+    let (_, second) = run(0.6);
+    assert!(second.uses.iter().take(4).all(|used| used.1 == 0));
+    assert!(second.shots.is_empty() && second.worn.is_empty());
+    // 0.9 × 4 in the third: its one bullet at its shot event, at the mob.
+    let (_, third) = run(0.9);
+    assert!(third.uses.iter().take(3).all(|used| used.1 == 2));
+    assert!(third.hits.is_empty(), "{:?}", third.hits);
+    let shots = &third.shots;
+    assert_eq!(
+        shots.iter().filter(|shot| shot.0 < third.uses[1].0).count(),
+        1,
+        "{shots:?}"
+    );
+    assert!((200..=240).contains(&(shots[0].0 - third.uses[0].0)));
+    assert!(shots[0].1[0] > 9.0, "at the mob: {shots:?}");
+}
+
+/// A `minionMelee` of `also` beside its usual components with a 1.5 s type-4 strike at a mob 4
+/// blocks from its owner: what it told, and the mob.
+fn cooling_creature(also: &[u64]) -> (WalkerRun, EntityId) {
+    const STRIKE: &str = "abilities/test/creature_strike";
+    let strike = DamageInfo {
+        damage_type: 4,
+        factor: 2.0,
+        text: 4,
+        ..DamageInfo::DEFAULT
+    };
+    let mut swing = brain_swing(STRIKE, strike, MeleeShape::Sphere { radius: 6.0 }, 1.5);
+    swing.hits[0].2.on_hit = prefab_key(MARK);
+    let marks = EffectDetail::Stats(StatEffect {
+        modifiers: Vec::new(),
+        holder_is_source: false,
+    });
+    let mark = effect(MARK, 0x110, 5.0, &[], marks);
+    let base = chicken();
+    let creature = Prefab {
+        components: [base.components.as_slice(), also].concat(),
+        behaviour: Some(Behaviour {
+            class: "minionMelee".into(),
+            reach: 2.0,
+            give_up: 1.0,
+            ..Behaviour::DEFAULT
+        }),
+        sequences: vec![brain_sequence(&[STRIKE], 1)],
+        ..base
+    };
+    let path = swing_path(STRIKE, 0.3, &[(0.1, "hit")]);
+    let ring = Ring {
+        radius: 1.0,
+        velocity: [0.0; 3],
+        offset: [0.0; 3],
+    };
+    let gear = ClassGear {
+        preferred_damage_type: Some(0),
+        ..ClassGear::default()
+    };
+    let (mut rig, alice) = wearing_ring_in(
+        (ring, 1),
+        (creature, 12.0),
+        (&[], vec![swing, mark]),
+        (&[], |mut content: WorldContent| {
+            content.swings = [((prefab_key(THROWN), prefab_key(STRIKE)), path)]
+                .into_iter()
+                .collect();
+            content.with_class_gear([("knight".to_owned(), gear)].into_iter().collect())
+        }),
+    );
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob_at(standing_mob(), 4.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let id = sown(&told)[0].entity;
+    (walker_run(&mut rig, id, 0.5, 1..120), mob)
+}
+
+/// Boomeranger step A12b. A minion's type-4 hit is its owner's class's, and its f16 goes on. The
+/// ability's f23 holds it past its brain's action time; a use is then at its first asking, and its
+/// 0x112, when it holds one, tells the ability cooled before that use.
+#[test]
+fn a_cooling_ability_holds_the_creature_and_a_type_4_hit_lands_as_its_owners_class() {
+    let (run, mob) = cooling_creature(&[0x112]);
+    assert!(run.uses.len() >= 2, "{:?}", run.uses);
+    for (pair, cooled) in run.uses.windows(2).zip(&run.cooled) {
+        assert!(
+            (1500..1640).contains(&(pair[1].0 - pair[0].0)),
+            "{:?}",
+            run.uses
+        );
+        assert!(
+            cooled.0 - pair[0].0 >= 1500 && cooled.0 <= pair[1].0,
+            "{cooled:?}"
+        );
+        assert_eq!(cooled.1, "abilities/test/creature_strike");
+    }
+    assert!(run.cooled.len() + 1 >= run.uses.len(), "{:?}", run.cooled);
+    assert_eq!((run.hits[0].1, run.hits[0].2), (mob, 100.0));
+    assert_eq!(run.marked[0], mob);
+    let (run, _) = cooling_creature(&[]);
+    assert!(
+        run.uses.len() >= 2 && run.cooled.is_empty(),
+        "{:?}",
+        run.cooled
+    );
+}
+
+// ----- the urn's pick (Boomeranger step A12a) -----
+
+const URN_BLAST: &str = "abilities/test/urn_blast";
+const URN_PICK: &str = "abilities/test/urn_pick";
+const POT: &str = "abilities/test/pot";
+const POT_BLAST: &str = "abilities/test/pot_blast";
+
+/// A 0x226 at `path` of `entries`.
+fn picks(path: &str, entries: &[(&str, f32)]) -> Prefab {
+    let random = RandomEffect {
+        entries: entries.iter().map(|(p, w)| (prefab_key(p), *w)).collect(),
+        as_hit: true,
+        field_2: true,
+    };
+    effect(path, 0x226, f32::MIN, &[], EffectDetail::Random(random))
+}
+
+/// An explosion at `path` whose birth applies `effect`.
+fn blast_applying(path: &str, effect: &str) -> Prefab {
+    Prefab {
+        components: vec![0x2E, 0xB2, 0x140],
+        at_spawn: Some(AtSpawn {
+            inline: vec![InlineEffect {
+                class: "spawneffectseffect".to_owned(),
+                effects: vec![prefab_key(effect)],
+                prefab: None,
+            }],
+            effects: Vec::new(),
+        }),
+        ..blast(path, 1.0, 100)
+    }
+}
+
+/// A projectile at `path` of no hit, under `gravity`, that spawns `impact` where it stops.
+fn pot(path: &str, gravity: f32, impact: &str) -> Prefab {
+    let mut hit = hit(0, "");
+    hit.hit.damage_type = NEVER_APPLIED;
+    Prefab {
+        spawner: Some(Spawner {
+            prefab: prefab_key(impact),
+            ..Spawner::default()
+        }),
+        ..projectile(path, 0x40F, None, hit, gravity)
+    }
+}
+
+/// A 0x11A at `path` of the `Ring` 0.5 out, 15 up and 2 out, of `count` × `spawns`.
+fn pot_ring(path: &str, count: usize, spawns: &str) -> Prefab {
+    let ring = SpawnPrefabs {
+        place: "Ring".to_owned(),
+        ring: Some(Ring {
+            radius: 0.5,
+            velocity: [0.0, 15.0, 2.0],
+            offset: [0.0; 3],
+        }),
+        prefabs: vec![prefab_key(spawns); count],
+        flags: [true, true, true, false, false, false],
+        ..SpawnPrefabs::default()
+    };
+    effect(path, 0x11A, f32::MIN, &[], EffectDetail::Spawn(ring))
+}
+
+/// A rig of `prefabs` with its player 1 at the spawn and a mob 3 blocks off; the player's id and
+/// the mob's.
+fn urn_rig(prefabs: Vec<Prefab>) -> (Rig, EntityId, EntityId) {
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob_at(standing_mob(), 3.5, 0.5);
+    (rig, alice, mob)
+}
+
+/// [`URN_BLAST`] of `alice` at the spawn at `ms`, its dice landing at `roll`.
+fn urn_burst(rig: &mut Rig, alice: EntityId, roll: f32, ms: u64) -> Vec<Outgoing> {
+    rig.instance().sim.dice = Dice::landing_at(roll);
+    rig.spawn(EntitySpawn::new(URN_BLAST, [0.5, GROUND, 0.5], alice), ms)
+}
+
+/// How many of `events` tell session 1 of a birth of `prefab`.
+fn births(events: &[Outgoing], prefab: &str) -> usize {
+    let key = prefab_key(prefab);
+    born(events)
+        .iter()
+        .filter(|view| view.prefab == key)
+        .count()
+}
+
+/// A 0x226 applies one entry, by weight on the dice over its positive ones, in its explosion's
+/// frame; one that CanApply refuses brings nothing, with no second draw.
+#[test]
+fn a_pick_applies_one_entry_by_weight_and_a_refused_one_brings_nothing() {
+    let names = [
+        "abilities/test/e0",
+        "abilities/test/e1",
+        "abilities/test/e2",
+    ];
+    let marks = [
+        "abilities/test/m0",
+        "abilities/test/m1",
+        "abilities/test/m2",
+    ];
+    let entries = [
+        (names[0], 1.5),
+        (names[1], 0.0),
+        (names[2], 2.0),
+        (MARK, 1.0),
+    ];
+    let mut prefabs = vec![
+        blast_applying(URN_BLAST, URN_PICK),
+        picks(URN_PICK, &entries),
+        Prefab {
+            requirements: Some(Requirements {
+                conditions: vec![Condition::Other("WorldType".into())],
+                of_controller: true,
+            }),
+            ..spawner(MARK, marks[1], &[])
+        },
+    ];
+    for (name, mark) in names.iter().zip(marks) {
+        prefabs.push(spawner(name, mark, &[]));
+        prefabs.push(blast(mark, 1.0, 100));
+    }
+    let (mut rig, alice, _) = urn_rig(prefabs);
+    // Over 4.5 in all: the first to 1.5, none for the second, the third to 3.5, the gated last.
+    let rolls = [(0.2, 1, 0), (0.34, 0, 1), (0.7, 0, 1), (0.9, 0, 0)];
+    for (at, (roll, first, third)) in rolls.into_iter().enumerate() {
+        let ms = 10 + 80 * at as u64;
+        let told = urn_burst(&mut rig, alice, roll, ms);
+        let picked = (
+            births(&told, marks[0]),
+            births(&told, marks[1]),
+            births(&told, marks[2]),
+        );
+        assert_eq!(picked, (first, 0, third), "{roll}: {told:?}");
+        rig.tick(ms + 40);
+    }
+}
+
+/// The outcomes of the design's section 2.8, each forced: three chickens and seven ring bombs in the
+/// explosion's frame, each bomb with its own explosion where it comes down, and a big pot that falls
+/// from 8 above to a body and a blast that hits.
+#[test]
+fn a_forced_pick_brings_its_chickens_its_ring_of_bombs_or_its_big_pot() {
+    const CHICKENS: &str = "abilities/test/chickens";
+    const BOMBS: &str = "abilities/test/bombs";
+    const BIG: &str = "abilities/test/big";
+    const BOMB: &str = "abilities/test/bomb";
+    const BOMB_BLAST: &str = "abilities/test/bomb_blast";
+    const BODY: &str = "abilities/test/pot_body";
+    const FUSE: &str = "abilities/test/pot_fuse";
+    let drop = SpawnPrefabs {
+        place: "basic".to_owned(),
+        offset: [0.0, 8.0, 0.0],
+        prefabs: vec![prefab_key(POT)],
+        flags: [true, true, true, false, false, false],
+        ..SpawnPrefabs::default()
+    };
+    let (mut rig, alice, mob) = urn_rig(vec![
+        blast_applying(URN_BLAST, URN_PICK),
+        picks(URN_PICK, &[(CHICKENS, 1.0), (BOMBS, 1.0), (BIG, 1.0)]),
+        pot_ring(CHICKENS, 3, THROWN),
+        Prefab {
+            path: prefab_key(THROWN),
+            gravity: Some(-10.0),
+            lifetime: Some(12.0),
+            ..chicken()
+        },
+        pot_ring(BOMBS, 7, BOMB),
+        pot(BOMB, -30.0, BOMB_BLAST),
+        blast(BOMB_BLAST, 2.0, 100),
+        effect(BIG, 0x11A, f32::MIN, &[], EffectDetail::Spawn(drop)),
+        pot(POT, -3.2, BODY),
+        Prefab {
+            path: prefab_key(BODY),
+            components: vec![0x2E, 0x0A, 0x0E, 0x142, 0x140],
+            lifetime: Some(1.0),
+            at_spawn: Some(AtSpawn {
+                effects: vec![prefab_key(FUSE)],
+                ..AtSpawn::default()
+            }),
+            ..Prefab::default()
+        },
+        spawner(FUSE, POT_BLAST, &[]),
+        blast(POT_BLAST, 6.6, 100),
+    ]);
+    let told = urn_burst(&mut rig, alice, 0.1, 10);
+    assert_eq!((sown(&told).len(), births(&told, BOMB)), (3, 0), "{told:?}");
+
+    // Seven bombs, with no mask of their spawn's; each comes down 1 s on, gone a tick after its blast.
+    let told = urn_burst(&mut rig, alice, 0.5, 50);
+    assert_eq!(births(&told, BOMB), 7, "{told:?}");
+    let bombs = born(&told);
+    let bomb = bombs
+        .iter()
+        .find(|view| view.prefab == prefab_key(BOMB))
+        .unwrap();
+    assert!(bomb.flies && bomb.mask.is_none() && near(bomb.velocity.unwrap()[1], 15.0));
+    let told = ticks(&mut rig, 90, 1250);
+    assert_eq!(births(&told, BOMB_BLAST), 7, "{told:?}");
+    assert!(mobs_hit(&told).contains(&mob), "{told:?}");
+
+    // The big pot stands 8 above with no velocity and falls 2.24 s; its body and blast come
+    // together, and the body goes 1 s on.
+    let told = urn_burst(&mut rig, alice, 0.9, 1300);
+    let drops = born(&told);
+    let drop = drops
+        .iter()
+        .find(|view| view.prefab == prefab_key(POT))
+        .unwrap();
+    assert!(
+        near(drop.position[1], GROUND + 8.0) && drop.velocity.is_none(),
+        "{drop:?}"
+    );
+    assert_eq!(births(&ticks(&mut rig, 1340, 3300), BODY), 0);
+    let told = ticks(&mut rig, 3340, 3700);
+    assert_eq!(
+        (births(&told, BODY), births(&told, POT_BLAST)),
+        (1, 1),
+        "{told:?}"
+    );
+    assert!(mobs_hit(&told).contains(&mob), "{told:?}");
+    let body = born(&told)
+        .iter()
+        .find(|view| view.prefab == prefab_key(BODY))
+        .unwrap()
+        .entity;
+    let left = ticks(&mut rig, 3740, 4900);
+    assert!(gone(&left).iter().any(|(id, _)| *id == body), "{left:?}");
+}
+
+/// A multi pot throws seven pots, each with its own explosion and its own second pick, seven in all;
+/// a second pick of another multi pot throws seven more.
+#[test]
+fn a_multi_pot_throws_seven_each_with_its_own_pick_and_a_second_multi_pot_throws_on() {
+    const MULTI: &str = "abilities/test/multi";
+    const AGAIN: &str = "abilities/test/again";
+    const SECOND: &str = "abilities/test/second_pick";
+    const MARK: &str = "abilities/test/second_mark";
+    const LAST: &str = "abilities/test/last_pot";
+    let run = |entry: &str| {
+        let (mut rig, alice, _) = urn_rig(vec![
+            blast_applying(URN_BLAST, URN_PICK),
+            picks(URN_PICK, &[(MULTI, 1.0)]),
+            pot_ring(MULTI, 7, POT),
+            pot(POT, -30.0, POT_BLAST),
+            blast_applying(POT_BLAST, SECOND),
+            picks(SECOND, &[(entry, 1.0)]),
+            spawner(SHARD, MARK, &[]),
+            blast(MARK, 1.0, 100),
+            pot_ring(AGAIN, 7, LAST),
+            pot(LAST, -30.0, MARK),
+        ]);
+        let told = urn_burst(&mut rig, alice, 0.5, 10);
+        assert_eq!(births(&told, POT), 7, "{told:?}");
+        ticks(&mut rig, 50, 1250)
+    };
+    let told = run(SHARD);
+    assert_eq!(
+        (births(&told, POT_BLAST), births(&told, MARK)),
+        (7, 7),
+        "{told:?}"
+    );
+    let told = run(AGAIN);
+    assert_eq!(
+        (births(&told, POT_BLAST), births(&told, LAST)),
+        (7, 49),
+        "{told:?}"
+    );
+}
+
+// ----- pickups (the Boomeranger's step A13) -----
+
+const PICKUP_ITEM: &str = "abilities/test/powerup";
+
+/// A rig whose urn's pick brings a drop of `count` × [`PICKUP_ITEM`] within 45 blocks, the item
+/// applying `effects` of `more`; players 1 at the spawn, 2 at 40 and 3 at 50 blocks.
+fn pickup_rig(
+    uses: Vec<AbilityUse>,
+    count: u32,
+    effects: &[&str],
+    more: Vec<Prefab>,
+) -> (Rig, EntityId, EntityId) {
+    const DROP: &str = "abilities/test/drop";
+    let drop = PickupDrop {
+        count,
+        item: prefab_key(PICKUP_ITEM),
+        sound: "$ZQ_SOUND".to_owned(),
+        reach: 45.0,
+        unread: false,
+    };
+    let mut prefabs = vec![
+        blast_applying(URN_BLAST, URN_PICK),
+        picks(URN_PICK, &[(DROP, 1.0)]),
+        effect(DROP, 0x1D4, f32::MIN, &[], EffectDetail::Drop(drop)),
+        Prefab {
+            path: prefab_key(PICKUP_ITEM),
+            components: vec![0x1D8],
+            pickup_effects: effects.iter().map(|path| prefab_key(path)).collect(),
+            ..Prefab::default()
+        },
+    ];
+    prefabs.extend(more);
+    let mut rig = Rig::new(uses, prefabs);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    rig.join(3);
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 40.5, 0.5);
+    rig.place(3, 50.5, 0.5);
+    (rig, alice, bob)
+}
+
+/// A drop gives each player near its own cubes, told to all in one frame; the server picks them up
+/// on its own 0.527 s on, a heal of 10 % each, and each cube goes when its flight is over.
+#[test]
+fn a_drop_gives_the_near_their_cubes_and_the_server_picks_them_up() {
+    const CURE: &str = "abilities/test/cure";
+    let cure = HealingParameters {
+        health_share: 0.1,
+        ..HealingParameters::default()
+    };
+    let more = vec![effect(CURE, 0x1D6, f32::MIN, &[], EffectDetail::Heal(cure))];
+    let (mut rig, alice, bob) = pickup_rig(Vec::new(), 5, &[CURE], more);
+    let vitals = rig.instance().sim.ents.vitals.get_mut(&alice).unwrap();
+    let max = vitals.max;
+    *vitals = crate::instance::Vitals::born(0.2 * max, max).unwrap();
+    let told = urn_burst(&mut rig, alice, 0.5, 10);
+    let cubes: Vec<&crate::loot::LootCube> = to(&told, 3)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::LootSpawned(cube) => Some(cube),
+            _ => None,
+        })
+        .collect();
+    let of = |who| cubes.iter().filter(|cube| cube.owner == who).count();
+    assert_eq!((of(alice), of(bob), cubes.len()), (5, 5, 10), "{told:?}");
+    let cube = cubes[0];
+    assert!(cube.collects_itself && cube.sound == "$ZQ_SOUND");
+    assert_eq!([cube.at.x, cube.at.z], [0.5, 0.5]);
+    let speed = cube.toss.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+    assert!(
+        (speed - 11.0).abs() < 0.01 && cube.toss[1] > 10.0,
+        "{cube:?}"
+    );
+    let picked = |events: &[Outgoing], who| {
+        let told = to(events, 3).into_iter();
+        told.filter(|event| matches!(event, WorldEvent::LootPickedUp { collector, .. } if *collector == who))
+            .count()
+    };
+    let gone = |events: &[Outgoing]| {
+        let told = to(events, 3).into_iter();
+        told.filter(|event| matches!(event, WorldEvent::LootGone { .. }))
+            .count()
+    };
+    assert_eq!(picked(&rig.tick(530), alice), 0);
+    let late = rig.tick(540);
+    assert_eq!((picked(&late, alice), picked(&late, bob)), (5, 5));
+    let cures = heals(&late);
+    assert_eq!(cures.len(), 5, "{late:?}");
+    assert!(cures.iter().all(|cure| (cure.2 - 0.1 * max).abs() < 1e-3));
+    // Alice's stood where they fell; Bob's fly the 40 blocks at 20 a second.
+    assert_eq!(gone(&late) + gone(&rig.tick(580)), 5);
+    assert_eq!(gone(&rig.tick(2_600)), 5);
+}
+
+/// A dead player gets no cubes, and a player who dies before its cubes are picked up loses them at
+/// once, with nothing on it.
+#[test]
+fn a_player_out_of_play_has_no_cubes_of_a_drop() {
+    const CURE: &str = "abilities/test/cure";
+    let cure = HealingParameters {
+        health_share: 0.1,
+        ..HealingParameters::default()
+    };
+    let more = vec![effect(CURE, 0x1D6, f32::MIN, &[], EffectDetail::Heal(cure))];
+    let (mut rig, alice, bob) = pickup_rig(Vec::new(), 5, &[CURE], more);
+    let vitals = rig.instance().sim.ents.vitals.get_mut(&alice).unwrap();
+    *vitals = crate::instance::Vitals::born(0.2 * vitals.max, vitals.max).unwrap();
+    let late = rig.join(4);
+    rig.place(4, 10.5, 0.5);
+    let die = |rig: &mut Rig, session| {
+        let at = rig.at(0);
+        let players = &mut rig.instance().sim.players;
+        players.get_mut(&SessionId(session)).unwrap().death =
+            Some(crate::instance::Death { at, allowed: false });
+    };
+    die(&mut rig, 4);
+    let told = urn_burst(&mut rig, alice, 0.5, 10);
+    let owns = |who| {
+        told_of(
+            &told,
+            3,
+            |event| matches!(event, WorldEvent::LootSpawned(cube) if cube.owner == who),
+        )
+        .len()
+    };
+    assert_eq!((owns(alice), owns(bob), owns(late)), (5, 5, 0));
+    die(&mut rig, 2);
+    let gone = |event: &WorldEvent| matches!(event, WorldEvent::LootGone { .. });
+    assert_eq!(told_of(&rig.tick(50), 3, gone).len(), 5);
+    let picked = rig.tick(540);
+    let by = |who| {
+        told_of(&picked, 3, |event| {
+            matches!(event, WorldEvent::LootPickedUp { collector, .. } if *collector == who)
+        })
+        .len()
+    };
+    assert_eq!((by(alice), by(bob)), (5, 0));
+    assert_eq!(heals(&picked).len(), 5, "{picked:?}");
+}
+
+/// No more cubes of drops come than a world keeps.
+#[test]
+fn a_drop_stops_at_the_most_cubes_a_world_keeps() {
+    let most = crate::effects::MAX_PICKUPS;
+    let count = u32::try_from(most).unwrap();
+    let (mut rig, alice, _) = pickup_rig(Vec::new(), count, &[], Vec::new());
+    let told = urn_burst(&mut rig, alice, 0.5, 10);
+    let cube = |event: &WorldEvent| matches!(event, WorldEvent::LootSpawned(_));
+    assert_eq!(told_of(&told, 3, cube).len(), most);
+}
+
+/// An energy pickup cuts what cools, and a super buff's cubes give one scale for its life.
+#[test]
+fn a_pickup_cuts_cooldowns_and_a_scale_holds_for_its_life() {
+    const ENERGY: &str = "abilities/test/energy";
+    const BIG: &str = "abilities/test/big";
+    let cut = CooldownChange {
+        add: -2.0,
+        multiply: 1.0,
+        slots: Vec::new(),
+        may_lengthen: false,
+        except: Vec::new(),
+    };
+    let grow = EffectDetail::Resize {
+        factor: 1.85,
+        other_parts: false,
+    };
+    let more = vec![
+        effect(ENERGY, 0x22C, 0.0, &[], EffectDetail::CooldownChange(cut)),
+        effect(BIG, 0x156, 12.0, &[], grow),
+    ];
+    let path = prefab_key("abilities/test/cooling");
+    let cooling = AbilityUse {
+        path: path.clone(),
+        slot_type: Some(9),
+        ..stock(1)
+    };
+    let (mut rig, alice, _) = pickup_rig(vec![cooling], 3, &[ENERGY, BIG], more);
+    assert_eq!(
+        rig.registry.switch_cooldowns(SessionId(1), &[path]).len(),
+        1
+    );
+    let sizes = |events: &[Outgoing]| -> Vec<f32> {
+        let told = to(events, 3).into_iter();
+        told.filter_map(|event| match event {
+            WorldEvent::PlayerResized { player, factor } if *player == alice => Some(*factor),
+            _ => None,
+        })
+        .collect()
+    };
+    urn_burst(&mut rig, alice, 0.5, 10);
+    let late = rig.tick(540);
+    let cuts = to(&late, 1).into_iter().filter_map(|event| match event {
+        WorldEvent::CooldownChanged { remaining, .. } => Some(*remaining),
+        _ => None,
+    });
+    assert_eq!(cuts.collect::<Vec<_>>(), [18.0, 16.0, 14.0], "{late:?}");
+    assert_eq!(sizes(&late), [1.85], "{late:?}");
+    assert!((rig.instance().sim.scale_of(alice) - 0.5 * 1.85).abs() < 1e-3);
+    assert_eq!(sizes(&rig.tick(12_600)), [1.0]);
+}
+
+// ----- the install's chicken and urn -----
+
+/// Install-gated (`TROVE_INSTALL`): a real bawk bomb's fuse brings its blast and its chickens in one
+/// frame, 3 for the bow and 1 for the melee; each creature of the urn's picks and the bow's group,
+/// all overlapping, holds its own brain's abilities and uses only those.
+#[test]
+fn the_installs_bombs_bring_their_chickens_with_the_blast_and_each_creature_uses_its_own() {
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
+    let install = trove_content::Install::open(root).unwrap();
+    let real = WorldContent::from_install(&install, "en").unwrap();
+    let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[0] = 50.0;
+        seed
+    });
+    rig.join(2);
+
+    rig.place(1, 100.5, 0.5);
+    let chicken = revamp("bawk_bomb_effect_minion_bow");
+    let mut ms = 10;
+    for (weapon, count) in [("bow", 3), ("melee", 1)] {
+        let bomb = revamp(&format!("bawk_bomb_effect_projectile_{weapon}"));
+        let blast = revamp(&format!("bawk_bomb_effect_explosion_{weapon}"));
+        let spawn = EntitySpawn {
+            velocity: [0.0, 1.0, 0.0],
+            ..EntitySpawn::new(&bomb, [100.5, GROUND + 1.0, 3.5], alice)
+        };
+        let mut told = rig.spawn(spawn, ms);
+        let (mut blasts, mut chickens) = (Vec::new(), Vec::new());
+        for _ in 0..100 {
+            blasts.extend(std::iter::repeat_n(ms, births(&told, &blast)));
+            let hatched = sown(&told)
+                .iter()
+                .filter(|view| view.prefab == chicken)
+                .count();
+            chickens.extend(std::iter::repeat_n(ms, hatched));
+            ms += 40;
+            told = rig.tick(ms);
+        }
+        assert_eq!(blasts.len(), 1, "{weapon}");
+        assert_eq!(chickens, vec![blasts[0]; count], "{weapon}");
+    }
+
+    rig.place(1, 0.5, 0.5);
+    let content = Arc::clone(&rig.instance().sim.content);
+    let urn = content
+        .prefabs
+        .get(&revamp("random_throw_effect_spawn_random"))
+        .and_then(|prefab| prefab.effect.as_ref());
+    let Some(EffectDetail::Random(urn)) = urn.map(|effect| &effect.detail) else {
+        panic!("the urn's pick");
+    };
+    let bow = revamp("bawk_bomb_effect_spawn_group_bow");
+    let picks = urn.entries.iter().map(|entry| entry.0.as_str());
+    let mut creatures: BTreeMap<EntityId, MinionView> = BTreeMap::new();
+    let mut used: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for pick in picks.chain([bow.as_str()]) {
+        for k in 0..3u8 {
+            rig.mob_at(standing_mob(), 3.5 + f32::from(k), 3.5);
+        }
+        let mut told = rig.outside(ms, |instance, now| {
+            let (sim, blocks) = instance.sim_and_blocks();
+            let applied = sim.apply((alice, alice, None), pick, Via::Hit, now);
+            let mut told = applied.events;
+            told.extend(sim.run_spawns(&blocks, applied.spawns, now));
+            told
+        });
+        for _ in 0..120 {
+            for view in sown(&told) {
+                creatures.insert(view.entity, view.clone());
+            }
+            for event in to(&told, 1) {
+                if let WorldEvent::MinionUsed { minion, slot } = event
+                    && let Some(view) = creatures.get(minion)
+                {
+                    let path = view.items[usize::from(*slot)].1.clone();
+                    used.entry(view.prefab.clone()).or_default().insert(path);
+                }
+            }
+            ms += 40;
+            told = rig.tick(ms);
+        }
+    }
+    let kinds: BTreeSet<&str> = creatures
+        .values()
+        .map(|view| view.prefab.as_str())
+        .collect();
+    assert!(kinds.len() >= 6, "{kinds:?}");
+    for view in creatures.values() {
+        let held: Vec<&str> = view.items.iter().map(|item| item.1.as_str()).collect();
+        let own = content.prefabs.get(&view.prefab).unwrap().brain_abilities();
+        assert_eq!(held, own, "{}", view.prefab);
+        let its = used.get(&view.prefab);
+        let only_its_own =
+            |set: &BTreeSet<String>| set.iter().all(|path| own.contains(&path.as_str()));
+        assert!(its.is_some_and(only_its_own), "{}: {its:?}", view.prefab);
+    }
+}
+
+/// Install-gated (`TROVE_INSTALL`): the bow's bawk bomb brings 3 real chickens, whose swing off a
+/// bone their skeleton lacks hits a standing mob in its window; each of the urn's picks forced on
+/// the dice brings what the prefabs say.
+#[test]
+fn the_installs_chickens_hit_in_their_window_and_the_urns_picks_bring_their_counts() {
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let revamp = |name: &str| format!("abilities/adventurer/revamp/{name}");
+    let install = trove_content::Install::open(root).unwrap();
+    let real = WorldContent::from_install(&install, "en").unwrap();
+    let pick = real
+        .prefabs
+        .get(&revamp("random_throw_effect_spawn_random"));
+    let Some(EffectDetail::Random(urn)) = pick
+        .and_then(|prefab| prefab.effect.as_ref())
+        .map(|effect| effect.detail.clone())
+    else {
+        panic!("the urn's pick");
+    };
+    let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[0] = 50.0;
+        seed
+    });
+    rig.join(2);
+
+    // The chickens, far from the urn's explosions below.
+    rig.place(1, 100.5, 0.5);
+    let mob = rig.mob_at(standing_mob(), 104.5, 0.5);
+    let group = revamp("bawk_bomb_effect_spawn_group_bow");
+    let told = rig.outside(10, |instance, now| {
+        let (sim, blocks) = instance.sim_and_blocks();
+        let applied = sim.apply((alice, alice, None), &group, Via::Hit, now);
+        sim.run_spawns(&blocks, applied.spawns, now)
+    });
+    let chickens = sown(&told);
+    assert_eq!(chickens.len(), 3, "{told:?}");
+    assert_eq!(chickens[0].prefab, revamp("bawk_bomb_effect_minion_bow"));
+    let run = walker_run(&mut rig, chickens[0].entity, 0.5, 1..150);
+    let (used, _) = run.uses[0];
+    let first = run.hits.iter().find(|hit| hit.0 >= used).expect("a hit");
+    assert_eq!(first.1, mob, "{:?}", run.hits);
+    assert!(
+        (330..=1040).contains(&(first.0 - used)),
+        "{:?} at {used}",
+        run.hits
+    );
+    assert!(first.2 > 0.0, "{:?}", run.hits);
+
+    // Each pick, then 8 s: how many of each it brings; a multi pot's own picks may bring more.
+    let picks: [(&str, &[(&str, usize)]); 6] = [
+        (
+            "random_throw_effect_bomb_spawn_group",
+            &[
+                ("random_throw_effect_bomb_projectile", 7),
+                ("random_throw_effect_bomb_explosion", 7),
+            ],
+        ),
+        (
+            "random_throw_effect_minion_spawn_group",
+            &[("random_throw_effect_minion", 3)],
+        ),
+        (
+            "random_throw_effect_minion_big_chicken_spawn_group",
+            &[("random_throw_effect_minion_big_chicken", 1)],
+        ),
+        (
+            "random_throw_effect_minion_phoenix_spawn_group",
+            &[("random_throw_effect_minion_phoenix", 1)],
+        ),
+        (
+            "random_throw_big_pot_spawn",
+            &[
+                ("random_throw_big_pot_effect_icicle", 1),
+                ("random_throw_big_pot_effect_spawner", 1),
+                ("random_throw_big_pot_effect_explosion", 1),
+            ],
+        ),
+        (
+            "random_throw_effect_multi_pot_spawn_group",
+            &[
+                ("random_throw_effect_multi_pot_projectile", 7),
+                ("random_throw_effect_multi_pot_explosion", 7),
+            ],
+        ),
+    ];
+    let cubes = [
+        ("random_throw_effect_heal_powerup_spawn", 5),
+        ("random_throw_effect_energy_powerup_spawn", 5),
+        ("random_throw_effect_super_buff_spawn", 3),
+    ];
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 0.5, 8.5);
+    let total: f32 = urn.entries.iter().map(|entry| entry.1).sum();
+    let roll = |name: &str| {
+        let key = revamp(name);
+        let at = urn.entries.iter().position(|entry| entry.0 == key).unwrap();
+        let before: f32 = urn.entries[..at].iter().map(|entry| entry.1).sum();
+        (before + urn.entries[at].1 / 2.0) / total
+    };
+    let blast = revamp("random_throw_effect_explosion");
+    let mut ms = 10_000;
+    let mut burst = |rig: &mut Rig, name: &str| {
+        rig.instance().sim.dice = Dice::landing_at(roll(name));
+        let mut told = rig.spawn(EntitySpawn::new(&blast, [0.5, GROUND, 0.5], alice), ms);
+        for _ in 0..200 {
+            ms += 40;
+            told.extend(rig.tick(ms));
+        }
+        told
+    };
+    for (name, brings) in picks {
+        let told = burst(&mut rig, name);
+        for &(prefab, count) in brings {
+            let key = revamp(prefab);
+            let came = born(&told).iter().filter(|view| view.prefab == key).count()
+                + sown(&told).iter().filter(|view| view.prefab == key).count();
+            let more = name.contains("multi_pot") && came > count;
+            assert!(came == count || more, "{name}: {prefab} {came}");
+        }
+    }
+    let cube = |event: &WorldEvent| matches!(event, WorldEvent::LootSpawned(_));
+    for (name, count) in cubes {
+        let told = burst(&mut rig, name);
+        assert_eq!(told_of(&told, 1, cube).len(), 2 * count, "{name}");
+    }
 }

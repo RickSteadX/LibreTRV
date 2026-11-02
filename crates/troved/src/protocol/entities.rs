@@ -1116,11 +1116,12 @@ fn cast_slow(ability: u64, factor: Option<f32>) -> Delta {
     stats
 }
 
-/// The mob's behaviour (0x76) in the state `key` (section 0's f0), with the entries `patched` of
-/// the states map (section 1's f0) touched with an empty f1, as the official server sent them
-/// (OBSERVED, s8-mob-motion section 3.3; what the touch changes is UNKNOWN).
-fn behaviour(key: i64, patched: &[u64]) -> Delta {
-    let mut behaviour = Delta::new(wires::BEHAVIOUR).expect(IN_SCHEMA);
+/// The mob's behaviour (`wire`, 0x76 but for a phoenix's) in the state `key` (section 0's f0), with
+/// the entries `patched` of the states map (section 1's f0) touched with an empty f1, as the
+/// official server sent them (OBSERVED, s8-mob-motion section 3.3; what the touch changes is
+/// UNKNOWN).
+fn behaviour(wire: u64, key: i64, patched: &[u64]) -> Delta {
+    let mut behaviour = Delta::new(wire).expect(IN_SCHEMA);
     // F2 of docs/refactor.md: the client never writes the state's key (flag 0x1), and the official
     // server sent it in every state change (OBSERVED, above); the client's reader takes it in a
     // mob's updates (FACT, R1 of docs/refactor.md, settled 2026-10-23).
@@ -1151,18 +1152,31 @@ fn behaviour(key: i64, patched: &[u64]) -> Delta {
 /// | dead | 0x56 cleared, 0x76 state 4, a key outside the map, entry 2 touched |
 #[must_use]
 pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
+    walker_state(entity, wires::BEHAVIOUR, state)
+}
+
+/// [`mob_state`] on the state component `wire`, a walking minion's brain's. A `minionMelee`'s map
+/// has no `return` (FACT): it never gives up, and idle is where it lost its target (ours), so that
+/// clears 0x56 as a give-up does.
+#[must_use]
+pub fn walker_state(entity: u64, wire: u64, state: MobState) -> RawMessage {
     let mut run = UpdateBuilder::new();
     match state {
-        MobState::Idle => run.push_delta(&behaviour(1, &[])),
+        MobState::Idle if wire == wires::MINION_BEHAVIOUR => run
+            .push(&brain(0, Some(false)))
+            .push_delta(&behaviour(wire, 1, &[])),
+        MobState::Idle => run.push_delta(&behaviour(wire, 1, &[])),
         MobState::Chase { target } => run
             .push(&brain(target, Some(true)))
             .push_delta(&walk_slow(None))
-            .push_delta(&behaviour(2, &[2])),
+            .push_delta(&behaviour(wire, 2, &[2])),
         MobState::GiveUp { slow } => run
             .push(&brain(0, Some(false)))
             .push_delta(&walk_slow(Some(slow)))
-            .push_delta(&behaviour(6, &[2, 6])),
-        MobState::Dead => run.push(&brain(0, None)).push_delta(&behaviour(4, &[2])),
+            .push_delta(&behaviour(wire, 6, &[2, 6])),
+        MobState::Dead => run
+            .push(&brain(0, None))
+            .push_delta(&behaviour(wire, 4, &[2])),
     };
     entity_update(entity, &[run.bytes()])
 }
@@ -1186,7 +1200,7 @@ pub fn minion_target(entity: u64, target: Option<u64>) -> RawMessage {
     };
     let mut run = UpdateBuilder::new();
     run.push(&brain(target.unwrap_or(0), Some(target.is_some())))
-        .push_delta(&behaviour(state.cast_signed(), &[]));
+        .push_delta(&behaviour(wires::BEHAVIOUR, state.cast_signed(), &[]));
     entity_update(entity, &[run.bytes()])
 }
 

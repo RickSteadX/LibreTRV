@@ -280,6 +280,9 @@ pub struct MobSeed {
     /// It swings at a target this near, in blocks: its prefab's `meleeBasic` f1, else the
     /// constructor's 2 ([`Behaviour::DEFAULT`]; FACT s8-mob-attacks section 8.1).
     pub reach: f32,
+    /// It backs away from a target nearer than this, in blocks (FACT `FUN_140613750`): a walking
+    /// minion's brain's f0, 0 for a mob (ours, mobs as they were).
+    pub near: f32,
     /// Its stats in a hit, as attacker and as target ([`crate::combat::damage_dealt`],
     /// [`crate::combat::damage_taken`]; [`base_stats`] unless a tier's are given, [`TierStats`]).
     pub stats: CombatStats,
@@ -589,6 +592,7 @@ impl MobSeed {
             gravity: MOB_GRAVITY,
             attack: MobAttack::Melee,
             reach: Behaviour::DEFAULT.reach,
+            near: 0.0,
             stats: base_stats(),
             swing: mob_swing(data),
             ai: data.tuning().ai,
@@ -781,7 +785,7 @@ enum Tactic {
 }
 
 /// One mob's mind (module docs).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Brain {
     /// The centre of its home block, at its floor.
     home: [f32; 3],
@@ -827,10 +831,11 @@ pub(crate) struct Brain {
     engaged: Instant,
     /// Its place around its target while others chase the same one ([`surround_offset`]).
     place: Option<[f32; 2]>,
-    /// Its collision box, gravity and melee reach ([`MobSeed`]).
+    /// Its collision box, gravity, melee reach and near distance ([`MobSeed`]).
     bounds: [f32; 3],
     gravity: f32,
     reach: f32,
+    near: f32,
     /// Whether it stands on the ground; it falls when not.
     grounded: bool,
     /// Since when a block stops its move altogether, while one does.
@@ -899,6 +904,7 @@ impl Brain {
             bounds: seed.bounds,
             gravity: seed.gravity,
             reach: seed.reach,
+            near: seed.near,
             grounded: true,
             held: None,
             rng: entity.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
@@ -912,6 +918,25 @@ impl Brain {
             stunned_since: None,
             ai: seed.ai,
         }
+    }
+
+    /// This mind thrown from `from` at `velocity`: it falls under its gravity until it lands, and
+    /// what threw it ends there (a walking minion's birth).
+    pub(crate) fn thrown(mut self, from: [f32; 3], velocity: [f32; 3]) -> Self {
+        self.origin = from;
+        self.velocity = velocity;
+        self.grounded = false;
+        self
+    }
+
+    /// Its chase takes the entity `target` from `now` (a walking minion's pick).
+    pub(crate) fn retarget(&mut self, now: Instant, target: EntityId, acts: &mut Vec<Act>) {
+        self.state = State::Chase { target };
+        self.running = true;
+        self.engaged = now;
+        self.fight_from = now;
+        self.swing = None;
+        acts.push(Act::State(MobState::Chase { target }));
     }
 
     /// Whether it is a dungeon's boss: as the client's `meleeboss` it neither wanders nor walks
@@ -1211,6 +1236,11 @@ impl Brain {
         } else if horizontal(velocity) {
             self.held = None;
         }
+        if landed {
+            // What threw it ends; a course it set stays as it was.
+            velocity[0] = self.meant[0] * self.velocity_factor;
+            velocity[2] = self.meant[2] * self.velocity_factor;
+        }
         if at == self.position(now) && velocity == self.velocity && grounded == self.grounded {
             return;
         }
@@ -1402,12 +1432,15 @@ impl Brain {
             acts.push(Act::Swing { target, slot: 0 });
             return;
         }
-        // Alone, at the player; with others, at its own place around it.
+        // Alone, at the player; with others, at its own place around it; too near, away from it.
+        let backs = away < self.near;
         let aim = match self.place {
+            _ if backs => [2.0 * here[0] - at[0], self.home[1], 2.0 * here[2] - at[2]],
             Some([dx, dz]) => [at[0] + dx, self.home[1], at[2] + dz],
             None => [at[0], self.home[1], at[2]],
         };
         let there = match self.place {
+            _ if backs => false,
             Some(_) => self.arrived_within(here, aim, self.ai.place_reached),
             None => away <= self.ai.close_in,
         };

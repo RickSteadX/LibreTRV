@@ -320,6 +320,7 @@ fn blast_harness() -> Harness {
         field_14: Vec::new(),
         field_18: Vec::new(),
         flags: [true, true, false, false, false, false],
+        ..SpawnPrefabs::default()
     };
     let base = EffectBase {
         world_check: true,

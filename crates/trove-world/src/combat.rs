@@ -307,6 +307,15 @@ impl Default for Dice {
 }
 
 impl Dice {
+    /// Dice whose next [`Dice::unit`] falls within 0.005 of `unit`, for a forced draw in a test.
+    #[cfg(test)]
+    pub(crate) fn landing_at(unit: f32) -> Self {
+        (1u64..)
+            .map(|seed| Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)))
+            .find(|dice| (dice.clone().unit() - unit).abs() < 0.005)
+            .expect("a seed lands anywhere")
+    }
+
     /// A number for the dice (xorshift64).
     pub(crate) fn roll(&mut self) -> u64 {
         let mut x = self.0;

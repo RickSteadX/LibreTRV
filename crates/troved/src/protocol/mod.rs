@@ -140,7 +140,7 @@ pub use entities::{
     object_spawn, placed_object_position, placed_object_spawn, placed_object_yaw,
     player_full_data_of, player_removed, prop_spawn, respawn_gate_closed, respawn_gate_open,
     scale_update, slot_hide_component, slot_hide_update, transform_component, transform_update,
-    yaw_quaternion, zlib_unfinished,
+    walker_state, yaw_quaternion, zlib_unfinished,
 };
 pub use events::aim_direction;
 pub use events::{

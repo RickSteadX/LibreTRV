@@ -11,7 +11,9 @@
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
 //! carries one of its immunity tags, a running cooldown of its path, and requirements (0x1DE) its
 //! holder, or with f2 its owner, fails. A 0x5C applies its list, and is held when s1.f2 is false:
-//! its children are then its own, which its end removes with s1.f3. A 0x11A asks for a spawn
+//! its children are then its own, which its end removes with s1.f3. A 0x226 applies one entry of its
+//! list, by weight on the dice, as a hit's effect goes on, with nothing asked again when CanApply
+//! refuses it, and is not held (FACT `FUN_140797330`). A 0x11A asks for a spawn
 //! ([`Application::spawns`]) and is not held; a 0x220 sets its holder's removal once (FACT
 //! `FUN_1406ed7f0`), an ability entity's (`entities.rs`), and is not held. A copy of the same
 //! prefab from the same caster is refreshed. Otherwise the effect is added, in map f0 for a hit's
@@ -61,8 +63,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    Applies, Condition, CooldownChange, EffectBase, EffectDetail, GRAPH_MODE, Prefab, StatEffect,
-    prefab_key,
+    Applies, Condition, CooldownChange, EffectBase, EffectDetail, GRAPH_MODE, Prefab, RandomEffect,
+    StatEffect, prefab_key,
 };
 
 use crate::events::{EntityId, Outgoing, WorldEvent};
@@ -88,9 +90,10 @@ pub(crate) const TRANSIENT: &str = "transient";
 /// and 23 snares, section 3.6; INFERRED: instant and bookkeeping effects never reach the wire),
 /// the keys a player wears (OBSERVED: none on any Boomeranger's wire),
 /// and the trigger, the periodic self-apply and the scale a chloromancer's plant holds from its
-/// birth (OBSERVED: its birth carries no 0x102). A held 0x5C with an icon is told all the same
-/// ([`trove_content::tables::ApplyEffects::icon`]).
-pub(crate) const SERVER_ONLY: [u64; 7] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC];
+/// birth (OBSERVED: its birth carries no 0x102), and the scale 0x156 it derives from (ours: a told
+/// one's end would shrink the shape a client has, unasked, FACT `FUN_140737490`). A held 0x5C with
+/// an icon is told all the same ([`trove_content::tables::ApplyEffects::icon`]).
+pub(crate) const SERVER_ONLY: [u64; 8] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156];
 
 /// A prefab of a [`SERVER_ONLY`] kind that also holds one of these is told all the same: a particle
 /// effect, attachment effects, a sound or tags (INFERRED: OBSERVED, 4 goldens, each of 32 told ones
@@ -262,7 +265,7 @@ pub enum Outcome {
         /// Whether the original stopped there.
         blocked: bool,
     },
-    /// A 0x5C applied its list (the steps after it).
+    /// A 0x5C applied its list, a 0x226 its pick (the steps after it) or a 0x1D4 its drop.
     Ran,
     /// A 0x11A asked for its spawn ([`Application::spawns`]).
     Spawn,
@@ -522,7 +525,7 @@ fn stat_effect(prefab: &Prefab) -> Option<&StatEffect> {
 
 /// The source, f4, of the mods `stats` of the effect `effect` on `holder`: the holder when s1.f9
 /// says so, else the effect (FACT `FUN_1408f1fe0`; OBSERVED, the note's section 3.6).
-fn mods_source(stats: &StatEffect, holder: EntityId, effect: EntityId) -> EntityId {
+pub(crate) fn mods_source(stats: &StatEffect, holder: EntityId, effect: EntityId) -> EntityId {
     if stats.holder_is_source {
         holder
     } else {
@@ -673,6 +676,18 @@ impl Sim {
                 }
                 return;
             }
+            EffectDetail::Random(random) => {
+                out.steps.push(step(Outcome::Ran));
+                if let Some(entry) = self.pick_entry(random) {
+                    self.apply_step(ask, entry, Via::Hit, now, depth + 1, out);
+                }
+                return;
+            }
+            EffectDetail::Drop(drop) => {
+                out.steps.push(step(Outcome::Ran));
+                out.events.extend(self.drop_pickups(ask.holder, drop, now));
+                return;
+            }
             EffectDetail::Spawn(_) => {
                 out.steps.push(step(Outcome::Spawn));
                 out.spawns.push(SpawnRequest {
@@ -759,6 +774,22 @@ impl Sim {
             EffectDetail::Pulse(_) if self.due(id, now) => self.pulse(id, now, depth + 1, out),
             _ => {}
         }
+    }
+
+    /// The entry of `random` the dice pick (module docs; FACT `FUN_140832690`): the first whose
+    /// weight, with those of the positive ones before it, passes a roll of the whole list's; else the
+    /// last. `None` for no entries.
+    fn pick_entry<'a>(&mut self, random: &'a RandomEffect) -> Option<&'a str> {
+        let (last, _) = random.entries.last()?;
+        let total: f32 = random.entries.iter().map(|(_, weight)| weight).sum();
+        let mut roll = self.dice.unit() * total;
+        let picked = random.entries.iter().find(|(_, weight)| {
+            *weight > 0.0 && {
+                roll -= weight;
+                roll <= 0.0
+            }
+        });
+        Some(picked.map_or(last, |(path, _)| path))
     }
 
     /// `change` on the cooldowns of `holder`, a player or nothing (module docs): its owner told of
@@ -1292,6 +1323,10 @@ mod tests;
 mod dot;
 mod kinds;
 mod periodic;
+mod pickups;
+#[cfg(test)]
+pub(crate) use pickups::MAX_PICKUPS;
+pub(crate) use pickups::Pickup;
 mod scale;
 mod shield;
 mod stun;

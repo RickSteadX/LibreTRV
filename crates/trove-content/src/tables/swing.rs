@@ -28,7 +28,7 @@ use crate::granny::{self, Animation, GrannyFile, Skeleton};
 use crate::{Error, Install};
 
 use super::attacks::MELEE_COMPONENT;
-use super::{MELEE_BONE_FIELD, class_look};
+use super::{AbilityUses, MELEE_BONE_FIELD, Prefabs, class_look, prefab_key};
 
 /// The melee component's field naming the animation state it plays (OBSERVED: `melee_swing` in
 /// every class basic melee, `melee_special` in the lancer's `two_hit_combo`, `whirlwind` in the
@@ -345,6 +345,102 @@ impl Swings {
             }
         }
         Ok(table)
+    }
+}
+
+/// The swing of each walking creature's brain ability, by (creature, ability) ([`super::prefab_key`]
+/// of each): the first animation of the ability's state in the creature's set, and its bone's path
+/// (module docs), the feet's where its skeleton lacks the bone, as a chicken's `AP_damage` (FACT, the
+/// install).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreatureSwings {
+    by: BTreeMap<(String, String), SwingPath>,
+}
+
+impl CreatureSwings {
+    /// The swing of `creature`'s ability `ability`, if read.
+    #[must_use]
+    pub fn get(&self, creature: &str, ability: &str) -> Option<&SwingPath> {
+        self.by.get(&(prefab_key(creature), prefab_key(ability)))
+    }
+
+    /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in `prefabs`,
+    /// each rig's parse being slow (2 s for the install's walkers); a creature whose rig or animation
+    /// cannot be read is left out.
+    #[must_use]
+    pub fn load(install: &Install, abilities: &AbilityUses, prefabs: &Prefabs) -> Self {
+        let mut by = BTreeMap::new();
+        let ready = abilities.iter().filter(|a| abilities.engine_ready(&a.path));
+        let walkers: BTreeMap<&str, &super::Prefab> = ready
+            .flat_map(|ability| prefabs.reach(ability.reaches()).prefabs)
+            .filter(|creature| {
+                let walks = creature.behaviour.as_ref();
+                walks.is_some_and(super::Behaviour::walks)
+            })
+            .map(|creature| (creature.path.as_str(), creature))
+            .collect();
+        for creature in walkers.into_values() {
+            let Some((skeleton, set)) = &creature.rig else {
+                continue;
+            };
+            let swings: Vec<(&String, &super::BrainSwing)> = creature
+                .sequences
+                .iter()
+                .flat_map(|sequence| &sequence.abilities)
+                .filter_map(|ability| Some((ability, prefabs.get(ability)?.swing.as_ref()?)))
+                .collect();
+            if swings.is_empty() {
+                continue;
+            }
+            let Ok(rig) = class_rig(install, skeleton, set) else {
+                continue;
+            };
+            for (ability, swing_of) in swings {
+                let bone = prefabs
+                    .get(ability)
+                    .and_then(|prefab| prefab.melee.as_ref()?.bone.clone())
+                    .unwrap_or_default();
+                let files = granny::gsf::state_files(&rig.sources, &swing_of.state);
+                let Some((variant, file)) = files.into_iter().next() else {
+                    continue;
+                };
+                let Ok((animation, samples, _)) = swing(install, &rig.skeleton, &file, &bone)
+                else {
+                    continue;
+                };
+                let path = SwingPath {
+                    ability: prefab_key(ability),
+                    state: swing_of.state.clone(),
+                    variant,
+                    animation: file,
+                    bone,
+                    duration: animation.duration,
+                    at_attack_speed: false,
+                    events: animation
+                        .events
+                        .into_iter()
+                        .map(|event| (event.time, event.text))
+                        .collect(),
+                    samples,
+                };
+                by.insert((creature.path.clone(), prefab_key(ability)), path);
+            }
+        }
+        Self { by }
+    }
+}
+
+impl FromIterator<((String, String), SwingPath)> for CreatureSwings {
+    /// The table of these, by (creature, ability), each [`prefab_key`]ed.
+    fn from_iter<I: IntoIterator<Item = ((String, String), SwingPath)>>(swings: I) -> Self {
+        Self {
+            by: swings
+                .into_iter()
+                .map(|((creature, ability), path)| {
+                    ((prefab_key(&creature), prefab_key(&ability)), path)
+                })
+                .collect(),
+        }
     }
 }
 

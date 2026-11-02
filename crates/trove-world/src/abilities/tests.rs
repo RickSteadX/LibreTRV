@@ -356,6 +356,7 @@ fn effects() -> Prefabs {
         field_14: Vec::new(),
         field_18: Vec::new(),
         flags: [true, true, true, false, false, false],
+        ..SpawnPrefabs::default()
     };
     let volley = VOLLEY_BULLETS
         .iter()

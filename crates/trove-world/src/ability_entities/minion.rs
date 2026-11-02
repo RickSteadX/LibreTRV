@@ -9,7 +9,8 @@
 //! lands (a projectile's impact: where the projectile rests, off the face it met),
 //! [`GROUND_LIFT`] above the block's top (OBSERVED; the snap of one that lands in the air is ours,
 //! the owner's D1: the official one fell). Slot 0 of its 0x16 holds its brain's first sequence's
-//! ability under an id of its own, drawn after its own two (as a mob's). Its 0x140 effects are
+//! ability under an id of its own, drawn after its own two (as a mob's), and a walker's further
+//! slots its brain's other abilities ([`Prefab::brain_abilities`]). Its 0x140 effects are
 //! cast by its owner from its spare id, its id + 1, as every ability entity's birth effects are
 //! (OBSERVED, the lava converter's), where the design had the minion itself as their source.
 //!
@@ -20,8 +21,9 @@
 //! [`DEATH_LINGER`] later (OBSERVED S1: the bloom's death effect, `crate::instance`'s hits). A
 //! 0x2BC grows it with its health ([`crate::effects`]). Its activation goes out at its first tick
 //! (OBSERVED 12 of 12 in the frame after its birth), and a turret's brain acts from the tick after
-//! (`turret`). Left out: the fall, and a player who comes later, who is neither shown the minions
-//! present nor told of them.
+//! (`turret`). A walking brain's minion is thrown and falls instead, under its spawn's 0x11A f14
+//! (`walker`). Left out: a player
+//! who comes later, who is neither shown the minions present nor told of them.
 //!
 //! A played animation (0x2BA) plays its state on it ([`trove_content::tables::CreatureKeys`]). At
 //! the first tick at or past each 0x122 key the state reaches, the key's effect goes on it from
@@ -36,12 +38,14 @@ use tracing::debug;
 use trove_content::tables::{Behaviour, Prefab};
 
 use super::turret::Burst;
+use super::walker::{self, Walker};
 use super::{EntitySpawn, InheritedStats, distance};
 use crate::effects::Via;
 use crate::entities::Birth;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Sim, Vitals};
 use crate::mobs::TICK;
+use crate::mobs::sheet::SheetChange;
 use crate::motion::{Blocks, Terrain};
 use crate::stats::STAT_COUNT;
 
@@ -82,6 +86,8 @@ pub(crate) struct Minion {
     pub(crate) burst: Option<Burst>,
     /// The state it plays.
     pub(crate) playing: Option<Playing>,
+    /// A walking brain's mind (`walker`).
+    pub(crate) walker: Option<Box<Walker>>,
 }
 
 /// A state a minion plays (module docs): which, since when, and how many of its keys fired.
@@ -105,6 +111,7 @@ impl Minion {
             waits: None,
             burst: None,
             playing: None,
+            walker: None,
         }
     }
 }
@@ -119,8 +126,10 @@ pub struct MinionView {
     pub prefab: String,
     /// Its prefab's skeleton, 0x50 f0, which its owner's skin may dress.
     pub skeleton: Option<String>,
-    /// Where it stands.
+    /// Where it stands, or for a walker where it is thrown from.
     pub position: [f32; 3],
+    /// A walker's velocity as it is thrown, 0x2E f1 when not 0.
+    pub velocity: [f32; 3],
     /// Its facing; `None` leaves it out.
     pub yaw: Option<f32>,
     /// Its owner, 0x0C f0.
@@ -131,14 +140,17 @@ pub struct MinionView {
     pub home: [i32; 3],
     /// Its brain's class, 0xDE f0's.
     pub brain: String,
-    /// Its slot 0's ability: its id and its prefab, as the install writes it.
-    pub item: Option<(EntityId, String)>,
+    /// Its slots' abilities, from slot 0: each one's id and prefab, as the install writes it.
+    pub items: Vec<(EntityId, String)>,
     /// How many slots its 0x16 f0 holds, its prefab's.
     pub slots: usize,
     /// The stats it took from its owner.
     pub stats: Option<InheritedStats>,
-    /// Its birth on the instance's clock, 0x162 f5.
-    pub start: Instant,
+    /// Its birth on the instance's clock, 0x162 f5, for a prefab that holds a 0x162.
+    pub start: Option<Instant>,
+    /// Its health where its prefab leaves it to the birth, 0x02 f22 (a walker's, module docs of
+    /// `walker`).
+    pub health: Option<f64>,
 }
 
 /// Where a minion whose spawn lands at `at` stands over `blocks` (module docs).
@@ -192,8 +204,12 @@ impl Sim {
                 sheet[at] = stats.values[at];
             }
         }
+        let sheet = walker::under_mods(sheet, &self.content, &spawn.mods);
         let max = f64::from(sheet[2]);
-        let Some(vitals) = prefab.health.and_then(|health| Vitals::born(health, max)) else {
+        let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
+        let whole = walks && prefab.health.is_some_and(|health| health < 0.0);
+        let health = if whole { Some(max) } else { prefab.health };
+        let Some(vitals) = health.and_then(|health| Vitals::born(health, max)) else {
             debug!(prefab = %prefab.path, "a minion born dead or of no MaxHealth; not spawned");
             return Vec::new();
         };
@@ -203,14 +219,25 @@ impl Sim {
             self.ids.next()
         };
         let slots = prefab.slots.unwrap_or(0);
-        let ability = prefab
-            .sequences
-            .first()
-            .and_then(|sequence| sequence.abilities.first())
-            .filter(|_| slots > 0);
-        let item = ability.map(|path| (self.ids.next(), path.clone()));
-        let position = standing(blocks, spawn.position);
-        let home = position.map(|axis| axis.floor() as i32);
+        let abilities = prefab.brain_abilities();
+        let filled = if walks { slots } else { slots.min(1) };
+        let items: Vec<(EntityId, String)> = abilities
+            .into_iter()
+            .take(filled)
+            .map(|path| (self.ids.next(), path.to_owned()))
+            .collect();
+        let stands = standing(blocks, spawn.position);
+        let position = if walks {
+            walker::thrown_from(
+                blocks,
+                prefab,
+                spawn.position,
+                &self.content.data.tuning().ai,
+            )
+        } else {
+            stands
+        };
+        let home = stands.map(|axis| axis.floor() as i32);
         let team = spawn.team.unwrap_or_else(|| self.ents.team(spawn.caster));
         let spawn = EntitySpawn {
             position,
@@ -219,7 +246,13 @@ impl Sim {
         };
         let behaviour = prefab.behaviour.clone().unwrap_or(Behaviour::DEFAULT);
         let brain = behaviour.class.clone();
-        let minion = super::Minion::new(behaviour, home, item.as_ref().map(|(id, _)| *id));
+        let mut minion = super::Minion::new(behaviour, home, items.first().map(|(id, _)| *id));
+        let mods = walker::mods_told(id, &self.content, &spawn.mods, &mut self.ids);
+        if walks {
+            let data = &self.content.data;
+            let walker = Walker::born(id, prefab, &spawn, stands, &sheet, now, data);
+            minion.walker = Some(Box::new(walker.with(mods.len(), &items)));
+        }
         let told: Vec<SessionId> = self.players.keys().copied().collect();
         let birth = Birth::Minion {
             prefab,
@@ -236,15 +269,17 @@ impl Sim {
             prefab: prefab.path.clone(),
             skeleton: prefab.rig.as_ref().map(|(skeleton, _)| skeleton.clone()),
             position,
+            velocity: if walks { spawn.velocity } else { [0.0; 3] },
             yaw: spawn.yaw,
             owner: spawn.caster,
             team,
             home,
             brain,
-            item,
+            items,
             slots,
             stats,
-            start: now,
+            start: prefab.area_cap.is_some().then_some(now),
+            health: whole.then_some(max),
         };
         debug!(entity = %id, prefab = %prefab.path, "minion spawned");
         let event = WorldEvent::MinionSpawned(view);
@@ -252,6 +287,15 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
+        if !mods.is_empty() {
+            let change = SheetChange {
+                size: mods.len(),
+                added: mods,
+                removed: Vec::new(),
+            };
+            let event = WorldEvent::MobSheetChanged { mob: id, change };
+            events.extend(self.to_told(&told, &event));
+        }
         events.extend(self.cap(id, prefab));
         let (later, spawns) = self.birth_effects(id, spawn.caster, prefab, now);
         events.extend(later);
@@ -315,8 +359,15 @@ impl Sim {
             return Vec::new();
         };
         minion.active = true;
+        let event = match &minion.walker {
+            Some(_) => WorldEvent::WalkerActivated {
+                minion: id,
+                brain: minion.behaviour.class.clone(),
+            },
+            None => WorldEvent::MinionActivated { minion: id },
+        };
         let told = self.ents.told.get(&id).cloned().unwrap_or_default();
-        self.to_told(&told, &WorldEvent::MinionActivated { minion: id })
+        self.to_told(&told, &event)
     }
 
     /// Plays `state` on the minion `id` from `now` (module docs); nothing on another holder.

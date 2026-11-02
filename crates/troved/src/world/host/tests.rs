@@ -1098,6 +1098,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         at: Position::new(20.5, 33.5, -4.5),
         toss: [7.0, 7.0, 0.0],
         flight: 0.25,
+        sound: String::new(),
     };
     // One frame: the spawn, the toss and the collection.
     let frames = f.host.encode(
@@ -1137,6 +1138,20 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
             protocol::set_velocity(70_000, cube.toss),
         ]
     );
+    // A drop's, its field 7 true and with its sound: the same two, its pick-up later.
+    let drop = LootCube {
+        sound: "$ZQ".to_owned(),
+        ..cube.clone()
+    };
+    let spawned = f.host.encode(
+        &WorldEvent::LootSpawned(drop.clone()),
+        SessionId(1),
+        &Default::default(),
+        None,
+    );
+    assert_eq!(spawned[0].0.len(), 2);
+    let form = spawned[0].0[0].field(1).unwrap().value.as_bytes().unwrap();
+    assert!(form.windows(3).any(|bytes| bytes == b"$ZQ"));
     let picked = f.host.encode(
         &WorldEvent::LootPickedUp {
             cube: EntityId(70_000),
@@ -1832,6 +1847,95 @@ fn forms(run: &[u8]) -> Vec<(u64, Vec<(usize, u64)>)> {
         .collect()
 }
 
+/// Boomeranger step A10. A walker's birth carries its throw, its health and its states on its
+/// brain's component, and no 0x162 where its prefab holds none; its activation and its state are a
+/// mob's on that component, 0x25C for a `minionMelee`.
+#[test]
+fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
+    use trove_entity::{UpdateView, Val};
+    use trove_world::MobState;
+    use trove_world::ability_entities::MinionView;
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    // Its one frame's update, as (wire, fields).
+    let run = |event: WorldEvent| {
+        let frames = f
+            .host
+            .encode(&event, SessionId(1), &Default::default(), None);
+        assert_eq!(frames.len(), 1);
+        let bytes = frames[0].0[0].field(1).unwrap().value.as_bytes().unwrap();
+        (forms(bytes), bytes.to_vec())
+    };
+    let wires = |event| -> Vec<u64> { run(event).0.iter().map(|form| form.0).collect() };
+    // Made-up values: Alice's walker 900.
+    let minion = EntityId(900);
+    let born = |brain: &str, start| {
+        WorldEvent::MinionSpawned(MinionView {
+            entity: minion,
+            prefab: "abilities/test/walker".into(),
+            skeleton: None,
+            position: [1.5, 33.5, 2.25],
+            velocity: [1.0, 4.0, 2.0],
+            yaw: Some(0.5),
+            owner: EntityId(41),
+            team: 1,
+            home: [1, 32, 2],
+            brain: brain.into(),
+            items: Vec::new(),
+            slots: 16,
+            stats: None,
+            start,
+            health: Some(100.0),
+        })
+    };
+    let (chicken, _) = run(born("meleeBasic", Some(Instant::now())));
+    assert_eq!(chicken[0], (0x2E, vec![(0, 0), (0, 1), (0, 6)]));
+    let order: Vec<u64> = chicken.iter().map(|form| form.0).collect();
+    assert_eq!(
+        order,
+        [0x2E, 0x56, 0x0C, 0x0E, 0x02, 0x50, 0xDE, 0x162, 0x76]
+    );
+    // A creature's slots hold its abilities, from slot 0, in their order.
+    let WorldEvent::MinionSpawned(mut view) = born("meleeBasic", None) else {
+        unreachable!()
+    };
+    view.items = vec![
+        (EntityId(901), "abilities/test/cut".into()),
+        (EntityId(902), "abilities/test/stomp".into()),
+    ];
+    let (creature, bytes) = run(WorldEvent::MinionSpawned(view));
+    assert_eq!(creature[1].0, 0x16);
+    let at = |text: &str| bytes.windows(text.len()).position(|w| w == text.as_bytes());
+    assert!(at("abilities/test/cut") < at("abilities/test/stomp"));
+    assert!(at("abilities/test/cut").is_some());
+    // A phoenix's: 0xDE f1 names 0x25C by its registry index, and its states go on it.
+    let (phoenix, bytes) = run(born("minionMelee", None));
+    let order: Vec<u64> = phoenix.iter().map(|form| form.0).collect();
+    assert_eq!(order, [0x2E, 0x56, 0x0C, 0x0E, 0x02, 0x50, 0xDE, 0x25C]);
+    let host = UpdateView::parse(&bytes).unwrap();
+    assert_eq!(host.component(0xDE).unwrap().get(0, 1), Some(Val::Int(302)));
+    let activated = |brain: &str| WorldEvent::WalkerActivated {
+        minion,
+        brain: brain.into(),
+    };
+    assert_eq!(wires(activated("meleeBasic")), [0x58, 0x26, 0x0E, 0x76]);
+    assert_eq!(wires(activated("minionMelee")), [0x58, 0x26, 0x0E, 0x25C]);
+    let state = |brain: &str, state| WorldEvent::WalkerState {
+        minion,
+        brain: brain.into(),
+        state,
+    };
+    let chase = MobState::Chase {
+        target: EntityId(950),
+    };
+    assert_eq!(wires(state("meleeBasic", chase)), [0x56, 0x0E, 0x76]);
+    assert_eq!(wires(state("minionMelee", chase)), [0x56, 0x0E, 0x25C]);
+    assert_eq!(wires(state("meleeBasic", MobState::Idle)), [0x76]);
+    // A phoenix that lost its target idles with no target told.
+    assert_eq!(wires(state("minionMelee", MobState::Idle)), [0x56, 0x25C]);
+}
+
 #[test]
 fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_forms() {
     use trove_world::ability_entities::{InheritedStats, MinionView};
@@ -1844,19 +1948,21 @@ fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_f
         prefab: "abilities/test/plant".into(),
         skeleton: None,
         position: [1.5, 32.001, 2.25],
+        velocity: [0.0; 3],
         yaw: Some(0.5),
         owner: EntityId(41),
         team: 1,
         home: [1, 32, 2],
         brain: "turret".into(),
-        item: Some((EntityId(902), "abilities/test/plant_shoot".into())),
+        items: vec![(EntityId(902), "abilities/test/plant_shoot".into())],
         slots: 16,
         stats: Some(InheritedStats {
             values: Box::new([3.0; trove_world::stats::STAT_COUNT]),
             listed: vec![1, 25],
             whole: false,
         }),
-        start: Instant::now(),
+        start: Some(Instant::now()),
+        health: None,
     });
     let encode = |event: &WorldEvent| {
         let mut frames = f
@@ -1931,15 +2037,17 @@ fn a_minion_wears_the_parts_its_owners_skin_hangs_on_its_skeleton() {
             prefab: "abilities/test/plant".into(),
             skeleton: Some(skeleton.to_owned()),
             position: [1.5, 32.001, 2.25],
+            velocity: [0.0; 3],
             yaw: None,
             owner: EntityId(41),
             team: 1,
             home: [1, 32, 2],
             brain: "immobile".into(),
-            item: None,
+            items: Vec::new(),
             slots: 0,
             stats: None,
-            start: Instant::now(),
+            start: Some(Instant::now()),
+            health: None,
         })
     };
     let run = |event: &WorldEvent, to| {
@@ -2046,6 +2154,18 @@ fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows
         1,
     );
     assert_eq!(names(&used), ["UseItemInSlot"]);
+    let cooled = encode(
+        &WorldEvent::MinionCooled {
+            minion: turret,
+            path: "abilities/zq/strike".into(),
+        },
+        1,
+    );
+    let complete = bytes::Bytes::from_static(b"abilities/zq/strike");
+    assert_eq!(
+        cooled,
+        [protocol::cooldown_complete(turret.0, complete, "", "")]
+    );
     // Its bullet's hit: Alice's client gets its number of kind 4 and `OnDamageDealt` on it; Bob's
     // neither.
     let hit = WorldEvent::MobHit {

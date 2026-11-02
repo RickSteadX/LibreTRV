@@ -46,6 +46,8 @@ pub const QUICK_SLOT: u64 = 0x5E;
 /// Mob behaviour state machine: section 0 f0 the state's key (never written by the client, sent by
 /// troved, F2), section 1 f0 the states.
 pub const BEHAVIOUR: u64 = 0x76;
+/// `minionMelee`'s behaviour state machine, the phoenix's: as [`BEHAVIOUR`].
+pub const MINION_BEHAVIOUR: u64 = 0x25C;
 /// Equipment (equipped-slot map): f0 the key bindings, f2 the hide flags.
 pub const EQUIPMENT: u64 = 0x84;
 /// Mount state: f1 the conveyance.

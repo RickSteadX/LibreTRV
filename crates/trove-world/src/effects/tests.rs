@@ -186,6 +186,7 @@ fn spawner(path: &str) -> Prefab {
             field_14: Vec::new(),
             field_18: Vec::new(),
             flags: [true, true, true, false, false, false],
+            ..SpawnPrefabs::default()
         }),
     )
 }

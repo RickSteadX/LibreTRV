@@ -91,6 +91,9 @@ pub struct LootDrop {
 /// `FUN_14076b410` divides the distance by).
 pub const CUBE_FLIGHT_SPEED: f32 = 20.0;
 
+/// How fast a cube is tossed up, in blocks a second (FACT `FUN_14076aff0`; OBSERVED on every cube).
+pub(crate) const CUBE_TOSS_SPEED: f32 = 11.0;
+
 /// How near a cube must be to the player for `Loot` to collect it, in blocks (FACT: the radius
 /// `0x40E00000` of `FUN_1408ce690`).
 pub const LOOT_REACH: f32 = 7.0;
@@ -131,6 +134,8 @@ pub struct LootCube {
     /// Its flight to the owner, in seconds: the distance over [`CUBE_FLIGHT_SPEED`]; 0 for a cube
     /// that waits, until it is looted.
     pub flight: f32,
+    /// The sound it carries, its own section's field 10: empty but on a drop's ([`crate::effects`]).
+    pub sound: String,
 }
 
 /// A cube waiting for its owner's `Loot` (module docs).
@@ -309,7 +314,7 @@ fn toss(cube: EntityId) -> [f32; 3] {
     #[allow(clippy::cast_precision_loss)]
     let turn = (cube.0 % 1024) as f32 * 2.399_963;
     let (dz, dx) = turn.sin_cos();
-    let scale = 11.0 / 2.0f32.sqrt();
+    let scale = CUBE_TOSS_SPEED / 2.0f32.sqrt();
     [dx * scale, scale, dz * scale]
 }
 
@@ -366,7 +371,7 @@ fn rarity_of(cube: &LootCube, def: &ItemDef) -> i64 {
 /// The flight time of a cube at `at` to a player standing at `standing`: the distance over
 /// [`CUBE_FLIGHT_SPEED`].
 #[allow(clippy::cast_possible_truncation)]
-fn flight(standing: Position, at: Position) -> f32 {
+pub(crate) fn flight(standing: Position, at: Position) -> f32 {
     (standing.distance_squared(at).sqrt() as f32) / CUBE_FLIGHT_SPEED
 }
 
@@ -512,6 +517,7 @@ impl Registry {
                     at,
                     toss: toss(cube),
                     flight: 0.0,
+                    sound: String::new(),
                 };
                 if !waits(def) {
                     match player.inventory.add(&stack, &content.items, &ids) {

@@ -423,7 +423,14 @@ impl Sim {
                     HitKind::Ability,
                     preferred_type(&self.content, player.class),
                 ),
-                None => (HitKind::Mob, PreferredType::Classless),
+                // A minion's type 4 is its chain's player's (FACT `FUN_140931d80`).
+                None => (
+                    HitKind::Mob,
+                    self.player_of(root_of(&self.ents, caster))
+                        .map_or(PreferredType::Classless, |(_, player)| {
+                            preferred_type(&self.content, player.class)
+                        }),
+                ),
             };
             return Some(Dealer {
                 entity: caster,

@@ -13,7 +13,8 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C); each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C); each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`] |
+//! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
@@ -68,6 +69,16 @@ pub const APPLY_EFFECTS_COMPONENT: u64 = 0x5C;
 pub const INTERCEPT_COMPONENT: u64 = 0x1B4;
 /// The effect that spawns prefabs (index 141; the note's section 2.1).
 pub const SPAWN_PREFABS_COMPONENT: u64 = 0x11A;
+/// The effect that applies one of its entries by weight (index 275; census exe section 28).
+pub const RANDOM_EFFECT_COMPONENT: u64 = 0x226;
+/// The effect that drops pickups, by the 0x4E beside it (index 234; the design's section 2.10).
+pub const DROP_COMPONENT: u64 = 0x1D4;
+/// A drop's numbers, on a 0x1D4's prefab; on a mob, server-only data of its own (FACT, the schema).
+pub const DROP_TABLE_COMPONENT: u64 = 0x4E;
+/// What a pickup item applies to who takes it (index 236; no code of its own in the exe, FACT).
+pub const PICKUP_COMPONENT: u64 = 0x1D8;
+/// The effect that scales its holder while held (index 171; FACT `FUN_140736f10`, `FUN_140737100`).
+pub const RESIZE_COMPONENT: u64 = 0x156;
 /// The bare effect, its base alone (index 233; the note's section 2.1: the ice mage's passive).
 pub const BARE_EFFECT_COMPONENT: u64 = 0x1D2;
 /// The heal (index 235; FACT `FUN_1406e5e90`, target/agents/notes/census/exe.md section 9).
@@ -393,6 +404,9 @@ pub struct Prefab {
     /// 0x56 f3 (default 5): its brain's action time in seconds, times its stat 24
     /// (`ActionTimeMod`; FACT `FUN_14077a410`).
     pub action_time: Option<f32>,
+    /// 0x56 f6 (default 11): a melee brain picks a target within this + 10 blocks (FACT
+    /// `FUN_14061de30`).
+    pub search: Option<f32>,
     /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
     pub rig: Option<(String, String)>,
     /// 0xDE f0.
@@ -405,6 +419,10 @@ pub struct Prefab {
     pub brain_use: Option<String>,
     /// 0x6C: the volume its melee hit covers.
     pub melee: Option<super::MeleeVolume>,
+    /// 0x6C: what it does beside that, as a brain's ability.
+    pub swing: Option<super::BrainSwing>,
+    /// 0x1D8 f0: on a pickup item, what it applies to who takes it.
+    pub pickup_effects: Vec<String>,
     /// Every `abilities/` path its file names anywhere, folded, in file order: a byte harvest,
     /// which finds what an ability's use spawns or applies too ([`super::BlockAttacks::of`]).
     pub names: Vec<String>,
@@ -556,8 +574,8 @@ pub struct Behaviour {
     /// Field 1 (default 2): the attack state's reach, a `shooterBasic`'s range; a `turret`'s
     /// search reach (INFERRED).
     pub reach: f32,
-    /// Field 2 (default 5): the chase's give-up, in seconds; a `turret`'s time between its picks
-    /// (INFERRED).
+    /// Field 2 (default 5): a `shooterBasic`'s give-up, in seconds; a `meleeBasic`'s and a
+    /// `minionMelee`'s time between its picks (FACT `FUN_14061de30`), a `turret`'s (INFERRED).
     pub give_up: f64,
     /// Field 3 (default 0.2): a `shooterBasic`'s chance to back away.
     pub back_away: f32,
@@ -577,6 +595,13 @@ impl Behaviour {
     #[must_use]
     pub fn is(&self, class: &str) -> bool {
         self.class.eq_ignore_ascii_case(class)
+    }
+
+    /// Whether it walks: a chicken's `meleeBasic` or a phoenix's `minionMelee` (FACT `FUN_14074daf0`,
+    /// `FUN_14074eb30`).
+    #[must_use]
+    pub fn walks(&self) -> bool {
+        self.is("meleeBasic") || self.is("minionMelee")
     }
 
     fn read(definition: &Object<'_>) -> Self {
@@ -609,6 +634,7 @@ impl Prefab {
             .map(|(kind, _)| *kind)
             .find(|kind| EFFECT_COMPONENTS.contains(kind))
             .and_then(|kind| doc(kind).map(|doc| Effect::read(kind, &doc)))
+            .map(|effect| effect.with_drop(first_of(DROP_TABLE_COMPONENT).as_ref()))
             .or_else(|| {
                 first_of(EQUIPMENT_ABILITY_COMPONENT).map(|s0| Effect::equipment_ability(&s0))
             });
@@ -675,6 +701,7 @@ impl Prefab {
                 .map(|object| sequences(&object))
                 .unwrap_or_default(),
             action_time: first_of(BRAIN).map(|object| float(&object, 3).unwrap_or(5.0)),
+            search: first_of(BRAIN).map(|object| float(&object, 6).unwrap_or(11.0)),
             rig: first_of(RIG)
                 .zip(first_of(ANIMATION_SET))
                 .map(|(rig, set)| (text(&rig, 0), text(&set, 0))),
@@ -686,6 +713,10 @@ impl Prefab {
             brain_use: first_of(BRAIN_USE_COMPONENT)
                 .and_then(|object| object.get(0)?.as_object().map(|class| text(class, 0))),
             melee: super::melee::volume_of(&entity),
+            swing: super::melee::swing_of(&entity),
+            pickup_effects: first_of(PICKUP_COMPONENT)
+                .map(|object| paths(&object, 0))
+                .unwrap_or_default(),
             names,
         })
     }
@@ -765,6 +796,7 @@ impl Prefab {
             out.extend(at_spawn.effects.iter().map(String::as_str));
         }
         out.extend(self.text_keys.iter().map(|key| key.effect.as_str()));
+        out.extend(self.pickup_effects.iter().map(String::as_str));
         if let Some(spawner) = &self.spawner {
             out.push(&spawner.prefab);
             out.extend(spawner.field_9.iter().map(String::as_str));
@@ -783,6 +815,26 @@ impl Prefab {
         }
         out.retain(|path| !path.is_empty());
         out
+    }
+
+    /// The abilities of its brain's sequences, each once, in the order they first appear: slot `i`
+    /// of its 0x16 holds the `i`th (FACT `FUN_14077a9e0`).
+    #[must_use]
+    pub fn brain_abilities(&self) -> Vec<&str> {
+        let mut abilities: Vec<&str> = Vec::new();
+        for ability in self
+            .sequences
+            .iter()
+            .flat_map(|sequence| &sequence.abilities)
+        {
+            if !abilities
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(ability))
+            {
+                abilities.push(ability);
+            }
+        }
+        abilities
     }
 }
 
@@ -964,6 +1016,11 @@ impl Effect {
                 reason: whole(section(1), 3).unwrap_or(0),
                 hides: boolean(section(1), 4, false),
             }),
+            RANDOM_EFFECT_COMPONENT => EffectDetail::Random(RandomEffect::read(section(1))),
+            RESIZE_COMPONENT => EffectDetail::Resize {
+                factor: float(section(1), 3).unwrap_or(1.0),
+                other_parts: boolean(section(1), 6, false),
+            },
             SLOT_SWAP_COMPONENT => EffectDetail::SlotSwap {
                 field_8: whole(section(1), 8).unwrap_or(0),
                 field_9: whole(section(1), 9).unwrap_or(0),
@@ -1004,6 +1061,14 @@ impl Effect {
         }
     }
 
+    /// A 0x1D4's detail, by the 0x4E beside it.
+    fn with_drop(mut self, table: Option<&Object<'_>>) -> Self {
+        if let (DROP_COMPONENT, Some(table)) = (self.component, table) {
+            self.detail = EffectDetail::Drop(PickupDrop::read(table));
+        }
+        self
+    }
+
     fn reaches<'a>(&'a self, out: &mut Vec<&'a str>) {
         match &self.detail {
             EffectDetail::Damage(damage) => {
@@ -1032,6 +1097,10 @@ impl Effect {
                 out.push(&heal.on_healer);
             }
             EffectDetail::Keys(keys) => out.extend(keys.iter().map(|key| key.effect.as_str())),
+            EffectDetail::Drop(drop) => out.push(&drop.item),
+            EffectDetail::Random(random) => {
+                out.extend(random.entries.iter().map(|(path, _)| path.as_str()));
+            }
             EffectDetail::Periodic(Periodic { applies, .. })
             | EffectDetail::Trigger(Trigger { applies, .. })
             | EffectDetail::Pulse(Pulse { applies, .. }) => out.push(&applies.effect),
@@ -1040,6 +1109,7 @@ impl Effect {
             | EffectDetail::Stun(_)
             | EffectDetail::Bare
             | EffectDetail::Scale(_)
+            | EffectDetail::Resize { .. }
             | EffectDetail::Animation(_)
             | EffectDetail::CooldownChange(_)
             | EffectDetail::SlotHide(_)
@@ -1125,6 +1195,17 @@ pub enum EffectDetail {
     Keys(Vec<TextKey>),
     /// 0x298: the slot type it hides while held.
     SlotHide(SlotHide),
+    /// 0x226: one of its entries, by weight.
+    Random(RandomEffect),
+    /// 0x1D4 with its 0x4E: pickups for the players near.
+    Drop(PickupDrop),
+    /// 0x156: its holder's drawn size and box times `factor` while held.
+    Resize {
+        /// s1 f3 (default 1).
+        factor: f32,
+        /// s1 f6: other components take the factor (FACT `FUN_140736f10`).
+        other_parts: bool,
+    },
     /// 0x282: the abilities it swaps.
     Swap(Vec<Swap>),
     /// 0x12E: a swap of slot types, which names no prefab and so adds no ability. FACT,
@@ -1146,6 +1227,76 @@ pub enum EffectDetail {
     EquipmentAbility(EquipmentAbility),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
+}
+
+/// The 0x226 (s1; FACT `FUN_140797330`, `FUN_140797040`, census exe section 28): the authority picks
+/// one entry by weight and applies it to the holder; no client draws.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RandomEffect {
+    /// Field 0: each entry's effect ([`prefab_key`]) and weight.
+    pub entries: Vec<(String, f32)>,
+    /// Field 1 (default true): the entry goes on as a hit's effect does, by `FUN_1406c21c0`, cast by
+    /// the holder's owner; false by `FUN_1406c2010` with the effect as its source (FACT).
+    pub as_hit: bool,
+    /// Field 2 (default true): handed on to that add (FACT; its meaning UNKNOWN).
+    pub field_2: bool,
+}
+
+impl RandomEffect {
+    /// Whether the engine runs all of it: only the 0x226s of the fields' defaults, which all the
+    /// class abilities hold (FACT, the install: two NPC choosers and an event's polymorph differ).
+    #[must_use]
+    pub fn runs_all(&self) -> bool {
+        self.as_hit && self.field_2
+    }
+
+    fn read(object: &Object<'_>) -> Self {
+        let entries = objects(object, 0).map(|entry| {
+            (
+                entry.str(0).map(prefab_key).unwrap_or_default(),
+                float(entry, 1).unwrap_or(0.0),
+            )
+        });
+        Self {
+            entries: entries.collect(),
+            as_hit: boolean(object, 1, true),
+            field_2: boolean(object, 2, true),
+        }
+    }
+}
+
+/// The 0x4E beside a 0x1D4 (server-only fields, FACT the schema; the design's section 2.10): cubes
+/// of a pickup item for each player near.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PickupDrop {
+    /// Field 0 (default 10): how many for each player.
+    pub count: u32,
+    /// Field 5: the item ([`prefab_key`]), whose 0x1D8 applies to who takes it.
+    pub item: String,
+    /// Field 18: the sound its cubes carry.
+    pub sound: String,
+    /// Field 19: how near a player must stand, in blocks (the only reach-like field; ours,
+    /// INFERRED, the design's D8).
+    pub reach: f32,
+    /// A field the engine does not run is off the urn's, f1, f14, f15, f21, f23, f24 or f28, or it
+    /// names no item.
+    pub unread: bool,
+}
+
+impl PickupDrop {
+    fn read(object: &Object<'_>) -> Self {
+        let item = object.str(5).map(prefab_key).unwrap_or_default();
+        Self {
+            count: whole(object, 0).map_or(10, |count| u32::try_from(count).unwrap_or(0)),
+            sound: text(object, 18),
+            reach: float(object, 19).unwrap_or(0.0),
+            unread: item.is_empty()
+                || [1, 14, 15, 21, 23, 24, 28]
+                    .into_iter()
+                    .any(|field| boolean(object, field, false)),
+            item,
+        }
+    }
 }
 
 /// The 0x298 (s1; FACT `FUN_1406cf2d0`, `FUN_1407c1db0`): reason bits of a slot type's hide flags
@@ -1582,6 +1733,12 @@ pub struct SpawnPrefabs {
     pub random: Option<RandomVelocity>,
     /// A `Ring` place's numbers, f15.f1; `None` for another place.
     pub ring: Option<Ring>,
+    /// A `Basic` place's numbers, f15.f1.f1: where its spawns stand from the holder, unturned, the
+    /// big pot's 8 up (FACT `FUN_14086bfc0`).
+    pub offset: [f32; 3],
+    /// A `Basic` place's f15.f1.f0, the rotation `FUN_14086bfc0` turns its spawns by, when one is
+    /// written: the engine does not run it.
+    pub turned: bool,
     /// Field 16: the prefabs it spawns.
     pub prefabs: Vec<String>,
     /// Field 17: the stats the spawned prefabs take from the caster.
@@ -1602,12 +1759,15 @@ impl SpawnPrefabs {
         let numbers = place.and_then(|place| place.get(1)?.as_object());
         let random = numbers.filter(|_| class.eq_ignore_ascii_case(RANDOM_VELOCITY));
         let ring = numbers.filter(|_| class.eq_ignore_ascii_case(RING));
+        let basic = numbers.filter(|_| class.eq_ignore_ascii_case(BASIC));
         Self {
             spawn_type: whole(object, 1).unwrap_or(0),
             rank: whole(object, 2).unwrap_or(0),
             place: class,
             random: random.map(RandomVelocity::read),
             ring: ring.map(Ring::read),
+            offset: basic.map_or([0.0; 3], |numbers| floats(numbers, 1, [0.0; 3])),
+            turned: basic.is_some_and(|numbers| floats(numbers, 0, [0.0; 3]) != [0.0; 3]),
             prefabs: paths(object, 16),
             stats: wholes(object, 17),
             field_14: paths(object, 14),
@@ -1623,6 +1783,10 @@ impl SpawnPrefabs {
         }
     }
 }
+
+/// The 0x11A place that spawns at its holder (FACT, the install: the ice mage's two explosion
+/// spawners; `basic` in the big pot's, ASCII case ignored).
+pub const BASIC: &str = "Basic";
 
 /// The 0x11A place that throws its spawns (FACT, the install: Mini Bloom's seed).
 pub const RANDOM_VELOCITY: &str = "RandomVelocity";
@@ -2531,6 +2695,62 @@ pub(super) mod tests {
         let timing = (aura.period, aura.delay, aura.at_holder);
         assert_eq!((timing, aura.applies.by_holder), ((0.8, 0.0, false), true));
         assert_eq!(pulse.reaches(), ["abilities/zq/burn"]);
+    }
+
+    #[test]
+    fn a_drop_reads_its_table_and_a_pickup_item_names_what_it_applies() {
+        let drop = read(vec![
+            (DROP_COMPONENT, body(vec![base(-1.0)])),
+            (
+                DROP_TABLE_COMPONENT,
+                body(vec![vec![
+                    int(0, 5),
+                    string(5, "abilities/zq/Item"),
+                    string(18, "$ZQ"),
+                    real(19, 45.0),
+                ]]),
+            ),
+        ]);
+        let Some(EffectDetail::Drop(found)) = drop.effect.as_ref().map(|effect| &effect.detail)
+        else {
+            panic!("not a drop")
+        };
+        assert_eq!((found.count, found.reach), (5, 45.0));
+        assert_eq!((found.sound.as_str(), found.unread), ("$ZQ", false));
+        assert_eq!(drop.reaches(), ["abilities/zq/item"]);
+        let item = read(vec![(
+            PICKUP_COMPONENT,
+            body(vec![vec![strings_of(0, &["abilities/zq/Cure"])]]),
+        )]);
+        assert_eq!(item.reaches(), ["abilities/zq/cure"]);
+    }
+
+    #[test]
+    fn a_pick_reads_its_entries_and_a_basic_place_where_its_spawns_stand() {
+        let entries = vec![object(vec![string(0, "abilities/zq/One"), real(1, 1.5)])];
+        let pick = read(vec![(
+            RANDOM_EFFECT_COMPONENT,
+            body(vec![base(-1.0), vec![objects_of(0, entries), int(2, 0)]]),
+        )]);
+        let EffectDetail::Random(random) = &pick.effect.as_ref().unwrap().detail else {
+            panic!("not a pick")
+        };
+        assert_eq!(random.entries, [("abilities/zq/one".to_owned(), 1.5)]);
+        assert!(random.as_hit && !random.runs_all());
+        assert_eq!(pick.reaches(), ["abilities/zq/one"]);
+        let numbers = object(vec![
+            field(0, reals(&[0.0, 1.0, 0.0])),
+            field(1, reals(&[0.0, 8.0, 0.0])),
+        ]);
+        let place = object(vec![string(0, "basic"), field(1, numbers)]);
+        let spawn = read(vec![(
+            SPAWN_PREFABS_COMPONENT,
+            body(vec![base(-1.0), vec![field(15, place)]]),
+        )]);
+        let EffectDetail::Spawn(spawn) = &spawn.effect.as_ref().unwrap().detail else {
+            panic!("not a spawn")
+        };
+        assert_eq!((spawn.offset, spawn.turned), ([0.0, 8.0, 0.0], true));
     }
 
     #[test]

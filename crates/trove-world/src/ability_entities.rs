@@ -4,7 +4,7 @@
 //! troved's copy of what it holds, one per instance, with ids from the registry's counter
 //! ([`crate::EntityIds`]). 0x1B0's target finder is [`finder`]; a 0x16E's release, `summon`; a
 //! creature an ability spawns, a minion ([`MinionView`]), `minion`; a turret minion's brain,
-//! `turret`.
+//! `turret`; a walking minion's, `walker`.
 //!
 //! An entity is born from a prefab of [`trove_content::tables::Prefabs`], and its components say
 //! what it does. A 0xAE projectile flies under its gravity, swept in 1/30 s steps up to a tick
@@ -19,8 +19,9 @@
 //! rests with its prefab's health and stats, its 0x13C's effect ends it, cast by no one, nothing
 //! else hits it (ours), its 0x12C spawns what follows at the next tick, and it goes a tick after
 //! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). A minion is
-//! activated at its first tick, and a turret acts from the next; a state a minion plays fires its
-//! text keys. Any other entity stands until it is removed, or falls first when a spawn threw it.
+//! activated at its first tick, and a turret or a walker acts from the next; a state a minion plays
+//! fires its text keys. Any other entity stands until it is removed, or falls first when a spawn
+//! threw it.
 //!
 //! A 0x22A flies as a 0xAE and turns back once (`Flight::turn`): past its s1.f0 blocks from its
 //! start, or at what its f11 turns on (`contact`), then flies straight at where its owner's body
@@ -43,7 +44,8 @@
 //! f4's gravity, for f16 when above 0, its mask 0x40F (FACT `FUN_140659d10`, `FUN_14065a440`; no
 //! stat 27). `FIRE_SPACING` caps a player at three bullets per 0.1 s of arrivals. A
 //! `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8), a mob's its swing
-//! (`Sim::mob_shot`). `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, its flags
+//! (`Sim::mob_shot`). `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, a `Basic`
+//! place's offset from there (FACT `FUN_14086bfc0`), its flags
 //! handing on the caster, the team and the stats (INFERRED), or from a `RandomVelocity` place
 //! throws them from its offset at its velocity turned by a yaw and times a factor, each drawn in
 //! its range with the instance's dice (INFERRED, one seed of S1's Mini Bloom), or from a `Ring`
@@ -102,6 +104,7 @@ mod minion;
 mod summon;
 pub mod sweep;
 mod turret;
+mod walker;
 
 /// A projectile's step, in seconds: 1/30 s (FACT `FUN_140787340`, `FUN_140786340`: steps of 1/30
 /// s on both sides, the note's section 3.7).
@@ -165,7 +168,7 @@ pub(crate) const TERRAIN_MASK: i64 = 1;
 
 /// The place class of a 0x11A that spawns at its holder (FACT, the install: the ice mage's two
 /// explosion spawners, the note's section 2.1).
-pub(crate) const BASIC_PLACE: &str = "Basic";
+pub(crate) const BASIC_PLACE: &str = trove_content::tables::BASIC;
 
 /// The damage type of a hit that is never applied: a bullet's or an explosion's lands no damage
 /// and tells nothing (FACT `FUN_1408c0850` for a projectile's, the note's section 2.1; ours for
@@ -489,6 +492,8 @@ pub(crate) struct EntitySpawn {
     pub(crate) mask: Option<i64>,
     /// The stats its spawner names, when it inherits its caster's ([`InheritedStats`]).
     pub(crate) inherit: Option<Vec<i64>>,
+    /// A walking minion's 0x11A f14: the stat effects it is born under (`walker`).
+    pub(crate) mods: Vec<String>,
     /// A fired bullet's draw: its birth is a [`crate::WorldEvent::BulletFired`].
     pub(crate) draw: Option<u64>,
     /// A launcher's shot's item and direction, which its birth tells the others.
@@ -519,6 +524,7 @@ impl EntitySpawn {
             scale: None,
             mask: None,
             inherit: None,
+            mods: Vec::new(),
             draw: None,
             aim: None,
             pierce: None,
@@ -975,8 +981,9 @@ impl Sim {
         } else if ents.blast.get(&id).is_some_and(|blast| !blast.spent) {
             self.blast(blocks, id, now)
         } else {
-            // A turret acts from the tick after its activation (module docs).
+            // A turret and a walker act from the tick after its activation (module docs).
             let mut events = self.turret(blocks, id, now);
+            events.extend(self.walker(blocks, id, now));
             events.extend(self.activate_minion(id));
             events.extend(self.text_keys(blocks, id, now));
             self.fall(blocks, id, now);
@@ -1296,7 +1303,10 @@ impl Sim {
                 debug!(holder = %request.holder, "a spawn at a holder that is gone; nothing spawned");
                 continue;
             };
-            if spawn.random.is_none() && spawn.ring.is_none() && spawn.place != BASIC_PLACE {
+            if spawn.random.is_none()
+                && spawn.ring.is_none()
+                && !spawn.place.eq_ignore_ascii_case(BASIC_PLACE)
+            {
                 debug!(place = %spawn.place, "a spawn place the engine does not know; at the holder");
             }
             let [owner, team, stats] = [spawn.flags[0], spawn.flags[1], spawn.flags[2]];
@@ -1315,7 +1325,7 @@ impl Sim {
                 let (from, velocity) = match (&spawn.random, &spawn.ring) {
                     (Some(random), _) => self.thrown(at, random),
                     (None, Some(ring)) => ringed(at, ring, start + gap * place as f32),
-                    (None, None) => (at, [0.0; 3]),
+                    (None, None) => ([0, 1, 2].map(|k| at[k] + spawn.offset[k]), [0.0; 3]),
                 };
                 let birth = EntitySpawn {
                     yaw,
@@ -1323,6 +1333,7 @@ impl Sim {
                     parent: Some(request.holder),
                     velocity,
                     inherit: stats.then(|| spawn.stats.clone()),
+                    mods: spawn.field_14.clone(),
                     ..EntitySpawn::new(prefab, from, caster)
                 };
                 events.extend(self.spawn_at(blocks, birth, now, depth));

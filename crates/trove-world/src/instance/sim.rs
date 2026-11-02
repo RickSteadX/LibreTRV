@@ -19,7 +19,7 @@ use super::{Broken, Health, Instance, Player, Vitals};
 use crate::abilities::Release;
 use crate::combat::{CombatStats, Dice};
 use crate::content::WorldContent;
-use crate::effects::EffectStore;
+use crate::effects::{EffectStore, Pickup};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
@@ -61,6 +61,8 @@ pub(crate) struct Sim {
     /// The dungeon chests broken, whose loot waits for the registry's dice
     /// (`Instance::take_broken`).
     pub(crate) broken: Vec<Broken>,
+    /// The cubes of the drops ([`crate::effects`]), from their birth to their going.
+    pub(crate) pickups: Vec<Pickup>,
 }
 
 impl Sim {
@@ -88,6 +90,7 @@ impl Sim {
             ents: Entities::default(),
             wear,
             broken: Vec::new(),
+            pickups: Vec::new(),
         }
     }
 
@@ -143,19 +146,18 @@ impl Sim {
     }
 
     /// The scale `id` is drawn at, 0x2E f4, which a summon hands on: a player's from tuning.yaml
-    /// ([`crate::data::Data::player_scale`]), a minion's its prefab's times its 0x2BC's factor
-    /// ([`crate::effects`]), 1 for any other (ours, until a mob summons).
+    /// ([`crate::data::Data::player_scale`]), a minion's its prefab's, each times its scales'
+    /// factor ([`crate::effects`]), 1 for any other (ours, until a mob summons).
     pub(crate) fn scale_of(&self, id: EntityId) -> f32 {
         if self.player_of(id).is_some() {
-            return self.content.data.player_scale();
+            return self.content.data.player_scale() * self.size_factor(id);
         }
         if !self.ents.minion.contains_key(&id) {
             return 1.0;
         }
         let spawned = self.ents.spawned.get(&id);
         let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
-        let factor = self.effects.on(id).find_map(|effect| effect.state.scale);
-        prefab.and_then(|prefab| prefab.scale).unwrap_or(1.0) * factor.unwrap_or(1.0)
+        prefab.and_then(|prefab| prefab.scale).unwrap_or(1.0) * self.size_factor(id)
     }
 
     /// Which way `id` faces, when it does.
