@@ -1499,9 +1499,14 @@ impl WorldHost {
             return;
         }
         let named = u64::try_from(subject).ok().map(EntityId);
-        match named.and_then(|named| self.registry.portal_use(session, Some(named))) {
-            Some(to) => self.through_portal(session, to),
-            None => self.tower_portal(session, named, Instant::now()),
+        let now = Instant::now();
+        if let Some(events) = named.and_then(|_| self.registry.use_skulls(session, named, now)) {
+            self.route(events, None);
+        } else {
+            match named.and_then(|named| self.registry.portal_use(session, Some(named))) {
+                Some(to) => self.through_portal(session, to),
+                None => self.tower_portal(session, named, now),
+            }
         }
         let cancel = protocol::cancel_interaction(entity.0, counter);
         self.deliver_frame(session, vec![cancel.clone()], Delivery::Lossy);
@@ -1597,13 +1602,17 @@ impl WorldHost {
                 let looted = outcome.cubes.len();
                 debug!(session = %session, looted, "loot");
                 self.route(outcome.events, None);
-                // The Loot key at a dungeon's exit portal, when it looted nothing
-                // (trove_world::dungeon_runs).
+                // The Loot key at a run's room's Cursed Skulls or a dungeon's exit portal, when it
+                // looted nothing (trove_world::skulls, trove_world::dungeon_runs).
                 let named = u64::try_from(cube).ok().filter(|&id| id != 0).map(EntityId);
                 if looted == 0 {
-                    match self.registry.portal_use(session, named) {
-                        Some(to) => self.through_portal(session, to),
-                        None => self.tower_portal(session, named, now),
+                    if let Some(events) = self.registry.use_skulls(session, named, now) {
+                        self.route(events, None);
+                    } else {
+                        match self.registry.portal_use(session, named) {
+                            Some(to) => self.through_portal(session, to),
+                            None => self.tower_portal(session, named, now),
+                        }
                     }
                 }
                 looted

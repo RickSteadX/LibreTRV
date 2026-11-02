@@ -40,6 +40,10 @@ pub(crate) struct Sim {
     pub(crate) level: u32,
     /// Where players appear, which a knockout sends them to.
     pub(crate) spawn: Position,
+    /// A run's rooms, whose starts a knockout and a respawn go to ([`Sim::comeback`]): the
+    /// generator's ([`Instance::pads`]), kept at the world's birth, as a run's world is never
+    /// generated anew.
+    pub(crate) pads: Option<Arc<crate::pads::Pads>>,
     /// The world's PvP switch, the copy every hit decision reads, the strike's and the cascade's;
     /// [`Instance::set_pvp`] sets it with the world's stored record.
     pub(crate) pvp: bool,
@@ -83,6 +87,7 @@ impl Sim {
             content,
             level,
             spawn: generator.spawn(),
+            pads: super::pads_of(generator).cloned(),
             pvp,
             deaths: true,
             players: BTreeMap::new(),
@@ -92,6 +97,16 @@ impl Sim {
             broken: Vec::new(),
             pickups: Vec::new(),
         }
+    }
+
+    /// Where a player at `at` comes back after a knockout or a death: in a run's world the start of
+    /// the room it is in ([`crate::pads::RoomRun::start`]), else the world's spawn.
+    pub(crate) fn comeback(&self, at: Position) -> Position {
+        let room = self.pads.as_ref().and_then(|pads| pads.run_at(at.x));
+        room.map_or(self.spawn, |room| {
+            let [x, y, z] = room.start;
+            Position::new(x, y, z)
+        })
     }
 
     /// `event` to every player present.

@@ -853,7 +853,7 @@ impl Sim {
     }
 
     /// What follows a hurt of the player of `session` by `killer` from `from`, as `wounded` says:
-    /// its death, or its knockout to the spawn.
+    /// its death, or its knockout to the spawn ([`Sim::comeback`]).
     fn fell(
         &self,
         wounded: Wounded,
@@ -872,7 +872,7 @@ impl Sim {
             Wounded::KnockedOut => Some(WorldEvent::Knockout {
                 victim: player.entity,
                 health: self.ents.vitals.get(&player.entity)?.max,
-                spawn: self.spawn,
+                spawn: self.comeback(player.position),
             }),
         }
     }

@@ -12,7 +12,8 @@
 //!   fell and a completion portal ([`Prop::Completion`]) at each completion spot, at most
 //!   `portals`, or beside the chest when it has none, and its traps switch off
 //!   ([`crate::traps`]). It stays cleared while the world is loaded. Its turrets shoot while it
-//!   is awake ([`crate::traps`]).
+//!   is awake, and in a shadow dungeon a part's barricades open earlier once the elites at its
+//!   quest spots are gone ([`crate::traps`]).
 //! - The chest breaks: each hit that lands on it takes biomes.yaml's `chest_per_hit` (1) of its
 //!   prefab's MaxHealth in whole hits ([`crate::WorldContent::chest_health`]), whether a strike's
 //!   (landed last; a shot's only when it met no mob or player) or a player's engine hit, and
@@ -35,10 +36,11 @@
 //! - When no living player has been within `wake_reach` of it for `sleep_after`, it sleeps:
 //!   its mobs and props go.
 //! - A Shadow Tower room ([`crate::pads::RoomRun`], step T4) wakes without a boss or elites, its
-//!   enemy spots taking its floor type's mobs at its floor's level, and is cleared once every mob
-//!   it woke with is gone (ours, until its totems): a shadow chest ([`Prop::ShadowChest`]) at its
-//!   boss spot, its completion portals and its next portal opened. Its completion portals take a
-//!   player to its start, and its open next portal to the next room's.
+//!   enemy spots taking its floor type's mobs at its floor's level, and with its Cursed Skulls
+//!   ([`crate::skulls`]). It is cleared once the quest of its boss spot's skulls has ended: a
+//!   shadow chest ([`Prop::ShadowChest`]) at its boss spot, its completion portals and its next
+//!   portal opened. Its completion portals take a player to its start, and its open next portal
+//!   to the next room's.
 //!
 //! The dungeons are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`).
 
@@ -68,6 +70,8 @@ pub enum Prop {
     Teleporter,
     /// A Shadow Tower room's chest.
     ShadowChest,
+    /// A Shadow Tower room's Cursed Skulls ([`crate::skulls`]).
+    Skulls,
 }
 
 impl Prop {
@@ -164,14 +168,28 @@ pub(crate) struct Run {
     pub(crate) room: Option<usize>,
     /// Its boss while it lives.
     pub(crate) boss: Option<EntityId>,
-    /// Its mobs, the boss among them.
+    /// Its mobs, the boss and its waves' among them.
     pub(crate) mobs: Vec<EntityId>,
+    /// A run's room's totems standing ([`crate::skulls`]).
+    pub(crate) totems: Vec<crate::skulls::Totem>,
     /// Where its trap cells stand ([`crate::dungeons::DungeonCells::traps`]).
     pub(crate) traps: Vec<BlockPos>,
+    /// Its parts whose gates still stand ([`crate::traps`]).
+    pub(crate) gates: Vec<Gated>,
+    /// An adventure dungeon's elites, by their quest spots.
+    pub(crate) elites: Vec<([i32; 3], EntityId)>,
     /// When each of its shooting and falling traps looks next ([`crate::traps`]).
     pub(crate) shots: BTreeMap<BlockPos, Instant>,
     /// Since when no player has been near it.
     pub(crate) quiet_since: Option<Instant>,
+}
+
+/// A part of a dungeon whose gates stand ([`crate::traps`]): their cells, and the quest spots
+/// whose quests open them once all have ended.
+#[derive(Debug, Clone)]
+pub(crate) struct Gated {
+    pub(crate) cells: Vec<BlockPos>,
+    pub(crate) quests: Vec<[i32; 3]>,
 }
 
 /// A dungeon's prop, its prop store entry (`entities.rs`): what it is, its run and where a
@@ -190,6 +208,9 @@ pub(crate) struct RunProp {
 pub(crate) struct Runs {
     pub(crate) runs: BTreeMap<[i32; 3], Run>,
     pub(crate) cleared: BTreeSet<[i32; 3]>,
+    /// The spots whose quests ended: a totem's, at its last wave's end ([`crate::skulls`]), or in
+    /// an adventure world an elite's, once it is gone ([`crate::traps`]).
+    pub(crate) ended: BTreeSet<[i32; 3]>,
     pub(crate) next_check: Option<Instant>,
     /// The activations due of the mobs woken, and when.
     pub(crate) activations: Vec<(Instant, EntityId)>,

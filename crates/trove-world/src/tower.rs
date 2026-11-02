@@ -43,6 +43,19 @@ pub struct FloorType {
     pub mini_bosses: BTreeMap<String, u8>,
 }
 
+impl FloorType {
+    /// Its two waves' prefabs ([`crate::skulls`]), its mobs' then its mini bosses', each as many
+    /// times as its count.
+    #[must_use]
+    pub fn waves(&self) -> [Vec<String>; 2] {
+        [&self.mobs, &self.mini_bosses].map(|mobs| {
+            let mobs = mobs.iter();
+            let mobs = mobs.flat_map(|(mob, &count)| std::iter::repeat_n(mob, count.into()));
+            mobs.cloned().collect()
+        })
+    }
+}
+
 /// A room's next portal: the closed prefab it stands as until the room's clear, and the open one.
 #[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -89,6 +102,8 @@ pub struct TowerData {
     pub party_window: u64,
     /// What opening a run costs, floor_sets' count of it.
     pub flux: String,
+    /// How far around its Cursed Skulls a wave's mobs stand ([`crate::skulls`]).
+    pub wave_reach: i32,
     pub lobby: Rooted,
     /// The lobby's floor portals, by difficulty.
     pub portals: [String; 3],
@@ -183,8 +198,8 @@ impl Tower {
     ///
     /// [`WorldError::InvalidContent`] for a floor that `sets` lacks, or holds with other than three
     /// difficulties, a Pinnacle or lobby that does not read, a lobby that does not assemble, a
-    /// floor type's mob that data/mobs.yaml's roster lacks, or a pool's kit without the piece its
-    /// rooms start in.
+    /// floor type's mob or mini boss or the Dream Monster that data/mobs.yaml's roster lacks, or a
+    /// pool's kit without the piece its rooms start in.
     pub fn new(
         data: TowerData,
         sets: &FloorSets,
@@ -205,7 +220,9 @@ impl Tower {
             pinnacles.push(rooted(&floor.pinnacle)?);
         }
         let roster = crate::data::Data::builtin();
-        let mut mobs = data.floor_types.iter().flat_map(|kind| kind.mobs.keys());
+        let kinds = data.floor_types.iter();
+        let mobs = kinds.flat_map(|kind| kind.mobs.keys().chain(kind.mini_bosses.keys()));
+        let mut mobs = mobs.chain(std::iter::once(&data.dream_monster));
         if let Some(mob) = mobs.find(|mob| roster.by_prefab(mob).is_none()) {
             return Err(invalid(format!("data/mobs.yaml's roster holds no {mob}")));
         }
@@ -266,9 +283,8 @@ impl Tower {
     }
 
     /// A run of floor `floor` at `difficulty`, by the draws of `seed` ([`TowerPlan::of`]), its
-    /// rooms on their pads as a run's ([`Pads::with_runs`]), at floor_sets' level (INFERRED a
-    /// zone level, equal in every row), a dungeon's enemy spots taking its floor type's mobs;
-    /// their pieces are read now.
+    /// rooms on their pads as a run's ([`Pads::with_runs`]) of their floor types, at floor_sets'
+    /// level (INFERRED a zone level, equal in every row); their pieces are read now.
     ///
     /// # Errors
     ///
@@ -276,18 +292,10 @@ impl Tower {
     pub fn run(&self, floor: usize, difficulty: Difficulty, seed: u64) -> Result<Pads, WorldError> {
         let plan = TowerPlan::of(self, floor, difficulty, seed)?;
         let level = u8::try_from(plan.level.levels[0]).unwrap_or(0);
-        let types = &self.data.floor_types;
-        // A floor type's mobs, each as many times as its count.
-        let mobs = plan.rooms.iter().map(|room| {
-            let kind = room.floor_type.and_then(|kind| types.get(kind));
-            let mobs = kind.into_iter().flat_map(|kind| &kind.mobs);
-            let mobs = mobs.flat_map(|(mob, &count)| std::iter::repeat_n(mob, count.into()));
-            mobs.cloned().collect()
-        });
-        let mobs = mobs.collect();
+        let kinds = plan.rooms.iter().map(|room| room.floor_type).collect();
         let rooms = plan.rooms.into_iter().map(|room| (room.kit, room.layout));
         let pads = Pads::new(rooms, self.source.as_ref())?;
-        Ok(pads.with_runs(level, mobs, &self.data))
+        Ok(pads.with_runs(level, kinds, &self.data))
     }
 
     /// Its data.

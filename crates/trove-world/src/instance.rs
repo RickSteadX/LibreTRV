@@ -1998,7 +1998,7 @@ impl Instance {
     /// A mob of `seed` born at `position` on its home block `home`, facing `yaw`: set on the ground
     /// under its spot, out of any block it would stand in, with an entity id and the next one for
     /// its ability, as the official server numbered them; kept, not yet shown.
-    fn born(
+    pub(crate) fn born(
         &mut self,
         seed: &MobSeed,
         position: [f32; 3],
@@ -2098,9 +2098,12 @@ impl Instance {
                 }
             }
         }
-        // Cleared by its boss's death; asleep when nobody came near for long enough.
+        // Its skulls' waves on, its parts' gates open by their quests, then cleared by its boss's
+        // death; asleep when nobody came near for long enough.
         let origins: Vec<[i32; 3]> = self.runs.runs.keys().copied().collect();
         for &origin in &origins {
+            events.extend(self.tick_skulls(origin, now));
+            events.extend(self.open_gates(origin));
             events.extend(self.clear_if_won(origin, now));
         }
         self.runs.fallen.clear();
@@ -2133,7 +2136,8 @@ impl Instance {
 
     /// Wakes `dungeon`, of the adventure ground `ground` or the run's room `room`: its boss
     /// (unless it was cleared), elites and mobs come into being. A run's room wakes with its mobs
-    /// alone, at its enemy spots in turn, none once it was cleared (Shadow Tower step T4).
+    /// alone, at its enemy spots in turn, none once it was cleared (Shadow Tower step T4), and its
+    /// Cursed Skulls ([`crate::skulls`]).
     fn wake(
         &mut self,
         ground: Option<&crate::AdventureGround>,
@@ -2142,6 +2146,7 @@ impl Instance {
         now: Instant,
     ) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, Run, RunProp, stand};
+        use crate::dungeons::Spot;
         use crate::mobs::MobRank;
         let origin = dungeon.origin;
         let pads = self.pads().cloned();
@@ -2172,12 +2177,13 @@ impl Instance {
             }
             chest = Prop::ShadowChest;
         }
-        let mut wanted: Vec<(MobSeed, [i32; 3], bool)> = Vec::new();
+        // Each with the kind of spot it stands at for its role.
+        let mut wanted: Vec<(MobSeed, [i32; 3], Spot)> = Vec::new();
         if let Some(at) = roster.boss.filter(|_| !cleared) {
             wanted.push((
                 self.content.mob_seed(kinds.boss, level, MobRank::Boss),
                 at,
-                true,
+                Spot::Boss,
             ));
         }
         for &at in &roster.elites {
@@ -2185,25 +2191,27 @@ impl Instance {
                 self.content
                     .mob_seed(kinds.dungeon_mob, level, MobRank::Elite),
                 at,
-                false,
+                Spot::Quest,
             ));
         }
         for (&at, &kind) in roster.enemies.iter().zip(enemies.iter().cycle()) {
             wanted.push((
                 self.content.mob_seed(kind, level, MobRank::Normal),
                 at,
-                false,
+                Spot::Enemy,
             ));
         }
         let max = self.content.data.tuning().world.max_mobs;
         wanted.truncate(max.saturating_sub(self.mob_count()));
-        let mut boss = None;
+        let (mut boss, mut elites) = (None, Vec::new());
         let mut mobs = Vec::new();
         let mut born = Vec::new();
-        for (seed, at, is_boss) in wanted {
+        for (seed, at, spot) in wanted {
             let view = self.born(&seed, stand(at), at, 0.0, now);
-            if is_boss {
-                boss = Some(view.entity);
+            match spot {
+                Spot::Boss => boss = Some(view.entity),
+                Spot::Quest => elites.push((at, view.entity)),
+                _ => {}
             }
             mobs.push(view.entity);
             born.push(view);
@@ -2225,12 +2233,17 @@ impl Instance {
                 shown.extend(self.prop_shown(id));
             }
         }
+        let skulls = room.and_then(|room| Some(&pads.as_ref()?.runs().get(room)?.skulls));
+        let raised = skulls.map(|skulls| self.raise_skulls(origin, &dungeon, skulls));
+        let (totems, raised) = raised.unwrap_or_default();
+        shown.extend(raised);
         let traps = cells
             .traps()
             .iter()
-            .map(|&[x, y, z]| BlockPos::new(x, y, z));
+            .map(|&([x, y, z], _)| BlockPos::new(x, y, z));
         let traps: Vec<BlockPos> = traps.collect();
         let shots = self.schedule_shots(&traps, now);
+        let gates = self.gates_of(&dungeon, &cells, room);
         self.runs.runs.insert(
             origin,
             Run {
@@ -2239,7 +2252,10 @@ impl Instance {
                 room,
                 boss,
                 mobs,
+                totems,
                 traps,
+                gates,
+                elites,
                 shots,
                 quiet_since: None,
             },
@@ -2527,7 +2543,12 @@ impl Instance {
     /// The dungeon prop `prop` comes into being at `at` under `id`, drawn by the caller, telling
     /// nobody ([`crate::entities::Birth::Prop`]): its prefab biomes.yaml's, a chest losing
     /// `chest_per_hit` a hit.
-    fn spawn_prop(&mut self, id: EntityId, prop: crate::dungeon_runs::RunProp, at: [f32; 3]) {
+    pub(crate) fn spawn_prop(
+        &mut self,
+        id: EntityId,
+        prop: crate::dungeon_runs::RunProp,
+        at: [f32; 3],
+    ) {
         let data = &self.content.data;
         let prefab = self.content.prefabs.get(data.prop_prefab(prop.prop));
         let chest = prop.prop.is_chest();
@@ -2542,7 +2563,7 @@ impl Instance {
     }
 
     /// What a player who comes is shown of the prop `id`: a chest's hits left, 0 for a portal.
-    fn prop_shown(&self, id: EntityId) -> Option<WorldEvent> {
+    pub(crate) fn prop_shown(&self, id: EntityId) -> Option<WorldEvent> {
         let ents = &self.sim.ents;
         let (prop, place) = (ents.prop.get(&id)?, ents.place.get(&id)?);
         Some(WorldEvent::PropSpawned {
@@ -2576,24 +2597,20 @@ impl Instance {
             .collect()
     }
 
-    /// Clears the woken dungeon at `origin` when its boss died, or a run's room once every mob it
-    /// woke with is gone (ours, until its totems): its chest where the boss fell or at the room's
-    /// boss spot, its completion portals, its traps off ([`Instance::clear_traps`]), and the room's
-    /// next portal to open.
+    /// Clears the woken dungeon at `origin` when its boss died, or a run's room once the quest of
+    /// its boss spot's skulls has ended ([`crate::skulls`]): its chest where the boss fell or at
+    /// the room's boss spot, its completion portals, its traps off ([`Instance::clear_traps`]), and
+    /// the room's next portal to open.
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, RunProp, stand};
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
         };
         let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
-        let alive =
-            |mob: &EntityId| self.sim.ents.brain.contains_key(mob) && !self.sim.ents.dead(*mob);
+        let ended = roster.boss.is_some_and(|at| self.runs.ended.contains(&at));
         let (fell, next) = match run.room {
-            // Once, and not for a room that woke with no mob (a Pinnacle, until T7).
-            Some(_) if self.runs.cleared.contains(&origin) || run.mobs.is_empty() => {
-                return Vec::new();
-            }
-            Some(_) if run.mobs.iter().any(alive) => return Vec::new(),
+            // Once, and not for a room without skulls at its boss spot (a Pinnacle, until T7).
+            Some(_) if self.runs.cleared.contains(&origin) || !ended => return Vec::new(),
             Some(room) => {
                 let pads = self.pads();
                 let next = pads.and_then(|pads| pads.runs().get(room)?.next.clone());
@@ -2879,11 +2896,13 @@ impl Instance {
         } else {
             Vec::new()
         };
-        // The dungeons' live props, in the runs' order (crate::dungeon_runs): a chest with vitals.
+        // The dungeons' live props, in the runs' order (crate::dungeon_runs): a chest with vitals,
+        // and a run's room's Cursed Skulls, which a strike starts (crate::skulls).
+        let skulls = crate::dungeon_runs::Prop::Skulls;
         let live_chests: Vec<(EntityId, [f32; 3])> = self
             .props_by_run()
             .into_iter()
-            .filter(|&(id, _)| ents.vitals.contains_key(&id))
+            .filter(|&(id, prop)| ents.vitals.contains_key(&id) || prop.prop == skulls)
             .filter_map(|(id, _)| Some((id, ents.place.get(&id)?.at)))
             .collect();
         let within = |list: &[(EntityId, [f32; 3])], reaches: &dyn Fn([f32; 3]) -> bool| {
@@ -2968,6 +2987,7 @@ impl Instance {
                 events.extend(landing.events);
             }
         }
+        events.extend(self.skulls_struck(&chests, now));
         Ok(StrikeOutcome {
             hits: hit.len() + victims.len(),
             events,
@@ -3040,14 +3060,16 @@ impl Instance {
         events
     }
 
-    /// The dead players whose tuning.yaml's `combat.respawn_delay_ms` ran out by `now` may respawn;
-    /// each is told alone (crate::combat).
+    /// The dead players whose tuning.yaml's `combat.respawn_delay_ms` ran out by `now` may respawn,
+    /// but those a wave holds ([`crate::skulls`]); each is told alone (crate::combat).
     fn allow_respawns(&mut self, now: Instant) -> Vec<Outgoing> {
         let delay = self.content.data.tuning().combat.respawn_delay;
+        let held = self.held_by_waves();
         let mut told = Vec::new();
         for (&session, player) in &mut self.sim.players {
             if let Some(death) = &mut player.death
                 && !death.allowed
+                && !held.contains(&session)
                 && now.saturating_duration_since(death.at) >= delay
             {
                 death.allowed = true;
@@ -3073,9 +3095,8 @@ impl Instance {
         now: Instant,
     ) -> Result<Vec<Outgoing>, RespawnRefusal> {
         let player = self.sim.players.get(&session);
-        let room = player.and_then(|player| self.pads()?.run_at(player.position.x));
-        let start = room.map(|room| room.start);
-        let spawn = start.map_or_else(|| self.spawn(), |[x, y, z]| Position::new(x, y, z));
+        let spawn = player.map(|player| self.sim.comeback(player.position));
+        let spawn = spawn.unwrap_or_else(|| self.spawn());
         let sim = &mut self.sim;
         let player = sim
             .players

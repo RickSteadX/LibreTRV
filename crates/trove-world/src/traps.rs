@@ -51,6 +51,15 @@
 //! (ours, the owner's choice of 2026-11-02), in one block change to every player present
 //! (OBSERVED: the official batches came 0 to 80 ms after the quest's rewards). Spikes stay. The
 //! changes live in the world's transient cells while it is loaded, never saved.
+//!
+//! A part of a dungeon, one of its layout's pieces, opens its gate rows' cells earlier, in one
+//! block change the same way, once the quests of its quest spots (tag 3) have all ended (WEB
+//! BIO26: "completing the minor quest removes it"): in a Shadow Tower room at their Cursed Skulls'
+//! last wave ([`crate::skulls`]), in an adventure world's shadow dungeon, a kit of
+//! data/shadow_tower.yaml's `kits`, once the elite standing there is gone (the owner's Q8,
+//! 2026-11-02, which names those alone; another kit's open at the clear). A part with no quest
+//! spot opens with the dungeon's last, none earlier in a dungeon without one (ours: such a gate
+//! may stand before the boss spot).
 
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::FRAC_PI_2;
@@ -67,6 +76,8 @@ use crate::ability_entities::{EntitySpawn, NO_AGGRO, distance};
 use crate::block_kinds;
 use crate::columns::{AIR_CELL, column_origin, index_in_column};
 use crate::data::{Aimed, Falling, Touch, Trap};
+use crate::dungeon_runs::Gated;
+use crate::dungeons::{DungeonCells, PlacedDungeon, Spot};
 use crate::effects::NO_CASTER;
 use crate::events::{BlockChange, EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
@@ -453,6 +464,64 @@ impl Instance {
             return Vec::new();
         }
         self.to_all(&WorldEvent::BlocksChanged(changes))
+    }
+
+    /// The parts of `dungeon`, the run's room `room` or without one an adventure dungeon, that
+    /// hold gate rows' cells among its `cells` (module docs): those cells, and its quest spots, or
+    /// the dungeon's for a part with none; none for an adventure dungeon whose kit
+    /// data/shadow_tower.yaml's `kits` lacks.
+    pub(crate) fn gates_of(
+        &self,
+        dungeon: &PlacedDungeon,
+        cells: &DungeonCells,
+        room: Option<usize>,
+    ) -> Vec<Gated> {
+        let shadow = &crate::tower::TowerData::builtin().kits;
+        if room.is_none() && !shadow.contains(&dungeon.kit.name) {
+            return Vec::new();
+        }
+        let data = &self.content().data;
+        let mut parts: BTreeMap<usize, Vec<BlockPos>> = BTreeMap::new();
+        for &([x, y, z], part) in cells.traps() {
+            let cell = cells.at(x, y, z).flatten();
+            if cell.is_some_and(|cell| matches!(data.trap(cell.kind), Some(Trap::Gate))) {
+                parts.entry(part).or_default().push(BlockPos::new(x, y, z));
+            }
+        }
+        let quests = |spots: Vec<(Spot, [i32; 3])>| -> Vec<[i32; 3]> {
+            let spots = spots.into_iter().filter(|(spot, _)| *spot == Spot::Quest);
+            spots.map(|(_, at)| at).collect()
+        };
+        let all = quests(dungeon.spots());
+        let parts = parts.into_iter().map(|(part, cells)| {
+            let own = quests(dungeon.spots_of(part));
+            let quests = if own.is_empty() { all.clone() } else { own };
+            Gated { cells, quests }
+        });
+        parts.collect()
+    }
+
+    /// The parts of the dungeon woken at `origin` whose quests have all ended open (module docs),
+    /// its elites gone ending theirs: one block change, to every player present.
+    pub(crate) fn open_gates(&mut self, origin: [i32; 3]) -> Vec<Outgoing> {
+        let run = self.runs.runs.get_mut(&origin);
+        let Some(run) = run.filter(|run| !run.gates.is_empty()) else {
+            return Vec::new();
+        };
+        let ents = &self.sim.ents;
+        let elites = run.elites.iter();
+        let gone = elites.filter(|&&(_, mob)| !ents.brain.contains_key(&mob) || ents.dead(mob));
+        self.runs.ended.extend(gone.map(|&(at, _)| at));
+        let ended = &self.runs.ended;
+        let open = run.gates.extract_if(.., |gated| {
+            !gated.quests.is_empty() && gated.quests.iter().all(|at| ended.contains(at))
+        });
+        let cells: Vec<BlockPos> = open.flat_map(|gated| gated.cells).collect();
+        if cells.is_empty() {
+            return Vec::new();
+        }
+        debug!(world = %self.id(), ?origin, cells = cells.len(), "a part's gates open");
+        self.clear_traps(&cells)
     }
 
     /// What the box of the player `entity` on `feet` meets (module docs): the largest share of a

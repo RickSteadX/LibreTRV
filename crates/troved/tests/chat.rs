@@ -155,7 +155,9 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
          icebeetle, tundra_bee, candy_beetle, candy_bee, lava_skeleton, firebug, radiant_fae, \
          crystal_spider, trog, jade_beetle, viking_skeleton, shadow_drone, shadow_spider, \
          shadow_boot, shadow_crab, shadow_king_crab, shadowshroom_knight, shadowshroom_wizard, \
-         shadowshroom_rogue, shadow_spectre, stingshot, shocksting, shadow_bat."
+         shadowshroom_rogue, shadow_spectre, stingshot, shocksting, shadow_bat, shadow_knight, \
+         shredclaw_shadow, shadowshroom_king, shadowshroom_queen, shadow_slugger, \
+         shadow_skyscourge, dream_monster."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -256,7 +258,8 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              crystal_spider, trog, jade_beetle, viking_skeleton, shadow_drone, shadow_spider, \
              shadow_boot, shadow_crab, shadow_king_crab, shadowshroom_knight, \
              shadowshroom_wizard, shadowshroom_rogue, shadow_spectre, stingshot, shocksting, \
-             shadow_bat.",
+             shadow_bat, shadow_knight, shredclaw_shadow, shadowshroom_king, shadowshroom_queen, \
+             shadow_slugger, shadow_skyscourge, dream_monster.",
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),

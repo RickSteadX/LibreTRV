@@ -2122,6 +2122,11 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     let view = UpdateView::parse(field).unwrap();
     assert!(view.component(0xD4).is_none());
     assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
+    // A Shadow Tower room's Cursed Skulls: S1's lair's totem (OBSERVED).
+    let skulls = data.prop_prefab(Prop::Skulls);
+    let skulls = round_trip(&prop_spawn(90_004, skulls, Prop::Skulls, at, 0));
+    let shown = parse_object_spawn(&skulls).unwrap();
+    assert_eq!(shown.asset_path.as_deref(), Some("quest_assault_trigger"));
 }
 
 #[test]

@@ -4,9 +4,11 @@
 //! from a player who holds twice that and opens floor 1, of its zone level, whose first room it
 //! lands in; a second player at another Normal portal joins that run free; a third, holding the
 //! Normal flux but not the Hard, is refused at the Hard portal. In the first room the opener is
-//! shown its next portal closed; once the room's mobs are gone the closed one goes and the open
-//! one comes, and the Loot key there teleports the opener on (step T4). The kits, the floor sets,
-//! the flux, the party window and the power rank's mastery are made up.
+//! shown its next portal closed; its Loot key starts the Cursed Skulls, the mini bosses' first,
+//! whose two waves an admin takes away, then the boss spot's (step T5); once those are done the
+//! closed portal goes and the open one comes, and the Loot key there teleports the opener on
+//! (step T4). The kits, the floor sets, the flux, the party window and the power rank's mastery
+//! are made up.
 
 mod support;
 
@@ -27,6 +29,7 @@ use trove_content::tables::{
     PowerRankTable, reward_kind,
 };
 use trove_world::WorldContent;
+use trove_world::dungeon_runs::Prop;
 use trove_world::dungeons::{Kits, MemoryPieces};
 use trove_world::pads::PAD;
 use trove_world::tower::{Rooted, Tower, TowerData};
@@ -310,18 +313,31 @@ async fn a_lobby_portal_opens_a_run_for_its_flux_and_a_second_player_joins_it() 
     let flux: u32 = flux.map(|slot| slot.count).sum();
     assert_eq!(i64::from(flux), FLUX, "one run's flux is gone");
 
-    // Its next portal stands closed until its mob, woken, is gone, then open, leading on.
+    // Its next portal stands closed until its Cursed Skulls are done, then open, leading on.
     let closed = shown(first, &data.next.closed, 1).await;
     shown(first, "npc/", 1).await;
+    let skulls = trove_world::data::Data::builtin().prop_prefab(Prop::Skulls);
+    let quest = shown(first, skulls, 1).await;
     let despawn = Request::MobDespawn(trove_admin::AccountParams {
         account: AccountRef::Id(trove_admin::AccountId(*opener)),
     });
-    admin.call(&despawn).await.unwrap();
-    let gone = |event: &Event| match event {
-        Event::EntityLeft { entity_id, .. } => i64::try_from(*entity_id) == Ok(closed),
-        _ => false,
+    let gone = |entity: i64| {
+        move |event: &Event| match event {
+            Event::EntityLeft { entity_id, .. } => i64::try_from(*entity_id) == Ok(entity),
+            _ => false,
+        }
     };
-    first.wait_for_event(CHANGE, gone).await.unwrap();
+    for (waves, totem) in [(&[6, 2][..], Some(quest)), (&[1], None)] {
+        loot(first, 0).await;
+        for &mobs in waves {
+            shown(first, "npc/", mobs).await;
+            admin.call(&despawn).await.unwrap();
+        }
+        if let Some(totem) = totem {
+            first.wait_for_event(CHANGE, gone(totem)).await.unwrap();
+        }
+    }
+    first.wait_for_event(CHANGE, gone(closed)).await.unwrap();
     let open = shown(first, &data.next.open, 1).await;
     loot(first, open).await;
     let teleport = |event: &Event| match event {

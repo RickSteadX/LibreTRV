@@ -2524,6 +2524,22 @@ impl Registry {
         self.instances.get(&world)?.portal_use(session, named)
     }
 
+    /// The Loot key or an interaction of the player of `session` at `now` at a run's room's Cursed
+    /// Skulls ([`crate::skulls`]): the waves of the totem `named`, or without one of the nearest,
+    /// that may start within tuning.yaml's `dungeons.portal_reach` begin, their mobs told to every
+    /// player there; `None` when none does (or the player is in no world, or dead).
+    pub fn use_skulls(
+        &mut self,
+        session: SessionId,
+        named: Option<EntityId>,
+        now: Instant,
+    ) -> Option<Vec<Outgoing>> {
+        let world = self.world_of(session)?;
+        self.instances
+            .get_mut(&world)?
+            .use_skulls(session, named, now)
+    }
+
     /// Whether a hit that takes a player to 0 kills it, as it does by default, or knocks it out
     /// ([`crate::combat`]; troved's `world.player_death`).
     pub fn set_player_death(&mut self, on: bool) {

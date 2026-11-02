@@ -18,7 +18,8 @@ use crate::dungeon_runs::{stand, start_of};
 use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, PlacedDungeon, Spot};
 use crate::error::WorldError;
 use crate::objects::ObjectSpec;
-use crate::tower::{Next, TowerData};
+use crate::skulls::Skulls;
+use crate::tower::{FloorType, Next, TowerData};
 
 /// A pad's width along x and z: a dungeon's box, rounded up to whole map columns.
 pub const PAD: i32 = {
@@ -37,6 +38,8 @@ pub struct RoomRun {
     pub start: [f32; 3],
     /// The prefabs of the mobs its enemy spots take, in turn.
     pub mobs: Vec<String>,
+    /// Its Cursed Skulls.
+    pub skulls: Skulls,
     /// Its floor's zone level.
     pub level: u8,
     /// Its next portal as it stands, closed, and the prefab it opens to at the room's clear.
@@ -92,15 +95,19 @@ impl Pads {
     }
 
     /// These rooms as a Shadow Tower run's of `tower`'s data ([`RoomRun`]), at zone level
-    /// `level`: room `i`'s enemy spots take `mobs[i]` in turn, its objects of a prefab the data
-    /// leaves out go, and its first open next portal stands as the closed one.
+    /// `level`: room `i` of the floor type `kinds[i]` (by its index in the data; `None` for a
+    /// Pinnacle), its enemy spots taking its mobs in turn, each as many times as its count, with its
+    /// Cursed Skulls; its objects of a prefab the data leaves out go, and its first open next portal
+    /// stands as the closed one.
     #[must_use]
-    pub fn with_runs(mut self, level: u8, mobs: Vec<Vec<String>>, tower: &TowerData) -> Self {
+    pub fn with_runs(mut self, level: u8, kinds: Vec<Option<usize>>, tower: &TowerData) -> Self {
         let Next { closed, open } = &tower.next;
         let rooms = self.rooms.iter().zip(&self.cells);
-        let rooms = rooms.zip(&mut self.objects).zip(mobs);
+        let rooms = rooms.zip(&mut self.objects).zip(kinds);
         let is = |object: &ObjectSpec, prefab: &str| object.path.eq_ignore_ascii_case(prefab);
-        for (((room, cells), objects), mobs) in rooms {
+        for (((room, cells), objects), kind) in rooms {
+            let kind = kind.and_then(|kind| tower.floor_types.get(kind));
+            let [mobs, _] = kind.map(FloorType::waves).unwrap_or_default();
             objects.retain(|object| !tower.left_out.iter().any(|out| is(object, out)));
             let portal = objects.iter_mut().find(|object| is(object, open));
             let next = portal.map(|portal| {
@@ -120,6 +127,7 @@ impl Pads {
             let run = RoomRun {
                 start,
                 mobs,
+                skulls: Skulls::of(kind, tower),
                 level,
                 next,
             };
@@ -149,10 +157,16 @@ impl Pads {
 
     /// The run's room whose pad holds `x`.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn run_at(&self, x: f32) -> Option<&RoomRun> {
+        self.runs.get(self.room_at(x)?)
+    }
+
+    /// The pad of the run's room that holds `x`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn room_at(&self, x: f32) -> Option<usize> {
         let pad = usize::try_from((x.floor() as i32).div_euclid(PAD)).ok()?;
-        self.runs.get(pad)
+        (pad < self.runs.len()).then_some(pad)
     }
 
     /// The cells of room `room`'s placed dungeon.

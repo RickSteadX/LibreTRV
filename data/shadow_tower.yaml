@@ -8,6 +8,7 @@ linger: 60                     # ours: a run's world goes this many seconds afte
 party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
 party_window: 30               # ours: a player at a portal of a run's difficulty this many seconds after it opened joins it
 flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
+wave_reach: 3                  # ours: a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
 lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the owner's lobby kit, one piece
 # FACT: the floor portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the owner's lobby places 5 of each.
 portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeable/portal/shadowtower_battlefloors_hard_interactive,
@@ -18,7 +19,8 @@ left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeo
 # OBSERVED: these kits have no exit spot (tag 11) and stand their next portal in sa_market, past the boss; their
 # sa_spawn holds a teleporter end (tag 7) and nothing else. Ours, from its name: the room starts there.
 starts: {shadowdungeon_titan: sa_spawn, shadowdungeon_lightdarkness: sa_spawn}
-# OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool.
+# OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. The owner's Q8:
+# in an adventure world these kits' barricades open when the elites at their quest spots die (trove_world::traps).
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
        shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,
        shadowdungeon_frozencavern, shadowdungeon_lightdarkness, shadowdungeon_neonprison, shadowdungeon_nightmare,

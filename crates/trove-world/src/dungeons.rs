@@ -868,11 +868,18 @@ impl PlacedDungeon {
     /// Its spots in the world in its pieces named `piece`, in placing order.
     #[must_use]
     pub fn spots_in(&self, piece: &str) -> Vec<(Spot, [i32; 3])> {
-        let placed = self.layout.placed.iter();
-        let placed = placed.map(|placed| (placed, &self.kit.pieces[placed.piece].shape));
-        let placed = placed.filter(|(_, shape)| shape.name == piece);
-        let tags = placed.flat_map(|(placed, shape)| {
-            let tags = shape.tags.iter();
+        let parts = self.layout.placed.iter().enumerate();
+        let named = parts.filter(|(_, placed)| self.kit.pieces[placed.piece].shape.name == piece);
+        let spots = named.flat_map(|(part, _)| self.spots_of(part));
+        spots.collect()
+    }
+
+    /// Its spots in the world in its part `part`, the layout's piece of that index.
+    #[must_use]
+    pub fn spots_of(&self, part: usize) -> Vec<(Spot, [i32; 3])> {
+        let placed = self.layout.placed.get(part).into_iter();
+        let tags = placed.flat_map(|placed| {
+            let tags = self.kit.pieces[placed.piece].shape.tags.iter();
             tags.map(|tag| (tag.number, placed.at(tag.pos)))
         });
         let spots = tags.filter_map(|(tag, at)| Some((Spot::of(tag)?, self.world(at))));
@@ -933,9 +940,9 @@ impl PlacedDungeon {
         Ok(objects)
     }
 
-    /// Its cells in the world by block column, with their records and where its traps stand:
-    /// `Some` a block, `None` a carve's air or a spot's (INFERRED: a mob or the boss stands at its
-    /// tag). A later piece's cell takes an earlier one's place; a cell takes a carve's.
+    /// Its cells in the world by block column, with their records and where its traps stand, in
+    /// which part: `Some` a block, `None` a carve's air or a spot's (INFERRED: a mob or the boss
+    /// stands at its tag). A later piece's cell takes an earlier one's place; a cell takes a carve's.
     ///
     /// # Errors
     ///
@@ -944,7 +951,8 @@ impl PlacedDungeon {
         let mut columns: HashMap<(i32, i32), HashMap<i32, Option<trove_content::kiwi::Cell>>> =
             HashMap::new();
         let mut records: HashMap<[i32; 3], Vec<u8>> = HashMap::new();
-        for placed in &self.layout.placed {
+        let mut parts: HashMap<[i32; 3], usize> = HashMap::new();
+        for (part, placed) in self.layout.placed.iter().enumerate() {
             let shape = &self.kit.pieces[placed.piece].shape;
             let cells = source.cells(shape)?;
             let spots = shape
@@ -964,6 +972,9 @@ impl PlacedDungeon {
                     .entry((x, z))
                     .or_default()
                     .insert(y, Some(world_cell(cell, placed.turns)));
+                if TRAP_KINDS.contains(&cell.kind) {
+                    parts.insert([x, y, z], part);
+                }
                 // A cell's record goes with it, so a later piece's cell takes the earlier one's.
                 match cells.records.get(&cell.pos) {
                     Some(record) => records.insert([x, y, z], record.clone()),
@@ -975,11 +986,11 @@ impl PlacedDungeon {
         for ([x, y, z], record) in records {
             carried.entry((x, z)).or_default().push((y, record));
         }
-        let mut traps: Vec<[i32; 3]> = columns
+        let mut traps: Vec<([i32; 3], usize)> = columns
             .iter()
             .flat_map(|(&(x, z), cells)| cells.iter().map(move |(&y, cell)| ([x, y, z], *cell)))
             .filter(|(_, cell)| cell.is_some_and(|cell| TRAP_KINDS.contains(&cell.kind)))
-            .map(|(at, _)| at)
+            .filter_map(|(at, _)| Some((at, *parts.get(&at)?)))
             .collect();
         traps.sort_unstable();
         Ok(DungeonCells {
@@ -1052,13 +1063,14 @@ type RecordColumn = Vec<(i32, Vec<u8>)>;
 pub struct DungeonCells {
     columns: HashMap<(i32, i32), CellColumn>,
     records: HashMap<(i32, i32), RecordColumn>,
-    traps: Vec<[i32; 3]>,
+    traps: Vec<([i32; 3], usize)>,
 }
 
 impl DungeonCells {
-    /// Where its trap cells stand ([`TRAP_KINDS`]), in order.
+    /// Where its trap cells stand ([`TRAP_KINDS`]), in order, and the part each is of
+    /// ([`PlacedDungeon::spots_of`]).
     #[must_use]
-    pub fn traps(&self) -> &[[i32; 3]] {
+    pub fn traps(&self) -> &[([i32; 3], usize)] {
         &self.traps
     }
 

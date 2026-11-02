@@ -84,3 +84,11 @@ roster:
   - {name: stingshot, prefab: npc/bee_shadowshoot}
   - {name: shocksting, prefab: npc/bee_shadow}
   - {name: shadow_bat, prefab: npc/bat_shadow}
+  # Their mini bosses and the Dream Monster: WIKI names, FACT prefabs (the elite tag).
+  - {name: shadow_knight, prefab: npc/shadow_knight}
+  - {name: shredclaw_shadow, prefab: npc/scissorhand_shadow_boss}
+  - {name: shadowshroom_king, prefab: npc/biped_shadowshroom_king_shadowtower}
+  - {name: shadowshroom_queen, prefab: npc/biped_shadowshroom_queen_shadowtower}
+  - {name: shadow_slugger, prefab: npc/punchbot_shadow_boss}
+  - {name: shadow_skyscourge, prefab: npc/griffon_shadow_boss}
+  - {name: dream_monster, prefab: npc/dream_monster_boss}

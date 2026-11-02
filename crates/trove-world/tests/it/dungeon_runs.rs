@@ -133,9 +133,13 @@ fn template() -> ShellTemplate {
 }
 
 fn ground(world: TierWorld) -> AdventureGround {
+    ground_of(world, kits())
+}
+
+fn ground_of(world: TierWorld, kits: Kits) -> AdventureGround {
     AdventureGround::new(world, template())
         .unwrap()
-        .with_dungeons(kits())
+        .with_dungeons(kits)
 }
 
 /// A harness whose adventure worlds stand on their ground with the made-up kits.
@@ -253,6 +257,15 @@ fn content_for_shots() -> Arc<trove_world::WorldContent> {
 
 /// [`harness`] over `store` with `content`: troved started anew on the same database.
 fn harness_with(store: Store, content: Arc<trove_world::WorldContent>) -> Harness {
+    harness_of(store, content, kits)
+}
+
+/// [`harness_with`], its adventure worlds' dungeons of `kits`.
+fn harness_of(
+    store: Store,
+    content: Arc<trove_world::WorldContent>,
+    kits: fn() -> Kits,
+) -> Harness {
     let flat = flat_worlds(&content.blocks);
     let blocks = content.blocks.clone();
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
@@ -260,7 +273,7 @@ fn harness_with(store: Store, content: Arc<trove_world::WorldContent>) -> Harnes
         if spec.kind == WorldKind::Adventure
             && let Some(world) = spec.tier
         {
-            let ground = ground(world);
+            let ground = ground_of(world, kits());
             let spawn = ground.spawn_column();
             let set = ColumnSet::adventure(ground, [spawn])?;
             setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
@@ -618,6 +631,156 @@ fn a_cleared_dungeon_s_turret_switches_off_and_its_barricade_goes_in_the_frame_i
         shots += told.iter().filter(trap_spawn).count();
     }
     assert_eq!(shots, 0);
+}
+
+/// Where a shadow dungeon's wing lies ([`shadow_kits`]): its plug, on the room's socket, as a cell
+/// of the room.
+const WING: [i32; 3] = [9, 0, 0];
+/// Its room's barricade, then its wing's, each as a cell of its piece.
+const BARRICADES: [[i32; 3]; 2] = [[8, 1, 8], [2, 1, 2]];
+
+/// A shadow dungeon in every biome, made up but named after one of data/shadow_tower.yaml's kits:
+/// a 9 × 9 room holding its boss's spot and an elite's, and a 3 × 3 wing at [`WING`] holding
+/// another elite's; each piece holds its [`BARRICADES`].
+fn shadow_kits() -> Kits {
+    kits_named(&trove_world::tower::TowerData::builtin().kits[0])
+}
+
+/// [`shadow_kits`]' dungeon under the kit name `name`.
+fn kits_named(name: &str) -> Kits {
+    let mut source = MemoryPieces::new();
+    let tag = |number, pos| Joint {
+        number,
+        turns: 0,
+        pos,
+    };
+    let mut piece = |name: &str, side: i32, plug, barricade, tags| {
+        let path = PathBuf::from(format!("{name}.blueprint"));
+        let floor = (0..side).flat_map(|x| (0..side).map(move |z| ([x, 0, z], 21)));
+        let cells = floor.chain([(barricade, 157)]);
+        let cells = cells.map(|(pos, kind)| PieceCell { pos, kind, data: 0 });
+        let cells: Vec<_> = cells.collect();
+        let shape = PieceShape {
+            name: name.into(),
+            path: path.clone(),
+            plug: tag(plug, [0, 0, 0]),
+            sockets: Vec::new(),
+            tags,
+            bounds: BoundingBox {
+                min: [0, 0, 0],
+                max: [side - 1, 1, side - 1],
+            },
+            collisions: Vec::new(),
+            cells: cells.len(),
+        };
+        let cells = PieceCells {
+            cells,
+            ..PieceCells::default()
+        };
+        source.insert(path, cells);
+        shape
+    };
+    let tags = vec![tag(4, [4, 1, 4]), tag(3, [1, 1, 7])];
+    let mut room = piece("room", 9, 0, BARRICADES[0], tags);
+    room.sockets.push(tag(1, WING));
+    let wing = piece("wing", 3, 1, BARRICADES[1], vec![tag(3, [1, 1, 1])]);
+    let pieces = [room, wing].map(|shape| KitPiece {
+        shape: Arc::new(shape),
+        quantity: 1,
+        weight: 1.0,
+    });
+    let kit = Kit {
+        name: name.into(),
+        kind: KitKind::Lair,
+        pieces: pieces.into(),
+        bounds: None,
+        skipped: Vec::new(),
+    };
+    Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
+}
+
+/// In an adventure world's shadow dungeon (the owner's Q8, [`shadow_kits`]), the room's barricade
+/// turns to air in its own block change once the elite in the room is dead, while its boss lives;
+/// the boss's death clears the dungeon and takes the wing's away, its elite still standing. The
+/// same dungeon under another kit's name keeps both until the clear: Q8 names the shadow dungeons.
+#[test]
+fn in_a_shadow_dungeon_a_parts_barricade_goes_when_its_elite_dies_and_the_rest_at_the_clear() {
+    let (barricades, [at_elite, at_clear]) = opened(shadow_kits);
+    assert_eq!(at_elite, [vec![barricades[0]]]);
+    assert_eq!(at_clear, [vec![barricades[1]]]);
+
+    let (barricades, [at_elite, at_clear]) = opened(|| kits_named("lair"));
+    assert_eq!(at_elite, Vec::<Vec<_>>::new(), "another kit's wait");
+    let mut both = barricades.to_vec();
+    both.sort_unstable();
+    assert_eq!(at_clear, [both]);
+}
+
+/// In an adventure world of `kits`, its dungeon's [`BARRICADES`] and the cells each block change
+/// turned to air (sorted) at the check after the room's elite died, then at the boss's: the clear.
+fn opened(
+    kits: fn() -> Kits,
+) -> (
+    [trove_world::BlockPos; 2],
+    [Vec<Vec<trove_world::BlockPos>>; 2],
+) {
+    use trove_world::BlockPos;
+    let store = Store::open_in_memory().unwrap();
+    let mut t = harness_of(store, content_with_chest(), kits);
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let [x, y, z] = dungeon.origin;
+    let barricades = [0, 1].map(|part| {
+        let [px, py, pz] = dungeon.layout.placed[part].at(BARRICADES[part]);
+        BlockPos::new(x + px, y + py, z + pz)
+    });
+    let spot = |part, wanted| {
+        let mut spots = dungeon.spots_of(part).into_iter();
+        spots.find(|&(kind, _)| kind == wanted).unwrap().1
+    };
+    let (elite, boss) = (spot(0, Spot::Quest), spot(0, Spot::Boss));
+    // From where a mob stands, a shot straight up meets it alone.
+    let shoot = |t: &mut Harness, at: [i32; 3], now| {
+        let here = stand(at);
+        step(t, here);
+        let shot = Strike::Shot {
+            origin: here,
+            direction: [0.0, 1.0, 0.0],
+        };
+        let registry = &mut t.registry;
+        let struck = registry.strike(SessionId(1), shot, Some(&BLOW), now, &everyone);
+        assert_eq!(struck.unwrap().hits, 1);
+    };
+    let changed = |told: &[WorldEvent]| -> Vec<Vec<BlockPos>> {
+        let changes = told.iter().filter_map(|event| match event {
+            WorldEvent::BlocksChanged(changes) => {
+                let mut cells: Vec<BlockPos> = changes.iter().map(|c| c.pos).collect();
+                cells.sort_unstable();
+                Some(cells)
+            }
+            _ => None,
+        });
+        changes.collect()
+    };
+    let start = Instant::now();
+    step(&mut t, stand(elite));
+    t.registry.tick(start);
+    shoot(&mut t, elite, start);
+    let now = start + tuning().dungeons.check;
+    let told = to(&t.registry.tick(now), 1);
+    let at_elite = changed(&told);
+    assert!(!told.contains(&WorldEvent::DungeonsCleared));
+    shoot(&mut t, boss, now);
+    let told = to(&t.registry.tick(now + tuning().dungeons.check), 1);
+    assert!(told.contains(&WorldEvent::DungeonsCleared));
+    (barricades, [at_elite, changed(&told)])
 }
 
 #[test]

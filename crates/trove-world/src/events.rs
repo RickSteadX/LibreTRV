@@ -15,7 +15,7 @@
 //! | a move into, within or out of a liquid ([`crate::liquids`]) | [`WorldEvent::LiquidChanged`], then the environment effect's [`WorldEvent::EffectRemoved`] and [`WorldEvent::EffectAdded`] | every player present, the mover included |
 //! | a move or the tick: a spike a player touches ([`crate::traps`]) | [`WorldEvent::PlayerHurt`] of [`crate::HitKind::Trap`] | every player present |
 //! | the tick: the vanishing blocks due since a player first touched them ([`crate::traps`]) | one [`WorldEvent::BlocksChanged`] for all of them | every player present |
-//! | the tick: a dungeon's clear switches its traps off and opens its gates ([`crate::traps`]) | one [`WorldEvent::BlocksChanged`] for all of them | every player present |
+//! | the tick: a dungeon's clear switches its traps off and opens its gates, or the end of a part's quests opens that part's ([`crate::traps`]) | one [`WorldEvent::BlocksChanged`] for all of them | every player present |
 //! | the tick, after the mobs': a woken dungeon's turret shoots, or its falling trap warns or drops ([`crate::traps`]) | the trap's [`WorldEvent::BlocksChanged`] when its cell changes, its shot's or bomb's [`WorldEvent::AbilityEntitySpawned`], then what its first sweep tells (below) | every player present |
 //! | class switch | [`WorldEvent::ClassChanged`] | every other player |
 //! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
@@ -590,8 +590,8 @@ pub enum WorldEvent {
         away: [f32; 3],
     },
     /// With deaths off ([`crate::Registry::set_player_death`]), a hit that would have killed a
-    /// player knocks it out instead: it is whole again and goes to the world's spawn (after its
-    /// [`WorldEvent::PlayerHurt`], which shows 1).
+    /// player knocks it out instead: it is whole again and goes to the world's spawn, in a run's
+    /// world the start of its room (after its [`WorldEvent::PlayerHurt`], which shows 1).
     Knockout {
         /// The player entity.
         victim: EntityId,

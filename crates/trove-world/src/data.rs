@@ -355,7 +355,8 @@ pub enum Trap {
     Aimed(Aimed),
     /// It drops on a player under it while its dungeon is awake ([`crate::traps`]).
     Falling(Falling),
-    /// It stands until its dungeon is cleared, then turns to air ([`crate::traps`]).
+    /// It stands until its dungeon is cleared or its part's quests end, then turns to air
+    /// ([`crate::traps`]).
     Gate,
 }
 
@@ -482,6 +483,7 @@ struct Props {
     completion: String,
     teleporter: String,
     shadow_chest: String,
+    skulls: String,
 }
 
 /// The data files, read and checked.
@@ -796,6 +798,7 @@ impl Data {
             Prop::Completion => &self.props.completion,
             Prop::Teleporter => &self.props.teleporter,
             Prop::ShadowChest => &self.props.shadow_chest,
+            Prop::Skulls => &self.props.skulls,
         }
     }
 
