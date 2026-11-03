@@ -555,13 +555,13 @@ async fn denying_an_account_closes_its_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_world_port_range_caps_world_creation() {
+async fn world_creation_has_no_port_limit() {
     let dir = short_tempdir();
     let store = Store::open(dir.path().join("troved.db")).unwrap();
     let server = troved::ServerBuilder::new(keys(), VERSION)
         .store(store)
         .hub_entry(synthetic_entry())
-        .world_ports(0, 1)
+        .world_ports(0)
         .admin_socket(dir.path().join("a.sock"), None)
         .start()
         .await
@@ -569,20 +569,22 @@ async fn the_world_port_range_caps_world_creation() {
     let mut admin = AdminClient::connect(server.admin_socket().unwrap())
         .await
         .unwrap();
-    let full = admin
-        .call(&Request::WorldCreate(WorldCreateParams {
-            name: Some(WorldName::new("second").unwrap()),
-            kind: WorldKind::Adventure,
-            seed: None,
-            tier: None,
-        }))
-        .await
-        .unwrap_err();
-    let rpc = full.rpc().unwrap();
-    assert_eq!(rpc.code, AdminError::INVALID_STATE);
-    assert!(rpc.message.contains("world.port_count"), "{rpc}");
-    let worlds: Vec<WorldSummary> = admin.call_as(&Request::WorldList).await.unwrap();
-    assert_eq!(worlds.len(), 1, "nothing was created");
+    // 17 worlds with the hub: one past the 16 that the builder's port count used to allow.
+    for n in 0..16 {
+        let _: WorldSummary = admin
+            .call_as(&Request::WorldCreate(WorldCreateParams {
+                name: Some(WorldName::new(format!("world{n}")).unwrap()),
+                kind: WorldKind::Adventure,
+                seed: None,
+                tier: None,
+            }))
+            .await
+            .unwrap();
+    }
+    let mut ports: Vec<u16> = server.worlds().iter().map(|world| world.port).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    assert_eq!(ports.len(), 17, "each world on a port of its own");
     server.shutdown().await;
 }
 

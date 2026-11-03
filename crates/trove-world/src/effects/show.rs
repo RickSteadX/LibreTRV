@@ -6,7 +6,7 @@
 //! | Holder | Where the instance shows it | What the newcomer is told |
 //! |---|---|---|
 //! | a player present | its join (`Instance::join`), after the players present and the cornerstones | per effect it holds, in id order, its [`WorldEvent::EffectAdded`], then its mods' [`WorldEvent::EffectStatsChanged`] in the effect form (the keys the player's sheet holds them under, the whole sheet's size, below) |
-//! | a live mob | `Instance::show_mobs`, after the mob's birth and activation, before its moves, its state, its slows and its health | per effect it holds, in id order, its [`WorldEvent::EffectAdded`], then one [`WorldEvent::MobSheetChanged`] whose added entries are every effect entry of the mob's sheet with its key, and whose size counts them with the activation's walking slow (`MobSheet::size_with`), the one entry the newcomer's client holds then |
+//! | a live mob | `Instance::show_mobs`, after the mob's birth and activation, before its moves, its state, its slows and its health | per effect it holds, in id order, its [`WorldEvent::EffectAdded`], then one [`WorldEvent::MobSheetChanged`] whose added entries are every effect or timed use entry of the mob's sheet with its key, and whose size counts them with the activation's walking slow (`MobSheet::size_with`), the one entry the newcomer's client holds then |
 //!
 //! Each add is the one the players present were told, with the effect's start (its last
 //! refresh's, which the refresh's 0x102 patch gave them), its map, caster, source, `transient` and
@@ -34,7 +34,7 @@ use crate::entities::Entities;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::Instance;
 use crate::mobs::Mind;
-use crate::mobs::sheet::{MobModifier, SheetChange};
+use crate::mobs::sheet::{FIRST_EFFECT_KEY, SheetChange};
 use crate::stats::{Source, StatChange};
 
 use super::{Effect, EffectStore, mods_source, stat_effect};
@@ -73,16 +73,9 @@ impl Instance {
         let mut shown: Vec<WorldEvent> = told(&sim.effects, entity)
             .map(|effect| added(&sim.ents, effect))
             .collect();
-        let mut entries: Vec<(u64, MobModifier)> = sim
-            .effects
-            .on(entity)
-            .flat_map(|effect| mind.sheet.effect_keys(effect.id))
-            .filter_map(|key| {
-                let entry = mind.sheet.entries().get(key)?;
-                Some((*key, entry.clone()))
-            })
-            .collect();
-        entries.sort_by_key(|(key, _)| *key);
+        // Above the slows' keys, the effects' and the timed uses' (`MobSheet::set_effect`).
+        let entries = mind.sheet.entries().range(FIRST_EFFECT_KEY..);
+        let entries: Vec<_> = entries.map(|(key, entry)| (*key, entry.clone())).collect();
         if !entries.is_empty() {
             shown.push(WorldEvent::MobSheetChanged {
                 mob: entity,

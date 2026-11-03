@@ -177,7 +177,7 @@ impl Refusal {
 }
 
 async fn login(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     conn: &mut Conn,
     conn_id: u64,
 ) -> Result<(Arc<Session>, AsGuard), Refusal> {
@@ -225,7 +225,7 @@ async fn login(
         AccountDecision::Local(account) => account,
     };
     // The hub, or the world an admin sent the account to (`world.assign`).
-    let hub = shared.assigned(account.id).ok_or(Refusal::NoHub)?;
+    let hub = shared.assigned(account.id).await.ok_or(Refusal::NoHub)?;
     let assignment = Assignment {
         world: hub.world.id,
         world_name: hub.world.name.clone(),
@@ -525,7 +525,7 @@ async fn session_data(
             };
             let text = line.chat.text.expose();
             let data = &shared.world_content.data;
-            if let Some(reply) = crate::tower::floor_line(shared, session.account.id, text) {
+            if let Some(reply) = crate::tower::floor_line(shared, session.account.id, text).await {
                 return conn.send(&protocol::system_line(session.id, &reply)).await;
             }
             match shared.chat_accounts.command(session.account.id, text, data) {

@@ -69,10 +69,6 @@ pub enum StoreError {
     #[error("a world named {0:?} already exists")]
     WorldNameTaken(String),
 
-    /// One adventure world per tier.
-    #[error("an adventure world of tier {0} already exists")]
-    TierTaken(u8),
-
     /// No protected area has this id.
     #[error("protected area {0} not found")]
     AreaNotFound(AreaId),
@@ -158,7 +154,6 @@ impl StoreError {
             | Self::ObjectNotFound(_) => ErrorClass::NotFound,
             Self::InvalidInput(_) => ErrorClass::Invalid,
             Self::WorldNameTaken(_)
-            | Self::TierTaken(_)
             | Self::ObjectHoldsItems(_)
             | Self::ObjectCellTaken { .. }
             | Self::InvalidTransition { .. }
@@ -181,7 +176,10 @@ mod tests {
 
     #[test]
     fn refusals_are_told_apart_from_failures() {
-        assert_eq!(StoreError::TierTaken(3).class(), ErrorClass::Refused);
+        assert_eq!(
+            StoreError::WorldNameTaken("x".into()).class(),
+            ErrorClass::Refused
+        );
         assert_eq!(
             StoreError::WorldNotFound(WorldId(9)).class(),
             ErrorClass::NotFound

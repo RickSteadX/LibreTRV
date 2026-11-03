@@ -151,6 +151,15 @@ impl Ai {
     pub fn chase_speed(&self) -> f32 {
         self.speed * 0.1
     }
+
+    /// This mind chasing at `blocks` a second, its MovementSpeed set to match, and walking at that
+    /// times its walking slow.
+    #[must_use]
+    pub fn chasing_at(mut self, blocks: f32) -> Self {
+        self.speed = blocks * 10.0;
+        self.walk_speed = blocks * self.walk_slow;
+        self
+    }
 }
 
 /// An admin's `!spawn` (tuning.yaml's `admin_spawn`).
@@ -484,6 +493,7 @@ struct Props {
     teleporter: String,
     shadow_chest: String,
     skulls: String,
+    vault: String,
 }
 
 /// The data files, read and checked.
@@ -799,6 +809,7 @@ impl Data {
             Prop::Teleporter => &self.props.teleporter,
             Prop::ShadowChest => &self.props.shadow_chest,
             Prop::Skulls => &self.props.skulls,
+            Prop::Vault => &self.props.vault,
         }
     }
 
@@ -905,7 +916,9 @@ fn read<T: DeserializeOwned>(file: &str, text: &str) -> Result<T, DataError> {
 }
 
 /// Rarity names, each resolved to its value ([`item_rarity`]).
-fn rarities<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<i64>, D::Error> {
+pub(crate) fn rarities<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<i64>, D::Error> {
     let names = Vec::<String>::deserialize(deserializer)?;
     let value = |name: &String| {
         let found = item_rarity::ALL.iter().find(|(_, known)| known == name);

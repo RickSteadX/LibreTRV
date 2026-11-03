@@ -410,7 +410,7 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 /// `v` turned by the unit quaternion `q` (x, y, z, w).
-fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let u = [q[0], q[1], q[2]];
     let t = cross(u, v).map(|c| 2.0 * c);
     let w = cross(u, t);

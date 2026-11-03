@@ -1086,7 +1086,6 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
             prefabs: vec![prefab_key("abilities/test/blast")],
             stats: vec![1],
             field_14: Vec::new(),
-            field_18: Vec::new(),
             flags: [true, true, true, false, false, false],
             ..SpawnPrefabs::default()
         }),
@@ -1511,6 +1510,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         period: 0.8,
         at_holder: false,
         shape: None,
+        bone: String::new(),
         aside: false,
         delay: 0.0,
     };

@@ -505,6 +505,12 @@ pub(crate) fn check_elements<'v>(
                     true
                 }
                 (FieldType::Objectarray, Val::List(_)) => true,
+                // A map's vector element travels as an object holding the vector at field 0, the
+                // map reader taking only objects (FACT, encoding.md section 3.1; OBSERVED, the
+                // official 0xEE s1 f11 of the 103-459 boom capture).
+                (FieldType::Objectarray, Val::Obj(obj)) => {
+                    matches!(obj.get(0, 0), Some(Val::List(_) | Val::Elements { .. }))
+                }
                 (FieldType::Object, _) => false,
                 (kind, item) => scalar_fits(*kind, item),
             };

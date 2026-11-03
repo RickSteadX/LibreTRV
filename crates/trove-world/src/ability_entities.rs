@@ -4,7 +4,7 @@
 //! troved's copy of what it holds, one per instance, with ids from the registry's counter
 //! ([`crate::EntityIds`]). 0x1B0's target finder is [`finder`]; a 0x16E's release, `summon`; a
 //! creature an ability spawns, a minion ([`MinionView`]), `minion`; a turret minion's brain,
-//! `turret`; a walking minion's, `walker`.
+//! `turret`; a walking minion's, `walker`, whose uses `uses` runs, as it runs a mob's.
 //!
 //! An entity is born from a prefab of [`trove_content::tables::Prefabs`], and its components say
 //! what it does. A 0xAE projectile flies under its gravity, swept in 1/30 s steps up to a tick
@@ -53,8 +53,12 @@
 //! by a yaw and times a factor, each drawn in its range with the instance's dice (INFERRED, one
 //! seed of S1's Mini Bloom), or from a `Ring` place sets them evenly round a start the dice draw,
 //! each at f0 from the holder, f2 from there, at f1 turned as its way out (OBSERVED, every group of
-//! the new capture); an item's cast is its player's (ours). Spawn chains stop at `MAX_SPAWN_DEPTH`,
-//! an instance at `MAX_ENTITIES`, the traps' entities counted apart.
+//! the new capture); an item's cast is its player's (ours). A zone spawn's creature
+//! ([`NPC_ZONE`]) is a mob instead: the roster's of its prefab at the world's level, of Normal rank
+//! (INFERRED), its spawn's f18 tags added, its caster its owner (f3), unhurt for f11, gone at f8 or
+//! its 0x142, the f14 on it cast by the caster, within the world's `max_mobs` (Shadow Titans step
+//! S3b). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`, the traps' entities
+//! counted apart.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
@@ -78,8 +82,9 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    BlockAttack, DamageInfo, DamageParameters, EffectDetail, Explosion, Fan, INLINE_EFFECT_CLASSES,
-    MeleeShape, PULSE_COMPONENT, Prefab, Projectile, RandomVelocity, Ring, UseKind, prefab_key,
+    AtSpawn, BlockAttack, DamageInfo, DamageParameters, EffectDetail, Explosion, Fan,
+    INLINE_EFFECT_CLASSES, MeleeShape, NPC_ZONE, PULSE_COMPONENT, Prefab, Projectile,
+    RandomVelocity, Ring, SpawnPrefabs, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -89,7 +94,7 @@ use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::{Dealer, Hit, HitPath, Player, Rolls, Sim, Vitals};
-use crate::mobs::MobAttack;
+use crate::mobs::{CREATURE_KIND, MobAttack, MobRank};
 use crate::motion::Blocks;
 use crate::stats::{STAT_COUNT, client_base_stats};
 
@@ -98,7 +103,9 @@ use contact::{Flown, Walk};
 pub use minion::MinionView;
 pub(crate) use minion::{DEATH_LINGER, Minion};
 use sweep::Body;
-pub(crate) use turret::NO_AGGRO;
+pub(crate) use turret::{ACTION_TIME_MOD, NO_AGGRO, RETRY_SHARE};
+pub(crate) use uses::Uses;
+pub(crate) use walker::{HOLD_SHARE, SEARCH_MARGIN};
 
 mod beam;
 pub(crate) mod cells;
@@ -108,6 +115,7 @@ mod minion;
 mod summon;
 pub mod sweep;
 mod turret;
+mod uses;
 mod walker;
 
 /// A projectile's step, in seconds: 1/30 s (FACT `FUN_140787340`, `FUN_140786340`: steps of 1/30
@@ -518,6 +526,8 @@ pub(crate) struct EntitySpawn {
     pub(crate) swing: Option<DamageInfo>,
     /// Whether a trap cell spawns it ([`AbilityEntityView::trap`]).
     pub(crate) trap: bool,
+    /// Its spawner's f8: an entity of no end of its own goes this many seconds after its birth.
+    pub(crate) lasts: Option<f64>,
 }
 
 impl EntitySpawn {
@@ -544,6 +554,7 @@ impl EntitySpawn {
             hit: ShotHit::Full,
             swing: None,
             trap: false,
+            lasts: None,
         }
     }
 }
@@ -572,6 +583,25 @@ pub(crate) struct Target {
     pub(crate) hostile: bool,
     /// What a sweep can touch of it, the body store's; `None` for nothing.
     pub(crate) body: Option<Body>,
+}
+
+/// What the 0x140 `at_spawn` applies, in order: each inline of a class the engine runs, its own
+/// effect then its list, then the paths of f1.
+pub(crate) fn spawn_effects(at_spawn: &AtSpawn) -> Vec<&String> {
+    let inline = at_spawn.inline.iter().filter(|inline| {
+        let runs = INLINE_EFFECT_CLASSES.contains(&inline.class.as_str());
+        if !runs {
+            debug!(class = %inline.class, "an inline effect class the engine does not run");
+        }
+        runs
+    });
+    inline
+        .flat_map(|inline| {
+            let held = inline.prefab.iter().map(|held| &held.path);
+            held.chain(inline.effects.iter())
+        })
+        .chain(at_spawn.effects.iter())
+        .collect()
 }
 
 /// The player or mob that cast `entity`'s chain: an ability entity's caster, followed back
@@ -1254,14 +1284,15 @@ impl Sim {
             debug_assert!(false, "a dealer through an entity always answers");
             return Vec::new();
         };
-        // A mob's bullet hits as its mob's swing, on today's path, rolling nothing; a trap's
-        // entity as a trap, in the effect form of no source, but a blast in the direct form
-        // naming itself (module docs).
+        // A mob's bullet, and its own use (`uses`), hits as its mob's swing, on today's path,
+        // rolling nothing; a trap's entity as a trap, in the effect form of no source, but a
+        // blast in the direct form naming itself (module docs).
         let swing = self
             .ents
             .projectile
             .get(&entity)
-            .is_some_and(|flight| flight.swing.is_some());
+            .is_some_and(|flight| flight.swing.is_some())
+            || self.ents.brain.contains_key(&entity);
         let trap = self.ents.spawned.get(&entity).is_some_and(|s| s.trap);
         let blast = trap && self.ents.blast.contains_key(&entity);
         let dealer = if swing {
@@ -1352,6 +1383,7 @@ impl Sim {
             };
             if spawn.random.is_none()
                 && spawn.ring.is_none()
+                && spawn.bone.is_none()
                 && !spawn.place.eq_ignore_ascii_case(BASIC_PLACE)
             {
                 debug!(place = %spawn.place, "a spawn place the engine does not know; at the holder");
@@ -1365,7 +1397,10 @@ impl Sim {
             let team = self
                 .ents
                 .team(if team { request.caster } else { request.holder });
-            let yaw = self.yaw(request.holder);
+            // At a mob's bone, facing its heading (`crate::mobs`'s `played`).
+            let bone = spawn.bone.as_deref();
+            let posed = bone.and_then(|bone| self.posed(request.holder, bone, now));
+            let (at, yaw) = posed.map_or((at, self.yaw(request.holder)), |(at, y)| (at, Some(y)));
             let start = spawn.ring.map_or(0.0, |_| TAU * self.dice.unit());
             let gap = TAU / spawn.prefabs.len().max(1) as f32;
             for (place, prefab) in spawn.prefabs.iter().enumerate() {
@@ -1374,6 +1409,12 @@ impl Sim {
                     (None, Some(ring)) => ringed(at, ring, start + gap * place as f32),
                     (None, None) => ([0, 1, 2].map(|k| at[k] + spawn.offset[k]), [0.0; 3]),
                 };
+                let creature = content.prefabs.get(prefab).map(|own| own.kind);
+                if spawn.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND) {
+                    let (at, yaw) = (from, yaw.unwrap_or(0.0));
+                    events.extend(self.zone_born(blocks, (spawn, prefab), caster, (at, yaw), now));
+                    continue;
+                }
                 let birth = EntitySpawn {
                     yaw,
                     team: Some(team),
@@ -1381,12 +1422,49 @@ impl Sim {
                     velocity,
                     inherit: stats.then(|| spawn.stats.clone()),
                     mods: spawn.field_14.clone(),
+                    lasts: spawn.lasts,
                     ..EntitySpawn::new(prefab, from, caster)
                 };
                 events.extend(self.spawn_at(blocks, birth, now, depth));
             }
         }
         events
+    }
+
+    /// The creature `prefab` the zone spawn `spawn` cast by `caster` bears at `at` facing `yaw` at
+    /// `now`, over `blocks` (module docs): what the players are told of its birth.
+    fn zone_born(
+        &mut self,
+        blocks: &Blocks,
+        (spawn, prefab): (&SpawnPrefabs, &str),
+        caster: EntityId,
+        (at, yaw): ([f32; 3], f32),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let full = self.ents.brain.len() >= content.data.tuning().world.max_mobs;
+        let Some(kind) = content.data.by_prefab(prefab).filter(|_| !full) else {
+            debug!(
+                prefab,
+                full, "a zone spawn's mob the roster lacks, or past the most"
+            );
+            return Vec::new();
+        };
+        let level = u8::try_from(self.level).unwrap_or(u8::MAX);
+        let mut seed = content.mob_seed(kind, level, MobRank::Normal).zoned();
+        seed.tags.extend(spawn.tags.iter().cloned());
+        seed.owner = spawn.flags[0].then_some(caster);
+        #[allow(clippy::cast_possible_truncation)]
+        let home = at.map(|axis| axis.floor() as i32);
+        let view = self.born(blocks, &seed, at, home, yaw, now);
+        let after = |secs: f64| now.checked_add(Duration::try_from_secs_f64(secs).ok()?);
+        let life = seed.prefab.as_deref().and_then(|own| life_end(own, now));
+        if let Some(mind) = self.ents.brain.get_mut(&view.entity) {
+            mind.remove_at = life.into_iter().chain(spawn.lasts.and_then(after)).min();
+            mind.unhurt_until = after(spawn.invincible);
+        }
+        self.zone_born.push(view.entity);
+        self.birth_told(blocks, &view, (&spawn.field_14, caster), now)
     }
 
     /// Where a spawn of the `RandomVelocity` place `random` starts from `at`, and its velocity
@@ -1532,23 +1610,9 @@ impl Sim {
         };
         // Its id + 1 (OBSERVED, the lava converter's, the note's section 3.6), drawn with its own.
         let source = spare_of(id);
-        let inline = at_spawn.inline.iter().filter(|inline| {
-            let runs = INLINE_EFFECT_CLASSES.contains(&inline.class.as_str());
-            if !runs {
-                debug!(class = %inline.class, "an inline effect class the engine does not run");
-            }
-            runs
-        });
-        let paths: Vec<&String> = inline
-            .flat_map(|inline| {
-                let held = inline.prefab.iter().map(|held| &held.path);
-                held.chain(inline.effects.iter())
-            })
-            .chain(at_spawn.effects.iter())
-            .collect();
         let mut events = Vec::new();
         let mut spawns = Vec::new();
-        for path in paths {
+        for path in spawn_effects(at_spawn) {
             let application = self.apply((id, caster, source), path, Via::Applier, now);
             // Its own adds go in its spawn.
             events.extend(application.events.into_iter().filter(|out| {

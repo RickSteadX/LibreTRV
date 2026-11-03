@@ -113,7 +113,7 @@ pub use auth::{
     WORLD_INFO_HUB_FIELD_6, WorldInfo, account_name, auth_handshake_accepted,
     auth_handshake_rejected, auth_ping_answer, auth_resp1, auth_resp2, global_channel_joined,
     keepalive, login_notices, logout_reason, net_nm, player_line, system_line, world_address,
-    world_channel_name, world_info, world_kind_number,
+    world_channel_name, world_info, world_kind_number, world_line,
 };
 pub use cornerstones::{
     CORNERSTONES_COMPONENT, HeldCornerstones, PLOT_COMPONENT, PLOT_PREFAB, PlotInfo,
@@ -122,7 +122,7 @@ pub use cornerstones::{
 };
 pub use crafting::{
     CRAFTING_COMPLETE, CRAFTING_COMPONENT, CraftingChange, crafting_body, crafting_complete,
-    crafting_update, recipe_learnt, recipe_unlock_fail,
+    crafting_update, recipe_learnt, recipe_unlock_fail, station_spawn,
 };
 pub use entities::BOAT_KIND;
 pub use entities::bullet_turned;
@@ -138,11 +138,13 @@ pub use entities::{
     health_update, hide_mask_component, hide_mask_update, input_update, liquid_update,
     locomotion_state, minion_target, mob_cast, mob_locomotion, mob_motion_component, mob_pace,
     mob_position, mob_state, mob_transform_component, object_activation, object_despawn,
-    object_spawn, placed_object_position, placed_object_spawn, placed_object_yaw,
-    player_full_data_of, player_removed, prop_spawn, respawn_gate_closed, respawn_gate_open,
-    scale_update, slot_hide_component, slot_hide_update, transform_component, transform_update,
-    walker_state, yaw_quaternion, zlib_unfinished,
+    object_spawn, placed_object_position, placed_object_spawn, placed_object_spawn_with,
+    placed_object_yaw, player_full_data_of, player_removed, prop_spawn, respawn_gate_closed,
+    respawn_gate_open, scale_update, slot_hide_component, slot_hide_update, transform_component,
+    transform_update, walker_state, yaw_quaternion, zlib_unfinished,
 };
+pub use entities::{lock_update, loot_item_spawn, vault_spawn};
+pub use events::add_external_velocity;
 pub use events::aim_direction;
 pub use events::{
     COMBAT_TEXT_COMPONENT_ID, CombatText, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,

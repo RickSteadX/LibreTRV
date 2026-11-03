@@ -10,8 +10,8 @@ use trove_world::{
 };
 
 use crate::common::{
-    BLUE, EAST, GLASS, HIGH, Harness, RAISED, RED, STONE, SURFACE, TURNED, WEST, admin, plot_at,
-    recipients, to, tuning,
+    BLUE, EAST, FixedTierWorld, GLASS, HIGH, Harness, RAISED, RED, STONE, SURFACE, TURNED, WEST,
+    admin, plot_at, recipients, to, tuning,
 };
 
 const STATION: &str = "placeable/crafting/forge_interactive";
@@ -872,7 +872,7 @@ fn a_plot_of_a_generated_world_takes_a_claim_and_its_lot_comes_back_at_the_pick_
     let mut t = lotted();
     let world = t
         .registry
-        .tier_world(&mut t.store, ZoneLevel::NOVICE)
+        .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
         .unwrap();
     let alice = t.account("Alice");
     let join = |t: &mut Harness| {

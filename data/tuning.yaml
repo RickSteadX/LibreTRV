@@ -25,7 +25,7 @@ ai:
   wander_tether: 8.0          # a wanderer this far from home heads back; ours
   aggro_radius: 13.5          # a player this near draws it; OBSERVED: up to 13.6, none at 13.9
   give_up_ms: 5000            # a chase ends this after the aggro; OBSERVED 5.03 to 5.36 s; from a swing ours
-  leash_radius: 30.0          # a chase also ends this far from home; ours
+  leash_radius: 30.0          # a chase also ends this far from home; ours, and FACT for a meleeBoss: its attack state's default, from where it took its target (FUN_140613620)
   close_in: 1.4               # a lone chaser stops this near; ours, past the official swings' 0.6 to 1.3
   attack_period_ms: 1330      # between two swings; OBSERVED 1.29 to 1.42 s
   hit_reach: 3.0              # a swing hits a target still this near when it lands; ours

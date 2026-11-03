@@ -141,22 +141,22 @@ fn walk(
 /// whose parent is the `Ability` state machine (OBSERVED: every ability state of the install's
 /// class sets is there), else under any node named `state`, the name of the node right under the
 /// state (its variant: the knight's `melee_swing` and `melee_swing_1`; the state's own name when
-/// the source hangs on it directly) and the file, in variant name order.
+/// the source hangs on it directly) and the file, in variant name order. Names match whatever
+/// their case, as the client's walk of the graph does (FACT `_stricmp`, `FUN_14053d320`).
 #[must_use]
 pub fn state_files(sources: &[Source], state: &str) -> Vec<(String, String)> {
     let under = |ability_only: bool| -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = Vec::new();
         for source in sources {
-            let at = source
-                .path
-                .windows(2)
-                .position(|w| w[1] == state && (!ability_only || w[0] == "Ability"));
+            let at = source.path.windows(2).position(|w| {
+                w[1].eq_ignore_ascii_case(state) && (!ability_only || w[0] == "Ability")
+            });
             let Some(at) = at else { continue };
             // path[at + 1] is the state; the variant is the node under it, unless that is the
             // source itself.
             let variant = match source.path.get(at + 2) {
                 Some(v) if at + 3 < source.path.len() => v.clone(),
-                _ => state.to_owned(),
+                _ => source.path[at + 1].clone(),
             };
             let entry = (variant, source.file.clone());
             if !found.contains(&entry) {
@@ -225,7 +225,9 @@ pub fn state_cycle(file: &GrannyFile, state: &str) -> Result<Option<StateCycle>,
                 .expect("transitionToken", Kind::Reference)?
                 .as_reference()?
                 .ok_or(GrannyError::Missing("transitionToken"))?;
-            if kind == "ContextUID_tr_onrequest" && token.string("Name")? == state {
+            if kind == "ContextUID_tr_onrequest"
+                && token.string("Name")?.eq_ignore_ascii_case(state)
+            {
                 let end = token
                     .expect("EndNode", Kind::VariantReference)?
                     .as_variant()?
@@ -335,6 +337,36 @@ pub fn on_loop(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyE
     name_of(&end)
 }
 
+/// The animation source whose text events the state `state` (found as [`state_cycle`] finds it)
+/// hands on: the node its `Ability` output comes from, through the nodes between (FACT, the sets:
+/// the Spike Walker's `move_forward` shows its walk or its run by its `Aggro` and hands on its
+/// walk's events either way); `None` when that output reaches no source.
+///
+/// # Errors
+///
+/// [`GrannyError`] when the file is not laid out as the module docs say.
+pub fn event_source(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyError> {
+    let mut at = state_node(file, state)?;
+    for _ in 0..MAX_DEPTH {
+        let Some(node) = at.take() else { break };
+        if node.field("anim_sourceToken")?.is_some() {
+            return name_of(&node);
+        }
+        let token = node.field("nodeToken")?.map(|token| token.as_reference());
+        let edges = token.transpose()?.flatten().map(|t| t.field("InputEdges"));
+        let edges = edges.transpose()?.flatten().map(|edges| edges.as_array());
+        for edge in edges.transpose()?.unwrap_or_default() {
+            if edge.string("EdgeName")? == "Ability"
+                && let Some(other) = edge.field("OtherNode")?
+            {
+                at = other.as_variant()?;
+                break;
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The node of the state `state` in the set's state machine: under `Ability`, else anywhere (as
 /// [`state_files`] finds it); `None` when the set lacks it.
 fn state_node<'a>(file: &'a GrannyFile, state: &str) -> Result<Option<Object<'a>>, GrannyError> {
@@ -380,7 +412,8 @@ fn edges(node: &Object<'_>) -> Result<Vec<(String, Option<String>, i32)>, Granny
     Ok(out)
 }
 
-/// The node named `state` whose parent is named `parent` (any parent for `None`).
+/// The node named `state`, whatever its case ([`state_files`]), whose parent is named `parent`
+/// (any parent for `None`).
 fn find<'a>(
     node: &Object<'a>,
     state: &str,
@@ -394,7 +427,7 @@ fn find<'a>(
         return Err(GrannyError::Limit("state machine size"));
     }
     let name = name_of(node)?.unwrap_or_default();
-    if name == state && parent.is_none_or(|parent| parent == above) {
+    if name.eq_ignore_ascii_case(state) && parent.is_none_or(|parent| parent == above) {
         return Ok(Some(*node));
     }
     for child in children(node)? {
@@ -514,5 +547,14 @@ mod tests {
             [pair("whirlwind", "models/a@spin.gr2")]
         );
         assert!(state_files(&sources, "nothing").is_empty());
+        // Whatever the case asked, each variant under its own name.
+        assert_eq!(
+            state_files(&sources, "MELEE_SWING"),
+            state_files(&sources, "melee_swing")
+        );
+        assert_eq!(
+            state_files(&sources, "WhirlWind"),
+            [pair("whirlwind", "models/a@spin.gr2")]
+        );
     }
 }

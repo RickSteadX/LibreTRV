@@ -9,7 +9,8 @@ use crate::grants::{GearType, GemAbility, GemElement, GemSize, StatGiven};
 use crate::types::{
     Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, CollectionKindName, ContainerName,
     DisplayName, Emote, EntityRef, GlyphAccountId, InvalidValue, ItemQuery, MergeMode, MobName,
-    PendingToken, PrefabPath, StyleName, WorldKind, WorldName, WorldRef, check_free_text,
+    PendingToken, PrefabPath, StyleName, TowerDifficulty, WorldKind, WorldName, WorldRef,
+    check_free_text,
 };
 use crate::wire::AdminError;
 
@@ -77,7 +78,7 @@ pub const MASTERY_GRANT_MAX: u32 = 100_000_000;
 pub const MASTERY_LEVEL_MAX: u32 = 1_000;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 52] = [
+pub const METHODS: [&str; 53] = [
     "status",
     "account.list",
     "account.allow",
@@ -127,6 +128,7 @@ pub const METHODS: [&str; 52] = [
     "audit.tail",
     "mob.list",
     "mob.spawn",
+    "mob.titan",
     "mob.despawn",
     "player.where",
     "cornerstone.import",
@@ -380,6 +382,11 @@ pub enum Request {
     /// [`MobSpawnReport`](crate::results::MobSpawnReport).
     #[serde(rename = "mob.spawn")]
     MobSpawn(MobSpawnParams),
+    /// `mob.titan`: bring the Titan of a Shadow Tower floor into being beside an account's player
+    /// in its world, as its `!titan <floor> <difficulty>` would; returns
+    /// [`MobSpawnReport`](crate::results::MobSpawnReport).
+    #[serde(rename = "mob.titan")]
+    MobTitan(MobTitanParams),
     /// `mob.despawn`: take every spawned mob of an account's player's world away, as its
     /// `!despawn` would; returns [`MobDespawnReport`](crate::results::MobDespawnReport).
     #[serde(rename = "mob.despawn")]
@@ -421,6 +428,19 @@ pub struct MobSpawnParams {
     pub mob: MobName,
     /// How many, 1 to [`MOB_SPAWN_MAX`].
     pub count: u32,
+}
+
+/// Parameters of `mob.titan`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobTitanParams {
+    /// The account whose player the Titan stands beside.
+    pub account: AccountRef,
+    /// The floor, from 1.
+    pub floor: u8,
+    /// Normal when absent.
+    #[serde(default)]
+    pub difficulty: TowerDifficulty,
 }
 
 /// Parameters of `account.allow`.
@@ -1035,6 +1055,13 @@ pub enum PuppetAction {
     },
     /// Remove the spawned mobs of its world, as `!despawn`.
     Despawn,
+    /// Bring a floor's Titan beside it, as an admin's `!titan <floor> <difficulty>`.
+    Titan {
+        /// The floor, from 1.
+        floor: u8,
+        /// Normal when absent.
+        difficulty: TowerDifficulty,
+    },
     /// Say a chat line to the real players of its world.
     Say {
         /// The line. troved never logs it.
@@ -1150,6 +1177,11 @@ enum ActionWire {
         count: u32,
     },
     Despawn {},
+    Titan {
+        floor: u8,
+        #[serde(default)]
+        difficulty: TowerDifficulty,
+    },
     Say {
         text: ChatText,
         #[serde(default)]
@@ -1207,6 +1239,7 @@ impl From<ActionWire> for PuppetAction {
             ActionWire::Follow { entity } => Self::Follow { entity },
             ActionWire::Spawn { mob, count } => Self::Spawn { mob, count },
             ActionWire::Despawn {} => Self::Despawn,
+            ActionWire::Titan { floor, difficulty } => Self::Titan { floor, difficulty },
             ActionWire::Say { text, channel } => Self::Say { text, channel },
             ActionWire::Jump {} => Self::Jump,
             ActionWire::Emote { emote } => Self::Emote { emote },
@@ -1239,6 +1272,7 @@ impl PuppetAction {
             Self::Follow { .. } => "follow",
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
+            Self::Titan { .. } => "titan",
             Self::Say { .. } => "say",
             Self::Jump => "jump",
             Self::Emote { .. } => "emote",
@@ -1257,8 +1291,9 @@ impl PuppetAction {
 
     /// Checks the ranges the types cannot express: finite coordinates within
     /// [`PUPPET_COORDINATE_MAX`] of 0, a finite yaw, an attack of [`PUPPET_ATTACK_MIN_SECONDS`]
-    /// to [`PUPPET_ATTACK_MAX_SECONDS`], a spawn of 1 to [`PUPPET_SPAWN_MAX`] mobs, a wander
-    /// radius above 0 and at most [`PUPPET_WANDER_MAX`], an ability's aim only with its path.
+    /// to [`PUPPET_ATTACK_MAX_SECONDS`], a spawn of 1 to [`PUPPET_SPAWN_MAX`] mobs, a Titan's
+    /// floor from 1, a wander radius above 0 and at most [`PUPPET_WANDER_MAX`], an ability's aim
+    /// only with its path.
     ///
     /// # Errors
     ///
@@ -1299,6 +1334,7 @@ impl PuppetAction {
             Self::Spawn { count, .. } if !(1..=PUPPET_SPAWN_MAX).contains(count) => Err(
                 InvalidValue::new(format!("count must be between 1 and {PUPPET_SPAWN_MAX}")),
             ),
+            Self::Titan { floor: 0, .. } => Err(InvalidValue::new("floor must be at least 1")),
             Self::Wander { radius } if !(*radius > 0.0 && *radius <= PUPPET_WANDER_MAX) => {
                 Err(InvalidValue::new(format!(
                     "radius must be above 0 and at most {PUPPET_WANDER_MAX}"
@@ -1379,6 +1415,7 @@ impl Request {
             Self::AuditTail(_) => "audit.tail",
             Self::MobList => "mob.list",
             Self::MobSpawn(_) => "mob.spawn",
+            Self::MobTitan(_) => "mob.titan",
             Self::MobDespawn(_) => "mob.despawn",
             Self::PlayerWhere(_) => "player.where",
             Self::CornerstoneImport(_) => "cornerstone.import",
@@ -1440,6 +1477,7 @@ impl Request {
             | Self::CollectionGrant(_)
             | Self::CollectionRemove(_)
             | Self::MobSpawn(_)
+            | Self::MobTitan(_)
             | Self::MobDespawn(_)
             | Self::CornerstoneImport(_) => true,
         }
@@ -1453,8 +1491,8 @@ impl Request {
     /// levels and tiers keep to theirs ([`GRANT_MAX`], [`RARITY_MAX`], [`GEAR_LEVEL_MAX`],
     /// [`GEM_TIER_MAX`], [`GEM_LEVEL_MAX`]), as do the experience and level of `xp.grant` and
     /// `level.set` ([`XP_GRANT_MAX`], [`CLASS_LEVEL_MAX`]) and of `mastery.grant` and
-    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]), and `cornerstone.import` takes
-    /// a slot of 0 to 3 and a file name of short printable text.
+    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]), `cornerstone.import` takes a
+    /// slot of 0 to 3 and a file name of short printable text, and `mob.titan` a floor from 1.
     ///
     /// # Errors
     ///
@@ -1540,6 +1578,9 @@ impl Request {
             Self::MobSpawn(params) if !(1..=MOB_SPAWN_MAX).contains(&params.count) => Err(
                 InvalidValue::new(format!("count must be between 1 and {MOB_SPAWN_MAX}")),
             ),
+            Self::MobTitan(MobTitanParams { floor: 0, .. }) => {
+                Err(InvalidValue::new("floor must be at least 1"))
+            }
             Self::XpGrant(params) if !(1..=XP_GRANT_MAX).contains(&params.amount) => Err(
                 InvalidValue::new(format!("amount must be between 1 and {XP_GRANT_MAX}")),
             ),
@@ -2102,6 +2143,15 @@ mod tests {
                        "params": {"account": 3, "mob": "spider", "count": 2}}),
             ),
             (
+                Request::MobTitan(MobTitanParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    floor: 1,
+                    difficulty: TowerDifficulty::Hard,
+                }),
+                json!({"method": "mob.titan",
+                       "params": {"account": 3, "floor": 1, "difficulty": "hard"}}),
+            ),
+            (
                 Request::MobDespawn(account(3)),
                 json!({"method": "mob.despawn", "params": {"account": 3}}),
             ),
@@ -2301,6 +2351,7 @@ mod tests {
             "world.place_object",
             "account.privilege",
             "mob.spawn",
+            "mob.titan",
             "mob.despawn",
             "cornerstone.import",
         ]
@@ -2691,6 +2742,13 @@ mod tests {
             ),
             (PuppetAction::Despawn, json!({"kind": "despawn"})),
             (
+                PuppetAction::Titan {
+                    floor: 1,
+                    difficulty: TowerDifficulty::Ultra,
+                },
+                json!({"kind": "titan", "floor": 1, "difficulty": "ultra"}),
+            ),
+            (
                 PuppetAction::Say {
                     text: ChatText::new("hello there").unwrap(),
                     channel: ChatChannel::World,
@@ -2787,7 +2845,7 @@ mod tests {
             assert_eq!(decode_request(&line).unwrap(), (7, request));
             assert!(names.insert(kind), "{kind} sampled twice");
         }
-        assert_eq!(names.len(), 24, "every action is sampled");
+        assert_eq!(names.len(), 25, "every action is sampled");
 
         // An ability without a path or an aim is the bar's class ability, as before.
         let bare = PuppetAction::Ability {

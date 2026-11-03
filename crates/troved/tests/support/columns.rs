@@ -135,17 +135,35 @@ fn ground_columns(origins: &[(i32, i32)], ground: usize) -> Vec<RawMessage> {
 /// world-entry --without-own-entity` writes it: the columns, the world object, then the own
 /// `WORLD_LOCAL_PLAYER_LOADED` without its entity, marked as built by troved.
 pub fn write_shared_entry_columns(path: &Path, columns: &[RawMessage]) {
-    write_lines(path, &entry_lines(columns, &[]));
+    write_lines(path, &entry_lines(columns, &[], &[]));
 }
 
 /// [`write_shared_entry_columns`] with the form-B spawns `spawns` after the world object, their
 /// entity ids marked as captured ones.
 pub fn write_shared_entry_spawns(path: &Path, columns: &[RawMessage], spawns: &[RawMessage]) {
-    write_lines(path, &entry_lines(columns, spawns));
+    write_lines(path, &entry_lines(columns, spawns, &[]));
 }
 
-/// The lines of the shared hub entry file of `columns` and `spawns`.
-fn entry_lines(columns: &[RawMessage], spawns: &[RawMessage]) -> Vec<String> {
+/// [`write_shared_entry`] with the `WORLD_SERVICE_STATE`s `services` after the own entity's
+/// `WORLD_LOCAL_PLAYER_LOADED`, their ids kept.
+pub fn write_shared_entry_services(
+    path: &Path,
+    origins: &[(i32, i32)],
+    ground: usize,
+    services: &[RawMessage],
+) {
+    write_lines(
+        path,
+        &entry_lines(&ground_columns(origins, ground), &[], services),
+    );
+}
+
+/// The lines of the shared hub entry file of `columns`, `spawns` and `services`.
+fn entry_lines(
+    columns: &[RawMessage],
+    spawns: &[RawMessage],
+    services: &[RawMessage],
+) -> Vec<String> {
     let mut lines = vec![format!(
         r#"{{"type":"meta","format":"troveps-world-entry/2","own_entity":{OWN},"own_entity_source":"built","complete":true,"missing":[]}}"#
     )];
@@ -179,6 +197,9 @@ fn entry_lines(columns: &[RawMessage], spawns: &[RawMessage]) -> Vec<String> {
     line.pop();
     line.push_str(r#","own_entity":"built"}"#);
     lines.push(line);
+    for service in services {
+        lines.push(message_line("player_loaded", service, ""));
+    }
     lines.push(format!(
         r#"{{"type":"end","messages":{},"bytes":0}}"#,
         lines.len() - 1

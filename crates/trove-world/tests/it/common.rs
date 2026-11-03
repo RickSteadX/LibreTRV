@@ -194,6 +194,28 @@ pub fn options() -> RegistryOptions {
         hub_name: "hub".into(),
         starter_class: None,
         world_seed: 0,
+        world_lifetime: None,
+    }
+}
+
+/// [`Registry::tier_world`] with the tier's fixed seed ([`TierWorld::seed_for`] of 0), so a
+/// test's ground is the same every run.
+pub trait FixedTierWorld {
+    fn fixed_tier_world(
+        &mut self,
+        store: &mut Store,
+        tier: trove_world::worlds::ZoneLevel,
+    ) -> Result<WorldId, WorldError>;
+}
+
+impl FixedTierWorld for Registry {
+    fn fixed_tier_world(
+        &mut self,
+        store: &mut Store,
+        tier: trove_world::worlds::ZoneLevel,
+    ) -> Result<WorldId, WorldError> {
+        let seed = trove_world::worlds::TierWorld::seed_for(0, tier);
+        self.tier_world(store, tier, 0, seed)
     }
 }
 

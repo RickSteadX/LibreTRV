@@ -18,10 +18,12 @@
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
+//! | 0x172 lock | 12 its keys, f0 of each | [`Prefab::keys`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
 //! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
 //! | 0x56 brain, 0xDE behaviour host | 19 sequences; 0 the behaviour | [`Sequence`], [`Behaviour`] |
-//! | 0xBA shooter use, 0x6C melee, 0x11E brain use | s1; its volume; 0's class | [`super::Shooter`], [`super::MeleeVolume`], [`Prefab::brain_use`] |
+//! | 0xBA shooter use, 0x6C melee, 0x11E brain use, 0x10E self-cast | s1; its volume; 0's class, s1 1; s1 | [`super::Shooter`], [`super::MeleeVolume`], [`Prefab::brain_use`], [`Prefab::brain_shape`], [`super::SelfCast`] |
+//! | 0x164 timed state | s1 0, 4, 5, 7, 8, 11; s2 1, 2 its inline 0x108 (whose s1 follows in s2, its s2 in s3), 6 (in s4) | [`super::TimedUse`] |
 //!
 //! Every hit's `DamageParameters` ([`super::DAMAGE_PARAMETERS`]) is read whole; its f16 is the
 //! effect each target gets, its f20 a second one. A kind not read in detail keeps its component
@@ -203,17 +205,19 @@ impl Prefabs {
         self
     }
 
-    /// The prefab at `path` ([`prefab_key`] is applied), or the inline effect `{holder}#{index}`
-    /// of a 0x140 ([`InlineEffect::prefab`]).
+    /// The prefab at `path` ([`prefab_key`] is applied), or the inline effect `{holder}#{index}`:
+    /// a 0x140's ([`InlineEffect::prefab`]), then its 0x164's ([`super::TimedUse::held`]).
     #[must_use]
     pub fn get(&self, path: &str) -> Option<&Prefab> {
         let key = prefab_key(path);
         let Some((holder, index)) = key.split_once(INLINE_MARK) else {
             return self.by_path.get(&key);
         };
-        let at_spawn = self.by_path.get(holder)?.at_spawn.as_ref()?;
-        let inline = at_spawn.inline.get(index.parse::<usize>().ok()?)?;
-        inline.prefab.as_deref()
+        let holder = self.by_path.get(holder)?;
+        let inline = holder.at_spawn.iter().flat_map(|at_spawn| &at_spawn.inline);
+        let timed = holder.timed.iter().map(|timed| timed.held.as_deref());
+        let mut held = inline.map(|inline| inline.prefab.as_deref()).chain(timed);
+        held.nth(index.parse::<usize>().ok()?).flatten()
     }
 
     /// Whether a chain names `path` and the install does not hold it.
@@ -251,21 +255,31 @@ impl Prefabs {
     }
 
     /// The prefabs reached from `start` (each start included), breadth first through
-    /// [`Prefab::reaches`]; the paths among them that do not parse
-    /// ([`Prefabs::unreadable`]); and those the table has not otherwise: the ones the install
-    /// lacks and the ones never read.
+    /// [`Prefab::reaches`], but a creature a zone spawn ([`NPC_ZONE`]) bears, which is a mob of
+    /// its own; the paths among them that do not parse ([`Prefabs::unreadable`]); and those the
+    /// table has not otherwise: the ones the install lacks and the ones never read.
     #[must_use]
     pub fn reach<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
         let mut reach = Reach::default();
         let mut seen = BTreeSet::new();
+        let mut zoned = BTreeSet::new();
         let mut queue: std::collections::VecDeque<String> =
             start.into_iter().map(prefab_key).collect();
         while let Some(path) = queue.pop_front() {
             if path.is_empty() || !seen.insert(path.clone()) {
                 continue;
             }
-            match self.by_path.get(&path) {
+            match self.get(&path) {
+                Some(prefab) if prefab.kind == CREATURE && zoned.contains(&path) => {
+                    reach.borne.push(prefab);
+                }
                 Some(prefab) => {
+                    if let Some(EffectDetail::Spawn(spawn)) =
+                        prefab.effect.as_ref().map(|e| &e.detail)
+                        && spawn.spawn_type == NPC_ZONE
+                    {
+                        zoned.extend(spawn.prefabs.iter().cloned());
+                    }
                     queue.extend(prefab.reaches().into_iter().map(prefab_key));
                     reach.prefabs.push(prefab);
                 }
@@ -339,6 +353,8 @@ impl Fetched {
 pub struct Reach<'a> {
     /// The prefabs reached, breadth first.
     pub prefabs: Vec<&'a Prefab>,
+    /// The creatures its zone spawns bear, where it stops ([`Prefabs::reach`]).
+    pub borne: Vec<&'a Prefab>,
     /// The paths reached whose files do not parse as entity prefabs.
     pub unreadable: Vec<String>,
     /// The other paths reached that the table has not.
@@ -396,6 +412,9 @@ pub struct Prefab {
     pub model: Option<Model>,
     /// 0x02 f22: its health (default −1, which the client takes for dead).
     pub health: Option<f64>,
+    /// A creature's 0x0 s1 f1 is `WorldHealth` (4): the world's health bar may show it once its
+    /// id is in the 0x2CE list (FACT `FUN_14077ca60`, `FUN_1407c99a0`).
+    pub world_health: bool,
     /// 0x0E f0: its stats by stat type, stat 2 its MaxHealth ([`Prefab::max_health`]).
     pub stats: Option<Vec<f32>>,
     /// 0x0C f1: its team (default 0).
@@ -404,14 +423,23 @@ pub struct Prefab {
     pub bounds: Option<[f32; 3]>,
     /// 0x0A.
     pub rigid_body: Option<RigidBody>,
-    /// 0x56 f19: its brain's ability sequences, at most [`MAX_SEQUENCES`].
+    /// 0x56 f19: its brain's ability sequences.
     pub sequences: Vec<Sequence>,
+    /// 0x270 f0: its phases, by index, each the f0 of its `Phase`: its ways on, which the update
+    /// tests in order each tick (FACT `FUN_140727600`); the `Phase`'s f1 and f2 are what the
+    /// client shows of it (FACT `FUN_140727380`, `FUN_140144e40`). `None` without 0x270.
+    pub phases: Option<Vec<Vec<PhaseWay>>>,
     /// 0x56 f3 (default 5): its brain's action time in seconds, times its stat 24
     /// (`ActionTimeMod`; FACT `FUN_14077a410`).
     pub action_time: Option<f32>,
     /// 0x56 f6 (default 11): a melee brain picks a target within this + 10 blocks (FACT
     /// `FUN_14061de30`).
     pub search: Option<f32>,
+    /// 0x56 f13 (default 0.4): its brain's speed share in modes 3 and 4, a back-off's negated
+    /// (FACT `FUN_14077af10`, `FUN_140613240`).
+    pub back_pace: Option<f32>,
+    /// 0x56 f4: its brain's name key, empty where it holds none.
+    pub name: Option<String>,
     /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
     pub rig: Option<(String, String)>,
     /// 0xDE f0.
@@ -422,12 +450,21 @@ pub struct Prefab {
     pub shooter: Option<super::Shooter>,
     /// 0x11E f0's class: how a brain uses it ([`BRAIN_USE_COMPONENT`]).
     pub brain_use: Option<String>,
+    /// 0x11E s1: an `AreaPhysics` use's shape, which must find the brain's target (FACT
+    /// `FUN_1407022a0`).
+    pub brain_shape: Option<BrainShape>,
+    /// 0x10E s1: its use, a self-cast's.
+    pub self_cast: Option<super::SelfCast>,
     /// 0x6C: the volume its melee hit covers.
     pub melee: Option<super::MeleeVolume>,
     /// 0x6C: what it does beside that, as a brain's ability.
     pub swing: Option<super::BrainSwing>,
+    /// 0x164: its timed state, a brain's use.
+    pub timed: Option<super::TimedUse>,
     /// 0x1D8 f0: on a pickup item, what it applies to who takes it.
     pub pickup_effects: Vec<String>,
+    /// 0x172 f12: the items its lock takes, each key's f0.
+    pub keys: Vec<String>,
     /// Every `abilities/` path its file names anywhere, folded, in file order: a byte harvest,
     /// which finds what an ability's use spawns or applies too ([`super::BlockAttacks::of`]).
     pub names: Vec<String>,
@@ -479,7 +516,7 @@ pub struct AreaCap {
 
 /// One condition: a `polymorphicobject` whose f0 names its class and whose own fields follow its
 /// f1, the held object's first section (module docs).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Condition {
     /// `PowerRank`: the actor's power rank against f0 and f1 by the mode f2, 0 at least f0, 1 at
     /// most f1, 2 between them (FACT `FUN_1408592a0`).
@@ -494,6 +531,18 @@ pub enum Condition {
     /// `Tags`: the actor holds every tag of f0 (INFERRED: all, from the install's pairs of a
     /// weekday's tag and its event's).
     Tags(Vec<String>),
+    /// `healthPercent`: the actor's health over its most against f0 and f1 by the mode f2, as
+    /// [`Condition::PowerRank`]'s (FACT `FUN_140858730`).
+    HealthPercent {
+        /// Field 0.
+        low: f32,
+        /// Field 1.
+        high: f32,
+        /// Field 2.
+        mode: i64,
+    },
+    /// `phase`: the actor's 0x270 phase is f0; never on one without phases (FACT `FUN_1408591c0`).
+    Phase(i64),
     /// `none`: it always holds (INFERRED: the lasher bulb's empty brain sequence).
     Always,
     /// Any other class, not read: it never holds (ours).
@@ -503,15 +552,7 @@ pub enum Condition {
 impl Condition {
     fn read(object: &Object<'_>) -> Self {
         let class = text(object, 0);
-        let own = Object {
-            fields: object
-                .fields
-                .iter()
-                .skip_while(|field| field.number != 1)
-                .skip(1)
-                .cloned()
-                .collect(),
-        };
+        let own = own_fields(object);
         if class.eq_ignore_ascii_case("PowerRank") {
             Self::PowerRank {
                 low: whole(&own, 0).unwrap_or(0),
@@ -520,11 +561,32 @@ impl Condition {
             }
         } else if class.eq_ignore_ascii_case("Tags") {
             Self::Tags(strings(&own, 0))
+        } else if class.eq_ignore_ascii_case("healthPercent") {
+            Self::HealthPercent {
+                low: float(&own, 0).unwrap_or(0.0),
+                high: float(&own, 1).unwrap_or(0.0),
+                mode: whole(&own, 2).unwrap_or(0),
+            }
+        } else if class.eq_ignore_ascii_case("phase") {
+            Self::Phase(whole(&own, 0).unwrap_or(0))
         } else if class.eq_ignore_ascii_case("none") {
             Self::Always
         } else {
             Self::Other(class)
         }
+    }
+}
+
+/// The own fields of a `polymorphicobject`: those after its f1, the held object's first section.
+fn own_fields<'a>(object: &Object<'a>) -> Object<'a> {
+    Object {
+        fields: object
+            .fields
+            .iter()
+            .skip_while(|field| field.number != 1)
+            .skip(1)
+            .cloned()
+            .collect(),
     }
 }
 
@@ -552,7 +614,7 @@ pub struct BodyCapsule {
 
 /// One ability sequence of a brain, 0x56 f19 (`AbilitySequence`, FACT `FUN_140779b00`): the
 /// install's boss prefabs hold several, the other mobs one, the basic melee attack.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Sequence {
     /// Field 0: its abilities, below `prefabs/`, as the install writes them.
     pub abilities: Vec<String>,
@@ -562,8 +624,62 @@ pub struct Sequence {
     pub condition: Option<Condition>,
 }
 
-/// The most sequences a brain is read for (ours).
-pub const MAX_SEQUENCES: usize = 8;
+/// An `AreaPhysics` brain use's shape, 0x11E s1 (FACT, the finder base's slots 11 to 13,
+/// `FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`): it stands at its bone, posed, its offset
+/// in the bone's frame, and turns with the bone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrainShape {
+    /// Field 1.
+    pub shape: MeleeShape,
+    /// Field 2: the bone; `None` at the holder.
+    pub bone: Option<String>,
+    /// Field 5: its offset from the bone, in the bone's frame.
+    pub offset: [f32; 3],
+}
+
+/// One way on from a creature's phase ([`Prefab::phases`]): a `polymorphicobject` whose f1's f0
+/// is the phase it leads to and whose own f0 says when (FACT `FUN_14080b3b0`, `FUN_14080b380`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PhaseWay {
+    /// The phase it leads to.
+    pub next: i64,
+    /// When it holds.
+    pub rule: PhaseRule,
+}
+
+/// When a [`PhaseWay`] holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PhaseRule {
+    /// `requirement`: its condition holds on the holder (FACT `LAB_14080a910`).
+    Requirement(Condition),
+    /// `interaction`: the holder's use of this ability ended (INFERRED: its byte +0xC8, bound to
+    /// the holder's 0x6A, FACT `FUN_14080be80`).
+    Interaction(String),
+    /// Any other class, not read: it never holds (ours).
+    Other(String),
+}
+
+impl PhaseWay {
+    fn read(object: &Object<'_>) -> Self {
+        let class = text(object, 0);
+        let base = object.get(1).and_then(Value::as_object);
+        let own = own_fields(object);
+        let rule = if class.eq_ignore_ascii_case("requirement") {
+            let condition = own.get(0).and_then(Value::as_object);
+            PhaseRule::Requirement(
+                condition.map_or(Condition::Other(String::new()), Condition::read),
+            )
+        } else if class.eq_ignore_ascii_case("interaction") {
+            PhaseRule::Interaction(text(&own, 0))
+        } else {
+            PhaseRule::Other(class)
+        };
+        Self {
+            next: base.and_then(|base| whole(base, 0)).unwrap_or(0),
+            rule,
+        }
+    }
+}
 
 /// A brain's behaviour, 0xDE f0: a `polymorphicobject` whose f0 names its class (`meleeBasic`,
 /// `shooterBasic`, `throwerBasic`, `immobile`) and whose f1 holds its numbers, read by field
@@ -646,6 +762,8 @@ impl Prefab {
         let tags = first_of(TAGS_COMPONENT)
             .map(|tags| [strings(&tags, 0), strings(&tags, 1)].concat())
             .unwrap_or_default();
+        let brain_use = first_of(BRAIN_USE_COMPONENT)
+            .and_then(|object| object.get(0)?.as_object().map(|class| text(class, 0)));
         let floats = |object: &Object<'_>, number| -> Vec<f32> {
             let items = object.items(number).unwrap_or_default();
             items.iter().filter_map(Value::as_f32).collect()
@@ -656,6 +774,10 @@ impl Prefab {
             .filter(|text| text.starts_with("abilities/"))
             .collect();
         names.dedup();
+        let at_spawn = first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object, path));
+        // A 0x164's held effect comes after the 0x140's inline ones (`Prefabs::get`).
+        let inlines = at_spawn.as_ref().map_or(0, |at| at.inline.len());
+        let held = format!("{}{INLINE_MARK}{inlines}", prefab_key(path));
         Some(Self {
             path: prefab_key(path),
             kind: entity.kind,
@@ -696,11 +818,13 @@ impl Prefab {
             text_keys: first_of(TEXT_KEYS_COMPONENT)
                 .map(|object| TextKey::read_list(&object))
                 .unwrap_or_default(),
-            at_spawn: first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object, path)),
+            at_spawn,
             spawner: first_of(SPAWNER_COMPONENT).map(|object| Spawner::read(&object)),
             finder: first_of(FINDER_COMPONENT).map(|object| Finder::read(&object)),
             model: first_of(MODEL_COMPONENT).map(|object| Model::read(&object)),
             health: first_of(HEALTH).map(|object| double(&object, 22).unwrap_or(-1.0)),
+            world_health: entity.kind == CREATURE
+                && doc(OWN).and_then(|doc| whole(doc.sections.get(1)?, 1)) == Some(WORLD_HEALTH),
             stats: first_of(STATS).map(|object| floats(&object, 0)),
             team: first_of(TEAM).map(|object| whole(&object, 1).unwrap_or(0)),
             bounds: first_of(BOUNDS).and_then(|object| floats(&object, 0).try_into().ok()),
@@ -712,8 +836,11 @@ impl Prefab {
             sequences: first_of(BRAIN)
                 .map(|object| sequences(&object))
                 .unwrap_or_default(),
+            phases: first_of(PHASES).map(|object| phases(&object)),
             action_time: first_of(BRAIN).map(|object| float(&object, 3).unwrap_or(5.0)),
             search: first_of(BRAIN).map(|object| float(&object, 6).unwrap_or(11.0)),
+            back_pace: first_of(BRAIN).map(|object| float(&object, 13).unwrap_or(0.4)),
+            name: first_of(BRAIN).map(|object| text(&object, 4)),
             rig: first_of(RIG)
                 .zip(first_of(ANIMATION_SET))
                 .map(|(rig, set)| (text(&rig, 0), text(&set, 0))),
@@ -722,12 +849,33 @@ impl Prefab {
             slots: first_of(ABILITY_SLOTS).map(|object| object.items(0).map_or(0, <[_]>::len)),
             shooter: doc(super::SHOOTER_USE)
                 .map(|doc| super::Shooter::read(doc.sections.get(1).unwrap_or(&Object::default()))),
-            brain_use: first_of(BRAIN_USE_COMPONENT)
-                .and_then(|object| object.get(0)?.as_object().map(|class| text(class, 0))),
+            brain_shape: brain_use
+                .as_deref()
+                .filter(|class| class.eq_ignore_ascii_case("AreaPhysics"))
+                .and(doc(BRAIN_USE_COMPONENT))
+                .and_then(|doc| {
+                    let section = doc.sections.get(1)?;
+                    Some(BrainShape {
+                        shape: shape(section.get(1)?.as_object()?)?,
+                        bone: Some(text(section, 2)).filter(|bone| !bone.is_empty()),
+                        offset: floats(section, 5).try_into().unwrap_or_default(),
+                    })
+                }),
+            brain_use,
+            self_cast: doc(super::SELF_CAST_USE)
+                .and_then(|doc| Some(super::SelfCast::read(doc.sections.get(1)?))),
             melee: super::melee::volume_of(&entity),
             swing: super::melee::swing_of(&entity),
+            timed: doc(super::TIMED_USE).map(|doc| super::TimedUse::read(&doc.sections, &held)),
             pickup_effects: first_of(PICKUP_COMPONENT)
                 .map(|object| paths(&object, 0))
+                .unwrap_or_default(),
+            keys: first_of(LOCK)
+                .map(|lock| {
+                    objects(&lock, 12)
+                        .map(|key| prefab_key(&text(key, 0)))
+                        .collect()
+                })
                 .unwrap_or_default(),
             names,
         })
@@ -743,6 +891,22 @@ impl Prefab {
     #[must_use]
     pub fn has(&self, kind: u64) -> bool {
         self.components.contains(&kind)
+    }
+
+    /// The states a brain's use of it plays: its 0x6C's, its 0x164's, its 0x10E's.
+    pub fn use_states(&self) -> impl Iterator<Item = &str> {
+        let swing = self.swing.iter().map(|swing| swing.state.as_str());
+        let cast = self.self_cast.iter().map(|cast| cast.state.as_str());
+        swing
+            .chain(self.timed.iter().flat_map(super::TimedUse::states))
+            .chain(cast)
+    }
+
+    /// Whether it is an effect written inline in another prefab ([`Prefabs::get`]), which no file
+    /// names.
+    #[must_use]
+    pub fn is_inline(&self) -> bool {
+        self.path.contains(INLINE_MARK)
     }
 
     /// Whether a spawn of it is a player's minion: it holds a behaviour (0xDE) and health (0x02).
@@ -785,8 +949,8 @@ impl Prefab {
 
     /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
     /// lists and entries, what it spawns and applies at spawn or in its area, its brain's
-    /// abilities and a shooter's bullets. Not the abilities a swap puts on the bar ([`Swap`]),
-    /// which are abilities of their own.
+    /// abilities, a shooter's bullets and a self-cast's effects. Not the abilities a swap puts on
+    /// the bar ([`Swap`]), which are abilities of their own.
     #[must_use]
     pub fn reaches(&self) -> Vec<&str> {
         let mut out: Vec<&str> = self
@@ -807,6 +971,10 @@ impl Prefab {
             }
             out.extend(at_spawn.effects.iter().map(String::as_str));
         }
+        let held = self.timed.as_ref().and_then(|timed| timed.held.as_ref());
+        if let Some(effect) = held.and_then(|held| held.effect.as_ref()) {
+            effect.reaches(&mut out);
+        }
         out.extend(self.text_keys.iter().map(|key| key.effect.as_str()));
         out.extend(self.pickup_effects.iter().map(String::as_str));
         out.extend(self.area_effect.iter().map(|area| area.effect.as_str()));
@@ -826,6 +994,8 @@ impl Prefab {
         if let Some(shooter) = &self.shooter {
             out.extend(shooter.bullets.iter().map(String::as_str));
         }
+        let cast = self.self_cast.iter().flat_map(|cast| &cast.effects);
+        out.extend(cast.map(String::as_str));
         out.retain(|path| !path.is_empty());
         out
     }
@@ -895,26 +1065,47 @@ const RETURNER: u64 = super::RETURNER_COMPONENT;
 const EXPLOSION: u64 = super::EXPLOSION_COMPONENT;
 /// The transform's gravity when a prefab leaves it out (FACT, the schema's default).
 const DEFAULT_GRAVITY: f32 = -10.0;
+/// The entity kind of a creature, whose 0x0 s1 f1 is its `KHealthBarBehavior` (FACT, the NPC
+/// class `FUN_14077c110`).
+pub(super) const CREATURE: u8 = 0x58;
+/// `KHealthBarBehavior::WorldHealth` (FACT, the enum's table at `0x14135bc90`).
+const WORLD_HEALTH: i64 = 4;
 
 // The components of a mob's or a prop's body (FACT, the schema).
+const OWN: u64 = 0x00;
 pub(super) const HEALTH: u64 = 0x02;
 const RIGID_BODY: u64 = 0x0A;
 const TEAM: u64 = 0x0C;
 const STATS: u64 = 0x0E;
 const ABILITY_SLOTS: u64 = 0x16;
 const BOUNDS: u64 = 0x2A;
+const LOCK: u64 = 0x172;
 pub(super) const BRAIN: u64 = 0x56;
 pub(super) const BEHAVIOUR_HOST: u64 = 0xDE;
 const RIG: u64 = 0x50;
 const ANIMATION_SET: u64 = 0x52;
+const PHASES: u64 = 0x270;
 
-/// The ability sequences of a brain's first section, f19 ([`Sequence`]): of the first
-/// [`MAX_SEQUENCES`], each with an ability path of at most 128 bytes (ours).
+/// A creature's phases, 0x270 f0 ([`Prefab::phases`]).
+fn phases(object: &Object<'_>) -> Vec<Vec<PhaseWay>> {
+    let ways = |phase: &Object<'_>| -> Vec<PhaseWay> {
+        let items = phase.items(0).unwrap_or_default();
+        let ways = items.iter().filter_map(|way| way.as_sections()?.first());
+        ways.map(PhaseWay::read).collect()
+    };
+    let items = object.items(0).unwrap_or_default();
+    items
+        .iter()
+        .map(|phase| phase.as_object().map(ways).unwrap_or_default())
+        .collect()
+}
+
+/// The ability sequences of a brain's first section, f19 ([`Sequence`]), each with an ability path
+/// of at most 128 bytes (ours).
 fn sequences(brain: &Object<'_>) -> Vec<Sequence> {
     let items = brain.items(19).unwrap_or_default();
     items
         .iter()
-        .take(MAX_SEQUENCES)
         .filter_map(|item| item.as_sections()?.first())
         .filter_map(|sequence| {
             let abilities: Vec<String> = strings(sequence, 0)
@@ -995,8 +1186,8 @@ impl Effect {
                 applies: Applies::read(section(1)),
                 period: double(section(2), 1).unwrap_or(1.0),
                 shape: section(2).get(2).and_then(Value::as_object).and_then(shape),
-                aside: !text(section(2), 0).is_empty()
-                    || floats(section(2), 7, [0.0; 3]) != [0.0; 3],
+                bone: text(section(2), 0),
+                aside: floats(section(2), 7, [0.0; 3]) != [0.0; 3],
                 at_holder: boolean(section(2), 3, false),
                 delay: double(section(2), 6).unwrap_or(0.0),
             }),
@@ -1047,6 +1238,8 @@ impl Effect {
                     })
                     .collect(),
             ),
+            super::BLOCK_CONVERTER => super::converter::transformer(doc)
+                .map_or(EffectDetail::Other, EffectDetail::Convert),
             _ => EffectDetail::Other,
         };
         Self {
@@ -1103,7 +1296,6 @@ impl Effect {
             EffectDetail::Spawn(spawn) => {
                 out.extend(spawn.prefabs.iter().map(String::as_str));
                 out.extend(spawn.field_14.iter().map(String::as_str));
-                out.extend(spawn.field_18.iter().map(String::as_str));
             }
             EffectDetail::Heal(heal) => {
                 out.push(&heal.on_target);
@@ -1129,6 +1321,7 @@ impl Effect {
             | EffectDetail::Swap(_)
             | EffectDetail::SlotSwap { .. }
             | EffectDetail::EquipmentAbility(_)
+            | EffectDetail::Convert(_)
             | EffectDetail::Other => {}
         }
     }
@@ -1238,6 +1431,8 @@ pub enum EffectDetail {
     },
     /// 0x224: which variant a picker plays by the weapon.
     EquipmentAbility(EquipmentAbility),
+    /// 0x1F4 in its `TransformerPrefab` mode.
+    Convert(super::BlockTransformer),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
 }
@@ -1672,13 +1867,23 @@ pub struct Pulse {
     pub period: f64,
     /// Field 2: its own shape, about its holder.
     pub shape: Option<MeleeShape>,
-    /// A bone in f0 or an offset in f7, where that shape would sit: not run, so without a finder
-    /// its ability is not ready.
+    /// Field 0: the bone that shape sits at, posed as its holder plays ([`Pulse::sits_aside`]).
+    pub bone: String,
+    /// An offset in f7, where that shape would sit, which the engine does not run.
     pub aside: bool,
     /// Field 3: it applies to its holder instead, once, when it found any.
     pub at_holder: bool,
     /// Field 6 (default 0): seconds to its first fire; at its start when 0 or less.
     pub delay: f64,
+}
+
+impl Pulse {
+    /// Whether its shape sits at a bone or an offset, which the engine runs in a mob's timed use
+    /// alone, at a bone.
+    #[must_use]
+    pub fn sits_aside(&self) -> bool {
+        self.aside || !self.bone.is_empty()
+    }
 }
 
 /// The intercept of 0x1B4 (s1). FACT, the install, in the ice mage's (the note's section 2.1):
@@ -1749,17 +1954,26 @@ pub struct SpawnPrefabs {
     /// A `Basic` place's numbers, f15.f1.f1: where its spawns stand from the holder, unturned, the
     /// big pot's 8 up (FACT `FUN_14086bfc0`).
     pub offset: [f32; 3],
-    /// A `Basic` place's f15.f1.f0, the rotation `FUN_14086bfc0` turns its spawns by, when one is
-    /// written: the engine does not run it.
+    /// A `Bone` place's bone, f15.f1.f0: its spawns stand where the bone stands in the holder's
+    /// playing animation (FACT `FUN_14086c100`); `None` for another place.
+    pub bone: Option<String>,
+    /// A `Basic` place's f15.f1.f0, the rotation `FUN_14086bfc0` turns its spawns by, or a `Bone`
+    /// place's f15.f1.f1.f0, the launch `FUN_14086d570` gives them, when one is written: the
+    /// engine runs neither.
     pub turned: bool,
+    /// Field 8: how many seconds its spawns stand until they are removed, `None` for a negative
+    /// one, never (FACT, the editor text of `FUN_1407954b0`).
+    pub lasts: Option<f64>,
+    /// Field 11: how many seconds its spawns are invincible from their birth (FACT, the same text).
+    pub invincible: f64,
     /// Field 16: the prefabs it spawns.
     pub prefabs: Vec<String>,
     /// Field 17: the stats the spawned prefabs take from the caster.
     pub stats: Vec<i64>,
     /// Field 14: a list of prefabs (UNKNOWN).
     pub field_14: Vec<String>,
-    /// Field 18: a list of prefabs (UNKNOWN).
-    pub field_18: Vec<String>,
+    /// Field 18: the tags its spawns take (OBSERVED values `nokillcredit`, `noloot`, `noaffix`).
+    pub tags: Vec<String>,
     /// The bools of fields 3, 9 and 12 (default true) and 13, 19 and 20 (default false), in that
     /// order.
     pub flags: [bool; 6],
@@ -1773,6 +1987,11 @@ impl SpawnPrefabs {
         let random = numbers.filter(|_| class.eq_ignore_ascii_case(RANDOM_VELOCITY));
         let ring = numbers.filter(|_| class.eq_ignore_ascii_case(RING));
         let basic = numbers.filter(|_| class.eq_ignore_ascii_case(BASIC));
+        let bone = numbers.filter(|_| class.eq_ignore_ascii_case(BONE));
+        let launch = bone.and_then(|numbers| numbers.get(1)?.as_object());
+        let turned = basic
+            .or(launch)
+            .is_some_and(|f| floats(f, 0, [0.0; 3]) != [0.0; 3]);
         Self {
             spawn_type: whole(object, 1).unwrap_or(0),
             rank: whole(object, 2).unwrap_or(0),
@@ -1780,11 +1999,14 @@ impl SpawnPrefabs {
             random: random.map(RandomVelocity::read),
             ring: ring.map(Ring::read),
             offset: basic.map_or([0.0; 3], |numbers| floats(numbers, 1, [0.0; 3])),
-            turned: basic.is_some_and(|numbers| floats(numbers, 0, [0.0; 3]) != [0.0; 3]),
+            bone: bone.map(|numbers| text(numbers, 0)),
+            turned,
+            lasts: double(object, 8).filter(|secs| *secs >= 0.0),
+            invincible: float(object, 11).map_or(0.0, f64::from),
             prefabs: paths(object, 16),
             stats: wholes(object, 17),
             field_14: paths(object, 14),
-            field_18: paths(object, 18),
+            tags: strings(object, 18),
             flags: [
                 boolean(object, 3, true),
                 boolean(object, 9, true),
@@ -1797,12 +2019,20 @@ impl SpawnPrefabs {
     }
 }
 
+/// The 0x11A spawn type `NpcZone` (FACT: f1's enum, Entity, NpcRanked, NpcZone, in the editor text
+/// of `FUN_1407954b0`): a creature it spawns is a zone mob. No player's chain holds one (FACT).
+pub const NPC_ZONE: i64 = 2;
+
 /// The 0x11A place that spawns at its holder (FACT, the install: the ice mage's two explosion
 /// spawners; `basic` in the big pot's, ASCII case ignored).
 pub const BASIC: &str = "Basic";
 
 /// The 0x11A place that throws its spawns (FACT, the install: Mini Bloom's seed).
 pub const RANDOM_VELOCITY: &str = "RandomVelocity";
+
+/// The 0x11A place at a bone of its holder (FACT, the class `bone`, `FUN_14086ba50`; the Titans'
+/// spike and summon spawners).
+pub const BONE: &str = "Bone";
 
 /// The numbers of a 0x11A's `RandomVelocity` place, f15.f1 (FACT: its visitor `FUN_14086e6c0`
 /// reads f4's f0 a vec3 and f1 and f2 vec2s; INFERRED their meanings from Mini Bloom's, which fit
@@ -2165,19 +2395,22 @@ fn inline_prefab(sections: &[Object<'_>], path: &str) -> Option<Box<Prefab>> {
     let (_, component) = INLINE_COMPONENTS.iter().find(|(name, _)| *name == class)?;
     let s1 = first.fields.iter().skip(2).cloned().collect();
     let parts = [first.get(1)?.as_object()?.clone(), Object { fields: s1 }];
+    let sections = parts.into_iter().chain(sections[1..].iter().cloned());
+    Some(held_effect(*component, sections.collect(), path))
+}
+
+/// The effect of `component` written inline as `sections`, its base first, a prefab at `path`.
+pub(super) fn held_effect(component: u64, sections: Vec<Object<'_>>, path: &str) -> Box<Prefab> {
     let doc = Document {
-        sections: parts
-            .into_iter()
-            .chain(sections[1..].iter().cloned())
-            .collect(),
+        sections,
         failure: None,
     };
-    Some(Box::new(Prefab {
+    Box::new(Prefab {
         path: path.to_owned(),
-        components: vec![*component],
-        effect: Some(Effect::read(*component, &doc)),
+        components: vec![component],
+        effect: Some(Effect::read(component, &doc)),
         ..Prefab::default()
-    }))
+    })
 }
 
 /// The prefab spawner 0x146, each field at the schema's default when left out.

@@ -1500,7 +1500,7 @@ fn the_chloromancers_plants_are_creatures_that_start_at_1_of_100_and_grow_and_ca
         effect: aura.into(),
     };
     assert_eq!(bulb.text_keys, [key]);
-    let keys = tables::CreatureKeys::load(install, prefabs);
+    let keys = tables::CreatureKeys::load(install, prefabs, &[]);
     let times = keys.get(&bulb.path, "spin_begin").unwrap();
     let at: Vec<(f32, &str)> = (0..3).filter_map(|n| times.nth(n)).collect();
     assert!(

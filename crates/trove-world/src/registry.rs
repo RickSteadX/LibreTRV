@@ -170,9 +170,13 @@ pub struct RegistryOptions {
     /// the starter from its first join and the classes granted since ([`Registry::grant_class`]),
     /// and switches only to those. `None`, the default, makes every class available.
     pub starter_class: Option<ClassId>,
-    /// The base of the seeds the worlds of a tier get when they are made
-    /// ([`Registry::tier_world`], [`TierWorld::seed_for`]). Default 0.
+    /// The base of the seeds an admin's world of a tier gets without a seed of its own
+    /// ([`Registry::admin_create_tier_world`], [`TierWorld::seed_for`]). Default 0.
     pub world_seed: u64,
+    /// How long a hub or an adventure world lives from its making (troved's `world.lifetime`):
+    /// past it no newcomer goes there, a fresh world takes them, and it goes once its last player
+    /// has left ([`Registry::expired`]). `None`, the default, keeps every world.
+    pub world_lifetime: Option<std::time::Duration>,
 }
 
 impl Default for RegistryOptions {
@@ -182,6 +186,7 @@ impl Default for RegistryOptions {
             hub_name: provisional::HUB_WORLD_NAME.into(),
             starter_class: None,
             world_seed: 0,
+            world_lifetime: None,
         }
     }
 }
@@ -753,6 +758,30 @@ impl Drop for Registry {
     }
 }
 
+/// Whether `world` is past `lifetime` from its making at the Unix second `now`: only a hub or an
+/// adventure world expires; the Shadow Tower's lobby and runs do not (the owner, 2026-11-03).
+/// `None` keeps every world.
+pub fn world_expired(world: &World, lifetime: Option<std::time::Duration>, now: i64) -> bool {
+    let Some(lifetime) = lifetime else {
+        return false;
+    };
+    let lifetime = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
+    matches!(world.kind, WorldKind::Hub | WorldKind::Adventure)
+        && world.created_at.unix_timestamp().saturating_add(lifetime) <= now
+}
+
+/// `base`, or `base-<n>` with the lowest `n` from 2 whose name no world holds: a world that takes
+/// over from an expired one while that one keeps its players and its name.
+fn free_name(store: &mut Store, base: &str) -> Result<String, WorldError> {
+    let mut name = base.to_owned();
+    let mut n = 1;
+    while store.worlds().get_by_name(&name)?.is_some() {
+        n += 1;
+        name = format!("{base}-{n}");
+    }
+    Ok(name)
+}
+
 fn require_admin(actor: Actor, action: &'static str) -> Result<(), WorldError> {
     if actor.is_admin() {
         Ok(())
@@ -1076,11 +1105,16 @@ impl Registry {
     ) -> Result<(), WorldError> {
         // trove-store's audit targets name worlds as `world:<id>` (its audit module docs).
         let target = format!("world:{}", world.id.0);
-        let protected_before = store
-            .audit()
-            .tail(usize::MAX, Some("world.protect"))?
-            .iter()
-            .any(|entry| entry.target.as_deref() == Some(target.as_str()));
+        // A hub that took over from an expired one has its areas from it (Registry::renew).
+        let protected_before =
+            store
+                .audit()
+                .tail(usize::MAX, Some("world."))?
+                .iter()
+                .any(|entry| {
+                    matches!(entry.action.as_str(), "world.protect" | "world.renew")
+                        && entry.target.as_deref() == Some(target.as_str())
+                });
         if protected_before || !store.worlds().protected_areas(world.id)?.is_empty() {
             return Ok(());
         }
@@ -1206,21 +1240,26 @@ impl Registry {
         self.create(store, actor, &spec)
     }
 
-    /// The adventure world of `tier`, loaded: the one the store holds for the tier, else one made
-    /// now from the tier's newest recipe and a seed from [`RegistryOptions::world_seed`] and the
-    /// tier ([`TierWorld::seed_for`]), named after the tier ([`ZoneLevel::world_name`]) and audited
-    /// with [`RegistryOptions::server`]. One world per tier, kept until an admin makes it anew
-    /// ([`Registry::admin_regenerate`]): the owner's choice (docs/worlds-plan.md section 6).
+    /// The adventure world of `tier`, loaded: the newest the store holds for the tier unless it
+    /// has expired at the Unix second `now` ([`Registry::expired`]), else one made now from the
+    /// tier's newest recipe and `seed`, named after the tier ([`ZoneLevel::world_name`], with a
+    /// number while an expired one keeps the name) and audited with [`RegistryOptions::server`].
+    /// A world made after an expired one keeps its PvP and protection switches and its protected
+    /// areas (audited as `world.renew`). Without a lifetime a tier keeps its world until an admin
+    /// makes it anew ([`Registry::admin_regenerate`]).
     pub fn tier_world(
         &mut self,
         store: &mut Store,
         tier: ZoneLevel,
+        now: i64,
+        seed: u32,
     ) -> Result<WorldId, WorldError> {
-        let world = match store.worlds().by_tier(tier.get())? {
-            Some(world) => world.id,
-            None => {
-                let made = TierWorld::new(tier, TierWorld::seed_for(self.options.world_seed, tier));
-                let name = tier.world_name();
+        let newest = store.worlds().by_tier(tier.get())?;
+        let world = match newest {
+            Some(world) if !self.expired(&world, now) => world.id,
+            previous => {
+                let made = TierWorld::new(tier, seed);
+                let name = free_name(store, &tier.world_name())?;
                 let spec = WorldSpec {
                     name: &name,
                     kind: WorldKind::Adventure,
@@ -1229,12 +1268,112 @@ impl Registry {
                     placed: &[],
                     pads: None,
                 };
-                let actor = self.options.server;
-                self.create(store, actor, &spec)?.id
+                self.renew(store, &spec, previous.as_ref())?.id
             }
         };
         self.load(store, world)?;
         Ok(world)
+    }
+
+    /// Whether `world` is past [`RegistryOptions::world_lifetime`] at the Unix second `now`
+    /// ([`world_expired`]).
+    pub fn expired(&self, world: &World, now: i64) -> bool {
+        world_expired(world, self.options.world_lifetime, now)
+    }
+
+    /// Sets [`RegistryOptions::world_lifetime`].
+    pub fn set_world_lifetime(&mut self, lifetime: Option<std::time::Duration>) {
+        self.options.world_lifetime = lifetime;
+    }
+
+    /// The hub that logins and the way home go to, made anew when it has expired at the Unix
+    /// second `now` ([`Registry::expired`]): a hub named after [`RegistryOptions::hub_name`]
+    /// (with a number while the expired one keeps the name), with its PvP and protection
+    /// switches and its protected areas (audited as `world.renew`), loaded. The expired hub keeps its
+    /// players until they leave ([`Registry::end_expired_worlds`]). Returns the new hub, or
+    /// `None` when the hub is live.
+    pub fn renew_hub(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+    ) -> Result<Option<WorldId>, WorldError> {
+        let Some(hub) = self.hub else {
+            return Err(WorldError::NoHub);
+        };
+        let previous = store
+            .worlds()
+            .get(hub)?
+            .ok_or(WorldError::UnknownWorld(hub))?;
+        if !self.expired(&previous, now) {
+            return Ok(None);
+        }
+        let name = free_name(store, &self.options.hub_name)?;
+        let spec = WorldSpec {
+            name: &name,
+            kind: WorldKind::Hub,
+            seed: None,
+            tier: None,
+            placed: &[],
+            pads: None,
+        };
+        let world = self.renew(store, &spec, Some(&previous))?.id;
+        self.load(store, world)?;
+        self.hub = Some(world);
+        info!(world = %world, expired = %hub, "the hub expired; a new one takes the logins");
+        Ok(Some(world))
+    }
+
+    /// Creates `spec`'s world, audited with [`RegistryOptions::server`]. After `previous`, the
+    /// world it takes over from, it starts with its PvP and protection switches and its protected
+    /// areas in place of the factory's initial ones, so what an admin set stays (audited as
+    /// `world.renew`, which also keeps [`Registry::ensure_hub`] from adding the initial areas).
+    fn renew(
+        &mut self,
+        store: &mut Store,
+        spec: &WorldSpec<'_>,
+        previous: Option<&World>,
+    ) -> Result<World, WorldError> {
+        let actor = self.options.server;
+        let Some(previous) = previous else {
+            return self.create(store, actor, spec);
+        };
+        if let Some(tier) = spec.tier {
+            tier.recipe()?.validate()?;
+        }
+        let mut setup = self.factory.setup(spec)?;
+        setup.initial_protection = store
+            .worlds()
+            .protected_areas(previous.id)?
+            .into_iter()
+            .map(|area| InitialArea {
+                bounds: area.bounds,
+                label: area.label.unwrap_or_default(),
+            })
+            .collect();
+        let world = self.create_with(store, actor, spec, &setup)?;
+        let note = format!("after #{}", previous.id);
+        store
+            .worlds()
+            .set_pvp(actor, world.id, previous.pvp, Some(&note))?;
+        store
+            .worlds()
+            .set_protection(actor, world.id, previous.protection, Some(&note))?;
+        store.audit().record(
+            actor,
+            &AuditRecord {
+                action: "world.renew",
+                target: Some(&format!("world:{}", world.id.0)),
+                note: Some(&format!(
+                    "{} {:?} takes over from #{}",
+                    world.kind, world.name, previous.id
+                )),
+                ..AuditRecord::default()
+            },
+        )?;
+        store
+            .worlds()
+            .get(world.id)?
+            .ok_or(WorldError::UnknownWorld(world.id))
     }
 
     /// Whether `session`'s player may enter the adventure world of `tier`: its power rank as its
@@ -1266,7 +1405,7 @@ impl Registry {
     /// # Errors
     ///
     /// [`WorldError::AdminRequired`] for an actor that is not an admin; the store's
-    /// `TierTaken` when the tier has its world already.
+    /// `WorldNameTaken` when the tier's name is taken.
     pub fn admin_create_tier_world(
         &mut self,
         store: &mut Store,
@@ -1500,14 +1639,47 @@ impl Registry {
             }
         }
         for world in &ended {
-            self.vacant.remove(world);
-            self.instances.remove(world);
-            if let Err(error) = store.worlds().delete(self.options.server, *world) {
-                warn!(world = %world, %error, "a run's world is gone; its rows stay until troved starts");
-            }
+            self.drop_world(store, *world);
             info!(world = %world, "a run's world ended");
         }
         ended
+    }
+
+    /// Ends the hubs and adventure worlds that have expired at the Unix second `now`
+    /// ([`Registry::expired`]) and have no player: each is unloaded and deleted with its rows, as a
+    /// run's world is. The hub that logins go to stays until [`Registry::renew_hub`] replaces it.
+    /// Returns them.
+    pub fn end_expired_worlds(&mut self, store: &mut Store, now: i64) -> Vec<WorldId> {
+        let ended: Vec<WorldId> = self
+            .instances
+            .iter()
+            .filter(|&(&world, instance)| {
+                Some(world) != self.hub
+                    && instance.player_count() == 0
+                    && self.expired(instance.world(), now)
+            })
+            .map(|(&world, _)| world)
+            .collect();
+        for world in &ended {
+            self.drop_world(store, *world);
+            info!(world = %world, "an expired world ended");
+        }
+        ended
+    }
+
+    /// Unloads `world` with nothing written, its community chests forgotten, and deletes it with
+    /// its rows (`trove_store::Worlds::delete`, audited with [`RegistryOptions::server`]).
+    fn drop_world(&mut self, store: &mut Store, world: WorldId) {
+        self.vacant.remove(&world);
+        self.initial_objects.remove(&world);
+        if let Some(instance) = self.instances.remove(&world) {
+            for object in instance.objects() {
+                self.chests.forget(object.id);
+            }
+        }
+        if let Err(error) = store.worlds().delete(self.options.server, world) {
+            warn!(world = %world, %error, "a world is gone; its rows stay until troved starts");
+        }
     }
 
     /// Writes a world's edits and unloads it. Refused while players are in it, and for a run's
@@ -2482,6 +2654,91 @@ impl Registry {
         events
     }
 
+    /// The waves' loot due in `world` since the last call ([`crate::skulls`]): each player's rolls
+    /// drawn with one roll of the registry's dice, dropped for it where the mob fell.
+    fn drop_wave_loot(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let due = self.instances.get_mut(&world).map(Instance::take_wave_loot);
+        let mut events = Vec::new();
+        for loot in due.unwrap_or_default() {
+            let (seed, difficulty) = (self.dice.roll(), loot.difficulty as usize);
+            let roll = crate::loot_tags::LootTags::roll_each;
+            let items = roll(&loot.rolls, difficulty, seed, &self.content);
+            if items.is_empty() {
+                continue;
+            }
+            let ([x, y, z], owner) = (loot.at, loot.owner);
+            let at = Position::new(x, y + 0.5, z);
+            match self.drop_loot(world, crate::loot::LootDrop { owner, at, items }, now) {
+                Ok(dropped) => events.extend(dropped.events),
+                Err(error) => warn!(session = %owner, %error, "a wave's loot failed"),
+            }
+        }
+        events
+    }
+
+    /// The player of `session` uses its item `item`, a key, at `now` with its interaction
+    /// `counter` ([`crate::locks`]): whether a vault within reach takes it; troved cancels the use
+    /// when none does.
+    pub fn use_key(
+        &mut self,
+        session: SessionId,
+        item: EntityId,
+        counter: i64,
+        now: Instant,
+    ) -> bool {
+        let world = self.world_of(session);
+        let instance = world.and_then(|world| self.instances.get_mut(&world));
+        instance.is_some_and(|instance| instance.use_key(session, item, counter, now))
+    }
+
+    /// The client of `session` ended its interaction `counter` at `now` (`EndOrQueueInteraction`):
+    /// whether a vault's opening it began with it ends with nothing, its key kept ([`crate::locks`]).
+    pub fn end_key(&mut self, session: SessionId, counter: i64, now: Instant) -> bool {
+        let world = self.world_of(session);
+        let instance = world.and_then(|world| self.instances.get_mut(&world));
+        instance.is_some_and(|instance| instance.end_key(session, counter, now))
+    }
+
+    /// The vaults' openings due by `now` in `world` ([`crate::locks`]): for each member through,
+    /// its key's change, then its loot item's tags rolled with one roll of the registry's dice
+    /// ([`crate::loot_tags`]) and dropped for it where the vault stands, then its floor's souls.
+    fn open_vaults(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let (mut events, through) = instance.tick_locks(now);
+        for opened in through {
+            let crate::locks::Opened { session, at, .. } = opened;
+            let event = crate::WorldEvent::VaultOpened {
+                floor: opened.floor,
+                difficulty: opened.difficulty,
+                souls: opened.souls,
+                at,
+            };
+            let souls = Outgoing { to: session, event };
+            self.note_inventory(opened.account, &opened.taken, opened.quick_slots);
+            events.extend(self.gear_outcome(session, opened.taken, &[]));
+            let tags = self.content.prefabs.get(&opened.loot);
+            let tags = tags
+                .map(|prefab| prefab.tags.as_slice())
+                .unwrap_or_default();
+            let seed = self.dice.roll();
+            let tables = crate::loot_tags::LootTags::builtin();
+            let items = tables.roll(tags, opened.difficulty as usize, seed, &self.content);
+            let drop = crate::loot::LootDrop {
+                owner: session,
+                at: Position::new(at[0], at[1] + 0.5, at[2]),
+                items,
+            };
+            match self.drop_loot(world, drop, now) {
+                Ok(dropped) => events.extend(dropped.events),
+                Err(error) => warn!(session = %session, %error, "a vault's loot failed"),
+            }
+            events.push(souls);
+        }
+        events
+    }
+
     /// The next portals of the run's rooms cleared since the last call open
     /// ([`crate::dungeon_runs`]): each closed one goes from the store and its world, and the open
     /// one stands in its cell, the server's, shown to every player who holds its column. troved
@@ -2629,7 +2886,8 @@ impl Registry {
     /// `events.rs` gives the events and their order). A level up of a kill at the tick, an
     /// effect's, a bullet's or an explosion's, is restatted after them, as a strike's is
     /// (`Registry::restat_level_ups`); then the chests broken since the last drain drop their
-    /// loot, world by world (`Registry::drop_broken_chests`), and last the players' crafting
+    /// loot, world by world (`Registry::drop_broken_chests`), with a run's waves' loot and vaults'
+    /// openings ([`crate::skulls`], [`crate::locks`]), and last the players' crafting
     /// histories reset when due and their crafts make the items due ([`crate::crafting`]).
     pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         self.last_tick = Some(now);
@@ -2643,6 +2901,8 @@ impl Registry {
         let worlds: Vec<WorldId> = self.instances.keys().copied().collect();
         for world in worlds {
             events.extend(self.drop_broken_chests(world, now));
+            events.extend(self.drop_wave_loot(world, now));
+            events.extend(self.open_vaults(world, now));
         }
         events.extend(self.craft_resets(now));
         events.extend(self.craft_due(now));

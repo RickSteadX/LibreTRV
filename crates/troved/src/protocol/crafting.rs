@@ -1,6 +1,7 @@
 //! A player's craft on the wire: its own crafting component 0x7A and the crafting notice
 //! (crafting design sections 3.4 and 7; the `crate::world::host` encode table's `CraftStarted`
-//! and `Crafted` rows), and the answers to a recipe item learnt (section 5).
+//! and `Crafted` rows), the answers to a recipe item learnt (section 5), and a station's
+//! categories (f14, sent to all; [`station_spawn`]).
 //!
 //! The server writes these fields of 0x7A, each owner-only (FACT, components.md): f3 the recipe,
 //! f6 whether a craft runs, f7 the items after the one being made, f8 the items made, f13 the
@@ -19,7 +20,8 @@ use std::collections::BTreeMap;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage};
 
-use trove_entity::{Body, BuildError, Delta, Obj, Val};
+use trove_content::tables::Category;
+use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val};
 use trove_world::inventory::InventoryUpdate;
 use trove_world::{Crafting, History};
 
@@ -147,6 +149,36 @@ pub fn crafting_update(
     change: &CraftingChange,
 ) -> Result<RawMessage, BuildError> {
     inventory_update_then(entity, update, &crafting_delta(change)?)
+}
+
+/// A placed crafting station's spawn ([`super::placed_object_spawn`]) with 0x7A f14, the
+/// `categories` it lists, over its prefab's: the station window lists a station's live f14 (FACT,
+/// exe read 9, `FUN_14031c120`).
+///
+/// # Errors
+///
+/// [`BuildError`] when the body does not fit the client's class, a bug here.
+pub fn station_spawn(
+    entity: u64,
+    path: &str,
+    cell: [i32; 3],
+    rotation: u8,
+    categories: &[Category],
+) -> Result<RawMessage, BuildError> {
+    let category = |category: &Category| {
+        let recipes = category.recipes.iter().cloned().map(Val::Str).collect();
+        let name = Val::Str(category.name.clone());
+        let category = Obj::new().with(0, name).with(1, Val::List(recipes));
+        Val::Obj(category.with(2, Val::Bool(false)))
+    };
+    let mut crafting = Body::new(CRAFTING_COMPONENT)?;
+    crafting.set(14, Val::List(categories.iter().map(category).collect()))?;
+    let mut run = UpdateBuilder::new();
+    run.push(&crafting);
+    let more = run.bytes();
+    Ok(super::placed_object_spawn_with(
+        entity, path, cell, rotation, &more,
+    ))
 }
 
 /// `WORLD_LOC_NOTIFICATION {1: "$Crafting_Complete", 3: -65536}`, once per completed craft, just

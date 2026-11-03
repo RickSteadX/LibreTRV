@@ -14,7 +14,7 @@ use trove_admin::{
     GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType, GlyphAccountId,
     ITEM_SEARCH_MAX, InvalidValue, ItemQuery, ItemSearchKind, MASTERY_GRANT_MAX, MASTERY_LEVEL_MAX,
     MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PrefabPath, PuppetAction, StatGiven,
-    StyleName, WorldKind, WorldName, WorldRef, XP_GRANT_MAX, parse_rarity,
+    StyleName, TowerDifficulty, WorldKind, WorldName, WorldRef, XP_GRANT_MAX, parse_rarity,
 };
 
 /// The help's word on ITEM, for the top level and each command that takes an item.
@@ -940,6 +940,15 @@ pub enum ActionArg {
     },
     /// Remove the spawned mobs of its world, as `!despawn`.
     Despawn,
+    /// Bring a Shadow Tower floor's Titan beside it, as an admin's `!titan`.
+    Titan {
+        /// The floor, from 1.
+        #[arg(value_parser = clap::value_parser!(u8).range(1..))]
+        floor: u8,
+        /// normal, hard or ultra.
+        #[arg(default_value_t, value_parser = quiet::<TowerDifficulty>())]
+        difficulty: TowerDifficulty,
+    },
     /// Say a chat line to the real players it is shown to; on the say channel it shows over its
     /// head for those within 40 blocks.
     Say {
@@ -1049,6 +1058,7 @@ impl ActionArg {
             ActionArg::Follow { entity } => PuppetAction::Follow { entity },
             ActionArg::Spawn { mob, count } => PuppetAction::Spawn { mob, count },
             ActionArg::Despawn => PuppetAction::Despawn,
+            ActionArg::Titan { floor, difficulty } => PuppetAction::Titan { floor, difficulty },
             ActionArg::Say { text, world } => PuppetAction::Say {
                 text,
                 channel: if world {

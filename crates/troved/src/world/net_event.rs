@@ -204,6 +204,9 @@ pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
 /// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
 pub const CANCEL_FISHING: &str = "CancelFishing";
+/// A knockback, `(vec3f velocity)` added to the entity's, on the transform component (FACT,
+/// `FUN_1408f8d60`; OBSERVED, s8-mob-attacks section 4.1).
+pub const ADD_EXTERNAL_VELOCITY_LOCAL: &str = "AddExternalVelocityLocal";
 /// The authority's energy of a player, `(int energy)`, to its owner on the health component
 /// (FACT, the sender `FUN_1408c2030`; OBSERVED, docs/research/abilities-icemage.md section 3.4).
 pub const SET_COMBAT_ENERGY_LOCAL: &str = "SetCombatEnergyLocal";
@@ -246,6 +249,14 @@ pub const LOOT: &str = "Loot";
 /// The client's loot-all rarity, `(int rarity)`: `Loot (0)` takes gear only from it up, and the
 /// player's own section field 28 keeps it (FACT, `FUN_1408d0b30`).
 pub const SET_MIN_LOOT_ALL_RARITY: &str = "SetMinLootAllRarity";
+
+/// A quest's end, `(vec3f)` where its rewards are: the client plays the completion's sound and a
+/// particle there for its players inside the quest's region (FACT, QuestController client slots
+/// 21, 28 and 26, `FUN_1403c7180`; trove_world::skulls).
+pub const QUEST_REWARDS_GRANTED: &str = "QuestRewardsGranted";
+/// Its field 4: 96, the quest controller 0xC0 (OBSERVED, S1 and boom; the set gives the event no
+/// component, FACT).
+pub const QUEST_CONTROLLER_COMPONENT: u32 = 96;
 
 // ----- class levels and experience (trove_world::progress) -------------------------------------
 
@@ -638,6 +649,7 @@ mod tests {
             ),
             (SET_HIT_INVINCIBILITY, crate::protocol::HEALTH_COMPONENT_ID),
             (CANCEL_FISHING, crate::protocol::FISHING_COMPONENT_ID),
+            (ADD_EXTERNAL_VELOCITY_LOCAL, TRANSFORM_COMPONENT_ID),
             (
                 crate::world::shop::REQUEST_PRODUCT_LIST,
                 crate::protocol::STORE_COMPONENT_ID,

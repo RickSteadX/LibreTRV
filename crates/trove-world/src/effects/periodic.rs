@@ -11,21 +11,27 @@
 //! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section 6)
 //! fires at its add, or s2.f6 seconds later, then on the same rule. Each fire runs its prefab's
 //! finder about its holder anew ([`crate::ability_entities::finder`]), or without one takes the
-//! hostiles in its own shape s2.f2 at its holder's place, so it moves with a bullet (FACT
-//! `FUN_1405fc160`; none without a shape, ours), and its s1.f0 goes on each entity found, or with
+//! hostiles in its own shape s2.f2 at its holder's place, so it moves with a bullet, or at its
+//! s2.f0 bone as a mob holder plays (FACT `FUN_1405fc160`; none without a shape, ours; Shadow
+//! Titans step S2b), and its s1.f0 goes on each entity found, or with
 //! s2.f3 on its holder once, cast and mapped as its s1 says
 //! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11. By its
 //! own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED a
 //! melee boomerang's entry never stretched, why UNKNOWN). A refresh moves neither kind's fires.
+//!
+//! A block converter (0x1F4 as `TransformerPrefab`) acts at its add and each action f2 after,
+//! where its holder stands and as it faces, for the instance to put its cells
+//! ([`crate::converters`]; FACT `FUN_140623930`, `FUN_1406237b0`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::debug;
-use trove_content::tables::{EffectDetail, Periodic, Pulse};
+use trove_content::tables::{BlockTransformer, EffectDetail, Periodic, Pulse};
 
 use super::{Application, Ask, Refresh, Via};
 use crate::ability_entities::finder;
+use crate::converters::Conversion;
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
 
@@ -93,6 +99,10 @@ impl Sim {
                     landed.spawns.extend(out.spawns);
                     continue;
                 }
+                Some(EffectDetail::Convert(transformer)) => {
+                    self.convert(id, transformer, now);
+                    continue;
+                }
                 _ => continue,
             };
             effect.state.next_fire =
@@ -110,6 +120,25 @@ impl Sim {
             landed.spawns.extend(applied.spawns);
         }
         landed
+    }
+
+    /// The act at `now` of the held converter `id` (module docs): queued with its holder's place
+    /// and facing, its next a period on.
+    pub(super) fn convert(&mut self, id: EntityId, transformer: &BlockTransformer, now: Instant) {
+        let Some(effect) = self.effects.get_mut(id) else {
+            return;
+        };
+        let step = period(f64::from(transformer.period));
+        effect.state.next_fire = step.and_then(|step| now.checked_add(step));
+        let holder = effect.holder;
+        if let Some(at) = self.at(holder, now) {
+            let (transformer, yaw) = (transformer.clone(), self.yaw(holder).unwrap_or(0.0));
+            self.converting.push(Conversion {
+                transformer,
+                at,
+                yaw,
+            });
+        }
     }
 
     /// The fire at `now` of the held 0x108 `id` into `out`, its applies `depth` deep, its next one
@@ -134,10 +163,12 @@ impl Sim {
         };
         let found = match (&found.finder, pulse.shape) {
             (Some(finder), _) => finder::find(self, holder, finder, now),
-            (None, Some(shape)) => finder::hostile_in(self, holder, shape, now)
-                .iter()
-                .map(|target| target.entity)
-                .collect(),
+            (None, Some(shape)) => {
+                let bone = Some(&pulse.bone).filter(|bone| !bone.is_empty());
+                let at = bone.and_then(|bone| self.posed(holder, bone, now));
+                let found = finder::hostile_in(self, holder, at, shape, now);
+                found.iter().map(|target| target.entity).collect()
+            }
             (None, None) => {
                 debug!(prefab = %found.path, "a periodic spawner with no finder or shape finds none");
                 Vec::new()

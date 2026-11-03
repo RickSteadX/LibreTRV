@@ -55,7 +55,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use trove_codec::FoundOffsets;
 use trove_content::dungeon::{KitLimits, load_kits, load_lairs, load_rooted};
-use trove_content::tables::FloorSets;
+use trove_content::tables::{FloorSets, RecipeBook};
 use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
@@ -649,9 +649,14 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
 }
 
 /// Step 6 too: the Shadow Tower (`trove_world::tower`) of `kits`, the kits of `world.dungeons`,
-/// its lobby and Pinnacles read from that folder too, and the install's floor sets; `None`, with
-/// a warning, when any of it does not read, and without `world.dungeons`.
-pub fn load_tower(config: &Config, kits: Option<&Kits>) -> Option<Arc<Tower>> {
+/// its lobby and Pinnacles read from that folder too, the install's floor sets, and its key
+/// fragments those of the install's `recipes` ([`TowerData::with_recipes`]); `None`, with a
+/// warning, when any of it does not read, and without `world.dungeons`.
+pub fn load_tower(
+    config: &Config,
+    kits: Option<&Kits>,
+    recipes: &RecipeBook,
+) -> Option<Arc<Tower>> {
     let (folder, kits) = (config.world.dungeons.as_ref()?, kits?);
     let sets = Install::open(&config.install.path)
         .and_then(|install| FloorSets::load(&install))
@@ -661,7 +666,7 @@ pub fn load_tower(config: &Config, kits: Option<&Kits>) -> Option<Arc<Tower>> {
         load_rooted(&folder.join(&rooted.kit), &rooted.root, &limits).map_err(|e| e.to_string())
     };
     let tower = sets.and_then(|sets| {
-        let data = TowerData::builtin().clone();
+        let data = TowerData::builtin().clone().with_recipes(recipes);
         Tower::new(data, &sets, kits, read).map_err(|error| error.to_string())
     });
     match tower {
@@ -925,7 +930,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     }
     let decorations = load_decorations(config)?;
     let dungeons = load_dungeons(config)?;
-    let tower = load_tower(config, dungeons.as_ref());
+    let tower = load_tower(config, dungeons.as_ref(), &content.recipes);
     if let Some(decorations) = &decorations {
         info!(
             decorations = decorations.len(),
@@ -1418,11 +1423,10 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         .collect();
     let _ = writeln!(
         report,
-        "listen: AS {}; worlds on {} ports {}-{}; world assignment address {}",
+        "listen: AS {}; worlds on {}, a port each from {} up; world assignment address {}",
         as_addrs.join(", "),
         world_ips.join(", "),
         config.world.port_base,
-        u32::from(config.world.port_base) + u32::from(config.world.port_count) - 1,
         config.world.public_world_address
     );
     let cidrs: Vec<String> = config

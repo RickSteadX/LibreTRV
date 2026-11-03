@@ -465,6 +465,8 @@ pub struct Instance {
     edits: EditLayer,
     /// The cells the server changed, never saved ([`crate::traps`]).
     pub(crate) transient: crate::traps::Transient,
+    /// The converters' cells that go back, in the order they were put ([`crate::converters`]).
+    pub(crate) reverts: Vec<crate::converters::Revert>,
     /// The plots and the cornerstones standing on them.
     plots: Plots,
     /// Placed objects, by id, each with the entity id it is shown with once it was shown
@@ -489,6 +491,8 @@ pub struct Instance {
     spawner: crate::spawner::Spawner,
     /// When it last ticked: the time its leave's removals take; no wall clock on an event path.
     last_tick: Option<Instant>,
+    /// The world health bar's list as last told ([`WorldEvent::WorldHealthMobs`]).
+    world_health: Vec<EntityId>,
 }
 
 impl fmt::Debug for Instance {
@@ -630,6 +634,7 @@ impl Instance {
             areas,
             edits,
             transient: crate::traps::Transient::default(),
+            reverts: Vec::new(),
             plots,
             objects,
             object_cells,
@@ -641,6 +646,7 @@ impl Instance {
             explored: BTreeMap::new(),
             spawner,
             last_tick: None,
+            world_health: Vec::new(),
         })
     }
 
@@ -1218,6 +1224,7 @@ impl Instance {
         );
         let (account, at) = (player.account, player.position.to_array());
         self.sim.add_player(session, player, vitals);
+        self.rejoin_vaults(session);
         events.extend(self.explore(session, account, at, true));
         if arrival.columns && self.keeps_views() {
             let entry = self.entry_origins();
@@ -1982,10 +1989,10 @@ impl Instance {
             born.push(self.born(seed, position, home, yaw, now));
         }
         let told: Vec<SessionId> = self.sim.players.keys().copied().collect();
-        let events = born
-            .iter()
-            .flat_map(|view| self.to_all(&WorldEvent::MobSpawned(view.clone())))
+        let mut events: Vec<Outgoing> = (born.iter())
+            .flat_map(|view| self.birth_told(view, now))
             .collect();
+        events.extend(self.tell_world_health());
         debug!(world = %self.world.id, kind = %seed.kind, mobs = born.len(), "mobs spawned");
         Ok(MobsSpawned {
             world: self.world.id,
@@ -1994,28 +2001,31 @@ impl Instance {
             events,
         })
     }
+}
 
+impl Sim {
     /// A mob of `seed` born at `position` on its home block `home`, facing `yaw`: set on the ground
-    /// under its spot, out of any block it would stand in, with an entity id and the next one for
-    /// its ability, as the official server numbered them; kept, not yet shown.
+    /// under its spot, out of any block it would stand in, with an entity id, the next one for the
+    /// ability in its slot 0, as the official server numbered them, then one for each of its other
+    /// slots' abilities (as many as its prefab holds slots); kept, not yet shown.
     pub(crate) fn born(
         &mut self,
+        blocks: &Blocks,
         seed: &MobSeed,
         position: [f32; 3],
         mut home: [i32; 3],
         yaw: f32,
         now: Instant,
     ) -> MobView {
-        let entity = self.sim.ids.next();
-        let ability = self.sim.ids.next();
-        let mut slots: Vec<(u8, EntityId)> = Vec::new();
-        for mv in &seed.moves {
-            if mv.slot != 0 && !slots.iter().any(|(slot, _)| *slot == mv.slot) {
-                slots.push((mv.slot, self.sim.ids.next()));
-            }
-        }
-        slots.sort_unstable_by_key(|(slot, _)| *slot);
-        let position = settle(position, seed.bounds, &seed.ai, &self.blocks());
+        let entity = self.ids.next();
+        let ability = self.ids.next();
+        let abilities = seed.prefab.as_ref().map_or(0, |prefab| {
+            let held = prefab.brain_abilities().len();
+            held.min(prefab.slots.unwrap_or(held))
+        });
+        let slots = (1..abilities).filter_map(|slot| u8::try_from(slot).ok());
+        let slots = slots.map(|slot| (slot, self.ids.next())).collect();
+        let position = settle(position, seed.bounds, &seed.ai, blocks);
         #[allow(clippy::cast_possible_truncation)]
         {
             home[1] = position[1].floor() as i32;
@@ -2029,14 +2039,53 @@ impl Instance {
             yaw,
             max_health: seed.max_health,
             slots,
+            speed: seed.ai.speed,
+            tags: seed.tags.clone(),
+            name: seed.name.clone(),
+            owner: seed.owner,
         };
         let birth = crate::entities::Birth::Mob {
             seed,
             view: view.clone(),
             born: now,
         };
-        self.sim.ents.spawn(entity, birth);
+        self.ents.spawn(entity, birth);
         view
+    }
+
+    /// What every player present is told of the birth of `view`'s mob: its spawn, then what its
+    /// own effects and the `attached` cast by their caster did as they go on it ([`Sim::mob_born`]).
+    pub(crate) fn birth_told(
+        &mut self,
+        blocks: &Blocks,
+        view: &MobView,
+        attached: (&[String], EntityId),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let mut events = self.to_all(&WorldEvent::MobSpawned(view.clone()));
+        events.extend(self.mob_born(blocks, view.entity, attached, now));
+        events
+    }
+}
+
+impl Instance {
+    /// [`Sim::born`] over the world's blocks.
+    pub(crate) fn born(
+        &mut self,
+        seed: &MobSeed,
+        at: [f32; 3],
+        home: [i32; 3],
+        yaw: f32,
+        now: Instant,
+    ) -> MobView {
+        let (sim, blocks) = self.sim_and_blocks();
+        sim.born(&blocks, seed, at, home, yaw, now)
+    }
+
+    /// [`Sim::birth_told`] over the world's blocks, the mob's own effects alone.
+    pub(crate) fn birth_told(&mut self, view: &MobView, now: Instant) -> Vec<Outgoing> {
+        let (sim, blocks) = self.sim_and_blocks();
+        sim.birth_told(&blocks, view, (&[], view.entity), now)
     }
 
     // ----- dungeons (crate::dungeon_runs) -----
@@ -2175,7 +2224,8 @@ impl Instance {
             if cleared {
                 roster.enemies.clear();
             }
-            chest = Prop::ShadowChest;
+            let last = room.and_then(|room| pads.as_ref()?.cleared_by(room));
+            chest = last.map_or(Prop::ShadowChest, |_| Prop::Vault);
         }
         // Each with the kind of spot it stands at for its role.
         let mut wanted: Vec<(MobSeed, [i32; 3], Spot)> = Vec::new();
@@ -2253,6 +2303,7 @@ impl Instance {
                 boss,
                 mobs,
                 totems,
+                ended_quests: Vec::new(),
                 traps,
                 gates,
                 elites,
@@ -2268,11 +2319,11 @@ impl Instance {
         self.runs
             .activations
             .extend(born.iter().map(|view| (due, view.entity)));
-        born.iter()
-            .map(|view| WorldEvent::MobSpawned(view.clone()))
-            .chain(shown)
-            .flat_map(|event| self.to_all(&event))
-            .collect()
+        let mut events: Vec<Outgoing> = (born.iter())
+            .flat_map(|view| self.birth_told(view, now))
+            .collect();
+        events.extend(shown.iter().flat_map(|event| self.to_all(event)));
+        events
     }
 
     /// Where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]): for a
@@ -2510,10 +2561,9 @@ impl Instance {
         self.runs
             .activations
             .extend(born.iter().map(|view| (due, view.entity)));
-        events.extend(
-            born.iter()
-                .flat_map(|view| self.to_all(&WorldEvent::MobSpawned(view.clone()))),
-        );
+        for view in &born {
+            events.extend(self.birth_told(view, now));
+        }
         events
     }
 
@@ -2576,6 +2626,7 @@ impl Instance {
             position: place.at,
             health: ents.vitals.get(&id).map_or(0, Vitals::hits_left),
             quest: self.standing(id).map(|(_, totem)| totem.quest),
+            lock: self.lock_of(id),
         })
     }
 
@@ -2633,7 +2684,7 @@ impl Instance {
                 None => return Vec::new(),
             },
         };
-        let traps = run.traps.clone();
+        let (traps, room) = (run.traps.clone(), run.room);
         let mut props = vec![(run.chest, fell)];
         if roster.completions.is_empty() {
             props.push((Prop::Completion, [fell[0] + 3.0, fell[1], fell[2]]));
@@ -2651,6 +2702,9 @@ impl Instance {
                 partner: None,
             };
             self.spawn_prop(id, entry, at);
+            if prop == Prop::Vault {
+                self.lock_vault(id);
+            }
             debug!(world = %self.world.id, ?prop, ?at, "a dungeon's prop");
             let shown = self.prop_shown(id);
             events.extend(shown.iter().flat_map(|event| self.to_all(event)));
@@ -2661,12 +2715,16 @@ impl Instance {
             run.boss = None;
             debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon was cleared");
         }
+        // A run's last room, its Pinnacle: the floor is cleared (step T9).
+        if let Some((floor, difficulty)) = self.pads().and_then(|pads| pads.cleared_by(room?)) {
+            events.extend(self.to_all(&WorldEvent::FloorCleared { floor, difficulty }));
+        }
         events
     }
 
     /// Where the boss `boss` fell, once it died: `None` while it lives, and for one taken away by
     /// an admin.
-    fn boss_fell(&self, boss: Option<EntityId>, now: Instant) -> Option<[f32; 3]> {
+    pub(crate) fn boss_fell(&self, boss: Option<EntityId>, now: Instant) -> Option<[f32; 3]> {
         let boss = boss?;
         match self.sim.ents.brain.get(&boss) {
             Some(_) if !self.sim.ents.dead(boss) => None,
@@ -2679,7 +2737,8 @@ impl Instance {
         }
     }
 
-    /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props go.
+    /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props go, a vault's lock
+    /// with it.
     fn sleep(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.remove(&origin) else {
             return Vec::new();
@@ -2700,12 +2759,14 @@ impl Instance {
         }
         let props = self.props_by_run().into_iter();
         for (entity, _) in props.filter(|(_, prop)| prop.run == origin) {
+            self.runs.vaults.remove(&entity);
             if let Some(position) = self.sim.remove_prop(entity) {
                 gone.push(WorldEvent::PropRemoved { entity, position });
             }
         }
         let totems = run.totems.iter();
         let quests = totems.filter(|totem| crate::skulls::unlocked(&run.totems, totem));
+        let quests = quests.chain(&run.ended_quests);
         gone.extend(quests.map(|totem| WorldEvent::PropRemoved {
             entity: totem.quest,
             position: crate::dungeon_runs::stand(totem.at),
@@ -2721,11 +2782,12 @@ impl Instance {
         self.runs.cleared.contains(&origin)
     }
 
-    /// The props of the woken dungeons, for a player who comes later.
+    /// The props of the woken dungeons and their ended quests, for a player who comes later.
     fn show_props(&self, session: SessionId) -> Vec<Outgoing> {
         let props = self.props_by_run().into_iter();
         let mut shown: Vec<Outgoing> = props
             .flat_map(|(id, _)| self.shown_with_quest(id))
+            .chain(self.ended_quests_shown())
             .map(|event| Outgoing::new(session, event))
             .collect();
         if !self.runs.cleared.is_empty() {
@@ -2814,7 +2876,9 @@ impl Instance {
                     });
                 }
             }
-            if let Some(vitals) = ents.vitals.get(&entity).filter(|v| v.now() < v.max) {
+            // Its health where it is not its spawn's: hurt, or born with its own effects' most.
+            let spawned = mind.view.max_health;
+            if let Some(vitals) = ents.vitals.get(&entity).filter(|v| v.now() != spawned) {
                 show(WorldEvent::MobHealth {
                     mob: entity,
                     health: vitals.now(),
@@ -2822,7 +2886,36 @@ impl Instance {
             }
         }
         events.extend(self.show_props(session));
+        let listed = self.world_health_mobs();
+        if !listed.is_empty() {
+            events.push(Outgoing::new(
+                session,
+                WorldEvent::WorldHealthMobs { mobs: listed },
+            ));
+        }
         events
+    }
+
+    /// The live mobs, the dead ones not yet gone among them, whose prefabs are `WorldHealth`, in
+    /// spawn order: the world health bar's list.
+    fn world_health_mobs(&self) -> Vec<EntityId> {
+        let brain = self.sim.ents.brain.iter();
+        brain
+            .filter(|(_, mind)| mind.world_health)
+            .map(|(&mob, _)| mob)
+            .collect()
+    }
+
+    /// [`WorldEvent::WorldHealthMobs`] to every player present when the list changed since it was
+    /// last told: a birth adds a `WorldHealth` mob, its removal takes it out (ours: the whole
+    /// list each time).
+    fn tell_world_health(&mut self) -> Vec<Outgoing> {
+        let mobs = self.world_health_mobs();
+        if mobs == self.world_health {
+            return Vec::new();
+        }
+        self.world_health.clone_from(&mobs);
+        self.to_all(&WorldEvent::WorldHealthMobs { mobs })
     }
 
     /// Takes every spawned mob away, the dead ones not yet gone among them, and tells every player
@@ -2845,6 +2938,7 @@ impl Instance {
                 .iter()
                 .map(move |event| Outgoing::new(to, event.clone()))
         }));
+        events.extend(self.tell_world_health());
         debug!(world = %self.world.id, mobs = ids.len(), "mobs despawned");
         (ids.len(), events)
     }
@@ -2879,12 +2973,13 @@ impl Instance {
             .get(&session)
             .ok_or(WorldError::UnknownSession(session))?;
         let (attacker_entity, at) = (attacker.entity, attacker.position.to_array());
-        let attacker_stats = CombatStats::of(&attacker.stats);
         let attacker_class = attacker.class;
         if attacker.death.is_some() {
             debug!(session = %session, "a strike of a dead player; ignored");
             return Ok(StrikeOutcome::default());
         }
+        let bonus = self.sim.class_bonus(attacker_class);
+        let attacker_stats = CombatStats::of(&attacker.stats).dealing(bonus);
         // The live mobs and where they stand, in id order.
         let ents = &self.sim.ents;
         let mobs: Vec<(EntityId, [f32; 3])> = ents
@@ -3059,6 +3154,7 @@ impl Instance {
         events.extend(sim.flights(&blocks, now));
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).
         self.runs.fallen.extend(fallen);
+        events.extend(self.tick_converters(now));
         events.extend(self.tick_touches(now));
         events.extend(self.tick_vanishing(now));
         events.extend(self.regenerate(now));
@@ -3074,6 +3170,12 @@ impl Instance {
         events.extend(sim.follow_allies(&blocks, now));
         // docs/abilities-plan.md step 3: after the hits, so that a death ends its interaction.
         events.extend(self.tick_abilities(now));
+        // The mobs zone spawns bore activate as a dungeon's do.
+        let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
+        let born = std::mem::take(&mut self.sim.zone_born).into_iter();
+        self.runs.activations.extend(born.map(|mob| (due, mob)));
+        // The births and removals of the dungeons, the spawner and the deaths due.
+        events.extend(self.tell_world_health());
         events
     }
 
@@ -3177,6 +3279,14 @@ impl Sim {
             .filter(|player| player.in_play())
             .map(|player| (player.entity, player.position.to_array()))
             .collect();
+        // Those that stand: slower than the allies' `speed_step` on the ground plane.
+        let step = self.content.data.tuning().allies.speed_step;
+        let standing: BTreeSet<EntityId> = self
+            .players
+            .values()
+            .filter(|player| player.velocity[0].hypot(player.velocity[2]) <= step)
+            .map(|player| player.entity)
+            .collect();
         let sessions: Vec<SessionId> = self.players.keys().copied().collect();
         // The mobs that chase each player at the tick's start, in spawn order, which is the order
         // of their entity ids: each gets its place around the player (crate::mobs::surround_offset).
@@ -3184,6 +3294,48 @@ impl Sim {
         for (&id, mind) in &self.ents.brain {
             if let Some(target) = mind.ai.target() {
                 chasers.entry(target).or_default().push(id);
+            }
+        }
+        // Each mob of phases moves on first (crate::mobs::BossWay), so that its sequences'
+        // conditions, below, see its phase.
+        let ways: Vec<(EntityId, Vec<bool>)> = self
+            .ents
+            .brain
+            .iter()
+            .filter_map(|(&id, mind)| {
+                let ways = mind.ai.phase_ways()?.iter();
+                let holds = ways.map(|way| {
+                    (way.condition.as_ref()).is_some_and(|condition| self.meets(id, condition))
+                });
+                Some((id, holds.collect()))
+            })
+            .collect();
+        for (id, holds) in ways {
+            if let Some(mind) = self.ents.brain.get_mut(&id)
+                && let Some(phase) = mind.ai.step_phase(now, &holds)
+            {
+                debug!(kind = %mind.view.kind, phase, "a mob's phase");
+            }
+        }
+        // Which of its sequences' conditions hold, for each mob that draws them (`Sim::meets`),
+        // and where their gates stand (`Sim::gate_anchors`).
+        let holds: Vec<(EntityId, Vec<bool>, _)> = self
+            .ents
+            .brain
+            .iter()
+            .filter_map(|(&id, mind)| {
+                let sequences = &mind.ai.plan()?.sequences;
+                let holds = sequences.iter().map(|sequence| {
+                    let condition = sequence.condition.as_ref();
+                    condition.is_none_or(|condition| self.meets(id, condition))
+                });
+                Some((id, holds.collect(), self.gate_anchors(id, now)))
+            })
+            .collect();
+        for (id, holds, gates) in holds {
+            if let Some(mind) = self.ents.brain.get_mut(&id) {
+                mind.ai.hold(holds);
+                mind.ai.gates(gates);
             }
         }
         let mut told = Vec::new();
@@ -3197,7 +3349,18 @@ impl Sim {
                 crate::mobs::surround_offset(index, together.len(), surround)
             });
             mind.ai.surround(place);
+            let stands = mind
+                .ai
+                .target()
+                .is_some_and(|target| standing.contains(&target));
+            mind.ai.target_stands(stands);
             for act in mind.ai.think(now, &players, blocks) {
+                // A `meleeBoss`'s today's move turns and paces as its state plays.
+                if let Act::Swing { slot, .. } = act
+                    && mind.ai.plan().is_some()
+                {
+                    mind.play_use(usize::from(slot), now, &self.content.prefabs, false);
+                }
                 let mut event = match act {
                     Act::Hit { target, power } => {
                         hits.push((entity, target, power));
@@ -3268,6 +3431,14 @@ impl Sim {
                         target,
                         slot,
                     },
+                    Act::Use { target, slot } => {
+                        mind.begin_use(usize::from(slot), now, &self.content.prefabs);
+                        WorldEvent::MobAttack {
+                            mob: entity,
+                            target,
+                            slot,
+                        }
+                    }
                     Act::Home => {
                         let vitals = self.ents.vitals.get_mut(&entity);
                         let Some(health) = vitals.and_then(Vitals::heal) else {
@@ -3296,8 +3467,21 @@ impl Sim {
                 .collect()
         };
         let mut events = fan_out(&told);
+        // What their states reached since (crate::mobs's `played`).
+        events.extend(self.play_mobs(blocks, now));
         for shot in shots {
             events.extend(self.mob_shot(blocks, shot, now));
+        }
+        // The live mobs' uses under way on the engine (`crate::ability_entities`).
+        let using: Vec<EntityId> = self
+            .ents
+            .brain
+            .iter()
+            .filter(|(_, mind)| mind.uses.busy() && !mind.ai.dead())
+            .map(|(&id, _)| id)
+            .collect();
+        for mob in using {
+            events.extend(self.swing_on(blocks, mob, now));
         }
         let mut removed = Vec::new();
         let mut fallen = Vec::new();
@@ -3340,8 +3524,8 @@ impl Sim {
             .ents
             .brain
             .get(&mob)
-            .zip(self.ents.stats.get(&mob))
-            .map(|(mind, &stats)| (mind.ai.position(now), stats, mind.swing));
+            .zip(self.combat_stats(mob))
+            .map(|(mind, stats)| (mind.ai.position(now), stats, mind.swing));
         let Some((from, mob_stats, mut swing)) = attacker else {
             return Vec::new();
         };

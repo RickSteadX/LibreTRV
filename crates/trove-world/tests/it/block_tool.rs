@@ -318,7 +318,6 @@ fn blast_harness() -> Harness {
         prefabs: vec![blast.path.clone()],
         stats: Vec::new(),
         field_14: Vec::new(),
-        field_18: Vec::new(),
         flags: [true, true, false, false, false, false],
         ..SpawnPrefabs::default()
     };

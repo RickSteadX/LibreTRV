@@ -18,8 +18,8 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
-//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names | `EndInteraction ()`, but for an engine-run counter |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's goes to the world host, which ends the vault's opening it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`) | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
@@ -57,7 +57,7 @@ use trove_content::tables::{
 use trove_store::WorldKind;
 use trove_world::abilities::{AbilityInput, engine_begins};
 use trove_world::ability_entities::ShotHit;
-use trove_world::{ObjectCatalog, SessionId};
+use trove_world::{ObjectCatalog, SessionId, WorldContent};
 
 use super::Instance;
 use super::build::{self, BuildRequest};
@@ -595,10 +595,13 @@ pub(super) struct Answer {
     /// What the player rides after a change, for the world host ([`Actions::carry_out`]); the
     /// conveyance's updates ([`Actions::ride_on`]) are then the last of `own` and `others`.
     pub(super) riding: Option<Riding>,
-    /// An interaction with a world entity (its subject and counter), for the world host to let
-    /// stand when the entity is a chest and to cancel otherwise
+    /// An interaction with a world entity or a key (its subject and counter), for the world host
+    /// to let stand when the entity is a chest or a vault takes the key, and to cancel otherwise
     /// ([`super::host::WorldHost::world_interaction`]).
     pub(super) interactive: Option<(i64, i64)>,
+    /// The end of a key's use (its counter), for the world host to end the vault's opening it
+    /// began ([`super::host::WorldHost::end_key`]).
+    pub(super) key_end: Option<i64>,
     /// A held basic attack began (its counter and ability): the game connection asks the world
     /// host how its swings fall ([`Actions::set_plan`]).
     pub(super) swing_begin: Option<(i64, Bytes)>,
@@ -637,6 +640,7 @@ impl Answer {
         self.weapon_hidden = other.weapon_hidden.or(self.weapon_hidden);
         self.riding = other.riding.or(self.riding);
         self.interactive = other.interactive.or(self.interactive);
+        self.key_end = other.key_end.or(self.key_end);
         self.swing_begin = other.swing_begin.or(self.swing_begin.take());
         self.picker_begin = other.picker_begin.or(self.picker_begin.take());
         self.inputs.extend(other.inputs);
@@ -664,6 +668,8 @@ pub(super) struct Context<'a> {
     pub(super) now: Instant,
     /// The held items that place objects (`trove_world::WorldContent::objects`).
     pub(super) objects: &'a ObjectCatalog,
+    /// The items a vault's lock takes (`trove_world::WorldContent::vault_keys`).
+    pub(super) keys: &'a [String],
     /// The abilities the engine runs.
     pub(super) engine: &'a EngineAbilities,
     /// The event's field 4, the component that handles it: an item RPC's container (s7-net-events
@@ -674,7 +680,7 @@ pub(super) struct Context<'a> {
 impl<'a> Context<'a> {
     pub(super) fn new(
         instance: &'a Instance,
-        objects: &'a ObjectCatalog,
+        content: &'a WorldContent,
         engine: &'a EngineAbilities,
         entity: u64,
         now: Instant,
@@ -690,7 +696,8 @@ impl<'a> Context<'a> {
             clock: &instance.clock,
             home,
             now,
-            objects,
+            objects: &content.objects,
+            keys: &content.vault_keys,
             engine,
             component: None,
         }
@@ -1035,6 +1042,8 @@ enum Held {
     /// A picker's use, as [`Held::Engine`], whose RPCs name the item it plays: the world host
     /// checks them against the pick.
     Picked,
+    /// A key's use, which a vault near may take: its end is the world host's.
+    Key,
 }
 
 impl Actions {
@@ -1393,6 +1402,16 @@ impl Actions {
                 None => Due::Recall { counter },
             };
             self.schedule(context.now + HOMEWORLD_CHANNEL, due)
+        } else if std::str::from_utf8(path).is_ok_and(|item| {
+            context
+                .keys
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case(item))
+        }) {
+            // A key, which a vault near may take (trove_world::locks); the subject is the key.
+            self.hold(counter, Held::Key);
+            answer.interactive = Some((subject, counter));
+            true
         } else if path.len() <= MAX_PATH
             && std::str::from_utf8(path).is_ok_and(|item| context.objects.item(item).is_some())
         {
@@ -1508,8 +1527,8 @@ impl Actions {
 
     /// `EndOrQueueInteraction (i64 counter, string path)`: a teleport waiting for the end of the
     /// channel `counter` names is called off, the swings of the basic attack it names stop after
-    /// [`SWING_GRACE`], and the others see the interaction end. The end of an interaction the
-    /// engine runs goes to the inbox alone.
+    /// [`SWING_GRACE`], a key's use it names goes to the world host, and the others see the
+    /// interaction end. The end of an interaction the engine runs goes to the inbox alone.
     fn end_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let counter = params.first()?.as_i64()?;
         if self.engine_runs(counter) {
@@ -1533,10 +1552,12 @@ impl Actions {
             )
         });
         self.release_swings(context.now, counter);
-        Some(Answer::for_others(
+        let mut answer = Answer::for_others(
             vec![protocol::end_interaction(context.entity)],
             Delivery::Lossy,
-        ))
+        );
+        answer.key_end = (self.held(Some(counter)) == Some(&Held::Key)).then_some(counter);
+        Some(answer)
     }
 
     /// The interaction `counter` ended at `now`: its swings stop as [`Swings`] says.
@@ -2009,8 +2030,8 @@ impl Actions {
 
     /// Carries out `answer`, to an event of `session`'s player arrived at `at`: asks the world
     /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the draws and inputs
-    /// in its `inbox` and posts the relays, strikes, builds, respawn, world interaction, weapon's
-    /// hide mask, after the ride's change of the bar. The player's own frames come back.
+    /// in its `inbox` and posts the relays, strikes, builds, respawn, world interaction, key's end,
+    /// weapon's hide mask, after the ride's change of the bar. The player's own frames come back.
     pub(super) async fn carry_out(
         &mut self,
         shared: &Shared,
@@ -2029,6 +2050,7 @@ impl Actions {
             weapon_hidden,
             riding,
             interactive,
+            key_end,
             swing_begin,
             picker_begin,
             inputs,
@@ -2089,6 +2111,9 @@ impl Actions {
         }
         if let Some(interaction) = interactive {
             self.post_interactive(shared, session, interaction);
+        }
+        if let Some(counter) = key_end {
+            self.post_key_end(shared, session, counter);
         }
         if let Some(mask) = weapon_hidden {
             self.post_weapon_hidden(shared, session, mask);
@@ -2232,6 +2257,22 @@ impl Actions {
         });
         if !posted {
             trace!("the world host is gone; an interaction dropped");
+        }
+    }
+
+    /// Hands the end of a key's use to the world host ([`super::host::WorldHost::end_key`]), under
+    /// the same bound as the relays.
+    pub(super) fn post_key_end(&mut self, shared: &Shared, session: SessionId, counter: i64) {
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.dropped_relays += 1;
+            return;
+        };
+        let posted = shared.store.post_world(move |_, world| {
+            let _slot = slot;
+            world.end_key(session, counter);
+        });
+        if !posted {
+            trace!("the world host is gone; a key's end dropped");
         }
     }
 
@@ -2634,12 +2675,16 @@ mod tests {
     /// The one ability of the fixture's that the engine runs.
     const ENGINE_ABILITY: &str = "abilities/test/engine_shards";
 
+    /// The one key of the fixture's that a vault's lock takes.
+    const KEY_ITEM: &str = "item/key/zq_key";
+
     /// One connection's actions in the hub, with its world's clock and a clock of its own.
     struct Fixture {
         actions: Actions,
         clock: WorldClock,
         now: Instant,
         objects: ObjectCatalog,
+        keys: Vec<String>,
         engine: EngineAbilities,
     }
 
@@ -2653,6 +2698,7 @@ mod tests {
                     STATION_ITEM.to_owned(),
                     format!("{STATION_ITEM}_interactive"),
                 )]),
+                keys: vec![KEY_ITEM.to_owned()],
                 engine: EngineAbilities::from_paths([(ENGINE_ABILITY, ShotHit::Full)])
                     .with_conveyances(["collections/mount/x", "collections/wings/x"]),
             }
@@ -2671,6 +2717,7 @@ mod tests {
                 home,
                 now: self.now,
                 objects: &self.objects,
+                keys: &self.keys,
                 engine: &self.engine,
                 component: None,
             };
@@ -2689,6 +2736,7 @@ mod tests {
                 home: Some(HOME),
                 now: self.now,
                 objects: &self.objects,
+                keys: &self.keys,
                 engine: &self.engine,
                 component: None,
             };
@@ -3037,6 +3085,14 @@ mod tests {
             end.others,
             [(vec![protocol::end_interaction(ENTITY)], Delivery::Lossy)]
         );
+        assert_eq!(end.key_end, None);
+        // A key a vault's lock takes goes to the world host, with no cancel, and so does its end.
+        let key = f.on(begin, &interaction(600, 4, KEY_ITEM)).unwrap();
+        assert!(key.own.is_empty());
+        assert_eq!(key.interactive, Some((600, 4)));
+        let end = net_event::END_OR_QUEUE_INTERACTION;
+        let ended = f.on(end, &[Param::Int64(4), text(KEY_ITEM)]).unwrap();
+        assert_eq!(ended.key_end, Some(4));
 
         // A mount: no cancel, its CooldownComplete 0.6 s later.
         let mut f = Fixture::new();
@@ -3346,7 +3402,8 @@ mod tests {
         let cooldown = strike.and_then(|strike| Some(strike.swing.as_ref()?.cooldown));
         assert_eq!(cooldown, Some(3.5));
         // A bawk chicken's swing, by its animation (Boomeranger step A11).
-        let swings = trove_content::tables::CreatureSwings::load(&install, &abilities, &prefabs);
+        let swings =
+            trove_content::tables::CreatureSwings::load(&install, &abilities, &prefabs, &[]);
         let peck = revamp("bawk_bomb_effect_minion_attack_bow");
         let swing = swings.get(&revamp("bawk_bomb_effect_minion_bow"), &peck);
         let swing = swing.expect("read");

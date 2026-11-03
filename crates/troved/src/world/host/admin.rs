@@ -45,6 +45,7 @@ use trove_world::cornerstone_file::LotBuild;
 use trove_world::data::MobId;
 use trove_world::inventory::{ContainerKind, Inventory};
 use trove_world::pads::Pads;
+use trove_world::tower::Difficulty;
 use trove_world::worlds::{TierRefusal, ZoneLevel};
 use trove_world::{
     Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
@@ -79,6 +80,8 @@ pub(crate) enum ObjectRefusal {
     Full { held: usize },
     #[error("{mob} cannot be born from its prefab")]
     Unspawnable { mob: String },
+    #[error("floor {floor}'s Titan cannot be born: the floor sets or its prefab are missing")]
+    NoTitan { floor: usize },
 }
 
 /// Why `!pvp` or `!protection` did not answer or switch.
@@ -343,13 +346,62 @@ impl WorldHost {
             .and_then(trove_world::Instance::adventure_ground)
             .map(|ground| ground.world().tier.get());
         let content = self.registry.content();
-        let seed = match (level, content.mob_kinds.get(&id)) {
-            (Some(level), _) => content.mob_seed(id, level, trove_world::mobs::MobRank::Normal),
-            (None, Some(kind)) => {
+        // A floor's Titan is born as `!titan` bears it, at Normal.
+        let floors = &trove_world::tower::TowerData::builtin().floors;
+        let titan = floors
+            .iter()
+            .position(|row| data.by_prefab(&row.titan) == Some(id))
+            .and_then(|floor| content.titan_seed(floor + 1, Difficulty::Normal));
+        let seed = match (titan, level, content.mob_kinds.get(&id)) {
+            (Some((_, titan)), _, _) => titan,
+            (None, Some(level), _) => {
+                content.mob_seed(id, level, trove_world::mobs::MobRank::Normal)
+            }
+            (None, None, Some(kind)) => {
                 MobSeed::new(&mob.name, &content.data, f64::from(mob.health)).with_kind(kind)
             }
-            (None, None) => MobSeed::new(&mob.name, &content.data, f64::from(mob.health)),
+            (None, None, None) => MobSeed::new(&mob.name, &content.data, f64::from(mob.health)),
         };
+        self.spawn_seeded(session, seed, count)
+    }
+
+    /// `!titan`: the Titan of the Shadow Tower's floor `floor` at `difficulty` beside `account`'s
+    /// player, as trove-world seeds it ([`trove_world::WorldContent::titan_seed`]: a boss at its
+    /// floor set's level) at `health` percent of its most, and brings it into being
+    /// ([`Registry::spawn_mobs`], one), born as [`WorldHost::spawn_objects`]'s are.
+    pub(crate) fn spawn_titan(
+        &mut self,
+        account: AccountId,
+        floor: usize,
+        difficulty: Difficulty,
+        health: u8,
+    ) -> Result<ObjectsSpawned, ObjectRefusal> {
+        let session = self
+            .locate(account)
+            .and_then(|_| self.session_of_account(account))
+            .ok_or(ObjectRefusal::NotInWorld)?;
+        let content = self.registry.content();
+        let mobs = self.mobs.as_deref();
+        let Some((_, mut seed)) = content
+            .titan_seed(floor, difficulty)
+            .filter(|(id, _)| mobs.is_some_and(|mobs| mobs.prefab(*id).is_ok()))
+        else {
+            return Err(ObjectRefusal::NoTitan { floor });
+        };
+        if health < 100 {
+            seed.health = Some(seed.max_health * f64::from(health) / 100.0);
+        }
+        self.spawn_seeded(session, seed, 1)
+    }
+
+    /// `count` mobs of `seed` beside the player of `session` ([`Registry::spawn_mobs`]), its
+    /// players told.
+    fn spawn_seeded(
+        &mut self,
+        session: SessionId,
+        seed: MobSeed,
+        count: usize,
+    ) -> Result<ObjectsSpawned, ObjectRefusal> {
         let spawned = self
             .registry
             .spawn_mobs(session, seed, count, Instant::now())
@@ -620,15 +672,18 @@ impl WorldHost {
         self.registry.tier_admission(session, tier)
     }
 
-    /// A world change's first visit to `tier`: the adventure world the store holds for the tier,
-    /// else one made now from its recipe ([`trove_world::Registry::tier_world`], audited with the
+    /// A world change's visit to `tier` when troved serves no live world of it: the newest the
+    /// store holds for the tier unless it has expired at the Unix second `now`, else one made now
+    /// from its recipe and `seed` ([`trove_world::Registry::tier_world`], audited with the
     /// server), loaded with its entry's columns encoded.
     pub(crate) fn serve_tier_world(
         &mut self,
         store: &mut Store,
         tier: ZoneLevel,
+        now: i64,
+        seed: u32,
     ) -> Result<HostedWorld, WorldError> {
-        let id = self.registry.tier_world(store, tier)?;
+        let id = self.registry.tier_world(store, tier, now, seed)?;
         let world = store
             .worlds()
             .get(id)?
@@ -666,6 +721,38 @@ impl WorldHost {
     pub(crate) fn serve_lobby(&mut self, store: &mut Store) -> Result<HostedWorld, WorldError> {
         let id = self.registry.lobby_world(store)?;
         self.hosted(store, id)
+    }
+
+    /// A new hub when the hub has expired at the Unix second `now`
+    /// ([`trove_world::Registry::renew_hub`]), loaded, as troved serves it; `None` when the hub is
+    /// live.
+    pub(crate) fn serve_new_hub(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+    ) -> Result<Option<HostedWorld>, WorldError> {
+        match self.registry.renew_hub(store, now)? {
+            Some(id) => self.hosted(store, id).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// How long a hub or an adventure world lives (`world.lifetime`;
+    /// [`trove_world::RegistryOptions::world_lifetime`]). At startup, after
+    /// [`WorldHost::start`], a hub that has expired is made anew ([`WorldHost::serve_new_hub`]) and
+    /// the expired worlds are ended ([`WorldHost::end_expired_worlds`]): no player is in them yet.
+    pub(crate) fn set_world_lifetime(&mut self, lifetime: Option<std::time::Duration>) {
+        self.registry.set_world_lifetime(lifetime);
+    }
+
+    /// The hubs and adventure worlds that have expired at the Unix second `now` and have no
+    /// player, ended ([`trove_world::Registry::end_expired_worlds`]).
+    pub(crate) fn end_expired_worlds(&mut self, store: &mut Store, now: i64) -> Vec<WorldId> {
+        let ended = self.registry.end_expired_worlds(store, now);
+        for world in &ended {
+            self.clocks.remove(world);
+        }
+        ended
     }
 
     /// The loaded world `id`, its entry's columns encoded, as troved serves it.

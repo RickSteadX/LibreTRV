@@ -51,7 +51,7 @@ use trove_content::tables::{BlockAttack, DamageParameters, MeleeShape, Prefab, P
 
 use crate::block_kinds::PLANT_HARDNESS;
 use crate::effects::Via;
-use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Sim;
 use crate::motion::Blocks;
@@ -386,10 +386,25 @@ impl Sim {
         let Some((session, player)) = self.player_of(root) else {
             return Vec::new();
         };
-        let hitter = player.entity;
+        let hitter = (player.entity, Some(session));
+        let damage = attack.hit(f64::from(player.stats.value(MINING_STAT)));
+        self.wear_by(blocks, hitter, pos, (attack, damage), now)
+    }
+
+    /// One hit of `attack`, `damage` with its hitter's part, at `now` on the block at `pos` by
+    /// `hitter`, of the player of `session` if any ([`Sim::wear_cell`]): told to every player
+    /// present, its wearing out to that player alone.
+    pub(super) fn wear_by(
+        &mut self,
+        blocks: &Blocks<'_>,
+        (hitter, session): (EntityId, Option<SessionId>),
+        pos: BlockPos,
+        (attack, damage): (BlockAttack, u32),
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let tool = BlockTool {
             power: attack.power,
-            damage: attack.hit(f64::from(player.stats.value(MINING_STAT))),
+            damage,
             damage_type: attack.damage_type,
         };
         // Not modelled: the type's +0xD0 damage gate.
@@ -400,7 +415,7 @@ impl Sim {
             return Vec::new();
         };
         let mut events = self.to_all(&damaged);
-        if worn {
+        if let Some(session) = session.filter(|_| worn) {
             let worn_out = WorldEvent::BlockWornOut { pos, tool };
             events.push(Outgoing::new(session, worn_out));
         }

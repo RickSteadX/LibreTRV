@@ -569,7 +569,7 @@ pub struct MobList {
     pub spawn_max: u32,
 }
 
-/// Result of `mob.spawn`.
+/// Result of `mob.spawn` and `mob.titan`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MobSpawnReport {
     /// The account the mobs stand beside.

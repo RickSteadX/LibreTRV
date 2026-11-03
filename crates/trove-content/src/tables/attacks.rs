@@ -18,8 +18,8 @@
 //! critical hit's multiplier (field 25) and chance bonus (field 28). The knight's basic attack has
 //! field 32 150, field 12 4.55 and field 11 0 (physical); the ice mage's shards field 32 350,
 //! field 12 2.25 and field 11 1 (spell) (FACT, the install). For the ability engine
-//! (docs/abilities-plan.md step 1) it also reads the power, the knockback's fields, the hit form's
-//! f21, the shield pass f24, the block damage and the stability share, which nothing uses yet;
+//! (docs/abilities-plan.md step 1) it also reads the power, the knockback's fields (a mob's hits
+//! use them), the hit form's f21, the shield pass f24, the block damage and the stability share;
 //! [`DamageParameters`] holds it with the object's two effect prefabs, f16 and f20. A heal's
 //! object is [`HealingParameters`].
 //!
@@ -155,18 +155,16 @@ pub struct DamageInfo {
     /// Field 2: the power; a block harder than it takes no damage ([`BlockAttack::power`], FACT
     /// `FUN_140765c00`); `None` when left out, a hit of no block attack.
     pub power: Option<i64>,
-    /// Field 9: the knockback's strength (INFERRED from its place beside f10 and f14; FACT, the
-    /// install, docs/research/abilities-icemage.md section 2.1: 0.5 on the ice mage's basic
-    /// bullet, 2 on its icicle's explosion). How the exe uses it is UNKNOWN (`FUN_1408c0d70` not
-    /// read). Not used yet.
+    /// Field 9: the multiplier on the knockback's base, f10 (FACT, the editor texts of
+    /// `FUN_140932140`; the push `FUN_1408c0d70` reads it; 0.5 on the ice mage's basic bullet).
     pub knockback: f32,
-    /// Field 10: the knockback's second factor (INFERRED, as [`DamageInfo::knockback`]; FACT, the
-    /// install: 1 on the ice mage's basic bullet and its icicle's explosion). Not used yet.
+    /// Field 10: the knockback's base strength (FACT, as [`DamageInfo::knockback`]).
     pub knockback_factor: f32,
-    /// Field 14: the knockback's least strength (INFERRED, as [`DamageInfo::knockback`]; FACT, the
-    /// install: 0.1 on the ice mage's basic bullet and both its explosions, 0 on `iceshards_bullet`,
-    /// the note's section 3.8). The formula is UNKNOWN (`FUN_1408c0d70` not read). Not used yet.
+    /// Field 14: the knockback's least strength, whatever the target's stability (FACT, as
+    /// [`DamageInfo::knockback`]).
     pub knockback_min: f32,
+    /// Field 23: the knockback's base knock-up (FACT, as [`DamageInfo::knockback`]).
+    pub knockup: f32,
     /// Field 21: whether the hit names its attacker in the record's `+0x38`, which decides between
     /// the hit forms `(0, P, P, 0)` and `(0, P, 0, 1)` (FACT, the note's section 3.8: the 0x138
     /// path sets it to "the attacker is the holder"). Not used yet.
@@ -175,12 +173,12 @@ pub struct DamageInfo {
     /// section 4.4: a 0x106 shield intercepts only hits with it false). Not used yet.
     pub passes_shields: bool,
     /// Field 27: the damage a hit must reach for its knockback to apply (FACT, `FUN_1408bfb90`,
-    /// the note's section 3.8). Not used yet.
+    /// the note's section 3.8).
     pub knockback_from: i64,
     /// Field 31: what one hit does to a block ([`BlockAttack::damage`]).
     pub block_damage: i64,
-    /// Field 33: the share of the target's stability the knockback ignores (INFERRED from its
-    /// name in the note's section 2.1: 0.35 on the ice mage's icicle explosion). Not used yet.
+    /// Field 33: the share of the target's stability the knockback ignores (FACT, its editor
+    /// text), which no hit is given: `FUN_140765e60` never reads it (FACT). Not used.
     pub stability_ignored: f32,
 }
 
@@ -203,6 +201,7 @@ impl DamageInfo {
         knockback: 1.0,
         knockback_factor: 0.0,
         knockback_min: 0.0,
+        knockup: 0.0,
         names_attacker: true,
         passes_shields: false,
         knockback_from: 1,
@@ -585,6 +584,7 @@ fn damage_info(object: &Object<'_>) -> DamageInfo {
         knockback: float(9).unwrap_or(default.knockback),
         knockback_factor: float(10).unwrap_or(default.knockback_factor),
         knockback_min: float(14).unwrap_or(default.knockback_min),
+        knockup: float(23).unwrap_or(default.knockup),
         names_attacker: object
             .get(21)
             .and_then(integer)
@@ -1004,6 +1004,7 @@ mod tests {
                 field(16, Value::Bytes(b"abilities/zq/Chill")),
                 field(20, Value::Bytes(b"abilities/zq/Echo")),
                 field(21, Value::Varint(zigzag(0))),
+                field(23, Value::Fixed32(0.3f32.to_bits())),
                 field(24, Value::Varint(zigzag(1))),
                 field(27, Value::Varint(zigzag(3))),
                 field(31, Value::Fixed64(u64::from_le_bytes(7i64.to_le_bytes()))),
@@ -1023,9 +1024,10 @@ mod tests {
                 hit.knockback,
                 hit.knockback_factor,
                 hit.knockback_min,
+                hit.knockup,
                 hit.stability_ignored
             ),
-            (0.75, 1.5, 0.2, 0.4)
+            (0.75, 1.5, 0.2, 0.3, 0.4)
         );
         assert!(!hit.names_attacker && hit.passes_shields);
         // The fields read before keep their meaning; a hit of none of them deals nothing.

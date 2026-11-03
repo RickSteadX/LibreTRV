@@ -786,6 +786,9 @@ fn boss(at: [f32; 3], start: Instant) -> Brain {
         delay: Duration::from_millis(delay),
         thrown,
         power,
+        lasts: Duration::ZERO,
+        cooldown: Duration::ZERO,
+        engine: false,
     };
     let kind = MobKind {
         attack: MobAttack::Melee,
@@ -794,6 +797,8 @@ fn boss(at: [f32; 3], start: Instant) -> Brain {
         reach: Behaviour::DEFAULT.reach,
         prefab: Arc::default(),
         body: None,
+        hit: None,
+        plan: None,
         moves: vec![
             mv(0, 5, 2.0, 3.0, 320, false, 1.0),
             mv(1, 1, 3.5, 4.5, 900, false, 2.0),

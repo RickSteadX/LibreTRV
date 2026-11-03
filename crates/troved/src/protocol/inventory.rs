@@ -492,19 +492,14 @@ pub fn chest_spawn(
     rotation: u8,
     held: &Container,
 ) -> Result<RawMessage, BuildError> {
-    let mut spawn = super::placed_object_spawn(entity, path, cell, rotation);
+    let mut run = UpdateBuilder::new();
     if held.slots().iter().any(Option::is_some) {
-        let mut run = UpdateBuilder::new();
         run.push(&container_body(held)?);
-        if let Some(field) = spawn.fields.iter_mut().find(|field| field.num == 1)
-            && let Some(overrides) = field.value.as_bytes()
-        {
-            let mut joined = overrides.to_vec();
-            joined.extend(run.bytes());
-            *field = trove_codec::RawField::bytes(1, joined);
-        }
     }
-    Ok(spawn)
+    let more = run.bytes();
+    Ok(super::placed_object_spawn_with(
+        entity, path, cell, rotation, &more,
+    ))
 }
 
 /// The equipment component's bindings (0x84 field 0): one per slot type (FACT, the slot type

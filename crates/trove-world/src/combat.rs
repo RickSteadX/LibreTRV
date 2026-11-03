@@ -20,10 +20,11 @@
 //! ([`crate::Registry::set_player_death`]) such a hit is a [`crate::WorldEvent::Knockout`] instead.
 //!
 //! A player's hit is the client's own formula ([`damage_dealt`], [`damage_taken`]): the ability's
-//! `DamageInfo` from the install and both sides' stats. A strike whose ability has no known damage
-//! hits as [`unknown_attack`]. A mob's stats are its seed's ([`crate::mobs::MobSeed::stats`]). An
-//! effect's mods count in a player's hits; on a mob they go to its sheet ([`crate::mobs::sheet`])
-//! and change no hit.
+//! `DamageInfo` from the install and both sides' stats, a Shadow Tower member's outgoing factor
+//! times its class bonus ([`crate::pads::Pads::class_bonus`]). A strike whose ability has no known
+//! damage hits as [`unknown_attack`]. A mob's stats are its seed's
+//! ([`crate::mobs::MobSeed::stats`]). An effect's mods count in a player's hits; on a mob they go
+//! to its sheet ([`crate::mobs::sheet`]) and change no hit.
 //!
 //! Every hit on a mob or a player then takes the target's side (`instance/hits.rs`): the
 //! modifiers, the target's shields in id order, then its health and events. The engine's hits, an
@@ -32,7 +33,9 @@
 //! takes nothing tells only the attacker's player ([`crate::WorldEvent::NothingDealt`]) and
 //! provokes no one; and they roll the instance's dice, not the registry's. Strikes and mobs'
 //! swings and bullets keep today's path: type 4 as it is, and a hit of 0 lands as a hit. A double
-//! hit lands as two hits. Hit invincibility is not modelled.
+//! hit lands as two hits. Hit invincibility is not modelled. A mob's hit on a player who lives on
+//! pushes it by the exe's formula ([`knockback`]; none on a save, OBSERVED); nothing pushes a mob,
+//! nor a player's hit in a PvP world (ours).
 //!
 //! The dice for critical and double hits are xorshift64s with a fixed seed, one per registry and
 //! one per instance, so the same hits roll the same way in every run.
@@ -51,11 +54,12 @@ mod melee;
 pub use hit::{
     CRITICAL_HIT_CHANCE, CRITICAL_HIT_DAMAGE, CombatStats, DARK, DOUBLE_HIT_CHANCE, Dealt,
     INCOMING_DAMAGE, LIGHT, NO_DAMAGE_FACTORS, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE,
-    damage_dealt, damage_taken, light_factor,
+    STABILITY, damage_dealt, damage_taken, knockback, light_factor,
 };
 // docs/abilities-plan.md step 5: damage type 4.
 pub use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
 pub(crate) use melee::bound;
+pub(crate) use melee::rotate;
 pub use melee::{Anchor, HAND_REACH, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
 
 /// The attack of a strike of `kind` whose ability troved knows no damage of (a puppet's, or an

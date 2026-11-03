@@ -142,7 +142,9 @@ use trove_world::attack::{AttackReach, converter_tool};
 use trove_world::combat::MeleeReach;
 use trove_world::dungeons::Kits;
 use trove_world::inventory::{ContainerKind, resolve_global};
-use trove_world::tower::Tower;
+use trove_world::locks::{EARNED, Souls};
+use trove_world::loot::LootDrop;
+use trove_world::tower::{Clears, Tower};
 use trove_world::wear::BlockTool;
 use trove_world::worlds::{TierWorld, ZoneLevel};
 use trove_world::{
@@ -177,7 +179,7 @@ mod unlocks;
 
 use admin::LastStamp;
 pub(crate) use admin::{
-    ObjectRefusal, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
+    ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
 };
 use encode::Via;
 pub(crate) use encode::class_switch_update;
@@ -368,6 +370,14 @@ pub(crate) struct HostedWorld {
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's chosen collectables:
 /// an object from the `KCollectionType` (as text) to the key (`WorldHost::equip`).
 pub(crate) const COLLECTIONS_KEY: &str = "collections";
+
+/// The key of `profile_meta`'s `extra` under which troved keeps the Shadow Tower floors a player
+/// cleared ([`trove_world::tower::Clears`]).
+pub(crate) const CLEARS_KEY: &str = "shadow_tower";
+
+/// The key of `profile_meta`'s `extra` under which troved keeps the weeks a player was given a
+/// Shadow Tower floor's souls ([`trove_world::locks::Souls`]).
+pub(crate) const SOULS_KEY: &str = "shadow_tower_souls";
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's styles: an object from
 /// the class wire number (as text) to an object from the item type (as text) to the style's name
@@ -651,10 +661,11 @@ pub(crate) struct WorldHost {
     /// The maximum health the players get at their entry, in their seeds' base stats (module
     /// docs); their stats' modifiers add to it ([`trove_world::stats`]).
     player_health: f64,
-    /// The hub when its terrain is the entry's map columns (module docs): the world whose columns
-    /// trove-world streams and sends again after a protection switch, and whose entry's map data
-    /// the host encodes for the map-data connections ([`WorldHost::entry_map_data`]).
-    column_world: Option<WorldId>,
+    /// Whether the hubs' terrain is the entry's map columns (module docs): a hub's columns are
+    /// then streamed and sent again after a protection switch, and its entry's map data encoded
+    /// for the map-data connections ([`WorldHost::entry_map_data`]). Every hub is the entry's: a
+    /// hub that takes over from an expired one is the same hub anew.
+    hub_columns: bool,
     /// The hub's columns' block-entity updates, which the model does not hold and every message
     /// of their column carries ([`columns::block_entity_overrides`]).
     block_entities: BlockEntities,
@@ -849,15 +860,15 @@ fn event_kind(event: &WorldEvent) -> &'static str {
     }
 }
 
-/// The name of the hub trove-world looks up: the hub with the lowest world id when one exists
-/// (what troved assigned before it hosted trove-world), else `hub`, or `hub-<n>` when another
-/// kind of world already took that name.
+/// The name of the hub trove-world looks up: the newest hub when one exists (the one that took
+/// over from the expired ones, `world.lifetime`), else `hub`, or `hub-<n>` when another kind of
+/// world already took that name.
 fn hub_name(store: &mut Store) -> Result<String, StoreError> {
     let worlds = store.worlds().list()?;
     if let Some(hub) = worlds
         .iter()
         .filter(|world| world.kind == WorldKind::Hub)
-        .min_by_key(|world| world.id)
+        .max_by_key(|world| world.id)
     {
         return Ok(hub.name.clone());
     }
@@ -925,22 +936,15 @@ impl WorldHost {
                     let (min, max) = columns::HUB_STREAM_BOUNDS;
                     flat.hub.config.bounds = Aabb::from_corners(min, max);
                 }
-                let entry_hub = hub_name.clone();
                 let plots: Vec<_> = entry.plots().iter().map(|plot| plot.spec).collect();
                 Box::new(move |spec: &WorldSpec<'_>| {
                     let mut setup = flat.setup(spec)?;
+                    // Every hub is the entry's, with its plots: trove-world keeps the columns
+                    // its players hold, streams them and sends them again after a switch.
                     if spec.kind == WorldKind::Hub {
                         setup.generator = Box::new(terrain.clone());
-                        // trove-world keeps the columns the players hold, streams them and sends
-                        // them again after a switch in the hub of the entry alone, which has the
-                        // entry's plots: another hub an admin created shows the same terrain, and
-                        // its map data as captured.
-                        if spec.name == entry_hub {
-                            setup.config.stream = settings;
-                            setup.config.plots.clone_from(&plots);
-                        } else {
-                            setup.config.column_views = false;
-                        }
+                        setup.config.stream = settings;
+                        setup.config.plots.clone_from(&plots);
                     }
                     Ok(setup)
                 })
@@ -991,12 +995,7 @@ impl WorldHost {
         };
         let mut registry = Registry::new(world_content, factory, options, ids);
         // The crafting histories reset by the system clock (trove_world::crafting).
-        let unix_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| {
-                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-            });
-        registry.set_wall_clock(Instant::now(), unix_ms);
+        registry.set_wall_clock(Instant::now(), crate::tower::now_ms());
         // The class inventory's blocks go by the client's class numbers, troved's wire numbers.
         registry.set_class_blocks(
             classes
@@ -1059,7 +1058,7 @@ impl WorldHost {
             members: HashMap::new(),
             clocks: HashMap::new(),
             player_health: f64::from(entry.players().stats().max_health()),
-            column_world: map.as_ref().map(|_| hub),
+            hub_columns: map.is_some(),
             block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
             no_block_entities: BlockEntities::default(),
             tool: BlockTool {
@@ -1116,7 +1115,7 @@ impl WorldHost {
     /// The block-entity updates the columns of `world` carry: the hub's captured ones in the hub
     /// with map columns, none elsewhere.
     pub(crate) fn block_entities_of(&self, world: WorldId) -> &BlockEntities {
-        if self.column_world == Some(world) {
+        if self.column_hub(world) {
             &self.block_entities
         } else {
             &self.no_block_entities
@@ -1455,8 +1454,9 @@ impl WorldHost {
     }
 
     /// `session`'s player began an interaction `counter` with the world entity `subject`
-    /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`): a personal or
-    /// community chest's stands, its window the client's (gear plan step 16), as does a crafting
+    /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`), or the use of its
+    /// key `subject`: a key a vault within reach takes stands ([`Registry::use_key`]), a personal
+    /// or community chest's stands, its window the client's (gear plan step 16), as does a crafting
     /// station's ([`WorldHost::station_at`]), a plot's is a claim (the `plots` module), and
     /// anything else troved does not serve is cancelled, for the player and those shown it, as the
     /// connection cancelled it before (`CancelInteractionRPC (counter)`).
@@ -1470,6 +1470,11 @@ impl WorldHost {
         let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
+        let named = u64::try_from(subject).ok().map(EntityId);
+        let now = Instant::now();
+        if named.is_some_and(|key| self.registry.use_key(session, key, counter, now)) {
+            return;
+        }
         let chest = self
             .registry
             .world_of(session)
@@ -1498,8 +1503,6 @@ impl WorldHost {
         if self.claim_on_wire(store, session, subject) {
             return;
         }
-        let named = u64::try_from(subject).ok().map(EntityId);
-        let now = Instant::now();
         if let Some(events) = named.and_then(|_| self.registry.use_skulls(session, named, now)) {
             self.route(events, None);
         } else {
@@ -1621,6 +1624,15 @@ impl WorldHost {
                 debug!(session = %session, %error, "loot of a player in no world");
                 0
             }
+        }
+    }
+
+    /// `session`'s client ended its interaction `counter`, a key's use
+    /// (`EndOrQueueInteraction`, `crate::world::actions`): the vault's opening it began ends with
+    /// nothing, the key kept ([`Registry::end_key`]); the tick tells the lock.
+    pub(crate) fn end_key(&mut self, session: SessionId, counter: i64) {
+        if self.registry.end_key(session, counter, Instant::now()) {
+            debug!(session = %session, "a vault's opening ended by its client");
         }
     }
 
@@ -3103,6 +3115,9 @@ impl WorldHost {
         let (worn, events): (Vec<Outgoing>, Vec<Outgoing>) = events
             .into_iter()
             .partition(|outgoing| matches!(outgoing.event, WorldEvent::BlockWornOut { .. }));
+        let (vaults, events): (Vec<Outgoing>, Vec<Outgoing>) = events
+            .into_iter()
+            .partition(|outgoing| matches!(outgoing.event, WorldEvent::VaultOpened { .. }));
         // Its client cancels a picked swing the engine cancelled, so no end need come.
         for outgoing in &events {
             if let WorldEvent::InteractionCancelled {
@@ -3147,6 +3162,7 @@ impl WorldHost {
         for ((world, session), worn) in by_hitter {
             self.take_worn(world, session, &worn, now);
         }
+        self.give_souls(store, vaults, now);
         self.end_pass();
     }
 
@@ -3251,9 +3267,10 @@ impl WorldHost {
     /// experience told after the kill's frames to its killer's own client and kept
     /// ([`WorldHost::progress_made`]), and, after a level up, the restat after those: the unlocked
     /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
-    /// are kept first (`crafting`).
+    /// are kept first (`crafting`), then the floors cleared ([`WorldHost::keep_clears`]).
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         self.keep_crafts(store, &events);
+        self.keep_clears(store, &events);
         let mut gains: BTreeMap<SessionId, Vec<Gain>> = BTreeMap::new();
         for outgoing in &events {
             if let WorldEvent::ExperienceGained {
@@ -3915,6 +3932,85 @@ impl WorldHost {
             .and_then(|extra| extra.get(key).cloned())
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default()
+    }
+
+    /// The Shadow Tower floors `account` cleared, as the store keeps them ([`CLEARS_KEY`]).
+    pub(crate) fn stored_clears(&self, store: &mut Store, account: AccountId) -> Clears {
+        self.stored_extra(store, account, CLEARS_KEY)
+    }
+
+    /// Keeps each floor that `events` tell a player it cleared (step T9), at the wall clock.
+    fn keep_clears(&self, store: &mut Store, events: &[Outgoing]) {
+        for outgoing in events {
+            let WorldEvent::FloorCleared { floor, difficulty } = outgoing.event else {
+                continue;
+            };
+            let Some(account) = self.members.get(&outgoing.to).map(|member| member.account) else {
+                continue;
+            };
+            let mut clears = self.stored_clears(store, account);
+            clears.record(floor, difficulty, crate::tower::now_ms());
+            match self.store_extra(store, account, CLEARS_KEY, &clears) {
+                Ok(()) => {
+                    info!(account = %account, floor, ?difficulty, "a Shadow Tower floor cleared")
+                }
+                Err(error) => warn!(account = %account, %error, "a floor's clear was not stored"),
+            }
+        }
+    }
+
+    /// Gives each player through a vault among `vaults` its floor's souls at `now` (step T8b; the
+    /// owner's Q4), on its first opening of the week for that floor and difficulty, which the
+    /// store keeps ([`SOULS_KEY`]): dropped at the vault, theirs, each with the install's reward
+    /// line, {0} its name and {1} its count.
+    fn give_souls(&mut self, store: &mut Store, vaults: Vec<Outgoing>, now: Instant) {
+        for Outgoing { to, event } in vaults {
+            let WorldEvent::VaultOpened {
+                floor,
+                difficulty,
+                souls,
+                at: [x, y, z],
+            } = event
+            else {
+                continue;
+            };
+            let account = self.members.get(&to).map(|member| member.account);
+            let (Some(account), Some(world)) = (account, self.registry.world_of(to)) else {
+                continue;
+            };
+            let mut given: Souls = self.stored_extra(store, account, SOULS_KEY);
+            if souls.is_empty() || !given.take(floor, difficulty, crate::tower::now_ms()) {
+                continue;
+            }
+            let content = Arc::clone(self.registry.content());
+            let names = &content.names;
+            let text = |key: &str| names.get(key).map_or_else(|| key.to_owned(), Clone::clone);
+            let lines = souls.iter().map(|souls| {
+                let item = content.items.get(&souls.prefab);
+                let item = item.map_or(souls.prefab.clone(), |item| text(&item.name_key));
+                let line = text(EARNED).replace("{0}", &item);
+                protocol::world_line(&line.replace("{1}", &souls.count.to_string()))
+            });
+            let lines = lines.collect();
+            let drop = LootDrop {
+                owner: to,
+                at: Position::new(x, y + 0.5, z),
+                items: souls,
+            };
+            let dropped = match self.registry.drop_loot(world, drop, now) {
+                Ok(dropped) => dropped,
+                Err(error) => {
+                    warn!(account = %account, %error, "a vault's souls failed");
+                    continue;
+                }
+            };
+            self.route(dropped.events, None);
+            self.deliver_frame(to, lines, Delivery::Reliable);
+            match self.store_extra(store, account, SOULS_KEY, &given) {
+                Ok(()) => info!(account = %account, floor, ?difficulty, "a vault's weekly souls"),
+                Err(error) => warn!(account = %account, %error, "a vault's souls were not stored"),
+            }
+        }
     }
 
     /// Writes `value` under `key` of `account`'s `profile_meta` `extra`, keeping the rest.

@@ -115,7 +115,7 @@ impl Sim {
             return Vec::new();
         };
         self.ents.pulsed.insert(id, now);
-        let targets = finder::hostile_in(self, id, shape, now);
+        let targets = finder::hostile_in(self, id, None, shape, now);
         self.hit_targets(blocks, (id, caster, None), (&targets, &beam.hit), now, 0)
     }
 
@@ -151,7 +151,7 @@ impl Sim {
             .then_some(if caster == NO_CASTER { id } else { caster });
         let met = |target: &Target| target.body.is_some_and(|body| mask & body.group != 0);
         let mut events = Vec::new();
-        let targets = finder::hostile_in(self, id, shape, now);
+        let targets = finder::hostile_in(self, id, None, shape, now);
         for target in targets.into_iter().filter(met) {
             let applied = self.apply_area(target.entity, by, &area.effect, now);
             events.extend(applied.events);

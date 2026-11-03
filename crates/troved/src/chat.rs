@@ -23,8 +23,9 @@
 //! |---|---|
 //! | `!help` | lists the commands and the names `!spawn` takes |
 //! | `!where` | the admin's world and position |
-//! | `!spawn <name> [count]` | brings 1 to [`max_spawn_count`] mobs `name` of the data's roster (data/mobs.yaml) into being beside the admin, for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
+//! | `!spawn <name> [count]` | brings 1 to [`max_spawn_count`] mobs `name` of the data's roster (data/mobs.yaml) into being beside the admin (a floor's Titan as `!titan` bears it, at Normal), for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
 //! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
+//! | `!titan <floor> [normal\|hard\|ultra] [health %]` | brings the Titan of that Shadow Tower floor into being beside the admin, a boss at its floor set's level for the difficulty (Normal without one), at that share of its health (whole without one), as `!spawn`'s mobs ([`crate::world::host::WorldHost::spawn_titan`]) |
 //! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
 //! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::protection_command`]) |
 //! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, the data word `hi`, light `light` (each 0 to 65535), to see a cell the override lists carry ([`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
@@ -53,13 +54,15 @@
 //! outcome.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::LazyLock;
 
 use tracing::{debug, info, warn};
-use trove_admin::PrefabPath;
+use trove_admin::{PrefabPath, TowerDifficulty};
 use trove_content::kiwi::Cell;
 use trove_store::{AccountId, Actor};
 use trove_world::data::{Data, MobId};
 use trove_world::inventory::InventoryRefusal;
+use trove_world::tower::{Difficulty, TowerData};
 use trove_world::{GrantError, ItemStack};
 
 use crate::net::{Conn, ConnError};
@@ -67,7 +70,7 @@ use crate::protocol;
 use crate::server::Shared;
 use crate::sessions::{Session, channel_language};
 use crate::world::host::{
-    ObjectRefusal, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
+    ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
 };
 use crate::world::stamp::{BlueprintError, MAX_STAMP_VOXELS, QuarterTurn};
 
@@ -87,6 +90,12 @@ pub(crate) const MAX_BLUEPRINT_NAME: usize = 80;
 pub(crate) const MAX_LISTED: usize = 10;
 
 const SPAWN_USAGE: &str = "Usage: !spawn <name> [count 1-5]; !help lists the names.";
+
+/// `!titan`'s usage, its floors shadow_tower.yaml's.
+static TITAN_USAGE: LazyLock<String> = LazyLock::new(|| {
+    let floors = TowerData::builtin().floors.len();
+    format!("Usage: !titan <floor 1-{floors}> [normal|hard|ultra] [health % 1-100]")
+});
 
 const PVP_USAGE: &str = "Usage: !pvp, !pvp on or !pvp off";
 
@@ -145,6 +154,12 @@ pub(crate) enum Command {
         count: usize,
     },
     Despawn,
+    /// `!titan`: the Titan of floor `floor` (from 1) at `difficulty`, at `health` percent.
+    Titan {
+        floor: usize,
+        difficulty: TowerDifficulty,
+        health: u8,
+    },
     /// `!pvp`: report the switch (`None`) or set it.
     Pvp(Option<bool>),
     /// `!protection`: report the switch (`None`) or set it.
@@ -189,6 +204,7 @@ impl Command {
             Self::Where => "where",
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
+            Self::Titan { .. } => "titan",
             Self::Pvp(_) => "pvp",
             Self::Protection(_) => "protection",
             Self::Probe { .. } => "probe",
@@ -264,6 +280,8 @@ fn parse(text: &str, data: &Data) -> Option<Result<Command, CommandError>> {
         parse_spawn(&args, data)
     } else if is("despawn") {
         bare(Command::Despawn, "Usage: !despawn")
+    } else if is("titan") {
+        parse_titan(&args)
     } else if is("pvp") {
         parse_switch(&args, Command::Pvp, "pvp", PVP_USAGE)
     } else if is("protection") {
@@ -399,6 +417,35 @@ fn parse_probe(args: &[&str]) -> Result<Command, CommandError> {
     })
 }
 
+/// `!titan <floor> [normal|hard|ultra] [health %]`, the floor one of shadow_tower.yaml's.
+fn parse_titan(args: &[&str]) -> Result<Command, CommandError> {
+    let usage = || CommandError::Usage {
+        command: "titan",
+        usage: TITAN_USAGE.as_str(),
+    };
+    let (floor, difficulty, health) = match *args {
+        [floor] => (floor, "normal", "100"),
+        [floor, difficulty] => (floor, difficulty, "100"),
+        [floor, difficulty, health] => (floor, difficulty, health),
+        _ => return Err(usage()),
+    };
+    let floors = 1..=TowerData::builtin().floors.len();
+    let floor = floor.parse().ok().filter(|floor| floors.contains(floor));
+    let difficulty = difficulty.to_ascii_lowercase().parse().ok();
+    let health = health
+        .parse()
+        .ok()
+        .filter(|health| (1..=100).contains(health));
+    match (floor, difficulty, health) {
+        (Some(floor), Some(difficulty), Some(health)) => Ok(Command::Titan {
+            floor,
+            difficulty,
+            health,
+        }),
+        _ => Err(usage()),
+    }
+}
+
 /// `!spawn <name> [count]`.
 fn parse_spawn(args: &[&str], data: &Data) -> Result<Command, CommandError> {
     let usage = || CommandError::Usage {
@@ -453,9 +500,9 @@ fn names_line(data: &Data) -> String {
 fn help_text(data: &Data) -> String {
     format!(
         "Commands: !help, !where, !spawn <name> [count 1-{}], !despawn, \
-         !pvp [on|off], !protection [on|off], !probe <kind> <hi> <light>, \
-         !stamp <blueprint> [0|90|180|270], !unstamp, !blueprints <prefix>, !pickup, \
-         !give <prefab> [count], !drop <prefab> [count]. {}",
+         !titan <floor> [normal|hard|ultra] [health %], !pvp [on|off], !protection [on|off], \
+         !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], !unstamp, \
+         !blueprints <prefix>, !pickup, !give <prefab> [count], !drop <prefab> [count]. {}",
         max_spawn_count(data),
         names_line(data)
     )
@@ -486,6 +533,11 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
             }
         }
         Command::Spawn { mob, count } => spawn(shared, account, mob, count).await,
+        Command::Titan {
+            floor,
+            difficulty,
+            health,
+        } => titan(shared, account, floor, difficulty, health).await,
         Command::Pvp(on) => pvp(shared, account, on).await,
         Command::Protection(on) => protection(shared, account, on).await,
         Command::Probe { kind, hi, light } => probe(shared, account, kind, hi, light).await,
@@ -927,6 +979,29 @@ async fn spawn(shared: &Shared, account: AccountId, mob: MobId, count: usize) ->
     }
 }
 
+/// `!titan`: as `!spawn`, the Titan of floor `floor` at `difficulty`, at `health` percent.
+async fn titan(
+    shared: &Shared,
+    account: AccountId,
+    floor: usize,
+    difficulty: TowerDifficulty,
+    health: u8,
+) -> Reply {
+    match spawn_titan(shared, account, floor, difficulty, health).await {
+        Ok(spawned) => Reply::new(
+            "spawned",
+            format!(
+                "Spawned floor {floor}'s {difficulty} Titan beside you, shown to {} player(s) here.",
+                spawned.told
+            ),
+        ),
+        Err(SpawnFailure::NoPrefabs) => Reply::new("no prefabs", NO_PREFABS),
+        Err(SpawnFailure::Unusable(refusal)) => Reply::new("unusable prefab", refusal),
+        Err(SpawnFailure::Refused(refusal)) => refused(&refusal),
+        Err(SpawnFailure::ShuttingDown) => Reply::new("shutting down", SHUTTING_DOWN),
+    }
+}
+
 /// What a spawn of [`spawn_mobs`] brought.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MobsSpawned {
@@ -969,7 +1044,41 @@ pub(crate) async fn spawn_mobs(
     let spawned = shared
         .store
         .call_world(move |_, world| world.spawn_objects(account, mob, count))
-        .await
+        .await;
+    activated(shared, spawned).await
+}
+
+/// The Titan of floor `floor` at `difficulty` beside `account`'s player at `health` percent, as
+/// `!titan` and the admin's `mob.titan` bring it: as [`spawn_mobs`], one.
+pub(crate) async fn spawn_titan(
+    shared: &Shared,
+    account: AccountId,
+    floor: usize,
+    difficulty: TowerDifficulty,
+    health: u8,
+) -> Result<MobsSpawned, SpawnFailure> {
+    if shared.mobs.is_none() {
+        return Err(SpawnFailure::NoPrefabs);
+    }
+    let difficulty = match difficulty {
+        TowerDifficulty::Normal => Difficulty::Normal,
+        TowerDifficulty::Hard => Difficulty::Hard,
+        TowerDifficulty::Ultra => Difficulty::Ultra,
+    };
+    let spawned = shared
+        .store
+        .call_world(move |_, world| world.spawn_titan(account, floor, difficulty, health))
+        .await;
+    activated(shared, spawned).await
+}
+
+/// The mobs a world host's spawn brought (`spawned`), activated [`protocol::ACTIVATION_DELAY`]
+/// after their births to the same players.
+async fn activated<E>(
+    shared: &Shared,
+    spawned: Result<Result<ObjectsSpawned, ObjectRefusal>, E>,
+) -> Result<MobsSpawned, SpawnFailure> {
+    let spawned = spawned
         .map_err(|_| SpawnFailure::ShuttingDown)?
         .map_err(SpawnFailure::Refused)?;
     let placed = spawned.entities.len();
@@ -999,6 +1108,13 @@ fn refused(refusal: &ObjectRefusal) -> Reply {
         ObjectRefusal::Unspawnable { mob } => Reply::new(
             "unusable prefab",
             format!("{mob} cannot be spawned: its prefab cannot be used."),
+        ),
+        ObjectRefusal::NoTitan { floor } => Reply::new(
+            "no titan",
+            format!(
+                "Floor {floor}'s Titan cannot be born: troved reads it and the floor sets from the \
+                 game's files (world.content: install)."
+            ),
         ),
     }
 }

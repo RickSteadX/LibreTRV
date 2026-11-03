@@ -35,7 +35,10 @@
 //! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
 //! heals once, never refreshed, its healer its caster or else its holder, its two effects first
 //! (as a hit's f16), and it goes (FACT `FUN_1406e5e90`). A stat effect (0x110, 0x106) puts its
-//! mods on a player's [`crate::stats::StatSheet`] or a mob's sheet ([`crate::mobs::sheet`]). The
+//! mods on a player's [`crate::stats::StatSheet`] or a mob's sheet ([`crate::mobs::sheet`]),
+//! whose MaxHealth the mob's most follows as a player's does. A mob's own 0x140 goes on it at its
+//! birth as an ability entity's does, cast by itself, what the engine runs whole of it alone
+//! (`Sim::mob_born`, Shadow Titans step S3a). The
 //! stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which fires
 //! first at its add), the trigger (0x12C) and the scale by health (0x2BC) have their own files; a
 //! refresh leaves a kind's state as it was. A played animation (0x2BA) goes as a heal does (FACT
@@ -43,13 +46,14 @@
 //! (0x22C) changes its player's entries as it goes on, each item found by its slot type, and is
 //! never refreshed (FACT `FUN_1406f7ca0`, [`crate::cooldowns`]). A held 0x278 names what the text
 //! keys of its player's animation apply (`Sim::worn_keys`), and a held 0x298 hides a slot type of
-//! its player (`Sim::hide_mask`), a familiar's with it (`crate::allies`). Any other kind is
-//! held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
+//! its player (`Sim::hide_mask`), a familiar's with it (`crate::allies`), and a held block
+//! converter acts as `periodic` says. Any other kind is held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
 //! ([`crate::Registry::swaps`]).
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
 //! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
-//! see (`TOLD_SHAPE`), and a player who comes later is shown what is held. A mob's death or a
+//! see (`TOLD_SHAPE`), nor of an inline effect, which no file names (ours); a player who comes
+//! later is shown what is held. A mob's death or a
 //! holder's removal drops its effects silently. A player's death ends all its effects with their removals at the next tick, a leave drops them with the
 //! player, and a class switch ends those of its old bar's items. Times are on the instance's clock
 //! until troved encodes them.
@@ -65,13 +69,15 @@ use std::time::{Duration, Instant};
 use tracing::{debug, trace};
 use trove_content::tables::{
     Applies, Condition, CooldownChange, EffectBase, EffectDetail, GRAPH_MODE, Prefab, RandomEffect,
-    StatEffect, prefab_key,
+    Readiness, StatEffect, prefab_key,
 };
 
+use crate::ability_entities::spawn_effects;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Instance, Sim, Vitals};
-use crate::mobs::sheet::{MobModifier, MobSheet};
-use crate::stats::{POWER_RANK, Source, StatSheet};
+use crate::mobs::sheet::{MobModifier, MobSheet, SheetChange};
+use crate::motion::Blocks;
+use crate::stats::{MAX_HEALTH, POWER_RANK, Source, StatSheet};
 
 /// The intercept's modes that catch an effect (FACT `FUN_1406e6a70`).
 pub(crate) const INTERCEPTING_MODES: [i64; 3] = [0, 1, 5];
@@ -463,7 +469,8 @@ impl Sim {
 
     /// Whether `actor` meets `condition` ([`Condition`]): its power rank is its stat 25 as an
     /// integer (FACT `FUN_1408146d0`), a player's sheet's or the stats an entity holds, else 0, and
-    /// a mode but the three FACT ones never holds (ours); its tags are its own and its effects'
+    /// a mode but the three FACT ones never holds (ours); its health share is its vitals' (FACT
+    /// `FUN_140858730`) and its phase its mind's; its tags are its own and its effects'
     /// ([`Sim::holds_tag`]) and its bar's (module docs).
     pub(crate) fn meets(&self, actor: EntityId, condition: &Condition) -> bool {
         match condition {
@@ -483,6 +490,21 @@ impl Sim {
                     2 => (*low..=*high).contains(&rank),
                     _ => false,
                 }
+            }
+            Condition::HealthPercent { low, high, mode } => {
+                let vitals = self.ents.vitals.get(&actor);
+                #[allow(clippy::cast_possible_truncation)] // a share, within 0 to 1
+                let share = vitals.map_or(0.0, |vitals| (vitals.now() / vitals.max) as f32);
+                match mode {
+                    0 => share >= *low,
+                    1 => share <= *high,
+                    2 => (*low..=*high).contains(&share),
+                    _ => false,
+                }
+            }
+            Condition::Phase(phase) => {
+                let mind = self.ents.brain.get(&actor);
+                mind.and_then(|mind| mind.ai.phase()) == Some(*phase)
             }
             Condition::Tags(tags) => {
                 let bar = self.player_of(actor).map(|(_, player)| &player.bar_tags);
@@ -773,6 +795,7 @@ impl Sim {
                 }
             }
             EffectDetail::Pulse(_) if self.due(id, now) => self.pulse(id, now, depth + 1, out),
+            EffectDetail::Convert(transformer) => self.convert(id, transformer, now),
             _ => {}
         }
     }
@@ -973,9 +996,10 @@ impl Sim {
             tags.push(TRANSIENT.to_owned());
         }
         let on_player = self.ents.session.contains_key(&ask.holder);
-        let told = !SERVER_ONLY.contains(&component.component)
-            || TOLD_SHAPE.iter().any(|kind| found.has(*kind))
-            || matches!(&component.detail, EffectDetail::Apply(list) if list.held && !list.icon.is_empty());
+        let told = !found.is_inline()
+            && (!SERVER_ONLY.contains(&component.component)
+                || TOLD_SHAPE.iter().any(|kind| found.has(*kind))
+                || matches!(&component.detail, EffectDetail::Apply(list) if list.held && !list.icon.is_empty()));
         let effect = Effect {
             id,
             prefab: key.to_owned(),
@@ -1054,7 +1078,7 @@ impl Sim {
                 };
                 events.extend(self.to_all(&event));
             }
-        } else if let Some(mind) = self.ents.brain.get_mut(&holder) {
+        } else {
             let entries = stats
                 .modifiers
                 .iter()
@@ -1064,9 +1088,9 @@ impl Sim {
                     source: source.0 as i64,
                 })
                 .collect();
-            let change = mind.sheet.set_effect(id, entries);
-            mind.ai.set_speed_factor(mind.sheet.movement_factor());
-            if !change.is_empty() {
+            if let Some(change) = self.set_mob_mods(holder, id, entries)
+                && !change.is_empty()
+            {
                 let event = WorldEvent::MobSheetChanged {
                     mob: holder,
                     change,
@@ -1134,16 +1158,15 @@ impl Sim {
                 };
                 events.extend(self.to_all(&event));
             }
-        } else if let Some(mind) = self.ents.brain.get_mut(&holder) {
-            let change = mind.sheet.set_effect(id, Vec::new());
-            mind.ai.set_speed_factor(mind.sheet.movement_factor());
-            if told && !change.is_empty() {
-                let event = WorldEvent::MobSheetChanged {
-                    mob: holder,
-                    change,
-                };
-                events.extend(self.to_all(&event));
-            }
+        } else if let Some(change) = self.set_mob_mods(holder, id, Vec::new())
+            && told
+            && !change.is_empty()
+        {
+            let event = WorldEvent::MobSheetChanged {
+                mob: holder,
+                change,
+            };
+            events.extend(self.to_all(&event));
         }
     }
 
@@ -1333,6 +1356,78 @@ impl Sim {
             parent: None,
         };
         self.apply_asked(ask, prefab, Via::Hit, now)
+    }
+
+    /// The mob `id`'s own effects at its birth (Shadow Titans step S3a): what its prefab's 0x140
+    /// applies, as an ability entity's does (FACT `FUN_1406be050`), cast by itself, then the
+    /// `attached` of its zone spawn's f14 cast by their caster (S3b, INFERRED), each that the
+    /// engine runs whole ([`Readiness::of_chain`]) on it, once, its health keeping its share of
+    /// the most they leave it (ours). What the players are told after its spawn: their adds and
+    /// mods, and its health where it is not its spawn's.
+    pub(crate) fn mob_born(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        (attached, caster): (&[String], EntityId),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let own = (self.ents.spawned.get(&id)).and_then(|own| content.prefabs.get(&own.prefab));
+        let paths = own.and_then(|own| own.at_spawn.as_ref()).map(spawn_effects);
+        let paths = paths.unwrap_or_default().into_iter().map(|path| (path, id));
+        let before = self.ents.vitals.get(&id).copied();
+        let mut events = Vec::new();
+        for (path, caster) in paths.chain(attached.iter().map(|path| (path, caster))) {
+            if !Readiness::of_chain(path, &content.prefabs).chain_ready() {
+                debug!(effect = %path, "a mob's own effect the engine does not run whole");
+                continue;
+            }
+            let applied = self.apply((id, caster, None), path, Via::Applier, now);
+            events.extend(applied.events);
+            events.extend(self.run_spawns(blocks, applied.spawns, now));
+        }
+        let ents = &mut self.ents;
+        let (Some(mind), Some(vitals), Some(before)) =
+            (ents.brain.get(&id), ents.vitals.get_mut(&id), before)
+        else {
+            return events;
+        };
+        if vitals.max != before.max {
+            let share = before.now() / before.max;
+            *vitals = Vitals::born(vitals.max * share, vitals.max).unwrap_or(*vitals);
+        }
+        let (health, spawned) = (vitals.now(), mind.view.max_health);
+        if health != spawned {
+            events.extend(self.to_all(&WorldEvent::MobHealth { mob: id, health }));
+        }
+        events
+    }
+
+    /// The mob `id`'s sheet with `mods` under `key`, an effect's or a timed use's
+    /// (`MobSheet::set_effect`): its speed and its most health follow the sheet, the most its
+    /// spawn's while the sheet leaves stat 2 as it is, its health within it (Shadow Titans step
+    /// S3a). What changed; `None` for no mob.
+    pub(crate) fn set_mob_mods(
+        &mut self,
+        id: EntityId,
+        key: EntityId,
+        mods: Vec<MobModifier>,
+    ) -> Option<SheetChange> {
+        let mind = self.ents.brain.get_mut(&id)?;
+        let change = mind.sheet.set_effect(key, mods);
+        mind.ai.set_speed_factor(mind.sheet.movement_factor());
+        let spawned = mind.view.max_health;
+        #[allow(clippy::cast_possible_truncation)]
+        let (base, most) = (spawned as f32, mind.sheet.value(MAX_HEALTH, spawned as f32));
+        let most = if most == base {
+            spawned
+        } else {
+            f64::from(most)
+        };
+        if let Some(vitals) = self.ents.vitals.get_mut(&id) {
+            vitals.follow(most);
+        }
+        Some(change)
     }
 }
 

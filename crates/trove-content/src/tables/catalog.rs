@@ -25,6 +25,7 @@
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
 //! | 0x1BE collectable | 8 the collectables it unlocks, in its second section | `teaches`: the recipes among them |
 //! | 0x1DE interaction requirements | 0 and 1 the requirements | `requirements` |
+//! | 0x170 channelled use (s1) | 0 its seconds | `channel` |
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,10 @@ pub const COLLECTABLE_COMPONENT: u64 = 0x1BE;
 
 /// A conveyance's mount data (index 80): every mount, magrider, wings and boat holds it (OBSERVED).
 pub const MOUNT_DATA_COMPONENT: u64 = 0xA0;
+
+/// The channelled use of a key or a portal key (FACT, the 103-457 install: the Delve Shadowkey's and
+/// the Moon Key's).
+const CHANNEL_COMPONENT: u64 = 0x170;
 
 /// A stat modifier, the exe's `ModData`: the records of 0x82 field 1, 0x2E2 field 0 and a class
 /// level's field 2, and the entries of the stats' 0x0E field 1 (FACT,
@@ -326,6 +331,8 @@ pub struct ItemDef {
     pub teaches: Vec<String>,
     /// 0x1DE: what its player must meet to use it (OBSERVED: the gardening tomes' profession).
     pub requirements: Vec<Requirement>,
+    /// 0x170 section 1 field 0: how long its use channels, in seconds (a key's, FACT 2.0).
+    pub channel: Option<f64>,
 }
 
 impl ItemDef {
@@ -356,6 +363,7 @@ impl ItemDef {
             gem: None,
             teaches: Vec::new(),
             requirements: Vec::new(),
+            channel: None,
         }
     }
 
@@ -391,9 +399,11 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         rarity_override: int(o, 17).unwrap_or(-1),
         ..ItemDef::new(path)
     })?;
-    let conveyance = entity
-        .component(MOUNT_DATA_COMPONENT)
-        .and_then(|body| binfab::parse_sections(body).sections.get(1).cloned());
+    let second = |kind| {
+        let body = entity.component(kind)?;
+        binfab::parse_sections(body).sections.get(1).cloned()
+    };
+    let conveyance = second(MOUNT_DATA_COMPONENT);
     Some(ItemDef {
         kind: entity.kind,
         components: entity.components.iter().map(|(kind, _)| *kind).collect(),
@@ -501,6 +511,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             .component(INTERACTION_REQUIREMENT_COMPONENT)
             .map(Requirement::list)
             .unwrap_or_default(),
+        channel: second(CHANNEL_COMPONENT).and_then(|channel| channel.get(0)?.as_f64()),
         ..identity
     })
 }

@@ -354,7 +354,6 @@ fn effects() -> Prefabs {
         prefabs: vec![prefab_key(BURST_BLAST)],
         stats: vec![1],
         field_14: Vec::new(),
-        field_18: Vec::new(),
         flags: [true, true, true, false, false, false],
         ..SpawnPrefabs::default()
     };

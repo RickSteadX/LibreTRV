@@ -219,6 +219,7 @@ mod class;
 mod columns;
 pub mod combat;
 mod content;
+mod converters;
 pub mod cooldowns;
 mod cornerstone;
 pub mod cornerstone_file;
@@ -243,7 +244,9 @@ mod guard;
 mod instance;
 pub mod inventory;
 pub mod liquids;
+pub mod locks;
 pub mod loot;
+pub mod loot_tags;
 pub mod mobs;
 pub mod motion;
 mod moves;
@@ -315,7 +318,7 @@ pub use registry::{
     FlushReport, MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement, ObjectRemoval,
     ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry, RegistryOptions,
     ResetOutcome, SaveSummary, StampOutcome, ToolHits, TransferDecision, TransferOutcome,
-    UnstampOutcome, WorldFactory, WorldSpec, WorldTarget,
+    UnstampOutcome, WorldFactory, WorldSpec, WorldTarget, world_expired,
 };
 pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};

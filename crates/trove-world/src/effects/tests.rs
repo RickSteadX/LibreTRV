@@ -184,7 +184,6 @@ fn spawner(path: &str) -> Prefab {
             prefabs: vec![prefab_key("abilities/test/blast")],
             stats: vec![1],
             field_14: Vec::new(),
-            field_18: Vec::new(),
             flags: [true, true, true, false, false, false],
             ..SpawnPrefabs::default()
         }),
@@ -496,6 +495,8 @@ fn a_mob_whose_prefab_tag_makes_it_immune_refuses_that_effect() {
         &prefab,
         &Prefabs::default(),
         &BlockAttacks::default(),
+        &trove_content::tables::CreatureSwings::default(),
+        &trove_content::tables::CreatureKeys::default(),
         data,
     );
     let seed = || MobSeed::new("testmob", data, 1000.0);

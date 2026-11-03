@@ -105,12 +105,21 @@ pub struct ListenConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldConfig {
-    /// First world port; instance `n` (in world-id order, from 0) listens on `port_base + n`.
+    /// First world port. A world takes the lowest free port from here up, one per world, with
+    /// no limit but port 65535 (instance `n` of the stored worlds, in world-id order, from 0, on
+    /// `port_base + n`).
     #[serde(default = "default_port_base")]
     pub port_base: u16,
-    /// Number of world ports, and so the most world instances.
-    #[serde(default = "default_port_count")]
-    pub port_count: u16,
+    /// Read but no longer used: it capped the world instances, and worlds now take ports
+    /// without a limit. The key can go.
+    #[serde(default)]
+    pub port_count: Option<u16>,
+    /// Minutes a hub or an adventure world lives from its making: past it newcomers get a fresh
+    /// world (a new seed for a tier's) and it goes once its last player has left
+    /// (troved's `travel` module). The Shadow Tower's lobby and runs do not expire. 0 keeps every world.
+    /// 120 by default (the owner, 2026-11-03).
+    #[serde(default = "default_world_lifetime")]
+    pub lifetime: u64,
     /// Address (IP literal or host name) put in the world assignment sent to clients.
     pub public_world_address: String,
     /// Where the block palette and the class table come from. troved builds its players from the
@@ -453,8 +462,8 @@ fn default_port_base() -> u16 {
     37001
 }
 
-fn default_port_count() -> u16 {
-    99
+fn default_world_lifetime() -> u64 {
+    120
 }
 
 fn default_map_stream_radius() -> u32 {
@@ -689,6 +698,13 @@ impl Config {
     #[must_use]
     pub fn warnings(&self) -> Vec<ConfigIssue> {
         let mut warnings = Issues::default();
+        if self.world.port_count.is_some() {
+            warnings.push(
+                "world.port_count",
+                "no longer used: a world takes the lowest free port from world.port_base up, \
+                 with no limit; the key can go",
+            );
+        }
         if !self.relay.upstream_as.is_empty() {
             warnings.push(
                 "relay.upstream_as",
@@ -804,32 +820,15 @@ impl Config {
                 "must be 1 to 65535 (OS-assigned ports exist for tests only)",
             );
         }
-        if world.port_count == 0 {
-            issues.push(
-                "world.port_count",
-                "must be at least 1 (the hub needs a port)",
-            );
-        }
-        let last = u32::from(world.port_base) + u32::from(world.port_count);
-        if world.port_count > 0 && last - 1 > u32::from(u16::MAX) {
-            issues.push(
-                "world.port_count",
-                format!(
-                    "world.port_base {} plus {} ports runs past port 65535",
-                    world.port_base, world.port_count
-                ),
-            );
-        }
-        let range = u32::from(world.port_base)..last;
         for (index, addr) in self.listen.as_addrs.iter().enumerate() {
-            if range.contains(&u32::from(addr.port())) {
+            if world.port_base != 0 && addr.port() >= world.port_base {
                 issues.push(
                     format!("listen.as[{index}]"),
                     format!(
-                        "port {} lies in the world port range {}-{}",
+                        "port {} is not below world.port_base {}: the worlds take every port \
+                         from there up",
                         addr.port(),
-                        world.port_base,
-                        last.saturating_sub(1)
+                        world.port_base
                     ),
                 );
             }
@@ -1192,7 +1191,6 @@ world:
         );
         let config = Config::load(path).unwrap();
         assert_eq!(config.world.port_base, 37001);
-        assert_eq!(config.world.port_count, 99);
         assert_eq!(config.listen.as_addrs.len(), 2);
         assert_eq!(config.admin.group.as_deref(), Some("troved-admin"));
         assert_eq!(config.logging.format, LogFormat::Text);
@@ -1281,7 +1279,6 @@ listen:
   world: []
 world:
   port_base: 37001
-  port_count: 99
   public_world_address: 0.0.0.0
   entry_content: /srv/e.jsonl
 access:
@@ -1327,9 +1324,13 @@ admin:
     }
 
     #[test]
-    fn world_port_range_must_fit() {
-        let text = MINIMAL.replace("world:\n", "world:\n  port_base: 65500\n  port_count: 99\n");
-        assert!(issue_keys(&text).contains(&"world.port_count".to_owned()));
+    fn world_ports_start_above_the_as() {
+        let text = MINIMAL.replace("world:\n", "world:\n  port_base: 6000\n");
+        assert!(
+            issue_keys(&text)
+                .iter()
+                .any(|key| key.starts_with("listen.as"))
+        );
         let text = MINIMAL.replace("world:\n", "world:\n  port_base: 0\n");
         assert!(issue_keys(&text).contains(&"world.port_base".to_owned()));
     }
@@ -1355,14 +1356,21 @@ admin:
     }
 
     #[test]
-    fn warnings_cover_the_relay_and_the_public_address() {
+    fn warnings_cover_the_relay_the_port_count_and_the_public_address() {
         let text = format!("{MINIMAL}relay:\n  upstream_as: [192.0.2.1:6560]\n").replace(
             "public_world_address: 127.0.0.1",
-            "public_world_address: 10.9.9.9",
+            "port_count: 4\n  public_world_address: 10.9.9.9",
         );
         let config = parse(&text).unwrap();
         let keys: Vec<String> = config.warnings().into_iter().map(|w| w.key).collect();
-        assert_eq!(keys, ["relay.upstream_as", "world.public_world_address"]);
+        assert_eq!(
+            keys,
+            [
+                "world.port_count",
+                "relay.upstream_as",
+                "world.public_world_address"
+            ]
+        );
         assert!(parse(MINIMAL).unwrap().warnings().is_empty());
         // A host name, such as a hosts-mapped trovegame.com name (S4's fallback), works if every
         // player's machine resolves it to troved.

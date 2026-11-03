@@ -24,10 +24,14 @@ listen:
     - 10.0.1.12
 
 world:
-  # First world port. Instances use port_base .. port_base + port_count - 1 (37001-37099 here);
-  # keep deploy/nftables/troved.nft in sync.
+  # First world port. Each world takes the lowest free port from here up, with no limit on
+  # worlds; deploy/nftables/troved.nft and deploy/sysctl.d/troved.conf open and keep 37001-37999,
+  # 999 worlds at once.
   port_base: 37001
-  port_count: 99
+  # Minutes a hub or an adventure world lives: past it newcomers get a fresh world (new land for a
+  # tier's), and it goes once its last player leaves. The Shadow Tower's lobby and runs never
+  # expire. 0 keeps every world.
+  lifetime: 120
   # Address handed to clients in the world assignment (NM_WORLD_INFO, "<address>:<port>"). Every
   # player must reach it, including the client on this host, so use the LAN or WireGuard address
   # rather than 127.0.0.1 once a second machine plays. The official server sends a trovegame.com

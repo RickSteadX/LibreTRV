@@ -33,28 +33,52 @@
 //! stops its mind: it neither moves, turns, swings nor shoots, and its timers resume where they
 //! stood. Its prefab's tags, in the tags store, count when an effect checks immunity tags.
 //!
+//! A `meleeBoss`, a Titan, draws a sequence ([`BossPlan`]) when no use runs and its 0x56 f3 ×
+//! stat 24 is out, at any distance (FACT), by f2's weight (ours) among those whose condition holds
+//! (`Sim::meets`), none of whose abilities cools and whose first ability's 0x11E shape, at its
+//! bone ([`BossSequence::gate`]), finds the target; none found, again after a quarter of that. It
+//! uses their abilities in turn, each from the last's end ([`BossMove::lasts`]), walking on to its
+//! reach of a standing target or its hold of a moving one, and edging back, facing it, from one
+//! nearer than 0xDE f0 at 0x56 f13 of its speed: on the engine where the sequence's every
+//! ability runs there ([`BossMove::engine`]), else as today's moves. Between sequences it takes
+//! the nearest player every 0xDE f2; `stay in combat` keeps it from giving up by time; with no
+//! target it turns and sometimes steps every [`NO_TARGET_THINK`] (FACT `FUN_14061de30`,
+//! `FUN_140613300`, `FUN_140613750`, `FUN_140613240`). A mob turns only while its 0x56 f17 word
+//! is 0: its played state's `rotate_off` sets [`ROTATE_OFF`], a `norotate` prefab holds
+//! [`NO_ROTATE`] from its birth (FACT `FUN_14077ae10`, `FUN_14077bff0`, `FUN_14077b280`). Its
+//! 0x270 phase moves on at the tick's start by the first of its phase's ways that holds
+//! ([`BossWay`]); none of it is sent, as the component's one section holds only the phases (FACT,
+//! the schema) and the client runs its own copy (INFERRED).
+//!
+//! A zone spawn's mob (`crate::ability_entities`) of no `meleeBoss` brain only chases, to its
+//! hold of its reach (`MobSeed::zoned`). A `meleeBoss`'s 0x10E use ends at its state's
+//! [`INTERRUPTIBLE`] (FACT `FUN_1407426d0`).
+//!
 //! [`crate::Registry::spawn_mobs`] brings mobs of one kind beside a player, one per offset of
 //! tuning.yaml's `admin_spawn`, and at most its `world.max_mobs` per world. Mobs live in memory
 //! with their instance and do not survive a restart.
 //!
 //! Research: docs/research/s8-mob-motion.md and docs/research/s8-mob-attacks.md.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    Behaviour, BlockAttacks, DamageInfo, PROJECTILE_COMPONENT, Prefab, Prefabs, Projectile,
-    SHOOTER_COMPONENT, Sequence, Shooter, TRANSFORM_COMPONENT,
+    Behaviour, BlockAttacks, BrainShape, Condition, CreatureKeys, CreatureSwings, DamageInfo,
+    INTERRUPTIBLE, PROJECTILE_COMPONENT, PhaseRule, PhaseWay, Prefab, Prefabs, Projectile,
+    Readiness, SHOOTER_COMPONENT, SelfCast, Shooter, TRANSFORM_COMPONENT, TimedUse, prefab_key,
 };
 
 use crate::ability_entities::sweep::Body;
-use crate::combat::CombatStats;
+use crate::ability_entities::{ACTION_TIME_MOD, HOLD_SHARE, RETRY_SHARE, SEARCH_MARGIN, Uses};
+use crate::combat::{Anchor, CombatStats, MOB_HEIGHT, MeleeReach, Sweep, TARGET_RADIUS};
 use crate::data::{Ai, Data, MobId, MoveTuning, Shot};
 use crate::events::EntityId;
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
 
+mod played;
 pub mod sheet;
 
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
@@ -122,6 +146,9 @@ pub enum MobAttack {
     Melee,
     /// It shoots at its target from afar (`shooterBasic`; module docs).
     Ranged(Ranged),
+    /// It only chases its target: a zone spawn's mob whose brain the engine does not run
+    /// (`MobSeed::zoned`).
+    Chase,
 }
 
 /// What a shooting mob's attack takes (module docs).
@@ -294,6 +321,10 @@ pub struct MobSeed {
     /// Its moves ([`BossMove`]) when its prefab has several ability sequences; empty for one with
     /// one, which swings its basic attack.
     pub moves: Vec<BossMove>,
+    /// A `meleeBoss`'s brain, which draws its sequences instead ([`BossPlan`]).
+    pub plan: Option<Arc<BossPlan>>,
+    /// Its health at birth when below its most (`!titan`'s share).
+    pub health: Option<f64>,
     /// Whether it is a dungeon's boss ([`MobRank::Boss`]): as the client's `meleeboss` it neither
     /// wanders nor walks home.
     pub boss: bool,
@@ -306,6 +337,12 @@ pub struct MobSeed {
     /// What a player's bullet can touch of it: its prefab's capsule, mask and group when its kind
     /// gives them ([`MobKind::of`]), else [`Body::MOB`] (ours).
     pub body: Body,
+    /// The tags its birth adds to its prefab's: a Titan's floor set's world tags.
+    pub tags: Vec<String>,
+    /// The name key its birth gives it, for a prefab that holds none (0x56 f4).
+    pub name: Option<String>,
+    /// Its owner, a zone spawn's caster (0x11A f3; `MobSeed::zoned`).
+    pub owner: Option<EntityId>,
 }
 
 /// A mob's stats without a tier: the incoming and outgoing factors at 1, every other stat 0, so
@@ -342,9 +379,9 @@ pub fn mob_swing(data: &Data) -> DamageInfo {
 /// `return` (6) (`FUN_14074d7d0`). How the server's brain picks a sequence was not found
 /// (UNKNOWN; the melee state only moves, faces and gives up, `FUN_14061de30`). Ours, until a
 /// capture shows a boss fight: a sequence's int is its weight in a draw among the moves whose
-/// reach covers the target, each sequence takes the ability slot of its index (S1's births put
-/// the basic attack in slot 0, OBSERVED), and a move's reach, area, delay and power come from its
-/// ability's prefab (troved).
+/// reach covers the target, a move is its sequence's first ability, in that ability's slot (slot
+/// `i` holds the `i`th distinct ability of the sequences, FACT `FUN_14077a9e0`), and a move's
+/// reach, area, delay and power come from its ability's prefab (troved).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BossMove {
     /// The ability slot its ability stands in, which `UseItemInSlot` names.
@@ -362,10 +399,117 @@ pub struct BossMove {
     pub thrown: bool,
     /// Its hit's share of the boss's swing.
     pub power: f32,
+    /// From the move to its use's end, when its sequence's next starts: a 0x6C's `interruptible`
+    /// in its swing, else its end (FACT `FUN_14076f890`); a 0x164's [`TimedUse::lasts`]; else its
+    /// hit and the AI's `boss_recovery` (ours, until the 0x10E is timed).
+    pub lasts: Duration,
+    /// How long its ability cools from the move: 0x6C f23 or 0x10E s1 f3, or a 0x164's s1 f8
+    /// from its use's end (FACT `FUN_14063b1b0`).
+    pub cooldown: Duration,
+    /// Whether a `meleeBoss` uses it on the engine (`crate::ability_entities`): its sequence's
+    /// every ability a mob's use the engine runs whole, with its swing read or its 0x164's states
+    /// read, each key its states fire run whole ([`Readiness::of_brain_use`],
+    /// [`CreatureKeys::runs`]), and each creature its chain's zone spawns bear one of the
+    /// roster's, which a zone spawn alone can bear; else it lands as above (ours, the gate per
+    /// sequence).
+    pub engine: bool,
 }
 
-/// Most moves a boss keeps (ours: the boss prefabs hold up to four sequences).
-pub const MAX_BOSS_MOVES: usize = 8;
+/// One ability sequence of a `meleeBoss` (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BossSequence {
+    /// f2.
+    pub weight: u32,
+    /// f4, what must hold for its draw.
+    pub condition: Option<Condition>,
+    /// Its first ability's 0x11E shape, which must find the target where it stands
+    /// (`Sim::gate_anchors`); `None` always finds it.
+    pub gate: Option<BrainShape>,
+    /// Its abilities' moves, in turn.
+    pub moves: Vec<BossMove>,
+}
+
+/// A `meleeBoss`'s brain from its prefab (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BossPlan {
+    /// Its sequences, by index.
+    pub sequences: Vec<BossSequence>,
+    /// 0x56 f3: seconds between draws, times its stat 24.
+    pub action: f32,
+    /// 0x56 f6 + 10: it takes a target this near (FACT `FUN_14061de30`); ours for its first one
+    /// too, which `idlewander` may take within f6 alone (INFERRED).
+    pub search: f32,
+    /// 0xDE f2: how often it takes the nearest player anew.
+    pub retarget: Duration,
+    /// 0xDE f0: it backs away from a target nearer.
+    pub near: f32,
+    /// 0x56 f13: the share of its speed it backs away at, facing the target (FACT
+    /// `FUN_140613240`, speed mode 4).
+    pub back: f32,
+    /// It holds within this of a moving target, and within its reach of a standing one:
+    /// √(reach² − 0.3 × (reach² − f0²)) (FACT `FUN_140613750`).
+    pub hold: f32,
+    /// Its prefab holds [`STAY_IN_COMBAT`].
+    pub stays: bool,
+    /// Its 0x270 phases' ways on, by phase; `None` without 0x270. It is born in phase 0
+    /// (INFERRED).
+    pub phases: Option<Vec<Vec<BossWay>>>,
+}
+
+/// A way on from a `meleeBoss`'s phase ([`PhaseWay`]): to `next` when its condition holds on it,
+/// or when its use of the ability in slot `used` ends (INFERRED); with neither, never.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BossWay {
+    /// The phase it leads to.
+    pub next: i64,
+    /// A `requirement`'s condition.
+    pub condition: Option<Condition>,
+    /// An `interaction`'s ability's slot.
+    pub used: Option<u8>,
+}
+
+impl BossWay {
+    /// `way` of a prefab whose slot `i` holds `slots[i]`.
+    fn of(way: &PhaseWay, slots: &[&str]) -> Self {
+        let (condition, used) = match &way.rule {
+            PhaseRule::Requirement(condition) => (Some(condition.clone()), None),
+            PhaseRule::Interaction(ability) => {
+                let slot = slots.iter().position(|s| s.eq_ignore_ascii_case(ability));
+                (None, slot.and_then(|slot| u8::try_from(slot).ok()))
+            }
+            PhaseRule::Other(_) => (None, None),
+        };
+        Self {
+            next: way.next,
+            condition,
+            used,
+        }
+    }
+}
+
+/// The tag that keeps a mob's attack state from giving up by time (FACT `FUN_140612f90`).
+pub const STAY_IN_COMBAT: &str = "stay in combat";
+
+/// A `meleeBoss` with no target thinks this often (FACT `FUN_140613300`).
+pub const NO_TARGET_THINK: Duration = Duration::from_millis(750);
+
+/// The bit of a mob's 0x56 f17 turn word its played state's `rotate_off` sets and its
+/// `rotate_on` clears (FACT `FUN_14077ae10`).
+pub const ROTATE_OFF: u32 = 1;
+
+/// The bit of that word a prefab tagged [`NO_ROTATE_TAG`] holds from its birth (FACT
+/// `FUN_14077bff0`).
+pub const NO_ROTATE: u32 = 1 << 3;
+
+/// The tag of a mob that never turns.
+pub const NO_ROTATE_TAG: &str = "norotate";
+
+/// One of this many of those thinks steps (FACT `FUN_140613300`, `FUN_140905e00(5)`).
+pub const NO_TARGET_STEP: f32 = 5.0;
+
+/// How many halvings find where a drive's box leaves the ground ([`Brain::drive`]; ours, to a
+/// 256th of its way).
+const EDGE_STEPS: usize = 8;
 
 /// What a kind of mob is beyond its tier, from its prefab ([`MobKind::of`]), which every birth of
 /// the kind takes ([`MobSeed::with_kind`]).
@@ -381,10 +525,14 @@ pub struct MobKind {
     pub reach: f32,
     /// A boss's moves ([`BossMove`]); empty for any other mob.
     pub moves: Vec<BossMove>,
+    /// A `meleeBoss`'s brain.
+    pub plan: Option<Arc<BossPlan>>,
     /// Its prefab, which each of its births carries ([`MobSeed::prefab`]).
     pub prefab: Arc<Prefab>,
     /// Its prefab's body, when its rigid body 0x0A is a capsule ([`MobSeed::body`]).
     pub body: Option<Body>,
+    /// Its ability's hit (a shooter's, its bullet's), whose knockback its swing takes.
+    pub hit: Option<DamageInfo>,
 }
 
 /// The thrower component, which a boss's thrown move's ability holds (FACT, the install:
@@ -400,13 +548,20 @@ impl MobKind {
     /// mobs the world spawns. troved's births check more of a prefab (its components and counts),
     /// and its startup warns of a mob of a kind whose birth it refuses, which no player would see.
     #[must_use]
-    pub fn all(data: &Data, prefabs: &Prefabs, attacks: &BlockAttacks) -> BTreeMap<MobId, Self> {
+    pub fn all(
+        data: &Data,
+        prefabs: &Prefabs,
+        attacks: &BlockAttacks,
+        swings: &CreatureSwings,
+        keys: &CreatureKeys,
+    ) -> BTreeMap<MobId, Self> {
         data.roster()
             .filter_map(|(id, mob)| {
                 let prefab = prefabs
                     .get(&mob.prefab)
                     .filter(|p| p.kind == CREATURE_KIND)?;
-                Some((id, Self::of(mob, prefab, prefabs, attacks, data)))
+                let kind = Self::of(mob, prefab, prefabs, attacks, swings, keys, data);
+                Some((id, kind))
             })
             .collect()
     }
@@ -415,26 +570,107 @@ impl MobKind {
     /// gives it a shot, its prefab's behaviour is `shooterBasic` and its ability's shooter a speed,
     /// a life and a first bullet with a projectile, else in melee; its box and gravity
     /// ([`MOB_BOUNDS`] and [`MOB_GRAVITY`] where the prefab has no bounds or transform; a transform
-    /// without f3 gives the schema's −10, as the client reads it); its `meleeBasic` reach, the
-    /// prefab itself and, for a prefab of more than one ability sequence, a boss's moves
-    /// ([`BossMove`]).
+    /// without f3 gives the schema's −10, as the client reads it); its `meleeBasic` or `meleeBoss`
+    /// reach (f1, which both copy into their attack state, FACT `FUN_14074daf0`, `FUN_14074d7d0`),
+    /// the prefab itself, for a prefab of more than one ability sequence a boss's moves
+    /// ([`BossMove`]), and a `meleeBoss`'s brain ([`BossPlan`], its uses timed by `swings`, and a
+    /// timed use's states by `keys`, whose keys are its work).
     #[must_use]
     pub fn of(
         mob: &crate::data::Mob,
         prefab: &Prefab,
         prefabs: &Prefabs,
         attacks: &BlockAttacks,
+        swings: &CreatureSwings,
+        keys: &CreatureKeys,
         data: &Data,
     ) -> Self {
         let behaviour = prefab.behaviour.as_ref();
         let reach = behaviour
-            .filter(|behaviour| behaviour.is("meleeBasic"))
+            .filter(|behaviour| behaviour.is("meleeBasic") || behaviour.is("meleeBoss"))
             .map_or(Behaviour::DEFAULT.reach, |melee| melee.reach);
+        // Each sequence's abilities in turn: every ability has a slot, so they line up.
+        let tables = (attacks, swings, keys);
+        let mut moves = boss_moves(mob, prefab, reach, prefabs, tables, data).into_iter();
+        let boss = behaviour.is_some_and(|behaviour| behaviour.is("meleeBoss"));
+        let casts = |used: &Prefab| {
+            let cast = used.self_cast.as_ref();
+            cast.is_some_and(|cast| cast_ends(keys, prefab, cast).is_some())
+        };
+        // A state read runs whole what its keys apply; a timed use's states must be read.
+        let fires = |state: &str| {
+            keys.get(&prefab.path, state).is_none() || keys.runs(prefab, state, prefabs)
+        };
+        let plays = |used: &Prefab| {
+            let read = match &used.timed {
+                Some(timed) => timed.states().all(|s| keys.runs(prefab, s, prefabs)),
+                None => swings.get(&prefab.path, &used.path).is_some() || casts(used),
+            };
+            read && used.use_states().all(fires)
+        };
+        // Each creature its chain's zone spawns bear, by its keys too, is the roster's.
+        let roster = |creature: &&Prefab| {
+            (data.roster()).any(|(_, mob)| prefab_key(&mob.prefab) == creature.path)
+        };
+        let bears = |used: &Prefab| {
+            let fired = used
+                .use_states()
+                .flat_map(|state| keys.fired(prefab, state));
+            let reach = prefabs.reach(std::iter::once(used.path.as_str()).chain(fired));
+            reach.borne.iter().all(roster)
+        };
+        let sequences: Vec<BossSequence> = (prefab.sequences.iter())
+            .map(|sequence| {
+                let engine = boss
+                    && sequence.abilities.iter().all(|ability| {
+                        let used = prefabs.get(ability);
+                        used.is_some_and(|used| plays(used) && bears(used))
+                            && Readiness::of_brain_use(ability, prefabs).chain_ready()
+                    });
+                let moves = moves.by_ref().take(sequence.abilities.len());
+                BossSequence {
+                    weight: sequence.weight,
+                    condition: sequence.condition.clone(),
+                    gate: prefabs
+                        .get(&sequence.abilities[0])
+                        .and_then(|first| first.brain_shape.clone()),
+                    moves: moves.map(|mv| BossMove { engine, ..mv }).collect(),
+                }
+            })
+            .collect();
         let moves = if prefab.sequences.len() > 1 {
-            boss_moves(&prefab.sequences, reach, prefabs, attacks, data)
+            sequences
+                .iter()
+                .filter_map(|s| s.moves.first())
+                .copied()
+                .collect()
         } else {
             Vec::new()
         };
+        let stays = prefab
+            .tags
+            .iter()
+            .any(|tag| tag.eq_ignore_ascii_case(STAY_IN_COMBAT));
+        let plan = behaviour.filter(|b| b.is("meleeBoss")).map(|boss| {
+            let near = boss.near;
+            let slots = prefab.brain_abilities();
+            let phases = prefab.phases.as_ref().map(|phases| {
+                let ways =
+                    |ways: &[PhaseWay]| ways.iter().map(|w| BossWay::of(w, &slots)).collect();
+                phases.iter().map(|phase| ways(phase)).collect()
+            });
+            Arc::new(BossPlan {
+                sequences,
+                action: prefab.action_time.unwrap_or(0.0),
+                search: prefab.search.unwrap_or(0.0) + SEARCH_MARGIN,
+                retarget: Duration::try_from_secs_f64(boss.give_up).unwrap_or_default(),
+                near,
+                back: prefab.back_pace.unwrap_or_default(),
+                hold: hold(reach, near),
+                stays,
+                phases,
+            })
+        });
         let shooter = prefabs
             .get(&mob.ability)
             .and_then(|ability| ability.shooter.as_ref())
@@ -457,23 +693,37 @@ impl MobKind {
             gravity: prefab.gravity.unwrap_or(MOB_GRAVITY),
             reach,
             moves,
+            plan,
             prefab: Arc::new(prefab.clone()),
-            body: prefab.rigid_body.and_then(Body::of),
+            body: prefab
+                .rigid_body
+                .and_then(|rigid| Body::of(rigid).or_else(|| Body::of_box(prefab.bounds?, rigid))),
+            hit: attacks.damage(&mob.ability),
         }
     }
 }
 
-/// A boss's moves from its prefab's ability sequences ([`BossMove`]): sequence `i` in slot `i`,
-/// its int its weight, the first its basic attack (its melee `reach`, the area and delay of its
-/// hit, docs/worlds-plan.md step W12); the others thrown when their first ability's prefab throws
-/// or shoots (a thrower 0x72, a shooter 0xBA or a projectile 0xAE, FACT the install), else strong
-/// (`data`'s boss moves); each move's power its ability's damage against the basic attack's,
-/// where `attacks` gives both, else the data's, within 0.5 to 4.
+/// Within this of a moving target a mob of `reach` that backs off nearer than `near` holds:
+/// √(reach² − 0.3 × (reach² − near²)) (FACT `FUN_140613750`).
+fn hold(reach: f32, near: f32) -> f32 {
+    (reach * reach - HOLD_SHARE * (reach * reach - near * near)).sqrt()
+}
+
+/// A boss's moves from `prefab`'s ability sequences ([`BossMove`]), each sequence's abilities in
+/// turn in their slots, its int their weight: one of the basic attack (`mob`'s, data/mobs.yaml's
+/// `ability`, where a sequence holds it, else slot 0's but for a `meleeBoss`, so that the roster
+/// bosses keep their tuning) its basic move (its melee `reach`, the area and delay of its hit,
+/// docs/worlds-plan.md step W12); the others thrown when their prefab throws or shoots (a thrower
+/// 0x72, a shooter 0xBA or a projectile 0xAE, FACT the install), else strong (`data`'s boss
+/// moves); each move's power its ability's damage against the basic attack's, where `attacks`
+/// gives both, else the data's, within 0.5 to 4; its use's end and cooldown by `swings` and the
+/// prefab ([`BossMove`]).
 fn boss_moves(
-    sequences: &[Sequence],
+    mob: &crate::data::Mob,
+    prefab: &Prefab,
     reach: f32,
     prefabs: &Prefabs,
-    attacks: &BlockAttacks,
+    (attacks, swings, keys): (&BlockAttacks, &CreatureSwings, &CreatureKeys),
     data: &Data,
 ) -> Vec<BossMove> {
     let basic = MoveTuning {
@@ -495,24 +745,52 @@ fn boss_moves(
             .get(path)
             .is_some_and(|prefab| parts.iter().any(|&wire| prefab.has(wire)))
     };
-    let base = sequences
-        .first()
-        .and_then(|first| share(&first.abilities[0]));
-    sequences
+    let slots = prefab.brain_abilities();
+    // The basic attack: the roster's where a sequence holds it, else slot 0's but for a `meleeBoss`.
+    let held = slots
         .iter()
-        .enumerate()
-        .filter_map(|(slot, sequence)| {
-            let slot = u8::try_from(slot).ok()?;
-            let thrown = throws(&sequence.abilities[0]);
-            let tuning = match (slot, thrown) {
+        .find(|slot| slot.eq_ignore_ascii_case(&mob.ability));
+    let boss = prefab
+        .behaviour
+        .as_ref()
+        .is_some_and(|behaviour| behaviour.is("meleeBoss"));
+    let attack = held.or(slots.first().filter(|_| !boss)).copied();
+    let base = attack.and_then(share);
+    let secs = |secs: f64| Duration::try_from_secs_f64(secs).unwrap_or_default();
+    prefab
+        .sequences
+        .iter()
+        .flat_map(|sequence| sequence.abilities.iter().map(move |path| (sequence, path)))
+        .filter_map(|(sequence, ability)| {
+            let ability = ability.as_str();
+            let slot = slots
+                .iter()
+                .position(|slot| slot.eq_ignore_ascii_case(ability));
+            let slot = u8::try_from(slot?).ok()?;
+            let thrown = throws(ability);
+            let is_basic = attack.is_some_and(|attack| attack.eq_ignore_ascii_case(ability));
+            let tuning = match (is_basic, thrown) {
                 (_, true) => moves.thrown,
-                (0, false) => basic,
-                (_, false) => moves.strong,
+                (true, false) => basic,
+                (false, false) => moves.strong,
             };
-            let power = match (base, share(&sequence.abilities[0])) {
-                (Some(base), Some(own)) if slot > 0 => (own / base).clamp(0.5, 4.0),
+            let power = match (base, share(ability)) {
+                (Some(base), Some(own)) if !is_basic => (own / base).clamp(0.5, 4.0),
                 _ => tuning.power,
             };
+            let own = prefabs.get(ability);
+            let timed = own.and_then(|own| own.timed.as_ref());
+            let cast = own.and_then(|own| own.self_cast.as_ref());
+            let interruptible = cast.and_then(|cast| cast_ends(keys, prefab, cast));
+            let ends = swings
+                .get(&prefab.path, ability)
+                .map(|swing| f64::from(swing.interruptible().unwrap_or(swing.duration)))
+                .or(timed.map(TimedUse::lasts))
+                .or(interruptible.map(f64::from))
+                .map(secs);
+            let cooldown = own.and_then(|own| own.swing.as_ref().map(|swing| swing.cooldown));
+            let cooldown = cooldown.or(cast.map(|cast| cast.cooldown));
+            let cooldown = cooldown.or(timed.map(|timed| timed.lasts() + timed.cooldown));
             Some(BossMove {
                 slot,
                 weight: sequence.weight,
@@ -521,9 +799,18 @@ fn boss_moves(
                 delay: tuning.delay,
                 thrown,
                 power,
+                lasts: ends.unwrap_or(tuning.delay + data.tuning().ai.boss_recovery),
+                cooldown: secs(cooldown.unwrap_or(0.0)),
+                engine: false,
             })
         })
         .collect()
+}
+
+/// When `creature`'s use of the self-cast `cast` ends: at its state's [`INTERRUPTIBLE`] (FACT
+/// `FUN_1407426d0`, with f11 false, [`trove_content::tables::SelfCast::runs_on_mob`]).
+fn cast_ends(keys: &CreatureKeys, creature: &Prefab, cast: &SelfCast) -> Option<f32> {
+    keys.get(&creature.path, &cast.state)?.first(INTERRUPTIBLE)
 }
 
 /// A mob's place in a dungeon, which its tier's stats scale by ([`TierStats::of`]).
@@ -597,14 +884,38 @@ impl MobSeed {
             swing: mob_swing(data),
             ai: data.tuning().ai,
             moves: Vec::new(),
+            plan: None,
+            health: None,
             boss: false,
             prefab: None,
             body: Body::MOB,
+            tags: Vec::new(),
+            name: None,
+            owner: None,
         }
     }
 
-    /// This seed with its kind: its attack, its box, its reach, its prefab, its body and a boss's
-    /// moves (at most [`MAX_BOSS_MOVES`]).
+    /// This seed born of a zone spawn (`crate::ability_entities`): with no `meleeBoss` brain it
+    /// only chases ([`MobAttack::Chase`]), as the engine runs no other brain's sequences (ours),
+    /// closing to its hold of its reach rather than to a place round its target (FACT
+    /// `FUN_140613750`); with [`STAY_IN_COMBAT`] it never gives up by time (FACT `FUN_140612f90`).
+    #[must_use]
+    pub(crate) fn zoned(mut self) -> Self {
+        if self.plan.is_none() {
+            self.attack = MobAttack::Chase;
+            (self.ai.close_in, self.ai.surround_radius) = (hold(self.reach, self.near), 0.0);
+        }
+        let mut tags = self.prefab.iter().flat_map(|prefab| &prefab.tags);
+        if tags.any(|tag| tag.eq_ignore_ascii_case(STAY_IN_COMBAT)) {
+            self.ai.give_up = Duration::MAX;
+        }
+        self
+    }
+
+    /// This seed with its kind: its attack, its box, its reach, its prefab, its body, its swing's
+    /// knockback, a boss's moves, a `meleeBoss`'s brain with its search, hold and give-up, and its
+    /// prefab's stats (0x0E) under its own MaxHealth and PhysicalDamage (FACT: the Titans' and the
+    /// roster's hold stats 11, 12, 24, 45 and 46 at 1).
     #[must_use]
     pub fn with_kind(self, kind: &MobKind) -> Self {
         let mut seed = self
@@ -612,9 +923,42 @@ impl MobSeed {
             .with_attack(kind.attack.clone());
         seed.prefab = Some(Arc::clone(&kind.prefab));
         seed.reach = kind.reach;
-        seed.moves = kind.moves.iter().take(MAX_BOSS_MOVES).copied().collect();
+        if let Some(hit) = kind.hit {
+            seed.swing = DamageInfo {
+                knockback: hit.knockback,
+                knockback_factor: hit.knockback_factor,
+                knockback_min: hit.knockback_min,
+                knockup: hit.knockup,
+                knockback_from: hit.knockback_from,
+                ..seed.swing
+            };
+        }
+        seed.moves.clone_from(&kind.moves);
         if let Some(body) = kind.body {
             seed.body = body;
+        }
+        if let Some(plan) = &kind.plan {
+            seed.near = plan.near;
+            seed.ai.aggro_radius = plan.search;
+            seed.ai.close_in = plan.hold;
+            if plan.stays {
+                seed.ai.give_up = Duration::MAX;
+            }
+            seed.plan = Some(Arc::clone(plan));
+        }
+        if let Some(own) = kind.prefab.stats.as_deref() {
+            let mut values: [f32; crate::stats::STAT_COUNT] =
+                std::array::from_fn(|stat| seed.stats.stat(stat));
+            values
+                .iter_mut()
+                .zip(own)
+                .for_each(|(to, from)| *to = *from);
+            let physical = crate::combat::PHYSICAL_DAMAGE;
+            values[physical] = seed.stats.stat(physical);
+            #[allow(clippy::cast_possible_truncation)]
+            let most = seed.max_health as f32;
+            values[crate::stats::MAX_HEALTH] = most;
+            seed.stats = CombatStats::from_values(values);
         }
         seed
     }
@@ -677,7 +1021,7 @@ pub fn settle(at: [f32; 3], bounds: [f32; 3], ai: &Ai, terrain: &impl Terrain) -
 pub struct MobView {
     /// Its entity id.
     pub entity: EntityId,
-    /// The entity id of its ability, the basic attack in its slot 0: the one after its own.
+    /// The entity id of the ability in its slot 0: the one after its own.
     pub ability: EntityId,
     /// Its kind ([`MobSeed::kind`]).
     pub kind: String,
@@ -689,9 +1033,17 @@ pub struct MobView {
     pub yaw: f32,
     /// Its health at birth and most ([`MobSeed::max_health`]).
     pub max_health: f64,
-    /// The entity ids of a boss's abilities in the slots after 0, by slot ([`BossMove::slot`]);
-    /// empty for any other mob.
+    /// The entity ids of the abilities in its slots after 0, by slot: slot `i` holds the `i`th
+    /// distinct ability of its prefab's sequences ([`Prefab::brain_abilities`]).
     pub slots: Vec<(u8, EntityId)>,
+    /// Its MovementSpeed (stat 8) at birth: its AI's ([`crate::data::Ai::speed`]).
+    pub speed: f32,
+    /// [`MobSeed::tags`].
+    pub tags: Vec<String>,
+    /// [`MobSeed::name`].
+    pub name: Option<String>,
+    /// [`MobSeed::owner`].
+    pub owner: Option<EntityId>,
 }
 
 /// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the
@@ -740,6 +1092,9 @@ pub(crate) enum Act {
     /// The mob swings at the player entity `target`, facing it, with the ability of `slot` (0,
     /// its basic attack, but for a boss's moves); a shooting mob shoots at it.
     Swing { target: EntityId, slot: u8 },
+    /// The mob begins the use of its ability of `slot` on the engine, facing `target`
+    /// ([`BossMove::engine`]): told as a swing.
+    Use { target: EntityId, slot: u8 },
     /// A shooting mob's pace changes: it runs (its walking slow off, `None`), or it walks round
     /// its target or away from it (`Some` slow); `casting` says whether a shot's slow is on
     /// beside it ([`Act::Cast`]).
@@ -782,6 +1137,45 @@ enum Tactic {
     Circle(f32),
     /// It backs away from a target nearer than its keep-away.
     BackAway,
+}
+
+/// A `meleeBoss`'s draws (module docs).
+#[derive(Debug, Clone, PartialEq)]
+struct Drawing {
+    plan: Arc<BossPlan>,
+    /// Its plan's action times its stat 24 at birth: from one draw to the next.
+    action: Duration,
+    /// Whether each sequence's condition holds, told each tick ([`Brain::hold`]).
+    holds: Vec<bool>,
+    /// Where each sequence's gate stands in its frame, told each tick ([`Brain::gates`]); `None`
+    /// at its feet.
+    gates: Vec<Option<Anchor>>,
+    /// Whether its target stands, told each tick ([`Brain::target_stands`]).
+    stands: bool,
+    /// The drawn sequence's moves to come.
+    next: VecDeque<BossMove>,
+    /// When the use under way ends.
+    ends: Instant,
+    /// The slot of the use under way, until its end is told to its phase ([`Brain::step_phase`]).
+    using: Option<u8>,
+    /// Until when each slot's ability cools.
+    cooling: BTreeMap<u8, Instant>,
+    /// When it next takes the nearest player anew.
+    picks: Instant,
+    /// Whether it took a target: it stays in its attack state since.
+    fought: bool,
+    /// Its 0x270 phase.
+    phase: Option<i64>,
+}
+
+impl Drawing {
+    /// The ways on from its phase.
+    fn ways(&self) -> Option<&[BossWay]> {
+        let phases = self.plan.phases.as_ref()?;
+        phases
+            .get(usize::try_from(self.phase?).ok()?)
+            .map(Vec::as_slice)
+    }
 }
 
 /// One mob's mind (module docs).
@@ -849,9 +1243,21 @@ pub(crate) struct Brain {
     boss: bool,
     /// A boss's move on its way: when it lands, on whom, the move, and where a thrown one lands.
     boss_swing: Option<(Instant, EntityId, BossMove, Option<[f32; 3]>)>,
+    /// A `meleeBoss`'s draws.
+    drawing: Option<Box<Drawing>>,
     /// The factor its effects put on its speed ([`sheet::MobSheet::movement_factor`]), 1 without
     /// one.
     speed_factor: f32,
+    /// Its played state's pace on its walking (`played`).
+    pace: f32,
+    /// Its 0x56 f17 turn word ([`ROTATE_OFF`], [`NO_ROTATE`]): while it is not 0 it neither
+    /// turns nor heads anew (module docs).
+    turn_word: u32,
+    /// A `meleeBoss`'s [`BossPlan::back`]; `None` turns any other mob round to back away.
+    back: Option<f32>,
+    /// The velocity its played state's root motion moves it at (`played`), whatever its mods: its
+    /// mind waits while it holds, and a wall or a drop's edge stops it (ours).
+    drive: Option<[f32; 3]>,
     /// The factor its velocity was last set with ([`Brain::set_motion`]).
     velocity_factor: f32,
     // docs/abilities-plan.md step 5 (module docs).
@@ -877,6 +1283,9 @@ impl Brain {
         seed: &MobSeed,
         now: Instant,
     ) -> Self {
+        let tags = seed.prefab.iter().flat_map(|prefab| &prefab.tags);
+        let never_turns =
+            (tags.chain(&seed.tags)).any(|tag| tag.eq_ignore_ascii_case(NO_ROTATE_TAG));
         Self {
             home: position,
             origin: position,
@@ -911,7 +1320,28 @@ impl Brain {
             moves: seed.moves.clone(),
             boss: seed.boss,
             boss_swing: None,
+            drawing: seed.plan.as_ref().map(|plan| {
+                let action = plan.action * seed.stats.stat(ACTION_TIME_MOD);
+                Box::new(Drawing {
+                    plan: Arc::clone(plan),
+                    action: Duration::try_from_secs_f32(action).unwrap_or_default(),
+                    holds: Vec::new(),
+                    gates: Vec::new(),
+                    stands: false,
+                    next: VecDeque::new(),
+                    ends: now,
+                    using: None,
+                    cooling: BTreeMap::new(),
+                    picks: now,
+                    fought: false,
+                    phase: plan.phases.as_ref().map(|_| 0),
+                })
+            }),
             speed_factor: 1.0,
+            pace: 1.0,
+            turn_word: if never_turns { NO_ROTATE } else { 0 },
+            back: seed.plan.as_ref().map(|plan| plan.back),
+            drive: None,
             velocity_factor: 1.0,
             meant: [0.0; 3],
             stunned: false,
@@ -947,7 +1377,80 @@ impl Brain {
 
     /// Whether it makes moves of its own ([`BossMove`]) rather than swing its basic attack.
     fn has_moves(&self) -> bool {
-        !self.moves.is_empty()
+        !self.moves.is_empty() || self.drawing.is_some()
+    }
+
+    /// A `meleeBoss`'s brain.
+    pub(crate) fn plan(&self) -> Option<&BossPlan> {
+        self.drawing.as_ref().map(|drawing| &*drawing.plan)
+    }
+
+    /// Whether each of its plan's sequences' conditions holds now.
+    pub(crate) fn hold(&mut self, holds: Vec<bool>) {
+        if let Some(drawing) = &mut self.drawing {
+            drawing.holds = holds;
+        }
+    }
+
+    /// Whether its target stands now, for a `meleeBoss`: it holds within its reach of one that
+    /// stands, and closes to its hold on one that moves (FACT `FUN_140613750`).
+    pub(crate) fn target_stands(&mut self, stands: bool) {
+        if let Some(drawing) = &mut self.drawing {
+            drawing.stands = stands;
+        }
+    }
+
+    /// Where each of its plan's sequences' gates stands now, in its frame (`Sim::gate_anchors`).
+    pub(crate) fn gates(&mut self, gates: Vec<Option<Anchor>>) {
+        if let Some(drawing) = &mut self.drawing {
+            drawing.gates = gates;
+        }
+    }
+
+    /// Its played state's `rotate_off` (`true`) or `rotate_on` sets or clears [`ROTATE_OFF`] of
+    /// its turn word; a state's end frees it so (module docs).
+    pub(crate) fn hold_turn(&mut self, held: bool) {
+        if held {
+            self.turn_word |= ROTATE_OFF;
+        } else {
+            self.turn_word &= !ROTATE_OFF;
+        }
+    }
+
+    /// Whether it may turn: its turn word is 0 (FACT `FUN_14077b280`).
+    fn turns(&self) -> bool {
+        self.turn_word == 0
+    }
+
+    /// Its 0x270 phase, for a `meleeBoss` of phases.
+    pub(crate) fn phase(&self) -> Option<i64> {
+        self.drawing.as_ref()?.phase
+    }
+
+    /// The ways on from its phase, while it lives.
+    pub(crate) fn phase_ways(&self) -> Option<&[BossWay]> {
+        self.drawing.as_deref().filter(|_| !self.dead())?.ways()
+    }
+
+    /// Its phase moves on at `now` where the first of its ways on that holds leads (FACT
+    /// `FUN_140727600`): one whose condition holds (`holds`, by way) or whose slot's use has just
+    /// ended. The phase it moved to.
+    pub(crate) fn step_phase(&mut self, now: Instant, holds: &[bool]) -> Option<i64> {
+        if self.dead() {
+            return None;
+        }
+        let drawing = self.drawing.as_deref_mut()?;
+        let ended = if now >= drawing.ends {
+            drawing.using.take()
+        } else {
+            None
+        };
+        let next = (drawing.ways()?.iter().zip(holds))
+            .find(|&(way, &holds)| holds || way.used.is_some_and(|slot| ended == Some(slot)))?
+            .0
+            .next;
+        drawing.phase = Some(next);
+        Some(next)
     }
 
     /// A boss's move for a target `away` blocks off: a draw by weight among the moves whose reach
@@ -1049,9 +1552,10 @@ impl Brain {
     }
 
     /// Its place around its target from now on, when others chase the same one
-    /// ([`surround_offset`]); `None` runs straight at it.
+    /// ([`surround_offset`]) and it takes places (`MobSeed::zoned`'s do not); `None` runs
+    /// straight at it.
     pub(crate) fn surround(&mut self, place: Option<[f32; 2]>) {
-        self.place = place;
+        self.place = place.filter(|_| self.ai.surround_radius > 0.0);
     }
 
     /// The player entity it is after, if any.
@@ -1084,6 +1588,7 @@ impl Brain {
         debug_assert!(!self.dead(), "a dead mob died again");
         self.origin = self.position(now);
         self.velocity = [0.0; 3];
+        self.drive = None;
         self.since = now;
         self.state = State::Dead;
         self.swing = None;
@@ -1120,6 +1625,7 @@ impl Brain {
         let here = self.position(now);
         match self.state {
             State::Dead => return acts,
+            _ if self.drive.is_some() => {}
             State::Idle | State::Walk => {
                 if let Some(target) = self.aggro(here, players) {
                     self.state = State::Chase { target };
@@ -1128,10 +1634,30 @@ impl Brain {
                     self.next_swing = self.next_swing.max(now);
                     acts.push(Act::State(MobState::Chase { target }));
                     self.running = true;
+                    if let Some(drawing) = &mut self.drawing {
+                        // Its leash runs from here (FACT `FUN_140613620`).
+                        self.home = here;
+                        drawing.fought = true;
+                        drawing.picks = now + drawing.plan.retarget;
+                    }
                     self.chase(now, here, players, &mut acts);
                 } else if now >= self.next_think && !self.is_boss() && !self.rooted() {
                     self.next_think = now + self.ai.wander_think;
                     self.wander(now, here, &mut acts);
+                } else if now >= self.next_think
+                    && self.drawing.as_ref().is_some_and(|drawing| drawing.fought)
+                    && !self.rooted()
+                {
+                    // In its attack state still, with no target (module docs).
+                    self.next_think = now + NO_TARGET_THINK;
+                    let yaw = self.unit() * std::f32::consts::TAU - std::f32::consts::PI;
+                    if self.turns() {
+                        self.yaw = yaw;
+                    }
+                    let steps = self.unit() * NO_TARGET_STEP < 1.0;
+                    let speed = if steps { self.ai.walk_speed } else { 0.0 };
+                    let velocity = [self.yaw.sin() * speed, 0.0, self.yaw.cos() * speed];
+                    self.set_motion(now, here, velocity, &mut acts);
                 }
             }
             State::Chase { .. } => self.chase(now, here, players, &mut acts),
@@ -1202,12 +1728,13 @@ impl Brain {
                 at = onto;
                 stepped = true;
             } else {
-                // The course it means loses the blocked axis too.
-                if hit_x {
+                // The course it means loses the blocked axis too; a drive stops.
+                let driven = self.drive.is_some();
+                if hit_x || driven {
                     velocity[0] = 0.0;
                     self.meant[0] = 0.0;
                 }
-                if hit_z {
+                if hit_z || driven {
                     velocity[2] = 0.0;
                     self.meant[2] = 0.0;
                 }
@@ -1222,6 +1749,21 @@ impl Brain {
             let (drop, found) = sweep(body_box(at, bounds), 1, -STEP_DOWN, terrain);
             if found {
                 at[1] += drop;
+                stepped = true;
+            } else if self.drive.is_some() {
+                // A drive stops at the edge: where its box last stands on ground on its way.
+                let from = self.origin;
+                let way = |share: f32| std::array::from_fn(|k| from[k] + (at[k] - from[k]) * share);
+                let (mut on, mut off) = (0.0, 1.0);
+                for _ in 0..EDGE_STEPS {
+                    let mid = f32::midpoint(on, off);
+                    if on_ground(way(mid), bounds, terrain) {
+                        on = mid;
+                    } else {
+                        off = mid;
+                    }
+                }
+                (at, velocity, self.meant) = (way(on), [0.0; 3], [0.0; 3]);
                 stepped = true;
             } else {
                 // It walked off an edge since the last tick: one tick of gravity, as the official
@@ -1331,6 +1873,11 @@ impl Brain {
                 });
             }
         }
+        if self.drawing.is_some() {
+            // It walks on through its uses.
+            self.draw(now, here, at, target, players, acts);
+            return false;
+        }
         if self.boss_swing.is_some() || now < self.next_swing {
             // It stands in its move.
             return self.boss_swing.is_some();
@@ -1351,6 +1898,113 @@ impl Brain {
         true
     }
 
+    /// A `meleeBoss`'s part of a chase tick (module docs): with no use under way it takes the
+    /// nearest player anew every 0xDE f2 between sequences, then starts its sequence's next
+    /// ability, or draws one when its timer is out.
+    fn draw(
+        &mut self,
+        now: Instant,
+        here: [f32; 3],
+        at: [f32; 3],
+        target: EntityId,
+        players: &[(EntityId, [f32; 3])],
+        acts: &mut Vec<Act>,
+    ) {
+        let Some(drawing) = self.drawing.as_deref() else {
+            return;
+        };
+        let between = drawing.next.is_empty();
+        if now < drawing.ends || (between && now < drawing.picks.min(self.next_swing)) {
+            return;
+        }
+        if between && now >= drawing.picks {
+            let nearest = self.aggro(here, players).filter(|&other| other != target);
+            if let Some(drawing) = &mut self.drawing {
+                drawing.picks = now + drawing.plan.retarget;
+            }
+            if let Some(other) = nearest {
+                self.home = here;
+                self.retarget(now, other, acts);
+                return;
+            }
+        }
+        if between && now >= self.next_swing {
+            let drawn = self.pick_sequence(now, here, at);
+            let Some(drawing) = self.drawing.as_deref_mut() else {
+                return;
+            };
+            let share = if drawn.is_some() { 1.0 } else { RETRY_SHARE };
+            self.next_swing = now + drawing.action.mul_f32(share);
+            drawing.next = drawn.unwrap_or_default();
+        }
+        let Some(drawing) = self.drawing.as_deref_mut() else {
+            return;
+        };
+        let Some(mv) = drawing.next.pop_front() else {
+            return;
+        };
+        drawing.ends = now + mv.lasts;
+        drawing.using = Some(mv.slot);
+        if !mv.cooldown.is_zero() {
+            drawing.cooling.insert(mv.slot, now + mv.cooldown);
+        }
+        self.engaged = now;
+        if !mv.engine {
+            self.boss_swing = Some((now + mv.delay, target, mv, mv.thrown.then_some(at)));
+        }
+        if !self.on_course() {
+            self.face(now, here, at, acts);
+        }
+        let slot = mv.slot;
+        acts.push(if mv.engine {
+            Act::Use { target, slot }
+        } else {
+            Act::Swing { target, slot }
+        });
+    }
+
+    /// The moves of a sequence drawn by weight among those whose condition holds, none of whose
+    /// abilities cools at `now` and whose gate finds the target at `at` from `here` (module docs).
+    fn pick_sequence(
+        &mut self,
+        now: Instant,
+        here: [f32; 3],
+        at: [f32; 3],
+    ) -> Option<VecDeque<BossMove>> {
+        let roll = self.unit();
+        let drawing = self.drawing.as_deref()?;
+        let finds = |index: usize, gate: &BrainShape| {
+            let anchor = drawing.gates.get(index).copied().flatten();
+            let reach = MeleeReach {
+                shape: gate.shape,
+                on_bone: anchor.is_some(),
+                sweep: anchor.and_then(|anchor| Sweep::new([anchor])).map(Arc::new),
+            };
+            reach.reaches(here, Some(self.yaw), at, TARGET_RADIUS, MOB_HEIGHT)
+        };
+        let cools = |mv: &BossMove| drawing.cooling.get(&mv.slot).is_some_and(|&to| now < to);
+        let open: Vec<&BossSequence> = (drawing.plan.sequences.iter())
+            .zip(&drawing.holds)
+            .enumerate()
+            .filter(|&(index, (sequence, &holds))| {
+                let gate = sequence.gate.as_ref();
+                holds && sequence.weight > 0 && gate.is_none_or(|gate| finds(index, gate))
+            })
+            .map(|(_, (sequence, _))| sequence)
+            .filter(|sequence| !sequence.moves.iter().any(cools))
+            .collect();
+        let total: u32 = open.iter().map(|sequence| sequence.weight).sum();
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        #[allow(clippy::cast_sign_loss)]
+        let mut left = (roll * total as f32) as u32;
+        let drawn = open.into_iter().find(|sequence| {
+            let lands = left < sequence.weight;
+            left = left.saturating_sub(sequence.weight);
+            lands
+        })?;
+        Some(drawn.moves.iter().copied().collect())
+    }
+
     /// One tick of a chase: give up and go home, stop and swing, or run at the target.
     fn chase(
         &mut self,
@@ -1367,7 +2021,7 @@ impl Brain {
             .find(|(entity, _)| *entity == target)
             .map(|(_, at)| *at);
         let give_up = match &self.attack {
-            MobAttack::Melee => self.ai.give_up,
+            MobAttack::Melee | MobAttack::Chase => self.ai.give_up,
             MobAttack::Ranged(ranged) => ranged.give_up,
         };
         let Some(at) = found.filter(|_| {
@@ -1384,6 +2038,9 @@ impl Brain {
                 });
             }
             self.boss_swing = None;
+            if let Some(drawing) = &mut self.drawing {
+                drawing.next.clear();
+            }
             self.running = false;
             if self.is_boss() {
                 // `meleeboss` has no `return` state (FACT, [`BossMove`]): it stays where it is.
@@ -1419,12 +2076,14 @@ impl Brain {
             }
         }
         let away = distance(here, at);
-        let level = (at[1] - here[1]).abs() <= self.ai.hit_height;
+        // A melee mob swings at a target level with it.
+        let swings =
+            self.attack == MobAttack::Melee && (at[1] - here[1]).abs() <= self.ai.hit_height;
         if self.has_moves() {
             if self.boss_move(now, here, at, target, players, acts) {
                 return;
             }
-        } else if away <= self.reach && level && now >= self.next_swing {
+        } else if away <= self.reach && swings && now >= self.next_swing {
             self.face(now, here, at, acts);
             self.next_swing = now + self.ai.attack_period;
             self.engaged = now;
@@ -1434,6 +2093,10 @@ impl Brain {
         }
         // Alone, at the player; with others, at its own place around it; too near, away from it.
         let backs = away < self.near;
+        if let Some(share) = self.back.filter(|_| backs) {
+            self.back_off(now, here, at, share, acts);
+            return;
+        }
         let aim = match self.place {
             _ if backs => [2.0 * here[0] - at[0], self.home[1], 2.0 * here[2] - at[2]],
             Some([dx, dz]) => [at[0] + dx, self.home[1], at[2] + dz],
@@ -1442,6 +2105,9 @@ impl Brain {
         let there = match self.place {
             _ if backs => false,
             Some(_) => self.arrived_within(here, aim, self.ai.place_reached),
+            None if self.drawing.as_ref().is_some_and(|drawing| drawing.stands) => {
+                away <= self.reach
+            }
             None => away <= self.ai.close_in,
         };
         if there {
@@ -1456,9 +2122,41 @@ impl Brain {
         // for when it may move again.
         let held = self.held.is_some();
         if !self.rooted()
+            && self.turns()
             && ((!self.on_course() && !held) || ((due || held) && off > self.ai.steer_angle))
         {
             self.head_for(now, here, aim, self.ai.chase_speed(), acts);
+        }
+    }
+
+    /// A `meleeBoss`'s chase tick from `here` with its target at `at` nearer than its keep-away:
+    /// it edges away at `share` of its chase speed, facing the target where it may turn (FACT
+    /// `FUN_140613240`: speed mode 4, MovementSpeed × −f13; INFERRED from the negative speed that
+    /// it keeps facing); it steers anew as a chase does.
+    fn back_off(
+        &mut self,
+        now: Instant,
+        here: [f32; 3],
+        at: [f32; 3],
+        share: f32,
+        acts: &mut Vec<Act>,
+    ) {
+        let (dx, dz) = (here[0] - at[0], here[2] - at[2]);
+        let length = dx.hypot(dz);
+        if length < f32::EPSILON || self.rooted() {
+            return;
+        }
+        let course = self.velocity[0].atan2(self.velocity[2]);
+        let off = angle_between(dx.atan2(dz), course);
+        let due = now.saturating_duration_since(self.steered) >= self.ai.steer_period;
+        let held = self.held.is_some();
+        if (!self.on_course() && !held) || ((due || held) && off > self.ai.steer_angle) {
+            if self.turns() {
+                self.yaw = yaw_to(here, at);
+            }
+            let speed = self.ai.chase_speed() * share;
+            let velocity = [dx / length * speed, 0.0, dz / length * speed];
+            self.set_motion(now, here, velocity, acts);
         }
     }
 
@@ -1603,9 +2301,10 @@ impl Brain {
         }
     }
 
-    /// Stands at `here` facing `at`: stops if it moves, turns if it faces away.
+    /// Stands at `here` facing `at` (where it may turn): stops if it moves, turns if it faces away.
     fn face(&mut self, now: Instant, here: [f32; 3], at: [f32; 3], acts: &mut Vec<Act>) {
-        let yaw = yaw_to(here, at);
+        let towards = yaw_to(here, at);
+        let yaw = if self.turns() { towards } else { self.yaw };
         if self.on_course() {
             self.yaw = yaw;
             self.set_motion(now, here, [0.0; 3], acts);
@@ -1710,10 +2409,31 @@ impl Brain {
         self.stunned
     }
 
-    /// The factor on the course it means: its effects' ([`Brain::set_speed_factor`]), 0 while a
-    /// stun holds it (FACT: the stun blocks its locomotion, whatever its mods).
+    /// The factor on the course it means: its effects' ([`Brain::set_speed_factor`]) times its
+    /// played state's pace, 0 while a stun holds it (FACT: the stun blocks its locomotion,
+    /// whatever its mods); 1 on a drive ([`Brain::drive`]).
     fn factor(&self) -> f32 {
-        if self.stunned { 0.0 } else { self.speed_factor }
+        if self.drive.is_some() {
+            return 1.0;
+        }
+        self.pace * if self.stunned { 0.0 } else { self.speed_factor }
+    }
+
+    /// Its played state's root motion moves it at `velocity` from `now` on, whatever its mods
+    /// (the design's: the roll follows its state, not its MovementSpeed × 0), or no longer
+    /// (`None`), where it then stands.
+    pub(crate) fn drive(&mut self, now: Instant, velocity: Option<[f32; 3]>, acts: &mut Vec<Act>) {
+        if self.drive == velocity || self.dead() {
+            return;
+        }
+        self.drive = velocity;
+        let here = self.position(now);
+        self.set_motion(now, here, velocity.unwrap_or_default(), acts);
+    }
+
+    /// Whether its played state's root motion moves it ([`Brain::drive`]).
+    pub(crate) fn driven(&self) -> bool {
+        self.drive.is_some()
     }
 
     /// Whether the factor on its course is 0, a root: it stands without heading anew.
@@ -1758,6 +2478,9 @@ impl Brain {
         if let Some((lands, ..)) = &mut self.boss_swing {
             later(lands);
         }
+        if let Some(drawing) = &mut self.drawing {
+            later(&mut drawing.ends);
+        }
         if let Some(until) = &mut self.cast_until {
             later(until);
         }
@@ -1776,19 +2499,40 @@ pub(crate) struct Mind {
     pub(crate) swing: DamageInfo,
     /// Its modifier sheet ([`sheet`]).
     pub(crate) sheet: sheet::MobSheet,
-    /// When a dead mob goes away (tuning.yaml's `combat.remove_after_death_ms` after its killing
-    /// blow).
+    /// When it goes away: dead, tuning.yaml's `combat.remove_after_death_ms` after its killing
+    /// blow; alive, a zone spawn's mob at its spawner's f8 or its 0x142, the sooner.
     pub(crate) remove_at: Option<Instant>,
+    /// Until when a zone spawn's mob takes no hit (its spawner's f11).
+    pub(crate) unhurt_until: Option<Instant>,
+    /// Its prefab is `WorldHealth` ([`Prefab::world_health`]): the world health bar lists it.
+    pub(crate) world_health: bool,
+    /// Its slots' abilities and its use under way on the engine ([`BossMove::engine`]).
+    pub(crate) uses: Uses,
+    /// What it plays (`played`).
+    pub(crate) played: played::Played,
 }
 
 impl Mind {
     /// The mind of a mob of `seed` born at `born` as `view` says.
     pub(crate) fn new(view: MobView, seed: &MobSeed, born: Instant) -> Self {
+        let slots = std::iter::once(view.ability).chain(view.slots.iter().map(|&(_, id)| id));
+        let abilities = seed.prefab.as_ref().map(|prefab| prefab.brain_abilities());
+        let items: Vec<(EntityId, String)> = slots
+            .zip(abilities.unwrap_or_default())
+            .map(|(id, path)| (id, path.to_owned()))
+            .collect();
         Self {
+            uses: Uses::released(&items),
+            played: played::Played::default(),
             ai: Brain::new(view.entity, view.position, view.yaw, seed, born),
             swing: seed.swing,
             sheet: sheet::MobSheet::new(&seed.ai),
             remove_at: None,
+            unhurt_until: None,
+            world_health: seed
+                .prefab
+                .as_ref()
+                .is_some_and(|prefab| prefab.world_health),
             view,
         }
     }

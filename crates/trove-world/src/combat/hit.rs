@@ -81,6 +81,15 @@ impl CombatStats {
         Self { values }
     }
 
+    /// These stats with their factor on damage dealt ([`OUTGOING_DAMAGE`]) times `factor`: a
+    /// Shadow Tower member's class bonus ([`crate::pads::Pads::class_bonus`]; INFERRED that the
+    /// wiki's "bonus to damage" is that factor's).
+    #[must_use]
+    pub fn dealing(mut self, factor: f32) -> Self {
+        self.values[OUTGOING_DAMAGE] *= factor;
+        self
+    }
+
     /// Stat `stat`; 0 past the array, as the client's getter has none.
     #[must_use]
     pub fn stat(&self, stat: usize) -> f32 {
@@ -253,6 +262,52 @@ pub fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32
     };
     let factor = (4725.0 / (excess + 3500.0) - 0.35).clamp(0.0, 1.0);
     (factor + bonus).max(0.0)
+}
+
+// ----- Shadow Titans step K: knockback -----
+
+/// Stability, which takes from a knockback's strength (FACT, `FUN_1408c0d70` reads stat 6).
+pub const STABILITY: usize = 6;
+
+/// The velocity, in blocks a second, that a hit of `info` gives a target of `most` health and
+/// `stability` whose hit took `taken`, `away` being the target's place less the attacker's; `None`
+/// for none (FACT `FUN_1408bfb90`, `FUN_1408c0d70`, `FUN_1408c1170`). A hit that took less than
+/// f27 pushes nothing. The strength is f10 × f9, when above 0, times 15 × `taken` / `most` within
+/// 0.75 and 1.25, less `stability` × 0.0025, at least 0; then at least f14. The push is 5 × the
+/// strength along the ground part of `away`'s unit, and up 5 × 0.33 × the strength, at most 0.66
+/// and at least f23; none when that ground part's square is at most 0.001 (INFERRED: of a unit in
+/// three dimensions), or neither the strength nor f23 is above 0. The exe takes a stability share
+/// off `stability` that no hit is given (f33 is never read), so none here (ours).
+#[must_use]
+pub fn knockback(
+    info: &DamageInfo,
+    taken: f64,
+    most: f64,
+    stability: f32,
+    away: [f32; 3],
+) -> Option<[f32; 3]> {
+    #[allow(clippy::cast_precision_loss)]
+    let from = info.knockback_from as f64;
+    if taken < from {
+        return None;
+    }
+    let base = info.knockback_factor * info.knockback;
+    let mut strength = 0.0;
+    if base > 0.0 && most > 0.0 {
+        #[allow(clippy::cast_possible_truncation)]
+        let share = (15.0 * taken / most) as f32;
+        strength = (share.clamp(0.75, 1.25) * base - stability * 0.0025).max(0.0);
+    }
+    let strength = strength.max(info.knockback_min);
+    let length = away.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+    let (x, z) = (away[0] / length, away[2] / length);
+    let ground = x * x + z * z;
+    if !length.is_normal() || ground <= 0.001 || (strength <= 0.0 && info.knockup <= 0.0) {
+        return None;
+    }
+    let (x, z) = (x / ground.sqrt(), z / ground.sqrt());
+    let up = (0.33 * strength).min(0.66).max(info.knockup);
+    Some([5.0 * strength * x, 5.0 * up, 5.0 * strength * z])
 }
 
 // ----- docs/abilities-plan.md step 5: damage type 4 -----
@@ -523,5 +578,23 @@ mod tests {
                 assert_eq!(class_preferred(&other, class), Some(other));
             }
         }
+    }
+
+    #[test]
+    fn a_knockback_is_f10_times_f9_and_none_of_no_strength() {
+        // Made-up: a hit of a tenth of 100 health (held to 1.25 × the base), along +x.
+        let push = |f9: f32, f10: f32| {
+            let info = DamageInfo {
+                knockback: f9,
+                knockback_factor: f10,
+                ..DamageInfo::DEFAULT
+            };
+            knockback(&info, 10.0, 100.0, 0.0, [1.0, 0.0, 0.0]).map(|push| push[0])
+        };
+        // 5 × 1.25 × f10 × f9.
+        assert_eq!(push(2.0, 0.5), Some(6.25));
+        assert_eq!(push(1.0, 0.5), Some(3.125));
+        // f9 0 leaves f14, here 0, and with no f23 there is no push at all.
+        assert_eq!(push(0.0, 0.5), None);
     }
 }

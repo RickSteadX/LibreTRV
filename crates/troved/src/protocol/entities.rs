@@ -17,7 +17,9 @@ use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage, RawValue};
 use trove_content::tables::DamageInfo;
 use trove_entity::{Body, Delta, Obj, UpdateBuilder, Val, wires};
+use trove_world::EntityId;
 use trove_world::liquids::Liquid;
+use trove_world::locks::Lock;
 use trove_world::mobs::sheet::{CAST_SLOW_KEY, WALK_SLOW_KEY};
 
 /// Why a body here is never refused.
@@ -617,14 +619,23 @@ pub fn placed_object_yaw(rotation: u8) -> f32 {
 /// `rotation` quarter turns ([`placed_object_yaw`]); an unturned object carries no facing.
 #[must_use]
 pub fn placed_object_spawn(entity: u64, path: &str, cell: [i32; 3], rotation: u8) -> RawMessage {
+    placed_object_spawn_with(entity, path, cell, rotation, &[])
+}
+
+/// [`placed_object_spawn`] with the overrides `more` (an [`UpdateBuilder`]'s bytes) after its
+/// transform.
+#[must_use]
+pub fn placed_object_spawn_with(
+    entity: u64,
+    path: &str,
+    cell: [i32; 3],
+    rotation: u8,
+    more: &[u8],
+) -> RawMessage {
     let position = placed_object_position(cell);
     let yaw = (!rotation.is_multiple_of(4)).then(|| placed_object_yaw(rotation));
-    object_spawn(
-        entity,
-        path,
-        transform_component(position, None, yaw),
-        position,
-    )
+    let overrides = [&transform_component(position, None, yaw)[..], more].concat();
+    object_spawn(entity, path, overrides, position)
 }
 
 /// The conveyance component: field 1 the conveyance's collectable slot, field 2 its kind, both
@@ -1313,4 +1324,118 @@ pub fn prop_spawn(
         run.push(&link);
     }
     object_spawn(entity, asset, run.bytes(), position)
+}
+
+/// The lock component (FACT, `LockComponent`) and the sign.
+const LOCK: u64 = 0x172;
+const SIGN_TEXT: u64 = 0xCE;
+
+/// `WORLD_SPAWN_ENTITY` of a Shadow Tower vault in form A, as boom's Everdark vault (OBSERVED: its
+/// transform, its health 1 over the prefab's −1, which the client takes for dead, and its lock):
+/// its sign, which the client reads live (FACT, `FUN_14093c350`), and its lock whole, the
+/// openings' begins `begun` in the recipient's world clock (`lock_body`).
+#[must_use]
+pub fn vault_spawn(
+    entity: u64,
+    asset: &str,
+    at: [f32; 3],
+    lock: &Lock,
+    begun: &[f64],
+) -> RawMessage {
+    let mut health = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+    health.set(22, Val::F64(1.0)).expect(IN_SCHEMA);
+    let mut sign = Body::new(SIGN_TEXT).expect(IN_SCHEMA);
+    let [title, text] = lock.sign.clone().map(|key| Val::List(vec![Val::Str(key)]));
+    sign.set(0, title)
+        .expect(IN_SCHEMA)
+        .set(1, text)
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push(&transform(at, None, None))
+        .push(&health)
+        .push(&sign);
+    run.push_raw(LOCK, lock_body(lock, begun, true));
+    object_spawn(entity, asset, run.bytes(), at)
+}
+
+/// `WORLD_ENTITY_UPDATE` of a vault's lock (`lock_body` but its keys); its f4, the only field
+/// whose change makes the client set the lid again (FACT, `FUN_14025d170`), always.
+#[must_use]
+pub fn lock_update(vault: u64, lock: &Lock, begun: &[f64]) -> RawMessage {
+    let mut run = UpdateBuilder::new();
+    run.push_raw(LOCK, lock_body(lock, begun, false));
+    entity_update(vault, &[run.bytes()])
+}
+
+/// The element tag of a vector of int64s, wire 6 (FACT, encoding.md section 3.1).
+const INT64_ELEMENT: trove_content::binfab::Element = trove_content::binfab::Element::Scalar(6);
+
+/// A vault's 0x172 (FACT, exe reads 8 and 9; OBSERVED, boom): f4 its members, f10 those opening it
+/// with their begins, f11 those through and, `whole`, f12 its keys, each giving its loot item (the
+/// client reads f0 alone). f4 goes as the official server sent it, its policy's f1 alone over the
+/// prefab's `Reserved`, written here: the schema holds no class for it, so trove-entity could not
+/// give an empty list its int64 element tag, which the client checks (FACT).
+fn lock_body(lock: &Lock, begun: &[f64], whole: bool) -> Vec<u8> {
+    use trove_content::binfab::{Field, Object, Value, encode_field};
+    let object = |number, value| {
+        Value::Object(Object {
+            fields: vec![Field { number, value }],
+        })
+    };
+    let members = lock
+        .reserved
+        .iter()
+        .map(|member| Value::Fixed64(member.0))
+        .collect();
+    let members = Value::Vector {
+        items: members,
+        element: INT64_ELEMENT,
+        header_extra: 0,
+    };
+    let mut bytes = Vec::new();
+    encode_field(
+        &Field {
+            number: 4,
+            value: object(1, object(0, members)),
+        },
+        &mut bytes,
+    );
+    let id = |player: &EntityId| Val::I64(player.0.cast_signed());
+    let opening = lock.opening.iter().zip(begun).map(|((player, _), &clock)| {
+        Val::Obj(Obj::new().with(0, id(player)).with(1, Val::F64(clock)))
+    });
+    let mut body = Body::new(LOCK).expect(IN_SCHEMA);
+    body.set(10, Val::List(opening.collect())).expect(IN_SCHEMA);
+    body.set(11, Val::List(lock.opened.iter().map(id).collect()))
+        .expect(IN_SCHEMA);
+    if whole {
+        let loot = Val::List(vec![Val::Str(lock.loot.clone())]);
+        let key = |key: &String| {
+            Val::Obj(
+                Obj::new()
+                    .with(0, Val::Str(key.clone()))
+                    .with(1, loot.clone()),
+            )
+        };
+        body.set(12, Val::List(lock.keys.iter().map(key).collect()))
+            .expect(IN_SCHEMA);
+    }
+    bytes.extend(body.encode());
+    bytes
+}
+
+/// `WORLD_SPAWN_ENTITY` of a vault's loot item in form A, as boom's (OBSERVED: its transform and
+/// 0x0C f0 and f1 its opener; its 0xD4 f1, scrubbed there, left out). Its prefab's 0x142 removes it
+/// at once (INFERRED: f0 0 s), so troved never despawns it.
+#[must_use]
+pub fn loot_item_spawn(entity: u64, asset: &str, owner: u64, at: [f32; 3]) -> RawMessage {
+    let mut team = Body::new(wires::TEAM).expect(IN_SCHEMA);
+    let owner = Val::I64(owner.cast_signed());
+    team.set(0, owner.clone())
+        .expect(IN_SCHEMA)
+        .set(1, owner)
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push(&transform(at, None, None)).push(&team);
+    object_spawn(entity, asset, run.bytes(), at)
 }

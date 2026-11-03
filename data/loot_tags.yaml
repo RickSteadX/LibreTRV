@@ -1,0 +1,42 @@
+# What a loot item's tags hold (trove_world::loot_tags): by tag, its rolls, each drawn on its own. The official
+# tables were the server's (UNKNOWN). A roll's difficulty (0 Normal, 1 Hard, 2 Ultra) is the Shadow Tower vault item's,
+# its chance a percent (100 when left out), its gear one loot piece of a rarity between the two, its items each a count
+# between the two. Tags the file lacks give nothing: raredrop, chaoschestdrop(long), astralechoesdrop(long), later
+# eras' tables, and the Daughter's rareloot, her page naming no mount (WIKI).
+#
+# WIKI ST: the vault holds gear of any rarity above Legendary and Shadow Shards (Shadow Caches for higher
+# difficulties); ours: the rarities and counts.
+shadowchest:
+  - {difficulty: 0, gear: [Relic, Relic], items: {item/crafting/shadowshard: [3, 5]}}
+  - {difficulty: 1, gear: [Shadow1, Shadow2], items: {item/lootbox/shadow: [1, 1]}}
+  - {difficulty: 2, gear: [Shadow3, Shadow5], items: {item/lootbox/shadow: [1, 1]}}
+# WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
+shadowtitan_spikewalker_rareloot: [{chance: 5, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
+shadowtitan_spikewalker_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
+shadowtitan_spikewalker_rareloot_ultra: [{chance: 12, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
+shadowtitan_prophet_rareloot: [{chance: 5, items: {item/lootbox/tower/caterpillar_tentacle: [1, 1]}}]
+shadowtitan_prophet_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/caterpillar_tentacle: [1, 1]}}]
+shadowtitan_prophet_rareloot_ultra: [{chance: 12, items: {item/lootbox/tower/caterpillar_tentacle: [1, 1]}}]
+shadowtitan_pinatagod_rareloot: [{chance: 5, items: {item/lootbox/tower/pwny_vengeance: [1, 1]}}]
+shadowtitan_pinatagod_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/pwny_vengeance: [1, 1]}}]
+shadowtitan_pinatagod_rareloot_ultra: [{chance: 12, items: {item/lootbox/tower/pwny_vengeance: [1, 1]}}]
+shadowtitan_hydra_rareloot: [{chance: 5, items: {item/lootbox/tower/caterpillar_hydrasnek: [1, 1]}},
+                             {chance: 1, items: {item/lootbox/tower/caterpillar_hydrakken: [1, 1]}}]
+shadowtitan_hydra_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/caterpillar_hydrasnek: [1, 1]}},
+                                  {chance: 1.6, items: {item/lootbox/tower/caterpillar_hydrakken: [1, 1]}}]
+shadowtitan_hydra_rareloot_ultra: [{chance: 12, items: {item/lootbox/tower/caterpillar_hydrasnek: [1, 1]}},
+                                   {chance: 2.4, items: {item/lootbox/tower/caterpillar_hydrakken: [1, 1]}}]
+shadowtitan_dreadnought_rareloot: [{chance: 5, items: {item/lootbox/tower/log_worldender: [1, 1]}},
+                                   {chance: 1, items: {item/lootbox/tower/mechquad_dreadnought: [1, 1]}}]
+shadowtitan_dreadnought_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/log_worldender: [1, 1]}},
+                                        {chance: 1.6, items: {item/lootbox/tower/mechquad_dreadnought: [1, 1]}}]
+shadowtitan_dreadnought_rareloot_ultra: [{chance: 12, items: {item/lootbox/tower/log_worldender: [1, 1]}},
+                                         {chance: 2.4, items: {item/lootbox/tower/mechquad_dreadnought: [1, 1]}}]
+# WIKI: each Titan's trophy, "rare", and the Hydrakken's Hydrasnek Wall Trophy; ours: 5 %.
+shadowtitan_spikewalker_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_spikewalker: [1, 1]}}]
+shadowtitan_prophet_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_prophet: [1, 1]}}]
+shadowtitan_pinatagod_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_pinatagod: [1, 1]}}]
+shadowtitan_hydra_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_hydra_shadow: [1, 1]}}]
+shadowtitan_dreadnought_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_dreadnought_darknik: [1, 1]}}]
+moontitan_luna_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_luna: [1, 1]}}]
+hydrasnektrophy: [{chance: 5, items: {placeable/deco/trophy_hydrasnek: [1, 1]}}]

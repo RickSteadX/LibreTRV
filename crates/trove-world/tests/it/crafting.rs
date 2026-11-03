@@ -171,7 +171,16 @@ fn a_batch_makes_an_item_each_time_one_is_due_and_an_interrupt_keeps_the_rest() 
 
 #[test]
 fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
-    let mut t = harness();
+    // A recipe of a live event, which no world holds.
+    let festive = Recipe {
+        id: "recipe_zq_festive_dust".into(),
+        inputs: vec![row(ORE, 1)],
+        results: vec![row(DUST, 1)],
+        batch_max: 9999,
+        event: "zq_festival".into(),
+        ..Recipe::default()
+    };
+    let mut t = harness_with(vec![festive]);
     let alice = t.account("Alice");
     t.join(1, alice);
     t.registry
@@ -196,6 +205,10 @@ fn a_batch_of_no_time_finishes_in_one_tick_and_a_refused_one_changes_nothing() {
         (
             craft("recipe_zq_lamp", Some(standing)),
             CraftRefusal::InsufficientMaterials,
+        ),
+        (
+            craft("recipe_zq_festive_dust", None),
+            CraftRefusal::Unavailable,
         ),
     ] {
         assert_eq!(

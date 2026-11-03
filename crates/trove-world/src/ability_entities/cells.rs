@@ -50,7 +50,10 @@ fn nearest_on(start: [f32; 3], way: [f32; 3], low: [f32; 3]) -> [f32; 3] {
 
 /// Whether `shape`, its anchor at `anchor` facing `yaw`, overlaps the unit box at `low`: a sphere or
 /// a capsule as [`blast_cells`] takes it, a box about its anchor along the world's axes (INFERRED;
-/// the exe has no such test, module docs of `trove_content::tables::converter`).
+/// the exe has no such test, module docs of `trove_content::tables::converter`), a wedge where it
+/// holds the cell's middle a block tall, as its hit meets a body of no radius (INFERRED: WIKI's
+/// 3 × 6 of the Spike Stamp's 6 × 3 wedge, which a box rule gives only on the grid's lines; the
+/// exe's walk of kind 5 is unread).
 pub(crate) fn overlaps(shape: MeleeShape, anchor: [f32; 3], yaw: f32, low: [f32; 3]) -> bool {
     let (radius, way) = match shape {
         MeleeShape::Sphere { radius } => (radius, None),
@@ -65,9 +68,40 @@ pub(crate) fn overlaps(shape: MeleeShape, anchor: [f32; 3], yaw: f32, low: [f32;
             };
             return meets(0) && meets(1) && meets(2);
         }
-        MeleeShape::Wedge { .. } => return false,
+        MeleeShape::Wedge {
+            near,
+            far,
+            length,
+            height,
+        } => {
+            let [dx, dy, dz] = [0, 1, 2].map(|axis| low[axis] + 0.5 - anchor[axis]);
+            let (sin, cos) = yaw.sin_cos();
+            let (ahead, aside) = (dx * sin + dz * cos, dx * cos - dz * sin);
+            let share = (ahead / length.max(f32::EPSILON)).clamp(0.0, 1.0);
+            return (0.0..=length).contains(&ahead)
+                && aside.abs() <= near + (far - near) * share
+                && dy - 0.5 <= height
+                && dy + 0.5 >= 0.0;
+        }
     };
     takes(anchor, radius, way, low)
+}
+
+/// The cells `shape` overlaps ([`overlaps`]), its anchor at `anchor` facing `yaw`.
+pub(crate) fn shape_cells(shape: MeleeShape, anchor: [f32; 3], yaw: f32) -> Vec<BlockPos> {
+    let reach = crate::combat::bound(&shape);
+    let [low, high] = [-reach, reach].map(|by| anchor.map(|v| (v + by).floor() as i32));
+    let mut cells = Vec::new();
+    for y in low[1]..=high[1] {
+        for z in low[2]..=high[2] {
+            for x in low[0]..=high[0] {
+                if overlaps(shape, anchor, yaw, [x as f32, y as f32, z as f32]) {
+                    cells.push(BlockPos::new(x, y, z));
+                }
+            }
+        }
+    }
+    cells
 }
 
 /// Whether a sphere of `radius` about `start`, or the capsule along `way` from it, takes the unit

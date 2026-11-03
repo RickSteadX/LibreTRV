@@ -27,16 +27,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
-use trove_entity::UpdateBuilder;
+use trove_content::tables::Category;
+use trove_entity::{Body, UpdateBuilder, Val};
 use trove_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
 use trove_world::mobs::sheet::MobModifier;
 use trove_world::stats::Source;
+use trove_world::tower::TowerData;
 use trove_world::{
-    EntityId, HitForm, MobView, ObjectView, PlayerView, PlotView, Progress, SessionId, WorldEvent,
+    EntityId, HitForm, MobView, ObjectView, PlayerView, PlotView, Progress, SessionId,
+    WorldContent, WorldEvent,
 };
 
 use super::mapdata::column_message;
 use super::{Delivery, Member, WorldHost};
+
+/// The world service component of the world health bar's list, `worldhealthservice`'s (FACT).
+const WORLD_HEALTH: u64 = 0x2CE;
 
 /// What each player's equip changed of its look, by its entity id: the overrides of its styled
 /// class inventory pieces and its look's deltas (`WorldHost::look_change`), worked out once before
@@ -201,7 +207,8 @@ fn prop_hit_frame(
 /// hit in a PvP world the attacker's combat text for the attacker's (`own_attacker`), as after
 /// hitting a mob (OBSERVED forms and receivers for a mob's hit, s8-mob-attacks section 4). A death
 /// save (`saved`) leads with `SetHealthLocal (0)` to all and adds `OnDeathSave` for the victim's
-/// own client after `CancelFishing` (OBSERVED: own 7 of 7, a seen player's 3 of 3 without it).
+/// own client after `CancelFishing` (OBSERVED: own 7 of 7, a seen player's 3 of 3 without it). A
+/// `push` is `AddExternalVelocityLocal` after `CancelFishing`, to all (OBSERVED order).
 #[allow(clippy::too_many_arguments)]
 fn player_hurt_frame(
     victim: u64,
@@ -212,6 +219,7 @@ fn player_hurt_frame(
     amount: f64,
     text: protocol::CombatText,
     saved: bool,
+    push: Option<[f32; 3]>,
     own_victim: bool,
     own_attacker: bool,
 ) -> Vec<RawMessage> {
@@ -228,6 +236,7 @@ fn player_hurt_frame(
         frame.push(protocol::set_hit_invincibility(victim));
     }
     frame.push(protocol::cancel_fishing(victim));
+    frame.extend(push.map(|velocity| protocol::add_external_velocity(victim, velocity)));
     if saved && own_victim {
         frame.push(protocol::on_death_save(victim));
     }
@@ -275,10 +284,26 @@ pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) 
 }
 
 /// The form-A spawn of the placed object `object` ([`protocol::placed_object_spawn`]), with the
-/// entity id trove-world gave it when it first showed it ([`ObjectView::entity`]); `None` for one
-/// without, which trove-world never shows.
-fn object_spawn(object: &ObjectView) -> Option<RawMessage> {
+/// entity id trove-world gave it when it first showed it ([`ObjectView::entity`]); a key mold of
+/// shadow_tower.yaml's `molds` lists the recipes of the tower's keys ([`TowerData::key_recipes`])
+/// after the categories its station gives it (Shadow Tower step T10, [`protocol::station_spawn`]).
+/// `None` for one without an id, which trove-world never shows.
+fn object_spawn(object: &ObjectView, content: &WorldContent) -> Option<RawMessage> {
     let entity = object.entity?;
+    let (tower, path) = (TowerData::builtin(), &object.path);
+    let named = |mold: &String| mold.eq_ignore_ascii_case(path);
+    if tower.molds.prefabs.iter().any(named) {
+        let own = content.stations.get(path).map(|own| own.categories.clone());
+        let keys = tower.key_recipes(&content.recipes).into_iter().flatten();
+        let recipes = keys.map(|recipe| recipe.id.clone()).collect();
+        let name = tower.molds.category.clone();
+        let categories = [own.unwrap_or_default(), vec![Category { name, recipes }]].concat();
+        let (cell, turns) = (object.cell.to_array(), object.rotation);
+        match protocol::station_spawn(entity.0, path, cell, turns, &categories) {
+            Ok(spawn) => return Some(spawn),
+            Err(error) => error!(%error, "a key mold's spawn could not be built"),
+        }
+    }
     Some(protocol::placed_object_spawn(
         entity.0,
         &object.path,
@@ -328,7 +353,7 @@ impl WorldHost {
     /// | `CornerstoneDamage` | to every player the owner's 0x96 f0 entry with f9 ([`protocol::owner_damage`]); to a player who holds the plot's column its 0x92 f9 ([`protocol::plot_damage`]); in one frame | world, reliable | INFERRED (no golden) |
     /// | `CornerstoneRemoved` | unless a claim moves it, the owner's 0x96 f0 op 3 ([`protocol::owner_update`]), to every player while the owner is in the world; to a player who holds the plot's column its 0x92 free, state 0 ([`protocol::plot_update`]); in one frame | world, reliable | INFERRED (no pick-up in the goldens) |
     /// | `PlotShown` | the form-A `WORLD_SPAWN_ENTITY` of the plot over `cornerstone` ([`protocol::plot_spawn`]): where it stands, its 0x92 with its lot, state and owner, and in the hub the sign of the entry's plot on its lot ([`HubEntry::plots`]); trove-world sends it to the players who hold its map column | world, reliable | OBSERVED components; the official spawn is form B, form A ours (103-459) |
-    /// | `ObjectPlaced` | the form-A `WORLD_SPAWN_ENTITY` of a placed object, its transform alone ([`protocol::placed_object_spawn`]), with the entity id trove-world gave it the first time it showed it ([`trove_world::ObjectView::entity`]); trove-world sends it to the players who hold its map column ([`trove_world::Instance::has_column`]) | world, reliable | OBSERVED form (one placement in S1); the prefab rule, docs/research/s9-map-columns.md section 14 |
+    /// | `ObjectPlaced` | the form-A `WORLD_SPAWN_ENTITY` of a placed object, its transform alone ([`protocol::placed_object_spawn`]), a key mold's with 0x7A f14, its categories and the old keys' ([`protocol::station_spawn`]), with the entity id trove-world gave it the first time it showed it ([`trove_world::ObjectView::entity`]); trove-world sends it to the players who hold its map column ([`trove_world::Instance::has_column`]) | world, reliable | OBSERVED form (one placement in S1); the prefab rule, docs/research/s9-map-columns.md section 14; f14 read live, FACT (exe read 9) |
     /// | `ObjectRemoved` | the cell as air, as `BlocksChanged` shows it; then `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]) and the entity id it was shown with, nothing for an object nobody was shown | map data, reliable; then world, reliable | OBSERVED form for mobs; INFERRED for objects (D5) |
     /// | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`trove_world::Instance::column`], a lot owned by its plot) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the plots and placed objects in them follow as `PlotShown` and `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
     /// | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
@@ -346,7 +371,8 @@ impl WorldHost {
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
     /// | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
-    /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone) and `CancelFishing` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours |
+    /// | `WorldHealthMobs` | `WORLD_ENTITY_UPDATE` of the service entity that holds 0x2CE with its whole body, f0 the ids ([`WorldHost::world_health`]); nothing without it | world, reliable | FACT the list (`FUN_1407c99a0`); INFERRED the form, `dungeon_marks`' |
+    /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone), `CancelFishing` and a push's `AddExternalVelocityLocal` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours; the push's velocity a player at rest's (Shadow Titans step K; ours: troved keeps no player velocity) |
     /// | `PlayerHurt` that kills | the same, its `SetHealthLocal` 0 | world, reliable | OBSERVED: a real death in c1, a seen player's in the Boomeranger capture, neither with `OnDeathSave` |
     /// | `PlayerHurt` that a death save ends | the same led by `SetHealthLocal (0)`, its `SetHealthLocal` 1, and for the victim's own client `OnDeathSave` after `CancelFishing` and `<0x02 {11: the world clock}>` last, the whole blow as the amount, in one frame | world, reliable | OBSERVED: own 7 of 7, hub-world; a seen player's 3 of 3, without the two |
     /// | `PlayerDied` | `PlayDyingEffects` and `OnPlayerDeath` on the player, then the death update ([`protocol::death_update`]); the victim's own client also gets `ShowDeathUI (true)` before `OnPlayerDeath`, which shows its death screen, in one frame | world, reliable | the stub's order and forms, INFERRED for PC; `ShowDeathUI` and what the death events do FACT (ps4-stub.md section 4) |
@@ -363,6 +389,10 @@ impl WorldHost {
     /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
     /// | `CraftingReset` | `WORLD_ENTITY_UPDATE` of the player with 0x7A's {18: each history reset, whole, at entry k − 1 of its kind k}, to the owner | world, reliable | FACT fields (`FUN_140758d60`: the authority resets them); a renewed entry's timepoint OBSERVED (s1, 16:00 UTC); the whole entry INFERRED (U17) |
     /// | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
+    /// | `FloorCleared` | nothing: the host keeps the clear ([`WorldHost::keep_clears`]) | | ours (Shadow Tower step T9) |
+    /// | `VaultOpened` | nothing: the host gives the week's souls ([`WorldHost::give_souls`]) | | ours (Shadow Tower step T8b) |
+    /// | `PropSpawned` of a vault, `LockChanged` | the vault's form-A spawn with its health 1, its sign and its lock whole ([`protocol::vault_spawn`]); the lock's f4, f10 and f11 ([`protocol::lock_update`]), the openings' begins in the recipient's world clock | world, reliable | OBSERVED (boom's Everdark vault, 1 of 1); FACT the fields (exe reads 8 and 9) |
+    /// | `LootItemSpawned` | its form-A spawn with its transform and its owner in 0x0C f0 and f1 ([`protocol::loot_item_spawn`]) | world, reliable | OBSERVED (boom, 1 of 1) |
     /// | `LootCollected` | in one frame, the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 at where the loot fell ([`protocol::loot_cube_spawn`]), its toss `SetVelocity` ([`protocol::set_velocity`]) and its collection by its owner, a `WORLD_ENTITY_UPDATE` of its own section's collector and flight time ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED forms (every cube of a mined ore in the capture of 2026-10-26; docs/research/gear-inventory.md section 5.5); one toss where the official server streamed a few, ours |
     /// | `ChestChanged` | `WORLD_ENTITY_UPDATE` of the chest with its FlatInventory's (0x16) changed slots ([`protocol::chest_update`]) | world, reliable | ours (no golden holds a community chest; the slot form is a player container's, OBSERVED) |
     /// | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C, the ally tag and a mob's stats ([`protocol::ally_spawn`]), then its activation ([`protocol::ally_activation`]), in one frame | world, reliable | OBSERVED forms (S1's 94 form-A ally spawns, 78 with the activation in their frame; the tag STUB); the official activation's 0x9E left out, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`) |
@@ -411,6 +441,11 @@ impl WorldHost {
                 .is_some_and(|member| member.entity == entity)
         };
         let one = |message: RawMessage, via: Via| vec![(vec![message], via)];
+        // A vault's openings' begins in `to`'s world clock.
+        let begun = |lock: &trove_world::locks::Lock| -> Vec<f64> {
+            let begins = lock.opening.iter();
+            begins.map(|&(_, at)| self.world_time_at(to, at)).collect()
+        };
         let data = &self.registry.content().data;
         let world = Via::World(Delivery::Reliable);
         let map = Via::Map(Delivery::Reliable);
@@ -475,7 +510,8 @@ impl WorldHost {
                             Vec::new()
                         }
                     },
-                    None => object_spawn(object).map_or_else(Vec::new, |spawn| one(spawn, world)),
+                    None => object_spawn(object, self.registry.content())
+                        .map_or_else(Vec::new, |spawn| one(spawn, world)),
                 }
             }
             // A plot as troved spawns it, to the players who hold its column.
@@ -672,18 +708,40 @@ impl WorldHost {
             WorldEvent::MobRemoved { mob, position } => {
                 one(protocol::object_despawn(mob.0, *position), world)
             }
+            WorldEvent::WorldHealthMobs { mobs } => self
+                .world_health(mobs)
+                .map(|message| one(message, world))
+                .unwrap_or_default(),
             WorldEvent::PropSpawned {
                 entity,
                 prop,
                 position,
                 health,
                 quest,
+                lock,
             } => {
                 let asset = data.prop_prefab(*prop);
                 let quest = quest.map(|quest| quest.0);
-                let spawn = protocol::prop_spawn(entity.0, asset, *prop, *position, *health, quest);
+                let spawn = match lock {
+                    Some(lock) => {
+                        protocol::vault_spawn(entity.0, asset, *position, lock, &begun(lock))
+                    }
+                    None => protocol::prop_spawn(entity.0, asset, *prop, *position, *health, quest),
+                };
                 one(spawn, world)
             }
+            WorldEvent::LockChanged { vault, lock } => {
+                one(protocol::lock_update(vault.0, lock, &begun(lock)), world)
+            }
+            WorldEvent::LootItemSpawned {
+                entity,
+                prefab,
+                owner,
+                position,
+            } => one(
+                protocol::loot_item_spawn(entity.0, prefab, owner.0, *position),
+                world,
+            ),
             WorldEvent::QuestShown { quest, at, waves } => {
                 let trigger = data.prop_prefab(trove_world::dungeon_runs::Prop::Skulls);
                 one(protocol::quest_spawn(quest.0, trigger, *at, waves), world)
@@ -692,7 +750,7 @@ impl WorldHost {
                 quest,
                 totem,
                 stage,
-            } => vec![(protocol::quest_change(quest.0, totem.0, *stage), world)],
+            } => vec![(protocol::quest_change(quest.0, totem.0, stage), world)],
             WorldEvent::Explored { regions } => one(protocol::zone_state(regions), world),
             WorldEvent::PropHit {
                 entity,
@@ -720,7 +778,7 @@ impl WorldHost {
                 text,
                 saved,
                 form,
-                ..
+                push,
             } => {
                 let mut frame = player_hurt_frame(
                     victim.0,
@@ -731,6 +789,7 @@ impl WorldHost {
                     *amount,
                     protocol::CombatText::hit(*text, *critical),
                     saved.is_some(),
+                    *push,
                     own(*victim),
                     own(*attacker),
                 );
@@ -992,17 +1051,7 @@ impl WorldHost {
             );
             return None;
         };
-        let slots: Vec<(u8, u64)> = view.slots.iter().map(|(slot, id)| (*slot, id.0)).collect();
-        match mobs.birth_with_slots(
-            id,
-            view.ability.0,
-            view.position,
-            view.home,
-            view.yaw,
-            HUB_TAG,
-            view.max_health,
-            &slots,
-        ) {
+        match mobs.birth_of(id, view, HUB_TAG) {
             Ok(overrides) => Some(protocol::object_spawn(
                 view.entity.0,
                 &mob.prefab,
@@ -1041,6 +1090,23 @@ impl WorldHost {
         let body = crate::world::content::dungeon_map_body_with(&mapped, &cleared);
         let mut run = trove_entity::UpdateBuilder::new();
         run.push_raw(crate::world::content::DUNGEON_MAP, body);
+        Some(protocol::entity_update(service, &[run.bytes()]))
+    }
+
+    /// The world health bar's list `mobs` ([`WorldEvent::WorldHealthMobs`]): `WORLD_ENTITY_UPDATE
+    /// {0: the service entity that holds 0x2CE, 1: its whole body, f0 the ids}`, in the
+    /// [`WorldHost::dungeon_marks`] form (INFERRED that the client takes it on a service entity;
+    /// the exe's authority writes the list, FACT `FUN_1407c99a0`). `None` without that service.
+    fn world_health(&self, mobs: &[EntityId]) -> Option<RawMessage> {
+        let service = self.entry.service_holding(WORLD_HEALTH)?;
+        let ids = mobs
+            .iter()
+            .map(|mob| Val::I64(mob.0.cast_signed()))
+            .collect();
+        let mut body = Body::new(WORLD_HEALTH).expect("in the schema");
+        body.set(0, Val::List(ids)).expect("the list");
+        let mut run = UpdateBuilder::new();
+        run.push(&body);
         Some(protocol::entity_update(service, &[run.bytes()]))
     }
 

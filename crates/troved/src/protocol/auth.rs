@@ -294,15 +294,24 @@ pub const INFO_CHANNEL: &str = "#INFO";
 /// the answer to an admin chat command, with plain text.
 #[must_use]
 pub fn system_line(connection: u64, text: &str) -> RawMessage {
-    net_nm(
-        connection,
-        wire::ChatMessage {
-            line_kind: Some(SYSTEM_LINE_KIND),
-            text: Secret::new(text.to_owned()),
-            channel: INFO_CHANNEL.to_owned(),
-            ..wire::ChatMessage::default()
-        },
-    )
+    net_nm(connection, info_line(text))
+}
+
+/// [`system_line`]'s `CHAT_MESSAGE` at top level, as a world connection carries it: the official
+/// world server sent a quest notice so (OBSERVED, s1-gameplay-messages section 2, the dungeon
+/// clear).
+#[must_use]
+pub fn world_line(text: &str) -> RawMessage {
+    info_line(text).to_raw()
+}
+
+fn info_line(text: &str) -> wire::ChatMessage {
+    wire::ChatMessage {
+        line_kind: Some(SYSTEM_LINE_KIND),
+        text: Secret::new(text.to_owned()),
+        channel: INFO_CHANNEL.to_owned(),
+        ..wire::ChatMessage::default()
+    }
 }
 
 /// `CHAT_MESSAGE` field 0 of a player's line (OBSERVED, s2b-s7a section 2.5).

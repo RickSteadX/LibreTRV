@@ -38,9 +38,10 @@
 //! - A Shadow Tower room ([`crate::pads::RoomRun`], step T4) wakes without a boss or elites, its
 //!   enemy spots taking its floor type's mobs at its floor's level, and with its Cursed Skulls
 //!   ([`crate::skulls`]). It is cleared once the quest of its boss spot's skulls has ended: a
-//!   shadow chest ([`Prop::ShadowChest`]) at its boss spot, its completion portals and its next
-//!   portal opened. Its completion portals take a player to its start, and its open next portal
-//!   to the next room's.
+//!   shadow chest ([`Prop::ShadowChest`]), a floor's last room its vault ([`crate::locks`]), at its
+//!   boss spot, its completion portals and its next portal opened. Its completion portals take a player to its start, and its open next portal
+//!   to the next room's. The last room's clear clears the run's floor for every player present
+//!   ([`crate::WorldEvent::FloorCleared`], step T9).
 //!
 //! The dungeons are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`).
 
@@ -72,6 +73,8 @@ pub enum Prop {
     ShadowChest,
     /// A Shadow Tower room's Cursed Skulls ([`crate::skulls`]).
     Skulls,
+    /// A floor's run's vault, its last room's chest ([`crate::locks`]).
+    Vault,
 }
 
 impl Prop {
@@ -172,6 +175,8 @@ pub(crate) struct Run {
     pub(crate) mobs: Vec<EntityId>,
     /// A run's room's totems standing ([`crate::skulls`]).
     pub(crate) totems: Vec<crate::skulls::Totem>,
+    /// Those gone whose quests ended, the quests kept.
+    pub(crate) ended_quests: Vec<crate::skulls::Totem>,
     /// Where its trap cells stand ([`crate::dungeons::DungeonCells::traps`]).
     pub(crate) traps: Vec<BlockPos>,
     /// Its parts whose gates still stand ([`crate::traps`]).
@@ -225,6 +230,10 @@ pub(crate) struct Runs {
     /// The next portals of the rooms cleared, closed, and what they open to
     /// ([`crate::Registry::open_next_portals`]).
     pub(crate) opened: Vec<(crate::objects::ObjectSpec, String)>,
+    /// The vaults standing, by entity, and their locks ([`crate::locks`]).
+    pub(crate) vaults: BTreeMap<EntityId, crate::locks::Vault>,
+    /// The waves' loot due ([`crate::skulls`]).
+    pub(crate) wave_loot: Vec<crate::skulls::WaveLoot>,
 }
 
 /// The centre of the block cell `at`, on its floor: where a mob or prop of a spot stands.

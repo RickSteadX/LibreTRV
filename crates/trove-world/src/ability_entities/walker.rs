@@ -53,12 +53,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::{DamageParameters, EffectDetail, Prefab, StatEffect, SwingPath};
+use trove_content::tables::{EffectDetail, Prefab, StatEffect};
 
 use super::turret::ACTION_TIME_MOD;
-use super::{EntitySpawn, Target, distance, root_of};
-use crate::attack::{self, AttackReach};
-use crate::combat::{Anchor, Dice, MOB_HEIGHT, MeleeReach, Sweep, TARGET_RADIUS};
+use super::uses::Uses;
+use super::{EntitySpawn, distance};
+use crate::combat::Dice;
 use crate::content::WorldContent;
 use crate::data::{Ai, Data};
 use crate::effects::mods_source;
@@ -66,16 +66,15 @@ use crate::events::{EntityId, EntityIds, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, MOVEMENT_SPEED, MobModifier};
 use crate::mobs::{Act, Brain, MOB_BOUNDS, MOB_GRAVITY, MobSeed, settle};
-use crate::motion::{Blocks, Terrain, body_box, overlaps};
+use crate::motion::{Blocks, body_box, overlaps};
 use crate::stats::{STAT_COUNT, Source, StatSheet};
-use crate::{BlockPos, Position};
 
 /// How much beyond its 0x56 f6 a melee brain looks for a target, in blocks (FACT `FUN_14061de30`).
-const SEARCH_MARGIN: f32 = 10.0;
+pub(crate) const SEARCH_MARGIN: f32 = 10.0;
 
 /// The share of the gap between reach² and near² inside reach where a melee brain holds (FACT
 /// `FUN_140613750`).
-const HOLD_SHARE: f32 = 0.3;
+pub(crate) const HOLD_SHARE: f32 = 0.3;
 
 /// What tells a cooled ability's `CooldownComplete` (FACT `FUN_14065c810`, note 1.1).
 const COOLDOWN_COMPONENT: u64 = 0x112;
@@ -130,34 +129,6 @@ pub(super) fn mods_told(
     entries
 }
 
-/// A walker's use under way (module docs).
-#[derive(Clone, Debug, PartialEq)]
-struct Swing {
-    /// The slot of its ability.
-    slot: usize,
-    began: Instant,
-    /// How far into it its last tick was, in seconds.
-    reached: f32,
-    /// What it hit, since its last window opened.
-    struck: Vec<EntityId>,
-    /// The blocks it wore, as long.
-    worn: Vec<BlockPos>,
-    /// How many of its shot events fired.
-    fired: usize,
-}
-
-/// The first moment of `path` in (`from`, `to`] seconds where it may hit: in a hit window, or at a
-/// single hit.
-fn hit_time(path: &SwingPath, from: f32, to: f32) -> Option<f32> {
-    let window = path
-        .hit_windows()
-        .into_iter()
-        .find(|&(begin, end)| begin <= to && from <= end);
-    window
-        .map(|(begin, end)| to.clamp(begin, end))
-        .or_else(|| path.hits().find(|&hit| from < hit && hit <= to))
-}
-
 /// Where a walker of `prefab` thrown at `at` starts: `at`, or out of the blocks when it is in them.
 pub(super) fn thrown_from(blocks: &Blocks, prefab: &Prefab, at: [f32; 3], ai: &Ai) -> [f32; 3] {
     let bounds = prefab.bounds.unwrap_or(MOB_BOUNDS);
@@ -180,16 +151,14 @@ pub(crate) struct Walker {
     picks: Instant,
     /// How many entries its spawn's f14 holds on its 0x0E f1.
     mods: usize,
-    /// Its slots' abilities: each one's id and prefab.
-    items: Vec<(EntityId, String)>,
+    /// Its slots' abilities and its use under way.
+    pub(super) uses: Uses,
     /// Whether its mind would swing, and it has not yet.
     asked: bool,
     /// The slots its sequence uses still.
     next: VecDeque<usize>,
     /// Until when each slot's ability cools.
     cooling: BTreeMap<usize, Instant>,
-    /// Its use under way.
-    swing: Option<Swing>,
 }
 
 impl Walker {
@@ -246,11 +215,10 @@ impl Walker {
             period,
             picks: now + period,
             mods: 0,
-            items: Vec::new(),
+            uses: Uses::default(),
             asked: false,
             next: VecDeque::new(),
             cooling: BTreeMap::new(),
-            swing: None,
         }
     }
 
@@ -258,14 +226,15 @@ impl Walker {
     pub(super) fn with(self, mods: usize, items: &[(EntityId, String)]) -> Self {
         Self {
             mods,
-            items: items.to_vec(),
+            uses: Uses::of(items),
             ..self
         }
     }
 
     /// The slot of `ability`.
     fn slot_of(&self, ability: &str) -> Option<usize> {
-        self.items
+        self.uses
+            .items
             .iter()
             .position(|(_, path)| path.eq_ignore_ascii_case(ability))
     }
@@ -364,34 +333,28 @@ impl Sim {
         walker.cooling.retain(|&slot, until| {
             let over = *until <= now;
             if over && tells {
-                cooled.extend(walker.items.get(slot).map(|(_, path)| path.clone()));
+                cooled.extend(walker.uses.items.get(slot).map(|(_, path)| path.clone()));
             }
             !over
         });
-        if walker.asked && walker.swing.is_none() && walker.next.is_empty() {
+        if walker.asked && !walker.uses.busy() && walker.next.is_empty() {
             walker.next = creature.map_or_else(VecDeque::new, |creature| {
                 walker.draw(creature, now, &mut self.dice)
             });
             walker.asked = walker.next.is_empty();
         }
-        let slot = walker.swing.is_none().then(|| walker.next.pop_front());
-        let used = slot.flatten().and_then(|slot| {
-            let (item, path) = walker.items.get(slot)?;
+        let slot = (!walker.uses.busy()).then(|| walker.next.pop_front());
+        let using = slot.flatten().and_then(|slot| {
+            let (item, path) = walker.uses.items.get(slot)?;
             Some((slot, *item, path.as_str(), content.prefabs.get(path)))
         });
+        let used = using.map(|(slot, item, ..)| (slot, item));
         let mut slow = None;
-        if let Some((slot, _, path, ability)) = used {
+        if let Some((slot, _, path, ability)) = using {
             let lasts = content.swings.get(spawned, path).is_some()
                 || content.shots.get(spawned, path).is_some();
             if lasts {
-                walker.swing = Some(Swing {
-                    slot,
-                    began: now,
-                    reached: 0.0,
-                    struck: Vec::new(),
-                    worn: Vec::new(),
-                    fired: 0,
-                });
+                walker.uses.begin(slot, now);
                 slow = ability.and_then(|ability| ability.swing.as_ref()?.slow);
             }
             let cooldown = ability
@@ -402,7 +365,6 @@ impl Sim {
                 walker.cooling.insert(slot, now + cooldown);
             }
         }
-        let used = used.map(|(slot, item, ..)| (slot, item));
         let (at, yaw, target) = (
             walker.brain.position(now),
             walker.brain.yaw(),
@@ -437,7 +399,12 @@ impl Sim {
 
     /// The walker `id`'s use of `item` slows it by `slow`, or no longer (module docs): told as a mob's
     /// shot's.
-    fn swing_slow(&mut self, id: EntityId, item: EntityId, slow: Option<f32>) -> Vec<Outgoing> {
+    pub(super) fn swing_slow(
+        &mut self,
+        id: EntityId,
+        item: EntityId,
+        slow: Option<f32>,
+    ) -> Vec<Outgoing> {
         let Some(minion) = self.ents.minion.get_mut(&id) else {
             return Vec::new();
         };
@@ -454,151 +421,6 @@ impl Sim {
             size: walker.mods + usize::from(walking) + usize::from(slow.is_some()),
         };
         self.to_told(&self.told_of(id), &event)
-    }
-
-    /// The walker `id`'s use under way at `now` over `blocks` (module docs): what its hits and its
-    /// shots tell, then at its end its slow's.
-    fn swing_on(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
-        let content = Arc::clone(&self.content);
-        let walker = self.ents.minion.get(&id).and_then(|m| m.walker.as_ref());
-        let Some(walker) = walker else {
-            return Vec::new();
-        };
-        let Some(swing) = walker.swing.clone() else {
-            return Vec::new();
-        };
-        let Some((item, ability)) = walker.items.get(swing.slot) else {
-            return Vec::new();
-        };
-        let (item, ability) = (*item, content.prefabs.get(ability));
-        let elapsed = now.saturating_duration_since(swing.began).as_secs_f32();
-        let spawned = self.ents.spawned.get(&id);
-        let creature = spawned.map_or(String::new(), |spawned| spawned.prefab.clone());
-        let path = ability.and_then(|ability| content.swings.get(&creature, &ability.path));
-        let shots = ability.and_then(|ability| content.shots.get(&creature, &ability.path));
-        let (mut struck, mut worn, mut fired) = (swing.struck, swing.worn, swing.fired);
-        let mut events = Vec::new();
-        if let (Some(ability), Some(path), Some(moment)) = (
-            ability,
-            path,
-            path.and_then(|path| hit_time(path, swing.reached, elapsed)),
-        ) && let Some((_, _, hit)) = ability.hits.first()
-        {
-            let opened = |&(begin, _): &(f32, f32)| swing.reached < begin && begin <= elapsed;
-            if path.hit_windows().iter().any(opened) {
-                struck.clear();
-                worn.clear();
-            }
-            let reach = self.swing_reach(id, ability, path, moment);
-            let targets = reach
-                .as_ref()
-                .map_or_else(Vec::new, |reach| self.swung_at(id, reach, &struck, now));
-            struck.extend(targets.iter().map(|target| target.entity));
-            events = self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0);
-            if let Some(reach) = &reach {
-                events.extend(self.swung_blocks(blocks, id, reach, hit, &mut worn, now));
-            }
-        } else if let Some((times, shooter)) = shots.zip(ability.and_then(|a| a.shooter.as_ref())) {
-            let due = times.shots.iter().skip(fired);
-            for shot in due.take_while(|shot| shot.time <= elapsed) {
-                events.extend(self.volley(blocks, id, (shooter, shot.origin, fired), 1, now));
-                fired += 1;
-            }
-        }
-        let lasts = path
-            .map(|path| path.duration)
-            .or(shots.map(|shots| shots.duration));
-        let ends = !lasts.is_some_and(|duration| elapsed < duration);
-        let walker = self
-            .ents
-            .minion
-            .get_mut(&id)
-            .and_then(|m| m.walker.as_mut());
-        let Some(walker) = walker else {
-            return events;
-        };
-        walker.swing = (!ends).then_some(Swing {
-            reached: elapsed,
-            struck,
-            worn,
-            fired,
-            ..swing
-        });
-        let slows = ability.and_then(|ability| ability.swing.as_ref()?.slow);
-        if ends && slows.is_some() {
-            events.extend(self.swing_slow(id, item, None));
-        }
-        events
-    }
-
-    /// What `moment` seconds into `path` of `ability` the walker `id` reaches (module docs).
-    fn swing_reach(
-        &self,
-        id: EntityId,
-        ability: &Prefab,
-        path: &SwingPath,
-        moment: f32,
-    ) -> Option<MeleeReach> {
-        let (volume, pose) = (ability.melee.as_ref()?, path.at(moment)?);
-        let scale = self.scale_of(id);
-        let anchor = Anchor {
-            at: pose.position.map(|axis| axis * scale),
-            turn: pose.orientation,
-        };
-        Some(MeleeReach::of(volume).with_sweep(Sweep::new([anchor]).map(Arc::new)))
-    }
-
-    /// The blocks of `reach` not yet `worn` that the walker `id`'s `hit` wears (module docs).
-    fn swung_blocks(
-        &mut self,
-        blocks: &Blocks,
-        id: EntityId,
-        reach: &MeleeReach,
-        hit: &DamageParameters,
-        worn: &mut Vec<BlockPos>,
-        now: Instant,
-    ) -> Vec<Outgoing> {
-        let attack = hit.hit.block_attack().filter(|attack| attack.damage > 0);
-        let (Some(attack), Some(place)) = (attack, self.ents.place.get(&id)) else {
-            return Vec::new();
-        };
-        let [x, y, z] = place.at;
-        let melee = AttackReach::Melee {
-            yaw: place.yaw,
-            reach: reach.clone(),
-        };
-        let solid = |pos: BlockPos| blocks.solid([pos.x, pos.y, pos.z]);
-        let cells = attack::cells(&melee, Position::new(x, y, z), solid, |_| false);
-        let root = root_of(&self.ents, id);
-        let mut events = Vec::new();
-        for pos in cells {
-            if !worn.contains(&pos) {
-                worn.push(pos);
-                events.extend(self.wear_cell(blocks, root, pos, attack, now));
-            }
-        }
-        events
-    }
-
-    /// The hostile targets in `reach` of the walker `id`, but those `struck` (module docs).
-    fn swung_at(
-        &self,
-        id: EntityId,
-        reach: &MeleeReach,
-        struck: &[EntityId],
-        now: Instant,
-    ) -> Vec<Target> {
-        let Some(place) = self.ents.place.get(&id) else {
-            return Vec::new();
-        };
-        self.targets(id, now)
-            .into_iter()
-            .filter(|target| {
-                target.hostile
-                    && !struck.contains(&target.entity)
-                    && reach.reaches(place.at, place.yaw, target.feet, TARGET_RADIUS, MOB_HEIGHT)
-            })
-            .collect()
     }
 }
 
@@ -635,6 +457,7 @@ fn told_act(id: EntityId, brain: &str, act: Act) -> Option<WorldEvent> {
             state,
         },
         Act::Swing { .. }
+        | Act::Use { .. }
         | Act::Hit { .. }
         | Act::Home
         | Act::Pace { .. }

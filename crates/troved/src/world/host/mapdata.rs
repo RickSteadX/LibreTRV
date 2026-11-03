@@ -57,7 +57,7 @@ use std::time::Instant;
 use tracing::{debug, info, trace, warn};
 use trove_codec::RawMessage;
 use trove_content::kiwi::Cell;
-use trove_store::{Actor, Store, WorldId};
+use trove_store::{Actor, Store, WorldId, WorldKind};
 use trove_world::{EntityId, Outgoing, SessionId, WorldError, WorldEvent};
 
 use super::{Delivery, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, WorldHost};
@@ -130,12 +130,21 @@ impl WorldHost {
             .is_none_or(|instance| instance.world().protection)
     }
 
-    /// The hub whose terrain is the entry's map columns, and whether its protection holds: the
-    /// world whose map-data connections ask the host for the entry's map data
-    /// ([`WorldHost::entry_map_data`]); `None` when the hub has no columns of its own.
+    /// The hub logins go to when the hubs' terrain is the entry's map columns, and whether its
+    /// protection holds; `None` when the hubs have no columns of their own.
     pub(crate) fn column_world(&self) -> Option<(WorldId, bool)> {
-        self.column_world
-            .map(|world| (world, self.protection(world)))
+        let hub = self.registry.hub().filter(|_| self.hub_columns)?;
+        Some((hub, self.protection(hub)))
+    }
+
+    /// Whether `world` is a hub whose terrain is the entry's map columns: its map-data connections
+    /// ask the host for the entry's map data ([`WorldHost::entry_map_data`]).
+    pub(crate) fn column_hub(&self, world: WorldId) -> bool {
+        self.hub_columns
+            && self
+                .registry
+                .instance(world)
+                .is_some_and(|instance| instance.kind() == WorldKind::Hub)
     }
 
     /// Turns the official protection of `world` on or off ([`Registry::set_protection`]): stored
@@ -158,7 +167,7 @@ impl WorldHost {
         let switch = self
             .registry
             .set_protection(store, actor, world, on, note)?;
-        if self.column_world != Some(world) {
+        if !self.column_hub(world) {
             return Ok(switch.changed);
         }
         let players = switch.resend.len();

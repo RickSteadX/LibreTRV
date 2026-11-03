@@ -36,10 +36,10 @@ use std::collections::BTreeSet;
 
 use trove_content::tables::BlockConverter;
 
-use crate::ability_entities::cells::{overlaps, turned};
+use crate::ability_entities::cells::{shape_cells, turned};
 use crate::block_kinds;
 use crate::combat::{
-    MeleeReach, SHOT_ORIGIN_SLACK, SHOT_RANGE, SWING_ARC, SWING_CLOSE, SWING_REACH, bound,
+    MeleeReach, SHOT_ORIGIN_SLACK, SHOT_RANGE, SWING_ARC, SWING_CLOSE, SWING_REACH,
 };
 use crate::geom::{BlockPos, Position};
 use crate::wear::BlockTool;
@@ -251,22 +251,11 @@ fn walked(
         .ceil()
         .max(1.0) as u32;
     let offset = turned(converter.offset, yaw);
-    let reach = bound(&converter.shape);
     for step in 1..=steps {
         let share = step as f32 / steps as f32;
         let anchor =
             [0, 1, 2].map(|axis| from[axis] + (to[axis] - from[axis]) * share + offset[axis]);
-        let [low, high] = [-reach, reach].map(|by| anchor.map(|v| (v + by).floor() as i32));
-        for y in low[1]..=high[1] {
-            for z in low[2]..=high[2] {
-                for x in low[0]..=high[0] {
-                    let cell = [x as f32, y as f32, z as f32];
-                    if overlaps(converter.shape, anchor, yaw, cell) {
-                        cells.insert(BlockPos::new(x, y, z));
-                    }
-                }
-            }
-        }
+        cells.extend(shape_cells(converter.shape, anchor, yaw));
     }
     cells
 }

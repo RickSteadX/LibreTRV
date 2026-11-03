@@ -267,7 +267,6 @@ fn spawner(path: &str, spawns: &str, immunity: &[&str]) -> Prefab {
             prefabs: vec![prefab_key(spawns)],
             stats: vec![1],
             field_14: Vec::new(),
-            field_18: Vec::new(),
             flags: [true, true, true, false, false, false],
             ..SpawnPrefabs::default()
         }),
@@ -3188,7 +3187,6 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         prefabs: vec![prefab_key(CAPSULE)],
         stats: Vec::new(),
         field_14: Vec::new(),
-        field_18: Vec::new(),
         flags: [true, true, true, false, false, false],
         ..SpawnPrefabs::default()
     });
@@ -4268,6 +4266,7 @@ fn lasher_rig() -> Rig {
         period: 0.8,
         at_holder: false,
         shape: None,
+        bone: String::new(),
         aside: false,
         delay: 0.0,
     };
@@ -4299,6 +4298,7 @@ fn lasher_rig() -> Rig {
     let clip = |duration, keys: &[f32]| Clip {
         duration,
         keys: keys.iter().map(|&at| (at, "lash".to_owned())).collect(),
+        ..Clip::default()
     };
     let spins = KeyTimes {
         clips: vec![clip(0.3, &[]), clip(0.3, &[0.05])],
@@ -4596,7 +4596,6 @@ fn bloom_rig() -> Rig {
         prefabs: vec![prefab_key(BLOOM_SEED)],
         stats: Vec::new(),
         field_14: Vec::new(),
-        field_18: Vec::new(),
         flags: [true, false, true, false, false, false],
         ..SpawnPrefabs::default()
     });
@@ -4654,6 +4653,7 @@ fn bloom_rig() -> Rig {
         period: 1.0,
         at_holder: false,
         shape: None,
+        bone: String::new(),
         aside: false,
         delay: 0.0,
     });
@@ -5384,6 +5384,7 @@ fn aura_bullet() -> Prefab {
             radius: 1.75,
             length: 3.0,
         }),
+        bone: String::new(),
         aside: false,
         at_holder: false,
         delay: 0.0,
@@ -5524,6 +5525,7 @@ fn a_catch_buffs_its_owner_within_its_finder_alone_and_a_second_refreshes_and_cu
             },
             period: 100.0,
             shape: None,
+            bone: String::new(),
             aside: false,
             at_holder: false,
             delay: 0.0,

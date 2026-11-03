@@ -56,7 +56,8 @@ use super::{Death, Health, Sim};
 use crate::ability_entities::{DEATH_LINGER, root_of};
 use crate::class::ClassId;
 use crate::combat::{
-    CombatStats, Dice, HitForm, HitKind, PreferredType, class_preferred, damage_dealt, damage_taken,
+    CombatStats, Dice, HitForm, HitKind, PreferredType, STABILITY, class_preferred, damage_dealt,
+    damage_taken, knockback,
 };
 use crate::content::WorldContent;
 use crate::effects::{
@@ -64,6 +65,10 @@ use crate::effects::{
 };
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::mobs::base_stats;
+use crate::stats::MAX_HEALTH;
+
+/// The tag of a mob whose kill counts for nothing (FACT values: a zone spawn's f18).
+const NO_KILL_CREDIT: &str = "nokillcredit";
 
 /// The preferred damage type of `class`, its class prefab's f18 ([`class_preferred`]):
 /// [`PreferredType::Unknown`] where the content holds no gear table for it, or the table no f18.
@@ -417,6 +422,9 @@ impl Sim {
         by: Option<EntityId>,
         now: Instant,
     ) -> Option<Dealer> {
+        // A Shadow Tower member's class bonus, its chain's player's at the hit (step T11).
+        let chain = self.player_of(root_of(&self.ents, caster));
+        let bonus = chain.map_or(1.0, |(_, player)| self.class_bonus(player.class));
         if let Some(stats) = self.combat_stats(caster) {
             let player = self.player_of(caster);
             let (own, preferred) = match player {
@@ -427,16 +435,15 @@ impl Sim {
                 // A minion's type 4 is its chain's player's (FACT `FUN_140931d80`).
                 None => (
                     HitKind::Mob,
-                    self.player_of(root_of(&self.ents, caster))
-                        .map_or(PreferredType::Classless, |(_, player)| {
-                            preferred_type(&self.content, player.class)
-                        }),
+                    chain.map_or(PreferredType::Classless, |(_, player)| {
+                        preferred_type(&self.content, player.class)
+                    }),
                 ),
             };
             return Some(Dealer {
                 entity: caster,
                 session: player.map(|(session, _)| session),
-                stats,
+                stats: stats.dealing(bonus),
                 at: self.at(caster, now),
                 kind: if by.is_some() { HitKind::Shot } else { own },
                 preferred,
@@ -445,15 +452,14 @@ impl Sim {
             });
         }
         let by = by?;
-        let preferred = self
-            .player_of(root_of(&self.ents, caster))
-            .map_or(PreferredType::Classless, |(_, player)| {
-                preferred_type(&self.content, player.class)
-            });
+        let preferred = chain.map_or(PreferredType::Classless, |(_, player)| {
+            preferred_type(&self.content, player.class)
+        });
+        let stats = self.ents.stats.get(&by).copied().unwrap_or_else(base_stats);
         Some(Dealer {
             entity: caster,
             session: None,
-            stats: self.ents.stats.get(&by).copied().unwrap_or_else(base_stats),
+            stats: stats.dealing(bonus),
             at: self.at(caster, now).or_else(|| self.at(by, now)),
             kind: HitKind::Shot,
             preferred,
@@ -507,6 +513,15 @@ impl Sim {
         }
         // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
         // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's.
+        // Nor does a zone spawn's mob yet unhurt.
+        let unhurt = self
+            .ents
+            .brain
+            .get(&target)
+            .and_then(|mind| mind.unhurt_until);
+        if unhurt.is_some_and(|until| now < until) {
+            return Some(landing);
+        }
         let minion = self.ents.owner.contains_key(&target);
         if minion && dealer.entity != NO_CASTER {
             return None;
@@ -742,9 +757,13 @@ impl Sim {
 
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
     /// vitals and its dead state: it stops where it fell, its body goes after tuning.yaml's
-    /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`).
+    /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`; none
+    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT).
     fn mob_dies(&mut self, id: EntityId, now: Instant) -> u32 {
         let tuning = self.content.data.tuning();
+        let tags = self.ents.tags.get(&id).map(Vec::as_slice);
+        let credit =
+            !tags.is_some_and(|tags| tags.iter().any(|t| t.eq_ignore_ascii_case(NO_KILL_CREDIT)));
         let found = (self.ents.vitals.get_mut(&id), self.ents.brain.get_mut(&id));
         let (Some(vitals), Some(mind)) = found else {
             return 0;
@@ -752,7 +771,9 @@ impl Sim {
         vitals.now = 0.0;
         mind.ai.die(now);
         mind.remove_at = Some(now + tuning.combat.remove_after_death);
-        if mind.ai.is_boss() {
+        if !credit {
+            0
+        } else if mind.ai.is_boss() {
             tuning.xp.boss_kill_share
         } else {
             1
@@ -778,6 +799,19 @@ impl Sim {
         if ended && !matches!(dealer.kind, HitKind::Mob | HitKind::Trap) {
             debug!(attacker = %dealer.entity, victim = %struck.target, ?wounded, "a player's hit to 0");
         }
+        // A mob's chain's hit on a player who lives on pushes it (module docs of crate::combat).
+        let root = root_of(&self.ents, dealer.entity);
+        let mobs = self.ents.brain.contains_key(&root);
+        let push = match (dealer.at, self.combat_stats(struck.target)) {
+            (Some(from), Some(stats)) if mobs && wounded == Wounded::Hurt => knockback(
+                &struck.hit.damage,
+                before - after,
+                f64::from(stats.stat(MAX_HEALTH)),
+                stats.stat(STABILITY),
+                std::array::from_fn(|axis| struck.feet[axis] - from[axis]),
+            ),
+            _ => None,
+        };
         let hurt = WorldEvent::PlayerHurt {
             victim: struck.target,
             attacker: dealer.entity,
@@ -789,6 +823,7 @@ impl Sim {
             text: struck.hit.damage.text,
             saved: saved.then_some(struck.now),
             form: struck.hit.form,
+            push,
         };
         let from = dealer.at.unwrap_or(struck.feet);
         let died = self.fell(wounded, session, dealer.entity, from);

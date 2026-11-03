@@ -15,8 +15,18 @@
 //! its class name and parameters: `Hardness` (f0 to f1) and `Flags` (f0 the flags a cell must
 //! hold, always empty; f1 those it must not). A converter with any other clause or mode, such as
 //! the withered garden's `Metadata` or a `Transformer`, is not read, so it does not run.
+//!
+//! In its `TransformerPrefab` mode ([`BlockTransformer`]; FACT, exe 103-457 `FUN_140623930`,
+//! `FUN_1406237b0`, `FUN_1406279d0`) it acts at its start and each action f2 while held, in a world
+//! type its f5 lets in (any when empty) and f3 does not refuse, on the cells its Shape's `KShape`
+//! meets about its holder plus its offset, air too with the Shape's f2: f0's block, flags f1 set and
+//! f2 cleared, for f3 seconds or, negative, for good. The Shape's fields follow its class name and
+//! parameters or the selector; the action is in section 2 or 3 (FACT, the install). Read only with
+//! the `Supported` filter alone (the Spike Walker's four, FACT) and none of what the engine does
+//! not run: a cap (the Shape's f3), f4, f5 false, f6 true.
 
 use super::catalog::{float, text};
+use super::effects::{whole, wholes};
 use super::melee::{MeleeShape, shape};
 use crate::binfab::{Document, Object, Value};
 
@@ -36,6 +46,29 @@ pub struct BlockConverter {
     pub offset: [f32; 3],
     /// How often it acts, in seconds.
     pub period: f32,
+}
+
+/// A block converter in its `TransformerPrefab` mode (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockTransformer {
+    /// The Shape's `KShape`.
+    pub shape: MeleeShape,
+    /// The Shape's offset from its holder, turned with it.
+    pub offset: [f32; 3],
+    /// The Shape's f2: air cells are taken too.
+    pub air: bool,
+    /// f0: the placeable whose block it puts in a cell.
+    pub block: String,
+    /// f1 and f2: the flags it sets and clears in a cell, its stored bits 0 to 2 (wire 29 to 31).
+    pub flags: [u32; 2],
+    /// f3: the seconds before a cell goes back; `None`, negative, for good.
+    pub lasts: Option<f32>,
+    /// The action's f2: how often it acts again while held, in seconds.
+    pub period: f32,
+    /// The action's f3: the world types it refuses.
+    pub refused: Vec<i64>,
+    /// The action's f5: the world types it acts in, any when empty.
+    pub allowed: Vec<i64>,
 }
 
 /// The value of field `number` of `object` after its class name and parameters (module docs).
@@ -90,4 +123,50 @@ pub(super) fn read(doc: &Document<'_>) -> Option<BlockConverter> {
             period,
         },
     )
+}
+
+/// The transformer a prefab's 0x1F4 sections hold (module docs); `None` for another mode or
+/// filter, or a field the engine does not run.
+pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
+    let target = doc.sections.get(1)?;
+    let selector = target.get(0)?.as_object()?;
+    let filter = selector.get(1)?.as_object()?.get(0)?.as_object()?;
+    if text(selector, 0) != "Shape" || text(filter, 0) != "Supported" {
+        return None;
+    }
+    let own = |number| {
+        let after = target
+            .fields
+            .iter()
+            .skip(1)
+            .find(|field| field.number == number);
+        after_class(selector, number).or(after.map(|field| &field.value))
+    };
+    let whole_of = |value: Option<&Value<'_>>| value?.as_zigzag();
+    let [x, y, z] = own(1)?.as_items()? else {
+        return None;
+    };
+    let section = doc.sections.iter().skip(2).find(|s| s.get(1).is_some())?;
+    let action = section.get(1)?.as_object()?;
+    let params = action.get(1)?.as_object()?;
+    let runs = whole_of(own(3))? == 0
+        && whole(params, 4)? == 0
+        && whole(params, 5)? != 0
+        && whole(params, 6)? == 0;
+    if text(action, 0) != "TransformerPrefab" || !runs {
+        return None;
+    }
+    let flag = |number| u32::try_from(whole(params, number)?).ok();
+    let lasts = float(params, 3)?;
+    Some(BlockTransformer {
+        shape: shape(own(0)?.as_object()?)?,
+        offset: [x.as_f32()?, y.as_f32()?, z.as_f32()?],
+        air: whole_of(own(2))? != 0,
+        block: text(params, 0),
+        flags: [flag(1)?, flag(2)?],
+        lasts: (lasts >= 0.0).then_some(lasts),
+        period: float(section, 2)?,
+        refused: wholes(section, 3),
+        allowed: wholes(section, 5),
+    })
 }

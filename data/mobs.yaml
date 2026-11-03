@@ -92,3 +92,12 @@ roster:
   - {name: shadow_slugger, prefab: npc/punchbot_shadow_boss}
   - {name: shadow_skyscourge, prefab: npc/griffon_shadow_boss}
   - {name: dream_monster, prefab: npc/dream_monster_boss}
+  # The Shadow Tower's Titans, shadow_tower.yaml's floors 1 to 6: WIKI names, FACT prefabs. !titan bears them.
+  - {name: spike_walker, prefab: npc/shadowtitan/spikewalker}
+  - {name: weeping_prophet, prefab: npc/shadowtitan/prophet}
+  - {name: pinata_god, prefab: npc/shadowtitan/pinatagod}
+  - {name: shadow_hydrakken, prefab: npc/shadowtitan/hydra}
+  - {name: dreadnought, prefab: npc/shadowtitan/dreadnought}
+  - {name: daughter_of_the_moon, prefab: npc/shadowtitan/luna}
+  # Their minions, born of a zone spawn (0x11A f1 2) as mobs: WIKI names, FACT prefabs.
+  - {name: spikebot, prefab: npc/shadowtitan/spikewalker_minion_spikebot}

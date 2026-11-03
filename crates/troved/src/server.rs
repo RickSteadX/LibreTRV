@@ -214,15 +214,15 @@ pub enum StartError {
     /// Map streaming is on, but the entry's map columns cannot be streamed from.
     #[error("map streaming (world.map_stream): {0}")]
     MapColumns(#[from] ColumnsError),
-    /// More worlds exist than world ports are configured.
+    /// More worlds exist than ports lie between `world.port_base` and 65535.
     #[error(
-        "the store has {worlds} worlds but only {ports} world ports are configured (world.port_count)"
+        "the store has {worlds} worlds, more than the ports from world.port_base {base} to 65535"
     )]
     TooManyWorlds {
         /// Worlds in the store.
         worlds: usize,
-        /// Configured ports.
-        ports: u16,
+        /// The first world port.
+        base: u16,
     },
 }
 
@@ -263,7 +263,6 @@ pub struct ServerBuilder {
     as_addrs: Vec<SocketAddr>,
     world_ips: Vec<IpAddr>,
     world_port_base: u16,
-    world_port_count: u16,
     public_world_address: String,
     allowed_cidrs: Vec<IpNet>,
     admin: Option<AdminSocket>,
@@ -288,6 +287,7 @@ pub struct ServerBuilder {
     adventure_stream: MapStreamSettings,
     stream_pacing: StreamPacing,
     player_death: bool,
+    world_lifetime: Option<Duration>,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -299,7 +299,6 @@ impl std::fmt::Debug for ServerBuilder {
             .field("as_addrs", &self.as_addrs)
             .field("world_ips", &self.world_ips)
             .field("world_port_base", &self.world_port_base)
-            .field("world_port_count", &self.world_port_count)
             .field("public_world_address", &self.public_world_address)
             .field("allowed_cidrs", &self.allowed_cidrs)
             .field("admin", &self.admin)
@@ -330,7 +329,6 @@ impl ServerBuilder {
             as_addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
             world_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
             world_port_base: 0,
-            world_port_count: 16,
             public_world_address: Ipv4Addr::LOCALHOST.to_string(),
             allowed_cidrs: vec![
                 IpNet::V4(Ipv4Net::new_assert(Ipv4Addr::LOCALHOST, 8)),
@@ -358,6 +356,7 @@ impl ServerBuilder {
             adventure_stream: MapStreamSettings::default(),
             stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
+            world_lifetime: None,
         }
     }
 
@@ -386,7 +385,7 @@ impl ServerBuilder {
             .store_path(&config.store.db_path)
             .as_listen(config.listen.as_addrs.clone())
             .world_listen(config.listen.world.clone())
-            .world_ports(config.world.port_base, config.world.port_count)
+            .world_ports(config.world.port_base)
             .public_world_address(config.world.public_world_address.clone())
             .allowed_cidrs(config.access.allowed_cidrs.clone())
             .admin_socket(&config.admin.socket, group)
@@ -413,6 +412,9 @@ impl ServerBuilder {
         });
         builder = builder.map_beyond(config.world.beyond());
         builder = builder.player_death(config.world.player_death == PlayerDeath::Experimental);
+        builder = builder.world_lifetime(
+            (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
+        );
         builder.build_profile = build_profile;
         Ok(builder)
     }
@@ -452,12 +454,11 @@ impl ServerBuilder {
         self
     }
 
-    /// World ports: instance `n` binds `base + n`; with `base` 0 every instance gets a free
-    /// port from the OS (the same one on every world address). `count` caps the instances.
+    /// World ports: instance `n` binds `base + n`, with no limit but port 65535; with `base` 0
+    /// every instance gets a free port from the OS (the same one on every world address).
     #[must_use]
-    pub fn world_ports(mut self, base: u16, count: u16) -> Self {
+    pub fn world_ports(mut self, base: u16) -> Self {
         self.world_port_base = base;
-        self.world_port_count = count;
         self
     }
 
@@ -622,6 +623,15 @@ impl ServerBuilder {
         self
     }
 
+    /// How long a hub or an adventure world lives (`world.lifetime`): past it newcomers get a
+    /// fresh world and it goes once its last player has left
+    /// ([`trove_world::RegistryOptions::world_lifetime`]). `None`, the default, keeps every world.
+    #[must_use]
+    pub fn world_lifetime(mut self, lifetime: Option<Duration>) -> Self {
+        self.world_lifetime = lifetime;
+        self
+    }
+
     /// Connection-safety limits.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> Self {
@@ -676,15 +686,6 @@ impl ServerBuilder {
         }
         if self.world_ips.is_empty() {
             return invalid("no world listen address");
-        }
-        if self.world_port_count == 0 {
-            return invalid("world port count is 0");
-        }
-        if self.world_port_base != 0
-            && u32::from(self.world_port_base) + u32::from(self.world_port_count) - 1
-                > u32::from(u16::MAX)
-        {
-            return invalid("world ports run past 65535");
         }
         if self.public_world_address.is_empty() {
             return invalid("no public world address");
@@ -965,6 +966,7 @@ impl ServerBuilder {
         info!("other players see each player's built entity, less what only its owner gets");
         let (tower_asks, asked) = tokio::sync::mpsc::unbounded_channel();
         let host_tower = self.tower.clone();
+        let world_lifetime = self.world_lifetime;
         let (worlds, column_world) = store
             .start_worlds(move |store| {
                 // Players at any distance, as the official server replicates them.
@@ -979,7 +981,18 @@ impl ServerBuilder {
                     starter_class,
                     host_ids,
                 )
-                .map(|(mut host, worlds)| {
+                .map(|(mut host, mut worlds)| {
+                    host.set_world_lifetime(world_lifetime);
+                    // Nobody is in a world yet: an expired hub is made anew, the expired worlds
+                    // go before they take a port.
+                    let now = crate::travel::unix_now();
+                    match host.serve_new_hub(store, now) {
+                        Ok(Some(hub)) => worlds.push(hub),
+                        Ok(None) => {}
+                        Err(error) => warn!(%error, "the expired hub could not be made anew"),
+                    }
+                    let ended = host.end_expired_worlds(store, now);
+                    worlds.retain(|hosted| !ended.contains(&hosted.world.id));
                     host.set_stream_pacing(stream_pacing);
                     host.set_player_health(player_health);
                     host.set_player_death(player_death);
@@ -1003,25 +1016,13 @@ impl ServerBuilder {
                 "the hub's official protection (trovectl world protection switches it)"
             );
         }
-        if worlds.len() > usize::from(self.world_port_count) {
+        if self.world_port_base != 0
+            && worlds.len() > usize::from(u16::MAX - self.world_port_base) + 1
+        {
             return Err(StartError::TooManyWorlds {
                 worlds: worlds.len(),
-                ports: self.world_port_count,
+                base: self.world_port_base,
             });
-        }
-        if self.tower.is_some() {
-            // The lobby keeps a port once made; a run takes one while it lasts.
-            let lobby = worlds
-                .iter()
-                .any(|hosted| hosted.world.kind == WorldKind::TowerLobby);
-            let kept = worlds.len() + usize::from(!lobby);
-            if usize::from(self.world_port_count) <= kept {
-                warn!(
-                    ports = self.world_port_count,
-                    worlds = kept,
-                    "no world port is left for a Shadow Tower run: raise world.port_count"
-                );
-            }
         }
         let chat_accounts = ChatAccounts::new(self.chat_accounts.iter().copied());
         if !chat_accounts.is_empty() {
@@ -1066,7 +1067,6 @@ impl ServerBuilder {
         let world_net = WorldNet {
             ips: self.world_ips.clone(),
             port_base: self.world_port_base,
-            port_count: self.world_port_count,
             public_address: self.public_world_address.clone(),
         };
         let manager = WorldManager::new(world_net);
@@ -1118,7 +1118,8 @@ impl ServerBuilder {
             started: Instant::now(),
             daemon_uid,
             world_content,
-            column_world: column_world.map(|(world, _)| world),
+            hub_columns: column_world.is_some(),
+            world_lifetime,
             assignments: Mutex::new(std::collections::HashMap::new()),
             next_conn: AtomicU64::new(1),
             entity_ids,
@@ -1133,7 +1134,7 @@ impl ServerBuilder {
         for (hosted, spawn, slot, bound) in bound_worlds {
             shared.worlds.start(&shared, hosted, spawn, slot, bound);
         }
-        crate::travel::watch_runs(&shared);
+        crate::travel::watch_worlds(&shared);
         crate::tower::serve(&shared, asked);
 
         let (admin_path, admin_task) = match (self.admin, admin_listener) {
@@ -1322,10 +1323,12 @@ pub(crate) struct Shared {
     pub(crate) daemon_uid: u32,
     /// The block palette, object items and class table the worlds run with.
     pub(crate) world_content: Arc<WorldContent>,
-    /// The hub, when its terrain is the entry's map columns: its map-data connections ask the
+    /// Whether the hubs' terrain is the entry's map columns: their map-data connections ask the
     /// world host for the entry's map data (`crate::world::host::WorldHost::entry_map_data`),
     /// whose columns go out in the variant the hub's protection switch puts in force.
-    pub(crate) column_world: Option<WorldId>,
+    pub(crate) hub_columns: bool,
+    /// How long a hub or an adventure world lives (`world.lifetime`; [`crate::travel`]).
+    pub(crate) world_lifetime: Option<Duration>,
     /// The worlds `world.assign` sends accounts' logins to, in memory only
     /// ([`Shared::assigned`]).
     assignments: Mutex<std::collections::HashMap<AccountId, WorldId>>,
@@ -1356,17 +1359,22 @@ impl Shared {
     }
 
     /// The instance `account`'s login goes to: the world `world.assign` gave it while that world
-    /// is served, else the hub.
-    pub(crate) fn assigned(&self, account: AccountId) -> Option<Arc<crate::world::Instance>> {
+    /// is served, else the hub, made anew when it has expired ([`crate::travel::live_hub`]).
+    pub(crate) async fn assigned(
+        self: &Arc<Self>,
+        account: AccountId,
+    ) -> Option<Arc<crate::world::Instance>> {
         let world = lock(&self.assignments).get(&account).copied();
-        world
-            .and_then(|world| {
-                self.worlds
-                    .all()
-                    .into_iter()
-                    .find(|instance| instance.world.id == world)
-            })
-            .or_else(|| self.worlds.hub())
+        let assigned = world.and_then(|world| {
+            self.worlds
+                .all()
+                .into_iter()
+                .find(|instance| instance.world.id == world)
+        });
+        match assigned {
+            Some(instance) => Some(instance),
+            None => crate::travel::live_hub(self).await,
+        }
     }
 }
 

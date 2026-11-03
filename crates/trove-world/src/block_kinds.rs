@@ -429,6 +429,21 @@ pub fn liquid(kind: u16) -> bool {
     LIQUIDS.contains(&kind)
 }
 
+/// The kinds besides the liquids whose type's second flag word (+0x1C) holds 0x10, which a block
+/// converter's `Supported` filter replaces: air, 109, 159, 173 and 179 (FACT, exe 103-457
+/// `FUN_140623d60` over the registrations of `FUN_14056eca0`; not the spikes). 14 of the
+/// [`LIQUIDS`] hold it too (their +0x1C 0x112) and two do not (0x102, FACT the same
+/// registrations); which kinds those two are was not paired, so all are taken (INFERRED).
+const REPLACEABLE: [u16; 5] = [0, 109, 159, 173, 179];
+
+/// Whether a converter's `Supported` filter takes a cell of `kind` over one of `below`'s kind at
+/// height `below_y`: a replaceable kind (`REPLACEABLE`) over one that stops a player
+/// ([`collides`]) above y 0 (FACT, `FUN_140623d60`).
+#[must_use]
+pub fn supported(kind: u16, below: u16, below_y: i32) -> bool {
+    (REPLACEABLE.contains(&kind) || liquid(kind)) && below_y > 0 && collides(below)
+}
+
 /// The kinds that stop a player and not a bullet: their type flags 0x837 lack the bullets' bit 6
 /// (INFERRED, [`stops_bullets`]).
 const PLAYERS_ONLY: [u16; 4] = [109, 120, 121, 122];
@@ -471,6 +486,8 @@ mod tests {
         for kind in [0, 19, 65, 8, 9, 34, 106, 59, 105, 107, 162, 200] {
             assert!(!collides(kind), "{kind}");
         }
+        // A converter's air over dirt is supported above the world's floor only.
+        assert!(supported(0, 1, 1) && !supported(0, 1, 0));
     }
 
     #[test]

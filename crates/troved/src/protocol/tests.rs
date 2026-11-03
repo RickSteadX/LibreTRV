@@ -1085,6 +1085,10 @@ fn system_lines_are_chat_messages_on_the_info_channel() {
     );
     assert_eq!(parse_system_line(&global_channel_joined(7, "x")), None);
     assert_eq!(parse_system_line(&keepalive()), None);
+    // A world connection's: the same line at top level, as the official dungeon clear's.
+    let world = round_trip(&world_line("Spawned 2 dummy beside you."));
+    let top = wire::ChatMessage::from_raw(&world).unwrap();
+    assert_eq!((world.type_id, top), (wire::ChatMessage::TYPE_ID, chat));
 }
 
 #[test]
@@ -2168,14 +2172,18 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     // Its first wave: the quest's s1 f1 0 and the totem's sign on; a wipe: -1, which takes the Loot
     // key again, and the sign off; its end: 0xC0 f12, -1 again.
     let changes = |stage| {
-        let frame = quest_change(quest_id, totem_id, stage).into_iter();
+        let frame = quest_change(quest_id, totem_id, &stage).into_iter();
         let entities = frame.map(|update| {
             let run = update.field(1).unwrap().value.as_bytes().unwrap().to_vec();
             (update.field(0).unwrap().value.as_int().unwrap(), run)
         });
         entities.collect::<Vec<_>>()
     };
-    let started = changes(Stage::Wave(0));
+    let wave = |index| Stage::Wave {
+        index,
+        mobs: Vec::new(),
+    };
+    let started = changes(wave(0));
     let ids = (i128::from(quest_id), i128::from(totem_id));
     assert_eq!((started[0].0, started[1].0), ids);
     let field = |run: &[u8], wire, section, num| {
@@ -2184,15 +2192,113 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     };
     assert_eq!(field(&started[0].1, 0xee, 1, 1), Some(Val::Int(0)));
     assert_eq!(field(&started[1].1, 0xce, 0, 2), Some(Val::Bool(true)));
-    let next = changes(Stage::Wave(1));
+    let next = changes(wave(1));
     assert_eq!(field(&next[0].1, 0xee, 1, 1), Some(Val::Int(1)));
     let waiting = changes(Stage::Waiting);
     assert_eq!(field(&waiting[0].1, 0xee, 1, 1), Some(Val::Int(-1)));
     assert_eq!(field(&waiting[1].1, 0xce, 0, 2), Some(Val::Bool(false)));
-    let ended = changes(Stage::Ended);
+    let ended = changes(Stage::Ended { granted: None });
     assert_eq!(ended.len(), 1);
     assert_eq!(field(&ended[0].1, 0xc0, 0, 12), Some(Val::Bool(true)));
     assert_eq!(field(&ended[0].1, 0xee, 1, 1), Some(Val::Int(-1)));
+
+    // A floor's vault (step T8), as boom's Everdark vault spawned (OBSERVED): its health 1, its
+    // sign, and its lock with its keys and f4's members, `ae 04 ae 01 3e 16 00 04 <id> 08 1e 1e`.
+    let member = trove_world::EntityId(278_607);
+    let id = hex(&member.0.to_le_bytes());
+    let mut lock = trove_world::locks::Lock {
+        keys: vec!["item/key/zq_key".into()],
+        loot: "item/zq_loot".into(),
+        sign: ["$zq_title", "$zq_text"].map(String::from),
+        reserved: vec![member],
+        ..Default::default()
+    };
+    let vault = round_trip(&vault_spawn(90_006, "gameplay/zq_vault", at, &lock, &[]));
+    let run = vault.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let view = UpdateView::parse(&run).unwrap();
+    assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(1.0)));
+    let text = |key: &str| Val::List(vec![Val::Str(key.into())]);
+    let sign = view.component(0xce).unwrap();
+    assert_eq!(
+        sign.field(0).zip(sign.field(1)),
+        Some((text("$zq_title"), text("$zq_text")))
+    );
+    let key = Obj::new().with(0, Val::Str("item/key/zq_key".into()));
+    let key = Val::Obj(key.with(1, text("item/zq_loot")));
+    assert_eq!(
+        view.component(0x172).unwrap().field(12),
+        Some(Val::List(vec![key]))
+    );
+    assert!(hex(&run).contains(&format!("ae 04 ae 01 3e 16 00 04 {id} 08 1e 1e")));
+    // Opening: f10 as the official answer to the begin. Through: f4 empty, its element still
+    // int64 (`3e 06`), and f11 as the official end's.
+    let update = |lock: &trove_world::locks::Lock, begun: &[f64]| {
+        let update = round_trip(&lock_update(90_006, lock, begun));
+        hex(update.field(1).unwrap().value.as_bytes().unwrap())
+    };
+    lock.opening = vec![(member, std::time::Instant::now())];
+    let clock = hex(&594.509f64.to_le_bytes());
+    let opening = update(&lock, &[594.509]);
+    assert!(opening.contains(&format!("be 0a ae 01 00 04 06 {id} 16 {clock} 1e 08")));
+    (lock.reserved, lock.opening, lock.opened) = (Vec::new(), Vec::new(), vec![member]);
+    let through = update(&lock, &[]);
+    assert!(through.contains("ae 04 ae 01 3e 06 "), "{through}");
+    assert!(through.contains(&format!("be 0b 16 00 04 {id} 08")));
+}
+
+/// Shadow Tower step T5c: what the HUD's quest line reads (FACT), in boom's official forms with
+/// made-up ids: the quest's region around its cell, a wave's statuses, a death's set in place, and
+/// the end's `QuestRewardsGranted` before the quest's update.
+#[test]
+fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_server_sent_them() {
+    use trove_world::EntityId;
+    use trove_world::skulls::Stage;
+
+    let (totem, quest, cell) = (90_004u64, 90_005u64, [-1752, 134, 341]);
+    let spawn = round_trip(&quest_spawn(quest, "quest_assault_trigger", cell, &[]));
+    let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
+    let entity = trove_entity::EntityView::parse(blob).unwrap();
+    let region = entity.component(0xc0).unwrap().get(0, 9);
+    let centre = Val::Floats(vec![-1752.0, 134.0, 341.0]);
+    let region_of = Obj::new().with(2, Val::Int(2)).with(3, centre);
+    assert_eq!(region, Some(Val::Obj(region_of)));
+    // The 0xEE body of the quest's update in the frame of `stage`.
+    let assault = |stage: Stage| {
+        let run = run_of(&quest_change(quest, totem, &stage)[0]);
+        let update = UpdateView::parse_lenient(&run).unwrap();
+        hex(update.component(0xee).unwrap().body())
+    };
+    let mobs = vec![(EntityId(0x0102), false), (EntityId(0x0304), false)];
+    let start = "1e 10 00 30 00 ce 0b ae 01 02 3e ae 02 00 04 06 02 01 00 00 00 00 00 00 1e 14 06 \
+        04 03 00 00 00 00 00 00 1e 08 1e 08 1e";
+    let wave = |index| Stage::Wave {
+        index,
+        mobs: mobs.clone(),
+    };
+    assert_eq!(assault(wave(0)), start);
+    // Wave 1's start: s1 f1 1, its statuses in entry 1 and the map's count 2.
+    let next = "1e 10 02 30 00 ce 0b ae 02 12 3e ae 02 00 04 06 02 01 00 00 00 00 00 00 1e 14 06 \
+        04 03 00 00 00 00 00 00 1e 08 1e 08 1e";
+    assert_eq!(assault(wave(1)), next);
+    // The fourth of wave 1's four died: boom's own bytes.
+    let killed = Stage::Killed {
+        index: 1,
+        count: 4,
+        places: vec![3],
+    };
+    let death = "1e ce 0b ae 02 14 3e ae 04 34 10 02 1e 08 1e 08 1e";
+    assert_eq!(assault(killed), death);
+    let granted = [-1751.5, 134.0, 341.5];
+    let ended = Stage::Ended {
+        granted: Some(granted),
+    };
+    let end = quest_change(quest, totem, &ended);
+    let event = <wire::WorldNetEvent as trove_codec::typed::Message>::from_raw(&end[0]).unwrap();
+    assert_eq!((event.entity_id, event.event_constant), (quest, Some(96)));
+    assert_eq!(event.event_name, "QuestRewardsGranted");
+    let params = net_event::parse_params(&event.params.bytes).unwrap();
+    assert_eq!(params, [Param::Vec3f(granted)]);
+    assert_eq!(end.len(), 2, "then the quest's update");
 }
 
 #[test]

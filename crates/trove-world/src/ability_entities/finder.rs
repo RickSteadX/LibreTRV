@@ -112,18 +112,19 @@ fn candidates(sim: &Sim, caster: EntityId, finder: &Finder, now: Instant) -> Vec
         .collect()
 }
 
-/// The entities hostile to `holder` that `shape` about it meets at `now` (module docs); none for a
-/// holder the instance does not hold.
+/// The entities hostile to `holder` that `shape` about it, or at `place` facing its yaw, meets at
+/// `now` (module docs); none for a holder the instance does not hold.
 pub(crate) fn hostile_in(
     sim: &Sim,
     holder: EntityId,
+    place: Option<([f32; 3], f32)>,
     shape: MeleeShape,
     now: Instant,
 ) -> Vec<Target> {
-    let Some(at) = sim.at(holder, now) else {
+    let place = place.or_else(|| Some((sim.at(holder, now)?, sim.yaw(holder).unwrap_or(0.0))));
+    let Some((at, yaw)) = place else {
         return Vec::new();
     };
-    let yaw = sim.yaw(holder).unwrap_or(0.0);
     sim.targets(holder, now)
         .into_iter()
         .filter(|target| target.hostile && meets(shape, at, yaw, target))

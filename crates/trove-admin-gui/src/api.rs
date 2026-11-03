@@ -115,10 +115,11 @@ pub fn meta() -> Value {
         "privileges": ["staff", "player"],
         "world_kinds": ["hub", "adventure"],
         "merge_modes": ["merge", "remote_wins"],
+        "tower_difficulties": ["normal", "hard", "ultra"],
         "puppet_actions": [
             "goto", "teleport", "face", "stop", "attack", "ability", "shoot", "fight", "follow",
-            "spawn", "despawn", "say", "jump", "emote", "class", "wander", "equip", "world",
-            "style", "unstyle", "costume", "uncostume", "choose", "unchoose",
+            "spawn", "despawn", "titan", "say", "jump", "emote", "class", "wander", "equip",
+            "world", "style", "unstyle", "costume", "uncostume", "choose", "unchoose",
         ],
         "limits": {
             "grant_max": GRANT_MAX,
@@ -358,6 +359,9 @@ mod tests {
         }
         for name in meta["merge_modes"].as_array().unwrap() {
             serde_json::from_value::<trove_admin::MergeMode>(name.clone()).unwrap();
+        }
+        for name in meta["tower_difficulties"].as_array().unwrap() {
+            serde_json::from_value::<trove_admin::TowerDifficulty>(name.clone()).unwrap();
         }
         for name in meta["privileges"].as_array().unwrap() {
             serde_json::from_value::<trove_admin::PrivilegeName>(name.clone()).unwrap();

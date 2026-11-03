@@ -719,15 +719,27 @@ fn area(area: &trove_store::ProtectedArea) -> Result<ProtectedArea, AdminError> 
     })
 }
 
-/// Maps a puppet error to an admin error: an unknown puppet is not found, a refusal (an account
-/// that is not allowed or already in a world, say) is the state's, and a troved shutting down is
-/// internal, as for a store that is gone.
+/// A failed `mob.spawn` or `mob.titan` of `mob` beside account `id`'s player as an admin error.
+fn spawn_failure(id: AccountId, mob: &str, failure: crate::chat::SpawnFailure) -> AdminError {
+    use crate::chat::SpawnFailure;
+    match failure {
+        SpawnFailure::NoPrefabs => AdminError::invalid_state(
+            "no mobs can be spawned: troved runs without the install's mob prefabs",
+        ),
+        SpawnFailure::Unusable(reason) => {
+            AdminError::invalid_state(format!("{mob} cannot be spawned: {reason}"))
+        }
+        SpawnFailure::Refused(refusal) => object_refusal(id, refusal),
+        SpawnFailure::ShuttingDown => AdminError::internal("troved is shutting down"),
+    }
+}
+
 /// The error of an admin request for account `id`'s player when it is in no world.
 fn not_in_world(id: AccountId) -> AdminError {
     AdminError::invalid_state(format!("account #{} is not in a world", id.0))
 }
 
-/// A refused `mob.spawn` or `mob.despawn` as an admin error.
+/// A refused `mob.spawn`, `mob.titan` or `mob.despawn` as an admin error.
 fn object_refusal(id: AccountId, refusal: crate::world::host::ObjectRefusal) -> AdminError {
     use crate::world::host::ObjectRefusal;
     match refusal {
@@ -738,6 +750,7 @@ fn object_refusal(id: AccountId, refusal: crate::world::host::ObjectRefusal) -> 
         ObjectRefusal::Unspawnable { mob } => AdminError::invalid_state(format!(
             "{mob} cannot be spawned: its prefab cannot be used"
         )),
+        refusal @ ObjectRefusal::NoTitan { .. } => AdminError::invalid_state(refusal.to_string()),
     }
 }
 
@@ -781,6 +794,7 @@ fn puppet_action(action: trove_admin::PuppetAction) -> Result<PuppetAction, Worl
             count: usize::try_from(count).unwrap_or(usize::MAX),
         },
         Admin::Despawn => PuppetAction::Despawn,
+        Admin::Titan { floor, difficulty } => PuppetAction::Titan { floor, difficulty },
         Admin::Say { text, channel } => PuppetAction::Say {
             text: String::from(text),
             world: channel == trove_admin::ChatChannel::World,
@@ -1671,6 +1685,7 @@ impl Backend {
                 .min(trove_admin::MOB_SPAWN_MAX),
             }),
             Request::MobSpawn(params) => self.mob_spawn(actor, params).await,
+            Request::MobTitan(params) => self.mob_titan(actor, params).await,
             Request::MobDespawn(params) => self.mob_despawn(actor, params.account).await,
             Request::PlayerWhere(params) => {
                 let (id, account) = self.online_account(params.account).await?;
@@ -1757,23 +1772,48 @@ impl Backend {
         let count = usize::try_from(params.count).unwrap_or(usize::MAX);
         let spawned = crate::chat::spawn_mobs(&self.shared, id, mob, count)
             .await
-            .map_err(|failure| match failure {
-                crate::chat::SpawnFailure::NoPrefabs => AdminError::invalid_state(
-                    "no mobs can be spawned: troved runs without the install's mob prefabs",
-                ),
-                crate::chat::SpawnFailure::Unusable(reason) => {
-                    AdminError::invalid_state(format!("{name} cannot be spawned: {reason}"))
-                }
-                crate::chat::SpawnFailure::Refused(refusal) => object_refusal(id, refusal),
-                crate::chat::SpawnFailure::ShuttingDown => {
-                    AdminError::internal("troved is shutting down")
-                }
-            })?;
+            .map_err(|failure| spawn_failure(id, &name, failure))?;
         let note = format!(
             "mob:{name} count:{} world:{}",
             spawned.placed, spawned.world.0
         );
         self.audit_account(actor, "mob.spawn", id, note).await;
+        to_result(&trove_admin::results::MobSpawnReport {
+            account,
+            world: admin_world(spawned.world),
+            mob: name,
+            spawned: u32::try_from(spawned.placed).unwrap_or(u32::MAX),
+            shown_to: u32::try_from(spawned.told).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// `mob.titan`: as the account's player's `!titan` ([`crate::chat::spawn_titan`]), audited.
+    async fn mob_titan(
+        &self,
+        actor: Actor,
+        params: trove_admin::MobTitanParams,
+    ) -> Result<Value, AdminError> {
+        let floor = usize::from(params.floor);
+        let tower = trove_world::tower::TowerData::builtin();
+        let titan = floor.checked_sub(1).and_then(|at| tower.floors.get(at));
+        let titan = titan.ok_or_else(|| {
+            AdminError::not_found(format!(
+                "the Shadow Tower has {} floors",
+                tower.floors.len()
+            ))
+        })?;
+        let data = &self.shared.world_content.data;
+        let named = data.by_prefab(&titan.titan);
+        let name = named.map_or_else(|| titan.titan.clone(), |id| data.mob(id).name.clone());
+        let (id, account) = self.online_account(params.account).await?;
+        let spawned = crate::chat::spawn_titan(&self.shared, id, floor, params.difficulty, 100)
+            .await
+            .map_err(|failure| spawn_failure(id, &name, failure))?;
+        let note = format!(
+            "mob:{name} floor:{floor} difficulty:{} world:{}",
+            params.difficulty, spawned.world.0
+        );
+        self.audit_account(actor, "mob.titan", id, note).await;
         to_result(&trove_admin::results::MobSpawnReport {
             account,
             world: admin_world(spawned.world),
@@ -1983,16 +2023,16 @@ impl Backend {
                 "a world named {name:?} already exists"
             )));
         }
-        let slot = worlds.next_slot().ok_or_else(|| {
-            AdminError::invalid_state(format!(
-                "all {} world ports are in use (world.port_count)",
-                worlds.capacity()
-            ))
-        })?;
-        let bound = worlds.bind(slot).await.map_err(|error| {
-            error!(%error, "cannot bind the new world's port");
-            AdminError::internal(format!("{error}"))
-        })?;
+        let (slot, bound) = worlds
+            .bind_next()
+            .await
+            .ok_or_else(|| {
+                AdminError::invalid_state("every port from world.port_base to 65535 is in use")
+            })?
+            .map_err(|error| {
+                error!(%error, "cannot bind the new world's port");
+                AdminError::internal(format!("{error}"))
+            })?;
         let seed = match params.seed {
             Some(seed) => seed,
             None => {
@@ -2347,10 +2387,6 @@ mod tests {
         );
         // Refusals the catch-all used to call internal errors.
         for (error, code) in [
-            (
-                WorldError::Store(StoreError::TierTaken(3)),
-                AdminError::INVALID_STATE,
-            ),
             (
                 WorldError::UnknownWorldName("x".into()),
                 AdminError::NOT_FOUND,

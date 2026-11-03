@@ -370,8 +370,9 @@ assert "127.0.0.0/8" in d["access"]["allowed_cidrs"]
 assert d["world"]["public_world_address"] and d["install"]["path"] and d["protocol"]["profiles_dir"]
 assert d["logging"]["level"] == "info"
 w = d["world"]
-ports = "6560,%d-%d" % (w["port_base"], w["port_base"] + w["port_count"] - 1)
-assert ports == sys.argv[2], "world ports %s differ from nftables/sysctl %s" % (ports, sys.argv[2])
+assert "port_count" not in w, "world.port_count is no longer used"
+first = sys.argv[2].split(",")[1].split("-")[0]
+assert int(first) == w["port_base"], "nftables/sysctl %s do not start at world.port_base %d" % (sys.argv[2], w["port_base"])
 assert all(a.endswith(":6560") for a in d["listen"]["as"])
 ' "$REPO/deploy/troved.example.yaml" "$nft_ports"
 	else

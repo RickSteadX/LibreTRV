@@ -672,10 +672,10 @@ async fn game_action(
             return Ok(());
         }
     };
-    let objects = &player.shared.world_content.objects;
+    let content = &player.shared.world_content;
     let mut context = actions::Context::new(
         player.instance,
-        objects,
+        content,
         &entry.engine,
         player.entity.0,
         Instant::now(),
@@ -737,10 +737,10 @@ async fn actions_due(
     entry
         .actions
         .post_strikes(player.shared, player.session, strikes);
-    let objects = &player.shared.world_content.objects;
+    let content = &player.shared.world_content;
     let context = actions::Context::new(
         player.instance,
-        objects,
+        content,
         &entry.engine,
         player.entity.0,
         now,

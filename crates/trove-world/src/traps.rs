@@ -108,10 +108,19 @@ impl Transient {
         cells.map(|(&index, &cell)| (index, cell))
     }
 
-    fn set(&mut self, pos: BlockPos, cell: Cell) {
+    pub(crate) fn set(&mut self, pos: BlockPos, cell: Cell) {
         let origin = column_origin(pos.x, pos.z);
         if let Some(index) = index_in_column(origin, pos) {
             self.0.entry(origin).or_default().insert(index, cell);
+        }
+    }
+
+    /// The cell at `pos` is the world's own again.
+    pub(crate) fn remove(&mut self, pos: BlockPos) {
+        let origin = column_origin(pos.x, pos.z);
+        if let (Some(cells), Some(index)) = (self.0.get_mut(&origin), index_in_column(origin, pos))
+        {
+            cells.remove(&index);
         }
     }
 }

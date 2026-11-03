@@ -22,8 +22,9 @@
 //!   (`FUN_140786630`); there is no floor.
 //!
 //! Bodies: a mob's or a dungeon chest's capsule from its prefab's 0x0A, unscaled (`Body::of`;
-//! a chest's INFERRED, an object's capsule read as a creature's), or the commonest roster body
-//! for a mob without one ([`Body::MOB`], ours); a player's [`Body::PLAYER`], from its birth. The
+//! a chest's INFERRED, an object's capsule read as a creature's), one from its 0x2A box for a
+//! mob of a wider compound shape (`Body::of_box`, ours), or the commonest roster body for a mob
+//! without one ([`Body::MOB`], ours); a player's [`Body::PLAYER`], from its birth. The
 //! install's chest has no body: its shape is of kind 4, which no reader reads. The candidates
 //! are the hostile live ones, a healing projectile's friends and a 0x22A's owner, where troved
 //! holds them at the sweep (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at
@@ -119,6 +120,27 @@ impl Body {
         let capsule = rigid.capsule?;
         Some(Self {
             capsule: Capsule::of_prefab(capsule.radius, capsule.height),
+            group: rigid.group,
+            mask: rigid.mask,
+        })
+    }
+
+    /// A body of `rigid`'s group and mask whose shape is no capsule (a Titan's compound shape,
+    /// unread), from its prefab's box `bounds` (0x2A f0, width, height and depth; ours): the
+    /// upright capsule as wide as its narrower side, its core centred in its height; `None` for a
+    /// box no wider than [`Body::MOB`]. Until a box body exists it is short of a long box: the
+    /// Spike Walker's 5 × 2.5 × 7 gives a ball of radius 2.5 centred 1.25 up, a block short of
+    /// the box's front and back and 1.25 above its top.
+    pub(crate) fn of_box(bounds: [f32; 3], rigid: RigidBody) -> Option<Self> {
+        let [width, height, depth] = bounds;
+        let radius = width.min(depth) / 2.0;
+        let half = (height / 2.0 - radius).max(0.0);
+        (radius > Self::MOB.capsule.radius).then_some(Self {
+            capsule: Capsule {
+                radius,
+                low: height / 2.0 - half,
+                high: height / 2.0 + half,
+            },
             group: rigid.group,
             mask: rigid.mask,
         })

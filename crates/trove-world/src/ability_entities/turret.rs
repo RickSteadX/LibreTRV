@@ -46,7 +46,7 @@ pub(crate) const VOLLEY: usize = 2;
 pub(crate) const RETRY_SHARE: f32 = 0.25;
 
 /// `ActionTimeMod`, the stat a brain's action time is multiplied by (FACT `FUN_14077a410`).
-pub(super) const ACTION_TIME_MOD: usize = 24;
+pub(crate) const ACTION_TIME_MOD: usize = 24;
 
 /// A turret's use under way: when it began and how many of its shot events fired.
 #[derive(Clone, Copy, Debug, PartialEq)]

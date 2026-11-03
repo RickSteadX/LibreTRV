@@ -4,6 +4,10 @@
 //! may start, before it sends the Loot key's interaction or takes a hit (FACT, `FUN_14082d200`,
 //! `FUN_1408287a0`). The forms are the official ones (OBSERVED, 21 of 21 totems in five captures
 //! of three builds); the fields' meanings UNKNOWN unless marked.
+//!
+//! The HUD lists a quest inside its region from its wave, s1 f3 and the wave's statuses (FACT,
+//! `FUN_1403c7490`, `FUN_140820600`); the official start's time, direction and the totem's
+//! collision mask, and the player's objectives, are on no path of the line and are left out.
 
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage, RawValue};
@@ -13,6 +17,8 @@ use trove_entity::{Body, Delta, EntityBuilder, Obj, UpdateBuilder, Val};
 use trove_world::skulls::Stage;
 
 use super::entities::{cell_fields, entity_update, transform};
+use super::events::action_event;
+use crate::world::net_event::{self, Param};
 
 /// The kind byte of a quest's entity, its totem's (OBSERVED; FACT, the totem's prefab).
 const QUEST_KIND_BYTE: u8 = 0x4e;
@@ -20,9 +26,15 @@ const QUEST_KIND_BYTE: u8 = 0x4e;
 /// The quest controller.
 const CONTROLLER: u64 = 0xc0;
 
+/// The quest's region's shape, 0xC0 f9 f2: 2, an upright cylinder of radius 35.2 around f9 f3, the
+/// official assault quests' (OBSERVED, 19 of 21, the shadow lair's among them; FACT the radius).
+const REGION_SHAPE: i64 = 2;
+
 /// The assault quest: section 0 field 0 its trigger's prefab, 2 its cell; section 1 field 0 its
 /// waves, 1 the current one, below 0 before its start and after its end (FACT, the client takes
-/// the Loot key only then, `FUN_1403c66c0`).
+/// the Loot key only then, `FUN_1403c66c0`), 3 false once its fight is on (the line's "Fight off
+/// waves of enemies!" rather than "Quickly return to the fight!"), and 11 each wave's statuses,
+/// `{0: [{0: mob, 1: died}]}`, of which the line counts the current wave's (FACT, `FUN_140821030`).
 const ASSAULT: u64 = 0xee;
 
 /// The totem's sign, field 2 true while its waves run (OBSERVED at the official start).
@@ -46,7 +58,7 @@ const IN_SCHEMA: &str = "the quest's fields are in the component schema, of thei
 /// `WORLD_SPAWN_ENTITY {0: quest, 1: entity, 3/4/5: cell}`: the quest of the totem at the cell
 /// `at`, of the prefab `trigger`, with its `waves`' mobs' prefabs, not started. The entity is of
 /// kind 0x4E with its own section {0: "", 2: 2}, its transform at the cell, its controller, its
-/// assault quest, its team and its tag, in the official order; the official one's region, map
+/// assault quest, its team and its tag, in the official order; the controller has the region; map
 /// marks, chests and the components after its tag are left out (ours: the client's check reads
 /// none, FACT `FUN_14082d200`).
 #[must_use]
@@ -86,12 +98,15 @@ pub fn quest_spawn(quest: u64, trigger: &str, at: [i32; 3], waves: &[Vec<String>
     let mut tags = Body::new(0xd4).expect(IN_SCHEMA);
     tags.set(0, Val::List(vec![Val::Str(TAG.to_owned())]))
         .expect(IN_SCHEMA);
+    let mut controller = Body::new(CONTROLLER).expect(IN_SCHEMA);
+    let region = Obj::new().with(2, Val::Int(REGION_SHAPE));
+    let region = region.with(3, Val::Floats(position.to_vec()));
+    controller.set(9, Val::Obj(region)).expect(IN_SCHEMA);
     let mut entity = EntityBuilder::new(QUEST_KIND_BYTE, quest.cast_signed());
     entity
         .push_raw(0x00, own)
         .push(&transform(position, None, None))
-        .push_default(CONTROLLER)
-        .expect(IN_SCHEMA)
+        .push(&controller)
         .push(&assault)
         .push_default(0x0c)
         .expect(IN_SCHEMA)
@@ -112,32 +127,84 @@ pub fn quest_spawn(quest: u64, trigger: &str, at: [i32; 3], waves: &[Vec<String>
 /// f2 true while a wave runs; once it ended, of the quest alone, 0xC0 f12 true before the -1
 /// (OBSERVED: s1 f1 0 and the sign's true in the first wave's frame, s1 f1 1 at the next, 0xC0 f12
 /// and -1 at the end). A wipe's -1 and false are ours (FACT, the client takes the Loot key again
-/// at -1).
+/// at -1). A wave's statuses go with it, deaths' alone (`statuses`), and the end itself is first
+/// `QuestRewardsGranted (vec3f)` on the quest (OBSERVED).
 #[must_use]
-pub fn quest_change(quest: u64, totem: u64, stage: Stage) -> Vec<RawMessage> {
+pub fn quest_change(quest: u64, totem: u64, stage: &Stage) -> Vec<RawMessage> {
     let wave = match stage {
-        Stage::Wave(wave) => i64::try_from(wave).ok(),
-        Stage::Waiting | Stage::Ended => None,
+        Stage::Wave { index, .. } => i64::try_from(*index).ok(),
+        Stage::Waiting | Stage::Killed { .. } | Stage::Ended { .. } => None,
     };
     let current = wave.unwrap_or(-1);
+    let mut frame = Vec::new();
     let mut run = UpdateBuilder::new();
-    if stage == Stage::Ended {
+    if let Stage::Ended { granted } = stage {
+        let event = net_event::QUEST_REWARDS_GRANTED;
+        let component = net_event::QUEST_CONTROLLER_COMPONENT;
+        let rewards = granted.map(|at| action_event(quest, event, &[Param::Vec3f(at)], component));
+        frame.extend(rewards);
         let mut controller = Delta::new(CONTROLLER).expect(IN_SCHEMA);
         controller.set(12, Val::Bool(true)).expect(IN_SCHEMA);
         run.push_delta(&controller);
     }
     let mut assault = Delta::new(ASSAULT).expect(IN_SCHEMA);
-    assault.set_in(1, 1, Val::Int(current)).expect(IN_SCHEMA);
+    if !matches!(stage, Stage::Killed { .. }) {
+        assault.set_in(1, 1, Val::Int(current)).expect(IN_SCHEMA);
+    }
+    statuses(&mut assault, stage);
     run.push_delta(&assault);
-    if stage == Stage::Ended {
-        return vec![entity_update(quest, &[run.bytes()])];
+    frame.push(entity_update(quest, &[run.bytes()]));
+    if matches!(stage, Stage::Killed { .. } | Stage::Ended { .. }) {
+        return frame;
     }
     let mut sign = Delta::new(SIGN).expect(IN_SCHEMA);
     sign.set(2, Val::Bool(wave.is_some())).expect(IN_SCHEMA);
     let mut shown = UpdateBuilder::new();
     shown.push_delta(&sign);
-    vec![
-        entity_update(quest, &[run.bytes()]),
-        entity_update(totem, &[shown.bytes()]),
-    ]
+    frame.push(entity_update(totem, &[shown.bytes()]));
+    frame
+}
+
+/// What `stage` sets of the quest's statuses (OBSERVED, boom; the official f3 came 0.2 to 1.2 s
+/// after the start): at a wave, s1 f3 false and its entry of f11 replaced by its mobs'; at deaths,
+/// theirs set in place. An entry is an object holding the vector at field 0, and the map's count
+/// its size, the wave's index and one (the client uses no count of a map, FACT).
+fn statuses(assault: &mut Delta, stage: &Stage) {
+    let entry = |vector| Val::Obj(Obj::new().with(0, vector));
+    let status = |&(mob, died): &(trove_world::EntityId, bool)| {
+        let mut status = Obj::new().with(0, Val::I64(mob.0.cast_signed()));
+        if died {
+            status.put(0, 1, Val::Bool(true));
+        }
+        Val::Obj(status)
+    };
+    let key = match stage {
+        Stage::Wave { index, mobs } => {
+            assault.set_in(1, 3, Val::Bool(false)).expect(IN_SCHEMA);
+            // The entry's wrapper has no schema class, so an empty vector in it would go with an
+            // int element tag, which the vector reader refuses (encoding.md section 3.1). An empty
+            // wave, which ends at the next look, keeps the entry it had until then.
+            if mobs.is_empty() {
+                return;
+            }
+            let key = *index as u64;
+            let statuses = entry(Val::List(mobs.iter().map(status).collect()));
+            assault.insert_entry(11, key, statuses).expect(IN_SCHEMA);
+            key
+        }
+        Stage::Killed {
+            index,
+            count,
+            places,
+        } => {
+            let died = Val::Obj(Obj::new().with(1, Val::Bool(true)));
+            let items = places.iter().map(|&at| (at as u64, died.clone())).collect();
+            let count = *count as u64;
+            let (key, statuses) = (*index as u64, entry(Val::Elements { count, items }));
+            assault.patch_entry(11, key, statuses).expect(IN_SCHEMA);
+            key
+        }
+        Stage::Waiting | Stage::Ended { .. } => return,
+    };
+    assault.map_count(11, key + 1).expect(IN_SCHEMA);
 }

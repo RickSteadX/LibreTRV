@@ -15,7 +15,7 @@
 //! player's power rank reaches the item's level's, the rule by which the atlas locks it (refused with
 //! [`protocol::WORLD_REQUIREMENTS_NOT_MET`], [`trove_world::Registry::tier_admission`]; an admin's
 //! move is not asked). It finds the world, making the adventure world of a tier or the lobby on its
-//! first visit and serving it at once ([`trove_world::Registry::tier_world`], one world per tier;
+//! first visit and serving it at once ([`trove_world::Registry::tier_world`];
 //! [`trove_world::Registry::lobby_world`]), then: the
 //! session's next world login goes there, its world connection sends `WORLD_TRANSFER` and closes
 //! with its map data ([`crate::sessions::Registry::change_world`]; the player leaves its world as
@@ -26,7 +26,14 @@
 //! player left where it is.
 //!
 //! A world made for one run ([`serve_run`]) is served on the next free port and goes with its
-//! rows and its port the tower data's `linger` after its last player left ([`watch_runs`]).
+//! rows and its port the tower data's `linger` after its last player left ([`watch_worlds`]).
+//!
+//! With `world.lifetime` (the owner, 2026-11-03: 2 hours), a hub or an adventure world expires
+//! that long after its making ([`trove_world::world_expired`]). No newcomer goes there: the next
+//! visit of its tier makes a fresh world with a new seed, and the next login or way home a fresh
+//! hub ([`live_hub`]), each keeping the expired one's PvP and protection switches and its protected
+//! areas. Its players stay until they leave; then it goes with its rows and its port
+//! ([`watch_worlds`]). The Shadow Tower's lobby and runs do not expire.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -136,13 +143,57 @@ fn served(shared: &Shared, world: WorldId) -> Option<Arc<Instance>> {
         .find(|instance| instance.world.id == world)
 }
 
-/// The served adventure world of `tier`.
+/// The newest served adventure world of `tier`, unless it has expired.
 fn served_tier(shared: &Shared, tier: ZoneLevel) -> Option<Arc<Instance>> {
     shared
         .worlds
         .all()
         .into_iter()
-        .find(|instance| instance.world.tier == Some(tier.get()))
+        .filter(|instance| instance.world.tier == Some(tier.get()))
+        .max_by_key(|instance| instance.world.id)
+        .filter(|instance| {
+            !trove_world::world_expired(&instance.world, shared.world_lifetime, unix_now())
+        })
+}
+
+/// The Unix second now, the clock worlds expire by.
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The hub that logins and the way home go to: the newest served hub, or a fresh one made and
+/// served now when it has expired ([`WorldHost::serve_new_hub`]). `None` without a hub, or when
+/// a fresh one cannot be served.
+pub(crate) async fn live_hub(shared: &Arc<Shared>) -> Option<Arc<Instance>> {
+    let live = |hub: &Arc<Instance>| {
+        !trove_world::world_expired(&hub.world, shared.world_lifetime, unix_now())
+    };
+    if let Some(hub) = shared.worlds.hub().filter(live) {
+        return Some(hub);
+    }
+    let _creating = shared.worlds.creation_lock().lock().await;
+    // Another login may have made it while this one waited.
+    if let Some(hub) = shared.worlds.hub().filter(live) {
+        return Some(hub);
+    }
+    let now = unix_now();
+    let made = serve_made(shared, "a fresh hub", move |store, host| {
+        host.serve_new_hub(store, now)?
+            .ok_or_else(|| WorldError::InvalidConfig("the hub has not expired".into()))
+    })
+    .await;
+    match made {
+        Ok(hub) => {
+            info!(world = %hub.world.id, port = hub.port, "a fresh hub is served: the last one expired");
+            Some(hub)
+        }
+        // The expired hub still serves rather than nobody.
+        Err(_) => shared.worlds.hub(),
+    }
 }
 
 /// The served lobby.
@@ -175,11 +226,20 @@ async fn serve_tier(shared: &Arc<Shared>, tier: ZoneLevel) -> Result<Arc<Instanc
         return Ok(instance);
     }
     let what = format!("the world of tier {tier}");
+    let now = unix_now();
+    let mut bytes = [0u8; 4];
+    // A fresh world gets new land (the owner); the clock's nanoseconds if the OS has no random.
+    let seed = match crate::token::fill_random(&mut bytes) {
+        Ok(()) => u32::from_le_bytes(bytes),
+        Err(_) => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos()),
+    };
     let instance = serve_made(shared, &what, move |store, host| {
-        host.serve_tier_world(store, tier)
+        host.serve_tier_world(store, tier, now, seed)
     })
     .await?;
-    info!(world = %instance.world.id, %tier, port = instance.port, "the tier's world is served from its first visit");
+    info!(world = %instance.world.id, %tier, port = instance.port, "the tier's world is served from a visit");
     Ok(instance)
 }
 
@@ -206,14 +266,20 @@ where
     F: FnOnce(&mut Store, &mut WorldHost) -> Result<HostedWorld, WorldError> + Send + 'static,
 {
     let worlds = &shared.worlds;
-    let slot = worlds.next_slot().ok_or_else(|| {
-        warn!(what, "no world port is free for it (world.port_count)");
-        protocol::WORLD_FULL
-    })?;
-    let bound = worlds.bind(slot).await.map_err(|error| {
-        warn!(what, %error, "cannot bind its port");
-        protocol::WORLD_NOT_FOUND
-    })?;
+    let (slot, bound) = worlds
+        .bind_next()
+        .await
+        .ok_or_else(|| {
+            warn!(
+                what,
+                "no world port is free for it: every one from world.port_base to 65535 is taken"
+            );
+            protocol::WORLD_FULL
+        })?
+        .map_err(|error| {
+            warn!(what, %error, "cannot bind its port");
+            protocol::WORLD_NOT_FOUND
+        })?;
     let hosted = shared
         .store
         .call_world(make)
@@ -259,9 +325,29 @@ where
     }
 }
 
-/// With a tower, runs [`end_idle_runs`] every [`RUN_CHECK`] until troved shuts down.
-pub(crate) fn watch_runs(shared: &Arc<Shared>) {
-    if shared.tower.is_none() {
+/// Ends the hubs and adventure worlds that have expired at the Unix second `now` and have no
+/// player ([`WorldHost::end_expired_worlds`]): their rows deleted, their ports and slots freed.
+pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
+    if shared.world_lifetime.is_none() {
+        return;
+    }
+    let ended = {
+        // Never between a world's making and its serving, which hold the lock.
+        let _creating = shared.worlds.creation_lock().lock().await;
+        shared
+            .store
+            .call_world(move |store, host| host.end_expired_worlds(store, now))
+            .await
+    };
+    for world in ended.unwrap_or_default() {
+        shared.worlds.stop(world).await;
+    }
+}
+
+/// With a tower or `world.lifetime`, runs [`end_idle_runs`] and [`end_expired_worlds`] every
+/// [`RUN_CHECK`] until troved shuts down.
+pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
+    if shared.tower.is_none() && shared.world_lifetime.is_none() {
         return;
     }
     let watched = Arc::clone(shared);
@@ -270,7 +356,10 @@ pub(crate) fn watch_runs(shared: &Arc<Shared>) {
         loop {
             tokio::select! {
                 () = watched.shutdown.cancelled() => break,
-                _ = check.tick() => end_idle_runs(&watched, Instant::now).await,
+                _ = check.tick() => {
+                    end_idle_runs(&watched, Instant::now).await;
+                    end_expired_worlds(&watched, unix_now()).await;
+                }
             }
         }
     });
@@ -304,7 +393,7 @@ pub(crate) fn refuse(session: &Session, code: i32) {
 
 async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -> Result<(), i32> {
     let target = match to {
-        Destination::Hub => shared.worlds.hub(),
+        Destination::Hub => live_hub(shared).await,
         Destination::Tier(tier) => {
             admit(shared, session, tier).await?;
             match served_tier(shared, tier) {
@@ -527,6 +616,46 @@ mod tests {
         let row = shared
             .store
             .call(move |store| store.worlds().get(world).unwrap());
+        assert_eq!(row.await.unwrap(), None);
+        server.shutdown().await;
+    }
+
+    /// With a lifetime of 1 s, the hub expires: the next login's hub is a fresh one on a port of
+    /// its own, and troved's own check ends the empty old one, its port free and its row gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_expired_hub_hands_logins_to_a_fresh_one_and_goes_once_empty() {
+        use trove_frame::FramingKeys;
+
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .world_lifetime(Some(Duration::from_secs(1)))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let old = live_hub(&shared).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let fresh = live_hub(&shared).await.unwrap();
+        assert_ne!(fresh.world.id, old.world.id);
+        assert_ne!(fresh.port, old.port);
+        assert_eq!(fresh.world.kind, WorldKind::Hub);
+        assert_eq!(
+            shared.worlds.hub().map(|hub| hub.world.id),
+            Some(fresh.world.id)
+        );
+        let mut waited = Duration::ZERO;
+        while served(&shared, old.world.id).is_some() {
+            assert!(waited < RUN_CHECK * 5, "the expired hub is still served");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            waited += Duration::from_millis(100);
+        }
+        let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, old.port));
+        tokio::net::TcpListener::bind(addr).await.unwrap();
+        let id = old.world.id;
+        let row = shared
+            .store
+            .call(move |store| store.worlds().get(id).unwrap());
         assert_eq!(row.await.unwrap(), None);
         server.shutdown().await;
     }

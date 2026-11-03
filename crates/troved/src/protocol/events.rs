@@ -358,6 +358,19 @@ pub fn set_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
     )
 }
 
+/// `AddExternalVelocityLocal {0: entity, 1: (vec3f velocity), 4: 23}`: a knockback, which the
+/// client adds to the entity's velocity (FACT `FUN_1408f8e60`; OBSERVED form, s8-mob-attacks
+/// section 4.1).
+#[must_use]
+pub fn add_external_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
+    action_event(
+        entity,
+        net_event::ADD_EXTERNAL_VELOCITY_LOCAL,
+        &[Param::Vec3f(velocity)],
+        net_event::TRANSFORM_COMPONENT_ID,
+    )
+}
+
 /// A mob sets off from `position` facing `yaw` at `velocity`, or stops there (a zero velocity), in
 /// one frame: `SetRotationLocal`, `SetVelocity`, then an update of 0x58 with the locomotion state
 /// of where it looks, `look`, against that facing ([`mob_locomotion`]) and one of its transform.

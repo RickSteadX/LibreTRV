@@ -19,7 +19,7 @@ use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, PlacedDungeon, 
 use crate::error::WorldError;
 use crate::objects::ObjectSpec;
 use crate::skulls::Skulls;
-use crate::tower::{FloorType, Next, TowerData};
+use crate::tower::{Difficulty, FloorType, Next, TowerData};
 
 /// A pad's width along x and z: a dungeon's box, rounded up to whole map columns.
 pub const PAD: i32 = {
@@ -52,6 +52,9 @@ pub struct Pads {
     cells: Vec<Arc<DungeonCells>>,
     objects: Vec<Vec<ObjectSpec>>,
     runs: Vec<RoomRun>,
+    floor: Option<(usize, Difficulty)>,
+    class_bonus: Vec<u8>,
+    vault: Option<crate::locks::VaultKit>,
 }
 
 impl fmt::Debug for Pads {
@@ -91,7 +94,55 @@ impl Pads {
             cells,
             objects,
             runs: Vec::new(),
+            floor: None,
+            class_bonus: Vec::new(),
+            vault: None,
         })
+    }
+
+    /// These rooms as floor `floor`'s run at `difficulty` of `tower`'s data, which its last room's
+    /// clear clears ([`crate::dungeon_runs`]), leaving its vault ([`Pads::vault`]), and whose
+    /// members' damage takes the difficulty's class bonus ([`Pads::class_bonus`]).
+    #[must_use]
+    pub fn of_floor(self, floor: usize, difficulty: Difficulty, tower: &TowerData) -> Self {
+        let vault = crate::locks::VaultKit::of(tower, floor, difficulty);
+        let floor = Some((floor, difficulty));
+        let class_bonus = tower.class_bonus[difficulty as usize].clone();
+        Self {
+            floor,
+            class_bonus,
+            vault,
+            ..self
+        }
+    }
+
+    /// What the vault of a floor's run ([`Pads::of_floor`]) takes and gives.
+    #[must_use]
+    pub fn vault(&self) -> Option<&crate::locks::VaultKit> {
+        self.vault.as_ref()
+    }
+
+    /// The factor on the damage of a member of a floor's run ([`Pads::of_floor`]) whose class
+    /// `sharing` of its players have, themselves among them (step T11; WIKI ST): 1 plus its
+    /// difficulty's percent, 1 past the data's list and outside a floor's run.
+    #[must_use]
+    pub fn class_bonus(&self, sharing: usize) -> f32 {
+        let at = sharing.checked_sub(1);
+        let percent = at.and_then(|at| self.class_bonus.get(at)).copied();
+        1.0 + f32::from(percent.unwrap_or(0)) / 100.0
+    }
+
+    /// The difficulty of a floor's run ([`Pads::of_floor`]).
+    #[must_use]
+    pub fn difficulty(&self) -> Option<Difficulty> {
+        self.floor.map(|(_, difficulty)| difficulty)
+    }
+
+    /// The floor and difficulty that the clear of room `room` clears: of a floor's run
+    /// ([`Pads::of_floor`]), the last room's.
+    #[must_use]
+    pub fn cleared_by(&self, room: usize) -> Option<(usize, Difficulty)> {
+        self.floor.filter(|_| room + 1 == self.runs.len())
     }
 
     /// These rooms as a Shadow Tower run's of `tower`'s data ([`RoomRun`]), at zone level

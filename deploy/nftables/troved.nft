@@ -1,6 +1,6 @@
 #!/usr/sbin/nft -f
 # TrovePS firewall template: troved's ports (TCP 6560 for the AuthServer/lobby and the world port
-# range 37001-37099) accept connections only from loopback, @LAN_CIDR@ and @FRIEND_ADDR@; every
+# range 37001-37999) accept connections only from loopback, @LAN_CIDR@ and @FRIEND_ADDR@; every
 # other connection attempt to those ports is dropped. Nothing else is touched (policy accept): this
 # table only adds drops, so an existing firewall must still open these ports for the LAN/friend.
 #
@@ -9,13 +9,14 @@
 #       | sudo tee /etc/nftables.d/troved.nft >/dev/null
 #   sudo nft -c -f /etc/nftables.d/troved.nft && sudo nft -f /etc/nftables.d/troved.nft
 # @FRIEND_ADDR@ is one address or a CIDR (e.g. the friend's WireGuard address). Without a friend,
-# use 127.0.0.1 (overlapping elements are merged). Keep the port range in sync with
-# world.port_base/port_count in troved.yaml. IPv6 to these ports is dropped except on loopback.
+# use 127.0.0.1 (overlapping elements are merged). troved has no limit on worlds: each takes the
+# lowest free port from world.port_base up, so this range is the most worlds served at once; keep it
+# in sync with world.port_base in troved.yaml and deploy/sysctl.d/troved.conf. IPv6 to these ports is dropped except on loopback.
 # Re-running the file replaces the table (create, delete, define), so it is safe to reload.
 #
 # Linux picks ephemeral source ports from 32768-60999, which overlaps the world range, so replies
 # to this host's own outbound connections (Steam, a browser, the game on official servers, troved's
-# relay) can arrive on 37001-37099. Packets of established connections are therefore accepted
+# relay) can arrive on 37001-37999. Packets of established connections are therefore accepted
 # before the port filter; deploy/sysctl.d/troved.conf also keeps the kernel from handing out
 # these ports at all.
 
@@ -33,7 +34,7 @@ table inet troved {
 	set troved_ports {
 		type inet_service
 		flags interval
-		elements = { 6560, 37001-37099 }
+		elements = { 6560, 37001-37999 }
 	}
 
 	chain input {

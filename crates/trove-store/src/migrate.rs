@@ -38,6 +38,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(10, "0010_object_items.sql"),
     migration!(11, "0011_cornerstone_slots.sql"),
     migration!(12, "0012_run_worlds.sql"),
+    migration!(13, "0013_world_lifetimes.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -265,7 +266,7 @@ mod tests {
             "a recipe version is at least 1"
         );
         insert("zq-c", 3, 1).unwrap();
-        assert!(insert("zq-d", 3, 1).is_err(), "one world per tier");
+        insert("zq-d", 3, 1).unwrap();
         insert("zq-e", 15, 1).unwrap();
     }
 

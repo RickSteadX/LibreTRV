@@ -108,16 +108,30 @@ impl SwingPath {
             .map(|(t, _)| *t)
     }
 
-    /// The bone's place and turn at `t`, linear between samples (the turn normalised).
+    /// The time of its first `interruptible` event, where a mob's use ends (FACT `FUN_14076f890`).
+    #[must_use]
+    pub fn interruptible(&self) -> Option<f32> {
+        let mut events = self.events.iter();
+        events.find(|(_, e)| e == "interruptible").map(|(t, _)| *t)
+    }
+
+    /// The bone's place and turn at `t` ([`SwingPath::sample_at`]).
     #[must_use]
     pub fn at(&self, t: f32) -> Option<SwingSample> {
-        let first = self.samples.first()?;
-        let i = self.samples.partition_point(|s| s.time <= t);
+        Self::sample_at(&self.samples, t)
+    }
+
+    /// The place and turn of the path `samples` at `t`, linear between samples (the turn
+    /// normalised).
+    #[must_use]
+    pub fn sample_at(samples: &[SwingSample], t: f32) -> Option<SwingSample> {
+        let first = samples.first()?;
+        let i = samples.partition_point(|s| s.time <= t);
         if i == 0 {
             return Some(*first);
         }
-        let a = self.samples[i - 1];
-        let Some(b) = self.samples.get(i) else {
+        let a = samples[i - 1];
+        let Some(b) = samples.get(i) else {
             return Some(a);
         };
         let span = b.time - a.time;
@@ -364,11 +378,16 @@ impl CreatureSwings {
         self.by.get(&(prefab_key(creature), prefab_key(ability)))
     }
 
-    /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in `prefabs`,
-    /// each rig's parse being slow (2 s for the install's walkers); a creature whose rig or animation
-    /// cannot be read is left out.
+    /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in `prefabs`
+    /// and of the `creatures` of `prefabs`, each rig's parse being slow (2 s for the install's
+    /// walkers); a creature whose rig or animation cannot be read is left out.
     #[must_use]
-    pub fn load(install: &Install, abilities: &AbilityUses, prefabs: &Prefabs) -> Self {
+    pub fn load(
+        install: &Install,
+        abilities: &AbilityUses,
+        prefabs: &Prefabs,
+        creatures: &[&str],
+    ) -> Self {
         let mut by = BTreeMap::new();
         let ready = abilities.iter().filter(|a| abilities.engine_ready(&a.path));
         let walkers: BTreeMap<&str, &super::Prefab> = ready
@@ -377,6 +396,7 @@ impl CreatureSwings {
                 let walks = creature.behaviour.as_ref();
                 walks.is_some_and(super::Behaviour::walks)
             })
+            .chain(creatures.iter().filter_map(|path| prefabs.get(path)))
             .map(|creature| (creature.path.as_str(), creature))
             .collect();
         for creature in walkers.into_values() {
@@ -522,20 +542,64 @@ fn centered(animation: &Animation) -> Vec<SwingSample> {
 /// The path of bone `index` under `animation` (module docs).
 #[must_use]
 pub fn sample(skeleton: &Skeleton, animation: &Animation, index: usize) -> Vec<SwingSample> {
+    paths(skeleton, animation, &[index])
+        .pop()
+        .unwrap_or_default()
+}
+
+/// The paths of the bones `indices` under `animation`, in their order (module docs). Each step
+/// poses once, for all of them, only them and their ancestors.
+#[must_use]
+pub fn paths(
+    skeleton: &Skeleton,
+    animation: &Animation,
+    indices: &[usize],
+) -> Vec<Vec<SwingSample>> {
+    let (skeleton, indices) = chains(skeleton, indices);
     // Ours: at most 1,024 samples (17 s at 60 a second).
     let steps = (animation.duration * SAMPLE_RATE).ceil().clamp(1.0, 1023.0) as usize;
-    (0..=steps)
-        .filter_map(|k| {
-            let time = animation.duration * k as f32 / steps as f32;
-            let pose = skeleton.pose(Some(animation), time);
-            let m = pose.get(index)?;
-            Some(SwingSample {
+    let mut paths = vec![Vec::with_capacity(steps + 1); indices.len()];
+    for k in 0..=steps {
+        let time = animation.duration * k as f32 / steps as f32;
+        let pose = skeleton.pose(Some(animation), time);
+        for (path, &index) in paths.iter_mut().zip(&indices) {
+            let Some(m) = pose.get(index) else { continue };
+            path.push(SwingSample {
                 time,
                 position: m.translation(),
                 orientation: m.rotation(),
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    paths
+}
+
+/// The skeleton of `skeleton`'s bones `indices` and their ancestors, in its order, and where each
+/// of `indices` lands in it (an index past its bones staying past them).
+fn chains(skeleton: &Skeleton, indices: &[usize]) -> (Skeleton, Vec<usize>) {
+    let mut kept = vec![false; skeleton.bones.len()];
+    for &index in indices {
+        let mut bone = Some(index).filter(|&i| i < kept.len());
+        while let Some(i) = bone.filter(|&i| !kept[i]) {
+            kept[i] = true;
+            bone = skeleton.bones[i].parent;
+        }
+    }
+    let mut moved = vec![usize::MAX; kept.len()];
+    let mut bones = Vec::new();
+    for (i, bone) in skeleton.bones.iter().enumerate().filter(|&(i, _)| kept[i]) {
+        moved[i] = bones.len();
+        let parent = bone.parent.map(|p| moved[p]);
+        bones.push(granny::Bone {
+            parent,
+            ..bone.clone()
+        });
+    }
+    let indices = (indices.iter())
+        .map(|&i| moved.get(i).copied().unwrap_or(usize::MAX))
+        .collect();
+    let name = skeleton.name.clone();
+    (Skeleton { name, bones }, indices)
 }
 
 #[cfg(test)]

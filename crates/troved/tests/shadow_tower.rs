@@ -32,7 +32,7 @@ use trove_world::WorldContent;
 use trove_world::dungeon_runs::Prop;
 use trove_world::dungeons::{Kits, MemoryPieces};
 use trove_world::pads::PAD;
-use trove_world::tower::{Rooted, Tower, TowerData};
+use trove_world::tower::{Clears, DIFFICULTIES, Difficulty, Rooted, Tower, TowerData, UNREACHABLE};
 use troved::protocol::WORLD_REQUIREMENTS_NOT_MET;
 use troved::world::content::{LOBBY_ITEM_ID, LOBBY_LEVEL};
 
@@ -139,9 +139,14 @@ fn tower() -> Arc<Tower> {
     Arc::new(Tower::new(data, &sets, &kits, |_: &Rooted| Ok(room("room"))).unwrap())
 }
 
-/// The placeholder world content with an item catalog of the flux, and a mastery whose level 1
-/// gives the lobby's power rank.
+/// The placeholder world content with an item catalog of the flux, a mastery whose level 1 gives
+/// the lobby's power rank, and texts of a locked floor and the Normal difficulty.
 fn content() -> Arc<WorldContent> {
+    let texts = [
+        (UNREACHABLE, "Clear {0} floor {1}"),
+        (DIFFICULTIES[0], "NORMAL"),
+    ];
+    let texts = texts.map(|(key, text)| (key.to_owned(), text.to_owned()));
     let flux = ItemDef {
         category: "Crafting".into(),
         stackable: true,
@@ -166,7 +171,8 @@ fn content() -> Arc<WorldContent> {
         placeholder
             .with_items(ItemCatalog::from_items(vec![flux]))
             .with_power_ranks(power_ranks)
-            .with_mastery(mastery),
+            .with_mastery(mastery)
+            .with_names(BTreeMap::from(texts)),
     )
 }
 
@@ -356,4 +362,94 @@ async fn a_lobby_portal_opens_a_run_for_its_flux_and_a_second_player_joins_it() 
     for (_, player) in players {
         player.close().await;
     }
+}
+
+/// The floors a player cleared this week open the next (Shadow Tower step T9): a player whose
+/// store holds floors 1 to 3 cleared on Hard this week and floor 4 on Normal is refused `!floor 6`
+/// with the text of a locked floor, and takes `!floor 5`; the Hard portal then refuses that floor,
+/// below which floor 4 was not cleared on Hard, and drops the choice, so a second press there
+/// opens floor 4, its lowest not cleared, and a Normal portal floor 5.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_portal_opens_the_lowest_floor_not_cleared_this_week_and_floor_replays_one() {
+    const GLYPH: u64 = 900_000_000_000_821;
+    const EMAIL: &str = "climber@example.invalid";
+    let prepare = |store: &mut trove_store::Store| {
+        let (admin, glyph) = (
+            trove_store::Actor::Admin { uid: 0, pid: 1 },
+            GLYPH.to_string(),
+        );
+        let allowed = store.accounts().allow(admin, &glyph, Some("Climber"));
+        let account = allowed.unwrap().id;
+        store.import().skip(admin, account).unwrap();
+        let mut clears = Clears::default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = i64::try_from(now.unwrap().as_millis()).unwrap();
+        (1..=3).for_each(|floor| clears.record(floor, Difficulty::Hard, now));
+        clears.record(4, Difficulty::Normal, now);
+        let meta = trove_store::ProfileMeta {
+            active_class_id: None,
+            extra: Some(serde_json::json!({ "shadow_tower": clears })),
+        };
+        let profile = store.profile().upsert_profile_meta_local(account, &meta);
+        profile.unwrap();
+    };
+    let harness = Harness::start_with(Options {
+        world_content: Some(content()),
+        tower: Some(tower()),
+        mobs: Some(Arc::new(troved::world::content::MobCatalog::synthetic())),
+        adventure_stream: Some(troved::MapStreamSettings { radius: 32 }),
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    let mut lines = as_login(&harness, GLYPH, EMAIL).await.ok().unwrap();
+    for (line, reply) in [
+        ("!floor 6", "Clear NORMAL floor 5"),
+        ("!floor 5", "The next Shadow Tower run you open is floor 5."),
+    ] {
+        lines.conn.send(&chat_line(line)).await;
+        assert_eq!(expect_system_line(&mut lines.conn).await, reply);
+    }
+    drop(lines);
+    harness.wait_for_sessions(0).await;
+
+    let climber = AccountRef::Name(trove_admin::DisplayName::new("Climber").unwrap());
+    let mut admin = harness.admin().await;
+    let mastery = Request::MasterySet(MasterySetParams {
+        account: climber.clone(),
+        level: 1,
+    });
+    admin.call(&mastery).await.unwrap();
+    let data = TowerData::builtin();
+    let grant = Request::InventoryGrant(InventoryGrantParams {
+        account: climber,
+        prefab: PrefabPath::new(&data.flux).unwrap(),
+        count: 6 * u32::try_from(FLUX).unwrap(),
+    });
+    admin.call(&grant).await.unwrap();
+    let mut player = login(&harness, GLYPH).await;
+    // By lobby visit, the portal pressed and what each press opens, `None` for a refusal.
+    let visits = [
+        (10, 1, &[None, Some("floor4-hard-")][..]),
+        (12, 0, &[Some("floor5-normal-")]),
+    ];
+    for (from, portal, presses) in visits {
+        join_lobby(&mut player).await;
+        follow_change(&mut player, from, "shadowtower_lobby").await;
+        let portal = shown(&mut player, &data.portals[portal], 1).await;
+        for run in presses {
+            loot(&mut player, portal).await;
+            let Some(run) = run else {
+                refused(&mut player, WORLD_REQUIREMENTS_NOT_MET).await;
+                continue;
+            };
+            follow_change(&mut player, 12, "shadow_dungeon").await;
+            let worlds = harness.server().worlds();
+            assert!(
+                worlds.iter().any(|world| world.name.starts_with(run)),
+                "{worlds:?}"
+            );
+        }
+    }
+    player.close().await;
 }

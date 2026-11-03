@@ -14,7 +14,9 @@ use trove_world::dungeon_runs::Prop;
 use trove_world::dungeons::{FilePieces, Kits, Spot};
 use trove_world::mobs::{MobRank, TierStats};
 use trove_world::pads::Pads;
-use trove_world::tower::{Difficulty, Room, Tower, TowerData, TowerPlan};
+use trove_world::tower::{
+    DIFFICULTIES, Difficulty, Room, Tower, TowerData, TowerPlan, UNREACHABLE,
+};
 use trove_world::{
     BlockPos, Outgoing, Position, Registry, Rotation, SessionId, Strike, WorldEvent,
 };
@@ -45,6 +47,81 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     let hard = &sets.set(&hydrakken.set).unwrap().levels[Difficulty::Hard as usize];
     assert_eq!((hard.flux, hard.levels), (2_500, [10, 10]));
     assert_eq!(hard.world_tags, ["shadowTower10"]);
+    // A locked floor's text, a vault's reward's and the difficulties' names are the install's
+    // (steps T9 and T8b).
+    let english = trove_content::tables::LanguageTable::load(&install, "en").unwrap();
+    for text in [UNREACHABLE, trove_world::locks::EARNED] {
+        let text = english.get(text).unwrap_or_default();
+        assert!(text.contains("{0}") && text.contains("{1}"), "{text}");
+    }
+    assert!(DIFFICULTIES.iter().all(|key| english.get(key).is_some()));
+    // The vault's own key, its loot tables' items, the keys' 2.0 s channel and the loot items'
+    // shared tag are the install's (step T8).
+    let read = |path: &str| install.read(&format!("prefabs/{path}.binfab")).unwrap();
+    let vault = trove_world::data::Data::builtin().prop_prefab(Prop::Vault);
+    let vault = trove_content::tables::Prefab::read(vault, &read(vault)).unwrap();
+    assert_eq!(vault.keys, ["item/key/delvekey_01"]);
+    let tables = trove_world::loot_tags::LootTags::builtin();
+    let item = |path: &str| trove_content::tables::item_def(path, &read(path));
+    assert!(tables.items().all(|path| item(path).is_some()));
+    let mut keys = vault.keys.iter().chain(&data.keys);
+    assert!(keys.all(|key| item(key).unwrap().channel == Some(2.0)));
+    let loot = data.floors.iter().flat_map(|floor| &floor.loot);
+    let tags = loot.map(|loot| {
+        trove_content::tables::Prefab::read(loot, &read(loot))
+            .unwrap()
+            .tags
+    });
+    assert!(
+        tags.into_iter()
+            .all(|tags| tags.iter().any(|tag| tag == "shadowchest"))
+    );
+    // Each mold lists the recipe of the vault's own key, of 40 fragments, and its conversions of
+    // the old keys need a live event; each old key is made of its difficulty's fragment by the
+    // recipe the molds add, known to all and needing no station, and the run's elites drop that
+    // fragment (step T10).
+    let recipes = trove_content::tables::RecipeBook::load(&install).unwrap();
+    let stations = trove_content::tables::StationBook::load(&install).unwrap();
+    for mold in &data.molds.prefabs {
+        let lists = stations.get(mold).unwrap().categories.iter();
+        let lists = lists.flat_map(|category| &category.recipes);
+        let lists: Vec<_> = lists.filter_map(|id| recipes.get(id)).collect();
+        let own = lists
+            .iter()
+            .find(|recipe| recipe.results[0].prefab == vault.keys[0]);
+        assert_eq!(own.unwrap().inputs[0].count, 40, "{mold}");
+        let converts = lists
+            .iter()
+            .filter(|recipe| recipe.id.contains("convert_delve"));
+        let events: Vec<&str> = converts.map(|recipe| recipe.event.as_str()).collect();
+        assert!(
+            !events.is_empty() && events.iter().all(|event| !event.is_empty()),
+            "{mold}"
+        );
+    }
+    let made = data.key_recipes(&recipes).map(|recipe| {
+        let recipe = recipe.unwrap();
+        let free = !(recipe.needs_station || recipe.needs_unlock) && recipe.event.is_empty();
+        (recipe.id.to_ascii_lowercase(), recipe.inputs.len(), free)
+    });
+    let ids = [
+        "recipe_item_shadowkey",
+        "recipe_item_shadowkey_hard",
+        "recipe_item_shadowkey_ultra",
+    ];
+    assert_eq!(made, ids.map(|id| (id.to_owned(), 1, true)));
+    let drops = data.clone().with_recipes(&recipes).drops;
+    let dropped = drops
+        .iter()
+        .map(|roll| roll.items.keys().next().unwrap().as_str());
+    let fragments = [
+        "shadowkey_fragment",
+        "shadowkey_hard_fragment",
+        "shadowkey_ultra_fragment",
+    ];
+    let fragments = fragments.map(|fragment| format!("item/crafting/{fragment}"));
+    assert_eq!(dropped.collect::<Vec<_>>(), fragments);
+    assert!(fragments.iter().all(|fragment| item(fragment).is_some()));
     let Ok(dir) = std::env::var("TROVEPS_DUNGEONS") else {
         return;
     };
@@ -178,12 +255,16 @@ const ANNEX_GATE: [i32; 3] = [1, 1, 1];
 /// mini boss's spot at [`WING_QUEST`] lies at [`WING`] and a 3 × 3 annex with none at [`ANNEX`];
 /// the room piece and the wing hold their [`GATES`], the annex its [`ANNEX_GATE`].
 fn pads(gated: bool) -> Pads {
+    pads_of(gated, TowerData::builtin())
+}
+
+/// [`pads`] of the tower data `data`.
+fn pads_of(gated: bool, data: &TowerData) -> Pads {
     use std::path::PathBuf;
     use trove_content::blueprint::BoundingBox;
     use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceObject};
     use trove_content::dungeon::{PieceCells, PieceShape};
 
-    let data = TowerData::builtin();
     let objects = [
         (data.next.open.as_str(), PORTAL),
         (&data.left_out[0], [1, 1, 1]),
@@ -258,19 +339,24 @@ fn pads(gated: bool) -> Pads {
     let layout = layout.unwrap();
     let rooms = vec![(kit, layout); 2];
     let pads = Pads::new(rooms, &pieces).unwrap();
-    pads.with_runs(7, vec![Some(0); 2], data)
+    let pads = pads.with_runs(7, vec![Some(0); 2], data);
+    pads.of_floor(3, Difficulty::Hard, data)
 }
 
 /// A harness with a run world of `pads` ([`pads`]) as troved makes it, its rooms' columns, which
 /// Alice (session 1) and Bob (session 2) joined at its start.
 fn run(pads: Pads) -> (Harness, WorldId) {
+    run_with(pads, crate::common::content())
+}
+
+/// [`run`] with `content`.
+fn run_with(pads: Pads, content: Arc<trove_world::WorldContent>) -> (Harness, WorldId) {
     use trove_store::Store;
     use trove_world::{
         ColumnSet, ColumnTerrain, InstanceConfig, InstanceSetup, PlayerSeed, WorldFactory,
         WorldSpec,
     };
 
-    let content = crate::common::content();
     let flat = crate::common::flat_worlds(&content.blocks);
     let blocks = content.blocks.clone();
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
@@ -376,7 +462,8 @@ fn run_skulls(registry: &mut Registry, mut now: Instant) -> (Vec<Outgoing>, Inst
 /// stands, both turned with the room, and its Dungeon Reset Switch is left out. Once room 1's
 /// Cursed Skulls are done it leaves, once, a shadow chest at its boss spot and a completion portal
 /// to its start, and its next portal opens, turned as the closed one, to room 2's start, where a
-/// knockout elsewhere in room 2 sends the player, and a death respawns it.
+/// knockout elsewhere in room 2 sends the player, and a death respawns it. Room 2's clear, the
+/// run's last, clears its floor for both players (step T9).
 #[test]
 fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
     use trove_world::dungeons::inverse;
@@ -422,6 +509,9 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
     );
 
     let (cleared, now) = run_skulls(registry, start);
+    let (floor, difficulty) = (3, Difficulty::Hard);
+    let floor = WorldEvent::FloorCleared { floor, difficulty };
+    assert!(!to(&cleared, 1).contains(&floor), "room 1 is not the last");
     let cleared = props(&cleared);
     let spawned = cleared.iter().map(|&(_, prop, position)| (prop, position));
     // No completion spot: its completion portal comes beside the chest (trove_world::dungeon_runs).
@@ -466,6 +556,42 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
         panic!("{respawned:?}");
     };
     assert_eq!(spawn, room_start);
+
+    // Room 2's clear, the run's last, clears its floor for both (step T9).
+    let (cleared, _) = run_skulls(registry, back);
+    assert!(to(&cleared, 1).contains(&floor) && to(&cleared, 2).contains(&floor));
+}
+
+/// A floor's clear counts at its difficulty and below until the tower's week turns, Monday 11:00
+/// UTC (step T9): with floors 1 to 3 cleared on Hard a minute before, a Normal portal's lowest
+/// floor is 4, and a minute after, 1.
+#[test]
+fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
+    use trove_world::tower::Clears;
+
+    // Monday 2026-11-02 11:00 UTC, Unix milliseconds.
+    const TURN: i64 = 1_793_617_200_000;
+    let mut clears = Clears::default();
+    (1..=3).for_each(|floor| clears.record(floor, Difficulty::Hard, TURN - 60_000));
+    assert_eq!(clears.lowest(6, Difficulty::Normal, TURN - 1), 4);
+    assert_eq!(clears.lowest(6, Difficulty::Normal, TURN + 60_000), 1);
+}
+
+/// A Titan's souls come once a tower week per floor and difficulty (step T8b, the owner's Q4):
+/// floor 3's on Hard a minute before Monday's turn, not again before it, but on Ultra and floor 4's
+/// on Hard, and floor 3's on Hard again a minute after it.
+#[test]
+fn a_titans_souls_come_once_a_week_per_floor_and_difficulty() {
+    use trove_world::locks::Souls;
+
+    // Monday 2026-11-02 11:00 UTC, Unix milliseconds.
+    const TURN: i64 = 1_793_617_200_000;
+    let mut souls = Souls::default();
+    assert!(souls.take(3, Difficulty::Hard, TURN - 60_000));
+    assert!(!souls.take(3, Difficulty::Hard, TURN - 1));
+    assert!(souls.take(3, Difficulty::Ultra, TURN - 1));
+    assert!(souls.take(4, Difficulty::Hard, TURN - 1));
+    assert!(souls.take(3, Difficulty::Hard, TURN + 60_000));
 }
 
 /// A made-up room's Cursed Skulls (Shadow Tower step T5, [`pads`]). Room 1 wakes with a totem at
@@ -476,8 +602,9 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
 /// totem starts it again from its first wave; once she has killed its mini bosses it goes. Then the
 /// second totem brings the Dream Monster, whose end takes it away and leaves the shadow chest. Each
 /// totem names its quest, shown with the first and once that ends with the second, changed at each
-/// wave's start, a wipe and its end, and gone with its totem; Carol, who comes during the first
-/// wave, is shown both links, the first's quest and its wave.
+/// wave's start, its mobs' deaths (step T5c), a wipe and its end, after which it stays; Carol, who
+/// comes after the first wave's first death, is shown both links, the first's quest and its wave
+/// with that death, and when she comes again after its end, that quest ended.
 #[test]
 fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     use trove_world::skulls::Stage;
@@ -489,6 +616,7 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     let elsewhere = at(&t, world, 1, START);
     let cells = [QUEST, BOSS].map(|cell| block(&t, world, 0, cell).to_array());
     let carol = PlayerSeed::new(t.account("Carol"));
+    let back = carol.clone();
     let Harness {
         store, registry, ..
     } = &mut t;
@@ -515,6 +643,19 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         quest,
         totem,
         stage,
+    };
+    let wave_of = |index, events: &[Outgoing]| {
+        let mobs = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::MobSpawned(mob) => Some((mob.entity, false)),
+            _ => None,
+        });
+        let mobs = mobs.collect();
+        Stage::Wave { index, mobs }
+    };
+    let killed = |index, count, places| Stage::Killed {
+        index,
+        count,
+        places,
     };
     let start = Instant::now();
     let woke = registry.tick(start);
@@ -550,13 +691,8 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     let first = registry.use_skulls(SessionId(1), Some(quest), start);
     let first = first.unwrap();
     assert_eq!(born(&first), wave);
-    let running = change(first_quest, quest, Stage::Wave(0));
-    assert_eq!(quests(&first, 1), std::slice::from_ref(&running));
-    registry.join(store, world, SessionId(3), carol).unwrap();
-    let carols = registry.show_mobs(SessionId(3), start).unwrap();
-    assert_eq!(links(&carols, 3), [first_quest, last_quest]);
-    assert_eq!(quests(&carols, 3), [first_shown, running]);
-    registry.leave(store, SessionId(3)).unwrap();
+    let running = change(first_quest, quest, wave_of(0, &first));
+    assert_eq!(quests(&first, 1), [running]);
     // A shot straight up from where one of them stands meets it alone: with it dead, the next look
     // brings no mini boss while the other five stand.
     let one = to(&first, 1).into_iter().find_map(|event| match event {
@@ -576,14 +712,32 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     let struck = registry.strike(SessionId(1), shot, Some(&blow), start, &|_| true);
     assert_eq!(struck.unwrap().hits, 1);
     let mut now = start + tuning().dungeons.check;
-    assert_eq!(born(&registry.tick(now)), [], "five stand");
+    let looked = registry.tick(now);
+    assert_eq!(born(&looked), [], "five stand");
+    let one_died = change(first_quest, quest, killed(0, 6, vec![0]));
+    assert_eq!(quests(&looked, 1), [one_died]);
+    registry.join(store, world, SessionId(3), carol).unwrap();
+    let carols = registry.show_mobs(SessionId(3), now).unwrap();
+    assert_eq!(links(&carols, 3), [first_quest, last_quest]);
+    let Stage::Wave {
+        index,
+        mobs: mut seen,
+    } = wave_of(0, &first)
+    else {
+        unreachable!()
+    };
+    seen[0].1 = true;
+    let running = change(first_quest, quest, Stage::Wave { index, mobs: seen });
+    assert_eq!(quests(&carols, 3), [first_shown.clone(), running]);
+    registry.leave(store, SessionId(3)).unwrap();
     registry.despawn_mobs(SessionId(1), now).unwrap();
     now += Duration::from_secs(1);
     let elites = mobs("shadow_knight", MobRank::Elite, 2);
     let next = registry.tick(now);
     assert_eq!(born(&next), elites);
-    let second = change(first_quest, quest, Stage::Wave(1));
-    assert_eq!(quests(&next, 1), [second], "the quest's next wave");
+    let rest = change(first_quest, quest, killed(0, 6, (1..6).collect()));
+    let second = change(first_quest, quest, wave_of(1, &next));
+    assert_eq!(quests(&next, 1), [rest, second], "the quest's next wave");
 
     // In a corner, away from the mini bosses, Bob's hits in a PvP world kill Alice.
     stand_at(registry, 1, corner);
@@ -639,10 +793,18 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         matches!(event, WorldEvent::PropRemoved { .. })
     });
     let went = (born(&looked), ended);
-    assert_eq!(went, (Vec::new(), 2), "the totem goes, and its quest");
+    assert_eq!(went, (Vec::new(), 1), "the totem goes, its quest stays");
     let dream = shown(last_quest, cells[1], vec![vec![data.dream_monster.clone()]]);
-    let ended = change(first_quest, quest, Stage::Ended);
-    assert_eq!(quests(&looked, 1), [ended, dream]);
+    let both = change(first_quest, quest, killed(1, 2, vec![0, 1]));
+    let granted = Some(quest_at.to_array());
+    let ended = change(first_quest, quest, Stage::Ended { granted });
+    assert_eq!(quests(&looked, 1), [both, ended, dream.clone()]);
+    // Carol, who comes now, is shown the first quest ended and the second's.
+    registry.join(store, world, SessionId(3), back).unwrap();
+    let carols = registry.show_mobs(SessionId(3), now).unwrap();
+    let late = change(first_quest, quest, Stage::Ended { granted: None });
+    assert_eq!(quests(&carols, 3), [dream, first_shown, late]);
+    registry.leave(store, SessionId(3)).unwrap();
 
     let last = registry.use_skulls(SessionId(1), None, now).unwrap();
     assert_eq!(born(&last), mobs("dream_monster", MobRank::Elite, 1));
@@ -740,4 +902,418 @@ fn a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand(
     stand_at(registry, 1, boss_at);
     let late = registry.use_skulls(SessionId(1), Some(boss), now);
     assert!(late.is_some(), "then it starts");
+}
+
+/// A Hard run's class bonus (Shadow Tower step T11; shadow_tower.yaml, WIKI ST: +50 % for a class
+/// alone in the run, +25 % for one of two, none on Normal). With Alice and Bob Knights and Carol an
+/// Ice Mage, the same shot at a mob of room 1 deals 1.25 times from each Knight and 1.5 times from
+/// the mage what it deals in a Normal run; a mob's swing and a firefly's bullet at Alice deal what
+/// they deal there.
+#[test]
+fn a_hard_runs_lone_class_deals_half_again_and_a_pair_a_quarter_more() {
+    use trove_world::mobs::TICK;
+    use trove_world::{MobAttack, PlayerSeed};
+
+    let blow = DamageInfo {
+        flat: 400,
+        ..DamageInfo::DEFAULT
+    };
+    // What Alice's, Bob's and Carol's shot each deals a mob of room 1 in a run of `pads`, then
+    // what a mob's first hit and a firefly's deal Alice there, both of the tier of level 0.
+    let dealt = |pads: Pads| {
+        let (mut t, world) = run(pads);
+        let (centre, away) = (at(&t, world, 0, [4, 1, 4]), at(&t, world, 1, START));
+        let carol = PlayerSeed::new(t.account("Carol"));
+        let class = |key| t.registry.content().classes.by_key(key).unwrap().id;
+        let classes = [class("knight"), class("knight"), class("icemage")];
+        let Harness {
+            store, registry, ..
+        } = &mut t;
+        registry.join(store, world, SessionId(3), carol).unwrap();
+        for (session, class) in (1..=3).zip(classes) {
+            let switched = registry.switch_class(store, SessionId(session), class);
+            switched.unwrap();
+        }
+        let now = Instant::now();
+        let woke = to(&registry.tick(now), 1);
+        let mob = woke.into_iter().find_map(|event| match event {
+            WorldEvent::MobSpawned(mob) => Some(mob.position),
+            _ => None,
+        });
+        let [x, y, z] = mob.unwrap();
+        let shot = Strike::Shot {
+            origin: [x, y, z],
+            direction: [0.0, 1.0, 0.0],
+        };
+        let dealt = (1..=3).map(|session| {
+            stand_at(registry, session, Position::new(x, y, z));
+            let id = SessionId(session);
+            let struck = registry.strike(id, shot.clone(), Some(&blow), now, &|_| true);
+            let struck = to(&struck.unwrap().events, 1);
+            let hit = struck.into_iter().find_map(|event| match event {
+                WorldEvent::MobHit { amount, .. } => Some(amount),
+                _ => None,
+            });
+            hit.unwrap()
+        });
+        let mut dealt: Vec<f64> = dealt.collect();
+        // With the room's mobs gone and Bob and Carol in room 2, the two come beside Alice.
+        registry.despawn_mobs(SessionId(1), now).unwrap();
+        stand_at(registry, 1, centre);
+        stand_at(registry, 2, away);
+        stand_at(registry, 3, away);
+        let tier = TierStats::of(trove_world::data::Data::builtin(), 0, MobRank::Normal);
+        let ranged = MobAttack::Ranged(crate::common::firefly_attack());
+        let mobs = [MobAttack::Melee, ranged].map(|attack| {
+            let mut mob = crate::common::mob("zq_mob", tier.max_health).with_attack(attack);
+            (mob.stats, mob.swing) = (tier.stats, tier.swing);
+            let spawned = registry.spawn_mobs(SessionId(1), mob, 1, now);
+            spawned.unwrap().mobs[0].entity
+        });
+        let mut hits = [None; 2];
+        let mut later = now;
+        while hits.contains(&None) && later < now + Duration::from_secs(10) {
+            later += TICK;
+            for event in to(&registry.tick(later), 1) {
+                if let WorldEvent::PlayerHurt {
+                    attacker, amount, ..
+                } = event
+                    && let Some(mob) = mobs.iter().position(|&mob| mob == attacker)
+                {
+                    hits[mob].get_or_insert(amount);
+                }
+            }
+        }
+        dealt.extend(hits.map(Option::unwrap));
+        dealt
+    };
+    let normal = pads(false).of_floor(3, Difficulty::Normal, TowerData::builtin());
+    let (normal, hard) = (dealt(normal), dealt(pads(false)));
+    let bonus = normal.iter().zip([1.25, 1.25, 1.5, 1.0, 1.0]);
+    let expected: Vec<f64> = bonus.map(|(dealt, by)| dealt * by).collect();
+    assert_eq!(hard, expected, "on Normal {normal:?}");
+}
+
+/// A floor's vault (step T8), its run made up ([`pads`]): room 2, the run's last, leaves it at its
+/// boss spot when cleared, locked for Alice and Bob, with the vault prefab's key (made up) and the
+/// data's Hard key, sign and loot item (floor 3's). Alice's key does nothing out of reach; near,
+/// it shows her opening it 0.1 s later and, 2.0 s after the begin, is gone, from the store too: she
+/// is through, and the loot item is hers at the vault, with what its `shadowchest` tag (made up of
+/// its install tags) holds on Hard, Shadow gear and a Shadow Cache, and she alone is told the
+/// floor's Hard souls there (step T8b). Her second key, Carol's, who came later, and Bob's Normal
+/// key are refused. Bob's client ends his use before its end: he keeps his Hard key and his place,
+/// which is his account's, and once he came back to the world the key opens it.
+#[test]
+fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
+    use trove_content::tables::{Gear, ItemCatalog, ItemDef, Prefab, Prefabs};
+    use trove_content::tables::{item_rarity, item_type};
+    use trove_world::inventory::ItemData;
+    use trove_world::{EntityId, ItemStack, PlayerSeed};
+
+    const KEY: &str = "item/key/zq_key";
+    const CACHE: &str = "item/lootbox/shadow";
+    let data = TowerData::builtin();
+    let (loot, hard_key) = (&data.floors[2].loot[1], &data.keys[1]);
+    let key = |path: &str| ItemDef {
+        category: "Items".into(),
+        channel: Some(2.0),
+        ..ItemDef::new(path)
+    };
+    let gear = Gear {
+        level_requirement: 0,
+        upgrades: 0,
+        level: 0,
+        rolls: Vec::new(),
+        effects: String::new(),
+    };
+    let hat = ItemDef {
+        name_key: "$prefabs_loot_zq_hat".into(),
+        item_type: item_type::HAT,
+        gear: Some(gear),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    let cache = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(CACHE)
+    };
+    let normal_key = &data.keys[0];
+    let items = ItemCatalog::from_items(vec![key(KEY), key(normal_key), key(hard_key), hat, cache]);
+    let vault = Prefab {
+        path: trove_world::data::Data::builtin()
+            .prop_prefab(Prop::Vault)
+            .into(),
+        keys: vec![KEY.into()],
+        ..Prefab::default()
+    };
+    let tagged = Prefab {
+        path: loot.clone(),
+        tags: vec!["shadowchest".into()],
+        ..Prefab::default()
+    };
+    let prefabs = [trove_world::mobs::firefly_bullet(), vault, tagged];
+    let content = Arc::unwrap_or_clone(crate::common::content());
+    let content = content
+        .with_items(items)
+        .with_prefabs(Prefabs::from_prefabs(prefabs));
+    let (mut t, world) = run_with(pads(false), Arc::new(content));
+    let (near, boss) = (at(&t, world, 1, [2, 1, 4]), at(&t, world, 1, BOSS));
+    let far = at(&t, world, 0, START);
+    let carol = PlayerSeed::new(t.account("Carol"));
+    let entity = |t: &Harness, session| t.instance(world).player(SessionId(session)).unwrap();
+    let (alice, bob) = (entity(&t, 1).entity, entity(&t, 2).entity);
+    let (alices_account, bobs_account) = (entity(&t, 1).account, entity(&t, 2).account);
+    let Harness {
+        store, registry, ..
+    } = &mut t;
+    let held = |registry: &Registry, session, key: &str| -> EntityId {
+        let held = registry.inventory(SessionId(session)).unwrap().items();
+        let keys = held.filter(|(_, _, slot)| slot.item.prefab == key);
+        keys.map(|(_, _, slot)| slot.item.id).max().unwrap()
+    };
+    let give = |registry: &mut Registry, store: &mut _, session, key: &str| -> EntityId {
+        let account = registry
+            .instance(world)
+            .unwrap()
+            .player(SessionId(session))
+            .unwrap();
+        let stack = [ItemStack::new(key, 1)];
+        registry
+            .grant_items(store, account.account, &stack, &[])
+            .unwrap();
+        held(registry, session, key)
+    };
+    let count_of = |registry: &Registry, session, key| {
+        let inventory = registry.inventory(SessionId(session));
+        inventory.unwrap().count_of(key)
+    };
+    let locks = |events: &[Outgoing]| -> Vec<trove_world::locks::Lock> {
+        let changed = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::LockChanged { lock, .. } => Some(lock),
+            _ => None,
+        });
+        changed.collect()
+    };
+
+    let start = Instant::now();
+    registry.tick(start);
+    let (_, now) = run_skulls(registry, start);
+    stand_at(registry, 1, near);
+    stand_at(registry, 2, near);
+    registry.tick(now + Duration::from_secs(1));
+    let (cleared, now) = run_skulls(registry, now + Duration::from_secs(1));
+    let vault = to(&cleared, 2).into_iter().find_map(|event| match event {
+        WorldEvent::PropSpawned {
+            prop: Prop::Vault,
+            position,
+            lock,
+            ..
+        } => Some((position, lock?)),
+        _ => None,
+    });
+    let (position, lock) = vault.unwrap();
+    assert_eq!(position, boss.to_array());
+    assert_eq!(lock.keys, [KEY, hard_key]);
+    assert_eq!((&lock.loot, &lock.sign), (loot, &data.signs[1]));
+    assert_eq!(
+        (lock.reserved, lock.opening, lock.opened),
+        (vec![alice, bob], vec![], vec![])
+    );
+
+    // The vault's cache joins the one she holds, leaving the key's slot empty.
+    give(registry, store, 1, CACHE);
+    let alices = give(registry, store, 1, KEY);
+    stand_at(registry, 1, far);
+    assert!(
+        !registry.use_key(SessionId(1), alices, 1, now),
+        "out of reach"
+    );
+    stand_at(registry, 1, near);
+    assert!(registry.use_key(SessionId(1), alices, 1, now));
+    assert!(
+        !registry.use_key(SessionId(1), alices, 1, now),
+        "she is opening it"
+    );
+    assert_eq!(locks(&registry.tick(now + Duration::from_millis(50))), []);
+    let shown = locks(&registry.tick(now + Duration::from_millis(100)));
+    assert_eq!(shown[0].opening, [(alice, now)]);
+    assert_eq!(count_of(registry, 1, KEY), 1, "the key goes at the end");
+    let through = registry.tick(now + Duration::from_millis(2000));
+    let lock = &locks(&through)[0];
+    assert_eq!((&lock.reserved, &lock.opened), (&vec![bob], &vec![alice]));
+    assert!(lock.opening.is_empty());
+    assert_eq!(count_of(registry, 1, KEY), 0);
+    registry.flush_all(store).unwrap();
+    let stored = store.items().load(alices_account).unwrap();
+    let kept = stored.iter().any(|row| row.prefab == KEY);
+    assert!(!kept, "nor in the store");
+    let (mut item, mut souls) = (None, None);
+    let (mut shadow, mut caches) = (0, 0);
+    for event in to(&through, 1) {
+        match event {
+            WorldEvent::LootItemSpawned {
+                prefab,
+                owner,
+                position,
+                ..
+            } => item = Some((prefab, owner, position)),
+            WorldEvent::VaultOpened {
+                floor,
+                difficulty,
+                souls: told,
+                at,
+            } => souls = Some((floor, difficulty, told, at)),
+            WorldEvent::LootSpawned(cube) if cube.owner == alice => {
+                let rarity = match cube.data {
+                    ItemData::Gear(gear) => gear.rarity,
+                    _ => -1,
+                };
+                shadow +=
+                    usize::from((item_rarity::SHADOW1..=item_rarity::SHADOW2).contains(&rarity));
+            }
+            WorldEvent::LootCollected(cube) if cube.prefab == CACHE => caches += cube.count,
+            _ => {}
+        }
+    }
+    assert_eq!(item, Some((loot.clone(), alice, boss.to_array())));
+    assert_eq!((shadow, caches), (1, 1));
+    let titan_souls = vec![ItemStack::new("item/crafting/titansoul", 3)];
+    let floor = (3, Difficulty::Hard, titan_souls, boss.to_array());
+    assert_eq!(souls, Some(floor));
+    let bobs = to(&through, 2).into_iter();
+    let bobs = bobs.filter(|event| matches!(event, WorldEvent::VaultOpened { .. }));
+    assert_eq!(bobs.count(), 0, "her souls are hers");
+
+    let later = now + Duration::from_secs(3);
+    let again = give(registry, store, 1, KEY);
+    assert!(
+        !registry.use_key(SessionId(1), again, 2, later),
+        "once a member"
+    );
+    registry.join(store, world, SessionId(3), carol).unwrap();
+    stand_at(registry, 3, near);
+    let carols = give(registry, store, 3, KEY);
+    assert!(
+        !registry.use_key(SessionId(3), carols, 3, later),
+        "no member"
+    );
+
+    let normal = give(registry, store, 2, normal_key);
+    assert!(
+        !registry.use_key(SessionId(2), normal, 3, later),
+        "the Normal key"
+    );
+    let bobs = give(registry, store, 2, hard_key);
+    assert!(registry.use_key(SessionId(2), bobs, 4, later));
+    let shown = locks(&registry.tick(later + Duration::from_millis(100)));
+    assert_eq!(shown[0].opening, [(bob, later)]);
+    let ended = later + Duration::from_secs(1);
+    assert!(registry.end_key(SessionId(2), 4, ended));
+    let lock = &locks(&registry.tick(ended))[0];
+    assert_eq!((&lock.reserved, &lock.opening), (&vec![bob], &vec![]));
+    assert_eq!(count_of(registry, 2, hard_key), 1, "he keeps it");
+    registry.leave(store, SessionId(2)).unwrap();
+    let back = PlayerSeed::new(bobs_account);
+    registry.join(store, world, SessionId(4), back).unwrap();
+    stand_at(registry, 4, near);
+    let bobs = held(registry, 4, hard_key);
+    assert!(registry.use_key(SessionId(4), bobs, 5, ended));
+    let lock = &locks(&registry.tick(ended + Duration::from_secs(2)))[0];
+    let back = registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(4))
+        .unwrap();
+    assert_eq!(
+        (&lock.reserved, &lock.opened),
+        (&vec![], &vec![alice, back.entity])
+    );
+}
+
+/// A Hard run's key fragments (step T10), its run made up ([`pads`]), its keys' recipes made up:
+/// the Normal key of one fragment, the Hard key of another, two of which drop a death. Room 1's
+/// mini bosses' death gives Alice and Bob, in the room, two Hard fragments each a death, the six
+/// mobs' before them none, and Carol, in room 2, none; so does its Dream Monster's. Nobody gets a
+/// Normal fragment.
+#[test]
+fn a_hard_runs_mini_bosses_and_dream_monster_drop_its_key_fragments_for_the_room() {
+    use trove_content::tables::{ItemCatalog, ItemDef, Recipe, RecipeBook, RecipeItem};
+    use trove_world::PlayerSeed;
+    use trove_world::tower::Fragments;
+
+    const FRAGMENT: &str = "item/crafting/zq_fragment";
+    const NORMAL_FRAGMENT: &str = "item/crafting/zq_normal_fragment";
+    let fragment = |path: &str| ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = vec![fragment(FRAGMENT), fragment(NORMAL_FRAGMENT)];
+    let content = Arc::unwrap_or_clone(crate::common::content());
+    let content = content.with_items(ItemCatalog::from_items(items));
+    let data = TowerData {
+        fragments: Fragments {
+            chance: 100.0,
+            counts: [2, 2],
+        },
+        ..TowerData::builtin().clone()
+    };
+    let row = |prefab: &str| RecipeItem {
+        prefab: prefab.into(),
+        count: 1,
+        ..RecipeItem::default()
+    };
+    let recipe = |key: &str, fragment: &str| Recipe {
+        id: format!("recipe_{key}"),
+        inputs: vec![row(fragment)],
+        results: vec![row(key)],
+        ..Recipe::default()
+    };
+    let recipes = [(&data.keys[0], NORMAL_FRAGMENT), (&data.keys[1], FRAGMENT)];
+    let recipes = RecipeBook::from_recipes(recipes.map(|(key, fragment)| recipe(key, fragment)));
+    let data = data.with_recipes(&recipes);
+    let (mut t, world) = run_with(pads_of(false, &data), Arc::new(content));
+    let (quest_at, boss_at) = (at(&t, world, 0, QUEST), at(&t, world, 0, BOSS));
+    let (elsewhere, carol) = (at(&t, world, 1, START), PlayerSeed::new(t.account("Carol")));
+    let Harness {
+        store, registry, ..
+    } = &mut t;
+    registry.join(store, world, SessionId(3), carol).unwrap();
+    stand_at(registry, 3, elsewhere);
+    let held = |registry: &Registry, session| {
+        registry
+            .inventory(SessionId(session))
+            .unwrap()
+            .count_of(FRAGMENT)
+    };
+    let held = |registry: &Registry| [1, 2, 3].map(|session| held(registry, session));
+    let blow = DamageInfo {
+        flat: 100_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    // Beside `spot`, Alice's blow kills the wave there before the dungeons' next look.
+    let kill = |registry: &mut Registry, spot, now: &mut Instant| {
+        stand_at(registry, 1, spot);
+        let struck = registry.strike(SessionId(1), Strike::Ability, Some(&blow), *now, &|_| true);
+        *now += tuning().dungeons.check;
+        registry.tick(*now);
+        struck.unwrap().hits
+    };
+
+    let mut now = Instant::now();
+    registry.tick(now);
+    // The room's own mobs away, out of the blow's reach.
+    registry.despawn_mobs(SessionId(1), now).unwrap();
+    stand_at(registry, 1, quest_at);
+    assert!(registry.use_skulls(SessionId(1), None, now).is_some());
+    assert_eq!(kill(registry, quest_at, &mut now), 6);
+    assert_eq!(held(registry), [0, 0, 0], "the six give nothing");
+    assert_eq!(kill(registry, quest_at, &mut now), 2);
+    assert_eq!(held(registry), [4, 4, 0]);
+    stand_at(registry, 1, boss_at);
+    assert!(registry.use_skulls(SessionId(1), None, now).is_some());
+    assert_eq!(kill(registry, boss_at, &mut now), 1);
+    assert_eq!(held(registry), [6, 6, 0]);
+    let normal = registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(normal.count_of(NORMAL_FRAGMENT), 0);
 }

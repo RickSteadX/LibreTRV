@@ -78,7 +78,6 @@ pub const EQUIP_ANSWER_DELAY: std::time::Duration = std::time::Duration::from_mi
 pub(crate) struct WorldNet {
     pub(crate) ips: Vec<IpAddr>,
     pub(crate) port_base: u16,
-    pub(crate) port_count: u16,
     pub(crate) public_address: String,
 }
 
@@ -205,22 +204,18 @@ impl WorldManager {
         &self.net.public_address
     }
 
-    /// Most instances (`world.port_count`).
-    pub(crate) fn capacity(&self) -> u16 {
-        self.net.port_count
-    }
-
     /// Serializes `world.create` requests, so two cannot take the same slot.
     pub(crate) fn creation_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.creating
     }
 
-    /// The hub that world assignments name: the hub with the lowest world id.
+    /// The hub that world assignments name: the newest served hub, which took over from the
+    /// expired ones (`world.lifetime`, [`crate::travel::live_hub`]).
     pub(crate) fn hub(&self) -> Option<Arc<Instance>> {
         lock(&self.instances)
             .iter()
             .filter(|instance| instance.world.kind == WorldKind::Hub)
-            .min_by_key(|instance| instance.world.id)
+            .max_by_key(|instance| instance.world.id)
             .cloned()
     }
 
@@ -231,14 +226,34 @@ impl WorldManager {
         all
     }
 
-    /// The lowest free slot, if any is left.
-    pub(crate) fn next_slot(&self) -> Option<u16> {
+    /// Binds the lowest free slot whose port no other program holds, for a new world. There is
+    /// no limit on worlds but the port numbers: `None` once every port from `port_base` to 65535
+    /// is taken. The caller holds [`Self::creation_lock`].
+    pub(crate) async fn bind_next(&self) -> Option<Result<(u16, BoundPorts), BindError>> {
         let mut used: Vec<u16> = lock(&self.instances)
             .iter()
             .map(|instance| instance.slot)
             .collect();
         used.extend(lock(&self.reserved).iter().copied());
-        (0..self.net.port_count).find(|slot| !used.contains(slot))
+        let last = if self.net.port_base == 0 {
+            u16::MAX
+        } else {
+            u16::MAX - self.net.port_base
+        };
+        for slot in (0..=last).filter(|slot| !used.contains(slot)) {
+            match self.bind(slot).await {
+                // Another program's socket, such as an outbound connection's ephemeral port
+                // (deploy/sysctl.d/troved.conf keeps them off the world ports): the next one.
+                Err(error)
+                    if self.net.port_base != 0
+                        && error.source.kind() == io::ErrorKind::AddrInUse =>
+                {
+                    debug!(%error, "a world port is held elsewhere; trying the next");
+                }
+                bound => return Some(bound.map(|bound| (slot, bound))),
+            }
+        }
+        None
     }
 
     /// Binds every world address for `slot`. With `port_base` 0 the first address gets a free
@@ -293,7 +308,7 @@ impl WorldManager {
             dungeon_map.as_deref(),
             level,
         );
-        let columns = shared.column_world == Some(world.id)
+        let columns = (shared.hub_columns && world.kind == WorldKind::Hub)
             || world.tier.is_some()
             || matches!(world.kind, WorldKind::Run | WorldKind::TowerLobby);
         let portal_key = entry

@@ -1,7 +1,7 @@
 //! The births ([`Birth`]) and [`Entities::spawn`], which fills a new entity's stores as its
 //! birth says: `crate::entities`'s module docs hold the stores and the four rules.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use trove_content::tables::Prefab;
 
@@ -23,7 +23,8 @@ use crate::stats::STAT_COUNT;
 pub(crate) enum Birth<'a> {
     /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet
     /// and the players told of it. It reads the prefab's tags, 0x140, 0xAE with its gravity, 0xB2
-    /// and 0x142 and, with neither a flight nor a blast, a thrown one's gravity, never its team
+    /// and 0x142 and, with neither a flight nor a blast, a thrown one's gravity and its spawner's
+    /// f8 where it has no 0x142, never its team
     /// (which goes out with its birth alone), AI, sequences or body, nor but for a fuse its health
     /// or stats.
     Ability {
@@ -91,12 +92,17 @@ impl Entities {
                         mask: None,
                     };
                     self.spawned.insert(id, spawned);
-                    if !prefab.tags.is_empty() {
-                        self.tags.insert(id, prefab.tags.clone());
+                    let tags = [&prefab.tags[..], &seed.tags].concat();
+                    if !tags.is_empty() {
+                        self.tags.insert(id, tags);
                     }
                 }
                 self.team.insert(id, MOB_TEAM);
-                self.vitals.insert(id, Vitals::full(seed.max_health));
+                let hurt = seed
+                    .health
+                    .and_then(|now| Vitals::born(now, seed.max_health));
+                self.vitals
+                    .insert(id, hurt.unwrap_or_else(|| Vitals::full(seed.max_health)));
                 self.stats.insert(id, seed.stats);
                 self.holder.insert(id, ());
                 self.body.insert(id, seed.body);
@@ -214,7 +220,12 @@ impl Entities {
                 } else if spawn.velocity != [0.0; 3] {
                     self.fall.insert(id, Fall::new(prefab, spawn));
                 }
-                if let Some(at) = life_end(prefab, born) {
+                // One that neither flies nor blasts and has no 0x142 goes at its spawner's f8.
+                let still = !self.projectile.contains_key(&id) && !self.blast.contains_key(&id);
+                let lasts = spawn.lasts.filter(|_| still);
+                let lasts = lasts
+                    .and_then(|secs| born.checked_add(Duration::try_from_secs_f64(secs).ok()?));
+                if let Some(at) = life_end(prefab, born).or(lasts) {
                     self.lifetime.insert(id, at);
                 }
             }

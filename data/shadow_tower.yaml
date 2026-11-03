@@ -9,6 +9,9 @@ party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
 party_window: 30               # ours: a player at a portal of a run's difficulty this many seconds after it opened joins it
 flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
 wave_reach: 3                  # ours: a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
+# WIKI ST, WEB P831: by difficulty, the percent a member's damage gains when their class is alone in the run, then
+# when it is one of two; none for three or more, nor on Normal.
+class_bonus: [[], [50, 25], [50, 25]]
 lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the owner's lobby kit, one piece
 # FACT: the floor portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the owner's lobby places 5 of each.
 portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeable/portal/shadowtower_battlefloors_hard_interactive,
@@ -41,44 +44,60 @@ floor_types:
   - mobs: {npc/bat_shadow: 2, npc/bee_shadow: 2, npc/bee_shadowshoot: 2}
     mini_bosses: {npc/griffon_shadow_boss: 2}
 dream_monster: npc/dream_monster_boss    # WIKI ST: the second totem's one wave
+# The vault (trove_world::locks), its prefab biomes.yaml's. FACT: the client offers a key to a lock within 20 blocks of
+# its player (the exe). OBSERVED: the official server showed a player opening a lock 0.1 s after the begin (boom).
+vault: {reach: 20, answer_ms: 100}
+# By difficulty: the key the vault takes beside its prefab's own Delve Shadowkey (INFERRED from the item names; FACT,
+# the exe: the client takes the list the server sends), and its sign's title and text (FACT keys; INFERRED by name).
+keys: [item/shadowkey, item/shadowkey_hard, item/shadowkey_ultra]
+signs:
+  - [$prefabs_gameplay_chest_quest_shadow_easy_sign_title, $prefabs_gameplay_chest_quest_shadow_easy_sign_content]
+  - [$prefabs_gameplay_chest_quest_shadow_hard_sign_title, $prefabs_gameplay_chest_quest_shadow_hard_sign_content]
+  - [$prefabs_gameplay_chest_quest_shadow_ultra_sign_title, $prefabs_gameplay_chest_quest_shadow_ultra_sign_content]
+# WEB BIO26: a run's elites drop its difficulty's key fragments, here what the install's recipe of the key above
+# takes (FACT). Ours: each player in the room at the death of a mini boss or the Dream Monster gets them at this
+# chance, this many.
+fragments: {chance: 50, counts: [1, 3]}
+# FACT: the key molds the lobby and the kits place (OBSERVED); the client lists a station's sent 0x7A f14 (exe read
+# 9). Ours: a placed mold lists the install's recipes of the keys above, which need no station and which no station
+# lists, under the tower's collection name, beside its own.
+molds: {prefabs: [placeable/crafting/shadowtower_shadowkey_interactive, placeable/crafting/shadow_key_mold_interactive],
+        category: $CollectionName_ShadowTower}
 # WIKI: one Titan a floor, floors 1 to 6 in order. set: floor_sets' boss scenario. pinnacle: the Titan's room, a
 # kit folder without a .dungeon file and its root piece (OBSERVED: no trap or gate in them; INFERRED from the
-# names which Titan's). loot: the vault's item (FACT names). souls: the first vault of the week (WIKI). phases:
-# the health percentages a new phase starts below (WIKI).
+# names which Titan's). loot: the vault's item (FACT names). souls: by difficulty, what a member's first
+# opening of the week of the vault drops (WIKI; the owner's Q4). speed: the Titan's, in blocks a second. A
+# Titan's phases are its prefab's 0x270 (FACT).
 floors:
   - set: shadow_tower_boss_spikewalker
     titan: npc/shadowtitan/spikewalker
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_spikewalker, item/shadowkey_hard_loot_spikewalker, item/shadowkey_ultra_loot_spikewalker]
     souls: {item/crafting/titansoul: [1, 2, 3]}
-    phases: [50]                 # WIKI: Stage 2
+    speed: 2.7                   # the owner; INFERRED from its feet's stride in its walk, so they do not slide
   - set: shadow_tower_boss_prophet
     titan: npc/shadowtitan/prophet
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_prophet, item/shadowkey_hard_loot_prophet, item/shadowkey_ultra_loot_prophet]
     souls: {item/crafting/titansoul: [1, 2, 3]}
-    phases: [50]                 # WIKI: Stage 2
   - set: shadow_tower_boss_pinatagod
     titan: npc/shadowtitan/pinatagod
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_pinata, item/shadowkey_hard_loot_pinata, item/shadowkey_ultra_loot_pinata]
     souls: {item/crafting/titansoul: [1, 3, 5]}
-    phases: []                   # INFERRED no stage from the wiki's steps of summons and lost parts
   - set: shadow_tower_boss_hydra
     titan: npc/shadowtitan/hydra
     pinnacle: {kit: shadowtower_drownedchamber, root: boss_01}  # INFERRED: boss_02 adds the direct-to-boss era's key mold
     loot: [item/shadowkey_loot_hydra, item/shadowkey_hard_loot_hydra, item/shadowkey_ultra_loot_hydra]
     souls: {item/crafting/titansoul: [1, 3, 5]}
-    phases: [50]                 # INFERRED a stage from the wiki's 50 %, where a head falls and its multispit goes
   - set: shadow_tower_boss_dreadnought
     titan: npc/shadowtitan/dreadnought
     pinnacle: {kit: shadowtower_bossarena_dreadnought, root: boss}
     loot: [item/shadowkey_loot_dreadnought, item/shadowkey_hard_loot_dreadnought, item/shadowkey_ultra_loot_dreadnought]
     souls: {item/crafting/titansoul: [1, 3, 5]}
-    phases: [80, 60, 40, 20]
   - set: shadow_tower_boss_moon
     titan: npc/shadowtitan/luna
     pinnacle: {kit: shadowdungeon_moonaltar, root: boss}
     loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
     souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
-    phases: [80, 60, 40]
+    speed: 2.8                   # her Q1, by the owner's rule; INFERRED from her feet's stride in her walk

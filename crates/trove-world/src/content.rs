@@ -10,8 +10,8 @@ use trove_content::Install;
 
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots,
-    CreatureSwings, GemSlots, GemTiers, ItemCatalog, LanguageTable, MasteryTable, PowerRankTable,
-    Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    CreatureSwings, FloorSets, GemSlots, GemTiers, ItemCatalog, LanguageTable, MasteryTable,
+    PowerRankTable, Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -47,7 +47,7 @@ pub struct WorldContent {
     /// The Trove mastery track ([`MasteryTable`], [`crate::progress::Mastery`]; docs/gear-plan.md
     /// step 9c); empty unless given, when no mastery level gives a power rank.
     pub mastery: MasteryTable,
-    /// The display names of the items and of the loot pools' looks, by name key, from the
+    /// The display names of the items and the loot pools' looks and the tower's texts, from the
     /// language table; empty unless given ([`WorldContent::find_items`] then matches prefabs
     /// alone).
     pub names: BTreeMap<String, String>,
@@ -93,6 +93,12 @@ pub struct WorldContent {
     pub professions: Professions,
     /// What each claim grants ([`Claims`]); empty unless read or given.
     pub claims: Claims,
+    /// The Shadow Tower's floor sets ([`FloorSets`]), which a Titan's birth takes its level, world
+    /// tags and name from ([`WorldContent::titan_seed`]); empty unless read or given.
+    pub floor_sets: FloorSets,
+    /// The items a Shadow Tower vault's lock takes at any difficulty ([`crate::locks`]); empty
+    /// unless read.
+    pub vault_keys: Vec<String>,
 }
 
 impl WorldContent {
@@ -128,6 +134,8 @@ impl WorldContent {
             stations: StationBook::default(),
             professions: Professions::default(),
             claims: Claims::default(),
+            floor_sets: FloorSets::default(),
+            vault_keys: Vec::new(),
         }
     }
 
@@ -177,6 +185,39 @@ impl WorldContent {
             Some(known) => seed.with_kind(known),
             None => seed,
         }
+    }
+
+    /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
+    /// it: the roster's mob of shadow_tower.yaml's `titan`, a boss at its floor set's level with
+    /// the set's world tags, the set's name where its prefab holds none (the Hydrakken's, FACT),
+    /// and the floor's `speed`; `None` for a floor whose Titan the roster or whose set the floor
+    /// sets lack.
+    #[must_use]
+    pub fn titan_seed(
+        &self,
+        floor: usize,
+        difficulty: crate::tower::Difficulty,
+    ) -> Option<(crate::data::MobId, crate::mobs::MobSeed)> {
+        let row = crate::tower::TowerData::builtin()
+            .floors
+            .get(floor.checked_sub(1)?)?;
+        let set = self.floor_sets.set(&row.set)?;
+        let level = set.levels.get(difficulty as usize)?;
+        let kind = self.data.by_prefab(&row.titan)?;
+        let rank = crate::mobs::MobRank::Boss;
+        let mut seed = self.mob_seed(kind, u8::try_from(level.levels[0]).ok()?, rank);
+        seed.tags.clone_from(&level.world_tags);
+        let named = seed
+            .prefab
+            .as_ref()
+            .and_then(|prefab| prefab.name.as_deref());
+        if named.is_none_or(str::is_empty) {
+            seed.name = Some(set.name.clone());
+        }
+        if let Some(speed) = row.speed {
+            seed.ai = seed.ai.chasing_at(speed);
+        }
+        Some((kind, seed))
     }
 
     /// This content with `names` as its display names, by name key.
@@ -254,9 +295,10 @@ impl WorldContent {
     /// one table of prefabs (`prefabs/class/*.binfab`, `prefabs/abilities/**` and the world's
     /// mobs and props, [`AbilityUses::load`]), and from that table the attacks and the mobs'
     /// kinds, the classes' throw points ([`ThrowPoints::load`]), the creatures' shots and text keys
-    /// ([`CreatureShots::load`], [`CreatureKeys::load`]), and the recipes, stations, professions
-    /// and claims ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`],
-    /// [`Claims::load`]), from the user's install. Only archive files are read, through
+    /// ([`CreatureShots::load`], [`CreatureKeys::load`]) with the swings and keys of
+    /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims and floor sets
+    /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
+    /// [`FloorSets::load`]), from the user's install. Only archive files are read, through
     /// trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
@@ -273,11 +315,15 @@ impl WorldContent {
             .pools
             .iter()
             .flat_map(|pool| pool.appearances().map(|look| &look.name_key));
+        let tower = [crate::tower::UNREACHABLE, crate::locks::EARNED];
+        let tower = tower.into_iter().chain(crate::tower::DIFFICULTIES);
+        let tower: Vec<String> = tower.map(str::to_owned).collect();
         let names = catalog
             .items
             .iter()
             .map(|item| &item.name_key)
             .chain(looks)
+            .chain(&tower)
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
             .collect();
         let gem_tiers = GemTiers::load(install)?;
@@ -289,15 +335,18 @@ impl WorldContent {
         let (abilities, prefabs) =
             AbilityUses::load(install, &catalog, world_prefabs(&data, &catalog))?;
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
-        let mob_kinds = crate::mobs::MobKind::all(&data, &prefabs, &attacks);
+        let tower = crate::tower::TowerData::builtin();
+        let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
+        let swings = CreatureSwings::load(install, &abilities, &prefabs, &titans);
+        let keys = CreatureKeys::load(install, &prefabs, &titans);
+        let mob_kinds = crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys);
         let throw_points = ThrowPoints::load(install)?;
         let recipes = RecipeBook::load(install)?;
         let stations = StationBook::load(install)?;
         let professions = Professions::load(install)?;
         let claims = Claims::load(install)?;
+        let floor_sets = FloorSets::load(install)?;
         let shots = CreatureShots::load(install, &prefabs);
-        let swings = CreatureSwings::load(install, &abilities, &prefabs);
-        let keys = CreatureKeys::load(install, &prefabs);
         let shot_keys = ShotKeys::load(install, &abilities);
         tracing::info!(
             palette = blocks.palette_len(),
@@ -320,7 +369,7 @@ impl WorldContent {
             claims = claims.len(),
             "world content loaded from the install"
         );
-        let content = Self {
+        let mut content = Self {
             blocks,
             classes,
             objects,
@@ -345,7 +394,10 @@ impl WorldContent {
             stations,
             professions,
             claims,
+            floor_sets,
+            vault_keys: Vec::new(),
         };
+        content.vault_keys = crate::locks::keys(&content);
         let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());
         if chest_health == 0 || chest_slots == 0 {
             tracing::warn!(
@@ -372,7 +424,7 @@ const CHEST: crate::dungeon_runs::Prop =
     crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea);
 
 /// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
-/// community chests and the allies of the item catalog.
+/// Shadow Tower vaults' loot items, the community chests and the allies of the item catalog.
 fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String> {
     use crate::dungeon_runs::Prop;
     let props = [
@@ -381,10 +433,13 @@ fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String>
         Prop::Teleporter,
         Prop::ShadowChest,
         Prop::Skulls,
+        Prop::Vault,
     ];
+    let floors = crate::tower::TowerData::builtin().floors.iter();
     data.roster()
         .map(|(_, mob)| mob.prefab.clone())
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
+        .chain(floors.flat_map(|floor| floor.loot.clone()))
         .chain(crate::chests::COMMUNITY_CHESTS.map(str::to_owned))
         .chain(
             catalog

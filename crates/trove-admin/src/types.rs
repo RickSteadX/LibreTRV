@@ -873,6 +873,40 @@ impl fmt::Display for ChatChannel {
     }
 }
 
+/// A Shadow Tower floor's difficulty (`mob.titan`, `puppet.act` `titan`), as `!titan` names it.
+#[allow(missing_docs)] // the client's names
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TowerDifficulty {
+    #[default]
+    Normal,
+    Hard,
+    Ultra,
+}
+
+impl FromStr for TowerDifficulty {
+    type Err = InvalidValue;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "normal" => Ok(Self::Normal),
+            "hard" => Ok(Self::Hard),
+            "ultra" => Ok(Self::Ultra),
+            _ => Err(InvalidValue::new("a difficulty is normal, hard or ultra")),
+        }
+    }
+}
+
+impl fmt::Display for TowerDifficulty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Normal => "normal",
+            Self::Hard => "hard",
+            Self::Ultra => "ultra",
+        })
+    }
+}
+
 /// An emote the client plays (`puppet.act` `emote`), by the name its animation has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

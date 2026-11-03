@@ -54,14 +54,16 @@
 //! does not run ([`Readiness::unread`]), a thrower's client predicts its throw (f12) without
 //! f22 (UNKNOWN), fuel or a mask in f25 ([`Thrower::runs_all`]), a launcher has no cost or
 //! mask ([`Launcher::runs_all`]), a melee use reaches nothing, since a swing only strikes, and a
-//! fan's transforms are yaws and identities ([`Fan::unread`]).
+//! fan's transforms are yaws and identities ([`Fan::unread`]). A mob's brain ability runs as its
+//! use when it swings whole with no slow ([`Readiness::of_brain_use`]). A creature a zone spawn
+//! bears is a mob of its own, judged at its birth, so a chain stops there ([`Prefabs::reach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::catalog::{float, strings, text};
 use super::effects::{
-    BEHAVIOUR_HOST, BRAIN, Fetched, HEALTH, boolean, double, hits_of, paths, prefab_key, whole,
-    wholes,
+    BEHAVIOUR_HOST, BRAIN, CREATURE, Fetched, HEALTH, NPC_ZONE, boolean, double, hits_of, paths,
+    prefab_key, whole, wholes,
 };
 use super::{
     ABILITY_PREFABS, Behaviour, CLASS_DIR, Condition, DamageParameters, EffectDetail,
@@ -88,6 +90,8 @@ pub const THROWER_USE: u64 = 0x72;
 pub const FAMILIAR_USE: u64 = 0x9A;
 /// The launcher of a conveyance's weapon (index 273; FACT `FUN_14065afd0`, `FUN_140659d10`).
 pub const LAUNCHER_USE: u64 = 0x222;
+/// The timed state, an NPC's use alone (FACT, the install: 87 prefabs; [`TimedUse`]).
+pub const TIMED_USE: u64 = 0x164;
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -443,9 +447,15 @@ pub const INLINE_EFFECT_CLASSES: [&str; 4] = [
 ];
 
 /// The places of 0x11A the engine runs, ASCII case ignored: `Basic`, at the holder (the note's
-/// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), and the
-/// cyclone's `Ring`, set round it (Boomeranger step A7).
-pub const SPAWN_PLACES: [&str; 3] = [super::BASIC, super::RANDOM_VELOCITY, super::RING];
+/// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), the
+/// cyclone's `Ring`, set round it (Boomeranger step A7), and the Titans' `Bone`, at a bone of it
+/// (Shadow Titans step S1a).
+pub const SPAWN_PLACES: [&str; 4] = [
+    super::BASIC,
+    super::RANDOM_VELOCITY,
+    super::RING,
+    super::BONE,
+];
 
 /// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
 /// `turret`, the `immobile` of the lasher and the bloom, which does nothing (chloromancer steps
@@ -453,8 +463,10 @@ pub const SPAWN_PLACES: [&str; 3] = [super::BASIC, super::RANDOM_VELOCITY, super
 pub const BRAIN_CLASSES: [&str; 4] = ["turret", "immobile", "meleeBasic", "minionMelee"];
 
 /// The 0x11E classes the engine runs, ASCII case ignored: `Shoot`, whose ability a turret fires
-/// at its target (chloromancer step C6), and a walker's `AreaPhysics` (Boomeranger step A11).
-pub const BRAIN_USES: [&str; 2] = ["Shoot", AREA_PHYSICS];
+/// at its target (chloromancer step C6), a walker's `AreaPhysics` (Boomeranger step A11), and
+/// `NoTarget`, which gates no draw of a `meleeBoss`'s (Shadow Titans step S4; the install's two
+/// are the Spike Walkers' rolls, FACT).
+pub const BRAIN_USES: [&str; 3] = ["Shoot", AREA_PHYSICS, "NoTarget"];
 
 /// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
 /// On any other prefab the engine does not run it.
@@ -464,6 +476,12 @@ const AREA_PHYSICS: &str = "AreaPhysics";
 fn swings(prefab: &Prefab) -> bool {
     let class = prefab.brain_use.as_deref();
     class.is_some_and(|class| class.eq_ignore_ascii_case(AREA_PHYSICS))
+}
+
+/// Whether `used` swings whole as a brain's ability: an [`AREA_PHYSICS`] over a melee shape, its
+/// 0x6C one a walker runs all of.
+fn swings_whole(used: &Prefab) -> bool {
+    swings(used) && used.melee.is_some() && used.swing.as_ref().is_some_and(|swing| !swing.unread)
 }
 
 /// The abilities a walker's brain uses, by their prefab keys; `None` for anything else: another
@@ -485,9 +503,7 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
         }
         for ability in abilities {
             let used = effects.get(ability)?;
-            let whole = swings(used)
-                && used.melee.is_some()
-                && used.swing.as_ref().is_some_and(|swing| !swing.unread);
+            let whole = swings_whole(used);
             let plain =
                 |shooter: &Shooter| shooter.cast_modifiers.is_empty() && shooter.cooldown == 0.0;
             let shoots = used.shooter.as_ref().is_some_and(plain)
@@ -504,17 +520,19 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     Some(uses)
 }
 
-/// Whether the engine runs the f14 of `spawn`: stat effects on walkers (`walker`, trove-world).
+/// Whether the engine runs the f14 of `spawn`: stat effects on walkers (`walker`, trove-world),
+/// or on the mobs a zone spawn bears ([`super::NPC_ZONE`], Shadow Titans step S3b).
 fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
     let stats = |path: &String| {
         let effect = effects.get(path).and_then(|mods| mods.effect.as_ref());
         effect.is_some_and(|effect| matches!(effect.detail, EffectDetail::Stats(_)))
     };
     let walker = |path: &String| {
-        let behaviour = effects
-            .get(path)
-            .and_then(|minion| minion.behaviour.as_ref());
-        behaviour.is_some_and(Behaviour::walks)
+        let creature = effects.get(path);
+        let mob = creature.is_some_and(|c| c.kind == CREATURE && spawn.spawn_type == NPC_ZONE);
+        mob || creature
+            .and_then(|c| c.behaviour.as_ref())
+            .is_some_and(Behaviour::walks)
     };
     spawn.field_14.iter().all(stats) && spawn.prefabs.iter().all(walker)
 }
@@ -877,12 +895,13 @@ pub struct Readiness {
     /// The prefabs of the chain with a field the engine does not run: a 0x5C with a second list,
     /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C), a 0x12C with an event or gate it does not
     /// run ([`super::Trigger::unread`]), a 0x108 without a finder whose shape sits aside
-    /// ([`super::Pulse::aside`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
+    /// ([`super::Pulse::sits_aside`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
     /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
     /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
     /// ([`super::PickupDrop::unread`]), a 0x156 but one a pickup puts on its taker, a player, and on
-    /// its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, one of
-    /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers,
+    /// its body ([`EffectDetail::Resize`]), a place that turns or launches its spawns, one of
+    /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers
+    /// or zone mobs, a zone spawn's f17 or f13 for a creature,
     /// a walker whose brain uses anything but whole swings and plain shots (`walker_uses`), or an
     /// `AreaPhysics` on another. The item too, as a thrower its client does not predict, with f22,
     /// or with fuel or a mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a
@@ -895,7 +914,38 @@ impl Readiness {
     /// What `ability` needs, with `effects` the prefabs it reaches (module docs).
     #[must_use]
     pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
-        Self::reaching(ability, ability.reaches(), effects)
+        Self::reaching(ability, ability.reaches(), effects, None)
+    }
+
+    /// What the brain ability at `path` needs as a mob's use (Shadow Titans steps W5b, S2a and
+    /// S3b, ours): a swing whole as a walker's (`walker_uses`) with no slow, which a mob does not
+    /// tell yet, a timed state read whole ([`TimedUse::unread`]) or a self-cast with no finder
+    /// that runs whole ([`SelfCast::runs_on_mob`]), and the chain from it, its use run;
+    /// [`Readiness::chain_ready`] answers.
+    #[must_use]
+    pub fn of_brain_use(path: &str, effects: &Prefabs) -> Self {
+        let item = AbilityUse {
+            path: prefab_key(path),
+            ..AbilityUse::default()
+        };
+        let unslowed = |used: &Prefab| {
+            used.swing
+                .as_ref()
+                .is_some_and(|swing| swing.slow.is_none())
+        };
+        let timed = |used: &Prefab| used.timed.as_ref().is_some_and(|timed| !timed.unread);
+        let cast = |used: &Prefab| {
+            let runs = used.self_cast.as_ref().is_some_and(SelfCast::runs_on_mob);
+            runs && used.finder.is_none()
+        };
+        let whole = effects.get(path).is_some_and(|used| {
+            (swings_whole(used) && unslowed(used)) || timed(used) || cast(used)
+        });
+        let mut ready = Self::reaching(&item, vec![path], effects, whole.then(|| prefab_key(path)));
+        if !whole {
+            ready.unread.push(prefab_key(path));
+        }
+        ready
     }
 
     /// What the chain from the prefab at `path` needs with no item, as a trap cell spawns it
@@ -907,11 +957,17 @@ impl Readiness {
             path: prefab_key(path),
             ..AbilityUse::default()
         };
-        Self::reaching(&item, vec![path], effects)
+        Self::reaching(&item, vec![path], effects, None)
     }
 
-    /// What `ability` needs, the chain the prefabs from `start` reach.
-    fn reaching<'a>(ability: &'a AbilityUse, start: Vec<&'a str>, effects: &'a Prefabs) -> Self {
+    /// What `ability` needs, the chain the prefabs from `start` reach, `own` a mob's use run beside
+    /// a walker's swings.
+    fn reaching<'a>(
+        ability: &'a AbilityUse,
+        start: Vec<&'a str>,
+        effects: &'a Prefabs,
+        own: Option<String>,
+    ) -> Self {
         let reach = effects.reach(start);
         let mut kinds: BTreeSet<u64> = ability
             .components
@@ -958,6 +1014,7 @@ impl Readiness {
             .iter()
             .filter_map(|prefab| walker_uses(prefab, effects))
             .flatten()
+            .chain(own)
             .collect();
         let taken: BTreeSet<&str> = reach
             .prefabs
@@ -966,12 +1023,13 @@ impl Readiness {
             .collect();
         for prefab in &reach.prefabs {
             let runs_swing = swung.contains(&prefab.path);
+            let used = [super::MELEE_COMPONENT, TIMED_USE];
             kinds.extend(
                 prefab
                     .components
                     .iter()
                     .copied()
-                    .filter(|kind| !(runs_swing && *kind == super::MELEE_COMPONENT)),
+                    .filter(|kind| !(runs_swing && used.contains(kind))),
             );
             finders.extend(prefab.finder.iter());
             if let Some(at_spawn) = &prefab.at_spawn {
@@ -1005,15 +1063,21 @@ impl Readiness {
             }
             let unrun_shape = prefab
                 .inline_details()
-                .any(|detail| matches!(detail, EffectDetail::Pulse(pulse) if pulse.aside));
+                .any(|detail| matches!(detail, EffectDetail::Pulse(pulse) if pulse.sits_aside()));
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
                 Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
-                Some(EffectDetail::Pulse(pulse)) => prefab.finder.is_none() && pulse.aside,
+                Some(EffectDetail::Pulse(pulse)) => prefab.finder.is_none() && pulse.sits_aside(),
                 Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
                 Some(EffectDetail::Spawn(spawn)) => {
                     named.push((spawn.place.as_str(), &SPAWN_PLACES[..]));
-                    spawn.turned || (!spawn.field_14.is_empty() && !runs_mods(spawn, effects))
+                    // A zone spawn's mob takes neither its caster's stats nor its prefab (f17, f13).
+                    let creature =
+                        |path: &String| effects.get(path).is_some_and(|p| p.kind == CREATURE);
+                    let mob = spawn.spawn_type == NPC_ZONE && spawn.prefabs.iter().any(creature);
+                    let unrun_mob = mob && (!spawn.stats.is_empty() || spawn.flags[3]);
+                    let unrun_mods = !spawn.field_14.is_empty() && !runs_mods(spawn, effects);
+                    spawn.turned || unrun_mob || unrun_mods
                 }
                 Some(EffectDetail::Random(random)) => !random.runs_all(),
                 Some(EffectDetail::Resize { other_parts, .. }) => {
@@ -1572,7 +1636,7 @@ pub struct SelfCast {
 }
 
 impl SelfCast {
-    fn read(object: &Object<'_>) -> Self {
+    pub(super) fn read(object: &Object<'_>) -> Self {
         Self {
             state: text(object, 0),
             effects: paths(object, 2),
@@ -1592,6 +1656,15 @@ impl SelfCast {
         }
     }
 
+    /// Whether a mob's use of it runs all of it (Shadow Titans step S3b): its effects at its begin
+    /// (f9), its end at its state's `interruptible` (f11), one charge, no cost, which a mob has no
+    /// energy for, and neither of CanBegin's checks (f14, f17).
+    #[must_use]
+    pub fn runs_on_mob(&self) -> bool {
+        let checks = self.weapon_check || self.field_17;
+        !self.deferred && !self.field_11 && self.charges <= 1 && self.cost <= 0 && !checks
+    }
+
     /// Its cost f7 through `modifiers`' `useCost` ([`NamedModifier::apply`]).
     #[must_use]
     pub fn cost_with(&self, modifiers: &[NamedModifier]) -> f64 {
@@ -1603,6 +1676,95 @@ impl SelfCast {
     #[must_use]
     pub fn cooldown_with(&self, modifiers: &[NamedModifier]) -> f64 {
         NamedModifier::apply(self.cooldown, AbilityUse::COOLDOWN, modifiers)
+    }
+}
+
+/// The timed state 0x164, a brain's use (s1, s2; FACT `FUN_14063b0a0`, `FUN_14063b1b0`): its
+/// begin plays s1 f4, the chain looping, until its length is up; then its end phase plays s1 f5
+/// and starts s1 f8's cooldown, and the use ends, its brain free while the end state plays on.
+/// Each field at the schema's default when left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimedUse {
+    /// s1 f0: seconds from its begin to its release.
+    pub length: f64,
+    /// s1 f7 (default 0.35): its end phase comes no sooner than this after its begin.
+    pub least: f64,
+    /// s1 f4: the state its begin plays.
+    pub begin: String,
+    /// s1 f5: the state its end phase plays; empty for none.
+    pub end: String,
+    /// s1 f8: the cooldown its end phase starts, in seconds.
+    pub cooldown: f64,
+    /// s2 f1's f0: the modifiers it puts on its holder from its begin state's `hit_begin` to its
+    /// end phase (FACT `FUN_14063b9f0`, [`super::CHANNEL`]).
+    pub mods: Vec<Modifier>,
+    /// The effect it puts on with them, its inline 0x108 at s2 f2 when that applies one (its s1
+    /// the fields after it in s2, its s2 the next section; FACT, the registry), a prefab at
+    /// `held` ([`Prefabs::get`]), which the state's `hit_end` takes off too.
+    pub held: Option<Box<Prefab>>,
+    /// Whether it holds what the engine does not run: energy it spends (s1 f11), its effect and
+    /// mods from its begin (s2 f6, in s4; none of the install's) or an effect at an offset.
+    pub unread: bool,
+}
+
+impl TimedUse {
+    pub(super) fn read(sections: &[Object<'_>], held: &str) -> Self {
+        let section = |at: usize| sections.get(at).cloned().unwrap_or_default();
+        let (s1, s2) = (section(1), section(2));
+        let (s1, s2) = (&s1, &s2);
+        let fields = s2
+            .fields
+            .iter()
+            .skip_while(|field| field.number != 2)
+            .skip(1);
+        let held = s2.get(2).and_then(Value::as_object).map(|base| {
+            let pulse = [
+                base.clone(),
+                Object {
+                    fields: fields.cloned().collect(),
+                },
+                section(3),
+            ];
+            super::effects::held_effect(super::PULSE_COMPONENT, pulse.into(), held)
+        });
+        let pulse = held
+            .as_ref()
+            .and_then(|held| match &held.effect.as_ref()?.detail {
+                EffectDetail::Pulse(pulse) => Some((!pulse.applies.effect.is_empty(), pulse.aside)),
+                _ => None,
+            });
+        let mods = s2.get(1).and_then(Value::as_object);
+        Self {
+            length: double(s1, 0).unwrap_or(0.0),
+            least: double(s1, 7).unwrap_or(0.35),
+            begin: text(s1, 4),
+            end: text(s1, 5),
+            cooldown: double(s1, 8).unwrap_or(0.0),
+            mods: mods.map_or_else(Vec::new, |mods| Modifier::read_list(mods, 0)),
+            unread: whole(s1, 11).unwrap_or(0) != 0
+                || boolean(&section(4), 6, false)
+                || pulse.is_some_and(|(applies, aside)| applies && aside),
+            held: held.filter(|_| pulse.is_some_and(|(applies, _)| applies)),
+        }
+    }
+
+    /// Whether it puts an effect or mods on its holder.
+    #[must_use]
+    pub fn holds(&self) -> bool {
+        self.held.is_some() || !self.mods.is_empty()
+    }
+
+    /// Seconds from its begin to its end phase: its length, at least s1 f7.
+    #[must_use]
+    pub fn lasts(&self) -> f64 {
+        self.length.max(self.least)
+    }
+
+    /// The states it plays, its begin's and its end's.
+    pub fn states(&self) -> impl Iterator<Item = &str> {
+        [self.begin.as_str(), self.end.as_str()]
+            .into_iter()
+            .filter(|state| !state.is_empty())
     }
 }
 

@@ -157,7 +157,13 @@ pub fn placeholder() -> Arc<WorldContent> {
                         .map(|(item, spawn)| ((*item).to_owned(), (*spawn).to_owned())),
                 ));
             content.prefabs = stand_ins(&content.data);
-            content.mob_kinds = MobKind::all(&content.data, &content.prefabs, &content.attacks);
+            content.mob_kinds = MobKind::all(
+                &content.data,
+                &content.prefabs,
+                &content.attacks,
+                &content.swings,
+                &content.keys,
+            );
             Arc::new(content)
         }
         // The constants are valid; an empty content would only fail later and louder.

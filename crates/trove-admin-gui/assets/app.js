@@ -465,6 +465,8 @@ const TABS = {
     } }),
     card({ title: 'Spawn beside a player', method: 'mob.spawn', note: 'As the player\'s own !spawn would. A puppet can stand in for a player.', fields: [
       account(), { name: 'mob', type: 'mob', placeholder: 'spider' }, { name: 'count', type: 'int', value: 1, placeholder: `1 to ${META.limits.mob_spawn_max}` }] }),
+    card({ title: 'Titan beside a player', method: 'mob.titan', note: 'A Shadow Tower floor\'s Titan, as an admin\'s own !titan would.', fields: [
+      account(), { name: 'floor', type: 'int', value: 1, placeholder: 'from 1' }, { name: 'difficulty', type: 'select', options: 'tower_difficulties', optional: true }] }),
     card({ title: 'Despawn', method: 'mob.despawn', note: 'Every spawned mob of the player\'s world.', fields: [account()], confirm: 'Remove every spawned mob of this world?' }),
   ],
 
@@ -494,6 +496,7 @@ const ACTION_FIELDS = {
   attack: [{ name: 'seconds', type: 'float', value: 2 }],
   follow: [{ name: 'entity', label: 'entity id or player', type: 'ref' }],
   spawn: [{ name: 'mob', type: 'mob' }, { name: 'count', type: 'int', value: 1 }],
+  titan: [{ name: 'floor', type: 'int', value: 1 }, { name: 'difficulty', type: 'select', options: 'tower_difficulties', optional: true }],
   say: [{ name: 'text', label: 'line' }, { name: 'channel', type: 'select', options: 'chat_channels' }],
   emote: [{ name: 'emote', type: 'select', options: 'emotes' }],
   class: [{ name: 'class', placeholder: 'class file stem' }],

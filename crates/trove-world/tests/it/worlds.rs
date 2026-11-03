@@ -1,6 +1,6 @@
 //! The adventure worlds of a tier (docs/worlds-plan.md step W3): one per tier, made on first need
-//! and kept, made anew only by an admin; and, against the user's install, the names and assets the
-//! built-in recipes take.
+//! and kept, made anew only by an admin, or by a visit once it has expired (`world_lifetime`);
+//! and, against the user's install, the names and assets the built-in recipes take.
 
 use std::sync::{Arc, Mutex};
 
@@ -41,10 +41,11 @@ fn the_world_of_a_tier_is_made_once_and_kept() {
         ..options()
     };
     let novice = ZoneLevel::NOVICE;
-    let expected = TierWorld::new(novice, TierWorld::seed_for(0x5eed, novice));
+    // The seed is the caller's (troved draws one); the base seed no longer counts.
+    let expected = TierWorld::new(novice, TierWorld::seed_for(0, novice));
     let world = {
         let (mut t, seen) = recording(Store::open(&path).unwrap(), options.clone());
-        let world = t.registry.tier_world(&mut t.store, novice).unwrap();
+        let world = t.registry.fixed_tier_world(&mut t.store, novice).unwrap();
         let row = t.store.worlds().get(world).unwrap().unwrap();
         assert_eq!(row.name, "novice");
         assert_eq!(row.kind, WorldKind::Adventure);
@@ -53,10 +54,13 @@ fn the_world_of_a_tier_is_made_once_and_kept() {
         assert!(t.registry.instance(world).is_some(), "loaded");
         assert!(seen.lock().unwrap().contains(&Some(expected)));
         // The same world the next time, and another for another tier.
-        assert_eq!(t.registry.tier_world(&mut t.store, novice).unwrap(), world);
+        assert_eq!(
+            t.registry.fixed_tier_world(&mut t.store, novice).unwrap(),
+            world
+        );
         let uber = t
             .registry
-            .tier_world(&mut t.store, ZoneLevel::new(4).unwrap())
+            .fixed_tier_world(&mut t.store, ZoneLevel::new(4).unwrap())
             .unwrap();
         assert_ne!(uber, world);
         assert_eq!(t.store.worlds().get(uber).unwrap().unwrap().name, "uber-1");
@@ -83,8 +87,105 @@ fn the_world_of_a_tier_is_made_once_and_kept() {
             ..options
         },
     );
-    assert_eq!(t.registry.tier_world(&mut t.store, novice).unwrap(), world);
+    assert_eq!(
+        t.registry.fixed_tier_world(&mut t.store, novice).unwrap(),
+        world
+    );
     assert!(seen.lock().unwrap().contains(&Some(expected)));
+}
+
+#[test]
+fn an_expired_world_hands_newcomers_to_a_fresh_one_and_goes_once_empty() {
+    const LIFETIME: i64 = 2 * 60 * 60;
+    let options = RegistryOptions {
+        world_lifetime: Some(std::time::Duration::from_secs(LIFETIME as u64)),
+        ..options()
+    };
+    let (mut t, _) = recording(Store::open_in_memory().unwrap(), options);
+    let novice = ZoneLevel::NOVICE;
+    let old = t.registry.tier_world(&mut t.store, novice, 0, 7).unwrap();
+    let row = t.store.worlds().get(old).unwrap().unwrap();
+    let made = row.created_at.unix_timestamp();
+    let (hub, hub_made) = {
+        let hub = t.store.worlds().get(t.hub).unwrap().unwrap();
+        (hub.id, hub.created_at.unix_timestamp())
+    };
+    // What an admin set on it: PvP on, protection off, one protected area.
+    let server = trove_store::Actor::server();
+    t.store.worlds().set_pvp(server, old, true, None).unwrap();
+    t.store
+        .worlds()
+        .set_protection(server, old, false, None)
+        .unwrap();
+    let area = trove_store::Aabb::from_corners([0, 0, 0], [3, 3, 3]);
+    t.store
+        .worlds()
+        .protect(server, old, area, Some("plaza"))
+        .unwrap();
+    let alice = t.account("alice");
+    t.registry
+        .join(&mut t.store, old, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+
+    // A second short of its lifetime it is still the tier's.
+    let before = made + LIFETIME - 1;
+    assert_eq!(
+        t.registry
+            .tier_world(&mut t.store, novice, before, 8)
+            .unwrap(),
+        old
+    );
+    // At it, a newcomer gets a fresh world with the seed it is given and what the admin set.
+    let at = made.max(hub_made) + LIFETIME;
+    let fresh = t.registry.tier_world(&mut t.store, novice, at, 8).unwrap();
+    assert_ne!(fresh, old);
+    let row = t.store.worlds().get(fresh).unwrap().unwrap();
+    assert_eq!(row.name, "novice-2", "the expired one keeps its name");
+    assert_eq!(TierWorld::of_row(&row).map(|world| world.seed), Some(8));
+    assert_eq!((row.pvp, row.protection), (true, false));
+    let areas = t.store.worlds().protected_areas(fresh).unwrap();
+    assert_eq!(
+        areas
+            .iter()
+            .map(|area| (area.bounds, area.label.as_deref()))
+            .collect::<Vec<_>>(),
+        [(area, Some("plaza"))]
+    );
+    assert_eq!(
+        t.store.worlds().by_tier(0).unwrap().map(|row| row.id),
+        Some(fresh)
+    );
+
+    // The hub is made anew too, and takes the logins; the old one keeps its name until it goes.
+    let new_hub = t.registry.renew_hub(&mut t.store, at).unwrap().unwrap();
+    assert_eq!(t.registry.hub(), Some(new_hub));
+    assert_eq!(
+        t.store.worlds().get(new_hub).unwrap().unwrap().name,
+        "hub-2"
+    );
+    // The fresh worlds were made now, on the real clock: within their lifetime a minute on.
+    let soon = made + 60;
+    assert_eq!(
+        t.registry.renew_hub(&mut t.store, soon).unwrap(),
+        None,
+        "live"
+    );
+
+    // The old world keeps its player; the empty old hub goes, rows and all. (Bob holds the fresh
+    // world, made on the real clock and so expired too at `at`; the hub logins go to stays.)
+    let bob = t.account("bob");
+    t.registry
+        .join(&mut t.store, fresh, SessionId(2), PlayerSeed::new(bob))
+        .unwrap();
+    assert_eq!(t.registry.end_expired_worlds(&mut t.store, at), [hub]);
+    assert!(t.store.worlds().get(hub).unwrap().is_none());
+    assert!(t.registry.instance(old).is_some(), "Alice is still in it");
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    assert_eq!(t.registry.end_expired_worlds(&mut t.store, at), [old]);
+    assert!(t.store.worlds().get(old).unwrap().is_none());
+    assert!(t.registry.instance(old).is_none());
+    assert!(t.store.worlds().get(fresh).unwrap().is_some());
+    assert!(t.store.worlds().get(new_hub).unwrap().is_some());
 }
 
 #[test]
@@ -137,7 +238,7 @@ fn a_tier_admits_a_player_whose_power_rank_reaches_its_own() {
 fn only_an_admin_makes_a_world_of_a_tier_anew_and_not_with_players_in_it() {
     let (mut t, seen) = recording(Store::open_in_memory().unwrap(), options());
     let tier = ZoneLevel::new(2).unwrap();
-    let world = t.registry.tier_world(&mut t.store, tier).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, tier).unwrap();
     assert!(matches!(
         t.registry
             .admin_regenerate(&mut t.store, server(), world, 9),
@@ -168,11 +269,14 @@ fn only_an_admin_makes_a_world_of_a_tier_anew_and_not_with_players_in_it() {
     assert_eq!(row.profile_id, None);
     // The next need loads it from the new seed, and its settings are stored: the start after
     // finds them as they are and says nothing.
-    assert_eq!(t.registry.tier_world(&mut t.store, tier).unwrap(), world);
+    assert_eq!(
+        t.registry.fixed_tier_world(&mut t.store, tier).unwrap(),
+        world
+    );
     let profile = t.store.worlds().get(world).unwrap().unwrap().profile_id;
     assert!(profile.is_some());
     t.registry.unload(&mut t.store, world).unwrap();
-    t.registry.tier_world(&mut t.store, tier).unwrap();
+    t.registry.fixed_tier_world(&mut t.store, tier).unwrap();
     assert_eq!(
         t.store.worlds().get(world).unwrap().unwrap().profile_id,
         profile

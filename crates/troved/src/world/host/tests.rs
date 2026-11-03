@@ -1206,12 +1206,17 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
     let (chest, totem, quest) = (EntityId(90_001), EntityId(90_002), EntityId(90_003));
     let (at, cell) = ([1.5, 32.0, 2.5], [1, 32, 2]);
     let waves = vec![vec!["npc/zq_mob".to_owned()]];
+    let running = Stage::Wave {
+        index: 0,
+        mobs: vec![(EntityId(90_004), false)],
+    };
     let spawned = |entity, prop, health, quest| WorldEvent::PropSpawned {
         entity,
         prop,
         position: at,
         health,
         quest,
+        lock: None,
     };
     let told = [
         spawned(chest, Prop::ShadowChest, 3, None),
@@ -1224,7 +1229,7 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
         WorldEvent::QuestChanged {
             quest,
             totem,
-            stage: Stage::Wave(0),
+            stage: running.clone(),
         },
     ];
     let looks = Default::default();
@@ -1237,10 +1242,125 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
         vec![spawn(chest, Prop::ShadowChest, 3, None)],
         vec![spawn(totem, Prop::Skulls, 0, Some(quest.0))],
         vec![protocol::quest_spawn(quest.0, skulls, cell, &waves)],
-        protocol::quest_change(quest.0, totem.0, Stage::Wave(0)),
+        protocol::quest_change(quest.0, totem.0, &running),
     ];
     let world = Via::World(Delivery::Reliable);
     assert_eq!(sent, expected.map(|frame| vec![(frame, world)]));
+}
+
+/// Shadow Tower step T8b: a player through a Hard Pinata God vault (floor 3) gets its 3 Titan
+/// Souls there with the reward line, the first time this week; a second opening that week gets
+/// none, and once the week has turned 3 again. Made-up souls, names and text.
+#[test]
+fn a_members_first_vault_of_the_week_drops_its_souls_and_a_second_that_week_none() {
+    use trove_content::tables::{ItemCatalog, ItemDef};
+    use trove_world::ItemStack;
+    use trove_world::tower::Difficulty;
+
+    const SOUL: &str = "item/crafting/zq_soul";
+    let soul = ItemDef {
+        category: "Currency".into(),
+        stackable: true,
+        name_key: "$zq_soul".into(),
+        ..ItemDef::new(SOUL)
+    };
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let mut content = content.with_items(ItemCatalog::from_items(vec![soul]));
+    let names = &mut content.names;
+    names.insert(EARNED.into(), "Earned: {0} ({1})".into());
+    names.insert("$zq_soul".into(), "Zq Soul".into());
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let alice = f.account("Alice");
+    let (mut reader, _) = f.join(1, alice, 41);
+    let event = WorldEvent::VaultOpened {
+        floor: 3,
+        difficulty: Difficulty::Hard,
+        souls: vec![ItemStack::new(SOUL, 3)],
+        at: f.spawn,
+    };
+    let line = protocol::world_line("Earned: Zq Soul (3)");
+    let mut open = |f: &mut Fixture| {
+        drain(&mut reader);
+        let opened = Outgoing {
+            to: SessionId(1),
+            event: event.clone(),
+        };
+        let host = &mut f.host;
+        host.route_engine(&mut f.store, vec![opened], Instant::now());
+        let lined = drain(&mut reader).contains(&line);
+        let held = f.host.registry().inventory(SessionId(1)).unwrap();
+        (lined, held.count_of(SOUL))
+    };
+
+    assert_eq!(open(&mut f), (true, 3));
+    assert_eq!(open(&mut f), (false, 3), "once a week");
+    // The week turned: the store holds the souls given the week before.
+    let mut given = Souls::default();
+    let week_ago = crate::tower::now_ms() - 7 * 24 * 3_600_000;
+    assert!(given.take(3, Difficulty::Hard, week_ago));
+    f.host
+        .store_extra(&mut f.store, alice, SOULS_KEY, &given)
+        .unwrap();
+    assert_eq!(open(&mut f), (true, 6));
+}
+
+/// Shadow Tower step T10: a key mold placed lists its own categories, made up, then the recipe of
+/// the tower's Hard key, made up, under the tower's collection name (shadow_tower.yaml's `molds`).
+#[test]
+fn a_placed_key_mold_lists_the_old_keys_recipes_beside_its_own() {
+    use trove_content::tables::{Category, Recipe, RecipeBook, RecipeItem, Station, StationBook};
+    use trove_entity::{Obj, UpdateView, Val};
+
+    const MOLD_ITEM: &str = "placeable/crafting/zq_mold";
+    let tower = trove_world::tower::TowerData::builtin();
+    let molds = &tower.molds;
+    let hard_key = Recipe {
+        id: "recipe_zq_hard_key".into(),
+        results: vec![RecipeItem {
+            prefab: tower.keys[1].clone(),
+            count: 1,
+            ..RecipeItem::default()
+        }],
+        ..Recipe::default()
+    };
+    let own = vec!["recipe_zq_key".to_owned()];
+    let name = "zq".to_owned();
+    let station = Station {
+        profession: -1,
+        categories: vec![Category {
+            name,
+            recipes: own.clone(),
+        }],
+        ..Station::default()
+    };
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let pair = (MOLD_ITEM.to_owned(), molds.prefabs[0].clone());
+    content.objects = trove_world::ObjectCatalog::from_pairs([pair]);
+    content.stations = StationBook::from_stations([(molds.prefabs[0].clone(), station)]);
+    content.recipes = RecipeBook::from_recipes([hard_key]);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.step(1, [40.0, 0.0, 0.0]);
+    let (cell, hub) = ([f.spawn[0] as i32 + 41, 85, f.spawn[2] as i32], f.hub);
+    let host = &mut f.host;
+    host.place_object_for_admin(&mut f.store, Actor::server(), hub, MOLD_ITEM, cell, 0)
+        .unwrap();
+    let spawns = drain(&mut to_alice);
+    let spawn = spawns
+        .iter()
+        .find(|message| reading::parse_object_spawn(message).is_some());
+    let overrides = spawn.unwrap().field(1).unwrap().value.as_bytes();
+    let overrides = UpdateView::parse_lenient(overrides.unwrap()).unwrap();
+    let listed = |name: &str, recipes: &[String]| {
+        let recipes = Val::List(recipes.iter().cloned().map(Val::Str).collect());
+        let category = Obj::new().with(0, Val::Str(name.into()));
+        Val::Obj(category.with(1, recipes).with(2, Val::Bool(false)))
+    };
+    let hard_key = ["recipe_zq_hard_key".to_owned()];
+    let listed = vec![listed("zq", &own), listed(&molds.category, &hard_key)];
+    let crafting = overrides.component(0x7a).unwrap();
+    assert_eq!(crafting.get(0, 14), Some(Val::List(listed)));
 }
 
 #[test]
@@ -7844,6 +7964,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             period: 1.5,
             at_holder: false,
             shape: None,
+            bone: String::new(),
             aside: false,
             delay: 1.0,
         });
@@ -8306,6 +8427,7 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
                 home: None,
                 now,
                 objects,
+                keys: &[],
                 engine,
                 component,
             };
@@ -8601,6 +8723,7 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
             home: None,
             now,
             objects,
+            keys: &[],
             engine,
             component: None,
         };
@@ -8873,6 +8996,7 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
             home: None,
             now: tokio::time::Instant::now(),
             objects,
+            keys: &[],
             engine,
             component: None,
         };
@@ -9504,6 +9628,7 @@ impl PickerClient {
             home: None,
             now,
             objects: &self.objects,
+            keys: &[],
             engine: &self.engine,
             component: None,
         };

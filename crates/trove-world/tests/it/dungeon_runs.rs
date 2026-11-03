@@ -306,7 +306,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     );
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let tier_world = TierWorld::of_row(&row).unwrap();
     let alice = t.account("Alice");
@@ -544,7 +544,7 @@ fn a_cleared_dungeon_s_turret_switches_off_and_its_barricade_goes_in_the_frame_i
     use trove_world::{BlockPos, column_origin};
     let mut t = harness_with(Store::open_in_memory().unwrap(), content_with_fireball());
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let alice = PlayerSeed::new(t.account("Alice"));
     t.registry
@@ -728,7 +728,7 @@ fn opened(
     let store = Store::open_in_memory().unwrap();
     let mut t = harness_of(store, content_with_chest(), kits);
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let alice = PlayerSeed::new(t.account("Alice"));
     t.registry
@@ -788,7 +788,7 @@ fn a_blue_line_turret_looks_again_after_ten_seconds_then_shoots_on_its_slot() {
     use trove_world::{BlockPos, HitForm, HitKind};
     let mut t = harness_with(Store::open_in_memory().unwrap(), content_with_fireball());
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let alice = PlayerSeed::new(t.account("Alice"));
     t.registry
@@ -962,7 +962,7 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
         Arc::new(content.with_abilities(uses)),
     );
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     // Strong enough to outlast the room's mobs.
     let alice = PlayerSeed::new(t.account("Alice")).with_max_health(100_000.0);
@@ -1091,7 +1091,7 @@ fn a_falling_trap_warns_as_the_player_walks_under_it_and_drops_its_bomb_a_second
     let content = Arc::new(content.with_prefabs(Prefabs::from_prefabs([bomb])));
     let mut t = harness_with(Store::open_in_memory().unwrap(), content);
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let alice = PlayerSeed::new(t.account("Alice")).with_max_health(100_000.0);
     t.registry
@@ -1189,7 +1189,7 @@ fn a_vanishing_block_a_player_touches_from_the_side_turns_to_air_3_7_s_later() {
     use trove_world::{BlockPos, block_kinds::variant, column_origin, motion::PLAYER_BOUNDS};
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let alice = PlayerSeed::new(t.account("Alice"));
     t.registry
@@ -1246,7 +1246,7 @@ fn a_vanishing_block_a_player_touches_from_the_side_turns_to_air_3_7_s_later() {
 fn chest_world() -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
     let mut t = harness_with(Store::open_in_memory().unwrap(), content_for_shots());
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let mut seed = PlayerSeed::new(t.account("Alice"));
     // Its bullets at their shooter's speed.
@@ -1477,7 +1477,7 @@ fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of
 fn an_adventure_world_tells_its_player_what_it_has_seen() {
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let alice = t.account("Alice");
     let joined = t
         .registry
@@ -1545,7 +1545,7 @@ fn attacks_wear_an_adventure_worlds_ground() {
     use trove_world::wear::BlockTool;
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let alice = t.account("Alice");
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
@@ -1617,7 +1617,7 @@ fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
     let (spawn_check, sleep_after) = (spawner.check, spawner.sleep_after);
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let alice = t.account("Alice");
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
@@ -1705,7 +1705,7 @@ fn a_killed_resident_never_comes_back() {
     let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let alice = t.account("Alice");
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
@@ -1746,7 +1746,7 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
     let spawn_check = tuning().spawner.check;
     let adept = ZoneLevel::new(1).unwrap();
     let mut t = harness();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let alice = t.account("Alice");
     let enter = |t: &mut Harness| {
         t.registry
@@ -1771,7 +1771,10 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
 
     // Started anew on the same database: the same residents but the killed one.
     let mut t = harness_with(store, content_with_chest());
-    assert_eq!(t.registry.tier_world(&mut t.store, adept).unwrap(), world);
+    assert_eq!(
+        t.registry.fixed_tier_world(&mut t.store, adept).unwrap(),
+        world
+    );
     enter(&mut t);
     let (woke, _) = residents_over(&mut t, Instant::now(), 2, &[]);
     let mut alive = homes(&born);
@@ -1795,7 +1798,7 @@ fn a_world_reset_brings_the_killed_residents_back() {
     let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let alice = t.account("Alice");
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
@@ -1840,7 +1843,7 @@ fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_
     let spawn_check = tuning().spawner.check;
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let ground = ground(TierWorld::of_row(&row).unwrap());
     // A cave open to the sky near the spawn, and a floor well under its ground.

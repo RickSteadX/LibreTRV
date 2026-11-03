@@ -100,6 +100,10 @@ fn mob() -> (MobSeed, MobView) {
         yaw: 0.0,
         max_health: seed.max_health,
         slots: Vec::new(),
+        speed: seed.ai.speed,
+        tags: Vec::new(),
+        name: None,
+        owner: None,
     };
     (seed, view)
 }

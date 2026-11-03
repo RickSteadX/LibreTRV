@@ -17,13 +17,15 @@ use std::time::Instant;
 
 use super::{Broken, Health, Instance, Player, Vitals};
 use crate::abilities::Release;
-use crate::combat::{CombatStats, Dice};
+use crate::class::ClassId;
+use crate::combat::{CombatStats, Dice, INCOMING_DAMAGE, PHYSICAL_DAMAGE};
 use crate::content::WorldContent;
 use crate::effects::{EffectStore, Pickup};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::motion::Blocks;
+use crate::stats::STAT_COUNT;
 use crate::terrain::TerrainGenerator;
 use crate::wear::BlockWear;
 
@@ -40,9 +42,9 @@ pub(crate) struct Sim {
     pub(crate) level: u32,
     /// Where players appear, which a knockout sends them to.
     pub(crate) spawn: Position,
-    /// A run's rooms, whose starts a knockout and a respawn go to ([`Sim::comeback`]): the
-    /// generator's ([`Instance::pads`]), kept at the world's birth, as a run's world is never
-    /// generated anew.
+    /// A run's rooms, whose starts a knockout and a respawn go to ([`Sim::comeback`]) and whose
+    /// class bonus its players' hits take ([`Sim::class_bonus`]): the generator's
+    /// ([`Instance::pads`]), kept at the world's birth, as a run's world is never generated anew.
     pub(crate) pads: Option<Arc<crate::pads::Pads>>,
     /// The world's PvP switch, the copy every hit decision reads, the strike's and the cascade's;
     /// [`Instance::set_pvp`] sets it with the world's stored record.
@@ -67,6 +69,10 @@ pub(crate) struct Sim {
     pub(crate) broken: Vec<Broken>,
     /// The cubes of the drops ([`crate::effects`]), from their birth to their going.
     pub(crate) pickups: Vec<Pickup>,
+    /// The block converters' acts the effects queued for the tick ([`crate::converters`]).
+    pub(crate) converting: Vec<crate::converters::Conversion>,
+    /// The mobs zone spawns bore since the last tick, whose activations the instance queues.
+    pub(crate) zone_born: Vec<EntityId>,
 }
 
 impl Sim {
@@ -96,6 +102,8 @@ impl Sim {
             wear,
             broken: Vec::new(),
             pickups: Vec::new(),
+            converting: Vec::new(),
+            zone_born: Vec::new(),
         }
     }
 
@@ -161,13 +169,13 @@ impl Sim {
     }
 
     /// The scale `id` is drawn at, 0x2E f4, which a summon hands on: a player's from tuning.yaml
-    /// ([`crate::data::Data::player_scale`]), a minion's its prefab's, each times its scales'
-    /// factor ([`crate::effects`]), 1 for any other (ours, until a mob summons).
+    /// ([`crate::data::Data::player_scale`]), a minion's or a mob's its prefab's, each times its
+    /// scales' factor ([`crate::effects`]), 1 for any other (ours).
     pub(crate) fn scale_of(&self, id: EntityId) -> f32 {
         if self.player_of(id).is_some() {
             return self.content.data.player_scale() * self.size_factor(id);
         }
-        if !self.ents.minion.contains_key(&id) {
+        if !self.ents.minion.contains_key(&id) && !self.ents.brain.contains_key(&id) {
             return 1.0;
         }
         let spawned = self.ents.spawned.get(&id);
@@ -186,14 +194,35 @@ impl Sim {
         self.ents.place.get(&id).and_then(|place| place.yaw)
     }
 
-    /// The stats `id` hits with: a player's sheet, a mob's, a minion's, a fuse's; another ability
-    /// entity hands on none.
+    /// The stats of `id`, which it hits with and is hit by: a player's sheet, a mob's with its
+    /// sheet's PhysicalDamage and IncomingDamageMod (Shadow Titans steps S3a and S2b), a minion's,
+    /// a fuse's; another ability entity hands on none. A dealer's hit adds its class bonus
+    /// ([`Sim::class_bonus`]).
     pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(CombatStats::of(&player.stats));
         }
         let lives = self.ents.vitals.contains_key(&id);
-        self.ents.stats.get(&id).copied().filter(|_| lives)
+        let stats = self.ents.stats.get(&id).copied().filter(|_| lives)?;
+        let Some(mind) = self.ents.brain.get(&id) else {
+            return Some(stats);
+        };
+        let mut values: [f32; STAT_COUNT] = std::array::from_fn(|stat| stats.stat(stat));
+        for stat in [PHYSICAL_DAMAGE, INCOMING_DAMAGE] {
+            values[stat] = mind.sheet.value(stat, values[stat]);
+        }
+        Some(CombatStats::from_values(values))
+    }
+
+    /// The factor on the damage a player of `class` deals: in a floor's run its class bonus by how
+    /// many players present have that class ([`crate::pads::Pads::class_bonus`]), else 1. A
+    /// minion's or an ability entity's hit takes its chain's player's.
+    pub(crate) fn class_bonus(&self, class: ClassId) -> f32 {
+        let players = self.players.values();
+        let sharing = players.filter(|player| player.class == class).count();
+        self.pads
+            .as_ref()
+            .map_or(1.0, |pads| pads.class_bonus(sharing))
     }
 
     /// The health of `session`'s player: its vitals and its regeneration clock.

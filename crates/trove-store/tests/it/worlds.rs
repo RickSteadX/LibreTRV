@@ -405,7 +405,7 @@ fn the_protection_switch_is_stored_and_audited_once_per_change() {
 }
 
 #[test]
-fn one_adventure_world_per_tier() {
+fn a_tier_names_its_newest_adventure_world() {
     let mut store = store();
     let tier = |name: &str, tier: u8, recipe: u32| NewWorld {
         seed: Some(77),
@@ -435,8 +435,12 @@ fn one_adventure_world_per_tier() {
         .unwrap();
     assert_eq!((hub.tier, hub.recipe), (None, None));
 
-    let again = store.worlds().create(server(), &tier("zq-novice-2", 0, 1));
-    assert!(matches!(again, Err(StoreError::TierTaken(0))), "{again:?}");
+    // A tier's second world (its first expired): the newest is the tier's.
+    let again = store
+        .worlds()
+        .create(server(), &tier("zq-novice-2", 0, 1))
+        .unwrap();
+    assert_eq!(store.worlds().by_tier(0).unwrap(), Some(again));
     let refused = [
         tier("zq-a", 16, 1),
         tier("zq-b", 1, 0),
@@ -465,7 +469,7 @@ fn one_adventure_world_per_tier() {
         .into_iter()
         .filter(|row| row.action == "world.create")
         .count();
-    assert_eq!(creates, 3, "refused creates are not audited");
+    assert_eq!(creates, 4, "refused creates are not audited");
 }
 
 #[test]

@@ -9,6 +9,7 @@
 //! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a provoking hit (off) |
 //! | a shot's slow | [`CAST_SLOW_KEY`] | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
 //! | an effect's mods | from `FIRST_EFFECT_KEY` up, fresh for each | the effect's 0x110 or 0x106 mods as its prefab has them, f4 the effect, or the holder when the effect's s1.f9 says so | the effect's add and its end ([`crate::effects`]) |
+//! | a timed use's mods | the same | its 0x164 s2 f1 mods, f4 its ability (Shadow Titans step S2b) | its channel's start and end (`crate::mobs`'s `played`) |
 //!
 //! The slows are written exactly as troved's `protocol::mob_pace`, `mob_cast` and `mob_state` write
 //! them today (OBSERVED forms, docs/research/s8-mob-motion.md section 3.3 and
@@ -43,7 +44,9 @@
 //! a floor, a ceiling or a set does not factor so; for one of those the factor would be the whole
 //! sheet's value over the slows' alone, recomputed at each slow's change too (ours: no effect the
 //! ice mage puts on a mob has one, so the factor here keeps to the first stage's form). With no
-//! effect it is 1 and the mob moves exactly as before.
+//! effect it is 1 and the mob moves exactly as before. Of the other stats, the mob's hits take
+//! its PhysicalDamage and IncomingDamageMod and its most health its MaxHealth over its own, as
+//! [`MobSheet::value`] gives them (Shadow Titans steps S2b and S3a).
 
 use std::collections::BTreeMap;
 
@@ -251,8 +254,8 @@ impl MobSheet {
         }
     }
 
-    /// Replaces the effect `effect`'s mods with `mods`, each under a fresh key (none removes
-    /// them): what changed, with the map's size after it.
+    /// Replaces the effect `effect`'s mods, or a timed use's by its ability's id, with `mods`, each
+    /// under a fresh key (none removes them): what changed, with the map's size after it.
     pub(crate) fn set_effect(&mut self, effect: EntityId, mods: Vec<MobModifier>) -> SheetChange {
         let removed = self.effects.remove(&effect).unwrap_or_default();
         for key in &removed {
@@ -284,9 +287,21 @@ impl MobSheet {
         if self.effects.is_empty() {
             return 1.0;
         }
-        let mut base = [0.0; STAT_COUNT];
-        base[MOVEMENT_SPEED] = self.speed;
-        let mut stats = StatSheet::new(base);
+        let factor = self.value(MOVEMENT_SPEED, self.speed) / self.speed;
+        if factor.is_finite() {
+            factor.max(0.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Stat `stat` as the client recomputes it over `base` with the effects' entries alone
+    /// ([`crate::stats::StatSheet::value`]).
+    #[must_use]
+    pub fn value(&self, stat: usize, base: f32) -> f32 {
+        let mut values = [0.0; STAT_COUNT];
+        values[stat] = base;
+        let mut stats = StatSheet::new(values);
         for (effect, keys) in &self.effects {
             let mods = keys
                 .iter()
@@ -295,12 +310,7 @@ impl MobSheet {
                 .collect();
             stats.set(Source::Effect(effect.0), mods);
         }
-        let factor = stats.value(MOVEMENT_SPEED) / self.speed;
-        if factor.is_finite() {
-            factor.max(0.0)
-        } else {
-            1.0
-        }
+        stats.value(stat)
     }
 }
 

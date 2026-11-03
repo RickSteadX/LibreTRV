@@ -1064,6 +1064,7 @@ fn print_result(
         // Not yet rendered as tables (the admin GUI's methods): the JSON.
         Request::MobList
         | Request::MobSpawn(_)
+        | Request::MobTitan(_)
         | Request::MobDespawn(_)
         | Request::PlayerWhere(_) => print_json(out, value),
         Request::WorldList => show(out, err, value, |out, list: &Vec<WorldSummary>| {

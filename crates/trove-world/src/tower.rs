@@ -8,13 +8,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use trove_content::dungeon::Kit;
-use trove_content::tables::{FloorLevel, FloorSets};
+use trove_content::tables::{FloorLevel, FloorSets, Recipe, RecipeBook};
 
 use crate::data::DataError;
 use crate::dungeons::{Kits, Layout, PieceSource, Spot, assemble};
 use crate::error::WorldError;
+use crate::loot_tags::Roll;
 use crate::objects::ObjectSpec;
 use crate::pads::Pads;
 use crate::worldgen::mix;
@@ -24,6 +25,17 @@ pub const LOBBY_NAME: &str = "shadowtower_lobby";
 
 /// How many seeds a plan assembles a room's kit with before it passes the kit over (ours).
 pub const ROOM_DRAWS: u32 = 64;
+
+/// The text of a floor that does not open yet (FACT: "You must complete {0} - Floor {1} before you
+/// can access this part of the Shadow Tower."; INFERRED: {0} a difficulty's name, {1} a floor).
+pub const UNREACHABLE: &str = "$ShadowTower_Unreachable";
+
+/// The difficulties' names, Normal, Hard, Ultra (FACT: "NORMAL", "HARD", "ULTRA").
+pub const DIFFICULTIES: [&str; 3] = [
+    "$ShadowTower_DifficultyNormal",
+    "$ShadowTower_DifficultyHard",
+    "$ShadowTower_DifficultyUltra",
+];
 
 /// A floor's difficulty, in floor_sets' order, which the data's lists follow (`as usize`).
 #[allow(missing_docs)] // the client's names
@@ -75,9 +87,9 @@ pub struct Rooted {
 }
 
 /// A floor: its floor set, its Titan, its Pinnacle, its vault's items and weekly souls by
-/// difficulty, and the health percentages its Titan's phases start below.
+/// difficulty, and its Titan's speed (its phases are its prefab's 0x270).
 #[allow(missing_docs)] // shadow_tower.yaml's keys
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Floor {
     pub set: String,
@@ -85,12 +97,43 @@ pub struct Floor {
     pub pinnacle: Rooted,
     pub loot: [String; 3],
     pub souls: BTreeMap<String, [u32; 3]>,
-    pub phases: Vec<u8>,
+    /// Blocks a second; without it the Titan moves at the mobs' birth MovementSpeed.
+    #[serde(default)]
+    pub speed: Option<f32>,
+}
+
+/// The vault's reach and answer ([`crate::locks`]).
+#[allow(missing_docs)] // shadow_tower.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vault {
+    pub reach: f32,
+    pub answer_ms: u64,
+}
+
+/// How a run's elites drop its key's fragments (step T10): at `chance` percent, `counts` of each
+/// ingredient of the recipe that makes the run's key ([`TowerData::with_recipes`]).
+#[allow(missing_docs)] // shadow_tower.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fragments {
+    pub chance: f32,
+    pub counts: [u32; 2],
+}
+
+/// The key molds, and the category under which they list the keys' recipes
+/// ([`TowerData::key_recipes`]) beside their own.
+#[allow(missing_docs)] // shadow_tower.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Molds {
+    pub prefabs: Vec<String>,
+    pub category: String,
 }
 
 /// data/shadow_tower.yaml, read and checked.
 #[allow(missing_docs)] // shadow_tower.yaml's keys
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TowerData {
     pub rooms: usize,
@@ -104,6 +147,9 @@ pub struct TowerData {
     pub flux: String,
     /// How far around its Cursed Skulls a wave's mobs stand ([`crate::skulls`]).
     pub wave_reach: i32,
+    /// By difficulty, the percents a member's damage gains when their class is alone in the run,
+    /// then when it is one of two, and on ([`Pads::class_bonus`]).
+    pub class_bonus: [Vec<u8>; 3],
     pub lobby: Rooted,
     /// The lobby's floor portals, by difficulty.
     pub portals: [String; 3],
@@ -115,7 +161,19 @@ pub struct TowerData {
     pub kits: Vec<String>,
     pub floor_types: Vec<FloorType>,
     pub dream_monster: String,
+    pub vault: Vault,
+    /// By difficulty, the key its vault takes beside its prefab's, and its sign's two keys.
+    pub keys: [String; 3],
+    pub signs: [[String; 2]; 3],
+    /// How a run's elites drop its key's fragments ([`TowerData::drops`]).
+    pub fragments: Fragments,
+    pub molds: Molds,
     pub floors: Vec<Floor>,
+    /// What each player in a room gets at the death of a mob of a wave of its mini bosses or its
+    /// Dream Monster ([`crate::skulls`]), rolled at the run's difficulty: the install's fragments
+    /// ([`TowerData::with_recipes`]), none before.
+    #[serde(skip)]
+    pub drops: Vec<Roll>,
 }
 
 const TOWER_YAML: &str = include_str!("../../../data/shadow_tower.yaml");
@@ -155,8 +213,42 @@ impl TowerData {
         Ok(data)
     }
 
-    /// Every prefab it names: the mobs, the Titans, the vaults' items, the souls, the flux, the
-    /// portals and those left out.
+    /// By difficulty, the recipe of `recipes` that makes its key ([`TowerData::keys`]), the first
+    /// by id whose results hold it (FACT: `recipe_item_shadowkey`, `_hard` and `_ultra`); `None`
+    /// where none does.
+    #[must_use]
+    pub fn key_recipes<'a>(&self, recipes: &'a RecipeBook) -> [Option<&'a Recipe>; 3] {
+        self.keys.each_ref().map(|key| {
+            let makes = |recipe: &&Recipe| {
+                let mut made = recipe.results.iter();
+                made.any(|made| made.prefab.eq_ignore_ascii_case(key))
+            };
+            recipes.iter().find(makes)
+        })
+    }
+
+    /// This data with its [`TowerData::drops`]: at each difficulty, `fragments`' counts of each
+    /// ingredient of its key's recipe of `recipes` ([`TowerData::key_recipes`]), at its chance.
+    #[must_use]
+    pub fn with_recipes(mut self, recipes: &RecipeBook) -> Self {
+        let Fragments { chance, counts } = self.fragments;
+        let made = self.key_recipes(recipes).into_iter().enumerate();
+        let drops = made.filter_map(|(difficulty, recipe)| {
+            let items = recipe?.inputs.iter();
+            let items = items.map(|input| (input.prefab.clone(), counts));
+            Some(Roll {
+                difficulty: Some(difficulty),
+                chance,
+                gear: Vec::new(),
+                items: items.collect(),
+            })
+        });
+        self.drops = drops.collect();
+        self
+    }
+
+    /// Every prefab it names: the mobs, the Titans, the vaults' items and keys, the souls, the
+    /// flux, the portals, the molds and those left out.
     pub fn prefabs(&self) -> impl Iterator<Item = &str> {
         let mobs = self
             .floor_types
@@ -169,8 +261,10 @@ impl TowerData {
         });
         mobs.chain(floors)
             .chain([&self.dream_monster, &self.flux])
+            .chain(&self.keys)
             .chain(&self.portals)
             .chain([&self.next.closed, &self.next.open])
+            .chain(&self.molds.prefabs)
             .chain(&self.left_out)
             .map(String::as_str)
     }
@@ -295,7 +389,8 @@ impl Tower {
         let kinds = plan.rooms.iter().map(|room| room.floor_type).collect();
         let rooms = plan.rooms.into_iter().map(|room| (room.kit, room.layout));
         let pads = Pads::new(rooms, self.source.as_ref())?;
-        Ok(pads.with_runs(level, kinds, &self.data))
+        let pads = pads.with_runs(level, kinds, &self.data);
+        Ok(pads.of_floor(floor, difficulty, &self.data))
     }
 
     /// Its data.
@@ -412,4 +507,49 @@ fn drawn_layout(kit: &Kit, draw: &mut impl FnMut() -> u64, quests: usize) -> Opt
         };
         (count(Spot::Quest) >= quests && count(Spot::Boss) == 1).then_some(layout)
     })
+}
+
+/// The reset kind of a week (FACT, `FUN_140758d60`: 2, weekly; [`crate::crafting::next_reset`]).
+const WEEKLY: i64 = 2;
+
+/// When the tower's week that holds `now` ends, Unix milliseconds: at crafting's weekly reset,
+/// Monday 11:00 UTC (OBSERVED for crafting; the tower's own is UNKNOWN).
+#[must_use]
+pub fn week_end(now: i64) -> i64 {
+    crate::crafting::next_reset(WEEKLY, now).unwrap_or_default()
+}
+
+/// The floors a player cleared (step T9; WIKI, the Pinata God's page: a floor opens once the one
+/// below was cleared "in the current week on an equal or greater difficulty"): by floor, from 1,
+/// and difficulty, when the week of its last clear ends ([`week_end`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clears(BTreeMap<usize, [i64; 3]>);
+
+impl Clears {
+    /// Floor `floor` cleared at `difficulty` at `now`.
+    pub fn record(&mut self, floor: usize, difficulty: Difficulty, now: i64) {
+        self.0.entry(floor).or_default()[difficulty as usize] = week_end(now);
+    }
+
+    /// Whether floor `floor` was cleared in the week of `now` at `difficulty` or higher.
+    #[must_use]
+    pub fn cleared(&self, floor: usize, difficulty: Difficulty, now: i64) -> bool {
+        let weeks = self.0.get(&floor).copied().unwrap_or_default();
+        weeks[difficulty as usize..].iter().any(|&week| week > now)
+    }
+
+    /// Whether floor `floor` opens at `difficulty` at `now`: floor 1 always, another once the one
+    /// below was cleared this week at `difficulty` or higher.
+    #[must_use]
+    pub fn opens(&self, floor: usize, difficulty: Difficulty, now: i64) -> bool {
+        floor <= 1 || self.cleared(floor - 1, difficulty, now)
+    }
+
+    /// The lowest of floors 1 to `floors` not cleared this week at `difficulty` or higher (the
+    /// owner's Q2), else floor 1 (ours).
+    #[must_use]
+    pub fn lowest(&self, floors: usize, difficulty: Difficulty, now: i64) -> usize {
+        let uncleared = (1..=floors).find(|&floor| !self.cleared(floor, difficulty, now));
+        uncleared.unwrap_or(1)
+    }
 }

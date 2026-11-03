@@ -41,7 +41,8 @@ pub use abilities::{
     INLINE_EFFECT_CLASSES, ITEM_COMPONENTS, ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE,
     Launcher, MINION_KINDS, Melee, NAMED_MODIFIERS_COMPONENT, NEVER_HOLDING, NamedModifier,
     PASSIVE, REQUIREMENTS_COMPONENT, RUN, RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE,
-    SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, Thrower, UseKind,
+    SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse,
+    UseKind,
 };
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
@@ -58,29 +59,31 @@ pub use catalog::{
 pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
-pub use converter::{BLOCK_CONVERTER, BlockConverter};
+pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockTransformer};
 pub use effects::Returner;
 pub use effects::{
     ANIMATION_COMPONENT, APPLY_EFFECTS_COMPONENT, AREA_CAP_COMPONENT, AT_SPAWN_COMPONENT, Applies,
     ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, BRAIN_USE_COMPONENT, Behaviour,
     BodyCapsule, Condition, DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, EFFECT_COMPONENTS, Effect,
     EffectBase, EffectDetail, Explosion, FINDER_COMPONENT, Finder, GRAPH_MODE, GrowthScale,
-    HEAL_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept, InterceptEntry, MAX_SEQUENCES,
-    MODEL_COMPONENT, Model, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULSE_COMPONENT, Periodic,
-    PlayAnimation, Prefab, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity, Reach,
-    Requirements, RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT, SHIELD_EFFECT_COMPONENT,
+    HEAL_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept, InterceptEntry, MODEL_COMPONENT,
+    Model, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULSE_COMPONENT, Periodic, PlayAnimation,
+    Prefab, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity, Reach, Requirements,
+    RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT, SHIELD_EFFECT_COMPONENT,
     SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT, STAT_EFFECT_COMPONENT,
     STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner, StatEffect, Stun,
     Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT, TRANSFORM_COMPONENT,
     TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
+pub use effects::{BONE, BrainShape, NPC_ZONE};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
     PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect, SLOT_HIDE_COMPONENT,
     SlotHide,
 };
+pub use effects::{PhaseRule, PhaseWay};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, item_rarity, item_type, profession,
     recipe_item_type, repeat_increase_type, slot_type,
@@ -92,7 +95,9 @@ pub use items::{
     ANCHOR_TYPES, PLACEABLE_PREFABS, PLACEMENT_COMPONENT, PlaceableItem, PlaceableItems,
     PlacementMaterial, load_placeable_items, placement, placement_material,
 };
-pub use keys::{Clip, CreatureKeys, KeyTimes, ShotKeys};
+pub use keys::{
+    CHANNEL, Clip, CreatureKeys, INTERRUPTIBLE, KeyTimes, MOVE_STATE, MOVESPEED, ROTATE, ShotKeys,
+};
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use look::{
     ClassLook, EffectMappings, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR, SecondarySkin, Skin,

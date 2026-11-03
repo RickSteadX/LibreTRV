@@ -305,16 +305,6 @@ impl Worlds<'_> {
         if taken {
             return Err(StoreError::WorldNameTaken(world.name.clone()));
         }
-        if let Some(tier) = world.tier {
-            let tier_taken: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM worlds WHERE tier = ?1)",
-                [tier],
-                |row| row.get(0),
-            )?;
-            if tier_taken {
-                return Err(StoreError::TierTaken(tier));
-            }
-        }
         tx.execute(
             "INSERT INTO worlds (name, kind, seed, profile_id, created_at, tier, recipe) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -365,13 +355,16 @@ impl Worlds<'_> {
         get_world(&self.store.conn, id)
     }
 
-    /// The adventure world of `tier`, if one was made ([`World::tier`]).
+    /// The newest adventure world of `tier`, if one was made ([`World::tier`]). A tier holds
+    /// more than one while an expired world keeps its players (troved's `world.lifetime`).
     pub fn by_tier(&self, tier: u8) -> Result<Option<World>> {
         Ok(self
             .store
             .conn
             .query_row(
-                &format!("SELECT {WORLD_COLUMNS} FROM worlds WHERE tier = ?1"),
+                &format!(
+                    "SELECT {WORLD_COLUMNS} FROM worlds WHERE tier = ?1 ORDER BY id DESC LIMIT 1"
+                ),
                 [tier],
                 world_from_row,
             )
@@ -499,15 +492,19 @@ impl Worlds<'_> {
         Ok(WorldReset { chunks, objects })
     }
 
-    /// Deletes the run's world `world` ([`WorldKind::Run`]) and every row of its own: its edits,
-    /// placed objects and what they hold, protected areas, placed dungeons and killed residents.
-    /// Audited as `world.delete`. A world of any other kind is refused: only a run's goes.
+    /// Deletes `world`, a run's world, or a hub or an adventure world that has expired (troved's
+    /// `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
+    /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
+    /// Shadow Tower's lobby and a cornerstone world are refused: they never go.
     pub fn delete(&mut self, actor: Actor, world: WorldId) -> Result<()> {
         let tx = self.store.conn.transaction()?;
         let row = load_world(&tx, world)?;
-        if row.kind != WorldKind::Run {
+        if !matches!(
+            row.kind,
+            WorldKind::Run | WorldKind::Hub | WorldKind::Adventure
+        ) {
             return Err(StoreError::InvalidInput(format!(
-                "world {world} is a {} world; only a run's world is deleted",
+                "world {world} is a {} world, which is never deleted",
                 row.kind
             )));
         }
@@ -526,7 +523,7 @@ impl Worlds<'_> {
             tx.execute(&format!("DELETE FROM {table} WHERE world_id = ?1"), [world])?;
         }
         tx.execute("DELETE FROM worlds WHERE id = ?1", [world])?;
-        let note = format!("run {:?}", row.name);
+        let note = format!("{} {:?}", row.kind, row.name);
         audit::append(
             &tx,
             actor,

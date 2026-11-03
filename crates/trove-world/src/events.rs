@@ -16,7 +16,9 @@
 //! | a move or the tick: a spike a player touches ([`crate::traps`]) | [`WorldEvent::PlayerHurt`] of [`crate::HitKind::Trap`] | every player present |
 //! | the tick: the vanishing blocks due since a player first touched them ([`crate::traps`]) | one [`WorldEvent::BlocksChanged`] for all of them | every player present |
 //! | the tick: a dungeon's clear switches its traps off and opens its gates, or the end of a part's quests opens that part's ([`crate::traps`]) | one [`WorldEvent::BlocksChanged`] for all of them | every player present |
+//! | the tick: a run's last room cleared ([`crate::pads::Pads::of_floor`]) | [`WorldEvent::FloorCleared`], after the clear's props and traps | every player present |
 //! | the tick, after the mobs': a woken dungeon's turret shoots, or its falling trap warns or drops ([`crate::traps`]) | the trap's [`WorldEvent::BlocksChanged`] when its cell changes, its shot's or bomb's [`WorldEvent::AbilityEntitySpawned`], then what its first sweep tells (below) | every player present |
+//! | the tick, after the entities: the block converters ([`crate::converters`]) | one [`WorldEvent::BlocksChanged`] for the cells due back, then one per act, then a spike a player now stands on (the touch row) | every player present |
 //! | class switch | [`WorldEvent::ClassChanged`] | every other player |
 //! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
 //! | a hit of the block tool on blocks ([`crate::Registry::hit_blocks`]) or on placed objects ([`crate::Registry::hit_objects`]) | [`WorldEvent::BlockDamaged`] per block or object hit, player by player | every player present, the hitter included |
@@ -30,9 +32,10 @@
 //! | admin stamp, taking it back | [`WorldEvent::BlocksChanged`] | every player present, the admin included |
 //! | object placed (by a player, an admin, a stamp) | [`WorldEvent::ObjectPlaced`] | every player present that holds its map column ([`crate::Instance::has_column`]), the one who acted included (its client does not spawn the object itself) |
 //! | object removed (by a player, an admin, an admin reset) | [`WorldEvent::ObjectRemoved`] | every player present |
-//! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob | every player present, the spawner included |
+//! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob, then what its own effects did at its birth and [`WorldEvent::MobHealth`] where its health is not its spawn's | every player present, the spawner included |
+//! | a `WorldHealth` mob born or removed: after the births of a spawn, the removals of a despawn, and last at the tick | [`WorldEvent::WorldHealthMobs`] | every player present |
 //! | mobs activated ([`crate::Registry::activate_mobs`]) | [`WorldEvent::MobActivated`] per mob | the players told of their births who are still present |
-//! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`], a fighting shooter's [`WorldEvent::MobPace`] and [`WorldEvent::MobCast`], and [`WorldEvent::MobHealth`] where it moved, is not idle, has its slows on or is hurt | that player |
+//! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`], a fighting shooter's [`WorldEvent::MobPace`] and [`WorldEvent::MobCast`], and [`WorldEvent::MobHealth`] where it moved, is not idle, has its slows on or its health is not its spawn's; last [`WorldEvent::WorldHealthMobs`] when it lists any | that player |
 //! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::AbilityEntityGone`] per entity they cast, then [`WorldEvent::MobRemoved`] per mob | the players told of the entity's birth who are still present; every player present |
 //! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit | every player present, the attacker included |
 //! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) in mob order, then per bullet they shoot [`WorldEvent::BulletFired`] and what its first sweep tells (the row "a shot fired"), [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
@@ -56,6 +59,7 @@
 //! | a 0x1D4's drop ([`crate::effects`]), then its cubes' pick-up by the server (the tick), each with its item's effects | [`WorldEvent::LootSpawned`] per cube per player near, then [`WorldEvent::LootPickedUp`] and [`WorldEvent::LootGone`] | every player present |
 //! | a 0x156 on a player begins or ends ([`crate::effects`]) | [`WorldEvent::PlayerResized`] | every player present |
 //! | a player's collected loot, tuning.yaml's `loot.notice_after_ms` after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
+//! | a vault's opening shown, through or ended ([`crate::locks`], the tick) | [`WorldEvent::LockChanged`]; through, [`WorldEvent::LootItemSpawned`], then the key's [`WorldEvent::InventoryChanged`] and the loot as for loot given, then [`WorldEvent::VaultOpened`] | every player present; the change and the last to the opener |
 //! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
 //! | a player's inventory request | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
 //! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
@@ -352,6 +356,40 @@ pub enum WorldEvent {
         /// A Cursed Skulls totem's quest ([`WorldEvent::QuestShown`]), which the client looks up
         /// at the Loot key or a hit; `None` for another prop.
         quest: Option<EntityId>,
+        /// A vault's lock ([`crate::locks`]); `None` for another prop.
+        lock: Option<crate::locks::Lock>,
+    },
+    /// A vault's lock changed ([`crate::locks`]): a member is shown opening it, through, or no
+    /// longer opening it.
+    LockChanged {
+        /// The vault.
+        vault: EntityId,
+        /// Its lock now.
+        lock: crate::locks::Lock,
+    },
+    /// A vault's loot item came into being for the member who opened it ([`crate::locks`]), its
+    /// tags' loot dropped beside it.
+    LootItemSpawned {
+        /// Its entity id.
+        entity: EntityId,
+        /// Its prefab.
+        prefab: String,
+        /// The member's entity, its owner.
+        owner: EntityId,
+        /// Where it stands.
+        position: [f32; 3],
+    },
+    /// The recipient is through a floor's vault ([`crate::locks`]): the host gives it the floor's
+    /// souls there on its first opening of the week ([`crate::locks::Souls`]).
+    VaultOpened {
+        /// The floor, from 1.
+        floor: usize,
+        /// Its difficulty.
+        difficulty: crate::tower::Difficulty,
+        /// The souls.
+        souls: Vec<crate::loot::ItemStack>,
+        /// Where the vault stands.
+        at: [f32; 3],
     },
     /// A Cursed Skulls totem's quest is there for the recipient, not started ([`crate::skulls`]):
     /// once its totem may start, or for a player who comes later. Without it the client refuses
@@ -364,8 +402,8 @@ pub enum WorldEvent {
         /// Its waves' mobs' prefabs.
         waves: Vec<Vec<String>>,
     },
-    /// A totem's quest changed ([`crate::skulls`]): a wave of it began, a wipe armed it again, or
-    /// it ended.
+    /// A totem's quest changed ([`crate::skulls`]): a wave of it began, mobs of it died, a wipe
+    /// armed it again, or it ended.
     QuestChanged {
         /// The quest.
         quest: EntityId,
@@ -390,6 +428,14 @@ pub enum WorldEvent {
     /// map's dungeons go again with the cleared ones marked ([`crate::dungeon_runs`];
     /// [`crate::Instance::dungeon_cleared`]).
     DungeonsCleared,
+    /// A run's last room, its floor's Pinnacle, was cleared ([`crate::dungeon_runs`]): its floor
+    /// is cleared at its difficulty for the recipient ([`crate::tower::Clears`]).
+    FloorCleared {
+        /// The floor, from 1.
+        floor: usize,
+        /// Its difficulty.
+        difficulty: crate::tower::Difficulty,
+    },
     /// A dungeon's prop or a totem's quest went away.
     PropRemoved {
         /// Its entity id.
@@ -558,6 +604,14 @@ pub enum WorldEvent {
         /// Where it was.
         position: [f32; 3],
     },
+    /// The world's mobs whose prefabs are `WorldHealth`
+    /// ([`trove_content::tables::Prefab::world_health`]) changed by a birth or a removal, or a
+    /// player who comes is shown them: the world health bar's list (0x2CE f0), which only the
+    /// server writes (FACT `FUN_1407c99a0`, `FUN_1407c9d60`).
+    WorldHealthMobs {
+        /// Those mobs, in spawn order, the dead ones not yet gone among them.
+        mobs: Vec<EntityId>,
+    },
     /// A player was hurt: by a mob's swing ([`HitKind::Mob`]), a trap ([`HitKind::Trap`]) or, in
     /// a PvP world, by another player.
     PlayerHurt {
@@ -580,6 +634,8 @@ pub enum WorldEvent {
         /// How its `DamageReceived` names it: a swing's, a bullet's, or an effect's with
         /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
         form: crate::combat::HitForm,
+        /// The velocity a mob's hit pushes it with ([`crate::combat::knockback`]), when it does.
+        push: Option<[f32; 3]>,
     },
     /// A hurt player's health came back by tuning.yaml's `combat.regen_share` of its maximum.
     HealthRegenerated {
@@ -676,7 +732,7 @@ pub enum WorldEvent {
         /// The power of what hit it: the block tool's, an attack's or a trampling mount's
         /// (OBSERVED, `MAPDATA_BLOCK_DAMAGE` field 4; the client never reads it, FACT).
         power: u32,
-        /// The player entity that hit it.
+        /// The player entity that hit it, or a mob for its own use.
         hitter: EntityId,
     },
     /// A projectile's block contact or an explosion's block pass wore the block at `pos` out

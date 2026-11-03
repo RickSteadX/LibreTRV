@@ -40,7 +40,7 @@ fn a_player_crossing_spikes_is_hurt_once_then_once_a_second_while_it_stands_on_t
     let mut t = harness();
     let world = t
         .registry
-        .tier_world(&mut t.store, ZoneLevel::NOVICE)
+        .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
         .unwrap();
     let alice = PlayerSeed::new(t.account("Alice"));
     t.registry

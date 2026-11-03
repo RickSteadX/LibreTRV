@@ -210,6 +210,11 @@ pub(crate) enum PuppetAction {
     Spawn { mob: String, count: usize },
     /// Remove the spawned mobs of its world, as `!despawn`.
     Despawn,
+    /// Bring floor `floor`'s Titan beside it, as an admin's `!titan <floor> <difficulty>`.
+    Titan {
+        floor: u8,
+        difficulty: trove_admin::TowerDifficulty,
+    },
     /// Say a chat line to the real players it is shown to, on their say channel or, with
     /// `world`, their world channel. The text is never logged.
     Say { text: String, world: bool },
@@ -313,6 +318,7 @@ impl fmt::Display for PuppetAction {
             Self::Follow { .. } => "follow",
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
+            Self::Titan { .. } => "titan",
             Self::Say { .. } => "say",
             Self::Jump => "jump",
             Self::Emote { .. } => "emote",
@@ -1142,6 +1148,7 @@ impl Routing {
             home: None,
             now,
             objects,
+            keys: &[],
             engine: &self.engine,
             component: None,
         };
@@ -1523,6 +1530,12 @@ impl Puppet {
             PuppetAction::Despawn => {
                 return Ok(Some(
                     chat::run_line(&self.shared, self.account, "!despawn").await,
+                ));
+            }
+            PuppetAction::Titan { floor, difficulty } => {
+                let line = format!("!titan {floor} {difficulty}");
+                return Ok(Some(
+                    chat::run_line(&self.shared, self.account, &line).await,
                 ));
             }
             PuppetAction::Say { text, world } => return self.say(&text, world).await.map(Some),

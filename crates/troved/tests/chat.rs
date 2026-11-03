@@ -64,11 +64,11 @@ fn mob_named(name: &str) -> &'static Mob {
 }
 
 /// A birth of `mob` read through trove-entity's reader: the eight components of the captured
-/// births in their order, the position, the mob's attack built from its prefab with the id after
-/// the mob's, the home block under the mob, a yaw, the hub's tag and the mob's health
+/// births in their order, the position, the ability `slot` in slot 0 with the id after the
+/// mob's, the home block under the mob, a yaw, the hub's tag and the mob's health
 /// (docs/refactor.md step 4.2); after the eight, for a mob whose prefab is of another team than
 /// the mobs', 0x0C with the mobs' team alone (docs/abilities-plan.md step 6a).
-fn check_birth(birth: &Birth, mob: &Mob) {
+fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
     let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
     let components: Vec<u64> = view.wires().collect();
     if let Some(team) = view.component(wires::TEAM) {
@@ -90,27 +90,29 @@ fn check_birth(birth: &Birth, mob: &Mob) {
         .and_then(|c| c.patch(0, 0))
         .expect("a delta of the slots");
     assert_eq!(slots.count, 16);
-    // Slot 0 its attack; a mob of several ability sequences has its others after it
-    // (trove_world::BossMove).
-    let Some((0, Change::Update(Val::Obj(slot)))) = slots.entries.first() else {
+    // Slot 0 first; a mob of several abilities in its sequences has its others after it.
+    let Some((0, Change::Update(Val::Obj(first)))) = slots.entries.first() else {
         panic!("slot 0 first: {:?}", slots.entries);
     };
     let ability = i64::try_from(birth.entity + 1).unwrap();
-    let Some(Val::Prefab { path, id, .. }) = slot.get(0, 0) else {
-        panic!("an ability built from its prefab: {slot:?}");
+    let Some(Val::Prefab { path, id, .. }) = first.get(0, 0) else {
+        panic!("an ability built from its prefab: {first:?}");
     };
-    assert_eq!((path.as_str(), *id), (mob.ability.as_str(), ability));
+    assert_eq!((path.as_str(), *id), (slot, ability));
     let home: Vec<i64> = birth.position.iter().map(|v| v.floor() as i64).collect();
     assert_eq!(get(wires::AI, 15), Some(Val::Ints(home)));
     assert!(matches!(get(wires::AI, 26), Some(Val::F32(_))));
-    assert_eq!(
-        get(wires::TAGS, 1),
-        Some(Val::List(vec![Val::Str(HUB_TAG.to_owned())]))
-    );
-    assert_eq!(
-        get(wires::HEALTH, 22),
-        Some(Val::F64(f64::from(mob.health)))
-    );
+    // A Titan is born as `!titan` bears it, its floor set's world tags after the hub's and a
+    // boss's health (its own tests pin both).
+    let floors = &trove_world::tower::TowerData::builtin().floors;
+    let titan = floors.iter().any(|floor| floor.titan == mob.prefab);
+    let hub = Val::Str(HUB_TAG.to_owned());
+    let shown = |tags: &[Val]| tags.first() == Some(&hub) && (titan || tags.len() == 1);
+    let tags = get(wires::TAGS, 1);
+    let born = matches!(&tags, Some(Val::List(tags)) if shown(tags));
+    assert!(born, "{tags:?}");
+    let health = Some(Val::F64(f64::from(mob.health)));
+    assert!(titan || get(wires::HEALTH, 22) == health);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -144,9 +146,10 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     let help = command(&mut admin.as_conn, "!help").await;
     assert_eq!(
         help,
-        "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, !pvp [on|off], \
-         !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
-         !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], !drop <prefab> [count]. \
+        "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, \
+         !titan <floor> [normal|hard|ultra] [health %], !pvp [on|off], !protection [on|off], \
+         !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], !unstamp, \
+         !blueprints <prefix>, !pickup, !give <prefab> [count], !drop <prefab> [count]. \
          !spawn takes fae, \
          spider, tortoise, tortoise_small, hoppet, howlug, trex, firefly, boss_highlands, \
          boss_peaceful, boss_undead, boss_fae, boss_frontier, boss_tundra, boss_candy, \
@@ -157,7 +160,8 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
          shadow_boot, shadow_crab, shadow_king_crab, shadowshroom_knight, shadowshroom_wizard, \
          shadowshroom_rogue, shadow_spectre, stingshot, shocksting, shadow_bat, shadow_knight, \
          shredclaw_shadow, shadowshroom_king, shadowshroom_queen, shadow_slugger, \
-         shadow_skyscourge, dream_monster."
+         shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, pinata_god, \
+         shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -177,7 +181,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     );
     let births = expect_births(&mut watcher.world, 2).await;
     for birth in &births {
-        check_birth(birth, mob_named("fae"));
+        check_birth(birth, mob_named("fae"), &mob_named("fae").ability);
     }
     assert_eq!(expect_births(&mut admin.world, 2).await, births);
     let fae: Vec<(u64, String, [f32; 3])> = births
@@ -203,7 +207,11 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         "Spawned 1 tortoise beside you, shown to 2 player(s) here."
     );
     let born = expect_births(&mut watcher.world, 1).await;
-    check_birth(&born[0], mob_named("tortoise"));
+    check_birth(
+        &born[0],
+        mob_named("tortoise"),
+        &mob_named("tortoise").ability,
+    );
     let tortoise: Vec<(u64, String, [f32; 3])> = born
         .into_iter()
         .map(|birth| (birth.entity, birth.asset_path, birth.position))
@@ -259,7 +267,8 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              shadow_boot, shadow_crab, shadow_king_crab, shadowshroom_knight, \
              shadowshroom_wizard, shadowshroom_rogue, shadow_spectre, stingshot, shocksting, \
              shadow_bat, shadow_knight, shredclaw_shadow, shadowshroom_king, shadowshroom_queen, \
-             shadow_slugger, shadow_skyscourge, dream_monster.",
+             shadow_slugger, shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, \
+             pinata_god, shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot.",
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),
@@ -376,7 +385,14 @@ async fn anyone_elses_commands_change_nothing() {
 
     // The player is not in admin.chat_accounts: its `!` lines are chat like any other, heard by
     // the other player and echoed to it.
-    let lines = ["!spawn fae 5", "!help", "!where", "!despawn", "!fly"];
+    let lines = [
+        "!spawn fae 5",
+        "!titan 1",
+        "!help",
+        "!where",
+        "!despawn",
+        "!fly",
+    ];
     for line in lines {
         player.as_conn.send(&chat_line(line)).await;
     }
@@ -527,20 +543,24 @@ async fn players_hear_each_others_lines_by_channel() {
     }
 }
 
-/// The install's prefabs, once: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test
-/// chat the_installs_mobs_are_born_well_formed -- --nocapture`. Every `!spawn` name is born from
-/// its prefab and its messages checked for form; only counts and sizes are printed. Without the
-/// variable it does nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_installs_mobs_are_born_well_formed() {
+/// The admin's commands with the content and mob catalog of the install `TROVE_INSTALL` names;
+/// `None`, said, without one.
+async fn install_harness() -> Option<(Harness, Arc<MobCatalog>)> {
+    install_harness_in(None).await
+}
+
+/// [`install_harness`] serving the hub entry `entry`, else the synthetic one.
+async fn install_harness_in(
+    entry: Option<Arc<troved::HubEntry>>,
+) -> Option<(Harness, Arc<MobCatalog>)> {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
         eprintln!("TROVE_INSTALL is not set; skipped");
-        return;
+        return None;
     };
     let root = std::path::PathBuf::from(root);
     if !root.join("manifest.txt").is_file() {
         eprintln!("no Trove install at {}: skipped", root.display());
-        return;
+        return None;
     }
     let content = troved::world::tables::from_install(&root).expect("the install's content loads");
     let mobs = Arc::new(MobCatalog::of(&content.prefabs, &content.data));
@@ -549,11 +569,236 @@ async fn the_installs_mobs_are_born_well_formed() {
     }
     let harness = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
-        mobs: Some(mobs),
+        mobs: Some(Arc::clone(&mobs)),
         world_content: Some(content),
+        content: entry,
         ..Options::default()
     })
     .await;
+    Some((harness, mobs))
+}
+
+/// The ability path of each slot a birth's 0x16 delta writes, by slot.
+fn slot_paths(birth: &Birth) -> Vec<(u64, String)> {
+    let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
+    let slots = view
+        .component(wires::ABILITY_SLOTS)
+        .and_then(|c| c.patch(0, 0));
+    let entries = slots.expect("a delta of the slots").entries;
+    let path = |change: &Change| match change {
+        Change::Update(Val::Obj(slot)) => match slot.get(0, 0) {
+            Some(Val::Prefab { path, .. }) => path.clone(),
+            other => panic!("an ability built from its prefab: {other:?}"),
+        },
+        other => panic!("a slot: {other:?}"),
+    };
+    entries
+        .iter()
+        .map(|(at, change)| (*at, path(change)))
+        .collect()
+}
+
+/// Install-gated (`TROVE_INSTALL`), names and counts only: `!titan 1 hard` brings the Spike
+/// Walker beside the admin as a boss of floor 1's Hard level, its brain's seven abilities in its
+/// slots in the order they first appear, its floor set's world tag among its tags, its own name
+/// (no 0x56 f4) and floor 1's speed; a roster boss's slot 0 holds its first sequence's ability
+/// (Shadow Titans step W1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
+    use trove_world::mobs::{MobRank, TierStats};
+    let Some((harness, _)) = install_harness().await else {
+        return;
+    };
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    // A roster boss whose first sequence is not the basic attack: that sequence's slam in slot 0.
+    command(&mut admin.as_conn, "!spawn boss_radiant").await;
+    let radiant = expect_births(&mut admin.world, 1).await.remove(0);
+    assert_eq!(
+        slot_paths(&radiant)[0],
+        (0, "abilities/npc/slam".to_owned())
+    );
+    expect_activations(&mut admin.world, 1).await;
+    assert_eq!(
+        command(&mut admin.as_conn, "!titan 1 hard").await,
+        "Spawned floor 1's hard Titan beside you, shown to 1 player(s) here."
+    );
+    let titan = expect_births(&mut admin.world, 1).await.remove(0);
+    assert_eq!(titan.asset_path, "npc/shadowtitan/spikewalker");
+    assert_eq!(
+        expect_activations(&mut admin.world, 1).await,
+        [titan.entity]
+    );
+    let abilities = [
+        "spikestamp",
+        "melee_left",
+        "melee_right",
+        "spawn_spikebots",
+        "porcupine",
+        "porcupine_noendanim",
+        "porcupine_charge",
+    ];
+    let expected: Vec<(u64, String)> = (0..)
+        .zip(abilities)
+        .map(|(slot, name)| {
+            (
+                slot,
+                format!("abilities/npc/shadowtitan/spikewalker_{name}"),
+            )
+        })
+        .collect();
+    assert_eq!(slot_paths(&titan), expected);
+    let view = UpdateView::parse(&titan.overrides).unwrap();
+    let get = |wire, num| view.component(wire).and_then(|c| c.get(0, num));
+    let Some(Val::List(tags)) = get(wires::TAGS, 1) else {
+        panic!("its added tags");
+    };
+    assert!(
+        tags.contains(&Val::Str("shadowTower6".to_owned())),
+        "{tags:?}"
+    );
+    assert_eq!(get(wires::AI, 4), None, "the prefab's name stands");
+    let boss = TierStats::of(Data::builtin(), 9, MobRank::Boss);
+    assert_eq!(get(wires::HEALTH, 22), Some(Val::F64(boss.max_health)));
+    let stats = view
+        .component(wires::STATS)
+        .and_then(|c| c.patch(0, 0))
+        .unwrap();
+    let speed = stats.entries.iter().find(|(stat, _)| *stat == 8);
+    assert_eq!(speed, Some(&(8, Change::Update(Val::F32(27.0)))));
+}
+
+/// The ids of the next update of the entity `service` (another message comes first only when
+/// `skip`): its 0x2CE f0, the world health bar's list.
+async fn health_bar_list(conn: &mut Client, service: u64, skip: bool) -> Vec<i64> {
+    loop {
+        let message = conn.next().await;
+        let to = message.field(0).and_then(|field| field.value.as_int());
+        if message.type_id != wire::WorldEntityUpdate::TYPE_ID || to != Some(service.into()) {
+            assert!(skip, "0x{:08X} before the list", message.type_id);
+            continue;
+        }
+        let run = message.field(1).and_then(|f| f.value.as_bytes()).unwrap();
+        let view = UpdateView::parse(run).unwrap();
+        let Some(Val::List(ids)) = view.component(0x2CE).and_then(|c| c.get(0, 0)) else {
+            panic!("the whole list");
+        };
+        let id = |id: &Val| match id {
+            Val::I64(id) => *id,
+            other => panic!("{other:?}"),
+        };
+        return ids.iter().map(id).collect();
+    }
+}
+
+/// Install-gated (`TROVE_INSTALL`), ids only, in a made-up hub entry whose service entity holds
+/// 0x2CE: a Titan's birth sends that entity its id in 0x2CE f0, a player who enters later gets
+/// the list, its removal takes the id out, and a roster boss adds nothing (Shadow Titans step W4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
+    const SERVICE: u64 = 3;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry.jsonl");
+    let body = trove_entity::EntityBuilder::new(0x36, SERVICE.cast_signed())
+        .push_default(0x2CE)
+        .unwrap()
+        .assemble();
+    let service = trove_codec::RawMessage {
+        type_id: wire::WorldServiceState::TYPE_ID,
+        fields: vec![
+            trove_codec::RawField::uint(0, SERVICE),
+            trove_codec::RawField::bytes(1, body),
+            trove_codec::RawField::text(2, "worldhealthservice"),
+        ],
+    };
+    support::columns::write_shared_entry_services(&path, &[(48, 48)], 40, &[service]);
+    let entry = Some(support::entry::built(&path));
+    let Some((harness, _)) = install_harness_in(entry).await else {
+        return;
+    };
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    harness.allow_and_skip(LATER, "Later").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    // The entry's service after the own entity; then a roster boss, which adds nothing.
+    admin.world.expect(wire::WorldServiceState::TYPE_ID).await;
+    command(&mut admin.as_conn, "!spawn boss_radiant").await;
+    expect_births(&mut admin.world, 1).await;
+    expect_activations(&mut admin.world, 1).await;
+    command(&mut admin.as_conn, "!titan 1").await;
+    let titan = expect_births(&mut admin.world, 1).await.remove(0).entity;
+    let titan = i64::try_from(titan).unwrap();
+    assert_eq!(
+        health_bar_list(&mut admin.world, SERVICE, false).await,
+        [titan]
+    );
+    let mut later = enter(&harness, LATER, EMAIL_C, 2).await;
+    assert_eq!(
+        health_bar_list(&mut later.world, SERVICE, true).await,
+        [titan]
+    );
+    command(&mut admin.as_conn, "!despawn").await;
+    for conn in [&mut admin.world, &mut later.world] {
+        assert!(
+            health_bar_list(conn, SERVICE, true).await.is_empty(),
+            "gone"
+        );
+    }
+}
+
+/// Install-gated (`TROVE_INSTALL`), shares of a Titan's health only (Shadow Titans step S3a): a
+/// Titan's own 0x140 goes on it at its birth. `!titan 5` brings a Dreadnought born with its tier's
+/// health and told 3 × that after its buff; `!titan 4 ultra` a Hydrakken told 3 ×, its buff asking
+/// for the Ultra floor set's tag; `!titan 4 hard` one left at its tier's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow() {
+    let Some((harness, _)) = install_harness().await else {
+        return;
+    };
+    harness.allow_and_skip(ADMIN, "Admin").await;
+    let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
+    for (line, times) in [
+        ("!titan 5", vec![3.0]),
+        ("!titan 4 ultra", vec![3.0]),
+        ("!titan 4 hard", vec![]),
+    ] {
+        command(&mut admin.as_conn, line).await;
+        let birth = expect_births(&mut admin.world, 1).await.remove(0);
+        let view = UpdateView::parse(&birth.overrides).unwrap();
+        let Some(Val::F64(tier)) = view.component(wires::HEALTH).and_then(|c| c.get(0, 22)) else {
+            panic!("its health at birth");
+        };
+        // Its health told up to its activation, read past the client's filter of mob updates.
+        let mut told = Vec::new();
+        loop {
+            let Some(Read::Message(message)) = admin.world.read(TIMEOUT).await else {
+                panic!("no activation");
+            };
+            if troved::reading::parse_object_activation(&message).is_some() {
+                break;
+            }
+            let health = troved::reading::parse_health_update(&message);
+            told.extend(health.map(|(_, health)| health / tier));
+        }
+        assert_eq!(told.len(), times.len(), "{line}");
+        assert!(
+            told.iter().zip(&times).all(|(a, b)| (a - b).abs() < 1e-6),
+            "{line}"
+        );
+        command(&mut admin.as_conn, "!despawn").await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        admin.world.drain().await;
+    }
+}
+
+/// The install's prefabs, once: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test
+/// chat the_installs_mobs_are_born_well_formed -- --nocapture`. Every `!spawn` name is born from
+/// its prefab and its messages checked for form; only counts and sizes are printed. Without the
+/// variable it does nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_installs_mobs_are_born_well_formed() {
+    let Some((harness, mobs)) = install_harness().await else {
+        return;
+    };
     harness.allow_and_skip(ADMIN, "Admin").await;
     harness.allow_and_skip(WATCHER, "Watcher").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
@@ -561,7 +806,7 @@ async fn the_installs_mobs_are_born_well_formed() {
     expect_arrival(&mut watcher.world).await;
     expect_arrival(&mut admin.world).await;
     let mut spawned = 0;
-    for (_, mob) in Data::builtin().roster() {
+    for (id, mob) in Data::builtin().roster() {
         let reply = command(&mut admin.as_conn, &format!("!spawn {} 2", mob.name)).await;
         if !reply.starts_with("Spawned") {
             eprintln!("{}: {reply}", mob.name);
@@ -572,7 +817,8 @@ async fn the_installs_mobs_are_born_well_formed() {
         let births = expect_births(&mut watcher.world, 2).await;
         for birth in &births {
             assert_eq!(birth.asset_path, mob.prefab);
-            check_birth(birth, mob);
+            let slot = mobs.slot_ability(id, 0);
+            check_birth(birth, mob, slot.as_deref().unwrap_or(&mob.ability));
         }
         let entities: Vec<u64> = births.iter().map(|birth| birth.entity).collect();
         assert_eq!(expect_activations(&mut watcher.world, 2).await, entities);

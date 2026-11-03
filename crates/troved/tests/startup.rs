@@ -922,7 +922,6 @@ listen:
   world: [127.0.0.1]
 world:
   port_base: {world_port}
-  port_count: 1
   public_world_address: 127.0.0.1
   entry_content: {entry}
   base_stats: {base_stats}
