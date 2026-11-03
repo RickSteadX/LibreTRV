@@ -474,15 +474,21 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
 /// not when one is, its two mini bosses. Alice, killed while they stand, may not respawn; once Bob too has left the
 /// room, that is a wipe: the mini bosses go, and she may, at the room's start. A strike at the
 /// totem starts it again from its first wave; once she has killed its mini bosses it goes. Then the
-/// second totem brings the Dream Monster, whose end takes it away and leaves the shadow chest.
+/// second totem brings the Dream Monster, whose end takes it away and leaves the shadow chest. Each
+/// totem names its quest, shown with the first and once that ends with the second, changed at each
+/// wave's start, a wipe and its end, and gone with its totem; Carol, who comes during the first
+/// wave, is shown both links, the first's quest and its wave.
 #[test]
 fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
-    use trove_world::RespawnRefusal;
+    use trove_world::skulls::Stage;
+    use trove_world::{PlayerSeed, RespawnRefusal};
 
     let (mut t, world) = run(pads(false));
     let (quest_at, boss_at) = (at(&t, world, 0, QUEST), at(&t, world, 0, BOSS));
     let (corner, start0) = (at(&t, world, 0, [8, 1, 0]), at(&t, world, 0, START));
     let elsewhere = at(&t, world, 1, START);
+    let cells = [QUEST, BOSS].map(|cell| block(&t, world, 0, cell).to_array());
+    let carol = PlayerSeed::new(t.account("Carol"));
     let Harness {
         store, registry, ..
     } = &mut t;
@@ -496,8 +502,43 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     let told = |events: &[Outgoing], what: fn(&WorldEvent) -> bool| {
         to(events, 1).iter().filter(|event| what(event)).count()
     };
+    // The totems' links that `events` tell `session` of.
+    let links = |events: &[Outgoing], session| {
+        let links = to(events, session).into_iter();
+        let links = links.filter_map(|event| match event {
+            WorldEvent::PropSpawned { quest, .. } => quest,
+            _ => None,
+        });
+        links.collect::<Vec<_>>()
+    };
+    let change = |quest, totem, stage| WorldEvent::QuestChanged {
+        quest,
+        totem,
+        stage,
+    };
     let start = Instant::now();
-    let woke = props(&registry.tick(start));
+    let woke = registry.tick(start);
+    let [first_quest, last_quest] = links(&woke, 1)[..] else {
+        panic!("two links");
+    };
+    // What `events` tell `session` of room 1's quests.
+    let quests = |events: &[Outgoing], session| {
+        let quests = to(events, session).into_iter().filter(|event| match event {
+            WorldEvent::QuestShown { quest, .. } | WorldEvent::QuestChanged { quest, .. } => {
+                [first_quest, last_quest].contains(quest)
+            }
+            _ => false,
+        });
+        quests.collect::<Vec<_>>()
+    };
+    let data = TowerData::builtin();
+    let shown = |quest, at, waves| WorldEvent::QuestShown { quest, at, waves };
+    let quest_waves = data.floor_types[0].waves().to_vec();
+    let first_shown = shown(first_quest, cells[0], quest_waves);
+    assert_eq!(quests(&woke, 1), std::slice::from_ref(&first_shown));
+    let woke = props(&woke);
+    let own = |quest| woke.iter().all(|&(entity, ..)| entity != quest);
+    assert!(own(first_quest) && own(last_quest), "quests of their own");
     let skulls = woke.iter().filter(|(_, prop, _)| *prop == Prop::Skulls);
     let skulls: Vec<_> = skulls.map(|&(entity, _, at)| (entity, at)).collect();
     let (quest, boss) = (skulls[0].0, skulls[1].0);
@@ -509,6 +550,13 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     let first = registry.use_skulls(SessionId(1), Some(quest), start);
     let first = first.unwrap();
     assert_eq!(born(&first), wave);
+    let running = change(first_quest, quest, Stage::Wave(0));
+    assert_eq!(quests(&first, 1), std::slice::from_ref(&running));
+    registry.join(store, world, SessionId(3), carol).unwrap();
+    let carols = registry.show_mobs(SessionId(3), start).unwrap();
+    assert_eq!(links(&carols, 3), [first_quest, last_quest]);
+    assert_eq!(quests(&carols, 3), [first_shown, running]);
+    registry.leave(store, SessionId(3)).unwrap();
     // A shot straight up from where one of them stands meets it alone: with it dead, the next look
     // brings no mini boss while the other five stand.
     let one = to(&first, 1).into_iter().find_map(|event| match event {
@@ -532,7 +580,10 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     registry.despawn_mobs(SessionId(1), now).unwrap();
     now += Duration::from_secs(1);
     let elites = mobs("shadow_knight", MobRank::Elite, 2);
-    assert_eq!(born(&registry.tick(now)), elites);
+    let next = registry.tick(now);
+    assert_eq!(born(&next), elites);
+    let second = change(first_quest, quest, Stage::Wave(1));
+    assert_eq!(quests(&next, 1), [second], "the quest's next wave");
 
     // In a corner, away from the mini bosses, Bob's hits in a PvP world kill Alice.
     stand_at(registry, 1, corner);
@@ -558,6 +609,8 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         matches!(event, WorldEvent::MobRemoved { .. })
     });
     assert_eq!(gone, 2, "the wipe takes the mini bosses away");
+    let armed_again = change(first_quest, quest, Stage::Waiting);
+    assert_eq!(quests(&wiped, 1), [armed_again]);
     let allowed = told(&wiped, |event| {
         matches!(event, WorldEvent::RespawnAllowed { .. })
     });
@@ -585,7 +638,11 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     let ended = told(&looked, |event| {
         matches!(event, WorldEvent::PropRemoved { .. })
     });
-    assert_eq!((born(&looked), ended), (Vec::new(), 1), "the totem goes");
+    let went = (born(&looked), ended);
+    assert_eq!(went, (Vec::new(), 2), "the totem goes, and its quest");
+    let dream = shown(last_quest, cells[1], vec![vec![data.dream_monster.clone()]]);
+    let ended = change(first_quest, quest, Stage::Ended);
+    assert_eq!(quests(&looked, 1), [ended, dream]);
 
     let last = registry.use_skulls(SessionId(1), None, now).unwrap();
     assert_eq!(born(&last), mobs("dream_monster", MobRank::Elite, 1));
@@ -597,6 +654,8 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         _ => None,
     });
     assert_eq!(gone, Some(boss));
+    let named = links(&cleared, 1);
+    assert_eq!(named, [], "the chest and portals name no quest");
     let chest = props(&cleared).into_iter().map(|(_, prop, at)| (prop, at));
     assert_eq!(
         chest.collect::<Vec<_>>()[0],

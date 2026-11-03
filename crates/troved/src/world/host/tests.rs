@@ -1193,6 +1193,56 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
     assert_eq!(noticed[0].0, [protocol::queued_text(41, &items)]);
 }
 
+/// Shadow Tower step T5: a room's chest goes out with its health and no quest, its Cursed Skulls
+/// totem naming its quest, the quest whole, and a change of it as its updates, each in one frame.
+/// Made-up ids and waves.
+#[test]
+fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
+    use trove_world::dungeon_runs::Prop;
+    use trove_world::skulls::Stage;
+
+    let f = Fixture::new();
+    let data = &f.host.registry().content().data;
+    let (chest, totem, quest) = (EntityId(90_001), EntityId(90_002), EntityId(90_003));
+    let (at, cell) = ([1.5, 32.0, 2.5], [1, 32, 2]);
+    let waves = vec![vec!["npc/zq_mob".to_owned()]];
+    let spawned = |entity, prop, health, quest| WorldEvent::PropSpawned {
+        entity,
+        prop,
+        position: at,
+        health,
+        quest,
+    };
+    let told = [
+        spawned(chest, Prop::ShadowChest, 3, None),
+        spawned(totem, Prop::Skulls, 0, Some(quest)),
+        WorldEvent::QuestShown {
+            quest,
+            at: cell,
+            waves: waves.clone(),
+        },
+        WorldEvent::QuestChanged {
+            quest,
+            totem,
+            stage: Stage::Wave(0),
+        },
+    ];
+    let looks = Default::default();
+    let sent = told.map(|event| f.host.encode(&event, SessionId(1), &looks, None));
+    let spawn = |entity: EntityId, prop, health, quest| {
+        protocol::prop_spawn(entity.0, data.prop_prefab(prop), prop, at, health, quest)
+    };
+    let skulls = data.prop_prefab(Prop::Skulls);
+    let expected = [
+        vec![spawn(chest, Prop::ShadowChest, 3, None)],
+        vec![spawn(totem, Prop::Skulls, 0, Some(quest.0))],
+        vec![protocol::quest_spawn(quest.0, skulls, cell, &waves)],
+        protocol::quest_change(quest.0, totem.0, Stage::Wave(0)),
+    ];
+    let world = Via::World(Delivery::Reliable);
+    assert_eq!(sent, expected.map(|frame| vec![(frame, world)]));
+}
+
 #[test]
 fn a_held_block_is_chosen_and_the_class_gear_bound() {
     use trove_entity::{ComponentView, Val};

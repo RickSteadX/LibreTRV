@@ -2235,8 +2235,8 @@ impl Instance {
         }
         let skulls = room.and_then(|room| Some(&pads.as_ref()?.runs().get(room)?.skulls));
         let raised = skulls.map(|skulls| self.raise_skulls(origin, &dungeon, skulls));
-        let (totems, raised) = raised.unwrap_or_default();
-        shown.extend(raised);
+        let totems = raised.unwrap_or_default();
+        let raised: Vec<EntityId> = totems.iter().map(|totem| totem.prop).collect();
         let traps = cells
             .traps()
             .iter()
@@ -2260,6 +2260,9 @@ impl Instance {
                 quiet_since: None,
             },
         );
+        for prop in raised {
+            shown.extend(self.shown_with_quest(prop));
+        }
         // Activated a moment after their births, as `!spawn`'s are (OBSERVED 40 ms).
         let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
         self.runs
@@ -2562,7 +2565,8 @@ impl Instance {
         self.sim.ents.spawn(id, birth);
     }
 
-    /// What a player who comes is shown of the prop `id`: a chest's hits left, 0 for a portal.
+    /// What a player who comes is shown of the prop `id`: a chest's hits left, 0 for a portal, a
+    /// totem's quest.
     pub(crate) fn prop_shown(&self, id: EntityId) -> Option<WorldEvent> {
         let ents = &self.sim.ents;
         let (prop, place) = (ents.prop.get(&id)?, ents.place.get(&id)?);
@@ -2571,7 +2575,14 @@ impl Instance {
             prop: prop.prop,
             position: place.at,
             health: ents.vitals.get(&id).map_or(0, Vitals::hits_left),
+            quest: self.standing(id).map(|(_, totem)| totem.quest),
         })
+    }
+
+    /// [`Instance::prop_shown`] of the prop `id`, then a totem's [`Instance::quest_shown`].
+    fn shown_with_quest(&self, id: EntityId) -> Vec<WorldEvent> {
+        let shown = self.prop_shown(id).into_iter();
+        shown.chain(self.quest_shown(id)).collect()
     }
 
     /// The live props, run by run in their roots' cells' order and each run's in id order (rule 1
@@ -2693,6 +2704,12 @@ impl Instance {
                 gone.push(WorldEvent::PropRemoved { entity, position });
             }
         }
+        let totems = run.totems.iter();
+        let quests = totems.filter(|totem| crate::skulls::unlocked(&run.totems, totem));
+        gone.extend(quests.map(|totem| WorldEvent::PropRemoved {
+            entity: totem.quest,
+            position: crate::dungeon_runs::stand(totem.at),
+        }));
         debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon slept");
         gone.iter().flat_map(|event| self.to_all(event)).collect()
     }
@@ -2708,7 +2725,7 @@ impl Instance {
     fn show_props(&self, session: SessionId) -> Vec<Outgoing> {
         let props = self.props_by_run().into_iter();
         let mut shown: Vec<Outgoing> = props
-            .filter_map(|(id, _)| self.prop_shown(id))
+            .flat_map(|(id, _)| self.shown_with_quest(id))
             .map(|event| Outgoing::new(session, event))
             .collect();
         if !self.runs.cleared.is_empty() {

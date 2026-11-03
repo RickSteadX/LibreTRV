@@ -677,10 +677,22 @@ impl WorldHost {
                 prop,
                 position,
                 health,
-            } => one(
-                protocol::prop_spawn(entity.0, data.prop_prefab(*prop), *prop, *position, *health),
-                world,
-            ),
+                quest,
+            } => {
+                let asset = data.prop_prefab(*prop);
+                let quest = quest.map(|quest| quest.0);
+                let spawn = protocol::prop_spawn(entity.0, asset, *prop, *position, *health, quest);
+                one(spawn, world)
+            }
+            WorldEvent::QuestShown { quest, at, waves } => {
+                let trigger = data.prop_prefab(trove_world::dungeon_runs::Prop::Skulls);
+                one(protocol::quest_spawn(quest.0, trigger, *at, waves), world)
+            }
+            WorldEvent::QuestChanged {
+                quest,
+                totem,
+                stage,
+            } => vec![(protocol::quest_change(quest.0, totem.0, *stage), world)],
             WorldEvent::Explored { regions } => one(protocol::zone_state(regions), world),
             WorldEvent::PropHit {
                 entity,

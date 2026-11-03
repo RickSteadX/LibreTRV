@@ -2074,12 +2074,13 @@ fn an_allys_pace_changes_its_modifiers_as_the_official_server_did() {
 #[test]
 fn a_dungeons_props_spawn_in_the_official_form() {
     use trove_world::dungeon_runs::Prop;
+    use trove_world::skulls::Stage;
     use trove_world::worlds::Biome;
     let data = trove_world::data::Data::builtin();
     // A completion portal: its transform alone, as S1's (OBSERVED: `2e 0f 0c 34 <x y z> 1e`).
     let at = [-1752.0f32, 134.0, 341.5];
     let portal = data.prop_prefab(Prop::Completion);
-    let portal = round_trip(&prop_spawn(90_001, portal, Prop::Completion, at, 0));
+    let portal = round_trip(&prop_spawn(90_001, portal, Prop::Completion, at, 0, None));
     let shown = parse_object_spawn(&portal).unwrap();
     assert_eq!(shown.entity, 90_001);
     assert_eq!(shown.asset_path.as_deref(), Some("portal_questcompleted"));
@@ -2094,7 +2095,8 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     // The chest: its transform, its biome's tag and its health, 3.0 as S1's (`02 0b e6 02 <f64
     // 3.0> 1e`; its prefab's own is -1, a dead chest the client does not draw).
     let chest = Prop::Chest(Biome::Highlands);
-    let chest = round_trip(&prop_spawn(90_002, data.prop_prefab(chest), chest, at, 3));
+    let asset = data.prop_prefab(chest);
+    let chest = round_trip(&prop_spawn(90_002, asset, chest, at, 3, None));
     let field = chest
         .fields
         .iter()
@@ -2106,6 +2108,7 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     let tags = view.component(0xD4).unwrap().field(1);
     assert_eq!(tags, Some(Val::List(vec![Val::Str("highlands".into())])));
     assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
+    assert!(view.component(0x166).is_none(), "a chest names no quest");
     let mut health = vec![0x02, 0x0b, 0xe6, 0x02];
     health.extend(3.0f64.to_le_bytes());
     health.push(0x1e);
@@ -2116,17 +2119,80 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     );
     // A Shadow Tower room's chest: its health, and no tags.
     let shadow = data.prop_prefab(Prop::ShadowChest);
-    let shadow = round_trip(&prop_spawn(90_003, shadow, Prop::ShadowChest, at, 3));
+    let shadow = round_trip(&prop_spawn(90_003, shadow, Prop::ShadowChest, at, 3, None));
     let field = shadow.fields.iter().find(|field| field.num == 1);
     let field = field.and_then(|field| field.value.as_bytes()).unwrap();
     let view = UpdateView::parse(field).unwrap();
     assert!(view.component(0xD4).is_none());
     assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
-    // A Shadow Tower room's Cursed Skulls: S1's lair's totem (OBSERVED).
+    assert!(view.component(0x166).is_none(), "a chest names no quest");
+    // A Shadow Tower room's Cursed Skulls: S1's lair's totem (OBSERVED), naming its quest in 0x166
+    // s1 f0, the id the client looks up at the Loot key (FACT).
+    let (totem_id, quest_id) = (90_004, 90_005);
     let skulls = data.prop_prefab(Prop::Skulls);
-    let skulls = round_trip(&prop_spawn(90_004, skulls, Prop::Skulls, at, 0));
+    let skulls = prop_spawn(totem_id, skulls, Prop::Skulls, at, 0, Some(quest_id));
+    let skulls = round_trip(&skulls);
     let shown = parse_object_spawn(&skulls).unwrap();
     assert_eq!(shown.asset_path.as_deref(), Some("quest_assault_trigger"));
+    assert_eq!(shown.position, Some(at));
+    let field = skulls.fields.iter().find(|field| field.num == 1);
+    let view = UpdateView::parse(field.and_then(|field| field.value.as_bytes()).unwrap()).unwrap();
+    let link = view.component(0x166).unwrap().get(1, 0);
+    assert_eq!(link, Some(Val::I64(quest_id.cast_signed())));
+    // Its quest, whole: kind 0x4E, the official components in their order, its trigger, its cell
+    // and its waves, not started (s1 f1 left at the client's -1).
+    let [mob, boss] = ["npc/zq_mob", "npc/zq_boss"].map(String::from);
+    let waves = [vec![mob; 2], vec![boss]];
+    let quest = quest_spawn(quest_id, "quest_assault_trigger", [-1752, 134, 341], &waves);
+    let quest = round_trip(&quest);
+    let fields: Vec<u32> = quest.fields.iter().map(|f| f.num).collect();
+    assert_eq!(fields, [0, 1, 3, 4, 5], "no prefab");
+    let id = quest.field(0).unwrap().value.as_int();
+    assert_eq!(id, Some(i128::from(quest_id)), "the id the totem names");
+    let blob = quest.field(1).unwrap().value.as_bytes().unwrap();
+    let entity = trove_entity::EntityView::parse(blob).unwrap();
+    assert_eq!((entity.kind(), entity.id()), (0x4e, quest_id.cast_signed()));
+    let wires: Vec<u64> = entity.components().iter().map(|c| c.wire()).collect();
+    assert_eq!(wires, [0x00, 0x2e, 0xc0, 0xee, 0x0c, 0xd4]);
+    let assault = entity.component(0xee).unwrap();
+    let trigger = Some(Val::Str("quest_assault_trigger".into()));
+    assert_eq!((assault.get(0, 0), assault.get(1, 1)), (trigger, None));
+    assert_eq!(assault.get(0, 2), Some(Val::Ints(vec![-1752, 134, 341])));
+    let item = |mob: &&str| Val::Obj(Obj::new().with(0, Val::Str((*mob).into())));
+    let wave = |mobs: &[&str]| {
+        let mobs = Val::List(mobs.iter().map(item).collect());
+        Val::Obj(Obj::new().with(0, mobs))
+    };
+    let waves = vec![(0, wave(&["npc/zq_mob"; 2])), (1, wave(&["npc/zq_boss"]))];
+    assert_eq!(assault.get(1, 0), Some(Val::Map(waves)));
+    // Its first wave: the quest's s1 f1 0 and the totem's sign on; a wipe: -1, which takes the Loot
+    // key again, and the sign off; its end: 0xC0 f12, -1 again.
+    let changes = |stage| {
+        let frame = quest_change(quest_id, totem_id, stage).into_iter();
+        let entities = frame.map(|update| {
+            let run = update.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+            (update.field(0).unwrap().value.as_int().unwrap(), run)
+        });
+        entities.collect::<Vec<_>>()
+    };
+    let started = changes(Stage::Wave(0));
+    let ids = (i128::from(quest_id), i128::from(totem_id));
+    assert_eq!((started[0].0, started[1].0), ids);
+    let field = |run: &[u8], wire, section, num| {
+        let update = UpdateView::parse_lenient(run).unwrap();
+        update.component(wire).and_then(|c| c.get(section, num))
+    };
+    assert_eq!(field(&started[0].1, 0xee, 1, 1), Some(Val::Int(0)));
+    assert_eq!(field(&started[1].1, 0xce, 0, 2), Some(Val::Bool(true)));
+    let next = changes(Stage::Wave(1));
+    assert_eq!(field(&next[0].1, 0xee, 1, 1), Some(Val::Int(1)));
+    let waiting = changes(Stage::Waiting);
+    assert_eq!(field(&waiting[0].1, 0xee, 1, 1), Some(Val::Int(-1)));
+    assert_eq!(field(&waiting[1].1, 0xce, 0, 2), Some(Val::Bool(false)));
+    let ended = changes(Stage::Ended);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(field(&ended[0].1, 0xc0, 0, 12), Some(Val::Bool(true)));
+    assert_eq!(field(&ended[0].1, 0xee, 1, 1), Some(Val::Int(-1)));
 }
 
 #[test]

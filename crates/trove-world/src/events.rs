@@ -349,6 +349,30 @@ pub enum WorldEvent {
         /// A chest's hits left ([`crate::WorldContent::chest_health`]); 0 for a portal, or a
         /// chest whose prefab gives no health.
         health: u8,
+        /// A Cursed Skulls totem's quest ([`WorldEvent::QuestShown`]), which the client looks up
+        /// at the Loot key or a hit; `None` for another prop.
+        quest: Option<EntityId>,
+    },
+    /// A Cursed Skulls totem's quest is there for the recipient, not started ([`crate::skulls`]):
+    /// once its totem may start, or for a player who comes later. Without it the client refuses
+    /// the totem's Loot key and hits itself (FACT, `FUN_14082d200`).
+    QuestShown {
+        /// The quest's entity.
+        quest: EntityId,
+        /// Its totem's spot.
+        at: [i32; 3],
+        /// Its waves' mobs' prefabs.
+        waves: Vec<Vec<String>>,
+    },
+    /// A totem's quest changed ([`crate::skulls`]): a wave of it began, a wipe armed it again, or
+    /// it ended.
+    QuestChanged {
+        /// The quest.
+        quest: EntityId,
+        /// Its totem.
+        totem: EntityId,
+        /// Where it stands now.
+        stage: crate::skulls::Stage,
     },
     /// A hit landed on a dungeon's chest: it lost one hit, and at 0 it broke
     /// ([`crate::dungeon_runs`]); it goes tuning.yaml's `dungeons.break_removal_ms` later.
@@ -366,7 +390,7 @@ pub enum WorldEvent {
     /// map's dungeons go again with the cleared ones marked ([`crate::dungeon_runs`];
     /// [`crate::Instance::dungeon_cleared`]).
     DungeonsCleared,
-    /// A dungeon's prop went away.
+    /// A dungeon's prop or a totem's quest went away.
     PropRemoved {
         /// Its entity id.
         entity: EntityId,

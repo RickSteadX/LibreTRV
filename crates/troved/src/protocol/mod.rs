@@ -91,6 +91,7 @@ mod events;
 mod inventory;
 mod loot;
 mod mapdata;
+mod quests;
 mod stats;
 mod store;
 mod travel;
@@ -169,6 +170,7 @@ pub use mapdata::{
     column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping, override_lists,
     zone_state,
 };
+pub use quests::{quest_change, quest_spawn};
 pub use stats::{
     NO_SOURCE, STATS_WIRE, map_entry, modifier_obj, stats_body, stats_delta, stats_delta_sourced,
     stats_update, stats_update_sourced,

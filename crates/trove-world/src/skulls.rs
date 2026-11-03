@@ -21,6 +21,10 @@
 //!   wave's mobs go and its totem is armed again. Potions are not refilled (the owner's Q6).
 //! - A room that sleeps arms its totems again; an ended quest stays ended while the world is
 //!   loaded.
+//! - Each totem names its quest, an entity of its own that no prefab holds, shown once the totem
+//!   may start ([`WorldEvent::QuestShown`]): the client accepts the Loot key or a hit at a totem
+//!   only while that quest is there and not started (FACT, `FUN_14082d200`; OBSERVED, 21 of 21
+//!   official totems). Its changes follow the waves; it goes with its totem.
 //!
 //! The ranks are ours: Normal mobs, Elite mini bosses and Dream Monster.
 
@@ -29,7 +33,7 @@ use std::time::Instant;
 
 use tracing::debug;
 
-use crate::dungeon_runs::{Prop, RunProp, stand};
+use crate::dungeon_runs::{Prop, Run, RunProp, stand};
 use crate::dungeons::{PlacedDungeon, Spot};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
@@ -85,6 +89,37 @@ impl Skulls {
             reach: tower.wave_reach,
         }
     }
+
+    /// A tag 4's waves at `boss`, else a tag 3's.
+    fn waves(&self, boss: bool) -> &[Wave] {
+        if boss { &self.boss } else { &self.quest }
+    }
+}
+
+/// Where a totem's quest stands ([`WorldEvent::QuestChanged`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// No wave runs: a wipe armed it again.
+    Waiting,
+    /// Its wave of this index began.
+    Wave(usize),
+    /// It ended.
+    Ended,
+}
+
+/// Whether `totem`, among the room's standing `totems`, may start once no wave of it runs: at the
+/// boss spot, once every tag-3 quest of the room has ended.
+pub(crate) fn unlocked(totems: &[Totem], totem: &Totem) -> bool {
+    !totem.boss || totems.iter().all(|other| other.boss)
+}
+
+/// The change of `totem`'s quest to `stage`.
+fn changed(totem: &Totem, stage: Stage) -> WorldEvent {
+    WorldEvent::QuestChanged {
+        quest: totem.quest,
+        totem: totem.prop,
+        stage,
+    }
 }
 
 /// A totem standing in an awake room.
@@ -96,6 +131,8 @@ pub(crate) struct Totem {
     pub(crate) boss: bool,
     /// Its prop.
     pub(crate) prop: EntityId,
+    /// Its quest's entity.
+    pub(crate) quest: EntityId,
     /// Its wave while one runs.
     pub(crate) wave: Option<Running>,
 }
@@ -113,13 +150,13 @@ pub(crate) struct Running {
 
 impl Instance {
     /// The totems of the room `dungeon`, woken at `origin` with `skulls`, whose quests have not
-    /// ended, and what the players are told of them (module docs).
+    /// ended (module docs), told of by the caller ([`Instance::quest_shown`]).
     pub(crate) fn raise_skulls(
         &mut self,
         origin: [i32; 3],
         dungeon: &PlacedDungeon,
         skulls: &Skulls,
-    ) -> (Vec<Totem>, Vec<WorldEvent>) {
+    ) -> Vec<Totem> {
         let spots = dungeon.spots();
         let quests = spots.iter().filter(|(spot, _)| *spot == Spot::Quest);
         let quests = quests
@@ -129,27 +166,55 @@ impl Instance {
         let boss = boss
             .filter(|_| !skulls.boss.is_empty())
             .map(|&(_, at)| (at, true));
-        let (mut totems, mut shown) = (Vec::new(), Vec::new());
+        let mut totems = Vec::new();
         for (at, boss) in quests.chain(boss) {
             if self.runs.ended.contains(&at) {
                 continue;
             }
-            let prop = self.sim.ids.next();
+            let (prop, quest) = (self.sim.ids.next(), self.sim.ids.next());
             let entry = RunProp {
                 prop: Prop::Skulls,
                 run: origin,
                 partner: None,
             };
             self.spawn_prop(prop, entry, stand(at));
-            shown.extend(self.prop_shown(prop));
             totems.push(Totem {
                 at,
                 boss,
                 prop,
+                quest,
                 wave: None,
             });
         }
-        (totems, shown)
+        totems
+    }
+
+    /// The standing totem `prop`, and its room's run.
+    pub(crate) fn standing(&self, prop: EntityId) -> Option<(&Run, &Totem)> {
+        let run = self.runs.runs.get(&self.sim.ents.prop.get(&prop)?.run)?;
+        Some((run, run.totems.iter().find(|totem| totem.prop == prop)?))
+    }
+
+    /// What a player is told of the quest of the totem `prop` (module docs), after the totem: the
+    /// quest once the totem may start, then its wave while one runs.
+    pub(crate) fn quest_shown(&self, prop: EntityId) -> Vec<WorldEvent> {
+        let Some((run, totem)) = self.standing(prop) else {
+            return Vec::new();
+        };
+        let room = run.room.and_then(|room| self.pads()?.runs().get(room));
+        let Some(room) = room.filter(|_| unlocked(&run.totems, totem)) else {
+            return Vec::new();
+        };
+        let waves = room.skulls.waves(totem.boss).iter();
+        let mut shown = vec![WorldEvent::QuestShown {
+            quest: totem.quest,
+            at: totem.at,
+            waves: waves.map(|wave| wave.mobs.clone()).collect(),
+        }];
+        if let Some(wave) = &totem.wave {
+            shown.push(changed(totem, Stage::Wave(wave.index)));
+        }
+        shown
     }
 
     /// The Loot key or an interaction of the player of `session` at `now` (module docs): the waves
@@ -190,6 +255,9 @@ impl Instance {
             let run = self.sim.ents.prop.get(&prop).map(|entry| entry.run);
             if let Some(origin) = run.filter(|&origin| self.may_start(origin, prop)) {
                 events.extend(self.wave(origin, prop, 0, now));
+            } else if let Some((_, totem)) = self.standing(prop) {
+                let (at, boss) = (totem.at, totem.boss);
+                debug!(world = %self.id(), ?at, boss, "a struck totem may not start yet");
             }
         }
         events
@@ -202,9 +270,7 @@ impl Instance {
             return false;
         };
         let totem = run.totems.iter().find(|totem| totem.prop == prop);
-        totem.is_some_and(|totem| {
-            totem.wave.is_none() && (!totem.boss || run.totems.iter().all(|other| other.boss))
-        })
+        totem.is_some_and(|totem| totem.wave.is_none() && unlocked(&run.totems, totem))
     }
 
     /// The wave `index` of the totem `prop` of the room woken at `origin` begins at `now` (module
@@ -224,13 +290,8 @@ impl Instance {
         let Some((room, totem)) = room else {
             return Vec::new();
         };
-        let (at, boss) = (totem.at, totem.boss);
-        let waves = if boss {
-            &room.skulls.boss
-        } else {
-            &room.skulls.quest
-        };
-        let Some(wave) = waves.get(index) else {
+        let at = totem.at;
+        let Some(wave) = room.skulls.waves(totem.boss).get(index) else {
             return Vec::new();
         };
         let content = std::sync::Arc::clone(self.content());
@@ -251,6 +312,7 @@ impl Instance {
         }
         let mobs: Vec<EntityId> = born.iter().map(|view| view.entity).collect();
         debug!(world = %self.id(), ?at, index, mobs = mobs.len(), "a totem's wave");
+        let mut change = None;
         if let Some(run) = self.runs.runs.get_mut(&origin) {
             run.mobs.extend(&mobs);
             if let Some(totem) = run.totems.iter_mut().find(|totem| totem.prop == prop) {
@@ -259,13 +321,15 @@ impl Instance {
                     mobs,
                     since: now,
                 });
+                change = Some(changed(totem, Stage::Wave(index)));
             }
         }
         let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
         let activations = born.iter().map(|view| (due, view.entity));
         self.runs.activations.extend(activations);
         let born = born.into_iter().map(WorldEvent::MobSpawned);
-        born.flat_map(|event| self.to_all(&event)).collect()
+        let told = born.chain(change);
+        told.flat_map(|event| self.to_all(&event)).collect()
     }
 
     /// Where `count` mobs of a wave stand around the totem at `at` (module docs): the cells within
@@ -344,11 +408,13 @@ impl Instance {
                 continue;
             };
             totem.wave = None;
-            let (at, boss) = (totem.at, totem.boss);
-            let waves = &pads.runs()[room].skulls;
-            let waves = if boss { &waves.boss } else { &waves.quest };
+            let (at, armed_again) = (totem.at, changed(totem, Stage::Waiting));
+            let waves = pads.runs()[room].skulls.waves(totem.boss);
             match index {
-                None => debug!(world = %self.id(), ?at, "a wipe; the totem is armed again"),
+                None => {
+                    debug!(world = %self.id(), ?at, "a wipe; the totem is armed again");
+                    events.extend(self.to_all(&armed_again));
+                }
                 Some(index) if index < waves.len() => {
                     events.extend(self.wave(origin, prop, index, now));
                 }
@@ -358,8 +424,9 @@ impl Instance {
         events
     }
 
-    /// The quest of the totem `prop` of the room woken at `origin` has ended (module docs): it goes,
-    /// to every player present.
+    /// The quest of the totem `prop` of the room woken at `origin` has ended (module docs): it goes
+    /// with its totem, and a boss spot's totem that may start now shows its own, to every player
+    /// present.
     fn end_quest(&mut self, origin: [i32; 3], prop: EntityId) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.get_mut(&origin) else {
             return Vec::new();
@@ -368,15 +435,30 @@ impl Instance {
             return Vec::new();
         };
         let totem = run.totems.remove(index);
+        let last = !totem.boss && run.totems.iter().all(|other| other.boss);
+        let freed: Vec<EntityId> = if last {
+            run.totems.iter().map(|totem| totem.prop).collect()
+        } else {
+            Vec::new()
+        };
         self.runs.ended.insert(totem.at);
         debug!(world = %self.id(), at = ?totem.at, "a totem's quest ended");
         let Some(position) = self.sim.remove_prop(prop) else {
             return Vec::new();
         };
-        self.to_all(&WorldEvent::PropRemoved {
-            entity: prop,
-            position,
-        })
+        let mut told = vec![
+            changed(&totem, Stage::Ended),
+            WorldEvent::PropRemoved {
+                entity: prop,
+                position,
+            },
+            WorldEvent::PropRemoved {
+                entity: totem.quest,
+                position: stand(totem.at),
+            },
+        ];
+        told.extend(freed.into_iter().flat_map(|prop| self.quest_shown(prop)));
+        told.iter().flat_map(|event| self.to_all(event)).collect()
     }
 
     /// The dead players a wave holds (module docs): those who died in a room during the wave
