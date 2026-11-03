@@ -11,8 +11,8 @@
 //! or 6, a collision volume, a carve (type [`CARVE`]) is air the piece cuts. Each one's number is its colour's blue byte and its quarter turn
 //! bits 3 and 4 of the fourth byte ([`Joint`]). Every other voxel is the piece's own block, an
 //! entity record standing on it its block entity, except an anchor of a kind troved leaves out
-//! ([`LEFT_OUT_ANCHORS`]); a record that names a prefab and stands on no cell kept is an object
-//! the piece places ([`PieceObject`]).
+//! ([`LEFT_OUT_ANCHORS`]), a switchable portal's kept aside ([`PieceSwitch`]); a record that names
+//! a prefab and stands on no cell kept is an object the piece places ([`PieceObject`]).
 //!
 //! A lone blueprint holding a plug of number 0 is a one-piece lair kit ([`load_lairs`]: the lairs
 //! `trovecap lairs` cut from captures), and a folder of pieces without a `.dungeon` file a kit
@@ -63,6 +63,10 @@ pub const TRAP_KINDS: std::ops::RangeInclusive<u16> = 150..=158;
 /// anchor stands with its record, as the official map's decorations, plants and traps do
 /// (OBSERVED, the lairs research of 2026-11-01).
 pub const LEFT_OUT_ANCHORS: [u16; 9] = [5, 7, 61, 66, 72, 76, 77, 82, 94];
+
+/// The switchable portal (FACT, the exe's block 77, `$Block_Portal_Switchable_name`): the Shadow
+/// Tower's stations and next portals.
+pub const SWITCHABLE_PORTAL: u16 = 77;
 
 /// What a kit's reading may take; ours, each well above the owner's download (largest piece
 /// 127 × 182 × 126, at most a few hundred piece sections a kit).
@@ -293,6 +297,27 @@ pub struct PieceObject {
     pub turns: u8,
 }
 
+/// A switchable portal's anchor, which a piece leaves out and keeps aside: its cell, colour and
+/// turn as [`PieceCell`] holds them, and its record, whose first section names the open prefab
+/// and the base item, its second the closed prefab (FACT, the exe's record of block 77).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceSwitch {
+    /// Its cell.
+    pub cell: PieceCell,
+    /// Its record.
+    pub record: Vec<u8>,
+}
+
+impl PieceSwitch {
+    /// The closed prefab: the record's second section's field 0.
+    #[must_use]
+    pub fn closed(&self) -> Option<&str> {
+        let record = crate::binfab::parse_sections(&self.record);
+        let closed = record.sections.get(1)?.str(0);
+        closed.filter(|path| !path.is_empty())
+    }
+}
+
 /// A piece's cells, carves and objects.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PieceCells {
@@ -304,6 +329,8 @@ pub struct PieceCells {
     pub records: BTreeMap<[i32; 3], Vec<u8>>,
     /// The objects it places.
     pub objects: Vec<PieceObject>,
+    /// Its switchable portals' anchors, left out of its cells.
+    pub switches: Vec<PieceSwitch>,
 }
 
 fn joint(voxel: &blueprint::Voxel) -> Joint {
@@ -315,8 +342,8 @@ fn joint(voxel: &blueprint::Voxel) -> Joint {
 }
 
 /// A piece's cells and carves from its blueprint: every voxel but the special ones and the
-/// anchors left out ([`LEFT_OUT_ANCHORS`]); and its objects, the records that name a prefab and
-/// stand on no cell kept.
+/// anchors left out ([`LEFT_OUT_ANCHORS`]), a switchable portal's kept aside; and its objects,
+/// the records that name a prefab and stand on no cell kept.
 #[must_use]
 pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
     let anchors: BTreeMap<[i32; 3], &Vec<u8>> = blueprint
@@ -328,24 +355,29 @@ pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
     let mut out = PieceCells::default();
     for voxel in &blueprint.voxels {
         let record = anchors.get(&voxel.pos);
+        let cell = PieceCell {
+            pos: voxel.pos,
+            kind: voxel.block_type,
+            data: u32::from(voxel.flags & 0x1F) << 24
+                | u32::from(voxel.colour.r) << 16
+                | u32::from(voxel.colour.g) << 8
+                | u32::from(voxel.colour.b),
+        };
         match voxel.block_type {
             PLUG | SOCKET | TAG | TAG_OTHER => {}
             CARVE => out.carves.push(voxel.pos),
             kind if record.is_some() && LEFT_OUT_ANCHORS.contains(&kind) => {
                 turns.insert(voxel.pos, (voxel.flags >> 3) & 3);
+                if let Some(record) = record.filter(|_| kind == SWITCHABLE_PORTAL) {
+                    let record = record.to_vec();
+                    out.switches.push(PieceSwitch { cell, record });
+                }
             }
-            kind => {
+            _ => {
                 if let Some(record) = record {
                     out.records.insert(voxel.pos, record.to_vec());
                 }
-                out.cells.push(PieceCell {
-                    pos: voxel.pos,
-                    kind,
-                    data: u32::from(voxel.flags & 0x1F) << 24
-                        | u32::from(voxel.colour.r) << 16
-                        | u32::from(voxel.colour.g) << 8
-                        | u32::from(voxel.colour.b),
-                });
+                out.cells.push(cell);
             }
         }
     }

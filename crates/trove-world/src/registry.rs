@@ -56,6 +56,7 @@ use crate::progress::Progress;
 use crate::provisional;
 use crate::stats::{POWER_RANK, Restat, STAT_COUNT};
 use crate::terrain::FlatTerrain;
+use crate::tower::Portal;
 use crate::voxels::{self, VoxelSet};
 use crate::wear::BlockTool;
 use crate::worlds::{RECIPE_VERSION, Recipe, TierRefusal, TierWorld, ZoneLevel};
@@ -719,6 +720,9 @@ pub struct Registry {
     vacant: BTreeMap<WorldId, Instant>,
     /// The initial objects of each loaded world whose setup has them, placed anew by a reset.
     initial_objects: BTreeMap<WorldId, Vec<ObjectSpec>>,
+    /// The Shadow Tower stations' portals, opening or open, by world and cell
+    /// ([`Registry::begin_portal`]).
+    portals: BTreeMap<(WorldId, BlockPos), Portal>,
 }
 
 impl fmt::Debug for Registry {
@@ -844,6 +848,76 @@ fn store_initial_objects(
     Ok(placed)
 }
 
+/// Puts back, in one placing, each of `world`'s initial objects `objects` that
+/// [`store_initial_objects`] keeps whose cell holds no stored object or one of another path (ours:
+/// the lobby's stations stand closed at every load, Shadow Tower step T12A2).
+fn restore_initial_objects(
+    store: &mut Store,
+    world: WorldId,
+    objects: &[ObjectSpec],
+) -> Result<(), WorldError> {
+    let stored = store.objects().list(world)?;
+    let mut cells = HashSet::new();
+    let kept = objects
+        .iter()
+        .filter(|spec| crate::objects::check_object(&spec.path, spec.rotation).is_ok())
+        .filter(|spec| cells.insert(spec.cell));
+    let mut back = Vec::new();
+    for spec in kept {
+        let held = stored
+            .iter()
+            .find(|object| object.pos == spec.cell.to_array());
+        if held.is_some_and(|object| object.path.eq_ignore_ascii_case(&spec.path)) {
+            continue;
+        }
+        if let Some(object) = held {
+            store.objects().remove(object.id)?;
+        }
+        back.push(spec.clone());
+    }
+    if !back.is_empty() {
+        store_initial_objects(store, world, &back)?;
+    }
+    Ok(())
+}
+
+/// The object at `cell` of `instance`, the world `world`, goes from the store and the world, and
+/// one of `path` stands in its cell in its turn, the server's, shown to every player who holds its
+/// column. A store that refuses is logged, the object left, or gone.
+fn swap(
+    store: &mut Store,
+    world: WorldId,
+    instance: &mut Instance,
+    cell: BlockPos,
+    path: &str,
+) -> Vec<Outgoing> {
+    let Some(old) = instance.object_at(cell) else {
+        return Vec::new();
+    };
+    let (id, rotation) = (old.id, old.rotation);
+    if let Err(error) = store.objects().remove(id) {
+        warn!(world = %world, %error, "an object stays as it was");
+        return Vec::new();
+    }
+    let mut events: Vec<Outgoing> = instance
+        .take_object(id)
+        .into_iter()
+        .flat_map(|(_, e)| e)
+        .collect();
+    let new = NewObject {
+        path: path.to_owned(),
+        pos: cell.to_array(),
+        rotation,
+        owner: None,
+        item: None,
+    };
+    match store.objects().place(world, &new) {
+        Ok(placed) => events.extend(instance.add_object(ObjectView::from(placed)).1),
+        Err(error) => warn!(world = %world, %error, "an object is gone"),
+    }
+    events
+}
+
 fn persist_class(store: &mut Store, account: AccountId, class: ClassId) -> Result<(), WorldError> {
     let meta = store
         .profile()
@@ -890,6 +964,7 @@ impl Registry {
             last_tick: None,
             vacant: BTreeMap::new(),
             initial_objects: BTreeMap::new(),
+            portals: BTreeMap::new(),
         }
     }
 
@@ -1500,7 +1575,8 @@ impl Registry {
     }
 
     /// Opens the instance of `row`'s world, made of `setup`. A world that holds no placed object,
-    /// at its first load and after a reset, gets the setup's initial objects first.
+    /// at its first load and after a reset, gets the setup's initial objects first; one that holds
+    /// some gets back each initial object whose cell holds none or another path.
     fn open(
         &mut self,
         store: &mut Store,
@@ -1511,6 +1587,8 @@ impl Registry {
         if !setup.initial_objects.is_empty() {
             if store.objects().list(world)?.is_empty() {
                 store_initial_objects(store, world, &setup.initial_objects)?;
+            } else {
+                restore_initial_objects(store, world, &setup.initial_objects)?;
             }
             self.initial_objects.insert(world, setup.initial_objects);
         }
@@ -2747,26 +2825,122 @@ impl Registry {
         let mut events = Vec::new();
         for (&world, instance) in &mut self.instances {
             for (closed, open) in instance.take_opened() {
-                let Some(id) = instance.object_at(closed.cell).map(|object| object.id) else {
-                    continue;
-                };
-                let open = NewObject {
-                    path: open,
-                    pos: closed.cell.to_array(),
-                    rotation: closed.rotation,
-                    owner: None,
-                    item: None,
-                };
-                if let Err(error) = store.objects().remove(id) {
-                    warn!(world = %world, %error, "a run's next portal stays closed");
-                    continue;
-                }
-                events.extend(instance.take_object(id).into_iter().flat_map(|(_, e)| e));
-                match store.objects().place(world, &open) {
-                    Ok(placed) => events.extend(instance.add_object(ObjectView::from(placed)).1),
-                    Err(error) => warn!(world = %world, %error, "a run's next portal is gone"),
-                }
+                events.extend(swap(store, world, instance, closed.cell, &open));
             }
+        }
+        events
+    }
+
+    /// The object at `cell` of `world` goes from the store and the world, and one of `path`
+    /// stands in its cell in its turn, the server's, shown to every player who holds its column.
+    /// A store that refuses is logged, the object left, or gone.
+    pub fn swap_object(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        cell: BlockPos,
+        path: &str,
+    ) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        swap(store, world, instance, cell, path)
+    }
+
+    /// The portal, opening or open, of the station at `cell` of `world` (Shadow Tower step
+    /// T12A2).
+    #[must_use]
+    pub fn portal(&self, world: WorldId, cell: BlockPos) -> Option<&Portal> {
+        self.portals.get(&(world, cell))
+    }
+
+    /// Whether a station of `world` has a portal, opening or open ([`Registry::portal`]).
+    #[must_use]
+    pub fn has_portals(&self, world: WorldId) -> bool {
+        let first = (world, BlockPos::new(i32::MIN, i32::MIN, i32::MIN));
+        let mut portals = self.portals.range(first..);
+        portals.next().is_some_and(|(&(at, _), _)| at == world)
+    }
+
+    /// The station at `cell` of the world `session`'s player is in, the lobby or a run's Pinnacle
+    /// ([`crate::pads::Pads::with_stations`]), begins to open `portal`: that world, or `None` when
+    /// it has no station there or the station is open or opening.
+    pub fn begin_portal(
+        &mut self,
+        session: SessionId,
+        cell: BlockPos,
+        portal: Portal,
+    ) -> Option<WorldId> {
+        let world = self.world_of(session)?;
+        let pads = self.instances.get(&world)?.pads();
+        let station = pads.is_some_and(|pads| pads.station(cell).is_some());
+        let key = (world, cell);
+        let free = station && !self.portals.contains_key(&key);
+        free.then(|| {
+            self.portals.insert(key, portal);
+            world
+        })
+    }
+
+    /// The portal opening at `cell` of `world` opens on the run's world `run`, its object swapped
+    /// for `open` ([`Registry::swap_object`]); without a run it goes, the station closed.
+    pub fn open_portal(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        cell: BlockPos,
+        run: Option<WorldId>,
+        open: &str,
+    ) -> Vec<Outgoing> {
+        let key = (world, cell);
+        match (run, self.portals.get_mut(&key)) {
+            (Some(run), Some(portal)) => portal.run = Some(run),
+            _ => {
+                self.portals.remove(&key);
+                return Vec::new();
+            }
+        }
+        self.swap_object(store, world, cell, open)
+    }
+
+    /// The run's world the open portal at `cell` of `session`'s world takes `account` into, and
+    /// whether it does: a member, or while it has fewer than `party` members, then one. An entry
+    /// gives the run's world a fresh `linger` ([`Registry::end_idle_runs`]), so it stands while the
+    /// player loads into it.
+    pub fn join_portal(
+        &mut self,
+        session: SessionId,
+        cell: BlockPos,
+        account: AccountId,
+        party: usize,
+    ) -> Option<(WorldId, bool)> {
+        let world = self.world_of(session)?;
+        let portal = self.portals.get_mut(&(world, cell))?;
+        let run = portal.run?;
+        let room = portal.members.contains(&account) || portal.members.len() < party;
+        if room {
+            portal.members.insert(account);
+            self.vacant.remove(&run);
+        }
+        Some((run, room))
+    }
+
+    /// The open portals whose run's world is gone close (the owner's Q1): each goes, its object
+    /// swapped back for its station's closed prefab ([`Registry::swap_object`]); so does one whose
+    /// own world, a Pinnacle's run, ended.
+    pub fn close_portals(&mut self, store: &mut Store) -> Vec<Outgoing> {
+        let gone = |world: &WorldId| !self.instances.contains_key(world);
+        let ended = self.portals.iter();
+        let ended = ended
+            .filter(|((world, _), portal)| gone(world) || portal.run.is_some_and(|run| gone(&run)));
+        let ended: Vec<(WorldId, BlockPos)> = ended.map(|(&key, _)| key).collect();
+        let mut events = Vec::new();
+        for (world, cell) in ended {
+            let Some(portal) = self.portals.remove(&(world, cell)) else {
+                continue;
+            };
+            info!(world = %world, floor = portal.floor, "a Shadow Tower station closes, its run ended");
+            events.extend(self.swap_object(store, world, cell, &portal.closed));
         }
         events
     }
@@ -4149,6 +4323,39 @@ mod tests {
         );
         registry.ensure_hub(store).unwrap();
         registry
+    }
+
+    /// An open portal takes its members back in, and a newcomer while it has fewer than `party`
+    /// (step T12A2; WIKI: at most 8 go in).
+    #[test]
+    fn an_open_portal_takes_its_members_back_and_newcomers_up_to_its_party() {
+        let mut store = Store::open_in_memory().unwrap();
+        let alice = allowed(&mut store, "test-glyph-0001", "Alice");
+        let mut registry = registry(&mut store);
+        registry
+            .join_hub(&mut store, SessionId(1), PlayerSeed::new(alice))
+            .unwrap();
+        let hub = registry.hub().unwrap();
+        let cell = BlockPos::new(0, 0, 0);
+        let portal = Portal {
+            run: Some(hub),
+            floor: 1,
+            difficulty: crate::tower::Difficulty::Normal,
+            levels: [1, 1],
+            opener: String::new(),
+            members: BTreeSet::new(),
+            closed: String::new(),
+        };
+        registry.portals.insert((hub, cell), portal);
+        let mut join = |account| {
+            let joined = registry.join_portal(SessionId(1), cell, account, 2);
+            joined.map(|(_, room)| room)
+        };
+        let [bob, carol] = [AccountId(alice.0 + 1), AccountId(alice.0 + 2)];
+        assert_eq!(join(alice), Some(true));
+        assert_eq!(join(bob), Some(true));
+        assert_eq!(join(carol), Some(false), "the party is full");
+        assert_eq!(join(alice), Some(true), "a member comes back");
     }
 
     #[test]

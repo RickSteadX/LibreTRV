@@ -1,14 +1,18 @@
-//! The way into the Shadow Tower end to end (Shadow Tower step T3): the atlas's lobby item lands a
-//! player of the lobby's power rank in the lobby, made on that first visit and served once, and
-//! refuses one below it; the Loot key at a Normal floor portal takes the floor's Normal flux once
-//! from a player who holds twice that and opens floor 1, of its zone level, whose first room it
-//! lands in; a second player at another Normal portal joins that run free; a third, holding the
-//! Normal flux but not the Hard, is refused at the Hard portal. In the first room the opener is
-//! shown its next portal closed; its Loot key starts the Cursed Skulls, the mini bosses' first,
-//! whose two waves an admin takes away, then the boss spot's (step T5); once those are done the
-//! closed portal goes and the open one comes, and the Loot key there teleports the opener on
-//! (step T4). The kits, the floor sets, the flux, the party window and the power rank's mastery
-//! are made up.
+//! The way into the Shadow Tower end to end (Shadow Tower steps T3 to T12A3): the atlas's lobby
+//! item lands a player of the lobby's power rank in the lobby, served once, and refuses one below
+//! it. The lobby's stations stand closed though the store held them open; the window's OPEN of a
+//! floor not open to a player, or without its flux, opens nothing; at the Hard station it takes
+//! floor 3's Hard flux once from a player who cleared floors 1 and 2 on Hard, who stays, and opens
+//! it there; a second OPEN takes nothing. A player's Loot key at the open portal, and a later
+//! one's `InteractWithBlock` at its cell, take them into the run free; once they have left, the
+//! run ends and the station stands closed again, its Loot key moving nobody, as does a floor nobody
+//! went into after its linger. An admin's `!floor` opens past the clears and the Power Rank.
+//! In the first room the first in is shown its next portal closed; its Loot key starts the Cursed
+//! Skulls, the mini bosses' first, whose two waves an admin takes away, then the boss spot's (step
+//! T5); once those are done the closed portal goes and the open one comes, and the Loot key there
+//! teleports the player on (step T4). In a run of a Pinnacle alone its station opens the next
+//! floor at a difficulty its prefabs do not name, and the window's LOBBY leads back (step T12A3).
+//! The kits, the floor sets, the flux, the linger and the power rank's mastery are made up.
 
 mod support;
 
@@ -22,17 +26,19 @@ use trove_admin::{AccountRef, InventoryGrantParams, MasterySetParams, PrefabPath
 use trove_client::{Event, NetEvent, NetParam, Session};
 use trove_content::blueprint::BoundingBox;
 use trove_content::dungeon::{
-    Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceObject, PieceShape,
+    Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceObject, PieceShape, PieceSwitch,
+    SWITCHABLE_PORTAL,
 };
 use trove_content::tables::{
     FloorLevel, FloorSet, FloorSets, ItemCatalog, ItemDef, MasteryReward, MasteryTable,
     PowerRankTable, reward_kind,
 };
-use trove_world::WorldContent;
 use trove_world::dungeon_runs::Prop;
 use trove_world::dungeons::{Kits, MemoryPieces};
 use trove_world::pads::PAD;
-use trove_world::tower::{Clears, DIFFICULTIES, Difficulty, Rooted, Tower, TowerData, UNREACHABLE};
+use trove_world::tower::LOBBY_NAME;
+use trove_world::tower::{Clears, Difficulty, NO_FLOOR, Rooted, Tower, TowerData};
+use trove_world::{BlockPos, WorldContent};
 use troved::protocol::WORLD_REQUIREMENTS_NOT_MET;
 use troved::world::content::{LOBBY_ITEM_ID, LOBBY_LEVEL};
 
@@ -45,26 +51,64 @@ const CHANGE: Duration = Duration::from_secs(30);
 /// The made-up Normal flux of every floor.
 const FLUX: i64 = 50;
 
-/// The made-up Normal zone level of every floor.
-const LEVEL: i64 = 7;
+/// The made-up Normal zone level of every floor but the last, within the lobby's power rank.
+const LEVEL: i64 = 2;
 
-/// The built-in tower data's tower of one made-up room, with a party window of 10 minutes: a
-/// 9 × 9 floor, its plug at a corner, a mob, a mini boss and a boss, beside its start two Normal
-/// portals and a Hard one, and its next portal; the floor sets' Normal flux is [`FLUX`] and their
-/// Normal level [`LEVEL`], the Hard's and Ultra's above.
-fn tower() -> Arc<Tower> {
+/// The made-up closed forms of the Normal and Hard stations.
+const CLOSED: [&str; 2] = [
+    "placeable/portal/zq_closed_normal",
+    "placeable/portal/zq_closed_hard",
+];
+
+/// The made-up open and closed forms of a station like a Pinnacle's, which name no difficulty.
+const ARENA: [&str; 2] = [
+    "placeable/portal/zq_arena_open",
+    "placeable/portal/zq_arena_shut",
+];
+
+/// The built-in tower data's tower of one made-up room, its runs of `rooms` dungeons lingering
+/// 10 s: a 9 × 9 floor, its plug at a corner, a mob, a mini boss and a boss, beside its start a
+/// Normal station, a Hard one and one of [`ARENA`], each a switchable portal of the open prefab and
+/// its closed one, and its next portal; the floor sets' Normal flux is [`FLUX`] and their Normal
+/// level [`LEVEL`], the Hard's and Ultra's above, floor 6's 10 levels higher.
+fn tower(rooms: usize) -> Arc<Tower> {
     let data = TowerData {
-        party_window: 600,
+        linger: 10,
+        rooms,
         ..TowerData::builtin().clone()
     };
     let [normal, hard, _] = &data.portals;
-    let next = &data.next.open;
+    let (next, arena) = (&data.next.open, &ARENA[0].to_owned());
     let objects = [
         (normal, [3, 1, 0]),
-        (normal, [0, 1, 3]),
         (hard, [2, 1, 2]),
         (next, [6, 1, 6]),
+        (arena, [5, 1, 4]),
     ];
+    // A record: its first section names the open prefab, its second the closed one.
+    let record = |open: &str, closed: &str| {
+        let open = [&[0x08, open.len() as u8][..], open.as_bytes(), &[0x1E]].concat();
+        [
+            open,
+            vec![0x08, closed.len() as u8],
+            closed.into(),
+            vec![0x1E],
+        ]
+        .concat()
+    };
+    let switches = [
+        (normal, CLOSED[0], [3, 1, 0]),
+        (hard, CLOSED[1], [2, 1, 2]),
+        (arena, ARENA[1], [5, 1, 4]),
+    ];
+    let switches = switches.map(|(open, closed, pos)| PieceSwitch {
+        cell: PieceCell {
+            pos,
+            kind: SWITCHABLE_PORTAL,
+            data: 0,
+        },
+        record: record(open, closed),
+    });
     let objects = objects.map(|(prefab, pos)| PieceObject {
         pos,
         prefab: prefab.clone(),
@@ -81,6 +125,7 @@ fn tower() -> Arc<Tower> {
             })
             .collect(),
         objects: objects.to_vec(),
+        switches: switches.to_vec(),
         ..PieceCells::default()
     };
     let mut pieces = MemoryPieces::new();
@@ -128,10 +173,13 @@ fn tower() -> Arc<Tower> {
         world_tags: Vec::new(),
     };
     let levels = [(FLUX, LEVEL), (5 * FLUX, LEVEL + 1), (10 * FLUX, LEVEL + 2)];
-    let sets = data.floors.iter().map(|floor| FloorSet {
+    let sets = data.floors.iter().enumerate().map(|(at, floor)| FloorSet {
         boss: floor.set.clone(),
         name: String::new(),
-        levels: levels.map(level).to_vec(),
+        levels: levels
+            .map(|(flux, level)| (flux, level + 10 * i64::from(at == 5)))
+            .map(level)
+            .to_vec(),
     });
     let sets = FloorSets {
         sets: sets.collect(),
@@ -140,12 +188,9 @@ fn tower() -> Arc<Tower> {
 }
 
 /// The placeholder world content with an item catalog of the flux, a mastery whose level 1 gives
-/// the lobby's power rank, and texts of a locked floor and the Normal difficulty.
+/// the lobby's power rank, and the text of a refused opening.
 fn content() -> Arc<WorldContent> {
-    let texts = [
-        (UNREACHABLE, "Clear {0} floor {1}"),
-        (DIFFICULTIES[0], "NORMAL"),
-    ];
+    let texts = [(NO_FLOOR, "Can't enter the floor")];
     let texts = texts.map(|(key, text)| (key.to_owned(), text.to_owned()));
     let flux = ItemDef {
         category: "Crafting".into(),
@@ -206,6 +251,20 @@ async fn shown(player: &mut Session, prefab: &str, count: usize) -> i64 {
     seen[count - 1]
 }
 
+/// The cell of the first object of `prefab` the player is shown.
+async fn shown_at(player: &mut Session, prefab: &str) -> BlockPos {
+    let event = player.wait_for_event(CHANGE, |event| {
+        matches!(event, Event::EntitySpawned { asset_path: Some(path), .. } if path.contains(prefab))
+    });
+    let Ok(Event::EntitySpawned { position, .. }) = event.await else {
+        panic!("{prefab} not shown");
+    };
+    let [x, y, z] = position
+        .map(|at| [at.x.floor(), at.y, at.z.floor()].map(|at| at as i32))
+        .unwrap();
+    BlockPos::new(x, y, z)
+}
+
 /// The player, in the hub, joins the atlas's lobby item.
 async fn join_lobby(player: &mut Session) {
     let item = i32::try_from(LOBBY_ITEM_ID).unwrap();
@@ -232,29 +291,114 @@ async fn refused(player: &mut Session, code: i32) {
 
 /// The Loot key at the entity `portal`.
 async fn loot(player: &mut Session, portal: i64) {
+    send(player, "Loot", vec![NetParam::Int64(portal)], None).await;
+}
+
+/// The net event `name` of `params` on the component `constant`, as the client sends it.
+async fn send(player: &mut Session, name: &str, params: Vec<NetParam>, constant: Option<u32>) {
+    let (name, params) = (name.to_owned(), params);
     let event = NetEvent {
-        name: "Loot".to_owned(),
-        params: vec![NetParam::Int64(portal)],
-        constant: None,
+        name,
+        params,
+        constant,
     };
     player.send_net_event(&event).await.unwrap();
 }
 
+/// The tower window's OPEN at the station at `cell`: floor set `set` at `difficulty`.
+async fn open(player: &mut Session, cell: BlockPos, set: i64, difficulty: Difficulty) {
+    let cell = NetParam::Vec3(cell.to_array().map(i64::from));
+    let params = vec![cell, NetParam::Int(set), NetParam::Int(difficulty as i64)];
+    send(player, "OpenPortal", params, Some(317)).await;
+}
+
+/// The flux `account` holds, as the admin socket lists it.
+async fn flux_of(admin: &mut trove_admin::AdminClient, account: u64) -> i64 {
+    let list = Request::InventoryList(trove_admin::AccountParams {
+        account: AccountRef::Id(trove_admin::AccountId(account)),
+    });
+    let held: trove_admin::results::InventoryReport = admin.call_as(&list).await.unwrap();
+    let flux = TowerData::builtin().flux.as_str();
+    let flux = held
+        .slots
+        .iter()
+        .filter(|slot| slot.prefab.as_deref() == Some(flux));
+    i64::from(flux.map(|slot| slot.count).sum::<u32>())
+}
+
+/// Floors 1 to 5 cleared on Hard this week in T9's form, in `store` for `account`.
+fn cleared(store: &mut trove_store::Store, account: trove_store::AccountId) {
+    let mut clears = Clears::default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = i64::try_from(now.unwrap().as_millis()).unwrap();
+    (1..=5).for_each(|floor| clears.record(floor, Difficulty::Hard, now));
+    let meta = trove_store::ProfileMeta {
+        active_class_id: None,
+        extra: Some(serde_json::json!({ "shadow_tower": clears })),
+    };
+    let profile = store.profile().upsert_profile_meta_local(account, &meta);
+    profile.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lobby_portal_opens_a_run_for_its_flux_and_a_second_player_joins_it() {
+async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_go_in_free() {
+    const ALICE: u64 = 900_000_000_000_811;
+    let tower = tower(3);
+    let stored = Arc::clone(&tower);
+    let alice_id = Arc::new(std::sync::OnceLock::new());
+    let kept = Arc::clone(&alice_id);
+    // The lobby as the owner's store held it before step T12A2, its stations open; Alice's
+    // clears in T9's form.
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        let alice = store
+            .accounts()
+            .allow(admin, &ALICE.to_string(), Some("Alice"));
+        let alice = alice.unwrap().id;
+        kept.set(u64::try_from(alice.0).unwrap()).unwrap();
+        store.import().skip(admin, alice).unwrap();
+        cleared(store, alice);
+        let lobby = trove_store::NewWorld::new(LOBBY_NAME, trove_store::WorldKind::TowerLobby);
+        let lobby = store.worlds().create(admin, &lobby).unwrap().id;
+        for station in stored.stations() {
+            let open = trove_store::NewObject {
+                path: station.open.clone(),
+                pos: station.cell.to_array(),
+                rotation: 0,
+                owner: None,
+                item: None,
+            };
+            store.objects().place(lobby, &open).unwrap();
+        }
+    };
     let harness = Harness::start_with(Options {
         world_content: Some(content()),
-        tower: Some(tower()),
+        tower: Some(Arc::clone(&tower)),
         mobs: Some(Arc::new(troved::world::content::MobCatalog::synthetic())),
         adventure_stream: Some(troved::MapStreamSettings { radius: 32 }),
+        prepare: Some(Box::new(prepare)),
         ..Options::default()
     })
     .await;
     let data = TowerData::builtin();
     let [normal, hard, _] = &data.portals;
+    let cell_of = |open: &String| {
+        let mut stations = tower.stations().iter();
+        stations.find(|station| &station.open == open).unwrap().cell
+    };
+    let (normal_cell, cell) = (cell_of(normal), cell_of(hard));
+    // Whether the player is shown the Normal station's open portal within 2 s.
+    let opens = async |player: &mut Session| {
+        let open = |event: &Event| matches!(event, Event::EntitySpawned { asset_path: Some(path), .. } if path.contains(normal.as_str()));
+        player
+            .wait_for_event(Duration::from_secs(2), open)
+            .await
+            .is_ok()
+    };
     let mut admin = harness.admin().await;
-    let mut players = Vec::new();
-    for (glyph, name) in [(811, "Opener"), (812, "Joiner"), (813, "Pauper")] {
+    let alice = *alice_id.get().unwrap();
+    let mut players = vec![(alice, login(&harness, ALICE).await)];
+    for (glyph, name) in [(812, "Bob"), (813, "Carol")] {
         let account = harness
             .allow_and_skip(900_000_000_000_000 + glyph, name)
             .await;
@@ -266,66 +410,65 @@ async fn a_lobby_portal_opens_a_run_for_its_flux_and_a_second_player_joins_it() 
             level: 1,
         })
     };
-    let grant = |account, runs| {
+    let grant = |account, count: i64| {
         Request::InventoryGrant(InventoryGrantParams {
             account: AccountRef::Id(trove_admin::AccountId(account)),
             prefab: PrefabPath::new(&data.flux).unwrap(),
-            count: runs * u32::try_from(FLUX).unwrap(),
+            count: u32::try_from(count).unwrap(),
         })
     };
-    let [(opener, first), (joiner, second), (pauper, third)] = &mut players[..] else {
+    let [(alice, first), (bob, second), (carol, third)] = &mut players[..] else {
         unreachable!()
     };
 
     // Below the lobby's power rank the atlas's join is refused; at it, all three go in.
     join_lobby(third).await;
     refused(third, WORLD_REQUIREMENTS_NOT_MET).await;
-    for account in [*opener, *joiner, *pauper] {
+    for account in [*alice, *bob, *carol] {
         admin.call(&mastery(account)).await.unwrap();
     }
     let lobby = to_lobby(first).await;
-    let normal_first = shown(first, normal, 1).await;
+    shown(first, CLOSED[1], 1).await;
     assert_eq!(to_lobby(second).await, lobby);
-    let normal_second = shown(second, normal, 2).await;
-    assert_eq!(to_lobby(third).await, lobby);
-    let hard_third = shown(third, hard, 1).await;
     let lobbies = harness.server().worlds().into_iter();
     let lobbies = lobbies.filter(|world| world.kind == trove_store::WorldKind::TowerLobby);
     assert_eq!(lobbies.count(), 1, "one lobby, on one port");
-    admin.call(&grant(*opener, 2)).await.unwrap();
-    admin.call(&grant(*pauper, 1)).await.unwrap();
+    admin.call(&grant(*alice, 10 * FLUX)).await.unwrap();
+    admin.call(&grant(*bob, FLUX)).await.unwrap();
 
-    // The opener's flux opens floor 1 at Normal, of its level; it lands in the first room.
-    loot(first, normal_first).await;
-    let run = follow_change(first, 12, "shadow_dungeon").await;
+    // Bob, with nothing cleared, may not open floor 2.
+    open(second, normal_cell, 1, Difficulty::Normal).await;
+    assert!(!opens(second).await, "floor 2 is not open to Bob");
+    // Nor Alice floor 6, past her Power Rank, though she cleared floor 5.
+    open(first, normal_cell, 5, Difficulty::Normal).await;
+    assert!(!opens(first).await, "floor 6 is above Alice's rank");
+
+    // Alice opens floor 3 on Hard at the Hard station, of its level, and stays; Bob's Loot key at
+    // its portal takes him into its first room.
+    open(first, cell, 2, Difficulty::Hard).await;
+    shown(first, hard, 1).await;
+    let portal = shown(second, hard, 1).await;
+    loot(second, portal).await;
+    let run = follow_change(second, 12, "shadow_dungeon").await;
     assert_ne!(run, lobby);
-    let definition = troved::reading::parse_world_data(first.world_data().unwrap()).unwrap();
-    assert_eq!(i64::from(definition.level), LEVEL);
-    let x = first.own_position().unwrap().x;
+    let definition = troved::reading::parse_world_data(second.world_data().unwrap()).unwrap();
+    assert_eq!(i64::from(definition.level), LEVEL + 1);
+    let x = second.own_position().unwrap().x;
     assert!((0.0..PAD as f32).contains(&x), "{x}");
     let worlds = harness.server().worlds();
     assert!(
-        worlds.iter().any(|world| world.name == "floor1-normal-1"),
+        worlds.iter().any(|world| world.name == "floor3-hard-1"),
         "{worlds:?}"
     );
-    let list = Request::InventoryList(trove_admin::AccountParams {
-        account: AccountRef::Id(trove_admin::AccountId(*opener)),
-    });
-    let held: trove_admin::results::InventoryReport = admin.call_as(&list).await.unwrap();
-    let flux = held
-        .slots
-        .iter()
-        .filter(|slot| slot.prefab.as_ref() == Some(&data.flux));
-    let flux: u32 = flux.map(|slot| slot.count).sum();
-    assert_eq!(i64::from(flux), FLUX, "one run's flux is gone");
+    open(first, cell, 2, Difficulty::Hard).await;
 
     // Its next portal stands closed until its Cursed Skulls are done, then open, leading on.
-    let closed = shown(first, &data.next.closed, 1).await;
-    shown(first, "npc/", 1).await;
+    let closed = shown(second, &data.next.closed, 1).await;
+    shown(second, "npc/", 1).await;
     let skulls = trove_world::data::Data::builtin().prop_prefab(Prop::Skulls);
-    let quest = shown(first, skulls, 1).await;
+    let quest = shown(second, skulls, 1).await;
     let despawn = Request::MobDespawn(trove_admin::AccountParams {
-        account: AccountRef::Id(trove_admin::AccountId(*opener)),
+        account: AccountRef::Id(trove_admin::AccountId(*bob)),
     });
     let gone = |entity: i64| {
         move |event: &Event| match event {
@@ -334,122 +477,190 @@ async fn a_lobby_portal_opens_a_run_for_its_flux_and_a_second_player_joins_it() 
         }
     };
     for (waves, totem) in [(&[6, 2][..], Some(quest)), (&[1], None)] {
-        loot(first, 0).await;
+        loot(second, 0).await;
         for &mobs in waves {
-            shown(first, "npc/", mobs).await;
+            shown(second, "npc/", mobs).await;
             admin.call(&despawn).await.unwrap();
         }
         if let Some(totem) = totem {
-            first.wait_for_event(CHANGE, gone(totem)).await.unwrap();
+            second.wait_for_event(CHANGE, gone(totem)).await.unwrap();
         }
     }
-    first.wait_for_event(CHANGE, gone(closed)).await.unwrap();
-    let open = shown(first, &data.next.open, 1).await;
-    loot(first, open).await;
+    second.wait_for_event(CHANGE, gone(closed)).await.unwrap();
+    let next = shown(second, &data.next.open, 1).await;
+    loot(second, next).await;
     let teleport = |event: &Event| match event {
         Event::NetEvent { name, .. } => name.as_deref() == Some("TeleportTo"),
         _ => false,
     };
-    first.wait_for_event(CHANGE, teleport).await.unwrap();
+    second.wait_for_event(CHANGE, teleport).await.unwrap();
 
-    // A second player at the other Normal portal joins that run, free.
-    loot(second, normal_second).await;
-    assert_eq!(follow_change(second, 12, "shadow_dungeon").await, run);
+    // Carol, come after the opening, is shown the open portal; without flux she opens nothing, and
+    // goes in at the open one's cell.
+    assert_eq!(to_lobby(third).await, lobby);
+    shown(third, hard, 1).await;
+    open(third, normal_cell, 0, Difficulty::Normal).await;
+    assert!(!opens(third).await, "Carol holds no flux");
+    let block = NetParam::Vec3(cell.to_array().map(i64::from));
+    send(third, "InteractWithBlock", vec![block], None).await;
+    assert_eq!(follow_change(third, 12, "shadow_dungeon").await, run);
 
-    // A third, holding the Normal flux, is short of the Hard and stays.
-    loot(third, hard_third).await;
-    refused(third, WORLD_REQUIREMENTS_NOT_MET).await;
-    for (_, player) in players {
+    // Once both have left, the run ends and the station stands closed: its Loot key moves nobody.
+    let (alice, bob) = (*alice, *bob);
+    let mut players = players.into_iter().map(|(_, player)| player);
+    let mut first = players.next().unwrap();
+    for player in players {
         player.close().await;
     }
+    let closed = shown(&mut first, CLOSED[1], 1).await;
+    loot(&mut first, closed).await;
+    let moved = |event: &Event| matches!(event, Event::WorldTransfer { .. });
+    assert!(
+        first
+            .wait_for_event(Duration::from_secs(2), moved)
+            .await
+            .is_err()
+    );
+
+    // A floor nobody goes into stands open until its run's linger is over (the owner's Q1).
+    open(&mut first, normal_cell, 0, Difficulty::Normal).await;
+    shown(&mut first, normal, 1).await;
+    shown(&mut first, CLOSED[0], 1).await;
+    assert_eq!(
+        flux_of(&mut admin, alice).await,
+        4 * FLUX,
+        "two openings' flux"
+    );
+    assert_eq!(flux_of(&mut admin, bob).await, FLUX, "going in is free");
+    first.close().await;
 }
 
-/// The floors a player cleared this week open the next (Shadow Tower step T9): a player whose
-/// store holds floors 1 to 3 cleared on Hard this week and floor 4 on Normal is refused `!floor 6`
-/// with the text of a locked floor, and takes `!floor 5`; the Hard portal then refuses that floor,
-/// below which floor 4 was not cleared on Hard, and drops the choice, so a second press there
-/// opens floor 4, its lowest not cleared, and a Normal portal floor 5.
+/// Admins open what the window refuses them (step T12A2): a player's `!floor 2` is refused with
+/// the install's text, and the `!floor 6` of an admin with nothing cleared and its Power Rank below
+/// floor 6's opens floor 6 at the Hard station, the nearest, for its flux.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_portal_opens_the_lowest_floor_not_cleared_this_week_and_floor_replays_one() {
-    const GLYPH: u64 = 900_000_000_000_821;
-    const EMAIL: &str = "climber@example.invalid";
-    let prepare = |store: &mut trove_store::Store| {
-        let (admin, glyph) = (
-            trove_store::Actor::Admin { uid: 0, pid: 1 },
-            GLYPH.to_string(),
-        );
-        let allowed = store.accounts().allow(admin, &glyph, Some("Climber"));
-        let account = allowed.unwrap().id;
-        store.import().skip(admin, account).unwrap();
-        let mut clears = Clears::default();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        let now = i64::try_from(now.unwrap().as_millis()).unwrap();
-        (1..=3).for_each(|floor| clears.record(floor, Difficulty::Hard, now));
-        clears.record(4, Difficulty::Normal, now);
-        let meta = trove_store::ProfileMeta {
-            active_class_id: None,
-            extra: Some(serde_json::json!({ "shadow_tower": clears })),
-        };
-        let profile = store.profile().upsert_profile_meta_local(account, &meta);
-        profile.unwrap();
+async fn an_admin_opens_a_floor_past_its_clears_and_rank_and_floor_is_for_admins() {
+    const WARDEN: u64 = 900_000_000_000_821;
+    const CLIMBER: u64 = 900_000_000_000_822;
+    let tower = tower(3);
+    let harness = Harness::start_with(Options {
+        world_content: Some(content()),
+        tower: Some(Arc::clone(&tower)),
+        mobs: Some(Arc::new(troved::world::content::MobCatalog::synthetic())),
+        adventure_stream: Some(troved::MapStreamSettings { radius: 32 }),
+        chat_accounts: vec![1],
+        ..Options::default()
+    })
+    .await;
+    let warden = harness.allow_and_skip(WARDEN, "Warden").await;
+    harness.allow_and_skip(CLIMBER, "Climber").await;
+    let lines = as_login(&harness, CLIMBER, "climber@example.invalid").await;
+    let mut lines = lines.ok().unwrap();
+    lines.conn.send(&chat_line("!floor 2")).await;
+    let refused = expect_system_line(&mut lines.conn).await;
+    assert_eq!(refused, "Can't enter the floor");
+
+    let data = TowerData::builtin();
+    let mut admin = harness.admin().await;
+    let account = AccountRef::Id(trove_admin::AccountId(warden));
+    let mastery = Request::MasterySet(MasterySetParams {
+        account: account.clone(),
+        level: 1,
+    });
+    admin.call(&mastery).await.unwrap();
+    let grant = Request::InventoryGrant(InventoryGrantParams {
+        account,
+        prefab: PrefabPath::new(&data.flux).unwrap(),
+        count: u32::try_from(5 * FLUX).unwrap(),
+    });
+    admin.call(&grant).await.unwrap();
+    let mut player = login(&harness, WARDEN).await;
+    to_lobby(&mut player).await;
+    let hard = &data.portals[1];
+    player.send_chat("!floor 6", HUB_SAY).await.unwrap();
+    shown(&mut player, hard, 1).await;
+    assert_eq!(flux_of(&mut admin, warden).await, 0);
+    let worlds = harness.server().worlds();
+    assert!(
+        worlds.iter().any(|world| world.name == "floor6-hard-1"),
+        "{worlds:?}"
+    );
+    player.close().await;
+}
+
+/// The Titan room's station (step T12A3), in a run of a Pinnacle alone: it stands closed though its
+/// kit places it open. Alice, with floors 1 and 2 cleared on Hard, opens floor 2 there on Hard,
+/// which its prefabs do not name, and pays; her Loot key at its portal takes her into floor 2's
+/// run, and the window's LOBBY, the atlas's join of the lobby, from there to the lobby.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pinnacles_station_opens_the_next_floor_and_its_lobby_button_leads_back() {
+    const ALICE: u64 = 900_000_000_000_831;
+    let tower = tower(0);
+    let alice_id = Arc::new(std::sync::OnceLock::new());
+    let kept = Arc::clone(&alice_id);
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        let alice = store
+            .accounts()
+            .allow(admin, &ALICE.to_string(), Some("Alice"));
+        let alice = alice.unwrap().id;
+        kept.set(u64::try_from(alice.0).unwrap()).unwrap();
+        store.import().skip(admin, alice).unwrap();
+        cleared(store, alice);
     };
     let harness = Harness::start_with(Options {
         world_content: Some(content()),
-        tower: Some(tower()),
+        tower: Some(Arc::clone(&tower)),
         mobs: Some(Arc::new(troved::world::content::MobCatalog::synthetic())),
         adventure_stream: Some(troved::MapStreamSettings { radius: 32 }),
         prepare: Some(Box::new(prepare)),
         ..Options::default()
     })
     .await;
-    let mut lines = as_login(&harness, GLYPH, EMAIL).await.ok().unwrap();
-    for (line, reply) in [
-        ("!floor 6", "Clear NORMAL floor 5"),
-        ("!floor 5", "The next Shadow Tower run you open is floor 5."),
-    ] {
-        lines.conn.send(&chat_line(line)).await;
-        assert_eq!(expect_system_line(&mut lines.conn).await, reply);
-    }
-    drop(lines);
-    harness.wait_for_sessions(0).await;
-
-    let climber = AccountRef::Name(trove_admin::DisplayName::new("Climber").unwrap());
+    let data = TowerData::builtin();
     let mut admin = harness.admin().await;
+    let id = *alice_id.get().unwrap();
+    let account = AccountRef::Id(trove_admin::AccountId(id));
     let mastery = Request::MasterySet(MasterySetParams {
-        account: climber.clone(),
+        account: account.clone(),
         level: 1,
     });
     admin.call(&mastery).await.unwrap();
-    let data = TowerData::builtin();
     let grant = Request::InventoryGrant(InventoryGrantParams {
-        account: climber,
+        account,
         prefab: PrefabPath::new(&data.flux).unwrap(),
-        count: 6 * u32::try_from(FLUX).unwrap(),
+        count: u32::try_from(6 * FLUX).unwrap(),
     });
     admin.call(&grant).await.unwrap();
-    let mut player = login(&harness, GLYPH).await;
-    // By lobby visit, the portal pressed and what each press opens, `None` for a refusal.
-    let visits = [
-        (10, 1, &[None, Some("floor4-hard-")][..]),
-        (12, 0, &[Some("floor5-normal-")]),
-    ];
-    for (from, portal, presses) in visits {
-        join_lobby(&mut player).await;
-        follow_change(&mut player, from, "shadowtower_lobby").await;
-        let portal = shown(&mut player, &data.portals[portal], 1).await;
-        for run in presses {
-            loot(&mut player, portal).await;
-            let Some(run) = run else {
-                refused(&mut player, WORLD_REQUIREMENTS_NOT_MET).await;
-                continue;
-            };
-            follow_change(&mut player, 12, "shadow_dungeon").await;
-            let worlds = harness.server().worlds();
-            assert!(
-                worlds.iter().any(|world| world.name.starts_with(run)),
-                "{worlds:?}"
-            );
-        }
-    }
-    player.close().await;
+    let mut alice = login(&harness, ALICE).await;
+    let lobby = to_lobby(&mut alice).await;
+    let normal = &data.portals[0];
+    let station = tower.stations().iter().find(|at| &at.open == normal);
+    open(&mut alice, station.unwrap().cell, 0, Difficulty::Normal).await;
+    let portal = shown(&mut alice, normal, 1).await;
+    loot(&mut alice, portal).await;
+    let first = follow_change(&mut alice, 12, "shadow_dungeon").await;
+
+    // In the Pinnacle its station stands closed; OPEN there takes floor 2 on Hard, and its Loot
+    // key there.
+    let cell = shown_at(&mut alice, ARENA[1]).await;
+    open(&mut alice, cell, 1, Difficulty::Hard).await;
+    let portal = shown(&mut alice, ARENA[0], 1).await;
+    assert_eq!(flux_of(&mut admin, id).await, 0);
+    loot(&mut alice, portal).await;
+    let second = follow_change(&mut alice, 12, "shadow_dungeon").await;
+    assert_ne!(second, first);
+    let worlds = harness.server().worlds();
+    assert!(
+        worlds.iter().any(|world| world.name == "floor2-hard-1"),
+        "{worlds:?}"
+    );
+
+    // The window's LOBBY, the atlas's join of the lobby, takes her back.
+    join_lobby(&mut alice).await;
+    assert_eq!(
+        follow_change(&mut alice, 12, "shadowtower_lobby").await,
+        lobby
+    );
+    alice.close().await;
 }

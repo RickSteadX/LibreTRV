@@ -395,6 +395,22 @@ pub fn global_channel_join(channel: &str) -> RawMessage {
     .to_raw()
 }
 
+/// `AUTH_SESSION_DATA` carrying `SD_SEND_CHAT` holding `CHAT_MESSAGE {7: text, 9: channel, 10:
+/// true}`, a chat line as the client sends it on the AS (OBSERVED, S1).
+#[must_use]
+pub fn chat_line(text: &str, channel: &str) -> RawMessage {
+    msgs::AuthSessionData::wrap(msgs::SdSendChat {
+        chat: msgs::ChatMessage {
+            text: trove_codec::Secret::new(text.to_owned()),
+            channel: channel.to_owned(),
+            unknown_10: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .to_raw()
+}
+
 /// The game menu's hub entry, a net event on the own player (FACT, its sender `FUN_1408cc8e0`).
 pub const ASSIGN_TO_HUB_WORLD: &str = "AssignToHubWorld";
 

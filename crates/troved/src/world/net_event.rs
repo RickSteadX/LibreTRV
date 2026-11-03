@@ -250,6 +250,17 @@ pub const LOOT: &str = "Loot";
 /// player's own section field 28 keeps it (FACT, `FUN_1408d0b30`).
 pub const SET_MIN_LOOT_ALL_RARITY: &str = "SetMinLootAllRarity";
 
+// ----- the Shadow Tower's stations (crate::tower) ------------------------------------------------
+
+/// The tower window's OPEN, `(vec3i cell, int floor set, int difficulty)` from the client (FACT,
+/// its sender `FUN_14072c6d0`; the order INFERRED from the packer, U3).
+pub const OPEN_PORTAL: &str = "OpenPortal";
+/// Its field 4: 317, the portal notice 0x27A.
+pub const OPEN_PORTAL_COMPONENT: u32 = component(OPEN_PORTAL);
+/// The client's use of a block, `(vec3i cell)`, without field 4: at a station the client opens
+/// its tower window itself (FACT, `FUN_1408cf860`).
+pub const INTERACT_WITH_BLOCK: &str = "InteractWithBlock";
+
 /// A quest's end, `(vec3f)` where its rewards are: the client plays the completion's sound and a
 /// particle there for its players inside the quest's region (FACT, QuestController client slots
 /// 21, 28 and 26, `FUN_1403c7180`; trove_world::skulls).

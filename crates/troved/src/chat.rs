@@ -3,8 +3,9 @@
 //! command: troved carries it out and answers with a system line on the same AS connection
 //! ([`protocol::system_line`]). An empty `admin.chat_accounts`, the default, turns commands off.
 //!
-//! `!floor N`, from any player while troved has a tower, is answered the same way
-//! (`crate::tower::floor_line`). Every other line, a `!` line of any other account included, is
+//! `!floor N` while troved has a tower is answered the same way: an admin's opens floor N at the
+//! lobby station it stands at, any other player's is refused (`crate::tower::floor_line`). Every
+//! other line, a `!` line of any other account included, is
 //! relayed ([`relay`]) as the official server relayed lines: a player's line
 //! ([`protocol::player_line`]) to each listener's AS connection, and the same line back to the
 //! speaker, whose client shows its own line only so (OBSERVED,
@@ -26,6 +27,8 @@
 //! | `!spawn <name> [count]` | brings 1 to [`max_spawn_count`] mobs `name` of the data's roster (data/mobs.yaml) into being beside the admin (a floor's Titan as `!titan` bears it, at Normal), for every player of its world and for those who enter later ([`crate::world::host::WorldHost::spawn_objects`]) |
 //! | `!despawn` | takes every mob spawned in the admin's world away ([`crate::world::host::WorldHost::despawn_objects`]) |
 //! | `!titan <floor> [normal\|hard\|ultra] [health %]` | brings the Titan of that Shadow Tower floor into being beside the admin, a boss at its floor set's level for the difficulty (Normal without one), at that share of its health (whole without one), as `!spawn`'s mobs ([`crate::world::host::WorldHost::spawn_titan`]) |
+//! | `!dungeon [kit] [normal\|hard\|ultra]` | takes the admin into a run of one room of that Shadow Tower kit at the difficulty (Normal without one), free; without a kit it lists them ([`crate::tower::dungeon_line`]) |
+//! | `!arrival [list\|drop <kit>]` | marks the cell the admin stands in, in a tower run's room, as its kit's arrival for the runs made afterwards, and answers with its line for shadow_tower.yaml; lists the marks, or drops a kit's stored one; stored and audited as the server, naming the account ([`crate::tower::arrival_line`]) |
 //! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
 //! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::protection_command`]) |
 //! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, the data word `hi`, light `light` (each 0 to 65535), to see a cell the override lists carry ([`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
@@ -54,7 +57,7 @@
 //! outcome.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use tracing::{debug, info, warn};
 use trove_admin::{PrefabPath, TowerDifficulty};
@@ -69,6 +72,7 @@ use crate::net::{Conn, ConnError};
 use crate::protocol;
 use crate::server::Shared;
 use crate::sessions::{Session, channel_language};
+use crate::tower::ArrivalLine;
 use crate::world::host::{
     ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
 };
@@ -96,6 +100,12 @@ static TITAN_USAGE: LazyLock<String> = LazyLock::new(|| {
     let floors = TowerData::builtin().floors.len();
     format!("Usage: !titan <floor 1-{floors}> [normal|hard|ultra] [health % 1-100]")
 });
+
+const DUNGEON_USAGE: &str =
+    "Usage: !dungeon [kit] [normal|hard|ultra]; without a kit it lists them.";
+
+const ARRIVAL_USAGE: &str =
+    "Usage: !arrival (in a tower room), !arrival list or !arrival drop <kit>";
 
 const PVP_USAGE: &str = "Usage: !pvp, !pvp on or !pvp off";
 
@@ -160,6 +170,13 @@ pub(crate) enum Command {
         difficulty: TowerDifficulty,
         health: u8,
     },
+    /// `!dungeon`: a run of the tower kit `kit` at `difficulty`, or the kits' names.
+    Dungeon {
+        kit: Option<String>,
+        difficulty: TowerDifficulty,
+    },
+    /// `!arrival`: a tower room's arrival marked, the marks listed, or a kit's dropped.
+    Arrival(ArrivalLine),
     /// `!pvp`: report the switch (`None`) or set it.
     Pvp(Option<bool>),
     /// `!protection`: report the switch (`None`) or set it.
@@ -205,6 +222,8 @@ impl Command {
             Self::Spawn { .. } => "spawn",
             Self::Despawn => "despawn",
             Self::Titan { .. } => "titan",
+            Self::Dungeon { .. } => "dungeon",
+            Self::Arrival(_) => "arrival",
             Self::Pvp(_) => "pvp",
             Self::Protection(_) => "protection",
             Self::Probe { .. } => "probe",
@@ -282,6 +301,10 @@ fn parse(text: &str, data: &Data) -> Option<Result<Command, CommandError>> {
         bare(Command::Despawn, "Usage: !despawn")
     } else if is("titan") {
         parse_titan(&args)
+    } else if is("dungeon") {
+        parse_dungeon(&args)
+    } else if is("arrival") {
+        parse_arrival(&args)
     } else if is("pvp") {
         parse_switch(&args, Command::Pvp, "pvp", PVP_USAGE)
     } else if is("protection") {
@@ -446,6 +469,39 @@ fn parse_titan(args: &[&str]) -> Result<Command, CommandError> {
     }
 }
 
+/// `!dungeon [kit] [normal|hard|ultra]`.
+fn parse_dungeon(args: &[&str]) -> Result<Command, CommandError> {
+    let usage = || CommandError::Usage {
+        command: "dungeon",
+        usage: DUNGEON_USAGE,
+    };
+    let (kit, difficulty) = match *args {
+        [] => (None, "normal"),
+        [kit] => (Some(kit), "normal"),
+        [kit, difficulty] => (Some(kit), difficulty),
+        _ => return Err(usage()),
+    };
+    let difficulty = difficulty.to_ascii_lowercase().parse();
+    let difficulty = difficulty.map_err(|_| usage())?;
+    let kit = kit.map(str::to_owned);
+    Ok(Command::Dungeon { kit, difficulty })
+}
+
+/// `!arrival`, `!arrival list`, `!arrival drop <kit>`.
+fn parse_arrival(args: &[&str]) -> Result<Command, CommandError> {
+    match *args {
+        [] => Ok(Command::Arrival(ArrivalLine::Mark)),
+        [list] if list.eq_ignore_ascii_case("list") => Ok(Command::Arrival(ArrivalLine::List)),
+        [drop, kit] if drop.eq_ignore_ascii_case("drop") && blueprint_name(kit) => {
+            Ok(Command::Arrival(ArrivalLine::Drop(kit.to_owned())))
+        }
+        _ => Err(CommandError::Usage {
+            command: "arrival",
+            usage: ARRIVAL_USAGE,
+        }),
+    }
+}
+
 /// `!spawn <name> [count]`.
 fn parse_spawn(args: &[&str], data: &Data) -> Result<Command, CommandError> {
     let usage = || CommandError::Usage {
@@ -500,10 +556,13 @@ fn names_line(data: &Data) -> String {
 fn help_text(data: &Data) -> String {
     format!(
         "Commands: !help, !where, !spawn <name> [count 1-{}], !despawn, \
-         !titan <floor> [normal|hard|ultra] [health %], !pvp [on|off], !protection [on|off], \
-         !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], !unstamp, \
-         !blueprints <prefix>, !pickup, !give <prefab> [count], !drop <prefab> [count]. {}",
+         !titan <floor> [normal|hard|ultra] [health %], !floor <1-{}>, \
+         !dungeon [kit] [normal|hard|ultra], !arrival [list|drop <kit>], !pvp [on|off], \
+         !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
+         !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], \
+         !drop <prefab> [count]. {}",
         max_spawn_count(data),
+        TowerData::builtin().floors.len(),
         names_line(data)
     )
 }
@@ -518,7 +577,7 @@ const NO_BLUEPRINTS: &str = "No blueprints are loaded (troved reads them from th
 const BLUEPRINTS_UNREADABLE: &str = "The blueprints cannot be read; see troved's log.";
 
 /// Carries out a command of `account`'s player.
-async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
+async fn run(shared: &Arc<Shared>, account: AccountId, command: Command) -> Reply {
     match command {
         Command::Help => Reply::new("listed", help_text(&shared.world_content.data)),
         Command::Where => {
@@ -538,6 +597,16 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
             difficulty,
             health,
         } => titan(shared, account, floor, difficulty, health).await,
+        Command::Dungeon { kit, difficulty } => {
+            let difficulty = tower_difficulty(difficulty);
+            let (outcome, text) =
+                crate::tower::dungeon_line(shared, account, kit, difficulty).await;
+            Reply::new(outcome, text)
+        }
+        Command::Arrival(line) => {
+            let (outcome, text) = crate::tower::arrival_line(shared, account, line).await;
+            Reply::new(outcome, text)
+        }
         Command::Pvp(on) => pvp(shared, account, on).await,
         Command::Protection(on) => protection(shared, account, on).await,
         Command::Probe { kind, hi, light } => probe(shared, account, kind, hi, light).await,
@@ -567,7 +636,7 @@ async fn run(shared: &Shared, account: AccountId, command: Command) -> Reply {
 /// Runs the command line `line` for `account`'s player and returns the reply's text, without the
 /// `admin.chat_accounts` check: for the admin endpoint's puppets (`crate::world::puppets`), whose
 /// caller is the admin already.
-pub(crate) async fn run_line(shared: &Shared, account: AccountId, line: &str) -> String {
+pub(crate) async fn run_line(shared: &Arc<Shared>, account: AccountId, line: &str) -> String {
     let data = &shared.world_content.data;
     let reply = match parse(line, data) {
         None => Reply::new("no command", "Not a command; commands start with !."),
@@ -1060,16 +1129,21 @@ pub(crate) async fn spawn_titan(
     if shared.mobs.is_none() {
         return Err(SpawnFailure::NoPrefabs);
     }
-    let difficulty = match difficulty {
-        TowerDifficulty::Normal => Difficulty::Normal,
-        TowerDifficulty::Hard => Difficulty::Hard,
-        TowerDifficulty::Ultra => Difficulty::Ultra,
-    };
+    let difficulty = tower_difficulty(difficulty);
     let spawned = shared
         .store
         .call_world(move |_, world| world.spawn_titan(account, floor, difficulty, health))
         .await;
     activated(shared, spawned).await
+}
+
+/// The tower's difficulty an admin named.
+fn tower_difficulty(difficulty: TowerDifficulty) -> Difficulty {
+    match difficulty {
+        TowerDifficulty::Normal => Difficulty::Normal,
+        TowerDifficulty::Hard => Difficulty::Hard,
+        TowerDifficulty::Ultra => Difficulty::Ultra,
+    }
 }
 
 /// The mobs a world host's spawn brought (`spawned`), activated [`protocol::ACTIVATION_DELAY`]
@@ -1257,7 +1331,7 @@ pub(crate) async fn relay(
 /// Answers a `!` line of an account in `admin.chat_accounts`: carries the command out, logs its
 /// name and outcome, and sends the answer as a system line on the AS connection.
 pub(crate) async fn answer(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     conn: &mut Conn,
     session: &Session,
     parsed: Result<Command, CommandError>,
@@ -1652,6 +1726,9 @@ mod tests {
             "!unstamp",
             "!blueprints <prefix>",
             "!pickup",
+            "!floor <1-6>",
+            "!dungeon [kit] [normal|hard|ultra]",
+            "!arrival [list|drop <kit>]",
         ] {
             assert!(help.contains(word), "{help}");
         }

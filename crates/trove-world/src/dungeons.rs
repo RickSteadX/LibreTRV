@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use trove_content::dungeon::{
     COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, PieceCell, PieceCells, PieceShape,
-    TRAP_KINDS, load_piece_cells,
+    PieceSwitch, TRAP_KINDS, load_piece_cells,
 };
 
 use crate::block_kinds;
@@ -940,6 +940,27 @@ impl PlacedDungeon {
         Ok(objects)
     }
 
+    /// Its pieces' switchable portals ([`PieceSwitch`]), each where it stands in the world, as the
+    /// cell [`PlacedDungeon::cells`] would write turned with its piece.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    pub fn switches(
+        &self,
+        source: &dyn PieceSource,
+    ) -> Result<Vec<([i32; 3], trove_content::kiwi::Cell, PieceSwitch)>, WorldError> {
+        let mut switches = Vec::new();
+        for placed in &self.layout.placed {
+            for switch in &source.cells(&self.kit.pieces[placed.piece].shape)?.switches {
+                let at = self.world(placed.at(switch.cell.pos));
+                let cell = world_cell(&switch.cell, placed.turns);
+                switches.push((at, cell, switch.clone()));
+            }
+        }
+        Ok(switches)
+    }
+
     /// Its cells in the world by block column, with their records and where its traps stand, in
     /// which part: `Some` a block, `None` a carve's air or a spot's (INFERRED: a mob or the boss
     /// stands at its tag). A later piece's cell takes an earlier one's place; a cell takes a carve's.
@@ -1084,6 +1105,23 @@ impl DungeonCells {
     #[must_use]
     pub fn records(&self, x: i32, z: i32) -> &[(i32, Vec<u8>)] {
         self.records.get(&(x, z)).map_or(&[], Vec::as_slice)
+    }
+
+    /// `cell` standing at `at` with its block entity `record` ([`crate::pads::Pads::with_stations`]).
+    pub(crate) fn stand(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        cell: trove_content::kiwi::Cell,
+        record: Vec<u8>,
+    ) {
+        let column = self.columns.entry((x, z)).or_default();
+        column.retain(|(at, _)| *at != y);
+        column.push((y, Some(cell)));
+        column.sort_unstable_by_key(|(at, _)| *at);
+        let records = self.records.entry((x, z)).or_default();
+        records.retain(|(at, _)| *at != y);
+        records.push((y, record));
+        records.sort_unstable_by_key(|(at, _)| *at);
     }
 
     /// The cell at `(x, y, z)`, if the dungeon holds one there.

@@ -315,7 +315,11 @@ impl WorldContent {
             .pools
             .iter()
             .flat_map(|pool| pool.appearances().map(|look| &look.name_key));
-        let tower = [crate::tower::UNREACHABLE, crate::locks::EARNED];
+        let tower = [
+            crate::tower::NO_FLUX,
+            crate::tower::NO_FLOOR,
+            crate::locks::EARNED,
+        ];
         let tower = tower.into_iter().chain(crate::tower::DIFFICULTIES);
         let tower: Vec<String> = tower.map(str::to_owned).collect();
         let names = catalog

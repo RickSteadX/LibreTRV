@@ -435,6 +435,9 @@ pub enum WorldEvent {
         floor: usize,
         /// Its difficulty.
         difficulty: crate::tower::Difficulty,
+        /// The run's time in seconds, from its first room's first wake (ours); `None` when that
+        /// room never woke.
+        seconds: Option<f32>,
     },
     /// A dungeon's prop or a totem's quest went away.
     PropRemoved {

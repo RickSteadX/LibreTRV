@@ -17,8 +17,8 @@
 //!   player in the room rolls the run's key's fragments at its difficulty
 //!   ([`crate::tower::TowerData::drops`], step T10), which fall for them where it fell.
 //! - A player who died in a room during the wave running there may not respawn until that wave is
-//!   over (WIKI ST: no tombstone, no revive), then comes back at the room's start
-//!   ([`crate::pads::RoomRun::start`]), as a knockout does at once (deaths off: nobody dies, so
+//!   over (WIKI ST: no tombstone, no revive), then comes back at the room's arrival
+//!   ([`crate::pads::RoomRun::arrival`]), as a knockout does at once (deaths off: nobody dies, so
 //!   nothing waits). Once no living player is in the room while a wave runs, that is a wipe: the
 //!   wave's mobs go and its totem is armed again. Potions are not refilled (the owner's Q6).
 //! - A room that sleeps arms its totems again; an ended quest stays ended while the world is

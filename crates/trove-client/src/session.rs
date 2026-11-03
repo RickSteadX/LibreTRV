@@ -624,6 +624,17 @@ impl Session {
             .await
     }
 
+    /// Says `text` on `channel`, as the chat box does: `SD_SEND_CHAT` on the AS
+    /// ([`choices::chat_line`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn send_chat(&mut self, text: &str, channel: &str) -> Result<(), ClientError> {
+        self.send_session_data(choices::chat_line(text, channel))
+            .await
+    }
+
     /// Joins the atlas's hub item: `SD_JOIN_WORLD {0: 2}` on the AS ([`choices::hub_join`]).
     ///
     /// # Errors

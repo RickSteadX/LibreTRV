@@ -173,8 +173,8 @@ pub use profile::{
     ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport, Tracked,
 };
 pub use worlds::{
-    Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, World, WorldKind,
-    WorldReset, Worlds,
+    Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, TowerArrival, World,
+    WorldKind, WorldReset, Worlds,
 };
 
 /// Tunables for [`Store::open_with`].

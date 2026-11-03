@@ -21,6 +21,7 @@ use trove_world::EntityId;
 use trove_world::liquids::Liquid;
 use trove_world::locks::Lock;
 use trove_world::mobs::sheet::{CAST_SLOW_KEY, WALK_SLOW_KEY};
+use trove_world::tower::Portal;
 
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the body's fields are in the component schema, of their types";
@@ -636,6 +637,44 @@ pub fn placed_object_spawn_with(
     let yaw = (!rotation.is_multiple_of(4)).then(|| placed_object_yaw(rotation));
     let overrides = [&transform_component(position, None, yaw)[..], more].concat();
     object_spawn(entity, path, overrides, position)
+}
+
+/// The placed object component, 0x134, whose f15, f16 and f17 an open tower portal's text reads
+/// (FACT, `FUN_14038da70`; docs/research/protocol-map/components.md).
+pub const PLACED_OBJECT_COMPONENT: u64 = 0x134;
+
+/// A station's open portal's spawn ([`placed_object_spawn`]) with 0x134 over its prefab's, as the
+/// exe's fill writes it (FACT, `FUN_140563a80`): f15 the floor set, f16 0, f17 the difficulty, f1
+/// and f21 floor_sets' levels f1 and f4, f25 the opener's name (Shadow Tower step T12A2). The
+/// client then reads "Press `[HK:Loot]` to enter a {difficulty} {Titan} Shadow Tower." (FACT; the
+/// order INFERRED, U4).
+///
+/// # Errors
+///
+/// [`trove_entity::BuildError`] when the body does not fit the client's class, a bug here.
+pub fn open_portal_spawn(
+    entity: u64,
+    path: &str,
+    cell: [i32; 3],
+    rotation: u8,
+    portal: &Portal,
+) -> Result<RawMessage, trove_entity::BuildError> {
+    let floor_set = i64::try_from(portal.floor).map_or(-1, |floor| floor - 1);
+    let mut placed = Body::new(PLACED_OBJECT_COMPONENT)?;
+    placed.set(15, Val::Int(floor_set))?.set(16, Val::Int(0))?;
+    placed.set(17, Val::Int(portal.difficulty as i64))?;
+    let [level, loot] = portal.levels;
+    placed.set(1, Val::Int(level))?.set(21, Val::Int(loot))?;
+    placed.set(25, Val::Str(portal.opener.clone()))?;
+    let mut run = UpdateBuilder::new();
+    run.push(&placed);
+    Ok(placed_object_spawn_with(
+        entity,
+        path,
+        cell,
+        rotation,
+        &run.bytes(),
+    ))
 }
 
 /// The conveyance component: field 1 the conveyance's collectable slot, field 2 its kind, both

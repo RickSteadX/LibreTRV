@@ -4,19 +4,21 @@
 //! plug as high above `y` 0 as the box reaches below it, so the whole box lies in the world's
 //! cells. A room's cells are its placed dungeon's ([`PlacedDungeon::cells`]), and the world places
 //! its objects ([`PlacedDungeon::objects`]). The pads are ours. A Shadow Tower run's rooms come
-//! with how each runs ([`RoomRun`], step T4).
+//! with how each runs ([`RoomRun`], step T4), and its lobby with its stations ([`Station`]).
 
 use std::fmt;
 use std::sync::Arc;
 
 use trove_content::dungeon::{Kit, KitKind};
 use trove_content::kiwi::Cell;
-use trove_store::Aabb;
+use trove_store::{Aabb, TowerArrival};
 
 use crate::columns::{AIR_CELL, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ShellTemplate};
 use crate::dungeon_runs::{stand, start_of};
-use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, PlacedDungeon, Spot};
+use crate::dungeons::{Bounds, DungeonCells, Layout, PieceSource, Placed, PlacedDungeon, Spot};
+use crate::dungeons::{inverse, turn};
 use crate::error::WorldError;
+use crate::geom::BlockPos;
 use crate::objects::ObjectSpec;
 use crate::skulls::Skulls;
 use crate::tower::{Difficulty, FloorType, Next, TowerData};
@@ -30,12 +32,18 @@ pub const PAD: i32 = {
 /// How a Shadow Tower run's room runs ([`crate::dungeon_runs`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomRun {
-    /// Where its players arrive and respawn, and where its completion portals take them: beside
-    /// the teleporter end of the piece shadow_tower.yaml's `starts` names for its kit, else its
-    /// exit spot (tag 11), else beside its next portal, else as [`start_of`] (OBSERVED: of the
-    /// owner's 20 kits, 5 have no tag 11 and their cell above the root's plug lies in a wall or
-    /// over no floor; three stand their next portal in the part they start in, two past the boss).
-    pub start: [f32; 3],
+    /// Where its players arrive and come back, and the previous room's next portal leads (step
+    /// T12B): its kit's [`TowerArrival`], else beside the teleporter end (tag 7, INFERRED the
+    /// owner's purple portals) of a quiet part, with no tag 1, 3 or 4, or of the part with its exit
+    /// spot or next portal, the nearest the developers' spawn point if several (WIKI LDC, DC101;
+    /// OBSERVED: 22 of the owner's 24 kits have one), else its exit.
+    pub arrival: [f32; 3],
+    /// Where its completion portals lead, and its chest stands without a boss spot: its exit spot
+    /// (tag 11), else beside its next portal, else its arrival.
+    pub exit: [f32; 3],
+    /// Its completion spots (tag 8) in quiet parts, whose portals lead to its arrival (ours: "to
+    /// the start of this dungeon", FACT, their text).
+    pub quiet: Vec<[i32; 3]>,
     /// The prefabs of the mobs its enemy spots take, in turn.
     pub mobs: Vec<String>,
     /// Its Cursed Skulls.
@@ -46,13 +54,28 @@ pub struct RoomRun {
     pub next: Option<(ObjectSpec, String)>,
 }
 
+/// A lobby's station (Shadow Tower step T12A2): a switchable portal's cell, standing with its
+/// record under an object of its closed prefab, and the prefab of its open form (FACT, the exe's
+/// block 77: the client opens its tower window there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Station {
+    /// Its cell.
+    pub cell: BlockPos,
+    /// The open prefab: the one its kit places there, its open form.
+    pub open: String,
+    /// The closed prefab, its record's second section's.
+    pub closed: String,
+}
+
 /// A run's rooms on their pads.
 pub struct Pads {
     rooms: Vec<Arc<PlacedDungeon>>,
     cells: Vec<Arc<DungeonCells>>,
     objects: Vec<Vec<ObjectSpec>>,
+    stations: Vec<Station>,
     runs: Vec<RoomRun>,
-    floor: Option<(usize, Difficulty)>,
+    floor: Option<usize>,
+    difficulty: Option<Difficulty>,
     class_bonus: Vec<u8>,
     vault: Option<crate::locks::VaultKit>,
 }
@@ -93,25 +116,85 @@ impl Pads {
             rooms: placed,
             cells,
             objects,
+            stations: Vec::new(),
             runs: Vec::new(),
             floor: None,
+            difficulty: None,
             class_bonus: Vec::new(),
             vault: None,
         })
     }
 
-    /// These rooms as floor `floor`'s run at `difficulty` of `tower`'s data, which its last room's
-    /// clear clears ([`crate::dungeon_runs`]), leaving its vault ([`Pads::vault`]), and whose
-    /// members' damage takes the difficulty's class bonus ([`Pads::class_bonus`]).
+    /// These rooms with the switchable portals of room `from` and those after it standing as cells
+    /// with their records, each under an object of its closed prefab ([`Station`]), as a lobby's
+    /// and a run's Pinnacle's (step T12A3); the other rooms and adventure worlds' dungeons leave
+    /// them out.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    pub fn with_stations(
+        mut self,
+        source: &dyn PieceSource,
+        from: usize,
+    ) -> Result<Self, WorldError> {
+        let rooms = self
+            .rooms
+            .iter()
+            .zip(&mut self.cells)
+            .zip(&mut self.objects);
+        for ((room, cells), objects) in rooms.skip(from) {
+            for (at, cell, switch) in room.switches(source)? {
+                let object = objects
+                    .iter_mut()
+                    .find(|object| object.cell.to_array() == at);
+                let closed = switch.closed().map(str::to_owned);
+                let (Some(object), Some(closed)) = (object, closed) else {
+                    continue;
+                };
+                let open = std::mem::replace(&mut object.path, closed.clone());
+                Arc::make_mut(cells).stand(at, cell, switch.record);
+                let cell = object.cell;
+                self.stations.push(Station { cell, open, closed });
+            }
+        }
+        Ok(self)
+    }
+
+    /// Its stations ([`Pads::with_stations`]).
+    #[must_use]
+    pub fn stations(&self) -> &[Station] {
+        &self.stations
+    }
+
+    /// Its station at `cell`.
+    #[must_use]
+    pub fn station(&self, cell: BlockPos) -> Option<&Station> {
+        self.stations.iter().find(|station| station.cell == cell)
+    }
+
+    /// These rooms as floor `floor`'s run at `difficulty` of `tower`'s data
+    /// ([`Pads::at_difficulty`]), which its last room's clear clears ([`crate::dungeon_runs`]),
+    /// leaving its vault ([`Pads::vault`]).
     #[must_use]
     pub fn of_floor(self, floor: usize, difficulty: Difficulty, tower: &TowerData) -> Self {
         let vault = crate::locks::VaultKit::of(tower, floor, difficulty);
-        let floor = Some((floor, difficulty));
+        Self {
+            floor: Some(floor),
+            vault,
+            ..self.at_difficulty(difficulty, tower)
+        }
+    }
+
+    /// These rooms at `difficulty` of `tower`'s data ([`Pads::difficulty`]), whose members' damage
+    /// takes the difficulty's class bonus ([`Pads::class_bonus`]); alone, as an admin's run of a
+    /// kit (the owner's Q2), its clear clears no floor and leaves no vault.
+    #[must_use]
+    pub fn at_difficulty(self, difficulty: Difficulty, tower: &TowerData) -> Self {
         let class_bonus = tower.class_bonus[difficulty as usize].clone();
         Self {
-            floor,
+            difficulty: Some(difficulty),
             class_bonus,
-            vault,
             ..self
         }
     }
@@ -122,9 +205,9 @@ impl Pads {
         self.vault.as_ref()
     }
 
-    /// The factor on the damage of a member of a floor's run ([`Pads::of_floor`]) whose class
-    /// `sharing` of its players have, themselves among them (step T11; WIKI ST): 1 plus its
-    /// difficulty's percent, 1 past the data's list and outside a floor's run.
+    /// The factor on the damage of a member of a run at a difficulty ([`Pads::at_difficulty`])
+    /// whose class `sharing` of its players have, themselves among them (step T11; WIKI ST): 1 plus
+    /// its difficulty's percent, 1 past the data's list and outside such a run.
     #[must_use]
     pub fn class_bonus(&self, sharing: usize) -> f32 {
         let at = sharing.checked_sub(1);
@@ -132,26 +215,34 @@ impl Pads {
         1.0 + f32::from(percent.unwrap_or(0)) / 100.0
     }
 
-    /// The difficulty of a floor's run ([`Pads::of_floor`]).
+    /// The difficulty of a run at one ([`Pads::at_difficulty`]), whose elites drop its key's
+    /// fragments.
     #[must_use]
     pub fn difficulty(&self) -> Option<Difficulty> {
-        self.floor.map(|(_, difficulty)| difficulty)
+        self.difficulty
     }
 
     /// The floor and difficulty that the clear of room `room` clears: of a floor's run
     /// ([`Pads::of_floor`]), the last room's.
     #[must_use]
     pub fn cleared_by(&self, room: usize) -> Option<(usize, Difficulty)> {
-        self.floor.filter(|_| room + 1 == self.runs.len())
+        let floor = self.floor.zip(self.difficulty);
+        floor.filter(|_| room + 1 == self.runs.len())
     }
 
     /// These rooms as a Shadow Tower run's of `tower`'s data ([`RoomRun`]), at zone level
     /// `level`: room `i` of the floor type `kinds[i]` (by its index in the data; `None` for a
     /// Pinnacle), its enemy spots taking its mobs in turn, each as many times as its count, with its
     /// Cursed Skulls; its objects of a prefab the data leaves out go, and its first open next portal
-    /// stands as the closed one.
+    /// stands as the closed one. `marks`, then the data's, name kits' arrivals.
     #[must_use]
-    pub fn with_runs(mut self, level: u8, kinds: Vec<Option<usize>>, tower: &TowerData) -> Self {
+    pub fn with_runs(
+        mut self,
+        level: u8,
+        kinds: Vec<Option<usize>>,
+        tower: &TowerData,
+        marks: &[TowerArrival],
+    ) -> Self {
         let Next { closed, open } = &tower.next;
         let rooms = self.rooms.iter().zip(&self.cells);
         let rooms = rooms.zip(&mut self.objects).zip(kinds);
@@ -165,18 +256,28 @@ impl Pads {
                 closed.clone_into(&mut portal.path);
                 (portal.clone(), open.clone())
             });
-            let piece = tower.starts.get(&room.kit.name);
-            let spots = piece.map(|piece| room.spots_in(piece)).unwrap_or_default();
-            let teleporter = spots.iter().find(|(spot, _)| *spot == Spot::Teleporter);
-            let exit = room.spots().iter().any(|(spot, _)| *spot == Spot::Exit);
             let portal = next.as_ref().map(|(portal, _)| portal.cell.to_array());
-            let start = match (teleporter, portal) {
-                (Some(&(_, at)), _) => beside(cells, objects, at),
-                (None, Some(at)) if !exit => beside(cells, objects, at),
-                _ => start_of(room),
+            let exit = match portal {
+                _ if room.spots().iter().any(|(spot, _)| *spot == Spot::Exit) => {
+                    Some(start_of(room))
+                }
+                Some(at) => Some(beside(cells, objects, at).unwrap_or(stand(at))),
+                None => None,
             };
+            let (ends, quiet) = entrances(room, portal);
+            let [x, y, z] = room.origin;
+            let spawn = [x, y + tower.spawn_height, z];
+            let away = |at: &[i32; 3]| (0..3).map(|i| (at[i] - spawn[i]).pow(2)).sum::<i32>();
+            let end = ends.into_iter().min_by_key(away);
+            let mut marks = marks.iter().chain(&tower.arrivals);
+            let mark = marks.find(|mark| mark.kit.eq_ignore_ascii_case(&room.kit.name));
+            let arrival = mark.and_then(|mark| marked(room, mark));
+            let arrival = arrival.or_else(|| beside(cells, objects, end?)).or(exit);
+            let arrival = arrival.unwrap_or_else(|| start_of(room));
             let run = RoomRun {
-                start,
+                arrival,
+                exit: exit.unwrap_or(arrival),
+                quiet,
                 mobs,
                 skulls: Skulls::of(kind, tower),
                 level,
@@ -232,11 +333,54 @@ impl Pads {
         self.objects.concat()
     }
 
-    /// Where players appear: the first room's start ([`RoomRun::start`], else [`start_of`]).
+    /// Where players appear: the first room's arrival ([`RoomRun::arrival`], else [`start_of`]).
     #[must_use]
     pub fn spawn(&self) -> [f32; 3] {
         let run = self.runs.first();
-        run.map_or_else(|| start_of(&self.rooms[0]), |run| run.start)
+        run.map_or_else(|| start_of(&self.rooms[0]), |run| run.arrival)
+    }
+
+    /// The arrival a player at `at` in a run's room marks ([`TowerArrival`]), its pieces' cells
+    /// read from `source`: the cell of its feet in the part whose block it stands on, one or two
+    /// under them (the last part with a cell there, whose cell [`PlacedDungeon::cells`] keeps),
+    /// else in the last part whose box holds it. `Err` names that part's piece when the room places
+    /// it more than once, since a mark takes its first ([`Pads::with_runs`]).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn mark(
+        &self,
+        at: [f32; 3],
+        source: &dyn PieceSource,
+    ) -> Option<Result<TowerArrival, String>> {
+        let pad = self.room_at(at[0])?;
+        let (room, cells) = (&self.rooms[pad], &self.cells[pad]);
+        // Its feet stand on the cell's floor.
+        let cell @ [x, y, z] = [at[0].floor(), at[1].round(), at[2].floor()].map(|at| at as i32);
+        let parts = &room.layout.placed;
+        let local = |placed: &Placed, at: [i32; 3]| {
+            let offset = [0, 1, 2].map(|i| at[i] - room.origin[i] - placed.offset[i]);
+            turn(offset, inverse(placed.turns))
+        };
+        let solid = |y| matches!(cells.at(x, y, z), Some(Some(cell)) if cell.is_solid());
+        let floor = [y - 1, y - 2].into_iter().find(|&y| solid(y));
+        let writes = |placed: &&Placed, y| {
+            let at = local(placed, [x, y, z]);
+            let piece = source.cells(&room.kit.pieces[placed.piece].shape);
+            piece.is_ok_and(|piece| piece.cells.iter().any(|cell| cell.pos == at))
+        };
+        let on = floor.and_then(|y| parts.iter().rev().find(|placed| writes(placed, y)));
+        let boxed = || parts.iter().rev().find(|placed| holds(room, placed, cell));
+        let placed = on.or_else(boxed)?;
+        let piece = &room.kit.pieces[placed.piece].shape.name;
+        let named = |other: &&Placed| room.kit.pieces[other.piece].shape.name == *piece;
+        if parts.iter().filter(named).count() > 1 {
+            return Some(Err(piece.clone()));
+        }
+        Some(Ok(TowerArrival {
+            kit: room.kit.name.clone(),
+            piece: piece.clone(),
+            cell: local(placed, cell),
+        }))
     }
 
     /// The block column `spawn` stands in.
@@ -293,15 +437,51 @@ impl Pads {
     }
 }
 
+/// The teleporter ends (tag 7) of `room` its players may arrive beside, and its completion spots
+/// (tag 8) in quiet parts ([`RoomRun`]); `portal` its next portal's cell.
+fn entrances(room: &PlacedDungeon, portal: Option<[i32; 3]>) -> (Vec<[i32; 3]>, Vec<[i32; 3]>) {
+    let (mut ends, mut quiet) = (Vec::new(), Vec::new());
+    for (part, placed) in room.layout.placed.iter().enumerate() {
+        let spots = room.spots_of(part);
+        let has = |kinds: &[Spot]| spots.iter().any(|(spot, _)| kinds.contains(spot));
+        let of = |kind: Spot| spots.iter().filter(move |(spot, _)| *spot == kind);
+        let calm = !has(&[Spot::Enemy, Spot::Quest, Spot::Boss]);
+        let portal = portal.is_some_and(|at| holds(room, placed, at));
+        if calm || portal || has(&[Spot::Exit]) {
+            ends.extend(of(Spot::Teleporter).map(|&(_, at)| at));
+        }
+        if calm {
+            quiet.extend(of(Spot::Completion).map(|&(_, at)| at));
+        }
+    }
+    (ends, quiet)
+}
+
+/// Whether the box of `placed`, a part of `room`, holds the world's cell `at`.
+fn holds(room: &PlacedDungeon, placed: &Placed, at: [i32; 3]) -> bool {
+    let (low, high) = placed.bounds(&room.kit.pieces[placed.piece].shape);
+    (0..3).all(|i| (low[i]..=high[i]).contains(&(at[i] - room.origin[i])))
+}
+
+/// Where `mark` takes `room`'s players in: its cell in the first part of its piece.
+fn marked(room: &PlacedDungeon, mark: &TowerArrival) -> Option<[f32; 3]> {
+    let mut parts = room.layout.placed.iter();
+    let placed = parts.find(|placed| room.kit.pieces[placed.piece].shape.name == mark.piece)?;
+    let at = placed.at(mark.cell);
+    Some(stand([0, 1, 2].map(|i| at[i] + room.origin[i])))
+}
+
 /// Where a player stands beside the cell `at` of a room of `cells`: the first cell beside it in x
-/// and z, else on a diagonal, with a block under it, air at its feet and head and none of
-/// `objects` (ours: an object's collision is unknown), else `at` itself.
-fn beside(cells: &DungeonCells, objects: &[ObjectSpec], at: [i32; 3]) -> [f32; 3] {
+/// and z, else on a diagonal, with a block one or two under it (OBSERVED: two kits' teleporter
+/// ends stand that high), air at its feet and head and none of `objects` (ours: an object's
+/// collision is unknown); `None` when none does.
+fn beside(cells: &DungeonCells, objects: &[ObjectSpec], at: [i32; 3]) -> Option<[f32; 3]> {
     let [x, y, z] = at;
     let solid = |x, y, z| matches!(cells.at(x, y, z), Some(Some(cell)) if cell.is_solid());
     let taken = |cell: [i32; 3]| objects.iter().any(|object| object.cell.to_array() == cell);
     let free = |&[x, z]: &[i32; 2]| {
-        solid(x, y - 1, z) && !solid(x, y, z) && !solid(x, y + 1, z) && !taken([x, y, z])
+        let floor = solid(x, y - 1, z) || solid(x, y - 2, z);
+        floor && !solid(x, y, z) && !solid(x, y + 1, z) && !taken([x, y, z])
     };
     let axes = [[1, 0], [-1, 0], [0, 1], [0, -1]];
     let diagonals = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
@@ -309,6 +489,5 @@ fn beside(cells: &DungeonCells, objects: &[ObjectSpec], at: [i32; 3]) -> [f32; 3
         .iter()
         .chain(&diagonals)
         .map(|[dx, dz]| [x + dx, z + dz]);
-    let [x, z] = sides.find(free).unwrap_or([x, z]);
-    stand([x, y, z])
+    sides.find(free).map(|[x, z]| stand([x, y, z]))
 }

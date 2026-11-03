@@ -127,6 +127,32 @@ fn a_piece_s_special_blocks_become_its_joints_tags_and_carves() {
             data: 0x1E_140A
         }
     );
+    // A switchable portal turned once is kept aside with its record, and places its open prefab.
+    let portal = blueprint::Voxel {
+        pos: [1, 0, 0],
+        block_type: SWITCHABLE_PORTAL,
+        colour: blueprint::Colour { r: 0, g: 0, b: 1 },
+        flags: 8,
+    };
+    let record = b"\x08\x04open\x1e\x08\x06closed\x1e".to_vec();
+    let entity = blueprint::BlueprintEntity {
+        pos: [1, 0, 0],
+        data: record.clone(),
+    };
+    let cells = piece_cells(&Blueprint::from_voxels([portal], vec![entity]));
+    let cell = PieceCell {
+        pos: [1, 0, 0],
+        kind: SWITCHABLE_PORTAL,
+        data: 0x0800_0001,
+    };
+    assert_eq!(cells.switches, [PieceSwitch { cell, record }]);
+    assert_eq!(cells.switches[0].closed(), Some("closed"));
+    let open = PieceObject {
+        pos: [1, 0, 0],
+        prefab: "open".into(),
+        turns: 1,
+    };
+    assert_eq!((cells.cells, cells.objects), (Vec::new(), vec![open]));
     let no_plug = blueprint::decode(&v3(&[([0, 0, 0], 21, [1, 2, 3, 0])])).unwrap();
     assert!(matches!(
         piece_shape("x", Path::new("x"), &no_plug),

@@ -42,7 +42,7 @@ pub(crate) struct Sim {
     pub(crate) level: u32,
     /// Where players appear, which a knockout sends them to.
     pub(crate) spawn: Position,
-    /// A run's rooms, whose starts a knockout and a respawn go to ([`Sim::comeback`]) and whose
+    /// A run's rooms, whose arrivals a knockout and a respawn go to ([`Sim::comeback`]) and whose
     /// class bonus its players' hits take ([`Sim::class_bonus`]): the generator's
     /// ([`Instance::pads`]), kept at the world's birth, as a run's world is never generated anew.
     pub(crate) pads: Option<Arc<crate::pads::Pads>>,
@@ -107,12 +107,12 @@ impl Sim {
         }
     }
 
-    /// Where a player at `at` comes back after a knockout or a death: in a run's world the start of
-    /// the room it is in ([`crate::pads::RoomRun::start`]), else the world's spawn.
+    /// Where a player at `at` comes back after a knockout or a death: in a run's world the arrival
+    /// of the room it is in ([`crate::pads::RoomRun::arrival`]), else the world's spawn.
     pub(crate) fn comeback(&self, at: Position) -> Position {
         let room = self.pads.as_ref().and_then(|pads| pads.run_at(at.x));
         room.map_or(self.spawn, |room| {
-            let [x, y, z] = room.start;
+            let [x, y, z] = room.arrival;
             Position::new(x, y, z)
         })
     }

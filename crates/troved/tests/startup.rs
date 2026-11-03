@@ -902,7 +902,9 @@ async fn the_binary_serves_and_stops_on_sigterm() {
         .tempdir_in("/tmp")
         .unwrap();
     let socket = sock_dir.path().join("admin.sock");
-    let (as_port, world_port) = (free_port(), free_port());
+    // The worlds take every port from world.port_base up, so the AS's lies below it.
+    let (one, other) = (free_port(), free_port());
+    let (as_port, world_port) = (one.min(other), one.max(other));
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol");
     // Made-up base stats: stat i at i + 0.5.
     let base_stats = fixture.dir.path().join("hub.base-stats.jsonl");

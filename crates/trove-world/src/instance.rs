@@ -2226,6 +2226,9 @@ impl Instance {
             }
             let last = room.and_then(|room| pads.as_ref()?.cleared_by(room));
             chest = last.map_or(Prop::ShadowChest, |_| Prop::Vault);
+            if room == Some(0) {
+                self.runs.started.get_or_insert(now);
+            }
         }
         // Each with the kind of spot it stands at for its role.
         let mut wanted: Vec<(MobSeed, [i32; 3], Spot)> = Vec::new();
@@ -2327,10 +2330,10 @@ impl Instance {
     }
 
     /// Where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]): for a
-    /// completion portal the start of its dungeon, for a teleporter its partner, for a run's
-    /// room's open next portal the next room's start; the portal `named` within tuning.yaml's
-    /// `dungeons.portal_reach`, or without one the nearest within that reach; `None` when there
-    /// is none.
+    /// completion portal its partner else the exit of its dungeon, for a teleporter its partner,
+    /// for a run's room's open next portal the next room's arrival; the portal `named` within
+    /// tuning.yaml's `dungeons.portal_reach`, or without one the nearest within that reach; `None`
+    /// when there is none.
     pub(crate) fn portal_use(
         &self,
         session: SessionId,
@@ -2354,18 +2357,19 @@ impl Instance {
             .into_iter()
             .filter(|(_, prop)| matches!(prop.prop, Prop::Completion | Prop::Teleporter))
             .filter_map(|(id, prop)| Some((self.sim.ents.place.get(&id)?.at, prop)))
-            .filter_map(|(position, prop)| match prop.prop {
-                Prop::Teleporter => Some((position, prop.partner.unwrap_or(position))),
-                _ => Some((position, self.start_of_run(self.runs.runs.get(&prop.run)?))),
+            .filter_map(|(position, prop)| match (prop.prop, prop.partner) {
+                (_, Some(to)) => Some((position, to)),
+                (Prop::Teleporter, None) => Some((position, position)),
+                _ => Some((position, self.exit_of_run(self.runs.runs.get(&prop.run)?))),
             });
-        // A run's room's next portal once open, to the next room's start.
+        // A run's room's next portal once open, to the next room's arrival.
         let runs = self.pads().map_or(&[][..], |pads| pads.runs());
         let pairs = runs.iter().zip(runs.iter().skip(1));
         let next = pairs.filter_map(|(run, after)| {
             let (closed, open) = run.next.as_ref()?;
             let portal = self.object_at(closed.cell)?;
             let named = named.is_none_or(|named| portal.entity == Some(named));
-            (portal.path == *open && named).then(|| (stand(closed.cell.to_array()), after.start))
+            (portal.path == *open && named).then(|| (stand(closed.cell.to_array()), after.arrival))
         });
         props
             .chain(next)
@@ -2375,12 +2379,12 @@ impl Instance {
             .map(|(_, to)| to)
     }
 
-    /// Where `run`'s dungeon starts: a run's room's start ([`crate::pads::RoomRun::start`]), else
-    /// [`start_of`].
-    fn start_of_run(&self, run: &crate::dungeon_runs::Run) -> [f32; 3] {
+    /// Where `run`'s completion portals lead: a run's room's exit ([`crate::pads::RoomRun::exit`]),
+    /// else [`start_of`].
+    fn exit_of_run(&self, run: &crate::dungeon_runs::Run) -> [f32; 3] {
         let room = run.room.and_then(|room| self.pads()?.runs().get(room));
         let start = || crate::dungeon_runs::start_of(&run.dungeon);
-        room.map_or_else(start, |room| room.start)
+        room.map_or_else(start, |room| room.exit)
     }
 
     /// The next portals of the run's rooms cleared since the last call, closed, each with the
@@ -2676,8 +2680,8 @@ impl Instance {
             Some(room) => {
                 let pads = self.pads();
                 let next = pads.and_then(|pads| pads.runs().get(room)?.next.clone());
-                let start = self.start_of_run(run);
-                (roster.boss.map_or(start, stand), next)
+                let exit = self.exit_of_run(run);
+                (roster.boss.map_or(exit, stand), next)
             }
             None => match self.boss_fell(run.boss, now) {
                 Some(fell) => (fell, None),
@@ -2685,21 +2689,27 @@ impl Instance {
             },
         };
         let (traps, room) = (run.traps.clone(), run.room);
-        let mut props = vec![(run.chest, fell)];
+        let room_run = room.and_then(|room| self.pads()?.runs().get(room));
+        let quiet = |at| {
+            room_run
+                .filter(|run| run.quiet.contains(at))
+                .map(|run| run.arrival)
+        };
+        let mut props = vec![(run.chest, fell, None)];
         if roster.completions.is_empty() {
-            props.push((Prop::Completion, [fell[0] + 3.0, fell[1], fell[2]]));
+            props.push((Prop::Completion, [fell[0] + 3.0, fell[1], fell[2]], None));
         }
         let completions = roster.completions.iter();
-        props.extend(completions.map(|&at| (Prop::Completion, stand(at))));
+        props.extend(completions.map(|at| (Prop::Completion, stand(*at), quiet(at))));
         self.runs.cleared.insert(origin);
         self.runs.opened.extend(next);
         let mut events = Vec::new();
-        for (prop, at) in props {
+        for (prop, at, partner) in props {
             let id = self.sim.ids.next();
             let entry = RunProp {
                 prop,
                 run: origin,
-                partner: None,
+                partner,
             };
             self.spawn_prop(id, entry, at);
             if prop == Prop::Vault {
@@ -2715,9 +2725,16 @@ impl Instance {
             run.boss = None;
             debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon was cleared");
         }
-        // A run's last room, its Pinnacle: the floor is cleared (step T9).
+        // A run's last room, its Pinnacle: the floor is cleared (step T9), in the run's time.
         if let Some((floor, difficulty)) = self.pads().and_then(|pads| pads.cleared_by(room?)) {
-            events.extend(self.to_all(&WorldEvent::FloorCleared { floor, difficulty }));
+            let since = |start| now.saturating_duration_since(start).as_secs_f32();
+            let seconds = self.runs.started.map(since);
+            let cleared = WorldEvent::FloorCleared {
+                floor,
+                difficulty,
+                seconds,
+            };
+            events.extend(self.to_all(&cleared));
         }
         events
     }

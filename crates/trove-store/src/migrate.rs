@@ -39,6 +39,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(11, "0011_cornerstone_slots.sql"),
     migration!(12, "0012_run_worlds.sql"),
     migration!(13, "0013_world_lifetimes.sql"),
+    migration!(14, "0014_tower_arrivals.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -149,6 +150,7 @@ mod tests {
                 "profile_meta",
                 "profile_snapshots",
                 "protected_areas",
+                "tower_arrivals",
                 "world_dungeons",
                 "worlds",
             ]

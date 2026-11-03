@@ -3,21 +3,24 @@
 //! file holds ([`TowerData`]); floor_sets.binfab each floor's flux, levels and world tags by
 //! difficulty ([`FloorSets`]). The rooms are the owner's kits: the dungeons a pool of them, each
 //! Pinnacle and the lobby a folder of pieces read rooted at one
-//! ([`trove_content::dungeon::load_rooted`]). A plan's draws are ours.
+//! ([`trove_content::dungeon::load_rooted`]). A plan's draws are ours. The lobby's and the
+//! Pinnacles' stations ([`Station`]) open portals ([`Portal`]) that the registry keeps while their
+//! runs live.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 use trove_content::dungeon::Kit;
 use trove_content::tables::{FloorLevel, FloorSets, Recipe, RecipeBook};
+use trove_store::{AccountId, TowerArrival, WorldId};
 
 use crate::data::DataError;
 use crate::dungeons::{Kits, Layout, PieceSource, Spot, assemble};
 use crate::error::WorldError;
 use crate::loot_tags::Roll;
 use crate::objects::ObjectSpec;
-use crate::pads::Pads;
+use crate::pads::{Pads, Station};
 use crate::worldgen::mix;
 
 /// The lobby's name in the store (ours).
@@ -26,9 +29,13 @@ pub const LOBBY_NAME: &str = "shadowtower_lobby";
 /// How many seeds a plan assembles a room's kit with before it passes the kit over (ours).
 pub const ROOM_DRAWS: u32 = 64;
 
-/// The text of a floor that does not open yet (FACT: "You must complete {0} - Floor {1} before you
-/// can access this part of the Shadow Tower."; INFERRED: {0} a difficulty's name, {1} a floor).
-pub const UNREACHABLE: &str = "$ShadowTower_Unreachable";
+/// The text of a station's opening refused short of the flux (FACT: "Not enough flux"; the client
+/// never shows it, ours to send it).
+pub const NO_FLUX: &str = "$ShadowTower_NoFlux";
+
+/// The text of a station's opening refused for any other reason (FACT: "Can't enter the floor";
+/// ours to send it).
+pub const NO_FLOOR: &str = "$ShadowTower_NoFloor";
 
 /// The difficulties' names, Normal, Hard, Ultra (FACT: "NORMAL", "HARD", "ULTRA").
 pub const DIFFICULTIES: [&str; 3] = [
@@ -44,6 +51,11 @@ pub enum Difficulty {
     Normal,
     Hard,
     Ultra,
+}
+
+impl Difficulty {
+    /// Normal, Hard and Ultra, in order.
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Hard, Self::Ultra];
 }
 
 /// A floor type: the first skulls' waves, each prefab with its count.
@@ -141,8 +153,6 @@ pub struct TowerData {
     pub linger: u64,
     /// Most players in a run.
     pub party: usize,
-    /// Seconds after a run opened that a player at a portal of its difficulty joins it.
-    pub party_window: u64,
     /// What opening a run costs, floor_sets' count of it.
     pub flux: String,
     /// How far around its Cursed Skulls a wave's mobs stand ([`crate::skulls`]).
@@ -151,13 +161,14 @@ pub struct TowerData {
     /// then when it is one of two, and on ([`Pads::class_bonus`]).
     pub class_bonus: [Vec<u8>; 3],
     pub lobby: Rooted,
-    /// The lobby's floor portals, by difficulty.
+    /// The open prefabs of the lobby's stations, by difficulty.
     pub portals: [String; 3],
     pub next: Next,
     /// The prefabs of the objects a room's kit places that its world leaves out.
     pub left_out: Vec<String>,
-    /// By kit, the piece whose teleporter end its rooms start beside ([`crate::pads::RoomRun`]).
-    pub starts: BTreeMap<String, String>,
+    /// How far above a room's root plug its developers' spawn point lies
+    /// ([`crate::pads::RoomRun::arrival`]).
+    pub spawn_height: i32,
     pub kits: Vec<String>,
     pub floor_types: Vec<FloorType>,
     pub dream_monster: String,
@@ -169,6 +180,8 @@ pub struct TowerData {
     pub fragments: Fragments,
     pub molds: Molds,
     pub floors: Vec<Floor>,
+    /// Kits' arrivals, which win over the rule ([`crate::pads::RoomRun::arrival`]).
+    pub arrivals: Vec<TowerArrival>,
     /// What each player in a room gets at the death of a mob of a wave of its mini bosses or its
     /// Dream Monster ([`crate::skulls`]), rolled at the run's difficulty: the install's fragments
     /// ([`TowerData::with_recipes`]), none before.
@@ -292,8 +305,9 @@ impl Tower {
     ///
     /// [`WorldError::InvalidContent`] for a floor that `sets` lacks, or holds with other than three
     /// difficulties, a Pinnacle or lobby that does not read, a lobby that does not assemble, a
-    /// floor type's mob or mini boss or the Dream Monster that data/mobs.yaml's roster lacks, or a
-    /// pool's kit without the piece its rooms start in.
+    /// floor type's mob or mini boss or the Dream Monster that data/mobs.yaml's roster lacks, an
+    /// arrival of a kit the data names neither in its pool nor as a Pinnacle, or of a piece its kit,
+    /// when found, lacks.
     pub fn new(
         data: TowerData,
         sets: &FloorSets,
@@ -322,18 +336,24 @@ impl Tower {
         }
         let named = |kit: &&Arc<Kit>| data.kits.contains(&kit.name);
         let pool: Vec<Arc<Kit>> = kits.list().iter().filter(named).cloned().collect();
-        for kit in &pool {
-            let Some(start) = data.starts.get(&kit.name) else {
-                continue;
-            };
-            if !kit.pieces.iter().any(|piece| piece.shape.name == *start) {
-                return Err(invalid(format!("{} holds no {start}", kit.name)));
+        for TowerArrival { kit, piece, .. } in &data.arrivals {
+            let is = |name: &String| name.eq_ignore_ascii_case(kit);
+            let rows = data.floors.iter().map(|floor| &floor.pinnacle.kit);
+            if !data.kits.iter().chain(rows).any(is) {
+                return Err(invalid(format!("arrivals: {kit} is no kit of the tower's")));
+            }
+            let found = pool.iter().chain(&pinnacles).find(|found| is(&found.name));
+            let holds =
+                |found: &Arc<Kit>| found.pieces.iter().any(|held| held.shape.name == *piece);
+            if found.is_some_and(|found| !holds(found)) {
+                return Err(invalid(format!("arrivals: {kit} holds no {piece}")));
             }
         }
         let source = Arc::clone(kits.source());
         let lobby = rooted(&data.lobby)?;
         let layout = assemble(&lobby, 0).ok_or_else(|| invalid("its lobby".into()))?;
-        let lobby = Pads::new([(lobby, layout)], source.as_ref())?;
+        let lobby =
+            Pads::new([(lobby, layout)], source.as_ref())?.with_stations(source.as_ref(), 0)?;
         let lobby_objects = lobby.objects();
         Ok(Self {
             data,
@@ -352,21 +372,25 @@ impl Tower {
         &self.lobby
     }
 
-    /// The objects the lobby places.
+    /// The objects the lobby places, its stations' closed.
     #[must_use]
     pub fn lobby_objects(&self) -> &[ObjectSpec] {
         &self.lobby_objects
     }
 
-    /// The difficulty of the floor portal `prefab`, if it is one (ASCII case ignored).
+    /// The lobby's stations.
+    #[must_use]
+    pub fn stations(&self) -> &[Station] {
+        self.lobby.stations()
+    }
+
+    /// The difficulty of the floor portal `prefab`, a station's open form, if it is one (ASCII
+    /// case ignored).
     #[must_use]
     pub fn portal(&self, prefab: &str) -> Option<Difficulty> {
         let mut portals = self.data.portals.iter();
-        match portals.position(|portal| portal.eq_ignore_ascii_case(prefab))? {
-            0 => Some(Difficulty::Normal),
-            1 => Some(Difficulty::Hard),
-            _ => Some(Difficulty::Ultra),
-        }
+        let at = portals.position(|portal| portal.eq_ignore_ascii_case(prefab))?;
+        Difficulty::ALL.get(at).copied()
     }
 
     /// floor_sets' row of floor `floor` (from 1) at `difficulty`.
@@ -377,20 +401,87 @@ impl Tower {
     }
 
     /// A run of floor `floor` at `difficulty`, by the draws of `seed` ([`TowerPlan::of`]), its
-    /// rooms on their pads as a run's ([`Pads::with_runs`]) of their floor types, at floor_sets'
-    /// level (INFERRED a zone level, equal in every row); their pieces are read now.
+    /// rooms on their pads as a run's ([`Pads::with_runs`], with `marks`) of their floor types, at
+    /// floor_sets' level (INFERRED a zone level, equal in every row), its Pinnacle with its
+    /// stations ([`Pads::with_stations`]); their pieces are read now.
     ///
     /// # Errors
     ///
     /// As [`TowerPlan::of`] and [`Pads::new`].
-    pub fn run(&self, floor: usize, difficulty: Difficulty, seed: u64) -> Result<Pads, WorldError> {
+    pub fn run(
+        &self,
+        floor: usize,
+        difficulty: Difficulty,
+        seed: u64,
+        marks: &[TowerArrival],
+    ) -> Result<Pads, WorldError> {
         let plan = TowerPlan::of(self, floor, difficulty, seed)?;
         let level = u8::try_from(plan.level.levels[0]).unwrap_or(0);
         let kinds = plan.rooms.iter().map(|room| room.floor_type).collect();
         let rooms = plan.rooms.into_iter().map(|room| (room.kit, room.layout));
         let pads = Pads::new(rooms, self.source.as_ref())?;
-        let pads = pads.with_runs(level, kinds, &self.data);
+        let pinnacle = pads.rooms().len() - 1;
+        let pads = pads.with_runs(level, kinds, &self.data, marks);
+        let pads = pads.with_stations(self.source.as_ref(), pinnacle)?;
         Ok(pads.of_floor(floor, difficulty, &self.data))
+    }
+
+    /// The names of the kits a run's room may be of, the pool's and the Pinnacles', by name.
+    #[must_use]
+    pub fn kit_names(&self) -> Vec<&str> {
+        let kits = self.pool.iter().chain(&self.pinnacles);
+        let mut names: Vec<&str> = kits.map(|kit| kit.name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// A run of one room of the kit `name` ([`Tower::kit_names`], ASCII case ignored) for an admin
+    /// (the owner's Q2): its layout and floor type drawn by `seed` as [`TowerPlan::of`] draws a
+    /// room's, at floor 1's level of `difficulty` and at that difficulty, as no floor's
+    /// ([`Pads::at_difficulty`]), a Pinnacle's with its stations.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for a kit the tower lacks or one that gives no room, and as
+    /// [`Pads::new`].
+    pub fn kit_run(
+        &self,
+        name: &str,
+        difficulty: Difficulty,
+        seed: u64,
+        marks: &[TowerArrival],
+    ) -> Result<Pads, WorldError> {
+        let invalid = |what: &str| WorldError::InvalidContent(format!("tower kit {name}: {what}"));
+        let named = |kit: &&Arc<Kit>| kit.name.eq_ignore_ascii_case(name);
+        let pool = self.pool.iter().find(named);
+        let kit = pool.or_else(|| self.pinnacles.iter().find(named));
+        let kit = kit.ok_or_else(|| invalid("not the tower's"))?;
+        let mut draw = draws(seed);
+        let layout = drawn_layout(kit, &mut draw, usize::from(pool.is_some()));
+        let layout = layout.ok_or_else(|| invalid("gives no room"))?;
+        let types = self.data.floor_types.len() as u64;
+        let floor_type = pool.and_then(|_| draw().checked_rem(types));
+        let level = self.level(1, difficulty).map(|level| level.levels[0]);
+        let level = level
+            .and_then(|level| u8::try_from(level).ok())
+            .unwrap_or(0);
+        let pads = Pads::new([(Arc::clone(kit), layout)], self.source.as_ref())?;
+        let kind = floor_type.map(|kind| kind as usize);
+        let pads = pads.with_runs(level, vec![kind], &self.data, marks);
+        let pads = pads.at_difficulty(difficulty, &self.data);
+        if pool.is_some() {
+            Ok(pads)
+        } else {
+            pads.with_stations(self.source.as_ref(), 0)
+        }
+    }
+
+    /// The arrival a player at `at` in a room of `pads`, a run of this tower's, marks
+    /// ([`Pads::mark`]).
+    #[must_use]
+    pub fn mark(&self, pads: &Pads, at: [f32; 3]) -> Option<Result<TowerArrival, String>> {
+        pads.mark(at, self.source.as_ref())
     }
 
     /// Its data.
@@ -454,11 +545,7 @@ impl TowerPlan {
             .checked_sub(1)
             .filter(|&at| at < tower.pinnacles.len());
         let at = at.ok_or_else(|| invalid("no such floor"))?;
-        let mut state = mix(seed);
-        let mut draw = || {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            mix(state)
-        };
+        let mut draw = draws(seed);
         let mut order: Vec<(u64, &Arc<Kit>)> = tower.pool.iter().map(|kit| (draw(), kit)).collect();
         order.sort_unstable_by_key(|(key, _)| *key);
         let types = tower.data.floor_types.len() as u64;
@@ -492,6 +579,15 @@ impl TowerPlan {
             level: tower.levels[at][difficulty as usize].clone(),
             rooms,
         })
+    }
+}
+
+/// A plan's draws from `seed` (ours).
+fn draws(seed: u64) -> impl FnMut() -> u64 {
+    let mut state = mix(seed);
+    move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        mix(state)
     }
 }
 
@@ -544,12 +640,69 @@ impl Clears {
     pub fn opens(&self, floor: usize, difficulty: Difficulty, now: i64) -> bool {
         floor <= 1 || self.cleared(floor - 1, difficulty, now)
     }
+}
 
-    /// The lowest of floors 1 to `floors` not cleared this week at `difficulty` or higher (the
-    /// owner's Q2), else floor 1 (ours).
+/// A station's portal, opening or open (step T12A2; ours, in memory only): the run it opens on,
+/// what the open object's 0x134 carries (FACT, the exe's fill `FUN_140563a80`), the accounts that
+/// went in, and the closed prefab it turns back to once its run's world ends (the owner's Q1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Portal {
+    /// The run's world; `None` while it opens.
+    pub run: Option<WorldId>,
+    /// The floor, from 1.
+    pub floor: usize,
+    /// Its difficulty.
+    pub difficulty: Difficulty,
+    /// floor_sets' levels f1 and f4 of the floor at the difficulty.
+    pub levels: [i64; 2],
+    /// The opener's name.
+    pub opener: String,
+    /// The accounts that went in.
+    pub members: BTreeSet<AccountId>,
+    /// The station's closed prefab.
+    pub closed: String,
+}
+
+/// The best times of a player's floor clears (step T12A1, ours), beside its [`Clears`]: by floor,
+/// from 1, and difficulty, when the week of the clear ends ([`week_end`]) and its best seconds
+/// that week.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Times(BTreeMap<usize, [(i64, f32); 3]>);
+
+impl Times {
+    /// Floor `floor` cleared at `difficulty` in `seconds` at `now`: kept when it is the week's
+    /// first or best.
+    pub fn record(&mut self, floor: usize, difficulty: Difficulty, seconds: f32, now: i64) {
+        let week = week_end(now);
+        let kept = &mut self.0.entry(floor).or_default()[difficulty as usize];
+        if kept.0 != week || seconds < kept.1 {
+            *kept = (week, seconds);
+        }
+    }
+
+    /// What the tower window reads of `clears` in the week of `now` (its 0x272 f0, FACT
+    /// `FUN_1407b0650`): each floor of 1 to `floors` cleared at a difficulty or higher, and each of
+    /// floors 1 to `open` at every difficulty, with the week's best seconds there, else at the
+    /// nearest difficulty above, else 0 (ours).
     #[must_use]
-    pub fn lowest(&self, floors: usize, difficulty: Difficulty, now: i64) -> usize {
-        let uncleared = (1..=floors).find(|&floor| !self.cleared(floor, difficulty, now));
-        uncleared.unwrap_or(1)
+    pub fn shown(
+        &self,
+        clears: &Clears,
+        floors: usize,
+        open: usize,
+        now: i64,
+    ) -> Vec<(usize, Difficulty, f32)> {
+        let mut shown = Vec::new();
+        for floor in 1..=floors {
+            let kept = self.0.get(&floor).copied().unwrap_or_default();
+            for difficulty in Difficulty::ALL {
+                if floor > open && !clears.cleared(floor, difficulty, now) {
+                    continue;
+                }
+                let best = kept[difficulty as usize..].iter().find(|kept| kept.0 > now);
+                shown.push((floor, difficulty, best.map_or(0.0, |kept| kept.1)));
+            }
+        }
+        shown
     }
 }

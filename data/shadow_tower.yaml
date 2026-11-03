@@ -4,24 +4,22 @@
 # kits), INFERRED, the owner, or ours. Names are in full, since a boss's word differs between items, prefabs
 # and tags. Per difficulty the lists run Normal, Hard, Ultra.
 rooms: 3                       # WIKI ST: 3 sets of arenas or dungeons before the Titan's room; the owner: dungeons
-linger: 60                     # ours: a run's world goes this many seconds after its last player leaves
+linger: 60                     # ours: a run's world goes this many seconds after its last player leaves, or after its opening if nobody comes; the owner: its station stands open until then
 party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
-party_window: 30               # ours: a player at a portal of a run's difficulty this many seconds after it opened joins it
 flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
 wave_reach: 3                  # ours: a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
 # WIKI ST, WEB P831: by difficulty, the percent a member's damage gains when their class is alone in the run, then
 # when it is one of two; none for three or more, nor on Normal.
 class_bonus: [[], [50, 25], [50, 25]]
 lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the owner's lobby kit, one piece
-# FACT: the floor portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the owner's lobby places 5 of each.
+# FACT: the stations' open portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the owner's lobby has 5 of each.
+# Ours: a station's difficulty is its open prefab's here (OBSERVED: its record's base item agrees for all 15).
 portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeable/portal/shadowtower_battlefloors_hard_interactive,
           placeable/portal/shadowtower_battlefloors_ultra_interactive]
 # FACT: "Venture deeper" to the next room, closed and open; OBSERVED: every dungeon kit places the open one.
 next: {closed: placeable/portal/arena_shadow_tower_next_closed_interactive, open: placeable/portal/arena_shadow_tower_next_interactive}
 left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeon Reset Switch, of the later tower (WEB S69)
-# OBSERVED: these kits have no exit spot (tag 11) and stand their next portal in sa_market, past the boss; their
-# sa_spawn holds a teleporter end (tag 7) and nothing else. Ours, from its name: the room starts there.
-starts: {shadowdungeon_titan: sa_spawn, shadowdungeon_lightdarkness: sa_spawn}
+spawn_height: 62   # WIKI LDC, DC101: "the spawn point of players ... will always be 62 blocks above the red plug"
 # OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. The owner's Q8:
 # in an adventure world these kits' barricades open when the elites at their quest spots die (trove_world::traps).
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
@@ -101,3 +99,7 @@ floors:
     loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
     souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
     speed: 2.8                   # her Q1, by the owner's rule; INFERRED from her feet's stride in her walk
+# The owner (Q2): kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
+# which win over the teleporter rule. troved's !arrival marks one where an admin stands and prints its line; a block
+# list (`arrivals:`, then one `  - {kit: ..., piece: ..., cell: [x, y, z]}` line each) takes the place of the [].
+arrivals: []

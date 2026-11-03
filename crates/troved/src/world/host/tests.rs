@@ -1304,6 +1304,71 @@ fn a_members_first_vault_of_the_week_drops_its_souls_and_a_second_that_week_none
     assert_eq!(open(&mut f), (true, 6));
 }
 
+/// Shadow Tower step T12A1: the own entity's 0x272 f0 holds the floors cleared this week, each at
+/// its difficulty and those below, with the week's best time. A player whose store holds floor 1
+/// cleared on Hard in T9's form, with no time, has floor set 0 on Normal and on Hard at 0 s and
+/// nothing of set 1; after a made-up clear of floor 2 on Normal in 80 s, set 1 on Normal at 80 s
+/// beside them, sent at once as well (step T12A3).
+#[test]
+fn the_own_tower_record_holds_the_weeks_clears_with_their_times() {
+    use trove_entity::{ComponentView, EntityView, Obj, Val};
+    use trove_world::tower::{Clears, Difficulty};
+
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let mut clears = Clears::default();
+    clears.record(1, Difficulty::Hard, crate::tower::now_ms());
+    f.host
+        .store_extra(&mut f.store, alice, CLEARS_KEY, &clears)
+        .unwrap();
+    // The own entity's 0x272 f0 at the entry of session `n`.
+    let record = |f: &mut Fixture, n: u64| {
+        let (to_alice, _) = f.join(n, alice, 40 + n);
+        let profile = f.host.own_profile(&mut f.store, SessionId(n));
+        let ids = OwnIds {
+            entity: 40 + n,
+            embedded: Vec::new(),
+        };
+        let players = f.host.entry.players();
+        let blob = players.own(&profile.unwrap(), &ids, 7).unwrap();
+        let entity = EntityView::parse(&blob).unwrap();
+        (to_alice, entity.component(0x272).unwrap().get(0, 0))
+    };
+    // By (floor set, difficulty, seconds).
+    let entries = |entries: &[(i64, i64, f32)]| {
+        let entry = |&(set, difficulty, seconds): &(i64, i64, f32)| {
+            let entry = Obj::new().with(0, Val::Int(set));
+            let entry = entry.with(1, Val::Int(difficulty));
+            Val::Obj(entry.with(3, Val::F32(seconds)))
+        };
+        Some(Val::List(entries.iter().map(entry).collect()))
+    };
+    let (mut to_alice, first) = record(&mut f, 1);
+    assert_eq!(first, entries(&[(0, 0, 0.0), (0, 1, 0.0)]));
+    drain(&mut to_alice);
+    let event = WorldEvent::FloorCleared {
+        floor: 2,
+        difficulty: Difficulty::Normal,
+        seconds: Some(80.0),
+    };
+    let cleared = Outgoing {
+        to: SessionId(1),
+        event,
+    };
+    let host = &mut f.host;
+    host.route_engine(&mut f.store, vec![cleared], Instant::now());
+    let after = entries(&[(0, 0, 0.0), (0, 1, 0.0), (1, 0, 80.0)]);
+    let told = drain(&mut to_alice);
+    assert_eq!(told.len(), 1);
+    let components = update_components(&told[0]);
+    let entity = told[0].field(0).and_then(|field| field.value.as_int());
+    assert_eq!((entity, components[0].0), (Some(41), 0x272));
+    let shown = ComponentView::parse(0x272, &components[0].1).unwrap();
+    assert_eq!(shown.field(0), after);
+    f.host.leave(&mut f.store, SessionId(1));
+    assert_eq!(record(&mut f, 2).1, after);
+}
+
 /// Shadow Tower step T10: a key mold placed lists its own categories, made up, then the recipe of
 /// the tower's Hard key, made up, under the tower's collection name (shadow_tower.yaml's `molds`).
 #[test]

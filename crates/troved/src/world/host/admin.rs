@@ -44,8 +44,8 @@ use trove_store::{
 use trove_world::cornerstone_file::LotBuild;
 use trove_world::data::MobId;
 use trove_world::inventory::{ContainerKind, Inventory};
-use trove_world::pads::Pads;
-use trove_world::tower::Difficulty;
+use trove_world::pads::{Pads, Station};
+use trove_world::tower::{Difficulty, Portal, Tower};
 use trove_world::worlds::{TierRefusal, ZoneLevel};
 use trove_world::{
     Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
@@ -53,7 +53,7 @@ use trove_world::{
     Protection, SessionId, StampedCell, TransferDecision, WorldError, WorldTarget,
 };
 
-use super::{Delivery, HostedWorld, WorldHost, block_of};
+use super::{Delivery, HostedWorld, WorldHost, away, block_of};
 use crate::world::build;
 use crate::world::content::MobCatalog;
 use crate::world::stamp::{self, PlanError, QuarterTurn};
@@ -303,6 +303,14 @@ impl WorldHost {
             players: instance.player_count(),
             objects: instance.mob_count(),
         })
+    }
+
+    /// `!arrival`: the rooms of the run `account`'s player is in, and where it stands
+    /// ([`Pads::mark`]).
+    pub(crate) fn run_here(&self, account: AccountId) -> Option<(Arc<Pads>, [f32; 3])> {
+        let (world, at) = self.locate(account)?;
+        let pads = self.registry.instance(world)?.pads()?;
+        Some((Arc::clone(pads), at.to_array()))
     }
 
     /// `!spawn`: `count` mobs `id` beside `account`'s player, as trove-world brings them into
@@ -807,7 +815,8 @@ impl WorldHost {
     }
 
     /// The run's worlds whose players have all been gone `linger` at `now`, ended
-    /// ([`trove_world::Registry::end_idle_runs`]).
+    /// ([`trove_world::Registry::end_idle_runs`]), and the stations open on them closed
+    /// ([`trove_world::Registry::close_portals`]).
     pub(crate) fn end_idle_runs(
         &mut self,
         store: &mut Store,
@@ -818,7 +827,81 @@ impl WorldHost {
         for world in &ended {
             self.clocks.remove(world);
         }
+        let closed = self.registry.close_portals(store);
+        self.route(closed, None);
         ended
+    }
+
+    /// The station at `cell` of the world `account`'s player is in, the lobby's or a run's
+    /// Pinnacle's ([`Pads::station`]; Shadow Tower step T12A3).
+    pub(crate) fn tower_station(&self, account: AccountId, cell: BlockPos) -> Option<Station> {
+        let (world, _) = self.locate(account)?;
+        self.registry
+            .instance(world)?
+            .pads()?
+            .station(cell)
+            .cloned()
+    }
+
+    /// The station at `cell` of the world `account`'s player is in begins to open `portal`, its
+    /// opener that player ([`trove_world::Registry::begin_portal`]): that world, `None` when it
+    /// has no station there or the station is open or opening (Shadow Tower step T12A2).
+    pub(crate) fn begin_portal(
+        &mut self,
+        account: AccountId,
+        cell: BlockPos,
+        portal: Portal,
+    ) -> Option<WorldId> {
+        let session = self.session_of_account(account)?;
+        let (_, opener) = self.shown_owner(account)?;
+        let portal = Portal { opener, ..portal };
+        self.registry.begin_portal(session, cell, portal)
+    }
+
+    /// The station opening at `cell` of `world` opens on the run `run`, its object `open` shown
+    /// to every player there; without a run it is closed again
+    /// ([`trove_world::Registry::open_portal`]).
+    pub(crate) fn open_portal(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        cell: BlockPos,
+        run: Option<WorldId>,
+        open: &str,
+    ) {
+        let events = self.registry.open_portal(store, world, cell, run, open);
+        self.route(events, None);
+    }
+
+    /// The run of the open station at `cell` that `account`'s player goes into, and whether it
+    /// does: a member, or while it has fewer than `party` ([`trove_world::Registry::join_portal`]).
+    pub(crate) fn join_portal(
+        &mut self,
+        account: AccountId,
+        cell: BlockPos,
+        party: usize,
+    ) -> Option<(WorldId, bool)> {
+        let session = self.session_of_account(account)?;
+        self.registry.join_portal(session, cell, account, party)
+    }
+
+    /// The closed station of `tower` nearest `account`'s player in the lobby within the dungeons'
+    /// portal reach, and its difficulty (`!floor`, [`crate::tower::floor_line`]).
+    pub(crate) fn station_near(
+        &self,
+        account: AccountId,
+        tower: &Tower,
+    ) -> Option<(BlockPos, Difficulty)> {
+        let (world, at) = self.locate(account)?;
+        let instance = self.registry.instance(world)?;
+        let reach = self.registry.content().data.tuning().dungeons.portal_reach;
+        let lobby = instance.world().kind == WorldKind::TowerLobby;
+        let stations = tower.stations().iter();
+        let closed = stations.filter(|station| self.registry.portal(world, station.cell).is_none());
+        let near = closed.map(|station| (station, away(station.cell, at)));
+        let near = near.filter(|(_, away)| lobby && *away <= reach);
+        let (station, _) = near.min_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some((station.cell, tower.portal(&station.open)?))
     }
 
     /// `world.create --tier`: creates the adventure world of `tier` from its recipe and `seed`

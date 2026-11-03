@@ -19,6 +19,7 @@
 //! | 0x14 class progression | 0 level per class, 1 its experience, 2 active class, 3 starter class chosen, 4 owned per class, 9 Paragon levels per class, 10 experience at the cap | troved's records (`trove_world::progress`) |
 //! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes; the recipes (f1): 0 those every player knows, then those it unlocked | the install's collectables (their 0x82 slot type) and recipe registry, and troved's records of the choices and unlocks |
 //! | 0x7A crafting | 13 the skill in each profession, 18 the histories of the limited crafts, then the empty second section the official one had | troved's records (`trove_world::crafting`, [`crate::protocol::crafting_body`]) |
+//! | 0x272 Shadow Tower | 0 the floors cleared this week, each {0 floor set, 1 difficulty, 3 best seconds} | troved's records ([`PlayerProfile::tower`]) |
 //! | 0x96 cornerstones | 0 those standing in its world, 1 to 5 its slots (names, the selected one, all enabled, damage setting) | trove-world's plots and troved's records ([`crate::protocol::cornerstones_body`]) |
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
@@ -76,6 +77,7 @@ use trove_world::combat::Sweep;
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
 pub use trove_world::motion::PLAYER_BOUNDS;
 use trove_world::stats::StatSheet;
+use trove_world::tower::Difficulty;
 use trove_world::{EntityIds, ItemStack};
 
 use super::costume::{self, Costumes};
@@ -1667,6 +1669,9 @@ impl PlayerBuilder {
                 OBJECTIVES_COMPONENT => {
                     entity.push(&objectives_body()?);
                 }
+                TOWER_COMPONENT if !profile.tower.is_empty() => {
+                    entity.push(&tower_body(&profile.tower)?);
+                }
                 look::STYLES => {
                     entity.push(&look::styles_body(profile)?);
                 }
@@ -2217,6 +2222,41 @@ fn objectives_body() -> Result<Body, BuildError> {
         )]),
     )?;
     Ok(body)
+}
+
+/// The own player's Shadow Tower record (0x272; FACT, the tower window reads its f0).
+pub const TOWER_COMPONENT: u64 = 0x272;
+
+/// The Shadow Tower record of a player's floors `tower` (floor, difficulty, seconds): f0 holds
+/// each as {0: its floor set, the floor less 1, 1: the difficulty, 3: the seconds}, f2 and f5 at
+/// the client's defaults (FACT, `FUN_1407b0650` and `FUN_1407b06e0`; a time of 0 and up is a
+/// clear, `FUN_1407b0b50`).
+fn tower_body(tower: &[(usize, Difficulty, f32)]) -> Result<Body, BuildError> {
+    let entry = |&(floor, difficulty, seconds): &(usize, Difficulty, f32)| {
+        let set = i64::try_from(floor - 1).unwrap_or_default();
+        let entry = Obj::new().with(0, Val::Int(set));
+        let entry = entry.with(1, Val::Int(difficulty as i64));
+        Val::Obj(entry.with(3, Val::F32(seconds)))
+    };
+    let mut body = Body::new(TOWER_COMPONENT)?;
+    body.set(0, Val::List(tower.iter().map(entry).collect()))?;
+    Ok(body)
+}
+
+/// The own entity `entity`'s update to its player's Shadow Tower floors `tower`, its 0x272 whole
+/// as its spawn has it: sent after a floor's clear, so a Pinnacle's tower window shows it (Shadow
+/// Tower step T12A3).
+///
+/// # Errors
+///
+/// [`BuildError`] when the body does not fit the client's class, a bug here.
+pub fn tower_update(
+    entity: u64,
+    tower: &[(usize, Difficulty, f32)],
+) -> Result<trove_codec::RawMessage, BuildError> {
+    let mut run = trove_entity::UpdateBuilder::new();
+    run.push(&tower_body(tower)?);
+    Ok(protocol::entity_update(entity, &[run.bytes()]))
 }
 
 /// The health component: `health` as the current health and `energy` as the current energy.

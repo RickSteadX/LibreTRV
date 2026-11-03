@@ -499,7 +499,7 @@ async fn enter(
         .store
         .call_world(move |store, world| {
             world.join(store, join).map(|present| {
-                let profile = world.player_profile(store, session);
+                let profile = world.own_profile(store, session);
                 (present, profile, world.inbox(session))
             })
         })
@@ -617,6 +617,16 @@ async fn net_event(
         }
         net_event::LOOT | net_event::SET_MIN_LOOT_ALL_RARITY => {
             loot_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::OPEN_PORTAL
+            if event.event_constant == Some(net_event::OPEN_PORTAL_COMPONENT) =>
+        {
+            station_event(player, entry, &event, &name);
+            Ok(())
+        }
+        net_event::INTERACT_WITH_BLOCK => {
+            station_event(player, entry, &event, &name);
             Ok(())
         }
         held if inventory::INVENTORY_EVENTS.contains(&held) => {
@@ -971,6 +981,40 @@ fn loot_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEven
     });
     if !posted {
         trace!("the world host is gone; loot event dropped");
+    }
+}
+
+/// A Shadow Tower station's use (`crate::tower`): the tower window's `OpenPortal (vec3i cell, int
+/// floor set, int difficulty)`, or `InteractWithBlock (vec3i cell)`, goes to the world host
+/// ([`host::WorldHost::open_station`], [`host::WorldHost::use_station`]); one in another layout is
+/// noted and ignored.
+fn station_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "station event before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let cell = match params.first() {
+        Some(net_event::Param::Vec3(cell)) => cell.map(|at| i32::try_from(at).ok()),
+        _ => [None; 3],
+    };
+    let int = |at: usize| params.get(at).and_then(net_event::Param::as_i64);
+    let chosen = int(1).zip(int(2));
+    let open = event.event_name == net_event::OPEN_PORTAL;
+    let ([Some(x), Some(y), Some(z)], true) = (cell, !open || chosen.is_some()) else {
+        note_event(entry, name, "station event in another layout; ignored");
+        return;
+    };
+    let (session, cell) = (player.session, trove_world::BlockPos::new(x, y, z));
+    let posted = player
+        .shared
+        .store
+        .post_world(move |_, world| match chosen {
+            Some((set, difficulty)) if open => world.open_station(session, cell, set, difficulty),
+            _ => world.use_station(session, cell),
+        });
+    if !posted {
+        trace!("the world host is gone; station event dropped");
     }
 }
 

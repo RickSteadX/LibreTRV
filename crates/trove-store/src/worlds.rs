@@ -8,6 +8,7 @@
 use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
 use time::OffsetDateTime;
 use tracing::info;
 
@@ -71,6 +72,28 @@ pub struct PlacedDungeonRow {
     pub r: i32,
     /// The kit's name.
     pub kit: String,
+}
+
+/// Where a Shadow Tower kit's rooms take their players in (trove-world's `Pads::mark`): a cell of
+/// its piece `piece` in the piece's own frame, unturned, so it holds in every layout that places
+/// that piece, at any turn. An admin's are stored ([`Worlds::mark_arrival`]), the others are
+/// shadow_tower.yaml's `arrivals`, shown as its lines are written.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TowerArrival {
+    /// The kit's name.
+    pub kit: String,
+    /// The piece's name.
+    pub piece: String,
+    /// The cell.
+    pub cell: [i32; 3],
+}
+
+impl fmt::Display for TowerArrival {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ([x, y, z], kit, piece) = (self.cell, &self.kit, &self.piece);
+        write!(f, "{{kit: {kit}, piece: {piece}, cell: [{x}, {y}, {z}]}}")
+    }
 }
 
 /// The highest tier, the zone level of Uber 12 (trove-world's zone levels).
@@ -629,6 +652,72 @@ impl Worlds<'_> {
         tx.commit()?;
         info!(world = %world, q, r, kit, %actor, "dungeon placed");
         Ok(())
+    }
+
+    /// The tower kits' marked arrivals ([`Worlds::mark_arrival`]), by kit.
+    pub fn arrivals(&self) -> Result<Vec<TowerArrival>> {
+        let mut statement = self
+            .store
+            .conn
+            .prepare_cached("SELECT kit, piece, x, y, z FROM tower_arrivals ORDER BY kit")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(TowerArrival {
+                    kit: row.get(0)?,
+                    piece: row.get(1)?,
+                    cell: [row.get(2)?, row.get(3)?, row.get(4)?],
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Marks `row` as its kit's arrival, in place of one marked before, with `note` in the audit
+    /// row. Audited as `tower.arrival_mark`.
+    pub fn mark_arrival(&mut self, actor: Actor, row: &TowerArrival, note: &str) -> Result<()> {
+        let named = |name: &str| (1..=64).contains(&name.len());
+        if !named(&row.kit) || !named(&row.piece) {
+            return Err(StoreError::InvalidInput(
+                "a kit's and a piece's names are 1 to 64 bytes".into(),
+            ));
+        }
+        let tx = self.store.conn.transaction()?;
+        let [x, y, z] = row.cell;
+        tx.execute(
+            "INSERT INTO tower_arrivals (kit, piece, x, y, z, marked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (kit) DO UPDATE SET piece = excluded.piece, x = excluded.x, y = excluded.y,
+             z = excluded.z, marked_at = excluded.marked_at",
+            params![row.kit, row.piece, x, y, z, Ts(ts::now())],
+        )?;
+        let note = format!("{note}: {row}");
+        let record = AuditRecord {
+            action: "tower.arrival_mark",
+            note: Some(&note),
+            ..AuditRecord::default()
+        };
+        audit::append(&tx, actor, &record)?;
+        tx.commit()?;
+        info!(kit = row.kit, %actor, "tower arrival marked");
+        Ok(())
+    }
+
+    /// Drops `kit`'s marked arrival, with `note` in the audit row; whether it had one. Audited as
+    /// `tower.arrival_drop`.
+    pub fn drop_arrival(&mut self, actor: Actor, kit: &str, note: &str) -> Result<bool> {
+        let tx = self.store.conn.transaction()?;
+        if tx.execute("DELETE FROM tower_arrivals WHERE kit = ?1", [kit])? == 0 {
+            return Ok(false);
+        }
+        let note = format!("{note}: {kit}");
+        let record = AuditRecord {
+            action: "tower.arrival_drop",
+            note: Some(&note),
+            ..AuditRecord::default()
+        };
+        audit::append(&tx, actor, &record)?;
+        tx.commit()?;
+        info!(kit, %actor, "tower arrival dropped");
+        Ok(true)
     }
 
     /// Turns PvP on or off for `world`, with `note` in the audit row (who asked, for a chat command

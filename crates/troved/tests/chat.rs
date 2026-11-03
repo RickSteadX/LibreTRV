@@ -147,9 +147,11 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     assert_eq!(
         help,
         "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, \
-         !titan <floor> [normal|hard|ultra] [health %], !pvp [on|off], !protection [on|off], \
-         !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], !unstamp, \
-         !blueprints <prefix>, !pickup, !give <prefab> [count], !drop <prefab> [count]. \
+         !titan <floor> [normal|hard|ultra] [health %], !floor <1-6>, \
+         !dungeon [kit] [normal|hard|ultra], !arrival [list|drop <kit>], !pvp [on|off], \
+         !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
+         !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], \
+         !drop <prefab> [count]. \
          !spawn takes fae, \
          spider, tortoise, tortoise_small, hoppet, howlug, trex, firefly, boss_highlands, \
          boss_peaceful, boss_undead, boss_fae, boss_frontier, boss_tundra, boss_candy, \

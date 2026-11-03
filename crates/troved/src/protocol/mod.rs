@@ -143,7 +143,7 @@ pub use entities::{
     respawn_gate_open, scale_update, slot_hide_component, slot_hide_update, transform_component,
     transform_update, walker_state, yaw_quaternion, zlib_unfinished,
 };
-pub use entities::{lock_update, loot_item_spawn, vault_spawn};
+pub use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
 pub use events::add_external_velocity;
 pub use events::aim_direction;
 pub use events::{

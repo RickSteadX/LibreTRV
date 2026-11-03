@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 
 use trove_content::dungeon::{KitLimits, load_kits, load_rooted};
 use trove_content::tables::{DamageInfo, FloorSets};
-use trove_store::WorldId;
-use trove_world::dungeon_runs::Prop;
+use trove_store::{TowerArrival, WorldId};
+use trove_world::dungeon_runs::{Prop, stand};
 use trove_world::dungeons::{FilePieces, Kits, Spot};
 use trove_world::mobs::{MobRank, TierStats};
 use trove_world::pads::Pads;
 use trove_world::tower::{
-    DIFFICULTIES, Difficulty, Room, Tower, TowerData, TowerPlan, UNREACHABLE,
+    DIFFICULTIES, Difficulty, NO_FLOOR, NO_FLUX, Room, Tower, TowerData, TowerPlan,
 };
 use trove_world::{
     BlockPos, Outgoing, Position, Registry, Rotation, SessionId, Strike, WorldEvent,
@@ -47,14 +47,13 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     let hard = &sets.set(&hydrakken.set).unwrap().levels[Difficulty::Hard as usize];
     assert_eq!((hard.flux, hard.levels), (2_500, [10, 10]));
     assert_eq!(hard.world_tags, ["shadowTower10"]);
-    // A locked floor's text, a vault's reward's and the difficulties' names are the install's
-    // (steps T9 and T8b).
+    // A vault's reward's text, a station's refusals' and the difficulties' names are the
+    // install's (steps T8b and T12A2).
     let english = trove_content::tables::LanguageTable::load(&install, "en").unwrap();
-    for text in [UNREACHABLE, trove_world::locks::EARNED] {
-        let text = english.get(text).unwrap_or_default();
-        assert!(text.contains("{0}") && text.contains("{1}"), "{text}");
-    }
-    assert!(DIFFICULTIES.iter().all(|key| english.get(key).is_some()));
+    let text = english.get(trove_world::locks::EARNED).unwrap_or_default();
+    assert!(text.contains("{0}") && text.contains("{1}"), "{text}");
+    let keys = DIFFICULTIES.iter().chain(&[NO_FLUX, NO_FLOOR]);
+    assert!(keys.into_iter().all(|key| english.get(key).is_some()));
     // The vault's own key, its loot tables' items, the keys' 2.0 s channel and the loot items'
     // shared tag are the install's (step T8).
     let read = |path: &str| install.read(&format!("prefabs/{path}.binfab")).unwrap();
@@ -134,11 +133,23 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     };
     let tower = Tower::new(data.clone(), &sets, &kits, read).unwrap();
     assert_eq!(tower.pool().len(), data.kits.len());
-    // The lobby assembles and places its floor portals, 5 of each difficulty.
-    for difficulty in [Difficulty::Normal, Difficulty::Hard, Difficulty::Ultra] {
-        let objects = tower.lobby_objects().iter();
-        let portals = objects.filter(|object| tower.portal(&object.path) == Some(difficulty));
-        assert_eq!(portals.count(), 5, "{difficulty:?}");
+    // The lobby assembles with its stations, 5 of each difficulty, each its kind-77 cell of
+    // colour 0 with its record under its closed object (step T12A2).
+    for difficulty in Difficulty::ALL {
+        let stations = tower.stations().iter();
+        let stations = stations.filter(|station| tower.portal(&station.open) == Some(difficulty));
+        assert_eq!(stations.count(), 5, "{difficulty:?}");
+    }
+    let lobby = tower.lobby();
+    for station in tower.stations() {
+        let [x, y, z] = station.cell.to_array();
+        let cell = lobby.cell(x, y, z);
+        assert_eq!((cell.kind, cell.data & 0xFF_FFFF), (77, 0));
+        let records = lobby.cells(0).unwrap().records(x, z);
+        assert!(records.iter().any(|(at, _)| *at == y));
+        let mut objects = tower.lobby_objects().iter();
+        let object = objects.find(|object| object.cell == station.cell).unwrap();
+        assert_eq!(object.path, station.closed);
     }
     for seed in 0..8 {
         let plan = TowerPlan::of(&tower, 4, Difficulty::Hard, seed).unwrap();
@@ -161,7 +172,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     // A run's dungeons take their floor types' mobs, each as many times as its count, and its
     // Pinnacle none (step T4).
     let plan = TowerPlan::of(&tower, 4, Difficulty::Hard, 0).unwrap();
-    let run = tower.run(4, Difficulty::Hard, 0).unwrap();
+    let run = tower.run(4, Difficulty::Hard, 0, &[]).unwrap();
     for (room, run) in plan.rooms.iter().zip(run.runs()) {
         let mut mobs = BTreeMap::new();
         for mob in &run.mobs {
@@ -171,54 +182,71 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         let kind = kind.map(|kind| kind.mobs.clone());
         assert_eq!(mobs, kind.unwrap_or_default(), "{}", room.kit.name);
     }
-    // Every kit's room starts at its exit spot (tag 11), else in the part named here (OBSERVED),
-    // with air at its feet and head, a floor at most a block under them and
-    // no object there (step T4).
-    let parts = BTreeMap::from([
-        ("shadowdungeon_caveruins", "minedungeon_entrance"),
-        ("shadowdungeon_lightdarkness", "sa_spawn"),
-        ("shadowdungeon_neonprison", "lostprison_basepiece_01"),
-        ("shadowdungeon_titan", "sa_spawn"),
-        ("shadowdungeon_underthesea", "underwaterdungeon"),
+    // Every kit's room arrives beside a teleporter end (tag 7), but City of Bones' and Tree's,
+    // whose pair is a lift inside the dungeon, at their exit (OBSERVED; step T12B); with air at its
+    // feet and head, a floor at most a block under them and no object there. A kit whose two ends
+    // both count arrives beside the one in its start piece, the nearer the developers' spawn point
+    // (OBSERVED, the probe's 200 seeds).
+    let lifts = ["shadowdungeon_cityofbones", "shadowdungeon_tree"];
+    let starts: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("shadowdungeon", &["staging_template"][..]),
+        ("shadowdungeon_blackhole", &["black-hole"]),
+        ("shadowdungeon_caveruins", &["minedungeon_entrance"]),
+        ("shadowdungeon_deeppurple", &["dng_sa_meta_spawn"]),
+        ("shadowdungeon_despair", &["despair_g", "despair_g2"]),
+        (
+            "shadowdungeon_frozencavern",
+            &["shadowdungeon_frozencaverns_entry_cretoriani"],
+        ),
+        ("shadowdungeon_neonprison", &["lostprison_basepiece_01"]),
+        ("shadowdungeon_shadowtemple", &["shadow_temple_start_end"]),
+        ("shadowdungeon_underthesea", &["underwaterdungeon"]),
     ]);
     for kit in tower.pool() {
         let layout = trove_world::dungeons::assemble(kit, 0).unwrap();
         let pads = Pads::new([(Arc::clone(kit), layout)], kits.source().as_ref());
-        let pads = pads.unwrap().with_runs(0, vec![None], data);
-        let start = pads.runs()[0].start.map(|at| at.floor() as i32);
-        let room = &pads.rooms()[0];
-        let shapes = room.layout.placed.iter();
-        let shapes = shapes.map(|placed| (placed, &kit.pieces[placed.piece].shape));
-        let shapes: Vec<_> = shapes.collect();
-        let exit = shapes
-            .iter()
-            .find(|(_, shape)| shape.tags.iter().any(|tag| tag.number == 11));
-        let part = parts.get(kit.name.as_str()).copied();
-        let part = part.or(exit.map(|(_, shape)| shape.name.as_str())).unwrap();
-        let holding = shapes.iter().filter(|(placed, shape)| {
-            let (low, high) = placed.bounds(shape);
-            (0..3).all(|i| (low[i]..=high[i]).contains(&(start[i] - room.origin[i])))
-        });
-        let holding: Vec<&str> = holding.map(|(_, shape)| shape.name.as_str()).collect();
-        assert!(holding.contains(&part), "{}: {holding:?}", kit.name);
-        if !parts.contains_key(kit.name.as_str()) {
-            let exit = trove_world::dungeon_runs::start_of(room);
-            assert_eq!(pads.runs()[0].start, exit, "{}: its exit spot", kit.name);
+        let pads = pads.unwrap().with_runs(0, vec![None], data, &[]);
+        let (run, room) = (&pads.runs()[0], &pads.rooms()[0]);
+        let [ax, ay, az] = run.arrival;
+        // Beside the end, not in it.
+        let near = |[x, y, z]: [f32; 3]| {
+            let (dx, dz) = ((ax - x).abs(), (az - z).abs());
+            dx <= 1.0 && dz <= 1.0 && dx + dz > 0.0 && ay == y
+        };
+        let beside = |spots: Vec<(Spot, [i32; 3])>| {
+            let mut ends = spots.into_iter();
+            ends.any(|(spot, end)| spot == Spot::Teleporter && near(stand(end)))
+        };
+        let lift = lifts.contains(&kit.name.as_str());
+        assert_eq!(beside(room.spots()), !lift, "{}", kit.name);
+        if let Some(pieces) = starts.get(kit.name.as_str()) {
+            let start = pieces.iter().any(|piece| beside(room.spots_in(piece)));
+            assert!(start, "{}", kit.name);
         }
-        let [x, y, z] = start;
+        assert!(!lift || run.arrival == run.exit, "{}", kit.name);
+        let cell @ [x, y, z] = run.arrival.map(|at| at.floor() as i32);
         let cells = pads.cells(0).unwrap();
         let solid = |y| matches!(cells.at(x, y, z), Some(Some(cell)) if cell.is_solid());
         let floor = solid(y - 1) || solid(y - 2);
         assert!(!solid(y) && !solid(y + 1) && floor, "{}", kit.name);
         let objects = pads.objects();
-        let taken = objects.iter().any(|object| object.cell.to_array() == start);
+        let taken = objects.iter().any(|object| object.cell.to_array() == cell);
         assert!(!taken, "{}", kit.name);
     }
-    // Every floor's Pinnacle assembles.
+    // Every floor's Pinnacle assembles, with one station of no difficulty under its closed
+    // object (step T12A3).
     for floor in 1..=data.floors.len() {
         let plan = TowerPlan::of(&tower, floor, Difficulty::Normal, 1).unwrap();
         let pinnacle = plan.rooms.last().unwrap();
         assert_eq!(pinnacle.kit.name, data.floors[floor - 1].pinnacle.kit);
+        let run = tower.run(floor, Difficulty::Normal, 1, &[]).unwrap();
+        let [station] = run.stations() else {
+            panic!("floor {floor}: {:?}", run.stations());
+        };
+        assert_eq!(tower.portal(&station.open), None);
+        let objects = run.objects();
+        let object = objects.iter().find(|object| object.cell == station.cell);
+        assert_eq!(object.unwrap().path, station.closed);
     }
 }
 
@@ -248,6 +276,20 @@ const WING_QUEST: [i32; 3] = [1, 1, 1];
 const ANNEX: [i32; 3] = [0, 0, 9];
 const ANNEX_GATE: [i32; 3] = [1, 1, 1];
 
+/// A linked room's hall, a 5 × 5 piece with its plug on the annex's socket ([`pads_with`]), whose
+/// box reaches over the room piece as a later piece's may over the root's (OBSERVED: the owner's
+/// kits' root boxes hold their whole dungeon): its teleporter end, where players arrive beside it
+/// along the world's x (the room's z once turned), its exit spot, its completion spot and its next
+/// portal, each as a cell of the room.
+const HALL_END: [i32; 3] = [1, 1, 12];
+const ARRIVAL: [i32; 3] = [1, 1, 13];
+const HALL_EXIT: [i32; 3] = [3, 1, 13];
+const HALL_COMPLETION: [i32; 3] = [0, 1, 9];
+const HALL_PORTAL: [i32; 3] = [4, 1, 10];
+/// A linked room's other teleporter end and completion spot, in its room piece.
+const ROOM_END: [i32; 3] = [8, 1, 8];
+const ROOM_COMPLETION: [i32; 3] = [7, 1, 0];
+
 /// A run's two rooms on their pads at the made-up level 7, each one 9 × 9 floor with two enemy
 /// spots, a mini boss's at [`QUEST`] and a boss's at [`BOSS`], and on its floor the data's next
 /// portal at [`PORTAL`], a [`STATION`] and the Dungeon Reset Switch, its plug at a corner, turned
@@ -260,6 +302,16 @@ fn pads(gated: bool) -> Pads {
 
 /// [`pads`] of the tower data `data`.
 fn pads_of(gated: bool, data: &TowerData) -> Pads {
+    pads_with(gated, false, data).0
+}
+
+/// [`pads_of`], and when `linked` the hall ([`HALL_END`]) holds the next portal, and a teleporter
+/// pair and two completion spots stand in the hall and the room piece; with its pieces' cells.
+fn pads_with(
+    gated: bool,
+    linked: bool,
+    data: &TowerData,
+) -> (Pads, trove_world::dungeons::MemoryPieces) {
     use std::path::PathBuf;
     use trove_content::blueprint::BoundingBox;
     use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceObject};
@@ -311,15 +363,32 @@ fn pads_of(gated: bool, data: &TowerData) -> Pads {
         pieces.insert(path, cells);
         shape
     };
-    let tags = [(1, [2, 1, 2]), (1, [6, 1, 2]), (3, QUEST), (4, BOSS)];
+    let mut tags = vec![(1, [2, 1, 2]), (1, [6, 1, 2]), (3, QUEST), (4, BOSS)];
+    let mut objects = objects.to_vec();
+    let in_hall = |[x, y, z]: [i32; 3]| [x - ANNEX[0], y, z - ANNEX[2]];
+    let hall = linked.then(|| {
+        tags.extend([(7, ROOM_END), (8, ROOM_COMPLETION)]);
+        let portal = vec![PieceObject {
+            pos: in_hall(HALL_PORTAL),
+            ..objects.remove(0)
+        }];
+        let tags = [(7, HALL_END), (11, HALL_EXIT), (8, HALL_COMPLETION)];
+        let tags = tags.map(|(tag, at)| (tag, in_hall(at)));
+        let mut hall = piece("hall", 5, 2, &[], portal, &tags);
+        hall.bounds.min[2] = -ANNEX[2];
+        hall
+    });
     let gates = if gated { &GATES[0][..] } else { &[] };
-    let mut room = piece("room", 9, 0, gates, objects.to_vec(), &tags);
+    let mut room = piece("room", 9, 0, gates, objects, &tags);
     let wing = gated.then(|| piece("wing", 3, 1, &GATES[1], Vec::new(), &[(3, WING_QUEST)]));
     let annex = gated.then(|| piece("annex", 3, 2, &[ANNEX_GATE], Vec::new(), &[]));
     if gated {
         room.sockets.extend([joint(1, WING), joint(2, ANNEX)]);
     }
-    let shapes = std::iter::once(room).chain(wing).chain(annex);
+    if linked {
+        room.sockets.push(joint(2, ANNEX));
+    }
+    let shapes = std::iter::once(room).chain(wing).chain(annex).chain(hall);
     let kit_pieces = shapes.map(|shape| KitPiece {
         shape: Arc::new(shape),
         quantity: 1,
@@ -339,8 +408,8 @@ fn pads_of(gated: bool, data: &TowerData) -> Pads {
     let layout = layout.unwrap();
     let rooms = vec![(kit, layout); 2];
     let pads = Pads::new(rooms, &pieces).unwrap();
-    let pads = pads.with_runs(7, vec![Some(0); 2], data);
-    pads.of_floor(3, Difficulty::Hard, data)
+    let pads = pads.with_runs(7, vec![Some(0); 2], data, &[]);
+    (pads.of_floor(3, Difficulty::Hard, data), pieces)
 }
 
 /// A harness with a run world of `pads` ([`pads`]) as troved makes it, its rooms' columns, which
@@ -456,22 +525,37 @@ fn run_skulls(registry: &mut Registry, mut now: Instant) -> (Vec<Outgoing>, Inst
     (last, now)
 }
 
-/// A run's two rooms (Shadow Tower step T4), made up ([`pads`]). The player arrives at room 1's
-/// start, beside its next portal, which wakes its two mobs, of their kind and the floor's level,
-/// and no boss or elite; each room's next portal stands closed and leads nowhere, its station
-/// stands, both turned with the room, and its Dungeon Reset Switch is left out. Once room 1's
-/// Cursed Skulls are done it leaves, once, a shadow chest at its boss spot and a completion portal
-/// to its start, and its next portal opens, turned as the closed one, to room 2's start, where a
-/// knockout elsewhere in room 2 sends the player, and a death respawns it. Room 2's clear, the
-/// run's last, clears its floor for both players (step T9).
+/// A run's two rooms (Shadow Tower step T4), made up and linked ([`pads_with`]). The player
+/// arrives at room 1's arrival, beside the end of its teleporter pair in the hall, the part with no
+/// mob's spot (step T12B), which wakes its two mobs, of their kind and the floor's level, and no
+/// boss or elite; each room's next portal stands closed and leads nowhere, its station stands, both
+/// turned with the room, and its Dungeon Reset Switch is left out; once awake, the Loot key there
+/// takes the player to the pair's other end. Once room 1's Cursed Skulls are done it leaves, once,
+/// a shadow chest at its boss spot and its two completion portals, the room piece's to its exit
+/// spot and the hall's to its arrival, and its next portal opens, turned as the closed one, to room
+/// 2's arrival, where a knockout elsewhere in room 2 sends the player, and a death respawns it. Room
+/// 2's clear, the run's last, clears its floor for both players (step T9), in the time since room 1
+/// woke (step T12A1). Standing in room 2 marks its arrival (the owner's Q2) in the piece whose
+/// floor is underfoot, though the hall's box reaches over the room piece, as that piece's own
+/// cell; data with the hall's mark arrives there in both rooms.
 #[test]
-fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
+fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     use trove_world::dungeons::inverse;
 
-    let (mut t, world) = run(pads(false));
-    let (alice_at, room_start) = (at(&t, world, 1, [2, 1, 4]), at(&t, world, 1, START));
+    let (pads, pieces) = pads_with(false, true, TowerData::builtin());
+    let (mut t, world) = run(pads);
+    let (alice_at, room_start) = (at(&t, world, 1, [2, 1, 4]), at(&t, world, 1, ARRIVAL));
+    let skulls_at = [0, 1].map(|room| at(&t, world, room, START));
+    let portal_at = at(&t, world, 0, [4, 1, 11]);
+    let joined = t.instance(world).player(SessionId(1)).unwrap().position;
+    assert_eq!(joined, at(&t, world, 0, ARRIVAL), "beside the hall's end");
     let at = |room, cell| at(&t, world, room, cell).to_array();
-    let (start0, start1) = (at(0, START), at(1, START));
+    let (arrival0, arrival1, exit0) = (at(0, ARRIVAL), at(1, ARRIVAL), at(0, HALL_EXIT));
+    let [x, y, z] = at(0, ROOM_END);
+    let down = [x + 1.5, y, z];
+    let completions =
+        [ROOM_COMPLETION, HALL_COMPLETION].map(|cell| (Prop::Completion, at(0, cell)));
+    let [on_room, on_hall] = [[3, 1, 5], [2, 1, 11]].map(|cell| [0, 1].map(|room| at(room, cell)));
     let (drone_at, other_at, boss_at) = (at(0, [2, 1, 2]), at(0, [6, 1, 2]), at(0, BOSS));
     // The objects placed, each with its turn, as session 1 is told.
     let placed = |events: &[Outgoing]| {
@@ -486,6 +570,7 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
     let Harness {
         store, registry, ..
     } = &mut t;
+    assert_eq!(registry.portal_use(SessionId(1), None), None, "closed");
     let start = Instant::now();
     let woke = to(&registry.tick(start), 1);
     let born = woke.iter().filter_map(|event| match event {
@@ -499,35 +584,49 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
     assert_eq!(born.collect::<Vec<_>>(), [drone, other]);
     let next = &TowerData::builtin().next;
     let shown = placed(&registry.show_objects(SessionId(1)).unwrap());
-    let room = [turned(&next.closed), turned(STATION)];
+    let room = [turned(STATION), turned(&next.closed)];
     assert_eq!(shown, [room.clone(), room].concat());
-    assert_eq!(registry.portal_use(SessionId(1), None), None, "closed");
+    let purple = registry.portal_use(SessionId(1), None);
+    assert_eq!(purple, Some(down), "the teleporter");
     assert_eq!(
         placed(&registry.open_next_portals(store)),
         [],
         "opens at the clear"
     );
 
+    stand_at(registry, 1, skulls_at[0]);
     let (cleared, now) = run_skulls(registry, start);
-    let (floor, difficulty) = (3, Difficulty::Hard);
-    let floor = WorldEvent::FloorCleared { floor, difficulty };
-    assert!(!to(&cleared, 1).contains(&floor), "room 1 is not the last");
+    let floor = |seconds| WorldEvent::FloorCleared {
+        floor: 3,
+        difficulty: Difficulty::Hard,
+        seconds,
+    };
+    let any = |event: &WorldEvent| matches!(event, WorldEvent::FloorCleared { .. });
+    assert!(!to(&cleared, 1).iter().any(any), "room 1 is not the last");
     let cleared = props(&cleared);
     let spawned = cleared.iter().map(|&(_, prop, position)| (prop, position));
-    // No completion spot: its completion portal comes beside the chest (trove_world::dungeon_runs).
-    let [x, y, z] = boss_at;
-    let chest = (Prop::ShadowChest, [x, y, z]);
-    let portal = (Prop::Completion, [x + 3.0, y, z]);
-    assert_eq!(spawned.collect::<Vec<_>>(), [chest, portal]);
+    let chest = [(Prop::ShadowChest, boss_at)];
+    assert_eq!(
+        spawned.collect::<Vec<_>>(),
+        [&chest[..], &completions].concat()
+    );
     let later = props(&registry.tick(now + Duration::from_secs(1)));
     assert_eq!(later, [], "cleared once");
-    let completion = Some(cleared[1].0);
-    let back = registry.portal_use(SessionId(1), completion);
-    assert_eq!(back, Some(start0), "the completion portal");
+    let back = cleared[1..].iter().map(|&(portal, _, [x, y, z])| {
+        stand_at(registry, 1, Position::new(x, y, z));
+        registry.portal_use(SessionId(1), Some(portal))
+    });
+    let back: Vec<_> = back.collect();
+    assert_eq!(
+        back,
+        [Some(exit0), Some(arrival0)],
+        "the completion portals"
+    );
     let opened = placed(&registry.open_next_portals(store));
     assert_eq!(opened, [turned(&next.open)]);
+    stand_at(registry, 1, portal_at);
     let next = registry.portal_use(SessionId(1), None);
-    assert_eq!(next, Some(start1));
+    assert_eq!(next, Some(arrival1));
 
     // Away from room 2's start, Bob's hits in a PvP world knock Alice out to that start with
     // deaths off (step T5), and kill her with them on.
@@ -557,14 +656,35 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_start() {
     };
     assert_eq!(spawn, room_start);
 
-    // Room 2's clear, the run's last, clears its floor for both (step T9).
-    let (cleared, _) = run_skulls(registry, back);
+    // Room 2's clear, the run's last, clears its floor for both (step T9), in the time since room
+    // 1 woke (step T12A1).
+    stand_at(registry, 1, skulls_at[1]);
+    let (cleared, end) = run_skulls(registry, back);
+    let floor = floor(Some((end - start).as_secs_f32()));
     assert!(to(&cleared, 1).contains(&floor) && to(&cleared, 2).contains(&floor));
+
+    let pads = t.instance(world).pads().unwrap();
+    let mark = |at| pads.mark(at, &pieces).unwrap().unwrap();
+    let arrival = |piece: &str, cell| TowerArrival {
+        kit: "room".into(),
+        piece: piece.into(),
+        cell,
+    };
+    assert_eq!(mark(on_room[1]), arrival("room", [3, 1, 5]));
+    let hall = mark(on_hall[1]);
+    assert_eq!(hall, arrival("hall", [2, 1, 2]));
+    let data = TowerData {
+        arrivals: vec![hall],
+        ..TowerData::builtin().clone()
+    };
+    let (rooms, _) = pads_with(false, true, &data);
+    let arrivals = rooms.runs().iter().map(|room| room.arrival);
+    assert_eq!(arrivals.collect::<Vec<_>>(), on_hall);
 }
 
 /// A floor's clear counts at its difficulty and below until the tower's week turns, Monday 11:00
-/// UTC (step T9): with floors 1 to 3 cleared on Hard a minute before, a Normal portal's lowest
-/// floor is 4, and a minute after, 1.
+/// UTC (step T9): with floors 1 to 3 cleared on Hard a minute before, floor 4 opens on Normal,
+/// and a minute after, not.
 #[test]
 fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
     use trove_world::tower::Clears;
@@ -573,8 +693,8 @@ fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
     const TURN: i64 = 1_793_617_200_000;
     let mut clears = Clears::default();
     (1..=3).for_each(|floor| clears.record(floor, Difficulty::Hard, TURN - 60_000));
-    assert_eq!(clears.lowest(6, Difficulty::Normal, TURN - 1), 4);
-    assert_eq!(clears.lowest(6, Difficulty::Normal, TURN + 60_000), 1);
+    assert!(clears.opens(4, Difficulty::Normal, TURN - 1));
+    assert!(!clears.opens(4, Difficulty::Normal, TURN + 60_000));
 }
 
 /// A Titan's souls come once a tower week per floor and difficulty (step T8b, the owner's Q4):
@@ -592,6 +712,29 @@ fn a_titans_souls_come_once_a_week_per_floor_and_difficulty() {
     assert!(souls.take(3, Difficulty::Ultra, TURN - 1));
     assert!(souls.take(4, Difficulty::Hard, TURN - 1));
     assert!(souls.take(3, Difficulty::Hard, TURN + 60_000));
+}
+
+/// A floor's best time holds for its tower week only (step T12A1): the faster of two clears in
+/// the week before Monday's turn shows; after it, last week's time shows as none, and the week's
+/// first clear, though slower, is kept.
+#[test]
+fn a_floors_best_time_is_kept_for_its_week_only() {
+    use trove_world::tower::{Clears, Times};
+
+    // Monday 2026-11-02 11:00 UTC, Unix milliseconds.
+    const TURN: i64 = 1_793_617_200_000;
+    let (mut clears, mut times) = (Clears::default(), Times::default());
+    for (seconds, at) in [(80.0, TURN - 60_000), (90.0, TURN - 1)] {
+        clears.record(1, Difficulty::Normal, at);
+        times.record(1, Difficulty::Normal, seconds, at);
+    }
+    let shown = |times: &Times, clears: &Clears, now| times.shown(clears, 6, 0, now);
+    let normal = |seconds| [(1, Difficulty::Normal, seconds)];
+    assert_eq!(shown(&times, &clears, TURN - 1), normal(80.0));
+    clears.record(1, Difficulty::Normal, TURN + 60_000);
+    assert_eq!(shown(&times, &clears, TURN + 60_000), normal(0.0));
+    times.record(1, Difficulty::Normal, 95.0, TURN + 60_000);
+    assert_eq!(shown(&times, &clears, TURN + 60_000), normal(95.0));
 }
 
 /// A made-up room's Cursed Skulls (Shadow Tower step T5, [`pads`]). Room 1 wakes with a totem at

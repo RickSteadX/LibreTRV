@@ -144,7 +144,7 @@ use trove_world::dungeons::Kits;
 use trove_world::inventory::{ContainerKind, resolve_global};
 use trove_world::locks::{EARNED, Souls};
 use trove_world::loot::LootDrop;
-use trove_world::tower::{Clears, Tower};
+use trove_world::tower::{Clears, Difficulty, Times, Tower, TowerData};
 use trove_world::wear::BlockTool;
 use trove_world::worlds::{TierWorld, ZoneLevel};
 use trove_world::{
@@ -162,6 +162,7 @@ use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{
     Equippable, HubEntry, Look, MobCatalog, OwnIds, Pick, PlayerProfile, boat_mappings,
+    tower_update,
 };
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
@@ -378,6 +379,10 @@ pub(crate) const CLEARS_KEY: &str = "shadow_tower";
 /// The key of `profile_meta`'s `extra` under which troved keeps the weeks a player was given a
 /// Shadow Tower floor's souls ([`trove_world::locks::Souls`]).
 pub(crate) const SOULS_KEY: &str = "shadow_tower_souls";
+
+/// The key of `profile_meta`'s `extra` under which troved keeps the best times of a player's
+/// Shadow Tower clears ([`trove_world::tower::Times`]).
+pub(crate) const TIMES_KEY: &str = "shadow_tower_times";
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's styles: an object from
 /// the class wire number (as text) to an object from the item type (as text) to the style's name
@@ -695,7 +700,7 @@ pub(crate) struct WorldHost {
     /// The messages of the engine pass under way, by player, which go out at its end
     /// ([`WorldHost::route_engine`]); `None` outside one.
     pass: Option<BTreeMap<SessionId, Pass>>,
-    /// The Shadow Tower, and where its floor portals' uses go ([`WorldHost::set_tower`]).
+    /// The Shadow Tower, and where its stations' uses go ([`WorldHost::set_tower`]).
     tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
 }
 
@@ -774,6 +779,13 @@ fn is_chest(path: &str) -> bool {
 /// The personal chest's prefab (FACT, the install: the only prefab with component 0xF0, which
 /// names PersonalChest1).
 const PERSONAL_CHEST: &str = "placeable/chest_personal_basic_interactive";
+
+/// How far `at` is from the middle of `cell`, in blocks.
+#[allow(clippy::cast_precision_loss)]
+fn away(cell: BlockPos, at: Position) -> f32 {
+    let [x, y, z] = cell.to_array().map(|at| at as f32 + 0.5);
+    ((x - at.x).powi(2) + (y - at.y).powi(2) + (z - at.z).powi(2)).sqrt()
+}
 
 /// The block a position stands in, as spawn coordinates (`[0, 0, 0]` for one outside the `i32`
 /// range, which trove-world never lets a player reach).
@@ -1453,6 +1465,18 @@ impl WorldHost {
         )
     }
 
+    /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]),
+    /// which only its own entity's spawn carries.
+    pub(crate) fn own_profile(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+    ) -> Option<PlayerProfile> {
+        let account = self.members.get(&session)?.account;
+        let profile = self.player_profile(store, session)?;
+        Some(profile.with_tower(self.tower_shown(store, account)))
+    }
+
     /// `session`'s player began an interaction `counter` with the world entity `subject`
     /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`), or the use of its
     /// key `subject`: a key a vault within reach takes stands ([`Registry::use_key`]), a personal
@@ -1508,7 +1532,7 @@ impl WorldHost {
         } else {
             match named.and_then(|named| self.registry.portal_use(session, Some(named))) {
                 Some(to) => self.through_portal(session, to),
-                None => self.tower_portal(session, named, now),
+                None => self.tower_portal(session, named),
             }
         }
         let cancel = protocol::cancel_interaction(entity.0, counter);
@@ -1614,7 +1638,7 @@ impl WorldHost {
                     } else {
                         match self.registry.portal_use(session, named) {
                             Some(to) => self.through_portal(session, to),
-                            None => self.tower_portal(session, named, now),
+                            None => self.tower_portal(session, named),
                         }
                     }
                 }
@@ -1636,7 +1660,7 @@ impl WorldHost {
         }
     }
 
-    /// Sends the uses of the Shadow Tower's floor portals to `asks` ([`crate::tower`]).
+    /// Sends the uses of the Shadow Tower's stations to `asks` ([`crate::tower`]).
     pub(crate) fn set_tower(
         &mut self,
         tower: Arc<Tower>,
@@ -1645,40 +1669,77 @@ impl WorldHost {
         self.tower = Some((tower, asks));
     }
 
-    /// The Shadow Tower's floor portal at hand for `session`'s player in the lobby, the placed
-    /// object `named` or the nearest of the tower's portals within the dungeons' portal reach: its
-    /// use goes to troved's tower with `now` ([`crate::tower`]).
-    fn tower_portal(&self, session: SessionId, named: Option<EntityId>, now: Instant) {
-        let Some((tower, asks)) = &self.tower else {
+    /// Sends `ask` of `session`'s player to troved's tower ([`crate::tower`]).
+    fn ask_tower(&self, session: SessionId, ask: impl FnOnce(AccountId) -> crate::tower::Ask) {
+        let account = self.members.get(&session).map(|member| member.account);
+        if let (Some((_, asks)), Some(account)) = (&self.tower, account) {
+            let _ = asks.send(ask(account));
+        }
+    }
+
+    /// The Shadow Tower's open station at hand for `session`'s player, in the lobby or a run's
+    /// Pinnacle, the placed object `named` or the nearest of the stations' open portals within the
+    /// dungeons' portal reach: an entry there ([`crate::tower`]).
+    fn tower_portal(&self, session: SessionId, named: Option<EntityId>) {
+        let world = self.registry.world_of(session);
+        let Some(world) = world.filter(|&world| self.registry.has_portals(world)) else {
             return;
         };
-        let world = self.registry.world_of(session);
-        let instance = world.and_then(|world| self.registry.instance(world));
-        let lobby = instance.filter(|at| at.world().kind == WorldKind::TowerLobby);
-        let Some((instance, player)) = lobby.and_then(|at| Some((at, at.player(session)?))) else {
+        let instance = self.registry.instance(world);
+        let Some((instance, player)) = instance.and_then(|at| Some((at, at.player(session)?)))
+        else {
             return;
         };
         let reach = self.registry.content().data.tuning().dungeons.portal_reach;
-        let away = |cell: BlockPos| {
-            let [x, y, z] = cell.to_array().map(|at| at as f32 + 0.5);
-            let at = player.position;
-            ((x - at.x).powi(2) + (y - at.y).powi(2) + (z - at.z).powi(2)).sqrt()
-        };
         let portals = instance
             .objects()
             .filter(|object| named.is_none_or(|e| object.entity == Some(e)));
+        let open = |cell| {
+            self.registry
+                .portal(world, cell)
+                .is_some_and(|at| at.run.is_some())
+        };
         let nearest = portals
-            .filter_map(|object| Some((tower.portal(&object.path)?, away(object.cell))))
+            .filter(|object| open(object.cell))
+            .map(|object| (object.cell, away(object.cell, player.position)))
             .filter(|(_, away)| *away <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((difficulty, _)) = nearest {
-            let account = player.account;
-            let _ = asks.send(crate::tower::Ask {
+        if let Some((cell, _)) = nearest {
+            self.ask_tower(session, |account| crate::tower::Ask::Enter {
                 account,
-                difficulty,
-                at: now,
+                cell,
             });
         }
+    }
+
+    /// `InteractWithBlock` of `session`'s player at `cell` (`crate::world::game`): an entry at an
+    /// open station there, else nothing, the client's tower window its own.
+    pub(crate) fn use_station(&self, session: SessionId, cell: BlockPos) {
+        let world = self.registry.world_of(session);
+        let portal = world.and_then(|world| self.registry.portal(world, cell));
+        if portal.is_some_and(|portal| portal.run.is_some()) {
+            self.ask_tower(session, |account| crate::tower::Ask::Enter {
+                account,
+                cell,
+            });
+        }
+    }
+
+    /// The tower window's OPEN of `session`'s player at the station at `cell`, floor set `set`
+    /// at `difficulty` as the client sent them (`crate::world::game`): to troved's tower.
+    pub(crate) fn open_station(
+        &self,
+        session: SessionId,
+        cell: BlockPos,
+        set: i64,
+        difficulty: i64,
+    ) {
+        self.ask_tower(session, |account| crate::tower::Ask::Open {
+            account,
+            cell,
+            set,
+            difficulty,
+        });
     }
 
     /// `session`'s player goes through a dungeon's exit portal to `to`, the dungeon's start
@@ -3939,24 +4000,61 @@ impl WorldHost {
         self.stored_extra(store, account, CLEARS_KEY)
     }
 
-    /// Keeps each floor that `events` tell a player it cleared (step T9), at the wall clock.
-    fn keep_clears(&self, store: &mut Store, events: &[Outgoing]) {
+    /// Keeps each floor that `events` tell a player it cleared (step T9), at the wall clock, and
+    /// its time (step T12A1); its own 0x272 goes again, for the Pinnacle's tower window (step
+    /// T12A3).
+    fn keep_clears(&mut self, store: &mut Store, events: &[Outgoing]) {
         for outgoing in events {
-            let WorldEvent::FloorCleared { floor, difficulty } = outgoing.event else {
+            let WorldEvent::FloorCleared {
+                floor,
+                difficulty,
+                seconds,
+            } = outgoing.event
+            else {
                 continue;
             };
-            let Some(account) = self.members.get(&outgoing.to).map(|member| member.account) else {
+            let member = self.members.get(&outgoing.to);
+            let Some((account, entity)) = member.map(|member| (member.account, member.entity))
+            else {
                 continue;
             };
+            let now = crate::tower::now_ms();
             let mut clears = self.stored_clears(store, account);
-            clears.record(floor, difficulty, crate::tower::now_ms());
-            match self.store_extra(store, account, CLEARS_KEY, &clears) {
+            clears.record(floor, difficulty, now);
+            let mut kept = self.store_extra(store, account, CLEARS_KEY, &clears);
+            if let Some(seconds) = seconds {
+                let mut times: Times = self.stored_extra(store, account, TIMES_KEY);
+                times.record(floor, difficulty, seconds, now);
+                kept = kept.and(self.store_extra(store, account, TIMES_KEY, &times));
+            }
+            match kept {
                 Ok(()) => {
-                    info!(account = %account, floor, ?difficulty, "a Shadow Tower floor cleared")
+                    info!(account = %account, floor, ?difficulty, ?seconds, "a Shadow Tower floor cleared")
                 }
                 Err(error) => warn!(account = %account, %error, "a floor's clear was not stored"),
             }
+            match tower_update(entity.0, &self.tower_shown(store, account)) {
+                Ok(update) => self.deliver_frame(outgoing.to, vec![update], Delivery::Reliable),
+                Err(error) => error!(%error, "a player's tower record could not be built"),
+            }
         }
+    }
+
+    /// What the tower window reads of `account`'s clears (step T12A1, [`Times::shown`]) of the
+    /// host's tower's floors (the built-in data's without one, troved's tests): an account of
+    /// `admin.chat_accounts` has every floor but the last at every difficulty too, so all open
+    /// (ours, as `!floor`'s rule).
+    fn tower_shown(&self, store: &mut Store, account: AccountId) -> Vec<(usize, Difficulty, f32)> {
+        let tower = self.tower.as_ref().map(|(tower, _)| tower.data());
+        let floors = tower.unwrap_or(TowerData::builtin()).floors.len();
+        let open = if self.admins.contains(&account) {
+            floors.saturating_sub(1)
+        } else {
+            0
+        };
+        let times: Times = self.stored_extra(store, account, TIMES_KEY);
+        let clears = self.stored_clears(store, account);
+        times.shown(&clears, floors, open, crate::tower::now_ms())
     }
 
     /// Gives each player through a vault among `vaults` its floor's souls at `now` (step T8b; the

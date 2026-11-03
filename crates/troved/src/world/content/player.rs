@@ -7,6 +7,7 @@ use std::fmt;
 use trove_content::tables::EffectMappings;
 use trove_world::inventory::Inventory;
 use trove_world::stats::StatSheet;
+use trove_world::tower::Difficulty;
 use trove_world::{Crafting, Progress};
 
 use crate::protocol::HeldCornerstones;
@@ -88,6 +89,9 @@ pub struct PlayerProfile {
     /// The particle mappings the boat it sails adds after its own in 0x1CA (ship step 3,
     /// [`super::costume::boat_mappings`]); empty off a boat.
     pub boat: EffectMappings,
+    /// Its Shadow Tower floors as the tower window reads them from its 0x272 f0
+    /// (`trove_world::tower::Times::shown`): floor, difficulty and best seconds.
+    pub tower: Vec<(usize, Difficulty, f32)>,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -138,6 +142,7 @@ impl PlayerProfile {
             cornerstones: HeldCornerstones::default(),
             launcher: None,
             boat: EffectMappings::default(),
+            tower: Vec::new(),
         }
     }
 
@@ -166,6 +171,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_boat(mut self, boat: EffectMappings) -> Self {
         self.boat = boat;
+        self
+    }
+
+    /// This profile with its Shadow Tower floors `tower` (see [`PlayerProfile::tower`]).
+    #[must_use]
+    pub fn with_tower(mut self, tower: Vec<(usize, Difficulty, f32)>) -> Self {
+        self.tower = tower;
         self
     }
 

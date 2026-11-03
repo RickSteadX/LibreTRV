@@ -1258,6 +1258,31 @@ fn mobs_are_born_in_form_a_activated_and_removed() {
     assert_eq!(parse_object_spawn(&gone), None);
 }
 
+/// Shadow Tower step T12A2: a station's open portal spawns with its 0x134 over its prefab's, as
+/// the exe's fill writes it: the floor set, floor 0, the difficulty, the levels and the opener.
+#[test]
+fn an_open_station_spawns_with_its_portals_floor_difficulty_levels_and_opener() {
+    use trove_world::tower::{Difficulty, Portal};
+    let portal = Portal {
+        run: Some(trove_store::WorldId(9)),
+        floor: 3,
+        difficulty: Difficulty::Hard,
+        levels: [6, 7],
+        opener: "Zq".into(),
+        members: std::collections::BTreeSet::new(),
+        closed: String::new(),
+    };
+    let spawn = open_portal_spawn(70_003, "zq_open", [1, 2, 3], 0, &portal).unwrap();
+    let overrides = spawn.field(1).unwrap().value.as_bytes().unwrap();
+    let overrides = UpdateView::parse_lenient(overrides).unwrap();
+    let placed = overrides
+        .component(super::entities::PLACED_OBJECT_COMPONENT)
+        .unwrap();
+    let ints = [15, 16, 17, 1, 21].map(|field| placed.get(1, field));
+    assert_eq!(ints, [2, 0, 1, 6, 7].map(|value| Some(Val::Int(value))));
+    assert_eq!(placed.get(1, 25), Some(Val::Str("Zq".into())));
+}
+
 #[test]
 fn placed_objects_spawn_from_their_prefab_with_a_transform_alone() {
     // A quarter turn: the 33-byte transform of S1's placed station, its facing the quaternion

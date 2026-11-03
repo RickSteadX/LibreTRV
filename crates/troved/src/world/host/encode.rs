@@ -32,7 +32,7 @@ use trove_entity::{Body, UpdateBuilder, Val};
 use trove_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
 use trove_world::mobs::sheet::MobModifier;
 use trove_world::stats::Source;
-use trove_world::tower::TowerData;
+use trove_world::tower::{Portal, TowerData};
 use trove_world::{
     EntityId, HitForm, MobView, ObjectView, PlayerView, PlotView, Progress, SessionId,
     WorldContent, WorldEvent,
@@ -286,10 +286,22 @@ pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) 
 /// The form-A spawn of the placed object `object` ([`protocol::placed_object_spawn`]), with the
 /// entity id trove-world gave it when it first showed it ([`ObjectView::entity`]); a key mold of
 /// shadow_tower.yaml's `molds` lists the recipes of the tower's keys ([`TowerData::key_recipes`])
-/// after the categories its station gives it (Shadow Tower step T10, [`protocol::station_spawn`]).
-/// `None` for one without an id, which trove-world never shows.
-fn object_spawn(object: &ObjectView, content: &WorldContent) -> Option<RawMessage> {
+/// after the categories its station gives it (Shadow Tower step T10, [`protocol::station_spawn`]);
+/// a station's open portal `portal` carries its floor, difficulty, levels and opener (step T12A2,
+/// [`protocol::open_portal_spawn`]). `None` for one without an id, which trove-world never shows.
+fn object_spawn(
+    object: &ObjectView,
+    content: &WorldContent,
+    portal: Option<&Portal>,
+) -> Option<RawMessage> {
     let entity = object.entity?;
+    let (cell, turns) = (object.cell.to_array(), object.rotation);
+    if let Some(portal) = portal.filter(|portal| portal.run.is_some()) {
+        match protocol::open_portal_spawn(entity.0, &object.path, cell, turns, portal) {
+            Ok(spawn) => return Some(spawn),
+            Err(error) => error!(%error, "an open station's spawn could not be built"),
+        }
+    }
     let (tower, path) = (TowerData::builtin(), &object.path);
     let named = |mold: &String| mold.eq_ignore_ascii_case(path);
     if tower.molds.prefabs.iter().any(named) {
@@ -298,7 +310,6 @@ fn object_spawn(object: &ObjectView, content: &WorldContent) -> Option<RawMessag
         let recipes = keys.map(|recipe| recipe.id.clone()).collect();
         let name = tower.molds.category.clone();
         let categories = [own.unwrap_or_default(), vec![Category { name, recipes }]].concat();
-        let (cell, turns) = (object.cell.to_array(), object.rotation);
         match protocol::station_spawn(entity.0, path, cell, turns, &categories) {
             Ok(spawn) => return Some(spawn),
             Err(error) => error!(%error, "a key mold's spawn could not be built"),
@@ -353,8 +364,8 @@ impl WorldHost {
     /// | `CornerstoneDamage` | to every player the owner's 0x96 f0 entry with f9 ([`protocol::owner_damage`]); to a player who holds the plot's column its 0x92 f9 ([`protocol::plot_damage`]); in one frame | world, reliable | INFERRED (no golden) |
     /// | `CornerstoneRemoved` | unless a claim moves it, the owner's 0x96 f0 op 3 ([`protocol::owner_update`]), to every player while the owner is in the world; to a player who holds the plot's column its 0x92 free, state 0 ([`protocol::plot_update`]); in one frame | world, reliable | INFERRED (no pick-up in the goldens) |
     /// | `PlotShown` | the form-A `WORLD_SPAWN_ENTITY` of the plot over `cornerstone` ([`protocol::plot_spawn`]): where it stands, its 0x92 with its lot, state and owner, and in the hub the sign of the entry's plot on its lot ([`HubEntry::plots`]); trove-world sends it to the players who hold its map column | world, reliable | OBSERVED components; the official spawn is form B, form A ours (103-459) |
-    /// | `ObjectPlaced` | the form-A `WORLD_SPAWN_ENTITY` of a placed object, its transform alone ([`protocol::placed_object_spawn`]), a key mold's with 0x7A f14, its categories and the old keys' ([`protocol::station_spawn`]), with the entity id trove-world gave it the first time it showed it ([`trove_world::ObjectView::entity`]); trove-world sends it to the players who hold its map column ([`trove_world::Instance::has_column`]) | world, reliable | OBSERVED form (one placement in S1); the prefab rule, docs/research/s9-map-columns.md section 14; f14 read live, FACT (exe read 9) |
-    /// | `ObjectRemoved` | the cell as air, as `BlocksChanged` shows it; then `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]) and the entity id it was shown with, nothing for an object nobody was shown | map data, reliable; then world, reliable | OBSERVED form for mobs; INFERRED for objects (D5) |
+    /// | `ObjectPlaced` | the form-A `WORLD_SPAWN_ENTITY` of a placed object, its transform alone ([`protocol::placed_object_spawn`]), a key mold's with 0x7A f14, its categories and the old keys' ([`protocol::station_spawn`]), a station's open portal's with its 0x134 ([`protocol::open_portal_spawn`]), with the entity id trove-world gave it the first time it showed it ([`trove_world::ObjectView::entity`]); trove-world sends it to the players who hold its map column ([`trove_world::Instance::has_column`]) | world, reliable | OBSERVED form (one placement in S1); the prefab rule, docs/research/s9-map-columns.md section 14; f14 read live, FACT (exe read 9) |
+    /// | `ObjectRemoved` | the cell as air, as `BlocksChanged` shows it, where the world holds no block (a station's stays as the client holds it); then `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]) and the entity id it was shown with, nothing for an object nobody was shown | map data, reliable; then world, reliable | OBSERVED form for mobs; INFERRED for objects (D5) |
     /// | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`trove_world::Instance::column`], a lot owned by its plot) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the plots and placed objects in them follow as `PlotShown` and `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
     /// | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
     /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]) | world, reliable | OBSERVED (section 4.1) |
@@ -389,7 +400,7 @@ impl WorldHost {
     /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
     /// | `CraftingReset` | `WORLD_ENTITY_UPDATE` of the player with 0x7A's {18: each history reset, whole, at entry k − 1 of its kind k}, to the owner | world, reliable | FACT fields (`FUN_140758d60`: the authority resets them); a renewed entry's timepoint OBSERVED (s1, 16:00 UTC); the whole entry INFERRED (U17) |
     /// | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
-    /// | `FloorCleared` | nothing: the host keeps the clear ([`WorldHost::keep_clears`]) | | ours (Shadow Tower step T9) |
+    /// | `FloorCleared` | the host keeps the clear and its time, and sends the player's own 0x272 whole again ([`WorldHost::keep_clears`]) | world, reliable | ours (Shadow Tower steps T9, T12A1 and T12A3) |
     /// | `VaultOpened` | nothing: the host gives the week's souls ([`WorldHost::give_souls`]) | | ours (Shadow Tower step T8b) |
     /// | `PropSpawned` of a vault, `LockChanged` | the vault's form-A spawn with its health 1, its sign and its lock whole ([`protocol::vault_spawn`]); the lock's f4, f10 and f11 ([`protocol::lock_update`]), the openings' begins in the recipient's world clock | world, reliable | OBSERVED (boom's Everdark vault, 1 of 1); FACT the fields (exe reads 8 and 9) |
     /// | `LootItemSpawned` | its form-A spawn with its transform and its owner in 0x0C f0 and f1 ([`protocol::loot_item_spawn`]) | world, reliable | OBSERVED (boom, 1 of 1) |
@@ -510,8 +521,12 @@ impl WorldHost {
                             Vec::new()
                         }
                     },
-                    None => object_spawn(object, self.registry.content())
-                        .map_or_else(Vec::new, |spawn| one(spawn, world)),
+                    None => {
+                        let portal = self.registry.world_of(to);
+                        let portal = portal.and_then(|at| self.registry.portal(at, object.cell));
+                        object_spawn(object, self.registry.content(), portal)
+                            .map_or_else(Vec::new, |spawn| one(spawn, world))
+                    }
                 }
             }
             // A plot as troved spawns it, to the players who hold its column.
@@ -548,8 +563,16 @@ impl WorldHost {
             }
             WorldEvent::ObjectRemoved { cell, entity, .. } => {
                 // The cell as the world holds it, air, for a client that drew the item's block
-                // there when it placed the object (the host's module docs) ...
-                let mut frames = cells(&[cell.to_array()]);
+                // there when it placed the object (the host's module docs); a block under it, a
+                // station's with its record, stays as the client holds it ...
+                let under = self.registry.world_of(to).and_then(|world| {
+                    let instance = self.registry.instance(world)?;
+                    Some(instance.cell_at(*cell, !self.protection(world))?.kind)
+                });
+                let mut frames = match under {
+                    Some(kind) if kind != 0 => Vec::new(),
+                    _ => cells(&[cell.to_array()]),
+                };
                 // ... and the object away: one nobody was shown has nothing to take away.
                 if let Some(entity) = entity {
                     let at = protocol::placed_object_position(cell.to_array());

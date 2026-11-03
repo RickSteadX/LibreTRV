@@ -39,8 +39,9 @@
 //!   enemy spots taking its floor type's mobs at its floor's level, and with its Cursed Skulls
 //!   ([`crate::skulls`]). It is cleared once the quest of its boss spot's skulls has ended: a
 //!   shadow chest ([`Prop::ShadowChest`]), a floor's last room its vault ([`crate::locks`]), at its
-//!   boss spot, its completion portals and its next portal opened. Its completion portals take a player to its start, and its open next portal
-//!   to the next room's. The last room's clear clears the run's floor for every player present
+//!   boss spot, its completion portals and its next portal opened. Its completion portals take a
+//!   player to its exit, or from a quiet part to its arrival, and its open next portal to the next
+//!   room's arrival ([`crate::pads::RoomRun`]). The last room's clear clears the run's floor for every player present
 //!   ([`crate::WorldEvent::FloorCleared`], step T9).
 //!
 //! The dungeons are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`).
@@ -204,7 +205,8 @@ pub(crate) struct RunProp {
     pub(crate) prop: Prop,
     /// Its run, by the cell of its root's plug ([`Runs`]).
     pub(crate) run: [i32; 3],
-    /// Where a teleporter takes a player: its partner's spot.
+    /// Where a teleporter takes a player, its partner's spot, or a run's room's completion portal
+    /// in a quiet part, the room's arrival.
     pub(crate) partner: Option<[f32; 3]>,
 }
 
@@ -234,6 +236,9 @@ pub(crate) struct Runs {
     pub(crate) vaults: BTreeMap<EntityId, crate::locks::Vault>,
     /// The waves' loot due ([`crate::skulls`]).
     pub(crate) wave_loot: Vec<crate::skulls::WaveLoot>,
+    /// When a run's first room first woke, as its first player came: the run's clock's start
+    /// ([`crate::WorldEvent::FloorCleared`]).
+    pub(crate) started: Option<Instant>,
 }
 
 /// The centre of the block cell `at`, on its floor: where a mob or prop of a spot stands.
