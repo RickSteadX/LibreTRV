@@ -438,10 +438,17 @@ pub struct Prefab {
     /// 0x56 f13 (default 0.4): its brain's speed share in modes 3 and 4, a back-off's negated
     /// (FACT `FUN_14077af10`, `FUN_140613240`).
     pub back_pace: Option<f32>,
+    /// 0x56 f16: its brain pushes it away from the brained creatures near it (FACT
+    /// `FUN_14077b610`).
+    pub crowds: bool,
     /// 0x56 f4: its brain's name key, empty where it holds none.
     pub name: Option<String>,
     /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
     pub rig: Option<(String, String)>,
+    /// 0x1B2 f0: its parts that come off as its health falls, with their rig pieces.
+    pub parts: Vec<super::PartEntry>,
+    /// How many pieces its rig 0x50 f1 holds.
+    pub pieces: usize,
     /// 0xDE f0.
     pub behaviour: Option<Behaviour>,
     /// 0x16 f0: how many slots it holds, a mob's ability slots or a chest's.
@@ -461,6 +468,8 @@ pub struct Prefab {
     pub swing: Option<super::BrainSwing>,
     /// 0x164: its timed state, a brain's use.
     pub timed: Option<super::TimedUse>,
+    /// 0x184 s1: its channel, a brain's use.
+    pub channel: Option<super::ChannelUse>,
     /// 0x1D8 f0: on a pickup item, what it applies to who takes it.
     pub pickup_effects: Vec<String>,
     /// 0x172 f12: the items its lock takes, each key's f0.
@@ -801,6 +810,10 @@ impl Prefab {
             .collect();
         names.dedup();
         let at_spawn = first_of(AT_SPAWN_COMPONENT).map(|object| AtSpawn::read(&object, path));
+        let (entries, pieces) = super::parts::read(
+            first_of(super::parts::PARTS_COMPONENT).as_ref(),
+            first_of(RIG).as_ref(),
+        );
         // A 0x164's held effect comes after the 0x140's inline ones (`Prefabs::get`).
         let inlines = at_spawn.as_ref().map_or(0, |at| at.inline.len());
         let held = format!("{}{INLINE_MARK}{inlines}", prefab_key(path));
@@ -871,10 +884,13 @@ impl Prefab {
             action_time: first_of(BRAIN).map(|object| float(&object, 3).unwrap_or(5.0)),
             search: first_of(BRAIN).map(|object| float(&object, 6).unwrap_or(11.0)),
             back_pace: first_of(BRAIN).map(|object| float(&object, 13).unwrap_or(0.4)),
+            crowds: first_of(BRAIN).is_some_and(|object| boolean(&object, 16, false)),
             name: first_of(BRAIN).map(|object| text(&object, 4)),
             rig: first_of(RIG)
                 .zip(first_of(ANIMATION_SET))
                 .map(|(rig, set)| (text(&rig, 0), text(&set, 0))),
+            parts: entries,
+            pieces,
             behaviour: first_of(BEHAVIOUR_HOST)
                 .and_then(|object| object.get(0)?.as_object().map(Behaviour::read)),
             slots: first_of(ABILITY_SLOTS).map(|object| object.items(0).map_or(0, <[_]>::len)),
@@ -898,6 +914,8 @@ impl Prefab {
             melee: super::melee::volume_of(&entity),
             swing: super::melee::swing_of(&entity),
             timed: doc(super::TIMED_USE).map(|doc| super::TimedUse::read(&doc.sections, &held)),
+            channel: doc(super::CHANNEL_USE)
+                .and_then(|doc| Some(super::ChannelUse::read(doc.sections.get(1)?))),
             pickup_effects: first_of(PICKUP_COMPONENT)
                 .map(|object| paths(&object, 0))
                 .unwrap_or_default(),
@@ -924,13 +942,18 @@ impl Prefab {
         self.components.contains(&kind)
     }
 
-    /// The states a brain's use of it plays: its 0x6C's, its 0x164's, its 0x10E's.
+    /// The states a brain's use of it plays: its 0x6C's, its 0x164's, its 0x10E's, its 0x184's,
+    /// its 0xBA's.
     pub fn use_states(&self) -> impl Iterator<Item = &str> {
         let swing = self.swing.iter().map(|swing| swing.state.as_str());
         let cast = self.self_cast.iter().map(|cast| cast.state.as_str());
+        let channel = self.channel.iter().map(|channel| channel.state.as_str());
+        let shot = self.shooter.iter().map(|shooter| shooter.state.as_str());
         swing
             .chain(self.timed.iter().flat_map(super::TimedUse::states))
             .chain(cast)
+            .chain(channel)
+            .chain(shot)
     }
 
     /// Whether it is an effect written inline in another prefab ([`Prefabs::get`]), which no file
@@ -1884,6 +1907,11 @@ pub struct Trigger {
     pub on_dealt: bool,
     /// Field 2: its holder dies (FACT `FUN_14066c0c0`, the killing hit).
     pub on_death: bool,
+    /// Field 3: a hit takes its holder's health from above f7 × its most to at or below it, the
+    /// holder living (FACT `FUN_1406554e0`); run on a mob alone ([`Trigger::fell_only`]).
+    pub on_fell: bool,
+    /// Field 25: f3 hears no effect's hit (FACT `FUN_1406554e0`, its flag 1).
+    pub fell_unheard_effects: bool,
     /// Field 10: a lethal hit leaves its holder at 1, by the death save (FACT `FUN_1408c2750`).
     pub on_saved: bool,
     /// Field 16: the tag such a hit must carry; empty for any.
@@ -1928,6 +1956,8 @@ impl Trigger {
             applies: Applies::read(s1),
             on_dealt: boolean(s2, 1, false),
             on_death: boolean(s2, 2, false),
+            on_fell: boolean(s2, 3, false),
+            fell_unheard_effects: boolean(s2, 25, false),
             on_saved: boolean(s2, 10, false),
             dealt_tag: text(s2, 16),
             on_healed: boolean(s2, 15, false),
@@ -1938,6 +1968,13 @@ impl Trigger {
             on_holder: boolean(s2, 6, true),
             unread,
         }
+    }
+
+    /// Whether the one event or gate the engine does not run is f3, which a mob's hits are heard
+    /// for alone (Shadow Titans step PG3; [`super::Readiness::mob_ready`]).
+    #[must_use]
+    pub fn fell_only(&self) -> bool {
+        self.unread == [3]
     }
 }
 

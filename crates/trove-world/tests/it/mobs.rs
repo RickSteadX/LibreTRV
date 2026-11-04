@@ -431,7 +431,7 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
         .collect();
     // Every mob, the five Titans of 8 to 28 shapes too.
     let compound = bodies.iter().filter(|body| body.is_compound()).count();
-    assert_eq!((bodies.len(), compound, kinds.len()), (68, 5, 68));
+    assert_eq!((bodies.len(), compound, kinds.len()), (74, 5, 74));
     assert!(
         bodies
             .iter()
@@ -2726,8 +2726,9 @@ fn a_titan_backs_off_facing_its_target_and_one_of_norotate_never_turns() {
 /// its set, has its swing, its hit at 0.533 s. A Titan's sequence is on the engine only where the
 /// keys its uses' states fire run whole and its zone spawns bear a mob of the roster: the
 /// Daughter's 13 is not; her sheathe (3), her beams (14, 15), the Spike Walker's stomps and
-/// Spikebots and the Prophet's whole fight (steps WP4 and WP5) are. The eye shake's spawn is ready,
-/// and so is the eye's shot (step WP6b), and the dino tamer's summon stays unready.
+/// Spikebots, the Prophet's whole fight (steps WP4 and WP5) and the Pinata God's (step PG1) are.
+/// The eye shake's spawn is ready, and so is the eye's shot (step WP6b), and the dino tamer's
+/// summon stays unready, as does the tombraiser's basic attack, a player's 0x184.
 #[test]
 fn a_titans_sequence_runs_on_the_engine_only_whole() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -2752,9 +2753,10 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
             |sequence: &trove_world::mobs::BossSequence| sequence.moves.iter().all(|mv| mv.engine);
         sequences.iter().map(on).collect()
     };
-    let (walker, prophet, luna) = (engine(1), engine(2), engine(6));
+    let (walker, prophet, pinata, luna) = (engine(1), engine(2), engine(3), engine(6));
     assert!(walker[1] && walker[2] && walker[5], "{walker:?}");
     assert!(prophet.iter().all(|on| *on), "{prophet:?}");
+    assert!(pinata.iter().all(|on| *on), "{pinata:?}");
     assert!(luna[3] && !luna[13] && luna[14] && luna[15], "{luna:?}");
     let ready = |path: &str| {
         let path = format!("abilities/{path}");
@@ -2764,6 +2766,8 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
     let shot = "abilities/npc/shadowtitan/prophet_floateye_shoot";
     assert!(trove_content::tables::Readiness::of_brain_use(shot, &content.prefabs).chain_ready());
     assert!(!ready("dinotamer/meat_summon_effect_spawnnpc_dps"));
+    let tombraiser = (content.abilities).readiness("abilities/tombraiser/basic_attack_normal");
+    assert!(tombraiser.is_some_and(|ready| !ready.is_ready()));
 }
 
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP4): a Weeping Prophet at 90 %
@@ -3431,4 +3435,1066 @@ fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_th
     assert!(hurt(alice).is_empty(), "{:?}", hurt(alice));
     let worn = seen.iter().filter(|(s, e)| of_first(*s) && matches!(e, WorldEvent::BlockDamaged { pos, amount: 1, power: 200, hitter } if *pos == block && *hitter == prophet.entity));
     assert!(pulses(&worn.map(|(s, _)| s - born).collect::<Vec<f32>>()));
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG1): a Vengeful Pinata God at
+/// 90 %, its Confetti Breath alone, a made-up SpellDamage of 4. Tagged `norotate`, Bob its target
+/// 3 blocks behind it and Alice 4 ahead, both standing: its use tells slot 0 and puts
+/// MovementSpeed × 0.5 on its sheet in one tick. Alice takes 0.75 × 4 at each of its 8 ticks,
+/// 1.1 s to 2.5 s, in the mob's form, pushed away from it: its wedge at its posed `VFX_mouth`,
+/// turned by the bone, holds her column's axis at each, where one turned by its yaw alone passes
+/// over her at 7 of them (FACT, the probe). Bob takes nothing, and the mod comes off at its
+/// `stop_fire`, 2.533 s, with no ninth tick. Free to turn, Alice circling it 8 out at 1 rad/s: its
+/// yaw holds from its `rotate_off` at 0.2 s to its `rotate_on` at 2.633 s, and it stands from its
+/// `movespeed_0` at 0.133 s to its `movespeed_100` at 2.7 s, past its use's end (C8), then walks
+/// at floor 3's speed.
+#[test]
+fn a_titans_breath_ticks_down_from_its_mouth_and_its_keys_hold_it_past_its_end() {
+    use std::sync::Arc;
+    use trove_world::HitKind;
+    use trove_world::combat::{CombatStats, SPELL_DAMAGE};
+    use trove_world::mobs::{angle_between, yaw_to};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let accounts = [t.account("Alice"), t.account("Bob")];
+    let [alice, bob] =
+        [1, 2].map(|n| crate::common::joined_entity(&t.join(n, accounts[n as usize - 1]), n));
+    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3], way| {
+        let at = Position::new(x, y, z);
+        (t.registry)
+            .move_player(SessionId(session), at, Rotation::default(), way)
+            .unwrap();
+    };
+    // `n` blocks from `at` along the bearing `way`.
+    let off = |[x, y, z]: [f32; 3], way: f32, n: f32| [x + n * way.sin(), y, z + n * way.cos()];
+    // A Pinata God tagged `tags` drawing only its breath, its every sequence on the engine.
+    let titan = |t: &mut Harness, tags: &[&str], now| {
+        let (_, mut seed) =
+            (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+        seed.health = Some(seed.max_health * 0.9);
+        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
+            std::array::from_fn(|stat| seed.stats.stat(stat));
+        stats[SPELL_DAMAGE] = 4.0;
+        seed.stats = CombatStats::from_values(stats);
+        seed.tags.extend(tags.iter().map(|tag| (*tag).to_owned()));
+        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+        for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+            assert!(sequence.moves.iter().all(|mv| mv.engine));
+            sequence.weight *= u32::from(index == 0);
+        }
+        seed.plan = Some(Arc::new(plan));
+        (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone()
+    };
+    let (tick, start) = (TICK.as_secs_f32(), Instant::now());
+    let late = |at: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(at - due));
+    let mut now = start;
+    let god = titan(&mut t, &["norotate"], now);
+    let (feet, yaw) = (god.position, god.yaw);
+    let (her, him) = (off(feet, yaw, 4.0), off(feet, yaw, -3.0));
+    put(&mut t, 1, her, [0.0; 3]);
+    put(&mut t, 2, him, [0.0; 3]);
+    // Each event to 3 s from its use, at seconds from it.
+    let used_by = |e: &WorldEvent, god: EntityId| matches!(e, WorldEvent::MobAttack { mob, slot: 0, .. } if *mob == god);
+    let (mut used, mut seen) = (None::<Instant>, Vec::new());
+    while used.is_none_or(|from| now - from < Duration::from_secs(3)) {
+        assert!(now - start < Duration::from_secs(10), "no breath");
+        now += TICK;
+        let events = to(&t.registry.tick(now), 1);
+        used = used.or(events.iter().any(|e| used_by(e, god.entity)).then_some(now));
+        let at = used.map_or(-1.0, |from| (now - from).as_secs_f32());
+        seen.extend(events.into_iter().map(|event| (at, event)));
+    }
+    let sheet = |e: &WorldEvent, on: bool| {
+        matches!(e, WorldEvent::MobSheetChanged { mob, change } if *mob == god.entity
+            && change.added.iter().any(|(_, m)| m.modifier.stat == 8 && m.modifier.amount == 0.5) == on
+            && (on || !change.removed.is_empty()))
+    };
+    let told = |on: bool| -> Vec<f32> {
+        let told = seen.iter().filter(|(s, e)| *s >= 0.0 && sheet(e, on));
+        told.map(|(s, _)| *s).collect()
+    };
+    assert!(told(true) == [0.0] && matches!(told(false)[..], [s] if late(s, 2.533)));
+    // Its hits on `who`: when, and whether in its form and amount, pushed away from it.
+    let hurt = |who| -> Vec<(f32, bool)> {
+        let hits = seen.iter().filter_map(|(s, e)| match e {
+            WorldEvent::PlayerHurt { victim, .. } if *victim == who => Some((*s,
+                matches!(e, WorldEvent::PlayerHurt { attacker, kind: HitKind::Mob, amount, push: Some([px, _, pz]), .. }
+                    if *attacker == god.entity && *amount == 0.75 * 4.0
+                    && px * (her[0] - feet[0]) + pz * (her[2] - feet[2]) > 0.0),
+            )),
+            _ => None,
+        });
+        hits.collect()
+    };
+    let on_her = hurt(alice);
+    assert_eq!(on_her.len(), 8, "{on_her:?}");
+    for (k, (at, ok)) in on_her.iter().enumerate() {
+        assert!(*ok && late(*at, 1.1 + 0.2 * k as f32), "{on_her:?}");
+    }
+    assert!(hurt(bob).is_empty(), "{:?}", hurt(bob));
+    t.registry.despawn_mobs(SessionId(1), now).unwrap();
+    // Free to turn, Bob gone far off and Alice circling it: at each tick from its use, its yaw,
+    // how far that is off her, and its speed when told.
+    let god = titan(&mut t, &[], now);
+    put(&mut t, 2, off(god.position, god.yaw, -60.0), [0.0; 3]);
+    let (mut place, mut angle, mut yaw) = ((god.position, [0.0; 3], now), god.yaw, god.yaw);
+    let (mut used, mut seen, god) = (None::<Instant>, Vec::new(), god.entity);
+    while used.is_none_or(|from| now - from < Duration::from_secs(3)) {
+        assert!(now - start < Duration::from_secs(25), "no breath");
+        let ((at, [vx, _, vz], _), secs) = (place, (now - place.2).as_secs_f32());
+        let at = [at[0] + vx * secs, at[1], at[2] + vz * secs];
+        angle += tick;
+        let her = off(at, angle, 8.0);
+        put(&mut t, 1, her, [8.0 * angle.cos(), 0.0, -8.0 * angle.sin()]);
+        now += TICK;
+        let mut speed = None;
+        for event in to(&t.registry.tick(now), 1) {
+            used = used.or(used_by(&event, god).then_some(now));
+            match event {
+                WorldEvent::MobMoved {
+                    mob,
+                    position,
+                    velocity,
+                    yaw: to,
+                    ..
+                } if mob == god => {
+                    speed = Some(velocity[0].hypot(velocity[2]));
+                    (place, yaw) = ((position, velocity, now), to);
+                }
+                WorldEvent::MobTurned { mob, yaw: to } if mob == god => yaw = to,
+                _ => {}
+            }
+        }
+        let s = used.map_or(-1.0, |from| (now - from).as_secs_f32());
+        seen.push((s, yaw, angle_between(yaw, yaw_to(at, her)), speed));
+    }
+    let within = |from: f32, to: f32| seen.iter().filter(move |(s, ..)| (from..to).contains(s));
+    assert!(within(0.0, 0.2).all(|(_, _, off, _)| *off < 0.3));
+    let held: Vec<f32> = within(0.2 + 2.0 * tick, 2.633)
+        .map(|(_, yaw, ..)| *yaw)
+        .collect();
+    assert!(held.iter().all(|yaw| *yaw == held[0]), "{held:?}");
+    assert!(within(0.2 + 2.0 * tick, 2.633).any(|(_, _, off, _)| *off > 1.0));
+    assert!(within(2.633 + 2.0 * tick, 3.0).all(|(_, _, off, _)| *off < 0.3));
+    let paces =
+        |from: f32, to: f32| within(from, to).filter_map(|(s, .., speed)| Some((*s, (*speed)?)));
+    assert!(paces(0.133 + tick, 2.7).all(|(_, speed)| speed == 0.0));
+    let walks = paces(0.2, 3.0).find(|(_, speed)| *speed > 0.0);
+    let floor = trove_world::tower::TowerData::builtin().floors[2]
+        .speed
+        .unwrap();
+    assert!(
+        walks.is_some_and(|(s, speed)| late(s, 2.7 + tick) && (speed - floor).abs() < 1e-3),
+        "{walks:?}"
+    );
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG2): a Vengeful Pinata God,
+/// never drawing or turning, hit by made-up bullets that take shares of its most health. The one
+/// that takes it to 95.5 % takes off its three muzzle parts in list order in that tick, each with
+/// its rig piece (keys 13 to 15), its rig left with 23 of its 26. At 50 % a bullet from its right
+/// that ends 0.25 short of the rest centre of its front-right foot's sphere hits and takes it to
+/// 46 %, so that foot comes off, sphere and all: the same bullet then misses. A player who comes
+/// now is shown its birth, then the 13 parts it lost as they are. Its killing hit comes before its
+/// last two parts. A second one born at its foot's 47 % keeps the foot.
+#[test]
+fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_player_sees_them_gone()
+{
+    use std::sync::Arc;
+    use trove_content::tables::*;
+    use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    // Straight bullets of 10 blocks a second, each of a share of its most health and a life.
+    let shots = [(0.045, 1.0), (0.455, 1.0), (0.04, 0.225), (1.0, 1.0)];
+    let path = |(share, life): (f32, f32)| format!("abilities/test/bullet_{share}_{life}");
+    let bullet = |shot: (f32, f32)| {
+        let mut projectile = Projectile::default();
+        projectile.hit.hit.health_share = shot.0;
+        projectile.hit.hit.damage_type = 0;
+        let (projectile, gravity) = (Some(projectile), Some(0.0));
+        let (path, components) = (path(shot), vec![0x2E, 0xAE]);
+        let bullet = Prefab {
+            path,
+            components,
+            gravity,
+            projectile,
+            ..Default::default()
+        };
+        let kind = UseKind::Shooter(Shooter {
+            speed: 10.0,
+            life: shot.1,
+            bullets: vec![bullet.path.clone()],
+            ..Shooter::default()
+        });
+        let (path, components) = (format!("{}_shooter", bullet.path), vec![0xBA]);
+        (
+            bullet,
+            AbilityUse {
+                path,
+                components,
+                kind,
+                ..AbilityUse::default()
+            },
+        )
+    };
+    let (bullets, uses): (Vec<_>, Vec<_>) = shots.into_iter().map(bullet).unzip();
+    // Its waves left out (step PG3), so that no minion meets the bullets.
+    let waveless = content
+        .prefabs
+        .iter()
+        .cloned()
+        .map(|prefab| match prefab.path.as_str() {
+            "npc/shadowtitan/pinatagod" => Prefab {
+                at_spawn: None,
+                ..prefab
+            },
+            _ => prefab,
+        });
+    let prefabs = Prefabs::from_prefabs(waveless.chain(bullets));
+    let uses = AbilityUses::from_uses(uses).with_readiness(&prefabs);
+    let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut alice = PlayerSeed::new(t.account("Alice"));
+    alice.base_stats[27] = 1.0;
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), alice)
+        .unwrap();
+    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    plan.sequences
+        .iter_mut()
+        .for_each(|sequence| sequence.weight = 0);
+    (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+    let mut now = Instant::now();
+    let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    // Its frame: x to its left, y up, z ahead. Alice stands within its reach, so it holds.
+    let ([fx, fy, fz], (sin, cos)) = (god.position, god.yaw.sin_cos());
+    let way = |[x, y, z]: [f32; 3]| [x * cos + z * sin, y, z * cos - x * sin];
+    let place = |at| {
+        let [x, y, z] = way(at);
+        Position::new(fx + x, fy + y, fz + z)
+    };
+    let still = Rotation::default();
+    (t.registry)
+        .move_player(SessionId(1), place([0.0, 2.5, 0.0]), still, [0.0; 3])
+        .unwrap();
+    // Alice shoots `shot` from `from` along `along`: the events of the tick of its hit, or of the
+    // last when it hits nothing.
+    let mut counter = 0i64;
+    let hit = |told: &[WorldEvent]| {
+        told.iter()
+            .any(|event| matches!(event, WorldEvent::MobHit { mob, .. } if *mob == god.entity))
+    };
+    let mut shoot = |t: &mut Harness, shot, from, along, now: &mut Instant| {
+        counter += 1;
+        let (path, item) = (format!("{}_shooter", path(shot)), counter as u64);
+        let begin = AbilityInput::Begin {
+            item,
+            counter,
+            path,
+            hit: ShotHit::Full,
+        };
+        let (origin, direction) = (place(from), way(along));
+        let origin = [origin.x, origin.y, origin.z];
+        let shot = AbilityInput::Shot {
+            counter,
+            origin,
+            direction,
+        };
+        let mut told = to(&t.registry.ability_input(SessionId(1), begin, *now), 1);
+        told.extend(to(&t.registry.ability_input(SessionId(1), shot, *now), 1));
+        assert!(!hit(&told), "a hit at the shot");
+        for _ in 0..30 {
+            *now += TICK;
+            told = to(&t.registry.tick(*now), 1);
+            if hit(&told) {
+                break;
+            }
+        }
+        told
+    };
+    // The parts each tells: their indices, the pieces left, and whether they come off now.
+    let lost = |told: &[WorldEvent]| -> Vec<(Vec<usize>, usize, bool)> {
+        let lost = told.iter().filter_map(|event| match event {
+            WorldEvent::MobPartsLost {
+                mob,
+                parts,
+                entries: 15,
+                pieces,
+                now,
+            } if *mob == god.entity => Some((
+                parts.iter().map(|(index, _)| *index).collect(),
+                *pieces,
+                *now,
+            )),
+            _ => None,
+        });
+        lost.collect()
+    };
+    let (ahead, back) = ([0.0, 3.5, 5.1], [0.0, 0.0, -1.0]);
+    let told = shoot(&mut t, shots[0], ahead, back, &mut now);
+    assert!(
+        hit(&told) && lost(&told) == [(vec![0, 1, 2], 23, true)],
+        "{told:?}"
+    );
+    let muzzle = told.iter().find_map(|event| match event {
+        WorldEvent::MobPartsLost { parts, .. } => Some(parts.clone()),
+        _ => None,
+    });
+    let piece = |(_, part): (usize, PartEntry)| {
+        let piece = part.piece.unwrap();
+        (part.attach, piece.key, piece.model)
+    };
+    let muzzle: Vec<_> = muzzle.unwrap().into_iter().map(piece).collect();
+    let want = [
+        ("AP_muzzle_L", 13, "muzzle_L"),
+        ("AP_muzzle_R", 14, "muzzle_R"),
+        ("AP_ring", 15, "muzzle_ring"),
+    ];
+    let model = |model| format!("C_M_boss_pinatagod_shadow_{model}");
+    assert_eq!(muzzle, want.map(|(at, key, m)| (at.into(), key, model(m))));
+    let told = shoot(&mut t, shots[1], ahead, back, &mut now);
+    assert!(hit(&told) && lost(&told) == [((3..12).collect(), 14, true)]);
+    // At its front-right foot from its right.
+    let (foot, leftward) = ([-3.25, 0.375, 1.176], [1.0, 0.0, 0.0]);
+    let told = shoot(&mut t, shots[2], foot, leftward, &mut now);
+    assert!(hit(&told) && lost(&told) == [(vec![12], 13, true)]);
+    let told = shoot(&mut t, shots[2], foot, leftward, &mut now);
+    assert!(!hit(&told) && lost(&told).is_empty(), "{told:?}");
+    // Bob comes now: its birth, then its parts as they are.
+    let bob = t.account("Bob");
+    t.join(2, bob);
+    let shown = to(&t.registry.show_mobs(SessionId(2), now).unwrap(), 2);
+    let first = |told: &[WorldEvent], kind| {
+        let kind_of = |event: &WorldEvent| match event {
+            WorldEvent::MobSpawned(_) => 0,
+            WorldEvent::MobHit { died: true, .. } => 1,
+            WorldEvent::MobPartsLost { .. } => 2,
+            _ => 3,
+        };
+        told.iter().position(|event| kind_of(event) == kind)
+    };
+    assert!(first(&shown, 0).is_some() && first(&shown, 0) < first(&shown, 2));
+    assert_eq!(lost(&shown), [((0..13).collect(), 13, false)]);
+    let told = shoot(&mut t, shots[3], ahead, back, &mut now);
+    assert!(
+        first(&told, 1).is_some() && first(&told, 1) < first(&told, 2),
+        "{told:?}"
+    );
+    assert_eq!(lost(&told), [(vec![13, 14], 11, true)]);
+    // A second, born at 47 of a most of 100, sheds the 12 parts above that at its first tick; its
+    // front-right foot's share is that, so it stays.
+    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+    (seed.max_health, seed.health) = (100.0, Some(47.0));
+    let other = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].entity;
+    now += TICK;
+    let told = to(&t.registry.tick(now), 1);
+    let shed = told.into_iter().find_map(|event| match event {
+        WorldEvent::MobPartsLost { mob, parts, .. } if mob == other => {
+            Some(Vec::from_iter(parts.into_iter().map(|(index, _)| index)))
+        }
+        _ => None,
+    });
+    assert_eq!(shed, Some((0..12).collect()));
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG3): a Vengeful Pinata God
+/// drawing nothing, Alice 3 blocks behind it hitting it for shares of its most. Her hit to 93 %
+/// takes its `AP_panel_R_01` off and brings, at the next tick, wave 1: 4 Primordial Pinmen at that
+/// posed panel, owned by it, tagged `nokillcredit`, whole, facing the bone's heading (C24), each
+/// thrown 25° to 65° to its left. A hit to 92 % brings none, one to 85 % waves 2 and 3. A
+/// pinman's swipe puts its × 0.5 on its sheet from its use to 0.433 s, walking at half its pace
+/// (C11). A second, hit to 93 % and killed before the next tick, brings none; a third, born at
+/// 35 %, none until a hit takes it to 32.5 % (wave 14), and its killing hit none.
+#[test]
+fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares() {
+    use std::f32::consts::{PI, TAU};
+    use std::sync::Arc;
+    use trove_content::tables::{DamageInfo, Readiness};
+    use trove_world::mobs::{MobRank, angle_between};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content =
+        crate::common::uncrowded(&install, "npc/shadowtitan/pinatagod_minion_pinman_basic");
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
+    let (creature, tick) = ("npc/shadowtitan/pinatagod", TICK.as_secs_f32());
+    let still = Rotation::default();
+    // A Pinata God at `share` drawing nothing, Alice `behind` it.
+    let put = |t: &mut Harness, god: &MobView, behind: f32| {
+        let ([x, y, z], (sin, cos)) = (god.position, god.yaw.sin_cos());
+        let at = Position::new(x - behind * sin, y, z - behind * cos);
+        (t.registry.move_player(SessionId(1), at, still, [0.0; 3])).unwrap();
+    };
+    let titan = |t: &mut Harness, share: f64, now| {
+        let (_, mut seed) =
+            (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+        seed.health = Some(seed.max_health * share);
+        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+        plan.sequences.iter_mut().for_each(|s| s.weight = 0);
+        (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+        let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+        put(t, &god, 3.0);
+        god
+    };
+    // Alice's hit of `share` of its most, a kill at 1, and what it tells her.
+    let strike = |t: &mut Harness, share: f32, now| {
+        let mut blow = DamageInfo::DEFAULT;
+        (blow.health_share, blow.damage_type) = (share, 0);
+        blow.flat = if share == 1.0 { 1_000_000_000 } else { 0 };
+        let hits = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), now, &|_| true);
+        let hits = hits.unwrap();
+        assert!(hits.hits >= 1);
+        to(&hits.events, 1)
+    };
+    // A hit and its events, then the next tick's births by kind and its events.
+    let hit = |t: &mut Harness, share: f32, now: &mut Instant| {
+        let struck = strike(t, share, *now);
+        *now += TICK;
+        let told = to(&t.registry.tick(*now), 1);
+        let born = told.iter().filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) => Some(view.clone()),
+            _ => None,
+        });
+        let mut born: Vec<MobView> = born.collect();
+        born.sort_by(|a, b| a.kind.cmp(&b.kind));
+        (born, struck, told)
+    };
+    let kinds = |born: &[MobView]| Vec::from_iter(born.iter().map(|view| view.kind.clone()));
+    let mut now = Instant::now();
+    let god = titan(&mut t, 1.0, now);
+    let (wave, struck, told) = hit(&mut t, 0.07, &mut now);
+    // The panel comes off in the strike's own frame, its wave at the next tick.
+    let panel_off = |told: &[WorldEvent]| {
+        told.iter().any(|event| {
+            matches!(event, WorldEvent::MobPartsLost { mob, parts, .. }
+                if *mob == god.entity && parts.iter().any(|(index, _)| *index == 3))
+        })
+    };
+    let births = |told: &[WorldEvent]| told.iter().any(|e| matches!(e, WorldEvent::MobSpawned(_)));
+    assert!(panel_off(&struck) && !births(&struck) && !panel_off(&told));
+    assert_eq!(kinds(&wave), ["primordial_pinman"; 4]);
+    // Where its idle loop holds the panel and its heading, at each 1/60 s.
+    let idle = content.keys.get(creature, "idle").unwrap();
+    let scale = content.prefabs.get(creature).and_then(|p| p.scale).unwrap();
+    let ([fx, fy, fz], (sin, cos)) = (god.position, god.yaw.sin_cos());
+    let frames = (idle.clips.iter().map(|clip| clip.duration).sum::<f32>() * 60.0) as usize;
+    let poses = (0..frames).filter_map(|n| idle.pose("AP_panel_R_01", n as f32 / 60.0));
+    let panel: Vec<([f32; 3], f32)> = (poses.map(|pose| {
+        let [x, y, z] = pose.position.map(|axis| axis * scale);
+        let [qx, qy, qz, qw] = pose.orientation;
+        let heading = (2.0 * (qw * qy - qx * qz)).atan2(1.0 - 2.0 * (qy * qy + qz * qz));
+        let at = [fx + x * cos + z * sin, fy + y, fz + z * cos - x * sin];
+        (at, god.yaw + heading)
+    }))
+    .collect();
+    let minion = "npc/shadowtitan/pinatagod_minion_pinman_basic";
+    let kind = (content.data).by_prefab(minion).unwrap();
+    let whole = (content.mob_seed(kind, 0, MobRank::Normal)).max_health;
+    let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+    for view in &wave {
+        let posed = |(at, yaw): &([f32; 3], f32)| {
+            gap(view.position, *at) < 0.02 && angle_between(view.yaw, *yaw) < 0.02
+        };
+        let healed =
+            |e: &WorldEvent| matches!(e, WorldEvent::MobHealth { mob, .. } if *mob == view.entity);
+        let owned = view.owner == Some(god.entity) && view.max_health == whole;
+        let tagged = view.tags.iter().any(|tag| tag == "nokillcredit");
+        let posed = panel.iter().any(posed) && !told.iter().any(healed);
+        assert!(owned && tagged && posed, "{view:?}");
+    }
+    let mut seen: Vec<(f32, WorldEvent)> = told.into_iter().map(|event| (0.0, event)).collect();
+    let (born, _, told) = hit(&mut t, 0.01, &mut now);
+    assert!(born.is_empty());
+    seen.extend(told.into_iter().map(|event| (tick, event)));
+    let (born, _, told) = hit(&mut t, 0.07, &mut now);
+    let both = [["autumn_pinman"; 4], ["winter_pinman"; 4]].concat();
+    assert_eq!(kinds(&born), both);
+    seen.extend(told.into_iter().map(|event| (2.0 * tick, event)));
+    // The fight on, every event at seconds from wave 1, to 0.5 s past a pinman's first swipe, at
+    // which Alice steps 3 blocks further off so that it walks.
+    let (start, ids) = (
+        now - 2 * TICK,
+        Vec::from_iter(wave.iter().map(|v| v.entity)),
+    );
+    let swiped = |seen: &[(f32, WorldEvent)]| {
+        seen.iter().find_map(|(at, event)| match event {
+            WorldEvent::MobAttack { mob, slot: 0, .. } if ids.contains(mob) => Some((*at, *mob)),
+            _ => None,
+        })
+    };
+    while swiped(&seen).is_none_or(|(at, _)| seen.last().unwrap().0 < at + 0.5) {
+        assert!(now - start < Duration::from_secs(10), "no swipe");
+        if swiped(&seen).is_some_and(|(at, _)| at == seen.last().unwrap().0) {
+            put(&mut t, &god, 6.0);
+        }
+        now += TICK;
+        let (at, told) = ((now - start).as_secs_f32(), to(&t.registry.tick(now), 1));
+        seen.extend(told.into_iter().map(|event| (at, event)));
+    }
+    // Each one's first velocity told, a tick after its throw: 25° to 65° to the Titan's left, of
+    // the bone's turn within 0.2, and k√3 long at its birth, k in [5, 8].
+    let gravity = content.prefabs.get(minion).and_then(|p| p.gravity).unwrap();
+    for id in &ids {
+        let thrown = seen.iter().find_map(|(_, event)| match event {
+            WorldEvent::MobVelocity { mob, velocity } if mob == id => Some(*velocity),
+            _ => None,
+        });
+        let [vx, vy, vz] = thrown.unwrap();
+        let left = (vx.atan2(vz) - god.yaw + PI).rem_euclid(TAU) - PI;
+        let k = vx.hypot(vz).hypot(vy - gravity * tick) / 3f32.sqrt();
+        let (low, high) = (25f32.to_radians() - 0.2, 65f32.to_radians() + 0.2);
+        assert!((low..=high).contains(&left) && (5.0..=8.0).contains(&k));
+    }
+    // The swipe's slow on its sheet, told at its use and off at 0.433 s; its pace then and after.
+    let (at, pinman) = swiped(&seen).unwrap();
+    let speed = (wave.iter().find(|view| view.entity == pinman)).map_or(0.0, |v| v.speed) * 0.1;
+    let sheet = |e: &WorldEvent, on: bool| {
+        matches!(e, WorldEvent::MobSheetChanged { mob, change } if *mob == pinman
+            && change.added.iter().any(|(_, m)| m.modifier.stat == 8 && m.modifier.amount == 0.5)
+                == on)
+    };
+    let told = |on: bool| -> Vec<f32> {
+        let told = seen.iter().filter(|(_, event)| sheet(event, on));
+        told.map(|(s, _)| *s).collect()
+    };
+    let late = |s: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(s - due));
+    assert!(told(true) == [at] && matches!(told(false)[..], [off] if late(off, at + 0.433)));
+    let paces = |from: f32, to: f32| -> Vec<f32> {
+        let moved = seen.iter().filter_map(|(s, event)| match event {
+            WorldEvent::MobMoved { mob, velocity, .. } if *mob == pinman => Some((*s, *velocity)),
+            _ => None,
+        });
+        let moved = moved.filter(|(s, _)| (from..to).contains(s));
+        moved.map(|(_, [x, _, z])| x.hypot(z)).collect()
+    };
+    let (slowed, after) = (paces(at, at + 0.433), paces(at + 0.433, f32::MAX));
+    let half = slowed.iter().all(|pace| (pace - 0.5 * speed).abs() < 1e-2);
+    let whole = matches!(after[..], [pace, ..] if (pace - speed).abs() < 1e-2);
+    assert!(!slowed.is_empty() && half && whole, "{slowed:?} {after:?}");
+    // A hit and a kill in one tick bring none; nor does a birth below shares, nor its kill.
+    t.registry.despawn_mobs(SessionId(1), now).unwrap();
+    titan(&mut t, 1.0, now);
+    strike(&mut t, 0.07, now);
+    assert!(hit(&mut t, 1.0, &mut now).0.is_empty());
+    t.registry.despawn_mobs(SessionId(1), now).unwrap();
+    titan(&mut t, 0.35, now);
+    assert!(hit(&mut t, 0.005, &mut now).0.is_empty());
+    let wave = "autumn_pinman autumn_pinman primordial_pinman spring_pinman".split(' ');
+    assert_eq!(kinds(&hit(&mut t, 0.02, &mut now).0), Vec::from_iter(wave));
+    assert!(hit(&mut t, 1.0, &mut now).0.is_empty());
+    // A player's chain of an f3 trigger stays off the engine.
+    let tier1 = "abilities/subclass/adventurer/adventurer_effect_tier1";
+    let ready = Readiness::of_chain(tier1, &content.prefabs);
+    assert!(!ready.chain_ready() && ready.mob_ready());
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG4): the first Primordial
+/// Pinman of a Pinata God's wave 1 holds within its reach of 2 (`meleeBasic` f1) of Alice standing
+/// and closes to √0.7 × 2 on her walking off at 3; it walks its slam at 30 % (its `movespeed_30`).
+/// Led past its leash of 30 from where it took her, it walks back there, stands there on the
+/// ground, and takes her anew.
+#[test]
+fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its_leash() {
+    use std::sync::Arc;
+    use trove_content::tables::DamageInfo;
+    use trove_world::mobs::{angle_between, yaw_to};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content =
+        crate::common::uncrowded(&install, "npc/shadowtitan/pinatagod_minion_pinman_basic");
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
+    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    plan.sequences.iter_mut().for_each(|s| s.weight = 0);
+    (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+    let (start, tick) = (Instant::now(), TICK.as_secs_f32());
+    let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
+    let ([x, ground, z], (sin, cos)) = (god.position, god.yaw.sin_cos());
+    // Alice `n` behind it, walking further off at `pace`.
+    let put = |t: &mut Harness, n: f32, pace: f32| {
+        let at = Position::new(x - n * sin, ground, z - n * cos);
+        let (still, way) = (Rotation::default(), [-pace * sin, 0.0, -pace * cos]);
+        (t.registry.move_player(SessionId(1), at, still, way)).unwrap();
+        at.to_array()
+    };
+    let mut her = put(&mut t, 3.0, 0.0);
+    let mut blow = DamageInfo::DEFAULT;
+    (blow.health_share, blow.damage_type) = (0.07, 0);
+    let struck = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), start, &|_| true);
+    assert!(struck.unwrap().hits >= 1);
+    // Each tick: the seconds since, Alice, where the pinman is as a client reckons it on the ground
+    // (where it was told last, along its velocity since), and its move told; its aggros and slams.
+    let (mut now, mut pinman, mut seen) = (start, None, Vec::new());
+    let (mut taken, mut slams, mut gave_up) = (Vec::new(), Vec::new(), None);
+    let (mut moved, mut speed) = (([0.0; 3], [0.0; 3], start), 0.0);
+    let reckon = |(at, v, from): ([f32; 3], [f32; 3], Instant), now: Instant| -> [f32; 3] {
+        std::array::from_fn(|k| at[k] + v[k] * (now - from).as_secs_f32())
+    };
+    while gave_up.is_none() || taken.len() < 2 {
+        assert!(now - start < Duration::from_secs(50), "no second aggro");
+        now += TICK;
+        let (s, mut told) = ((now - start).as_secs_f32() - tick, None);
+        for event in to(&t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobSpawned(view)
+                    if pinman.is_none() && view.owner == Some(god.entity) =>
+                {
+                    (pinman, speed) = (Some(view.entity), view.speed * 0.1);
+                    moved = (view.position, [0.0; 3], now);
+                }
+                WorldEvent::MobMoved {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                } if Some(mob) == pinman => {
+                    (moved, told) = ((position, velocity, now), Some((position, velocity)));
+                }
+                WorldEvent::MobVelocity { mob, velocity } if Some(mob) == pinman => {
+                    moved = (reckon(moved, now), velocity, now);
+                }
+                WorldEvent::MobAttack { mob, slot: 1, .. } if Some(mob) == pinman => slams.push(s),
+                WorldEvent::MobState { mob, state } if Some(mob) == pinman => match state {
+                    MobState::GiveUp => gave_up = gave_up.or(Some(s)),
+                    MobState::Chase { .. } => taken.push(seen.len()),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        seen.push((s, her, reckon(moved, now), told));
+        if s >= 6.0 {
+            let n = 3.0 + 3.0 * (gave_up.unwrap_or(s) - 6.0);
+            her = put(&mut t, n, if gave_up.is_none() { 3.0 } else { 0.0 });
+        }
+    }
+    let (gave_up, pace) = (gave_up.unwrap(), |v: [f32; 3]| v[0].hypot(v[2]));
+    let moves = |from: f32, to: f32| {
+        let told = seen.iter().filter(move |(s, ..)| (from..to).contains(s));
+        told.filter_map(|&(s, her, _, told)| told.map(|(at, v)| (s, her, at, v)))
+    };
+    // Alice standing, it stands within 2 of her; her walking off, every stop is within 1.673.
+    let (_, her, at, _) = seen.iter().find(|(s, ..)| *s >= 6.0).unwrap();
+    let held = moves(4.5, 6.0).all(|(.., v)| pace(v) == 0.0);
+    assert!(held && (1.7..=2.0).contains(&distance(*at, *her)));
+    let stops = moves(7.0, gave_up).filter(|(.., v)| pace(*v) == 0.0);
+    let stops: Vec<f32> = stops.map(|(_, her, at, _)| distance(at, her)).collect();
+    let closes = stops.iter().all(|&away| away <= 1.674);
+    assert!(stops.len() >= 3 && closes, "{stops:?}");
+    // Its slams walk at 30 % from their `movespeed_30` to their `movespeed_100`.
+    let slams = slams.iter().filter(|&&s| s < gave_up);
+    let slowed = slams.flat_map(|s| moves(s + 0.5 * tick, (s + 1.567 - 0.5 * tick).min(gave_up)));
+    let slowed: Vec<f32> = slowed.map(|(.., v)| pace(v)).filter(|&v| v > 0.0).collect();
+    let thirty = slowed.iter().all(|v| (v - 0.3 * speed).abs() < 1e-2);
+    assert!(!slowed.is_empty() && thirty, "{slowed:?}");
+    // Past 30 from where it took her, it walks straight back there, at its walk once a slam is
+    // over, and stands there on the ground; then it takes her anew.
+    let (home, walk) = (seen[taken[0]].2, content.data.tuning().ai.walk_slow * speed);
+    let left = seen.iter().find(|(s, ..)| *s == gave_up).unwrap().2;
+    let back = moves(gave_up, f32::MAX).find(|(.., v)| pace(*v) == 0.0);
+    let (back, _, stop, _) = back.unwrap();
+    let way: Vec<_> = moves(gave_up, back).map(|(_, _, at, v)| (at, v)).collect();
+    let off = |&(at, v): &([f32; 3], [f32; 3])| angle_between(v[0].atan2(v[2]), yaw_to(at, home));
+    let walks = (pace(way.last().unwrap().1) - walk).abs() < 1e-2;
+    let homeward = way.iter().all(|m| off(m) < 1e-2) && walks;
+    assert!(
+        (30.0..30.3).contains(&distance(left, home)) && homeward,
+        "{way:?}"
+    );
+    let ground_there = distance(stop, home) < 1e-3 && (stop[1] - ground).abs() < 1e-3;
+    assert!(ground_there && seen[taken[1]].0 > back, "{stop:?} {home:?}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG5): Alice's hit takes a
+/// Pinata God from 48 % to 46.5 %: wave 11, two Shadow and two Winter Pinmen (`shooterBasic` {8,
+/// 12, 10 s, 0.2}), crowding off, the Shadow ones' charge-up weighed 0 and their back-off chance
+/// 1, the Winter ones' plain shot weighed 0. The first Winter one takes her 20 off, not 30 (0x56
+/// f6 + 10), and its charge-ups walk at half its pace from their `movespeed_50` and stand from
+/// their `movespeed_0` to their `movespeed_100`. The first Shadow one runs at her beyond 12, then
+/// keeps 8 to 12 off at its walk (0x56 f13, 0.4); 10 s after its aggro it takes Bob, kept 6 off
+/// it, and at its next pick walks away from him to 8 off. Each use sends one bullet.
+#[test]
+fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
+    use std::{collections::BTreeMap, f32::consts::FRAC_PI_2, sync::Arc};
+    use trove_content::tables::DamageInfo;
+    use trove_world::mobs::{angle_between, yaw_to};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let mut content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    for (fae, unused) in [("shadow", 1), ("winter", 0)] {
+        let prefab = format!("npc/shadowtitan/pinatagod_minion_pinfae_{fae}");
+        let id = content.data.by_prefab(&prefab).unwrap();
+        let kind = content.mob_kinds.get_mut(&id).unwrap();
+        let mut plan = (**kind.zone_plan.as_ref().unwrap()).clone();
+        plan.sequences[unused].weight = 0;
+        if unused == 1 {
+            plan.shoots.as_mut().unwrap().back_away = 1.0;
+        }
+        kind.zone_plan = Some(Arc::new(plan));
+        let mut own = (*kind.prefab).clone();
+        own.crowds = false;
+        kind.prefab = Arc::new(own);
+    }
+    let content = Arc::new(content);
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    for (session, name) in [(1, "Alice"), (2, "Bob")] {
+        let seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
+        (t.registry.join_hub(&mut t.store, SessionId(session), seed)).unwrap();
+    }
+    let [alice, bob] = [1, 2].map(|n| t.hub().player(SessionId(n)).unwrap().entity);
+    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    plan.sequences.iter_mut().for_each(|s| s.weight = 0);
+    (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+    seed.health = Some(seed.max_health * 0.48);
+    let start = Instant::now();
+    let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
+    // `n` off `a` along the yaw `y`, on the ground; Alice and Bob put there.
+    let (ground, left) = (god.position[1], god.yaw + FRAC_PI_2);
+    let off = |a: [f32; 3], y: f32, n: f32| [a[0] + n * y.sin(), ground, a[2] + n * y.cos()];
+    let put = |t: &mut Harness, her: [f32; 3], him: [f32; 3]| {
+        for (n, [x, y, z]) in [(1, her), (2, him)] {
+            let (at, still) = (Position::new(x, y, z), Rotation::default());
+            (t.registry.move_player(SessionId(n), at, still, [0.0; 3])).unwrap();
+        }
+    };
+    let mut her = off(god.position, god.yaw, -3.0);
+    let mut him = off(god.position, left, -100.0);
+    put(&mut t, her, him);
+    let mut blow = DamageInfo::DEFAULT;
+    (blow.health_share, blow.damage_type) = (0.015, 0);
+    let struck = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), start, &|_| true);
+    assert!(struck.unwrap().hits >= 1);
+    // From the wave's birth: the first Winter and Shadow ones as a client reckons them, the Shadow
+    // one's moves with where Alice and Bob stood, the aggros, each mob's last use and its bullet.
+    let (mut now, mut born, mut told, mut chased) =
+        (start, None::<Instant>, Vec::new(), Vec::new());
+    let (mut fae, mut moved, mut speed) = ([None; 2], [([0.0; 3], [0.0; 3], start); 2], 0.0);
+    let (mut fired, mut uses) = (BTreeMap::new(), 0);
+    // The Winter one's uses and moves: when, and at what velocity.
+    let (mut charged, mut chilled) = (Vec::new(), Vec::new());
+    let reckon = |(at, v, from): ([f32; 3], [f32; 3], Instant), now: Instant| -> [f32; 3] {
+        std::array::from_fn(|k| at[k] + v[k] * (now - from).as_secs_f32())
+    };
+    while born.is_none_or(|born| now - born < Duration::from_secs(18)) {
+        assert!(now - start < Duration::from_secs(30), "no wave");
+        now += TICK;
+        let s = born.map_or(0.0, |born| (now - born).as_secs_f32());
+        for event in to(&t.registry.tick(now), 1) {
+            let (mob, at, v) = match event {
+                WorldEvent::MobSpawned(view) if view.owner == Some(god.entity) => {
+                    born = born.or(Some(now));
+                    let n = usize::from(view.kind == "shadow_pinman");
+                    if fae[n].is_some() || !view.kind.ends_with("_pinman") {
+                        continue;
+                    }
+                    (fae[n], speed) = (Some(view.entity), view.speed * 0.1);
+                    (view.entity, Some(view.position), [0.0; 3])
+                }
+                WorldEvent::MobMoved {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                } => {
+                    if Some(mob) == fae[1] {
+                        told.push((s, position, velocity, her, him));
+                    } else if Some(mob) == fae[0] {
+                        chilled.push((s, velocity));
+                    }
+                    (mob, Some(position), velocity)
+                }
+                WorldEvent::MobVelocity { mob, velocity }
+                | WorldEvent::MobPushed { mob, velocity } => (mob, None, velocity),
+                WorldEvent::MobState { mob, state } => {
+                    if let MobState::Chase { target } = state {
+                        chased.push((s, mob, target));
+                    }
+                    continue;
+                }
+                // Each use sends one bullet before the next; the last may send it later.
+                WorldEvent::MobAttack { mob, .. } => {
+                    uses += 1;
+                    if Some(mob) == fae[0] {
+                        charged.push(s);
+                    }
+                    assert_ne!(fired.insert(mob, false), Some(false), "{s}");
+                    continue;
+                }
+                WorldEvent::BulletFired { owner, .. } => {
+                    assert_eq!(fired.insert(owner, true), Some(false), "{s}");
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(n) = fae.iter().position(|f| *f == Some(mob)) {
+                moved[n] = (at.unwrap_or_else(|| reckon(moved[n], now)), v, now);
+            }
+        }
+        // Alice 30 off the Winter one to 2 s, then 20 off it, then from 3 s 30 off the Titan; Bob
+        // kept 6 off the Shadow one, away from her, from 8 s to 14 s.
+        let [winter, shadow] = [0, 1].map(|n| reckon(moved[n], now));
+        if born.is_none() || s >= 14.0 {
+            continue;
+        } else if s < 3.0 {
+            her = off(winter, left, if s < 2.0 { 30.0 } else { 20.0 });
+        } else if s < 8.0 {
+            her = off(god.position, left, 30.0);
+        } else {
+            him = off(shadow, yaw_to(her, shadow), 6.0);
+        }
+        put(&mut t, her, him);
+    }
+    assert!(uses >= 10, "{uses}");
+    let ([winter, shadow], walk) = (fae.map(Option::unwrap), 0.4 * speed);
+    let taken = |of: EntityId| chased.iter().filter(move |c| c.1 == of);
+    let (by, _, whom) = *taken(winter).next().unwrap();
+    assert!((2.0..2.2).contains(&by) && whom == alice, "{by}");
+    // Its charge-up's pace keys, each told at the think after the tick it fires: from its
+    // `movespeed_50` at half its run or walk (or standing), from its `movespeed_0` standing, and
+    // from its `movespeed_100` at its whole pace again.
+    let charge = content.prefabs.get("abilities/NPC/frostfae_chargeupshot");
+    let shooter = charge.and_then(|charge| charge.shooter.as_ref()).unwrap();
+    let winter_fae = "npc/shadowtitan/pinatagod_minion_pinfae_winter";
+    let keys = content.keys.get(winter_fae, &shooter.state);
+    let key = |event| keys.and_then(|keys| keys.first(event)).unwrap() + TICK.as_secs_f32();
+    let [half, stand, whole] = ["movespeed_50", "movespeed_0", "movespeed_100"].map(key);
+    let paced = |v: &[f32; 3], share: f32| {
+        let p = v[0].hypot(v[2]);
+        [speed, walk].iter().any(|u| (p - share * u).abs() < 1e-2)
+    };
+    let (mut halved, mut stood, mut went) = (0, 0, 0);
+    for &u in &charged {
+        let within = |from: f32, to: f32| {
+            chilled
+                .iter()
+                .filter(move |m| (u + from..u + to).contains(&m.0))
+        };
+        assert!(
+            within(half, stand).all(|(_, v)| *v == [0.0; 3] || paced(v, 0.5)),
+            "{u}"
+        );
+        assert!(
+            within(stand, whole).all(|(_, v)| v[0] == 0.0 && v[2] == 0.0),
+            "{u}"
+        );
+        halved += within(half, stand).filter(|(_, v)| paced(v, 0.5)).count();
+        stood += within(stand, whole).count();
+        went += within(whole, whole + 0.5)
+            .filter(|(_, v)| paced(v, 1.0))
+            .count();
+    }
+    assert!(
+        halved > 0 && stood > 0 && went > 0,
+        "{charged:?} {chilled:?}"
+    );
+    let moves = |from: f32, to: f32| told.iter().filter(move |m| (from..to).contains(&m.0));
+    // At `u` a second, or 0.6 of that in a shot (its 0xBA's mod); off the way from `a` to `b`.
+    let pace = |v: [f32; 3], u: f32| {
+        let p = v[0].hypot(v[2]);
+        (p - u).abs() < 1e-2 || (p - 0.6 * u).abs() < 1e-2
+    };
+    let off_by = |v: [f32; 3], a, b| angle_between(v[0].atan2(v[2]), yaw_to(a, b));
+    // From 3 s it runs at Alice beyond 12, then keeps 8 to 12 off her at its walk.
+    let runs: Vec<_> = moves(3.02, 10.0)
+        .take_while(|m| distance(m.1, m.3) > 12.0)
+        .collect();
+    let straight = runs
+        .iter()
+        .all(|m| pace(m.2, speed) && off_by(m.2, m.1, m.3) < 1e-2);
+    assert!(runs.len() >= 2 && straight, "{runs:?}");
+    // At the circle's edge it runs again for as long as she stands past 12 (FACT: no margin).
+    let mut kept = moves(runs.last().unwrap().0 + 0.02, 10.0);
+    assert!(kept.all(|m| {
+        let away = distance(m.1, m.3);
+        let paced = m.2 == [0.0; 3] || pace(m.2, walk) || (away > 12.0 && pace(m.2, speed));
+        (8.0..=12.2).contains(&away) && paced
+    }));
+    // It takes Bob 10 s after its aggro; at its next pick it backs away from him (within its steer
+    // angle) at its walk, and stands 8 off him once he stays.
+    let aggro = taken(shadow).next().unwrap().0;
+    let (by, ..) = *taken(shadow).find(|c| c.2 == bob).unwrap();
+    assert!((10.0..12.2).contains(&(by - aggro)), "{by}");
+    let backs = |m: &&(f32, [f32; 3], [f32; 3], [f32; 3], [f32; 3])| {
+        m.2 != [0.0; 3] && off_by(m.2, m.4, m.1) < 0.2
+    };
+    let away: Vec<_> = moves(by, 14.0).filter(backs).collect();
+    let walks = away.iter().all(|m| pace(m.2, walk));
+    assert!(!away.is_empty() && walks, "{away:?}");
+    let stop = moves(14.0, 18.0).find(|m| !backs(m)).unwrap();
+    assert!((8.0..8.2).contains(&distance(stop.1, stop.4)), "{stop:?}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG6): one hit takes a
+/// Vengeful Pinata God drawing nothing from its most to 15 %, and the next tick brings its 18
+/// waves, 91 minions past the world's 64 (a Titan's summons count apart), and a `!spawn` still
+/// brings mobs. With Alice out of their search, crowding spreads them, told as `MobPushed`: 3 s
+/// on, at most two thirds of the pairs within 1 block at 1 s still are. No tick tells her more
+/// than 400 events, the births' included. A second one's waves bring only the 9 the Titans' 100
+/// leave. Her killing blow on the first takes its 91 away at the next tick, none of them dying,
+/// and gives as much experience as one on a lone Titan.
+#[test]
+fn a_titans_91_minions_all_come_spread_out_and_leave_at_its_death() {
+    use std::{collections::BTreeMap, sync::Arc};
+    use trove_content::tables::DamageInfo;
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
+    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    plan.sequences.iter_mut().for_each(|s| s.weight = 0);
+    (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+    let mut now = Instant::now();
+    let titan = |t: &mut Harness, now| {
+        let spawned = t.registry.spawn_mobs(SessionId(1), seed.clone(), 1, now);
+        spawned.unwrap().mobs[0].clone()
+    };
+    let god = titan(&mut t, now);
+    // Alice `behind` the Titan `god` standing at `at`, and her blow of `share` of its most on it
+    // alone.
+    let put = |t: &mut Harness, god: &MobView, [x, y, z]: [f32; 3], behind: f32| {
+        let (sin, cos) = god.yaw.sin_cos();
+        let at = Position::new(x - behind * sin, y, z - behind * cos);
+        let still = Rotation::default();
+        (t.registry.move_player(SessionId(1), at, still, [0.0; 3])).unwrap();
+    };
+    let strike = |t: &mut Harness, god: &MobView, share: f32, now| {
+        let mut blow = DamageInfo::DEFAULT;
+        (blow.health_share, blow.damage_type) = (share, 0);
+        blow.flat = if share == 1.0 { 1_000_000_000 } else { 0 };
+        let only = |entity| entity == god.entity;
+        let struck = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), now, &only);
+        let struck = struck.unwrap();
+        assert_eq!(struck.hits, 1);
+        to(&struck.events, 1)
+    };
+    let owned_by = |told: &[WorldEvent], god: &MobView| -> Vec<EntityId> {
+        let born = told.iter().filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) if view.owner == Some(god.entity) => Some(view.entity),
+            _ => None,
+        });
+        born.collect()
+    };
+    put(&mut t, &god, god.position, 3.0);
+    strike(&mut t, &god, 0.85, now);
+    put(&mut t, &god, god.position, 100.0);
+    now += TICK;
+    let told = to(&t.registry.tick(now), 1);
+    assert!(told.len() <= 400, "{} events at their births", told.len());
+    let minions = owned_by(&told, &god);
+    assert_eq!(minions.len(), 91);
+    assert!(t.registry.spawn_mobs(SessionId(1), fae(), 5, now).is_ok());
+    // Where each mob stands, as a player who came now is shown it, and the minions' pairs within
+    // 1 block of each other.
+    let places = |t: &Harness, now| {
+        let mut at = BTreeMap::new();
+        for event in to(&t.registry.show_mobs(SessionId(1), now).unwrap(), 1) {
+            match event {
+                WorldEvent::MobSpawned(view) => at.insert(view.entity, view.position),
+                WorldEvent::MobMoved { mob, position, .. } => at.insert(mob, position),
+                _ => None,
+            };
+        }
+        at
+    };
+    let close = |at: &BTreeMap<EntityId, [f32; 3]>| -> usize {
+        let pairs = minions.iter().enumerate().map(|(n, a)| {
+            let near = minions[n + 1..]
+                .iter()
+                .filter(|b| distance(at[a], at[b]) < 1.0);
+            near.count()
+        });
+        pairs.sum()
+    };
+    let (start, mut landed, mut pushed) = (now, None, 0);
+    while now - start < Duration::from_secs(3) {
+        now += TICK;
+        let told = to(&t.registry.tick(now), 1);
+        assert!(told.len() <= 400, "more than 400 events");
+        let pushes = told.iter().filter(
+            |event| matches!(event, WorldEvent::MobPushed { mob, .. } if minions.contains(mob)),
+        );
+        pushed += pushes.count();
+        if now - start >= Duration::from_secs(1) {
+            landed = landed.or(Some(close(&places(&t, now))));
+        }
+    }
+    let (left, landed) = (close(&places(&t, now)), landed.unwrap());
+    assert!(3 * left <= 2 * landed, "{left} of {landed}");
+    assert!(pushed > 0);
+    // A second one, hit to 15 % 100 blocks ahead of the first, brings the 9 left of the Titans'
+    // 100.
+    put(&mut t, &god, god.position, -100.0);
+    let other = titan(&mut t, now);
+    put(&mut t, &other, other.position, 3.0);
+    strike(&mut t, &other, 0.85, now);
+    now += TICK;
+    assert_eq!(owned_by(&to(&t.registry.tick(now), 1), &other).len(), 9);
+    let at = places(&t, now)[&god.entity];
+    put(&mut t, &god, at, 3.0);
+    let killed = strike(&mut t, &god, 1.0, now);
+    now += TICK;
+    let told = to(&t.registry.tick(now), 1);
+    let gone = told.iter().filter(
+        |event| matches!(event, WorldEvent::MobRemoved { mob, .. } if minions.contains(mob)),
+    );
+    assert_eq!(gone.count(), 91);
+    let died = |event: &WorldEvent| match event {
+        WorldEvent::MobHit { mob, died, .. } => *died && minions.contains(mob),
+        WorldEvent::MobState { mob, state } => *state == MobState::Dead && minions.contains(mob),
+        _ => false,
+    };
+    assert!(!killed.iter().chain(&told).any(died));
+    // That blow gives as much experience as one on a lone Titan.
+    let lone = titan(&mut t, now);
+    put(&mut t, &lone, lone.position, 3.0);
+    let gained = [killed, strike(&mut t, &lone, 1.0, now)].map(|told| {
+        let gained = told.iter().map(|event| match event {
+            WorldEvent::ExperienceGained { amount, .. } => *amount,
+            _ => 0,
+        });
+        gained.sum::<u32>()
+    });
+    assert!(gained[0] > 0 && gained[0] == gained[1], "{gained:?}");
 }

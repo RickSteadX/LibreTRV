@@ -55,7 +55,7 @@
 //! f22 (UNKNOWN), fuel or a mask in f25 ([`Thrower::runs_all`]), a launcher has no cost or
 //! mask ([`Launcher::runs_all`]), a melee use reaches nothing, since a swing only strikes, and a
 //! fan's transforms are yaws and identities ([`Fan::unread`]). A mob's brain ability runs as its
-//! use when it swings whole with no slow ([`Readiness::of_brain_use`]). A creature a zone spawn
+//! use when it swings whole ([`Readiness::of_brain_use`]). A creature a zone spawn
 //! bears is a mob of its own, judged at its birth, so a chain stops there ([`Prefabs::reach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,8 +67,8 @@ use super::effects::{
 };
 use super::{
     ABILITY_PREFABS, Behaviour, CLASS_DIR, Condition, DamageParameters, EffectDetail,
-    EquipmentAbility, Finder, GRAPH_MODE, ItemCatalog, Modifier, Prefab, Prefabs, Sequence,
-    Spawner,
+    EquipmentAbility, Finder, GRAPH_MODE, ItemCatalog, MeleeVolume, Modifier, Prefab, Prefabs,
+    Sequence, Spawner, SwingPath,
 };
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
@@ -92,6 +92,8 @@ pub const FAMILIAR_USE: u64 = 0x9A;
 pub const LAUNCHER_USE: u64 = 0x222;
 /// The timed state, an NPC's use alone (FACT, the install: 87 prefabs; [`TimedUse`]).
 pub const TIMED_USE: u64 = 0x164;
+/// The channel, a mob's use alone on the engine (FACT `FUN_1406d8fe0`; [`ChannelUse`]).
+pub const CHANNEL_USE: u64 = 0x184;
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -908,6 +910,9 @@ pub struct Readiness {
     /// 0x11E whose class the table does not hold, or a launcher with a cost or a mask
     /// ([`Launcher::runs_all`]).
     pub unread: Vec<String>,
+    /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
+    /// a mob's own effects run ([`Readiness::mob_ready`]).
+    pub fell: Vec<String>,
 }
 
 impl Readiness {
@@ -918,21 +923,17 @@ impl Readiness {
     }
 
     /// What the brain ability at `path` needs as a mob's use (Shadow Titans steps W5b, S2a and
-    /// S3b, ours): a swing whole as a walker's (`walker_uses`) with no slow, which a mob does not
-    /// tell yet, a timed state read whole ([`TimedUse::unread`]) or a self-cast with no finder
+    /// S3b, ours): a swing whole as a walker's (`walker_uses`), its slow on the mob's sheet (step
+    /// PG3), a timed state read whole ([`TimedUse::unread`]) or a self-cast with no finder
     /// that runs whole ([`SelfCast::runs_on_mob`]) or a `Shoot` shooter, one pass a use (FACT
-    /// `FUN_14078ecd0`; Shadow Titans step WP6b), and the chain from it, its use run;
-    /// [`Readiness::chain_ready`] answers.
+    /// `FUN_14078ecd0`; Shadow Titans step WP6b), or a channel a mob runs whole
+    /// ([`ChannelUse::runs_on_mob`], step PG1; a player's stays off, as 0x184 is in no list), and
+    /// the chain from it, its use run; [`Readiness::chain_ready`] answers.
     #[must_use]
     pub fn of_brain_use(path: &str, effects: &Prefabs) -> Self {
         let item = AbilityUse {
             path: prefab_key(path),
             ..AbilityUse::default()
-        };
-        let unslowed = |used: &Prefab| {
-            used.swing
-                .as_ref()
-                .is_some_and(|swing| swing.slow.is_none())
         };
         let timed = |used: &Prefab| used.timed.as_ref().is_some_and(|timed| !timed.unread);
         let cast = |used: &Prefab| {
@@ -943,8 +944,10 @@ impl Readiness {
             let class = used.brain_use.as_deref();
             used.shooter.is_some() && class.is_some_and(|class| class.eq_ignore_ascii_case("Shoot"))
         };
+        let channels = |used: &Prefab| used.channel.as_ref().is_some_and(ChannelUse::runs_on_mob);
         let whole = effects.get(path).is_some_and(|used| {
-            (swings_whole(used) && unslowed(used)) || timed(used) || cast(used) || shoots(used)
+            let runs = timed(used) || cast(used) || shoots(used) || channels(used);
+            swings_whole(used) || runs
         });
         let mut ready = Self::reaching(&item, vec![path], effects, whole.then(|| prefab_key(path)));
         if !whole {
@@ -986,7 +989,7 @@ impl Readiness {
         let mut classes: BTreeSet<&str> = BTreeSet::new();
         let mut finders: Vec<&Finder> = ability.finder.iter().collect();
         let mut shapeless = Vec::new();
-        let mut unread = Vec::new();
+        let (mut unread, mut fell) = (Vec::new(), Vec::new());
         // Classes of places, brains, brain uses and conditions, each with the classes the engine
         // runs.
         let mut named: Vec<(&str, &[&str])> = Vec::new();
@@ -1028,7 +1031,7 @@ impl Readiness {
             .collect();
         for prefab in &reach.prefabs {
             let runs_swing = swung.contains(&prefab.path);
-            let used = [super::MELEE_COMPONENT, TIMED_USE];
+            let used = [super::MELEE_COMPONENT, TIMED_USE, CHANNEL_USE];
             kinds.extend(
                 prefab
                     .components
@@ -1041,12 +1044,15 @@ impl Readiness {
                 classes.extend(at_spawn.inline.iter().map(|inline| inline.class.as_str()));
             }
             // At its holder's death a trigger's spawn alone runs (`crate::effects`, trove-world).
-            let details = prefab.effect.iter().map(|effect| &effect.detail);
-            let unrun_trigger = details.chain(prefab.inline_details()).any(|detail| {
-                matches!(detail, EffectDetail::Trigger(trigger) if !trigger.unread.is_empty()
-                    || (trigger.on_death
-                        && !effects.get(&trigger.applies.effect).is_some_and(Prefab::is_spawn)))
-            });
+            let unrun_trigger = |fell: bool| {
+                let details = prefab.effect.iter().map(|effect| &effect.detail);
+                details.chain(prefab.inline_details()).any(|detail| {
+                    matches!(detail, EffectDetail::Trigger(trigger)
+                        if (!trigger.unread.is_empty() && !(fell && trigger.fell_only()))
+                        || (trigger.on_death
+                            && !effects.get(&trigger.applies.effect).is_some_and(Prefab::is_spawn)))
+                })
+            };
             let finder_shapeless = prefab
                 .finder
                 .as_ref()
@@ -1110,16 +1116,19 @@ impl Readiness {
             let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
             let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
                 || (swings(prefab) && !runs_swing);
-            if unrun
+            let others = unrun
                 || unrun_shape
-                || unrun_trigger
                 || unrun_beam
                 || stray
                 || held_hide
                 || unrun_brain
-                || unrun_drop
-            {
+                || unrun_drop;
+            let (unrun_trigger, unrun_but_fell) = (unrun_trigger(false), unrun_trigger(true));
+            if others || unrun_trigger {
                 unread.push(prefab.path.clone());
+            }
+            if !others && unrun_trigger && !unrun_but_fell {
+                fell.push(prefab.path.clone());
             }
             if let Some(behaviour) = &prefab.behaviour {
                 named.push((behaviour.class.as_str(), &BRAIN_CLASSES[..]));
@@ -1172,6 +1181,7 @@ impl Readiness {
             shapeless,
             unknown_classes,
             unread,
+            fell,
         }
     }
 
@@ -1190,6 +1200,20 @@ impl Readiness {
             && self.shapeless.is_empty()
             && self.unknown_classes.is_empty()
             && self.unread.is_empty()
+    }
+
+    /// Whether the engine can run all of it but its use as a mob's own effect, on which it hears
+    /// the hits that take its health (Shadow Titans step PG3): [`Readiness::chain_ready`], but a
+    /// 0x12C's f3 ([`Readiness::fell`]).
+    #[must_use]
+    pub fn mob_ready(&self) -> bool {
+        let unread = self.unread.iter().filter(|path| !self.fell.contains(path));
+        let unread = unread.cloned().collect();
+        Self {
+            unread,
+            ..self.clone()
+        }
+        .chain_ready()
     }
 
     /// The kinds in no list, in order.
@@ -1774,6 +1798,86 @@ impl TimedUse {
         [self.begin.as_str(), self.end.as_str()]
             .into_iter()
             .filter(|state| !state.is_empty())
+    }
+}
+
+/// The event of a channel's state that starts it with its f24 set, and the one that releases it
+/// (FACT `FUN_1406d8e90`: events 11 and 12).
+pub const CHANNEL_EVENTS: [&str; 2] = ["start_fire", "stop_fire"];
+
+/// A creature's channel releases this long after its start at the latest (FACT `FUN_1406d8b60`).
+pub const CHANNEL_LONGEST: f32 = 3.5;
+
+/// The channel 0x184, a brain's use (s1; FACT `FUN_1406d8fe0`, `FUN_1406d9120`, `FUN_1406d84c0`,
+/// `FUN_1406d8490`, `FUN_1406d8b60`; Shadow Titans step PG1): its begin plays f0 and puts f14's
+/// mods on its user; it starts ([`ChannelUse::start`]) and ticks then and each f7 after, each
+/// tick its f15 shape at its f3 bone posed, turned by the bone, hitting up to f25 hostiles with
+/// its f6 (the item's hit); it releases ([`ChannelUse::release`]), and its end takes the mods
+/// off. Each field at the schema's default when left out; f1, f2 and f18 to f21 are its client's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelUse {
+    /// f0: the state its begin plays.
+    pub state: String,
+    /// f15 on the bone f3; `None` for a shape of no kind.
+    pub volume: Option<MeleeVolume>,
+    /// f7: seconds between its ticks.
+    pub period: f32,
+    /// f14's f0: its user's modifiers from its begin to its end.
+    pub mods: Vec<Modifier>,
+    /// f17: its cooldown in seconds, from its begin.
+    pub cooldown: f64,
+    /// f24: it starts at its state's start event, else at its begin.
+    pub at_event: bool,
+    /// f25 (default 100): the most hostiles a tick hits.
+    pub most: usize,
+    /// Whether it holds what a mob's use does not run: energy spent a tick (f23) or a heal of its
+    /// user's own minions (f22).
+    pub unread: bool,
+}
+
+impl ChannelUse {
+    pub(super) fn read(object: &Object<'_>) -> Self {
+        let heal = object.get(22).and_then(Value::as_object);
+        let shape = object.get(15).and_then(Value::as_object);
+        let bone = Some(text(object, 3)).filter(|bone| !bone.is_empty());
+        Self {
+            state: text(object, 0),
+            volume: (shape.and_then(super::melee::shape)).map(|shape| MeleeVolume { shape, bone }),
+            period: float(object, 7).unwrap_or(0.0),
+            mods: mod_group(object, 14),
+            cooldown: double(object, 17).unwrap_or(0.0),
+            at_event: boolean(object, 24, false),
+            most: whole(object, 25).map_or(100, |most| usize::try_from(most).unwrap_or(0)),
+            unread: float(object, 23).unwrap_or(0.0) != 0.0
+                || heal.is_some_and(|heal| super::HealingParameters::read(heal).heals()),
+        }
+    }
+
+    /// Whether a mob runs it whole: it holds nothing unread, a shape, and ticks apart (ours).
+    #[must_use]
+    pub fn runs_on_mob(&self) -> bool {
+        !self.unread && self.volume.is_some() && self.period > 0.0
+    }
+
+    /// Seconds from its begin to its start in `path`, its state's: the start event with f24 set,
+    /// else at once; `None` where that event never comes.
+    #[must_use]
+    pub fn start(&self, path: &SwingPath) -> Option<f32> {
+        if self.at_event {
+            path.event(CHANNEL_EVENTS[0])
+        } else {
+            Some(0.0)
+        }
+    }
+
+    /// Seconds from its begin to its release in `path`: its release event, [`CHANNEL_LONGEST`]
+    /// after its start, or its state's end (for the exe's Ability layer back in an idle state),
+    /// the first of them.
+    #[must_use]
+    pub fn release(&self, path: &SwingPath) -> f32 {
+        let longest = self.start(path).map(|start| start + CHANNEL_LONGEST);
+        let ends = path.event(CHANNEL_EVENTS[1]).into_iter().chain(longest);
+        ends.fold(path.duration, f32::min)
     }
 }
 

@@ -66173,9 +66173,9 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "DetachPart",
-            component: ::core::option::Option::None,
-            handled: &[],
-            sent: &[&[ParamKind::String]],
+            component: ::core::option::Option::Some(217),
+            handled: &[&[ParamKind::String, ParamKind::String]],
+            sent: &[&[ParamKind::String, ParamKind::String]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "DisableAllLighting",

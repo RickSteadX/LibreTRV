@@ -26,7 +26,8 @@ ai:
   wander_tether: 8.0          # a wanderer this far from home heads back; ours
   aggro_radius: 13.5          # a player this near draws it; OBSERVED: up to 13.6, none at 13.9
   give_up_ms: 5000            # a chase ends this after the aggro; OBSERVED 5.03 to 5.36 s; from a swing ours
-  leash_radius: 30.0          # a chase also ends this far from home; ours, and FACT for a meleeBoss: its attack state's default, from where it took its target (FUN_140613620)
+  return_held_ms: 5000        # one walking back from its leash that a block holds this long makes its home there; ours, as give_up_ms for a walk home
+  leash_radius: 30.0          # a chase also ends this far from home; ours, and FACT for a meleeBoss, meleeBasic or shooterBasic: its attack state's default, from where it took its target (FUN_140613620)
   close_in: 1.4               # a lone chaser stops this near; ours, past the official swings' 0.6 to 1.3
   attack_period_ms: 1330      # between two swings; OBSERVED 1.29 to 1.42 s
   hit_reach: 3.0              # a swing hits a target still this near when it lands; ours
@@ -42,6 +43,7 @@ ai:
   birth_rise: 64.0            # most a birth is lifted out of the blocks; ours: Coliseum spots lay 53 under
   birth_drop: 16.0            # most a birth is set down onto the ground under it; ours
   boss_recovery_ms: 900       # a boss rests this long after a move's hit; ours
+  crowd_step: 0.2             # a crowd's push is told anew when it changes by more, in blocks a second; ours
 
 # An admin's !spawn: where its mobs stand beside the player, one to an offset.
 admin_spawn:
@@ -50,6 +52,7 @@ admin_spawn:
 # Every world's mobs: the spawner's, the dungeons' and !spawn's together.
 world:
   max_mobs: 64                # the most one world keeps; ours
+  titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart; the owner (Shadow Titans PG Q2)
 
 # The columns' residents (trove_world::spawner); where they live stays in Rust beside RECIPE_VERSION.
 spawner:

@@ -332,6 +332,8 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
         },
         on_dealt,
         on_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
         on_saved: false,
         dealt_tag: String::new(),
         on_healed: false,

@@ -153,9 +153,9 @@ pub use events::{
     class_switch_reply, confirm_event, cooldown_complete, damage_received, end_interaction,
     grant_experience, jump_begin_relay, jump_end_relay, mastery_experience, mastery_level_up,
     mob_attack, mob_motion, net_event_message, on_damage_dealt, on_death_save, on_player_death,
-    on_player_resurrect, ping_answer, play_dying_effects, player_dying_effects, privilege_event,
-    queue_combat_text, rotation_local, set_health_local, set_velocity, show_death_ui, start_emote,
-    teleport_to, wings_movement, world_time_sync,
+    on_player_resurrect, parts_lost, ping_answer, play_dying_effects, player_dying_effects,
+    privilege_event, queue_combat_text, rotation_local, set_health_local, set_velocity,
+    show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
 pub use inventory::{
     LookDelta, SlotOverrides, chest_spawn, chest_update, container_body, container_body_with,

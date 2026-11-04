@@ -1452,6 +1452,47 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
     );
 }
 
+/// Shadow Titans step PG2, made-up parts: each `DetachPart` names its attach point and its sound
+/// on 0x1B2 (217), then one update sets each entry's f1 to its piece's model and takes the piece
+/// off the rig with the rig's count; a player who comes later gets the update alone.
+#[test]
+fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
+    use trove_content::tables::{PartEntry, RigPiece};
+    use trove_entity::Change;
+    let part = |name: &str, key| PartEntry {
+        attach: name.into(),
+        share: 0.5,
+        sound: format!("zq_{name}_pop"),
+        piece: Some(RigPiece {
+            key,
+            model: format!("zq_{name}"),
+        }),
+    };
+    let parts = [(1, part("a", 3)), (4, part("b", 7))];
+    let frame = parts_lost(41, &parts, (6, 9), true);
+    for (message, name) in frame.iter().zip(["a", "b"]) {
+        let sides = vec![Param::text(name), Param::text(format!("zq_{name}_pop"))];
+        assert_eq!(
+            event_parts(message),
+            ("DetachPart".to_owned(), 41, Some(217), sides)
+        );
+    }
+    let update = round_trip(&frame[2]);
+    let view = UpdateView::parse(update.field(1).unwrap().value.as_bytes().unwrap()).unwrap();
+    let (list, rig) = (
+        view.component(0x1B2).unwrap(),
+        view.component(0x50).unwrap(),
+    );
+    let (list, rig) = (list.patch(0, 0).unwrap(), rig.patch(0, 1).unwrap());
+    let model = |model: &str| Change::Update(Val::Obj(Obj::new().with(1, Val::Str(model.into()))));
+    assert_eq!(list.count, 6);
+    assert_eq!(list.entries, [(1, model("zq_a")), (4, model("zq_b"))]);
+    assert_eq!((rig.count, rig.removed), (9, vec![3, 7]));
+    let later = parts_lost(41, &parts, (6, 9), false);
+    assert_eq!((frame.len(), later.len()), (3, 1));
+    assert_eq!(round_trip(&later[0]), update);
+}
+
 #[test]
 fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
     let read = |message: &RawMessage| {

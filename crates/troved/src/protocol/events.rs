@@ -36,6 +36,8 @@ use trove_codec::{Blob, Message, RawField, RawMessage, RawValue};
 use super::entities::{
     ally_pace, entity_update, mob_locomotion, mob_motion_component, mob_position, yaw_quaternion,
 };
+use trove_entity::{Delta, Obj, UpdateBuilder, Val};
+
 use crate::world::net_event::{self, Param};
 
 /// A `WORLD_NET_EVENT {0: actor, 1: params, 2: name, 4: constant}` from the server, the actor
@@ -484,6 +486,60 @@ pub fn play_dying_effects(mob: u64, yaw: f32) -> RawMessage {
         ],
         DYING_EFFECTS_COMPONENT_ID,
     )
+}
+
+/// The part loss component (FACT, the schema).
+const PARTS_WIRE: u64 = 0x1B2;
+/// The model rig (FACT, the schema).
+const RIG_WIRE: u64 = 0x50;
+
+/// Parts of `mob` came off (Shadow Titans step PG2): `parts` by their index in its 0x1B2 list of
+/// `entries`, its rig holding `pieces` once they are off. As they come off `now`, per part
+/// `DetachPart {0: mob, 1: (string attach point, string sound), 4: 217}` in list order, on which
+/// its client throws the piece's debris and plays the sound (FACT `FUN_1407046d0`,
+/// `FUN_140262000`); then one update that sets each entry's f1 to its piece's model and erases
+/// the piece from 0x50 f1, with the map's count (FACT `FUN_1407043a0`; OBSERVED on the shadow
+/// knight, 75 of 75). A player who comes later gets the update alone (ours).
+///
+/// # Panics
+///
+/// Never: the components are the schema's.
+#[must_use]
+pub fn parts_lost(
+    mob: u64,
+    parts: &[(usize, trove_content::tables::PartEntry)],
+    (entries, pieces): (usize, usize),
+    now: bool,
+) -> Vec<RawMessage> {
+    const IN_SCHEMA: &str = "0x1B2 and 0x50 are the schema's";
+    let detach = |(_, part): &(usize, trove_content::tables::PartEntry)| {
+        let sides = [&part.attach, &part.sound].map(|text| Param::text(text.as_bytes()));
+        action_event(
+            mob,
+            net_event::DETACH_PART,
+            &sides,
+            net_event::PARTS_COMPONENT,
+        )
+    };
+    let mut frame: Vec<RawMessage> = parts.iter().filter(|_| now).map(detach).collect();
+    let mut list = Delta::new(PARTS_WIRE).expect(IN_SCHEMA);
+    let mut rig = Delta::new(RIG_WIRE).expect(IN_SCHEMA);
+    for (index, piece) in parts
+        .iter()
+        .filter_map(|(i, part)| Some((*i, part.piece.as_ref()?)))
+    {
+        let lost = Val::Obj(Obj::new().with(1, Val::Str(piece.model.clone())));
+        list.set_index(0, entries as u64, index as u64, lost)
+            .expect(IN_SCHEMA);
+        rig.remove_entry(1, piece.key).expect(IN_SCHEMA);
+    }
+    rig.map_count(1, pieces as u64).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    frame.push(entity_update(
+        mob,
+        &[run.push_delta(&list).push_delta(&rig).bytes()],
+    ));
+    frame
 }
 
 /// `PlayDyingEffects {0: player, 1: (uint 2, vec3f away, f32 1.0, f32 2.0), 4: 32}` of a dying

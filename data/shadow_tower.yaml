@@ -85,6 +85,7 @@ floors:
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_pinata, item/shadowkey_hard_loot_pinata, item/shadowkey_ultra_loot_pinata]
     souls: {item/crafting/titansoul: [1, 3, 5]}
+    speed: 2.7                   # its Q1, the owner's: floor 1's, since it bounces in place and its files give none
   - set: shadow_tower_boss_hydra
     titan: npc/shadowtitan/hydra
     pinnacle: {kit: shadowtower_drownedchamber, root: boss_01}  # INFERRED: boss_02 adds the direct-to-boss era's key mold
@@ -101,6 +102,8 @@ floors:
     loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
     souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
     speed: 2.8                   # her Q1, by the owner's rule; INFERRED from her feet's stride in her walk
+summons_leave: [npc/shadowtitan/pinatagod]   # the Titans whose live summons go at their deaths; the owner (Shadow Titans PG Q3; WIKI: its minions vanish)
+crowding: [npc/shadowtitan/pinatagod]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the others' fights stay as built
 # The owner (Q2): kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
 # which win over the teleporter rule. troved's !arrival marks one where an admin stands and prints its line; a block
 # list (`arrivals:`, then one `  - {kit: ..., piece: ..., cell: [x, y, z]}` line each) takes the place of the [].

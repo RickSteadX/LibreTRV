@@ -199,9 +199,9 @@ impl CreatureKeys {
                 .all(|effect| Readiness::of_chain(effect, prefabs).chain_ready())
     }
 
-    /// Reads, for each prefab of `prefabs` with text keys and an animation set
-    /// ([`super::Prefab::rig`]) and each state a 0x2BA of `prefabs` asks its graph for
-    /// ([`GRAPH_MODE`]), and for the `creatures`, its own, each state their brains' uses play
+    /// Reads, for each prefab of `prefabs` with text keys or among the `creatures` and with an
+    /// animation set ([`super::Prefab::rig`]) and each state a 0x2BA of `prefabs` asks its graph
+    /// for ([`GRAPH_MODE`]), and for the `creatures`, its own, each state their brains' uses play
     /// ([`Prefab::use_states`]) and [`MOVE_STATE`], what the state plays when an animation of it
     /// holds one of the keys (for its own, or its turning, pace, [`CHANNEL`], [`INTERRUPTIBLE`] or
     /// a bone it follows: where its chain's `Bone` spawns and held pulses stand, and its brain
@@ -220,7 +220,9 @@ impl CreatureKeys {
             })
             .collect();
         let (mut by, mut rest) = (BTreeMap::new(), BTreeMap::new());
-        for creature in prefabs.iter().filter(|prefab| !prefab.text_keys.is_empty()) {
+        let of_own = |prefab: &Prefab| creatures.iter().any(|path| prefab_key(path) == prefab.path);
+        let keyed = |prefab: &&Prefab| !prefab.text_keys.is_empty() || of_own(prefab);
+        for creature in prefabs.iter().filter(keyed) {
             let set = creature
                 .rig
                 .as_ref()
@@ -232,9 +234,7 @@ impl CreatureKeys {
             let Ok(sources) = gsf::sources(&file) else {
                 continue;
             };
-            let own = creatures
-                .iter()
-                .any(|path| prefab_key(path) == creature.path);
+            let own = of_own(creature);
             let used = creature.brain_abilities().into_iter().filter(|_| own);
             let used: Vec<&Prefab> = used.filter_map(|ability| prefabs.get(ability)).collect();
             let uses: BTreeSet<&str> = used.iter().copied().flat_map(Prefab::use_states).collect();

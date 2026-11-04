@@ -6,8 +6,9 @@
 //! UNKNOWN `Movement Rate`). After its think, what they reached fires: a 0x122 key applies its
 //! effect to the mob, cast by it (FACT `FUN_1405f38c0`), when the engine runs its chain whole;
 //! `rotate_off` and `rotate_on` set and clear [`super::ROTATE_OFF`] of its turn word, which holds
-//! its yaw (FACT `FUN_14077ae10`); `movespeed_N` sets its walking to N % (INFERRED). The use's
-//! state's end, or the next use's begin, frees both (ours). A `Bone` spawn it holds stands at the
+//! its yaw (FACT `FUN_14077ae10`); `movespeed_N` sets its walking to N % (INFERRED), at 0 standing
+//! it facing its target where it may turn (ours, step PG1). The use's state's end, or the next
+//! use's begin, frees both (ours). A `Bone` spawn it holds stands at the
 //! bone in the use's state while that plays, else in its walk (FACT `FUN_1405fa2f0`: the playing
 //! pose), times its 0x2E f4, facing the bone's heading (FACT `FUN_14086c100`); elsewhere at the
 //! holder, as at a bone the skeleton lacks.
@@ -23,7 +24,10 @@
 //! `FUN_14063bb00`, `FUN_14063bba0`; [`trove_content::tables::TimedUse::held`]). The effect is
 //! put on once while held (ours).
 //!
-//! Step S3b: a 0x10E's use plays its state's first animation once, as a 0x6C's does.
+//! Step S3b: a 0x10E's use plays its state's first animation once, as a 0x6C's does; step PG1: a
+//! 0x184's too, its keys on past its release to the animation's end (C8); step PG5: a Titan's
+//! summon's 0xBA's too, past its `interruptible`, so that the pinfae's charge-up walks at its
+//! `movespeed_50` (a Titan's own waits, ours).
 //!
 //! Step WP2b: standing, neither using nor walking, a mob whose set's [`IDLE_STATE`] was read (a
 //! Titan's) plays it, looping from the tick it stood, its keys unfired (ours; its client may show
@@ -93,8 +97,9 @@ impl Playing {
         }
     }
 
-    /// What a use of `used` in `slot` plays from `now` (module docs).
-    fn of_use(used: &Prefab, slot: usize, now: Instant, keyed: bool) -> Option<Self> {
+    /// What a use of `used` in `slot` plays from `now` (module docs), a 0xBA's only where it
+    /// `shoots`.
+    fn of_use(used: &Prefab, slot: usize, now: Instant, keyed: bool, shoots: bool) -> Option<Self> {
         let playing = match (&used.timed, &used.swing) {
             (Some(timed), _) => Self {
                 lasts: Some(timed.lasts() as f32),
@@ -103,7 +108,13 @@ impl Playing {
                 ..Self::new(&timed.begin, now)
             },
             (None, Some(swing)) => Self::new(&swing.state, now),
-            (None, None) => Self::new(&used.self_cast.as_ref()?.state, now),
+            (None, None) => match (&used.channel, &used.self_cast, &used.shooter) {
+                (Some(channel), _, _) => Self::new(&channel.state, now),
+                (None, Some(cast), _) => Self::new(&cast.state, now),
+                (None, None, shooter) => {
+                    Self::new(&shooter.as_ref().filter(|_| shoots)?.state, now)
+                }
+            },
         };
         Some(Self { keyed, ..playing })
     }
@@ -157,7 +168,10 @@ impl Mind {
         let open = self.played.using.as_ref().and_then(|on| on.channel);
         self.played.closing.extend(open);
         let used = self.uses.ability(slot).and_then(|path| prefabs.get(path));
-        self.played.using = used.and_then(|used| Playing::of_use(used, slot, now, keyed));
+        // A Titan's own 0xBA plays nothing yet (ours): the Daughter's charged shot and fling
+        // stand and slow her by their keys (FACT), which her fight does not take yet.
+        let shoots = self.summoned;
+        self.played.using = used.and_then(|used| Playing::of_use(used, slot, now, keyed, shoots));
     }
 }
 
@@ -174,7 +188,9 @@ impl Sim {
                 continue;
             };
             let prefab = content.prefabs.get(creature);
-            let (played, [vx, _, vz]) = (&mut mind.played, mind.ai.velocity());
+            // It walks by its own course: a crowd's push alone leaves it standing, as its
+            // clients are told (ours, Shadow Titans step PG6).
+            let (played, [vx, _, vz]) = (&mut mind.played, mind.ai.own());
             for slot in played.closing.drain(..) {
                 channels.push((id, slot, Channel::Close));
             }

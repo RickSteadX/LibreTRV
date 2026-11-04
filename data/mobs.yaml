@@ -102,3 +102,9 @@ roster:
   # Their minions, born of a zone spawn (0x11A f1 2) as mobs: WIKI names, FACT prefabs.
   - {name: spikebot, prefab: npc/shadowtitan/spikewalker_minion_spikebot}
   - {name: prophet_eye, prefab: npc/shadowtitan/prophet_minion_eye, attack_state: throwattack}  # FACT: throwerBasic's state 2 (FUN_14074f380); OBSERVED for throwers
+  - {name: primordial_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinman_basic}
+  - {name: autumn_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinman_halloween}
+  - {name: spring_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinman_spring}
+  - {name: summer_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinman_summer}
+  - {name: shadow_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinfae_shadow, attack_state: shootattack}  # FACT: shooterBasic's state 2 (FUN_14074f1a0); OBSERVED for shooters
+  - {name: winter_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinfae_winter, attack_state: shootattack}  # FACT: shooterBasic's state 2 (FUN_14074f1a0); OBSERVED for shooters

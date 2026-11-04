@@ -11,12 +11,18 @@
 //! `FUN_1407428b0`); its brain times its end. A mob's 0xBA ends at its shooting animation's
 //! `interruptible`, its f11 mods on its sheet under its ability from its begin to its end, or to
 //! the begin of a use that replaces it (FACT `FUN_14078ecd0`, `FUN_14078dfb0`; Shadow Titans step
-//! WP6b).
+//! WP6b). A mob's 0x184 ticks from its start and each f7 after while it runs, each tick its shape
+//! at its bone posed then, turned by the bone, hitting the players in it, up to f25, and wearing
+//! its blocks; it ends at its release, its f14 mods on its sheet as a 0xBA's (FACT
+//! `FUN_1406d9120`, `FUN_1406d84c0`; [`trove_content::tables::ChannelUse`], Shadow Titans step
+//! PG1). A tick due at or past its release does not run (ours). A mob's 0x6C's f19 slow is on its
+//! sheet from its begin to its end, as a 0xBA's mods (Shadow Titans step PG3, as a walker's
+//! `swing_slow`).
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use trove_content::tables::{DamageParameters, Modifier, Prefab, SwingPath};
+use trove_content::tables::{ChannelUse, DamageParameters, MeleeVolume, Modifier, SwingPath};
 
 use super::{Target, root_of};
 use crate::attack::{self, AttackReach};
@@ -175,6 +181,7 @@ impl Sim {
         let second = ability.and_then(|ability| content.swings.second(&creature, &ability.path));
         let shots = ability.and_then(|ability| content.shots.get(&creature, &ability.path));
         let (mut struck, mut worn, mut fired) = (swing.struck, swing.worn, swing.fired);
+        let channel = ability.and_then(|ability| ability.channel.as_ref());
         let cast = ability.and_then(|ability| ability.self_cast.as_ref());
         if let Some(cast) = cast.filter(|_| fired == 0 && self.ents.brain.contains_key(&id)) {
             fired = 1;
@@ -184,7 +191,12 @@ impl Sim {
                 events.extend(self.run_spawns(blocks, applied.spawns, now));
             }
         }
-        if let (Some(ability), Some(path), Some(moment)) = (
+        if let (Some(ability), Some(channel), Some(path)) = (ability, channel, path)
+            && let Some((_, _, hit)) = ability.hits.first()
+        {
+            let ticks = (channel, path, hit);
+            events.extend(self.channel_ticks(blocks, id, ticks, (&mut fired, elapsed), now));
+        } else if let (Some(ability), Some(path), Some(moment)) = (
             ability,
             path,
             path.and_then(|path| hit_time(path, swing.reached, elapsed)),
@@ -195,7 +207,9 @@ impl Sim {
                 struck.clear();
                 worn.clear();
             }
-            let reach = self.swing_reach(id, ability, [Some(path), second], moment);
+            let volume = ability.melee.as_ref();
+            let reach =
+                volume.map(|volume| self.swing_reach(id, volume, [Some(path), second], moment));
             let targets = reach
                 .as_ref()
                 .map_or_else(Vec::new, |reach| self.swung_at(id, reach, &struck, now));
@@ -212,17 +226,24 @@ impl Sim {
             }
         }
         let lasts = path
-            .map(|path| match path.interruptible() {
-                Some(end) if released => end,
+            .map(|path| match (channel, path.interruptible()) {
+                (Some(channel), _) => channel.release(path),
+                (None, Some(end)) if released => end,
                 _ => path.duration,
             })
             .or(shots
                 .map(|shots| (shots.interruptible.filter(|_| released)).unwrap_or(shots.duration)));
         let ends = !lasts.is_some_and(|duration| elapsed < duration);
         let shooter = ability.and_then(|ability| ability.shooter.as_ref());
-        if let Some(mods) = shooter.map(|shooter| &shooter.cast_modifiers[..])
+        let swung = ability.and_then(|ability| ability.swing.as_ref());
+        let mods = [
+            shooter.map(|shooter| &shooter.cast_modifiers[..]),
+            channel.map(|channel| &channel.mods[..]),
+            swung.map(|swing| &swing.mods[..]),
+        ];
+        let mods = mods.into_iter().flatten().find(|mods| !mods.is_empty());
+        if let Some(mods) = mods
             && released
-            && !mods.is_empty()
         {
             events.extend(self.casting(id, item, (!ends).then_some(mods)));
         }
@@ -243,8 +264,8 @@ impl Sim {
         events
     }
 
-    /// The mob `id`'s shooter's mods `on` its sheet under its ability `item`, `None` off (module
-    /// docs), told once.
+    /// The mob `id`'s shooter's, channel's or swing's mods `on` its sheet under its ability `item`,
+    /// `None` off (module docs), told once.
     fn casting(&mut self, id: EntityId, item: EntityId, on: Option<&[Modifier]>) -> Vec<Outgoing> {
         let mind = self.ents.brain.get(&id);
         if mind.is_none_or(|mind| mind.sheet.effect_keys(item).is_empty() == on.is_none()) {
@@ -265,16 +286,43 @@ impl Sim {
         }
     }
 
-    /// What `moment` seconds into the `paths` of `ability`, its bone's and its second bone's, the
+    /// The ticks of the creature `id`'s channel, its `path` and its `hit`, due `elapsed` seconds
+    /// into its use, `ticked` of them run before (module docs): what their hits and wear tell.
+    fn channel_ticks(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        (channel, path, hit): (&ChannelUse, &SwingPath, &DamageParameters),
+        (ticked, elapsed): (&mut usize, f32),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        let (Some(start), Some(volume)) = (channel.start(path), channel.volume.as_ref()) else {
+            return events;
+        };
+        let release = channel.release(path);
+        #[allow(clippy::cast_precision_loss)]
+        let due = |n: usize| start + channel.period * n as f32;
+        while channel.period > 0.0 && due(*ticked) <= elapsed && due(*ticked) < release {
+            let reach = self.swing_reach(id, volume, [Some(path), None], due(*ticked));
+            *ticked += 1;
+            let mut targets = self.swung_at(id, &reach, &[], now);
+            targets.truncate(channel.most);
+            events.extend(self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0));
+            events.extend(self.swung_blocks(blocks, id, &reach, hit, &mut Vec::new(), now));
+        }
+        events
+    }
+
+    /// What `moment` seconds into the `paths` of `volume`, its bone's and its second bone's, the
     /// creature `id` reaches (module docs).
     fn swing_reach(
         &self,
         id: EntityId,
-        ability: &Prefab,
+        volume: &MeleeVolume,
         paths: [Option<&SwingPath>; 2],
         moment: f32,
-    ) -> Option<MeleeReach> {
-        let volume = ability.melee.as_ref()?;
+    ) -> MeleeReach {
         let scale = self.scale_of(id);
         let anchors = paths.into_iter().flatten().filter_map(|path| {
             let pose = path.at(moment)?;
@@ -283,7 +331,7 @@ impl Sim {
                 turn: pose.orientation,
             })
         });
-        Some(MeleeReach::of(volume).with_sweep(Sweep::new(anchors).map(Arc::new)))
+        MeleeReach::of(volume).with_sweep(Sweep::new(anchors).map(Arc::new))
     }
 
     /// The blocks of `reach` not yet `worn` that the creature `id`'s `hit` wears (module docs).

@@ -61,7 +61,8 @@
 //! counted apart. A `Bone` place's launch throws its spawns at f0 times a factor, turned by the
 //! bone's world turn, or with its f2 by the heading alone, then by a yaw about the up axis, each
 //! drawn anew (FACT `FUN_14086d570`), and a zone spawn's mob is born where its place stands, out of
-//! the blocks, falling at that velocity as a walker is thrown (Shadow Titans step WP4).
+//! the blocks, falling at that velocity as a walker is thrown (Shadow Titans step WP4). A Titan's
+//! zone spawns' mobs count apart, within the world's `titan_summons` (PG6).
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
@@ -1572,7 +1573,17 @@ impl Sim {
         now: Instant,
     ) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
-        let full = self.ents.brain.len() >= content.data.tuning().world.max_mobs;
+        // A Titan's summons count apart from the world's other mobs (the owner's PG Q2).
+        let titans = &crate::tower::TowerData::builtin().floors;
+        let cast = self.ents.spawned.get(&caster);
+        let summoned = cast.is_some_and(|cast| titans.iter().any(|f| f.titan == cast.prefab));
+        let world = content.data.tuning().world;
+        let most = if summoned {
+            world.titan_summons
+        } else {
+            world.max_mobs
+        };
+        let full = self.mobs_held(summoned) >= most;
         let Some(kind) = content.data.by_prefab(prefab).filter(|_| !full) else {
             debug!(
                 prefab,
@@ -1585,6 +1596,10 @@ impl Sim {
         let mut seed = content.mob_seed(kind, level, MobRank::Normal).zoned(plan);
         seed.tags.extend(spawn.tags.iter().cloned());
         seed.owner = spawn.flags[0].then_some(caster);
+        // A crowding Titan's summons crowd too (Shadow Titans step PG6).
+        let crowding = &crate::tower::TowerData::builtin().crowding;
+        let crowds = cast.is_some_and(|cast| crowding.contains(&cast.prefab));
+        seed.crowds = crowds && seed.prefab.as_ref().is_some_and(|prefab| prefab.crowds);
         #[allow(clippy::cast_possible_truncation)]
         let home = at.map(|axis| axis.floor() as i32);
         let view = self.born(blocks, &seed, at, home, yaw, now);
@@ -1600,6 +1615,7 @@ impl Sim {
             mind.ai.throw(view.position, velocity);
             mind.remove_at = life.into_iter().chain(spawn.lasts.and_then(after)).min();
             mind.unhurt_until = after(spawn.invincible);
+            mind.summoned = summoned;
         }
         self.zone_born.push(view.entity);
         self.birth_told(blocks, &view, (&spawn.field_14, caster), now)

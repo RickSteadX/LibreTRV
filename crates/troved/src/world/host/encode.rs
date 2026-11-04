@@ -373,6 +373,7 @@ impl WorldHost {
     /// | `MobPosition` | the transform with position, velocity and facing ([`protocol::mob_position`]) | world, lossy | OBSERVED |
     /// | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick, at most its speed | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets); ours the cap |
     /// | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
+    /// | `MobPushed` | `SetVelocity` alone ([`protocol::set_velocity`]): a crowd's push that changed while the mob moves on | world, lossy: a newer one replaces it while it waits, and the mob's `MobPosition` tells its velocity again within a transform period | the form OBSERVED (as `MobVelocity`); lossy ours (Shadow Titans step PG6) |
     /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics INFERRED |
     /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's; a walker's use's too | world, reliable | OBSERVED (each of the firefly's shots in S1; 69 chickens' uses, the new capture) |
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
@@ -381,6 +382,7 @@ impl WorldHost {
     /// | `MinionCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes) |
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
+    /// | `MobPartsLost` | per part `DetachPart` as it comes off, then the update of its 0x1B2 f1s and 0x50 pieces, in one frame ([`protocol::parts_lost`]) | world, reliable | FACT the content; OBSERVED the form (the shadow knight, 75 of 75); a later player's update alone ours |
     /// | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
     /// | `WorldHealthMobs` | `WORLD_ENTITY_UPDATE` of the service entity that holds 0x2CE with its whole body, f0 the ids ([`WorldHost::world_health`]); nothing without it | world, reliable | FACT the list (`FUN_1407c99a0`); INFERRED the form, `dungeon_marks`' |
     /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone), `CancelFishing` and a push's `AddExternalVelocityLocal` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours; the push's velocity a player at rest's (Shadow Titans step K; ours: troved keeps no player velocity) |
@@ -653,6 +655,10 @@ impl WorldHost {
             WorldEvent::MobVelocity { mob, velocity } => {
                 one(protocol::set_velocity(mob.0, *velocity), world)
             }
+            WorldEvent::MobPushed { mob, velocity } => one(
+                protocol::set_velocity(mob.0, *velocity),
+                Via::World(Delivery::Lossy),
+            ),
             // The count is the sheet's size as the event carries it, its effects' entries counted
             // (trove_world::mobs::sheet), never the sheet's as it stands now.
             WorldEvent::MobPace {
@@ -731,6 +737,16 @@ impl WorldHost {
             WorldEvent::MobRemoved { mob, position } => {
                 one(protocol::object_despawn(mob.0, *position), world)
             }
+            WorldEvent::MobPartsLost {
+                mob,
+                parts,
+                entries,
+                pieces,
+                now,
+            } => vec![(
+                protocol::parts_lost(mob.0, parts, (*entries, *pieces), *now),
+                world,
+            )],
             WorldEvent::WorldHealthMobs { mobs } => self
                 .world_health(mobs)
                 .map(|message| one(message, world))

@@ -119,6 +119,8 @@ pub struct Ai {
     pub aggro_radius: f32,
     #[serde(rename = "give_up_ms", deserialize_with = "millis")]
     pub give_up: Duration,
+    #[serde(rename = "return_held_ms", deserialize_with = "millis")]
+    pub return_held: Duration,
     pub leash_radius: f32,
     pub close_in: f32,
     #[serde(rename = "attack_period_ms", deserialize_with = "millis")]
@@ -140,6 +142,7 @@ pub struct Ai {
     pub birth_drop: f32,
     #[serde(rename = "boss_recovery_ms", deserialize_with = "millis")]
     pub boss_recovery: Duration,
+    pub crowd_step: f32,
     /// A mob's MovementSpeed: stat 8 of mobs.yaml's birth stats.
     #[serde(skip)]
     pub speed: f32,
@@ -177,6 +180,7 @@ pub struct AdminSpawn {
 #[serde(deny_unknown_fields)]
 pub struct WorldMobs {
     pub max_mobs: usize,
+    pub titan_summons: usize,
 }
 
 /// The columns' residents (tuning.yaml's `spawner`).

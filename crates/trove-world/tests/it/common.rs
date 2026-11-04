@@ -387,6 +387,18 @@ pub fn tuning() -> &'static trove_world::data::Tuning {
     trove_world::data::Data::builtin().tuning()
 }
 
+/// The content of `install` with crowding off for the zone spawns' mobs of `prefab`, so that a
+/// test watches each one alone (Shadow Titans step PG6).
+pub fn uncrowded(install: &trove_content::Install, prefab: &str) -> Arc<WorldContent> {
+    let mut content = WorldContent::from_install(install, "en").unwrap();
+    let kind = content.data.by_prefab(prefab).unwrap();
+    let kind = content.mob_kinds.get_mut(&kind).unwrap();
+    let mut prefab = (*kind.prefab).clone();
+    prefab.crowds = false;
+    kind.prefab = Arc::new(prefab);
+    Arc::new(content)
+}
+
 /// A mob of `kind` born with `health`, of the built-in data.
 pub fn mob(kind: &str, health: f64) -> trove_world::MobSeed {
     trove_world::MobSeed::new(kind, trove_world::data::Data::builtin(), health)

@@ -1960,7 +1960,8 @@ impl Instance {
     /// Brings `count` mobs of `seed` into being beside the player of `session`: at most one per
     /// offset of tuning.yaml's `admin_spawn`, each on its block centre ([`mob_place`]) facing the
     /// player, with an entity id and the next one for its ability, and shown to every player
-    /// present. Refused, drawing no id, when the world would keep more than its `world.max_mobs`.
+    /// present. Refused, drawing no id, when the world would keep more than its `world.max_mobs`,
+    /// a Titan's summons not counted (`Sim::mobs_held`).
     pub(crate) fn spawn_mobs(
         &mut self,
         session: SessionId,
@@ -1974,7 +1975,7 @@ impl Instance {
             .get(&session)
             .map(|player| player.position)
             .ok_or(WorldError::UnknownSession(session))?;
-        let held = self.mob_count();
+        let held = self.sim.mobs_held(false);
         let data = Arc::clone(&self.content.data);
         let offsets = &data.tuning().admin_spawn.offsets;
         let count = count.min(offsets.len());
@@ -2005,6 +2006,13 @@ impl Instance {
 }
 
 impl Sim {
+    /// How many mobs it keeps of a Titan's summons (`summoned`), against tuning.yaml's
+    /// `world.titan_summons`, or of the others, against its `max_mobs` (the owner's PG Q2).
+    pub(crate) fn mobs_held(&self, summoned: bool) -> usize {
+        let minds = self.ents.brain.values();
+        minds.filter(|mind| mind.summoned == summoned).count()
+    }
+
     /// A mob of `seed` born at `position` on its home block `home`, facing `yaw`: set on the ground
     /// under its spot, out of any block it would stand in, with an entity id, the next one for the
     /// ability in its slot 0, as the official server numbered them, then one for each of its other
@@ -2256,7 +2264,7 @@ impl Instance {
             ));
         }
         let max = self.content.data.tuning().world.max_mobs;
-        wanted.truncate(max.saturating_sub(self.mob_count()));
+        wanted.truncate(max.saturating_sub(self.sim.mobs_held(false)));
         let (mut boss, mut elites) = (None, Vec::new());
         let mut mobs = Vec::new();
         let mut born = Vec::new();
@@ -2517,7 +2525,8 @@ impl Instance {
         }
         let mut born = Vec::new();
         for (origin, index) in waking {
-            if self.spawner.awake.len() >= tuning.awake_cap || self.mob_count() >= max_mobs {
+            if self.spawner.awake.len() >= tuning.awake_cap || self.sim.mobs_held(false) >= max_mobs
+            {
                 break;
             }
             let Some((resident, _)) = self
@@ -2842,7 +2851,7 @@ impl Instance {
     /// `now`, in spawn order: its birth and its activation, the effects it holds with their
     /// entries ([`crate::effects`]), then where it is and how it moves when that is no longer
     /// where and how it was born, its AI state when it is not idle, a stunned mob's AI flags, a
-    /// fighting shooter's slows, and its health when it is hurt.
+    /// fighting shooter's slows, its health when it is hurt and the parts it lost.
     pub(crate) fn show_mobs(&self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         let ents = &self.sim.ents;
@@ -2903,6 +2912,9 @@ impl Instance {
                     mob: entity,
                     health: vitals.now(),
                 });
+            }
+            if let Some(lost) = mind.parts.as_ref().and_then(|parts| parts.shown(entity)) {
+                show(lost);
             }
         }
         events.extend(self.show_props(session));
@@ -2976,8 +2988,9 @@ impl Instance {
     /// rolls of `dice` for a critical and a double hit; in a PvP world the other players it
     /// reaches and `sees` are hurt after them, each with its rolls; last the dungeons' chests it
     /// reaches lose a hit each, rolling nothing, and its Cursed Skulls start, a shot's only when it
-    /// met neither. A shot whose origin lies farther than [`SHOT_ORIGIN_SLACK`] from the attacker
-    /// hits nothing and rolls nothing.
+    /// met neither; then the parts its hits took off, in its own frame as a bullet's go in its tick
+    /// (crate::mobs, step PG2). A shot whose origin lies farther than [`SHOT_ORIGIN_SLACK`] from
+    /// the attacker hits nothing and rolls nothing.
     pub(crate) fn strike(
         &mut self,
         session: SessionId,
@@ -3123,6 +3136,7 @@ impl Instance {
             }
         }
         events.extend(self.skulls_struck(now));
+        events.extend(self.sim.shed_parts());
         Ok(StrikeOutcome {
             hits: hit.len() + victims.len(),
             events,
@@ -3193,6 +3207,8 @@ impl Instance {
         events.extend(sim.follow_allies(&blocks, now));
         // docs/abilities-plan.md step 3: after the hits, so that a death ends its interaction.
         events.extend(self.tick_abilities(now));
+        // After the tick's hits, the parts they took off (crate::mobs, step PG2).
+        events.extend(self.sim.shed_parts());
         // The mobs zone spawns bore activate as a dungeon's do.
         let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
         let born = std::mem::take(&mut self.sim.zone_born).into_iter();
@@ -3369,7 +3385,14 @@ impl Sim {
         let mut hits = Vec::new();
         let mut shots = Vec::new();
         let surround = self.content.data.tuning().ai.surround_radius;
+        // Where the live mobs stand, which crowds those it pushes (crate::mobs::crowding).
+        let live: Vec<(EntityId, [f32; 3])> = (self.ents.brain.iter())
+            .filter(|(_, mind)| !mind.ai.dead())
+            .map(|(&id, mind)| (id, mind.ai.position(now)))
+            .collect();
         for (&entity, mind) in &mut self.ents.brain {
+            let others = live.iter().filter(|(id, _)| *id != entity);
+            mind.ai.crowd(now, others.map(|&(_, at)| at));
             let place = mind.ai.target().and_then(|target| {
                 let together = chasers.get(&target)?;
                 let index = together.iter().position(|&other| other == entity)?;
@@ -3426,6 +3449,10 @@ impl Sim {
                         size: 0,
                     },
                     Act::Velocity { velocity } => WorldEvent::MobVelocity {
+                        mob: entity,
+                        velocity,
+                    },
+                    Act::Push { velocity } => WorldEvent::MobPushed {
                         mob: entity,
                         velocity,
                     },

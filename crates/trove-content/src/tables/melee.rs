@@ -146,6 +146,8 @@ pub struct BrainSwing {
     /// Field 19: the factor on the swinger's MovementSpeed while it plays (FACT, as a player's
     /// [`super::Melee::cast_modifiers`]; OBSERVED, on at the use, off 1.3 s on, 69 chickens' uses).
     pub slow: Option<f32>,
+    /// That modifier itself, which a mob's sheet takes (Shadow Titans step PG3).
+    pub mods: Vec<Modifier>,
     /// Field 23: its cooldown in seconds, 0 for none (OBSERVED, a phoenix's next use 3.52 s or more
     /// after the last, its `CooldownComplete` at 3.52 s, 5 of 5).
     pub cooldown: f64,
@@ -175,6 +177,7 @@ pub(super) fn swing_of(entity: &binfab::Entity<&[u8]>) -> Option<BrainSwing> {
     Some(BrainSwing {
         state: section.str(MELEE_STATE_FIELD).unwrap_or("").to_owned(),
         slow,
+        mods: if other { Vec::new() } else { modifiers },
         cooldown: section.get(23).and_then(Value::as_f64).unwrap_or(0.0),
         unread: other,
         second: (section.str(20))

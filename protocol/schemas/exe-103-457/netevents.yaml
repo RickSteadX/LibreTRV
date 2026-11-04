@@ -450,8 +450,16 @@ DemoteMember:
     - [int64, int64, int]
 
 DetachPart:
+  component: 217
+  params_handled:
+    - [string, string]
   params_sent:
-    - [string]
+    - [string, string]
+  notes: >-
+    0x1B2 (index 217) handles it: its slot 21 FUN_1407046d0 reads two strings, the attach point and a sound,
+    and its sender FUN_1407043a0 writes them through the component (FACT, read by hand where the seed has one
+    string and no handler); OBSERVED two strings with field 4 = 217 in 75 of 75 (npc/shadow_knight, counts
+    only).
 
 DisableAllLighting:
   component: 438

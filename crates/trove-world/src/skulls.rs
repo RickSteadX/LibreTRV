@@ -407,7 +407,7 @@ impl Instance {
             .tuning()
             .world
             .max_mobs
-            .saturating_sub(self.mob_count());
+            .saturating_sub(self.sim.mobs_held(false));
         let places = self.wave_places(at, room.skulls.reach, wave.mobs.len());
         let mut born = Vec::new();
         for (mob, cell) in wave.mobs.iter().zip(places).take(room_left) {

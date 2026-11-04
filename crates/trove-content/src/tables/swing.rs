@@ -111,8 +111,14 @@ impl SwingPath {
     /// The time of its first `interruptible` event, where a mob's use ends (FACT `FUN_14076f890`).
     #[must_use]
     pub fn interruptible(&self) -> Option<f32> {
+        self.event("interruptible")
+    }
+
+    /// The time of its first `text` event.
+    #[must_use]
+    pub fn event(&self, text: &str) -> Option<f32> {
         let mut events = self.events.iter();
-        events.find(|(_, e)| e == "interruptible").map(|(t, _)| *t)
+        events.find(|(_, e)| e == text).map(|(t, _)| *t)
     }
 
     /// The bone's place and turn at `t` ([`SwingPath::sample_at`]).
@@ -365,7 +371,8 @@ impl Swings {
 /// The swing of each walking creature's brain ability, by (creature, ability) ([`super::prefab_key`]
 /// of each): the first animation of the ability's state in the creature's set, and its bone's path
 /// (module docs), the feet's where its skeleton lacks the bone, as a chicken's `AP_damage` (FACT, the
-/// install), and its second bone's ([`super::BrainSwing::second`]).
+/// install), and its second bone's ([`super::BrainSwing::second`]); a channel's
+/// ([`super::ChannelUse`]) as a swing, its state's and its bone's (Shadow Titans step PG1).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureSwings {
     by: BTreeMap<(String, String), SwingPath>,
@@ -410,11 +417,19 @@ impl CreatureSwings {
             let Some((skeleton, set)) = &creature.rig else {
                 continue;
             };
-            let swings: Vec<(&String, &super::BrainSwing)> = creature
+            // Each use's state, its shape's bone and second bone: a swing's, else a channel's.
+            let swings: Vec<_> = creature
                 .sequences
                 .iter()
                 .flat_map(|sequence| &sequence.abilities)
-                .filter_map(|ability| Some((ability, prefabs.get(ability)?.swing.as_ref()?)))
+                .filter_map(|ability| {
+                    let used = prefabs.get(ability)?;
+                    let swing = (used.swing.as_ref())
+                        .map(|swing| (&swing.state, used.melee.as_ref(), swing.second.as_deref()));
+                    let channel = (used.channel.as_ref())
+                        .map(|channel| (&channel.state, channel.volume.as_ref(), None));
+                    Some((ability, swing.or(channel)?))
+                })
                 .collect();
             if swings.is_empty() {
                 continue;
@@ -422,12 +437,10 @@ impl CreatureSwings {
             let Ok(rig) = class_rig(install, skeleton, set) else {
                 continue;
             };
-            for (ability, swing_of) in swings {
-                let bone = prefabs
-                    .get(ability)
-                    .and_then(|prefab| prefab.melee.as_ref()?.bone.clone())
-                    .unwrap_or_default();
-                let files = granny::gsf::state_files(&rig.sources, &swing_of.state);
+            for (ability, (state, volume, second)) in swings {
+                let bone = volume.and_then(|volume| volume.bone.clone());
+                let bone = bone.unwrap_or_default();
+                let files = granny::gsf::state_files(&rig.sources, state);
                 let Some((variant, file)) = files.into_iter().next() else {
                     continue;
                 };
@@ -437,7 +450,7 @@ impl CreatureSwings {
                 };
                 let path = SwingPath {
                     ability: prefab_key(ability),
-                    state: swing_of.state.clone(),
+                    state: state.clone(),
                     variant,
                     animation: file,
                     bone,
@@ -451,7 +464,7 @@ impl CreatureSwings {
                     samples,
                 };
                 let key = (creature.path.clone(), prefab_key(ability));
-                let second = swing_of.second.as_deref().and_then(|bone| {
+                let second = second.and_then(|bone| {
                     let (_, samples, _) =
                         swing(install, &rig.skeleton, &path.animation, bone).ok()?;
                     let bone = bone.to_owned();

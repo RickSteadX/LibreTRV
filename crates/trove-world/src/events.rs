@@ -35,15 +35,16 @@
 //! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob, then what its own effects did at its birth and [`WorldEvent::MobHealth`] where its health is not its spawn's | every player present, the spawner included |
 //! | a `WorldHealth` mob born or removed: after the births of a spawn, the removals of a despawn, and last at the tick | [`WorldEvent::WorldHealthMobs`] | every player present |
 //! | mobs activated ([`crate::Registry::activate_mobs`]) | [`WorldEvent::MobActivated`] per mob | the players told of their births who are still present |
-//! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`], a fighting shooter's [`WorldEvent::MobPace`] and [`WorldEvent::MobCast`], and [`WorldEvent::MobHealth`] where it moved, is not idle, has its slows on or its health is not its spawn's; last [`WorldEvent::WorldHealthMobs`] when it lists any | that player |
+//! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`], a fighting shooter's [`WorldEvent::MobPace`] and [`WorldEvent::MobCast`], [`WorldEvent::MobHealth`] and [`WorldEvent::MobPartsLost`] where it moved, is not idle, has its slows on, its health is not its spawn's or it lost parts; last [`WorldEvent::WorldHealthMobs`] when it lists any | that player |
 //! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::AbilityEntityGone`] per entity they cast, then [`WorldEvent::MobRemoved`] per mob | the players told of the entity's birth who are still present; every player present |
-//! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit | every player present, the attacker included |
-//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) in mob order, then per bullet they shoot [`WorldEvent::BulletFired`] and what its first sweep tells (the row "a shot fired"), [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
+//! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit, last [`WorldEvent::MobPartsLost`] per mob its hits took parts off | every player present, the attacker included |
+//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobPushed`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) in mob order, then per bullet they shoot [`WorldEvent::BulletFired`] and what its first sweep tells (the row "a shot fired"), [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
 //! | the tick: ability entities, after the mobs and before health and wear ([`crate::ability_entities`]) | the births of the spawns the damage over time's hits asked for, then each entity's part in id order, an entity born at this tick doing nothing until the next (the rows on ability entities below) | as below |
 //! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
 //! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
 //! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose tuning.yaml's `combat.respawn_delay_ms` ran out | that player |
 //! | the tick, last: the players' interactions ([`crate::abilities`]), player by player | the queue's and the cooldowns' events, as the rows on ability input below say | as below |
+//! | the tick, after the interactions: the parts the tick's hits took off a mob, a birth's below their shares or a death's (crate::mobs) | [`WorldEvent::MobPartsLost`] per mob | every player present |
 //! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`], then its worn items' effects ([`crate::Registry::wear`], the rows on effects) | every player present, the respawned one included |
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::PlotShown`] per plot, then [`WorldEvent::ObjectPlaced`] per placed object, in the columns it holds | that player |
 //! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::PlotShown`] and [`WorldEvent::ObjectPlaced`] per plot and placed object in those columns | that player |
@@ -490,6 +491,15 @@ pub enum WorldEvent {
         /// Its velocity now, in blocks per second.
         velocity: [f32; 3],
     },
+    /// The push of a mob's crowd changed its velocity while it moves on (crate::mobs, Shadow
+    /// Titans step PG6). A client that misses it is put right by the mob's next
+    /// [`WorldEvent::MobPosition`].
+    MobPushed {
+        /// The mob.
+        mob: EntityId,
+        /// Its velocity now, in blocks per second.
+        velocity: [f32; 3],
+    },
     /// A mob's bullet stops within the next tick, where it hits a player or meets a block: it
     /// flies there at `velocity`, its way, and is gone at the next tick
     /// ([`WorldEvent::AbilityEntityGone`]).
@@ -562,6 +572,22 @@ pub enum WorldEvent {
         mob: EntityId,
         /// Its health.
         health: f64,
+    },
+    /// Parts of a mob came off (crate::mobs, step PG2): after the tick's hits or a strike's that
+    /// took its health below their shares, at its first tick below them or after its death; or, for
+    /// a player who comes later, all it lost.
+    MobPartsLost {
+        /// The mob.
+        mob: EntityId,
+        /// The parts, by their index in its 0x1B2 list, in its order.
+        parts: Vec<(usize, trove_content::tables::PartEntry)>,
+        /// How many entries the list holds.
+        entries: usize,
+        /// How many pieces its rig holds once they are off.
+        pieces: usize,
+        /// Whether they came off now, so that each client throws their debris: not for a player
+        /// who comes later.
+        now: bool,
     },
     /// A player's hit on a mob, or a minion's own death ([`crate::ability_entities`]).
     MobHit {

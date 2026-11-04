@@ -203,6 +203,11 @@ pub struct TowerData {
     pub fragments: Fragments,
     pub molds: Molds,
     pub floors: Vec<Floor>,
+    /// The Titans whose live summons leave at their deaths (`Sim::mob_dies`).
+    pub summons_leave: Vec<String>,
+    /// The Titans that crowd, with their zone spawns' mobs, where their 0x56 f16 says so
+    /// ([`crate::mobs::crowding`]).
+    pub crowding: Vec<String>,
     /// Kits' arrivals, which win over the rule ([`crate::pads::RoomRun::arrival`]).
     pub arrivals: Vec<TowerArrival>,
     /// What each player in a room gets at the death of a mob of a wave of its mini bosses or its
@@ -302,6 +307,8 @@ impl TowerData {
             .chain([&self.next.closed, &self.next.open])
             .chain(&self.molds.prefabs)
             .chain(&self.left_out)
+            .chain(&self.summons_leave)
+            .chain(&self.crowding)
             .map(String::as_str)
     }
 }

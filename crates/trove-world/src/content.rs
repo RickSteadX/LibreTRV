@@ -190,8 +190,9 @@ impl WorldContent {
     /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
     /// it: the roster's mob of shadow_tower.yaml's `titan`, a boss at its floor set's level with
     /// the set's world tags, the set's name where its prefab holds none (the Hydrakken's, FACT),
-    /// and the floor's `speed`; `None` for a floor whose Titan the roster or whose set the floor
-    /// sets lack.
+    /// the floor's `speed`, and crowding where shadow_tower.yaml's `crowding` lists it
+    /// ([`crate::mobs::MobSeed::crowds`]); `None` for a floor whose Titan the roster or whose set
+    /// the floor sets lack.
     #[must_use]
     pub fn titan_seed(
         &self,
@@ -217,6 +218,10 @@ impl WorldContent {
         if let Some(speed) = row.speed {
             seed.ai = seed.ai.chasing_at(speed);
         }
+        let crowding = crate::tower::TowerData::builtin()
+            .crowding
+            .contains(&row.titan);
+        seed.crowds = crowding && seed.prefab.as_ref().is_some_and(|prefab| prefab.crowds);
         Some((kind, seed))
     }
 
@@ -341,8 +346,13 @@ impl WorldContent {
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
-        let swings = CreatureSwings::load(install, &abilities, &prefabs, &titans);
-        let keys = CreatureKeys::load(install, &prefabs, &titans);
+        // And the mobs their zone spawns bear, which swing and play by their brains (PG3, PG4).
+        let borne = prefabs.reach(titans.iter().copied()).borne.into_iter();
+        let swung: Vec<&str> = (titans.iter().copied())
+            .chain(borne.map(|creature| creature.path.as_str()))
+            .collect();
+        let swings = CreatureSwings::load(install, &abilities, &prefabs, &swung);
+        let keys = CreatureKeys::load(install, &prefabs, &swung);
         let shots = CreatureShots::load(install, &prefabs);
         let mob_kinds =
             crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);

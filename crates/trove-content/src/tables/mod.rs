@@ -27,6 +27,7 @@ mod loot;
 mod mastery;
 mod melee;
 mod palette;
+mod parts;
 mod power_rank;
 mod recipes;
 mod shots;
@@ -44,6 +45,7 @@ pub use abilities::{
     SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse,
     UseKind,
 };
+pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
 pub use attacks::{
@@ -112,6 +114,7 @@ pub use palette::{
     BLOCK_MAPPING_PATH, BlockPalette, GENERIC_COLOUR_DIRS, GENERIC_MATERIAL_DIR,
     GENERIC_MATERIAL_PREFIXES, PaletteEntry, generic_blocks, load_block_palette,
 };
+pub use parts::{PartEntry, RigPiece};
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
 pub use recipes::{
     Collectable, Param, RECIPE_COLLECTION_PATH, RECIPE_DIR, Recipe, RecipeBook, RecipeItem,

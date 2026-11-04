@@ -2,10 +2,13 @@
 //! census exe section 1). Its holder's events queue a fire ([`Heard`]): a hit it deals that takes
 //! health, with f16's tag among its entity's prefab tags or an effect's hit's prefab's (INFERRED: a
 //! hit carries its bullet's tags or its effect's; a strike, of neither, none), a heal that takes
-//! it from below f7 × its most to at least that, its begin of an engine-run item of the slot type f14, none at f14's −1 (FACT: no
-//! listener on the combat input then), and its death by a hit (f2; FACT `FUN_14066c0c0`), which
-//! outlives the trigger gone with it: on its dead holder the effect runs only as a 0x11A's spawn,
-//! where it fell (the readiness asks no more of an f2), and its death save (f10).
+//! it from below f7 × its most to at least that, a hit a mob holder lives through that takes its
+//! health from above f7 × its most, as an int64, to at or below it, with f25 not an effect's (f3,
+//! FACT `FUN_1406554e0`; Shadow Titans step PG3), its begin of an engine-run item of the slot type
+//! f14, none at f14's −1 (FACT: no listener on the combat input then), and its death by a hit (f2;
+//! FACT `FUN_14066c0c0`), which outlives the trigger gone with it: on its dead holder the effect
+//! runs only as a 0x11A's spawn, where it fell (the readiness asks no more of an f2), and its
+//! death save (f10).
 //!
 //! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
@@ -58,12 +61,27 @@ pub(crate) enum Heard<'a> {
         after: f64,
         max: f64,
     },
+    /// A hit of `by`, an effect's or not, took its health, a mob's, from `before` to `after` of
+    /// its most `max`.
+    Fell {
+        by: EntityId,
+        effect: bool,
+        before: f64,
+        after: f64,
+        max: f64,
+    },
     /// It began an item of this slot type.
     Began(i64),
     /// A hit of `killer` took it to 0.
     Died { killer: EntityId },
     /// A lethal hit left it at 1, by the death save.
     Saved,
+}
+
+/// The share `share` of `max` as the exe takes it, truncated to an int64 (FACT `FUN_1406554e0`).
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn threshold(max: f64, share: f64) -> f64 {
+    (max * share) as i64 as f64
 }
 
 impl Sim {
@@ -102,6 +120,17 @@ impl Sim {
                     } => {
                         let at = trigger.health_share * max;
                         (trigger.on_healed && before < at && after >= at, healer)
+                    }
+                    Heard::Fell {
+                        by,
+                        effect,
+                        before,
+                        after,
+                        max,
+                    } => {
+                        let at = threshold(max, trigger.health_share);
+                        let heard = trigger.on_fell && !(effect && trigger.fell_unheard_effects);
+                        (heard && before > at && at >= after, by)
                     }
                     Heard::Began(slot_type) => (
                         trigger.on_begin != -1 && trigger.on_begin == slot_type,

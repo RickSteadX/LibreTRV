@@ -1079,6 +1079,39 @@ fn players_see_each_others_built_entity() {
     }
 }
 
+/// A crowd's push goes as a lossy `SetVelocity`, a movement relay a newer one replaces while it
+/// waits (`relay_key`), and a mob's stop as a reliable one (Shadow Titans step PG6; made-up
+/// values).
+#[test]
+fn a_crowds_push_goes_lossy_and_a_mobs_stop_reliable() {
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    let (mob, pushed) = (EntityId(70_000), [1.5, 0.0, -0.5]);
+    let encode = |event: &WorldEvent| {
+        f.host
+            .encode(event, SessionId(1), &Default::default(), None)
+    };
+    let push = encode(&WorldEvent::MobPushed {
+        mob,
+        velocity: pushed,
+    });
+    let stop = encode(&WorldEvent::MobVelocity {
+        mob,
+        velocity: [0.0; 3],
+    });
+    let lossy = Via::World(Delivery::Lossy);
+    assert_eq!(
+        push,
+        [(vec![protocol::set_velocity(70_000, pushed)], lossy)]
+    );
+    let reliable = Via::World(Delivery::Reliable);
+    assert_eq!(
+        stop,
+        [(vec![protocol::set_velocity(70_000, [0.0; 3])], reliable)]
+    );
+}
+
 #[test]
 fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
     use trove_world::LootCube;
@@ -8029,6 +8062,8 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             applies: applies(AURA),
             on_dealt: false,
             on_death: false,
+            on_fell: false,
+            fell_unheard_effects: false,
             on_saved: false,
             dealt_tag: String::new(),
             on_healed: false,

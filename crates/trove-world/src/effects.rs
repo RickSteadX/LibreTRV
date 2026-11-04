@@ -1361,9 +1361,9 @@ impl Sim {
     /// The mob `id`'s own effects at its birth (Shadow Titans step S3a): what its prefab's 0x140
     /// applies, as an ability entity's does (FACT `FUN_1406be050`), cast by itself, then the
     /// `attached` of its zone spawn's f14 cast by their caster (S3b, INFERRED), each that the
-    /// engine runs whole ([`Readiness::of_chain`]) on it, once, its health keeping its share of
-    /// the most they leave it (ours). What the players are told after its spawn: their adds and
-    /// mods, and its health where it is not its spawn's.
+    /// engine runs whole as a mob's ([`Readiness::mob_ready`], its 0x12C's f3 too) on it, once,
+    /// its health keeping its share of the most they leave it (ours). What the players are told
+    /// after its spawn: their adds and mods, and its health where it is not its spawn's.
     pub(crate) fn mob_born(
         &mut self,
         blocks: &Blocks,
@@ -1378,7 +1378,7 @@ impl Sim {
         let before = self.ents.vitals.get(&id).copied();
         let mut events = Vec::new();
         for (path, caster) in paths.chain(attached.iter().map(|path| (path, caster))) {
-            if !Readiness::of_chain(path, &content.prefabs).chain_ready() {
+            if !Readiness::of_chain(path, &content.prefabs).mob_ready() {
                 debug!(effect = %path, "a mob's own effect the engine does not run whole");
                 continue;
             }

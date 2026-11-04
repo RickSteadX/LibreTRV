@@ -694,6 +694,7 @@ impl Sim {
         let Some(vitals) = self.ents.vitals.get_mut(&target) else {
             return true;
         };
+        let (before, max) = (vitals.now(), vitals.max);
         let (health_after, died, provoked) = match vitals.lower(amount, MOB_LEAST) {
             Some(left) => (
                 left,
@@ -734,6 +735,21 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()));
         out.events.extend(told);
+        // Its 0x12C's f3 hears a hit of at least 1 it lives through, but a fall's (type 2) and
+        // one of flag 2 (FACT `FUN_1406554e0`, the exe's `KDamageType`).
+        let damage = &struck.hit.damage;
+        if !died && amount >= 1.0 && damage.damage_type != 2 && damage.flags & 2 == 0 {
+            let (by, effect) = (dealer.entity, damage.flags & EFFECT_HIT_FLAG != 0);
+            let after = health_after;
+            let fell = Heard::Fell {
+                by,
+                effect,
+                before,
+                after,
+                max,
+            };
+            self.hear(target, fell);
+        }
         died
     }
 
@@ -776,8 +792,17 @@ impl Sim {
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
     /// vitals and its dead state: it stops where it fell, its body goes after tuning.yaml's
     /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`; none
-    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT).
+    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT). A
+    /// Titan of shadow_tower.yaml's `summons_leave` takes the live mobs it owns with it, gone at
+    /// the tick's removals with no death or kill (the owner's PG Q3).
     fn mob_dies(&mut self, id: EntityId, now: Instant) -> u32 {
+        let leave = &crate::tower::TowerData::builtin().summons_leave;
+        if (self.ents.spawned.get(&id)).is_some_and(|own| leave.contains(&own.prefab)) {
+            let minds = self.ents.brain.values_mut();
+            for mind in minds.filter(|mind| mind.view.owner == Some(id) && !mind.ai.dead()) {
+                mind.remove_at = Some(now);
+            }
+        }
         let tuning = self.content.data.tuning();
         let tags = self.ents.tags.get(&id).map(Vec::as_slice);
         let credit =

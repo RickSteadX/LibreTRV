@@ -231,7 +231,8 @@ pub struct StrikeOutcome {
     /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit and the
     /// kills' [`crate::WorldEvent::ExperienceGained`], then [`crate::WorldEvent::PlayerHurt`] (and
     /// [`crate::WorldEvent::PlayerDied`]) per player hit, then [`crate::WorldEvent::PropHit`] per
-    /// dungeon chest hit; then a level up's restat and a broken chest's loot.
+    /// dungeon chest hit, then [`crate::WorldEvent::MobPartsLost`] per mob that lost parts; then a
+    /// level up's restat and a broken chest's loot.
     pub events: Vec<Outgoing>,
 }
 

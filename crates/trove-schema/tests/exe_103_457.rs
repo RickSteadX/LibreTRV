@@ -863,7 +863,8 @@ fn seed_lists(event: &Value, side: &str) -> BTreeSet<Vec<&'static str>> {
 /// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name), with
 /// the parameter lists of its handlers and senders; `component` where one component handles the event
 /// (its wire id halved, the registry index) or, for an event the client only sends, where the S7
-/// catalogue shows field 4 (OBSERVED); the owners of the others in the notes.
+/// catalogue shows field 4 (OBSERVED); the owners of the others in the notes. `DetachPart` alone has
+/// the exe's own read where the seed has one string and no handler (`spikes/protomap/export_schema.py`).
 #[test]
 fn net_events() {
     let catalog = catalog();
@@ -882,6 +883,12 @@ fn net_events() {
         let def = set
             .net_event(name)
             .unwrap_or_else(|| panic!("{name} missing"));
+        if name == "DetachPart" {
+            let two = vec![vec![trove_schema::ParamKind::String; 2]];
+            assert_eq!((def.component, &def.params_handled), (Some(217), &two));
+            assert!(def.params_sent == two && def.notes.contains("by hand"));
+            continue;
+        }
         let words = |lists: &[Vec<trove_schema::ParamKind>]| -> BTreeSet<Vec<&'static str>> {
             lists
                 .iter()
@@ -944,7 +951,7 @@ fn net_events() {
             ("handled by several components", 27),
             ("handled, no component", 31),
             ("sent only, component from S7", 10),
-            ("sent only, no component", 105),
+            ("sent only, no component", 104),
         ])
     );
     assert_eq!(

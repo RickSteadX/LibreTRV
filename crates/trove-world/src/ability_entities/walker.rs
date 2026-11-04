@@ -441,6 +441,7 @@ fn told_act(id: EntityId, brain: &str, act: Act) -> Option<WorldEvent> {
         },
         Act::Turn { yaw } => WorldEvent::MobTurned { mob: id, yaw },
         Act::Velocity { velocity } => WorldEvent::MobVelocity { mob: id, velocity },
+        Act::Push { velocity } => WorldEvent::MobPushed { mob: id, velocity },
         Act::Position {
             position,
             velocity,

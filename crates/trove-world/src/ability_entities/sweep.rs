@@ -357,6 +357,23 @@ impl Body {
         }
     }
 
+    /// It without its compound's first shape on `bone`, as a part that comes off there takes it
+    /// (FACT `FUN_1408c7330`, without case); `None` where it holds none.
+    pub(crate) fn without(&self, bone: &str) -> Option<Self> {
+        let Shape::Compound(parts) = &self.shape else {
+            return None;
+        };
+        let at = parts
+            .iter()
+            .position(|part| part.bone.eq_ignore_ascii_case(bone))?;
+        let mut parts = parts.to_vec();
+        parts.remove(at);
+        Some(Self {
+            shape: Shape::Compound(parts.into()),
+            ..self.clone()
+        })
+    }
+
     /// Whether it is a compound's.
     #[must_use]
     pub fn is_compound(&self) -> bool {

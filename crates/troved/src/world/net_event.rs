@@ -198,6 +198,10 @@ pub const SET_HEALTH_LOCAL: &str = "SetHealthLocal";
 pub const DAMAGE_RECEIVED: &str = "DamageReceived";
 /// A mob dies, `(uint 2, vec3f facing, f32 1.0, f32 4.0)` (OBSERVED, s8-combat section 5).
 pub const PLAY_DYING_EFFECTS: &str = "PlayDyingEffects";
+/// A mob's part came off, `(string attach point, string sound)` (FACT `FUN_1407046d0`; OBSERVED).
+pub const DETACH_PART: &str = "DetachPart";
+/// Field 4 of `DetachPart`: 217, the part loss component 0x1B2, the set's component of it.
+pub const PARTS_COMPONENT: u32 = component(DETACH_PART);
 /// The number over a target, to the attacker, `(i64, i64, i64 amount, int kind)` (OBSERVED).
 pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 /// The damage a dealer did, to the dealer's player, `(i64 target, i64 amount)` (OBSERVED).

@@ -547,7 +547,9 @@ fn a_dungeons_mobs_swing_as_the_roster_has_them_whatever_their_kinds_zone_plan()
         back: 0.0,
         hold: 0.0,
         stays: false,
+        returns: false,
         throws: None,
+        shoots: None,
         phases: None,
     });
     for biome in Biome::ALL {
