@@ -7,7 +7,9 @@ use trove_content::tables::Prefab;
 
 use super::{Entities, Place, Spawned};
 use crate::ability_entities::sweep::Body;
-use crate::ability_entities::{Blast, EntitySpawn, Fall, Flight, InheritedStats, Minion, life_end};
+use crate::ability_entities::{
+    Blast, EntitySpawn, Fall, Flight, InheritedStats, Minion, life_end, root_of,
+};
 use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::content::whole_hits;
@@ -24,7 +26,7 @@ pub(crate) enum Birth<'a> {
     /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet
     /// and the players told of it. It reads the prefab's tags, 0x140, 0xAE with its gravity, 0xB2
     /// and 0x142 and, with neither a flight nor a blast, a thrown one's gravity and its spawner's
-    /// f8 where it has no 0x142, never its team
+    /// f8 where it has no 0x142, whether a mob's chain casts it, never its team
     /// (which goes out with its birth alone), AI, sequences or body, nor but for a fuse its health
     /// or stats.
     Ability {
@@ -90,6 +92,7 @@ impl Entities {
                         born,
                         trap: false,
                         mask: None,
+                        mob: false,
                     };
                     self.spawned.insert(id, spawned);
                     let tags = [&prefab.tags[..], &seed.tags].concat();
@@ -105,7 +108,7 @@ impl Entities {
                     .insert(id, hurt.unwrap_or_else(|| Vitals::full(seed.max_health)));
                 self.stats.insert(id, seed.stats);
                 self.holder.insert(id, ());
-                self.body.insert(id, seed.body);
+                self.body.insert(id, seed.body.clone());
                 self.brain.insert(id, Mind::new(view, seed, born));
             }
             Birth::Player { session, vitals } => {
@@ -128,7 +131,8 @@ impl Entities {
                 }
                 let team = prefab.and_then(|prefab| prefab.team);
                 self.team.extend(team.map(|team| (id, team)));
-                let body = prefab.and_then(|prefab| prefab.rigid_body.and_then(Body::of));
+                let rigid = prefab.and_then(|prefab| prefab.rigid_body.as_ref());
+                let body = rigid.and_then(Body::of_prop);
                 self.body.extend(body.map(|body| (id, body)));
                 self.prop.insert(id, prop);
             }
@@ -156,6 +160,7 @@ impl Entities {
                         born,
                         trap,
                         mask,
+                        mob: false,
                     },
                 );
                 let (at, yaw) = (spawn.position, spawn.yaw);
@@ -171,7 +176,7 @@ impl Entities {
                 if prefab.at_spawn.is_some() {
                     self.holder.insert(id, ());
                 }
-                let body = prefab.rigid_body.and_then(Body::of);
+                let body = prefab.rigid_body.as_ref().and_then(Body::of);
                 self.body.extend(body.map(|body| (id, body)));
                 if let Some(at) = life_end(prefab, born) {
                     self.lifetime.insert(id, at);
@@ -187,6 +192,8 @@ impl Entities {
                 born,
             } => {
                 let (path, trap, mask) = (prefab.path.clone(), spawn.trap, spawn.mask);
+                let root = root_of(self, spawn.caster);
+                let mob = spawn.swing.is_none() && (spawn.mob || self.brain.contains_key(&root));
                 self.spawned.insert(
                     id,
                     Spawned {
@@ -194,6 +201,7 @@ impl Entities {
                         born,
                         trap,
                         mask,
+                        mob,
                     },
                 );
                 let (at, yaw) = (spawn.position, spawn.yaw);

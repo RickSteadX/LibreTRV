@@ -163,6 +163,7 @@ pub fn placeholder() -> Arc<WorldContent> {
                 &content.attacks,
                 &content.swings,
                 &content.keys,
+                &content.shots,
             );
             Arc::new(content)
         }

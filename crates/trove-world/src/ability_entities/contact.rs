@@ -8,10 +8,10 @@
 //! A body (`FUN_1407851a0`): the body's direct hit, then the area of the projectile's 0xAE f18
 //! about the contact point (`FUN_140784dc0`: the point the impact gets, turned by the bullet's
 //! rotation, identity by default): at most [`MAX_AREA_TARGETS`] hostile bodies the pair test
-//! passes, in target order, a sphere tested against their capsules, any other shape as a sphere
-//! of its extent (ours: which builder the area takes is UNKNOWN), in one landing, the direct
-//! target first. It is pierced when its group shares a bit with the projectile's 0xAE f7 or it
-//! holds the tag `pierce` (`FUN_1407843d0`), asked before the hit lands as the walk's listener
+//! passes, in target order, a sphere tested against their capsules or boxes, any other shape as
+//! a sphere of its extent (ours: which builder the area takes is UNKNOWN), in one landing, the
+//! direct target first. It is pierced when its group shares a bit with the projectile's 0xAE f7 or
+//! it holds the tag `pierce` (`FUN_1407843d0`), asked before the hit lands as the walk's listener
 //! asks it (`FUN_140783fb0`; the handler's second ask after the hit is taken as the same, ours),
 //! up to [`MAX_PIERCED`] (past it the stop is ours: the exe walks on, the projectile marked
 //! stopped); else the projectile stops, its impact at the body with 0xAE f16, else at the
@@ -196,7 +196,7 @@ impl Sim {
         let mut events = Vec::new();
         let made = flight.returner.as_ref().map(|turning| turning.made);
         for contact in contacts {
-            let (told, stop) = match contact.met {
+            let (told, stop) = match contact.met.clone() {
                 Met::Body { target, body } => self.touch_body(walk, flight, &contact, target, body),
                 Met::Block { cell, hardness } => {
                     self.touch_block(walk, flight, &contact, cell, hardness)
@@ -239,11 +239,11 @@ impl Sim {
             let stop = (!pierces).then(|| stop_at(contact, None, false));
             return (Vec::new(), stop);
         }
-        let events = self.hit_at_contact(walk, flight, contact, target);
+        let events = self.hit_at_contact(walk, flight, contact, &target);
         if pierces && flight.touched.bodies.len() <= MAX_PIERCED {
             return (events, None);
         }
-        (events, Some(body_stop(walk, contact, target)))
+        (events, Some(body_stop(walk, contact, &target)))
     }
 
     /// A 0x22A's contact with `body` of `target` (module docs).
@@ -258,7 +258,7 @@ impl Sim {
         if target.entity == walk.caster {
             let stop = flight
                 .has_turned()
-                .then(|| body_stop(walk, contact, target));
+                .then(|| body_stop(walk, contact, &target));
             return (Vec::new(), stop);
         }
         if flight.touched.bodies.contains(&target.entity) {
@@ -266,7 +266,7 @@ impl Sim {
         }
         let in_force = in_force(walk.projectile, flight);
         let events = if in_force.hit.deals_damage() || !in_force.on_hit.is_empty() {
-            self.hit_at_contact(walk, flight, contact, target)
+            self.hit_at_contact(walk, flight, contact, &target)
         } else {
             flight.touched.bodies.insert(target.entity);
             Vec::new()
@@ -284,7 +284,7 @@ impl Sim {
         walk: &Walk<'_>,
         flight: &mut Flight,
         contact: &Contact,
-        target: Target,
+        target: &Target,
     ) -> Vec<Outgoing> {
         // Where its hits are dealt from.
         if let Some(place) = self.ents.place.get_mut(&walk.id) {
@@ -296,7 +296,7 @@ impl Sim {
             .touched
             .bodies
             .extend(area.iter().map(|hit| hit.entity));
-        let hits: Vec<Target> = std::iter::once(target).chain(area).collect();
+        let hits: Vec<Target> = std::iter::once(target.clone()).chain(area).collect();
         let parameters = landed(walk.projectile, flight);
         let who = (walk.id, walk.caster, spare_of(walk.id));
         self.hit_targets(walk.blocks, who, (&hits, &parameters), walk.now, walk.depth)
@@ -351,8 +351,16 @@ impl Sim {
         }
         let root = root_of(&self.ents, walk.caster);
         let attack = in_force(walk.projectile, flight).hit.block_attack();
+        // What a mob's chain cast wears as the mob's use does, by its f31 alone (`uses`).
+        let mob = self.ents.spawned.get(&walk.id).is_some_and(|s| s.mob)
+            && self.ents.brain.contains_key(&root);
+        let (blocks, now) = (walk.blocks, walk.now);
         let events = attack.map_or_else(Vec::new, |attack| {
-            self.wear_cell(walk.blocks, root, cell, attack, walk.now)
+            if mob {
+                self.wear_by(blocks, (root, None), cell, (attack, attack.damage), now)
+            } else {
+                self.wear_cell(blocks, root, cell, attack, now)
+            }
         });
         let pierces = flight.pierce & TERRAIN_MASK != 0 || hardness == PLANT_HARDNESS;
         if pierces && flight.touched.blocks.len() <= MAX_PIERCED {
@@ -432,13 +440,13 @@ fn turn(walk: &Walk<'_>, flight: &mut Flight, at: [f32; 3], normal: [f32; 3]) {
         .find(|target| target.entity == walk.caster);
     let aim = owner.map(|owner| {
         let [x, y, z] = owner.feet;
-        let centre = owner.body.map_or(0.0, |body| body.capsule.centre());
+        let centre = owner.body.as_ref().map_or(0.0, Body::centre);
         [x, y + centre, z]
     });
     let from = in_force(walk.projectile, flight).hit;
     flight.turn(at, normal, aim);
     // The owner's body group joins its mask (FACT `FUN_1406319e0`).
-    if let Some(body) = owner.and_then(|owner| owner.body) {
+    if let Some(body) = owner.and_then(|owner| owner.body.as_ref()) {
         flight.mask |= body.group;
     }
     flight.held_turns.push(HeldTurn {
@@ -463,14 +471,14 @@ fn area_targets(walk: &Walk<'_>, flight: &Flight, centre: [f32; 3]) -> Vec<Targe
         .filter(|target| {
             target.entity != walk.caster
                 && !walk.heals_friend(target)
-                && target.body.is_some_and(|body| {
+                && target.body.as_ref().is_some_and(|body| {
                     body.meets(flight.mask, flight.group)
-                        && body.capsule.gap(target.feet, centre) <= radius
+                        && target.gap(centre).is_some_and(|gap| gap <= radius)
                 })
         })
         .take(MAX_AREA_TARGETS)
         .filter(|target| !flight.touched.bodies.contains(&target.entity))
-        .copied()
+        .cloned()
         .collect()
 }
 
@@ -501,7 +509,7 @@ fn landed(projectile: &Projectile, flight: &Flight) -> DamageParameters {
 
 /// The stop of the projectile of `walk` on the body of `target` at `contact`, its impact by its
 /// f16 and f27 (module docs).
-fn body_stop(walk: &Walk<'_>, contact: &Contact, target: Target) -> Stop {
+fn body_stop(walk: &Walk<'_>, contact: &Contact, target: &Target) -> Stop {
     let projectile = walk.projectile;
     let impact_at = if projectile.impact_at_target {
         Some(target.feet)

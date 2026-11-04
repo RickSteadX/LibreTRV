@@ -71,5 +71,6 @@ props:
   completion: portal_questcompleted                  # OBSERVED: S1's lair
   teleporter: portal_dungeonbasic                    # FACT: the install's dungeon portal
   shadow_chest: gameplay/chest_quest_shadow          # FACT the prefab; INFERRED from its name, a Shadow Tower room's
+  quest_chest: gameplay/chest_quest_standard_small   # OBSERVED: the chest S1's and c1's 3 Cursed Skulls ends left; ours, a tower room's first skulls'
   skulls: quest_assault_trigger                      # FACT "Cursed Skulls"; OBSERVED S1's lair: a spawned entity players interact with
   vault: gameplay/chest_quest_shadow_tower           # FACT "Shadow Tower Vault", its lock; WIKI ST: the Pinnacle's, after the Titan

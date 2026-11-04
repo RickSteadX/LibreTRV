@@ -31,6 +31,11 @@ use super::{
 /// name, `move_forward`).
 pub const MOVE_STATE: &str = "move_forward";
 
+/// The state a creature's set plays standing, when it neither uses nor walks (FACT, the sets: a
+/// use state's `tr_onloop` goes on to it, as the Weeping Prophet's `disco`), read for a creature
+/// of its own as [`MOVE_STATE`] is ([`CreatureKeys::load`]).
+pub const IDLE_STATE: &str = "idle";
+
 /// The events of a played state that stop and free the brain's turning (FACT `FUN_14077ae10`).
 pub const ROTATE: [&str; 2] = ["rotate_off", "rotate_on"];
 
@@ -148,8 +153,8 @@ impl KeyTimes {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureKeys {
     by: BTreeMap<(String, String), KeyTimes>,
-    /// For a creature of its own, where each bone it follows stands in its skeleton's rest pose,
-    /// by (creature, bone).
+    /// For a creature of its own, where each bone it follows and each bone of its body stands in
+    /// its skeleton's rest pose, by (creature, bone).
     rest: BTreeMap<(String, String), SwingSample>,
 }
 
@@ -200,8 +205,9 @@ impl CreatureKeys {
     /// ([`Prefab::use_states`]) and [`MOVE_STATE`], what the state plays when an animation of it
     /// holds one of the keys (for its own, or its turning, pace, [`CHANNEL`], [`INTERRUPTIBLE`] or
     /// a bone it follows: where its chain's `Bone` spawns and held pulses stand, and its brain
-    /// uses' shapes, [`super::BrainShape`]), and its own's followed bones' rest pose. A set or an
-    /// animation that cannot be read leaves its creature's state out.
+    /// uses' shapes, [`super::BrainShape`]), and the rest pose of its own's followed bones and its
+    /// body's ([`super::BodyPart`]). A set or an animation that cannot be read leaves its
+    /// creature's state out.
     #[must_use]
     pub fn load(install: &Install, prefabs: &Prefabs, creatures: &[&str]) -> Self {
         let states: BTreeSet<&str> = prefabs
@@ -259,8 +265,8 @@ impl CreatureKeys {
                 }
             }
             let own = skeleton.as_ref().map(|skeleton| (skeleton, &bones));
-            let walk = own.is_some().then_some(MOVE_STATE);
-            for state in states.union(&uses).copied().chain(walk) {
+            let standing = own.iter().flat_map(|_| [MOVE_STATE, IDLE_STATE]);
+            for state in states.union(&uses).copied().chain(standing) {
                 let control: &[&str] = match (channels.contains(state), casts.contains(state)) {
                     (true, _) => &CHANNEL,
                     (false, true) => &[INTERRUPTIBLE],
@@ -290,7 +296,7 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
 
 /// The bones of `skeleton` that `creature`, a creature of its own, follows, by name, with their
 /// index: where the `Bone` spawns and the timed uses' held pulses of its chain stand, and its
-/// brain uses' shapes ([`super::BrainShape`]).
+/// brain uses' shapes ([`super::BrainShape`]) and its body's ([`super::BodyPart`]).
 fn followed<'a>(
     creature: &'a Prefab,
     prefabs: &'a Prefabs,
@@ -309,9 +315,11 @@ fn followed<'a>(
     };
     let gate = |prefab: &'a Prefab| prefab.brain_shape.as_ref()?.bone.as_deref();
     let reach = prefabs.reach([creature.path.as_str()]).prefabs;
+    let body = (creature.rigid_body.iter()).flat_map(|rigid| &rigid.parts);
     (reach.into_iter())
         .flat_map(|prefab| [bone_of(prefab), gate(prefab)])
         .flatten()
+        .chain(body.map(|part| part.bone.as_str()))
         .filter_map(|bone| Some((bone, skeleton.bone(bone)?)))
         .collect()
 }

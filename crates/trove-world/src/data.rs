@@ -65,6 +65,7 @@ pub struct BiomeMobs {
 pub(crate) struct Tiers {
     pub(crate) top_level: u8,
     pub(crate) physical: f64,
+    pub(crate) spell: f64,
     pub(crate) swing_step: f64,
     pub(crate) normal: Scale,
     pub(crate) elite: Scale,
@@ -492,6 +493,7 @@ struct Props {
     completion: String,
     teleporter: String,
     shadow_chest: String,
+    quest_chest: String,
     skulls: String,
     vault: String,
 }
@@ -808,6 +810,7 @@ impl Data {
             Prop::Completion => &self.props.completion,
             Prop::Teleporter => &self.props.teleporter,
             Prop::ShadowChest => &self.props.shadow_chest,
+            Prop::QuestChest => &self.props.quest_chest,
             Prop::Skulls => &self.props.skulls,
             Prop::Vault => &self.props.vault,
         }

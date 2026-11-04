@@ -6,14 +6,17 @@
 //! of three builds); the fields' meanings UNKNOWN unless marked.
 //!
 //! The HUD lists a quest inside its region from its wave, s1 f3 and the wave's statuses (FACT,
-//! `FUN_1403c7490`, `FUN_140820600`); the official start's time, direction and the totem's
-//! collision mask, and the player's objectives, are on no path of the line and are left out.
+//! `FUN_1403c7490`, `FUN_140820600`); the official start's time, direction and its copy of the
+//! totem's mask (0xEE s0.4 to s0.6, the last 209, OBSERVED), and the player's objectives, are on no
+//! path of the line and are left out. The totem's own 0x0A f11 goes to 0 with its waves, so the
+//! client's hits pass a started totem (FACT, the pair test; INFERRED, that its collider follows),
+//! and back to the prefab's at a wipe (INFERRED, as the quest's copy holds it).
 
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawField, RawMessage, RawValue};
 use trove_content::binfab::{Field, Object, Value, encode_sections};
 use trove_content::varint::zigzag;
-use trove_entity::{Body, Delta, EntityBuilder, Obj, UpdateBuilder, Val};
+use trove_entity::{Body, Delta, EntityBuilder, Obj, UpdateBuilder, Val, wires};
 use trove_world::skulls::Stage;
 
 use super::entities::{cell_fields, entity_update, transform};
@@ -123,14 +126,16 @@ pub fn quest_spawn(quest: u64, trigger: &str, at: [i32; 3], waves: &[Vec<String>
 }
 
 /// The frame of the change of the quest `quest` of the totem `totem` to `stage`:
-/// `WORLD_ENTITY_UPDATE` of the quest's 0xEE s1 f1, the wave or -1, then of the totem's sign, 0xCE
-/// f2 true while a wave runs; once it ended, of the quest alone, 0xC0 f12 true before the -1
-/// (OBSERVED: s1 f1 0 and the sign's true in the first wave's frame, s1 f1 1 at the next, 0xC0 f12
-/// and -1 at the end). A wipe's -1 and false are ours (FACT, the client takes the Loot key again
-/// at -1). A wave's statuses go with it, deaths' alone (`statuses`), and the end itself is first
-/// `QuestRewardsGranted (vec3f)` on the quest (OBSERVED).
+/// `WORLD_ENTITY_UPDATE` of the quest's 0xEE s1 f1, the wave or -1, then of the totem's rigid body,
+/// 0x0A f11 0 while a wave runs, else `armed`, its prefab's ([`trove_world::skulls::armed_mask`];
+/// none without one), and its sign, 0xCE f2 true while a wave runs; once it ended, of the quest
+/// alone, 0xC0 f12 true before the -1 (OBSERVED: s1 f1 0, the mask's 0 and the sign's true in the
+/// first wave's frame, s1 f1 1 at the next, 0xC0 f12 and -1 at the end). A wipe's -1, mask and
+/// false are ours (FACT, the client takes the Loot key again at -1). A wave's statuses go with it,
+/// deaths' alone (`statuses`), and the end itself is first `QuestRewardsGranted (vec3f)` on the
+/// quest (OBSERVED).
 #[must_use]
-pub fn quest_change(quest: u64, totem: u64, stage: &Stage) -> Vec<RawMessage> {
+pub fn quest_change(quest: u64, totem: u64, stage: &Stage, armed: Option<i64>) -> Vec<RawMessage> {
     let wave = match stage {
         Stage::Wave { index, .. } => i64::try_from(*index).ok(),
         Stage::Waiting | Stage::Killed { .. } | Stage::Ended { .. } => None,
@@ -157,9 +162,15 @@ pub fn quest_change(quest: u64, totem: u64, stage: &Stage) -> Vec<RawMessage> {
     if matches!(stage, Stage::Killed { .. } | Stage::Ended { .. }) {
         return frame;
     }
+    let mut shown = UpdateBuilder::new();
+    if let Some(armed) = armed {
+        let mut body = Delta::new(wires::RIGID_BODY).expect(IN_SCHEMA);
+        let mask = if wave.is_some() { 0 } else { armed };
+        body.set(11, Val::Int(mask)).expect(IN_SCHEMA);
+        shown.push_delta(&body);
+    }
     let mut sign = Delta::new(SIGN).expect(IN_SCHEMA);
     sign.set(2, Val::Bool(wave.is_some())).expect(IN_SCHEMA);
-    let mut shown = UpdateBuilder::new();
     shown.push_delta(&sign);
     frame.push(entity_update(totem, &[shown.bytes()]));
     frame

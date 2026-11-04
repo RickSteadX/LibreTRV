@@ -19,6 +19,10 @@ use super::{Prefabs, prefab_key};
 /// gatling's shooting animations).
 pub const SHOT_EVENT: &str = "shoot";
 
+/// The texts of the shot events of an 0xBA's other barrels, its f22 and f23 bones (FACT
+/// `FUN_14078df20`), which the table does not read.
+pub const SIDE_SHOT_EVENTS: [&str; 2] = ["shoot_left", "shoot_right"];
+
 /// One shot event of a creature's shooting animation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShotEvent {
@@ -34,8 +38,20 @@ pub struct ShotEvent {
 pub struct ShotTimes {
     /// The animation's length in seconds: the use lasts that long.
     pub duration: f32,
+    /// Its first [`super::INTERRUPTIBLE`] event, where a mob's use ends (FACT `FUN_14078dfb0`).
+    pub interruptible: Option<f32>,
     /// Its shot events, in time order.
     pub shots: Vec<ShotEvent>,
+    /// Whether it holds one of [`SIDE_SHOT_EVENTS`] too.
+    pub sides: bool,
+}
+
+impl ShotTimes {
+    /// Whether the table holds every shot it fires: one or more, and none of another barrel.
+    #[must_use]
+    pub fn whole(&self) -> bool {
+        !self.shots.is_empty() && !self.sides
+    }
 }
 
 /// The [`ShotTimes`] of each creature prefab's brain abilities that shoot, by (creature, ability)
@@ -101,9 +117,17 @@ impl CreatureShots {
                         }),
                     })
                     .collect();
+                let ends = animation
+                    .events
+                    .iter()
+                    .find(|e| e.text == super::INTERRUPTIBLE);
+                let sides = (animation.events.iter())
+                    .any(|event| SIDE_SHOT_EVENTS.contains(&event.text.as_str()));
                 let times = ShotTimes {
                     duration: animation.duration,
+                    interruptible: ends.map(|event| event.time),
                     shots,
+                    sides,
                 };
                 by.insert((creature.path.clone(), prefab_key(ability)), times);
             }

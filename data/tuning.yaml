@@ -6,6 +6,7 @@
 tiers:
   top_level: 15                     # ours: a higher zone level's mobs are level 15's
   physical: 50.0                    # ours: physical damage, x (1 + level)
+  spell: 1.0                        # spell damage, x the physical at birth (the owner's Q2); OBSERVED: S1's mob births sent 6 for both
   swing_step: 5.0                   # ours
   normal: {health: 1.0, swing: 1.0} # ours
   elite: {health: 4.0, swing: 1.5}  # ours

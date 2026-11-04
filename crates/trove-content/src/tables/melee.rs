@@ -149,9 +149,11 @@ pub struct BrainSwing {
     /// Field 23: its cooldown in seconds, 0 for none (OBSERVED, a phoenix's next use 3.52 s or more
     /// after the last, its `CooldownComplete` at 3.52 s, 5 of 5).
     pub cooldown: f64,
-    /// Whether it holds what a walker does not run: another modifier in field 19 or a second bone
-    /// (field 20).
+    /// Whether it holds what a walker does not run: another modifier in field 19.
     pub unread: bool,
+    /// Field 20, when not empty: the bone its shape is placed at again at each hit moment, the
+    /// two passes taking a target once (FACT `FUN_14076e360`, module docs).
+    pub second: Option<String>,
 }
 
 /// The [`BrainSwing`] of the ability prefab `entity`, if it has a melee component.
@@ -174,7 +176,10 @@ pub(super) fn swing_of(entity: &binfab::Entity<&[u8]>) -> Option<BrainSwing> {
         state: section.str(MELEE_STATE_FIELD).unwrap_or("").to_owned(),
         slow,
         cooldown: section.get(23).and_then(Value::as_f64).unwrap_or(0.0),
-        unread: other || section.str(20).is_some_and(|bone| !bone.is_empty()),
+        unread: other,
+        second: (section.str(20))
+            .filter(|bone| !bone.is_empty())
+            .map(str::to_owned),
     })
 }
 

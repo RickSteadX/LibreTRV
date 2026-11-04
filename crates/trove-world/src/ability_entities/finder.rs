@@ -14,9 +14,9 @@
 //!
 //! | Part | What troved does | Basis |
 //! |---|---|---|
-//! | source | [`CHUNK`]: the live mobs, the players alive and done loading, and for a player's chain the dungeon chests alive, never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), but for [`IS_OWNER`] the caster's owner, whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); any other source finds none | FACT the source class; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, and nothing for another source |
-//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the dungeon chests alive), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the dungeon chests alive; a mob caster's: the players and their minions), [`IS_OWNER`] the caster's owner, or the caster without one (FACT `FUN_1406c29c0`); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
-//! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order, the players in session order, then the chests by id | FACT the class names; ours the order |
+//! | source | [`CHUNK`]: the live mobs, the players alive and done loading, and for a player's chain the props its hits take (`Sim::takes_hits`: the dungeon chests alive and the armed Cursed Skulls, on which what a finder applies takes nothing, as a prop holds no effects), never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), but for [`IS_OWNER`] the caster's owner, whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); any other source finds none | FACT the source class; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, and nothing for another source |
+//! | filter | every class of a [`SET_ALL`] set, or the plain filter, must pass: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the props its hits take), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the props its hits take; a mob caster's: the players and their minions), [`IS_OWNER`] the caster's owner, or the caster without one (FACT `FUN_1406c29c0`); any other class passes none, and no filter passes every one | FACT the class names; INFERRED their meaning; ours the sides (troved has no parties) |
+//! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order, the players in session order, then the props by id | FACT the class names; ours the order |
 //! | count | f0; every candidate for f0 below 0 | FACT f0 (+0x68), the plan's rule for a negative one |
 //!
 //! `hostile_in` is the same search for a 0x108 without a finder, its own shape's hostiles (FACT
@@ -30,7 +30,7 @@ use tracing::debug;
 use trove_content::tables::{Finder, MeleeShape};
 
 use super::Target;
-use crate::combat::{Dice, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
+use crate::combat::{Dice, MeleeReach};
 use crate::events::EntityId;
 use crate::instance::Sim;
 
@@ -46,8 +46,9 @@ pub const SET_ALL: &str = "SetAll";
 pub const HOSTILE: &str = "Hostile";
 
 /// The filter class of the candidates the caster can hurt: in troved those hostile to it, a
-/// player caster's live mobs, PvP foes and live dungeon chests, a mob caster's players (FACT,
-/// the install; INFERRED its meaning, ours that troved keeps no foe the caster cannot hurt).
+/// player caster's live mobs, PvP foes and the props its hits take (`Sim::takes_hits`), a mob
+/// caster's players (FACT, the install; INFERRED its meaning, ours that troved keeps no foe the
+/// caster cannot hurt).
 pub const HURTABLE: &str = "Hurtable";
 
 /// The filter class of the candidates on the caster's side (FACT, the install: the knight's;
@@ -138,7 +139,7 @@ fn meets(shape: MeleeShape, at: [f32; 3], yaw: f32, target: &Target) -> bool {
         on_bone: false,
         sweep: None,
     };
-    reach.reaches(at, Some(yaw), target.feet, TARGET_RADIUS, MOB_HEIGHT)
+    target.reached(&reach, at, Some(yaw))
 }
 
 /// Whether `target` passes the filter class `class` (module docs).

@@ -647,6 +647,19 @@ fn a_near_target_is_backed_away_from_now_and_then() {
     );
 }
 
+/// Shadow Titans step WP6a: a thrower's back-off lasts 2 s at most while its target stays near,
+/// then it picks again (FACT `FUN_14061b180`).
+#[test]
+fn a_throwers_back_off_ends_after_two_seconds_and_it_picks_again() {
+    let (start, two) = (Instant::now(), Duration::from_secs(2));
+    let mut brain = brain([0.5, 85.0, 0.5], start);
+    brain.near = 12.0;
+    // Sure to back off at its pick, then sure not to.
+    assert!(brain.throw_pick(start, 8.0, 1.0));
+    assert!(brain.throw_pick(start + two - TICK, 8.0, 0.0));
+    assert!(!brain.throw_pick(start + two, 8.0, 0.0));
+}
+
 #[test]
 fn a_birth_stands_on_the_ground_under_its_spot() {
     let ground = flat();
@@ -799,6 +812,7 @@ fn boss(at: [f32; 3], start: Instant) -> Brain {
         body: None,
         hit: None,
         plan: None,
+        zone_plan: None,
         moves: vec![
             mv(0, 5, 2.0, 3.0, 320, false, 1.0),
             mv(1, 1, 3.5, 4.5, 900, false, 2.0),

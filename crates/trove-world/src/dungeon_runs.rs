@@ -20,8 +20,8 @@
 //!   whatever it deals, 0 included (ours, INFERRED); at 0 it plays its death and goes
 //!   `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits, its
 //!   removal 74 ms after the last). Explosions and finders reach it by its feet, in our target
-//!   column; a bullet meets it only through its prefab's capsule, and the install's is a kind-4
-//!   shape that no shot's mask meets. Its loot falls for the player whose chain broke it
+//!   column; bullets and their areas meet its prefab's box (`sweep::Aabb`, FACT kind 2, mask 209:
+//!   a bullet's group meets it). Its loot falls for the player whose chain broke it
 //!   ([`crate::drops::of_chest`]).
 //! - The props live on the instance's component stores (`entities.rs`, the prop birth): their
 //!   place, a chest's vitals and team from its prefab, and their prop store entry (`RunProp`).
@@ -37,12 +37,13 @@
 //!   its mobs and props go.
 //! - A Shadow Tower room ([`crate::pads::RoomRun`], step T4) wakes without a boss or elites, its
 //!   enemy spots taking its floor type's mobs at its floor's level, and with its Cursed Skulls
-//!   ([`crate::skulls`]). It is cleared once the quest of its boss spot's skulls has ended: a
-//!   shadow chest ([`Prop::ShadowChest`]), a floor's last room its vault ([`crate::locks`]), at its
-//!   boss spot, its completion portals and its next portal opened. Its completion portals take a
-//!   player to its exit, or from a quiet part to its arrival, and its open next portal to the next
-//!   room's arrival ([`crate::pads::RoomRun`]). The last room's clear clears the run's floor for every player present
-//!   ([`crate::WorldEvent::FloorCleared`], step T9).
+//!   ([`crate::skulls`]), which in a Pinnacle summon its floor's Titan (step T13B). It is cleared
+//!   once the quest of its boss spot's skulls has ended: a shadow chest ([`Prop::ShadowChest`]), a
+//!   floor's last room its vault ([`crate::locks`]), at its boss spot's quest's rewards, its
+//!   completion portals and its next portal opened. Its completion portals take a player to its
+//!   exit, or from a quiet part to its arrival, and its open next portal to the next room's arrival
+//!   ([`crate::pads::RoomRun`]). The last room's clear clears the run's floor for every player
+//!   present ([`crate::WorldEvent::FloorCleared`], step T9).
 //!
 //! The dungeons are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`).
 
@@ -72,6 +73,8 @@ pub enum Prop {
     Teleporter,
     /// A Shadow Tower room's chest.
     ShadowChest,
+    /// A quest's chest, which a Shadow Tower room's first Cursed Skulls leave ([`crate::skulls`]).
+    QuestChest,
     /// A Shadow Tower room's Cursed Skulls ([`crate::skulls`]).
     Skulls,
     /// A floor's run's vault, its last room's chest ([`crate::locks`]).
@@ -82,7 +85,7 @@ impl Prop {
     /// Whether it is a chest, which hits break.
     #[must_use]
     pub const fn is_chest(self) -> bool {
-        matches!(self, Self::Chest(_) | Self::ShadowChest)
+        matches!(self, Self::Chest(_) | Self::ShadowChest | Self::QuestChest)
     }
 }
 

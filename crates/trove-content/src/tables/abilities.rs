@@ -20,7 +20,7 @@
 //!
 //! | Use | Fields read | [`UseKind`] |
 //! |---|---|---|
-//! | 0xBA shooter (s1) | 0 speed, 1 life, 3 cost, 5 state, 8 bullets, 10 interruptible, 13 keep shooting, 17, 18, 19 cooldown, 24 bone, 28 its charges | [`Shooter`] |
+//! | 0xBA shooter (s1) | 0 speed, 1 life, 3 cost, 5 state, 8 bullets, 10 interruptible, 13 keep shooting, 17, 18, 19 cooldown, 24 bone, 26 lead, 28 its charges | [`Shooter`] |
 //! | 0x2FC fan (s1, s2) | s1 a 0xBA's, s2 0 the transforms | [`Fan`] |
 //! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
 //! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17, 19, 20, 23 charges | [`SelfCast`] |
@@ -899,7 +899,7 @@ pub struct Readiness {
     /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
     /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
     /// ([`super::PickupDrop::unread`]), a 0x156 but one a pickup puts on its taker, a player, and on
-    /// its body ([`EffectDetail::Resize`]), a place that turns or launches its spawns, one of
+    /// its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, one of
     /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers
     /// or zone mobs, a zone spawn's f17 or f13 for a creature,
     /// a walker whose brain uses anything but whole swings and plain shots (`walker_uses`), or an
@@ -920,7 +920,8 @@ impl Readiness {
     /// What the brain ability at `path` needs as a mob's use (Shadow Titans steps W5b, S2a and
     /// S3b, ours): a swing whole as a walker's (`walker_uses`) with no slow, which a mob does not
     /// tell yet, a timed state read whole ([`TimedUse::unread`]) or a self-cast with no finder
-    /// that runs whole ([`SelfCast::runs_on_mob`]), and the chain from it, its use run;
+    /// that runs whole ([`SelfCast::runs_on_mob`]) or a `Shoot` shooter, one pass a use (FACT
+    /// `FUN_14078ecd0`; Shadow Titans step WP6b), and the chain from it, its use run;
     /// [`Readiness::chain_ready`] answers.
     #[must_use]
     pub fn of_brain_use(path: &str, effects: &Prefabs) -> Self {
@@ -938,8 +939,12 @@ impl Readiness {
             let runs = used.self_cast.as_ref().is_some_and(SelfCast::runs_on_mob);
             runs && used.finder.is_none()
         };
+        let shoots = |used: &Prefab| {
+            let class = used.brain_use.as_deref();
+            used.shooter.is_some() && class.is_some_and(|class| class.eq_ignore_ascii_case("Shoot"))
+        };
         let whole = effects.get(path).is_some_and(|used| {
-            (swings_whole(used) && unslowed(used)) || timed(used) || cast(used)
+            (swings_whole(used) && unslowed(used)) || timed(used) || cast(used) || shoots(used)
         });
         let mut ready = Self::reaching(&item, vec![path], effects, whole.then(|| prefab_key(path)));
         if !whole {
@@ -1420,6 +1425,9 @@ pub struct Shooter {
     pub cooldown: f64,
     /// Field 24: the bone the shot leaves from (`VFX_shoot`).
     pub bone: String,
+    /// Field 26: a creature's aim leads its target by the target's velocity times this (FACT
+    /// `FUN_14078d860`).
+    pub lead: f32,
     /// Field 28 (default 1): its cooldown's charges, f19's (FACT `FUN_14078ecd0` →
     /// `FUN_14065ca10`) and the 0.5 s one it starts when another ability interrupts its live loop
     /// (FACT `FUN_14078ddc0`, the note's section 3.5).
@@ -1446,6 +1454,7 @@ impl Shooter {
             pierces_terrain: boolean(object, 18, false),
             cooldown: double(object, 19).unwrap_or(0.0),
             bone: text(object, 24),
+            lead: float(object, 26).unwrap_or(0.0),
             charges: whole(object, 28).unwrap_or(1),
         }
     }
@@ -2083,6 +2092,7 @@ mod tests {
                 pierces_terrain: false,
                 cooldown: 1.25,
                 bone: "zq_bone".into(),
+                lead: 0.0,
                 charges: 1,
             })
         );

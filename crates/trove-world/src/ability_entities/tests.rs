@@ -42,7 +42,7 @@ use crate::{
     PlayerSeed, Position, RegistryOptions, Rotation,
 };
 use contact::REST_OFFSET;
-use sweep::{Body, Capsule};
+use sweep::{Body, Capsule, Shape};
 
 // ----- made-up prefabs -----
 
@@ -106,6 +106,7 @@ fn shooter(speed: f32, life: f32) -> AbilityUse {
             pierces_terrain: false,
             cooldown: 0.0,
             bone: String::new(),
+            lead: 0.0,
             charges: 1,
         }),
         ..AbilityUse::default()
@@ -1270,6 +1271,9 @@ fn in_a_pvp_world_an_explosion_hurts_the_other_player_in_range_and_not_its_caste
     // Both stand 1 block from it.
     rig.spawn(EntitySpawn::new(BLAST, [1.5, GROUND, 0.5], alice), 0);
     assert_eq!(players_hurt(&rig.tick(40)), [bob]);
+    // One 3.72 from Bob misses him: a player is met as a column of 0.5, not his capsule of 0.6.
+    rig.spawn(EntitySpawn::new(BLAST, [6.22, GROUND, 0.5], alice), 80);
+    assert!(players_hurt(&rig.tick(120)).is_empty());
 }
 
 // ----- spawns and birth effects -----
@@ -1537,7 +1541,7 @@ fn a_mobs_bullet_passes_mobs_and_allies_and_hits_the_first_player_in_its_way() {
         panic!("{told:?}");
     };
     assert_eq!(entity, bullet);
-    let gap = Body::PLAYER.capsule.gap([2.5, GROUND, 0.5], rest);
+    let gap = Capsule::PLAYER.gap([2.5, GROUND, 0.5], rest);
     assert!(gap.abs() <= REST_OFFSET + 1e-3, "{gap}");
     // `!despawn` takes a second shooter's bullet in flight with it, and it hurts no one.
     let shooter = rig.mob_at(shooting, 9.5, 0.5);
@@ -2574,7 +2578,7 @@ fn a_bullet_stops_where_its_ray_enters_a_mobs_capsule_and_grazes_past_one_beyond
     // Two made-up capsules of radius 1.25, whose cores' tops stand 1.3 and 1.2 below the ray at
     // y 35 (h − 1.21 above the feet).
     let capsule = |height| Body {
-        capsule: Capsule::of_prefab(1.25, height),
+        shape: Shape::Capsule(Capsule::of_prefab(1.25, height)),
         ..Body::MOB
     };
     rig.mob_at(bodied(capsule(2.91)), 3.5, 0.5);
@@ -3653,10 +3657,12 @@ fn garden(
         rigid_body: Some(RigidBody {
             mask: 208,
             group: 4,
+            aabb: None,
             capsule: Some(BodyCapsule {
                 radius: 1.0,
                 height: 1.0,
             }),
+            parts: Vec::new(),
         }),
         behaviour: Some(Behaviour {
             class: "turret".into(),
@@ -4099,7 +4105,9 @@ fn turret_garden(more: Vec<Prefab>, uses: Vec<AbilityUse>) -> Rig {
     };
     let times = ShotTimes {
         duration: 1.5,
+        interruptible: None,
         shots: vec![volley(0.6), volley(1.0)],
+        sides: false,
     };
     garden(
         |plant| {
@@ -4616,10 +4624,12 @@ fn bloom_rig() -> Rig {
         rigid_body: Some(RigidBody {
             mask: 208,
             group: 4,
+            aabb: None,
             capsule: Some(BodyCapsule {
                 radius: 0.5,
                 height: 0.5,
             }),
+            parts: Vec::new(),
         }),
         behaviour: Some(Behaviour {
             class: "immobile".into(),
@@ -6975,7 +6985,9 @@ fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_sl
         };
         let times = ShotTimes {
             duration: 0.5,
+            interruptible: None,
             shots: vec![shot],
+            sides: false,
         };
         let (mut rig, alice) = wearing_ring_in(
             (ring, 1),

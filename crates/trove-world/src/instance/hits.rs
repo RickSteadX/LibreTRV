@@ -14,9 +14,10 @@
 //! ([`crate::effects`]), then its health and its events; a chest's tail ([`Sim::prop_hit`]) takes
 //! its fixed loss instead, with no dice and no shields. The shields a landing used up go after the
 //! hit, with their removals. A hit its dealer deals nothing of (type 4 without a class), or on a
-//! target with no vitals (an ability entity), lands nothing: `land` answers `None`, and neither its
-//! f16 nor a spawn follows. Nor does one on a minion, but an effect's cast by no one, its own
-//! death's ([`Sim::minion_hurt`]). An effect's cast by no one lands on a player as a trap's.
+//! target with no vitals (an ability entity, a Cursed Skulls totem, which a player's hit starts:
+//! [`Sim::struck_totems`]), lands nothing: `land` answers `None`, and neither its f16 nor a spawn
+//! follows. Nor does one on a minion, but an effect's cast by no one, its own death's
+//! ([`Sim::minion_hurt`]). An effect's cast by no one lands on a player as a trap's.
 //!
 //! A mob lives while its health is above 0, and every player present is told of each landing on
 //! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 is first
@@ -104,6 +105,9 @@ pub(crate) struct Dealer {
     pub(crate) stats: CombatStats,
     /// Where it stands, its feet; `None` where that is not known.
     pub(crate) at: Option<[f32; 3]>,
+    /// The way its hits push, a mob's beam's forward (FACT `FUN_140610a90`); `None`, away from
+    /// `at`.
+    pub(crate) along: Option<[f32; 3]>,
     /// What hit, in the events.
     pub(crate) kind: HitKind,
     /// Its class's preferred damage type, for type 4: [`PreferredType::Classless`] for a mob.
@@ -124,6 +128,7 @@ impl Dealer {
             session: None,
             stats: base_stats(),
             at: None,
+            along: None,
             kind: HitKind::Mob,
             preferred: PreferredType::Classless,
             path: HitPath::Engine,
@@ -425,7 +430,11 @@ impl Sim {
         // A Shadow Tower member's class bonus, its chain's player's at the hit (step T11).
         let chain = self.player_of(root_of(&self.ents, caster));
         let bonus = chain.map_or(1.0, |(_, player)| self.class_bonus(player.class));
-        if let Some(stats) = self.combat_stats(caster) {
+        // An owned mob's hit takes its owner's stats while its owner is in the world (FACT
+        // `FUN_140765e60`, Shadow Titans step WP6b).
+        let owner = (self.ents.brain.get(&caster)).and_then(|mind| mind.view.owner);
+        let source = owner.filter(|owner| self.ents.brain.contains_key(owner));
+        if let Some(stats) = self.combat_stats(source.unwrap_or(caster)) {
             let player = self.player_of(caster);
             let (own, preferred) = match player {
                 Some((_, player)) => (
@@ -445,6 +454,7 @@ impl Sim {
                 session: player.map(|(session, _)| session),
                 stats: stats.dealing(bonus),
                 at: self.at(caster, now),
+                along: None,
                 kind: if by.is_some() { HitKind::Shot } else { own },
                 preferred,
                 path: HitPath::Engine,
@@ -461,6 +471,7 @@ impl Sim {
             session: None,
             stats: stats.dealing(bonus),
             at: self.at(caster, now).or_else(|| self.at(by, now)),
+            along: None,
             kind: HitKind::Shot,
             preferred,
             path: HitPath::Engine,
@@ -491,7 +502,9 @@ impl Sim {
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
     /// player's chain dealt, though both answer `Some`. `None` for a target with no vitals, a
     /// minion or a fuse but for a hit dealt by no one, or a hit its dealer deals nothing of; each
-    /// lands nothing, f16 and spawns included. Its holder's triggers hear a death it deals.
+    /// lands nothing, f16 and spawns included. A Cursed Skulls totem, which has none, is noted as
+    /// struck by a player's chain ([`Sim::struck_totems`]). Its holder's triggers hear a death it
+    /// deals.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -499,6 +512,11 @@ impl Sim {
         now: Instant,
         mut rolls: Rolls<'_>,
     ) -> Option<Landing> {
+        let root = root_of(&self.ents, hit.dealer.entity);
+        let struck = self.is_totem(target) && self.player_of(root).is_some();
+        if struck && !self.struck_totems.contains(&target) {
+            self.struck_totems.push(target);
+        }
         let vitals = *self.ents.vitals.get(&target)?;
         let dealer = &hit.dealer;
         let damage = &dealer.deals(&hit.damage)?;
@@ -802,13 +820,14 @@ impl Sim {
         // A mob's chain's hit on a player who lives on pushes it (module docs of crate::combat).
         let root = root_of(&self.ents, dealer.entity);
         let mobs = self.ents.brain.contains_key(&root);
-        let push = match (dealer.at, self.combat_stats(struck.target)) {
-            (Some(from), Some(stats)) if mobs && wounded == Wounded::Hurt => knockback(
+        let away = (dealer.at).map(|from| std::array::from_fn(|k| struck.feet[k] - from[k]));
+        let push = match (dealer.along.or(away), self.combat_stats(struck.target)) {
+            (Some(away), Some(stats)) if mobs && wounded == Wounded::Hurt => knockback(
                 &struck.hit.damage,
                 before - after,
                 f64::from(stats.stat(MAX_HEALTH)),
                 stats.stat(STABILITY),
-                std::array::from_fn(|axis| struck.feet[axis] - from[axis]),
+                away,
             ),
             _ => None,
         };

@@ -5,8 +5,8 @@
 //! - A shape on the attacker itself (no bone: the bard's swing, the pirate's shotgun, the
 //!   knight's smash) stands at the attacker's feet turned by its facing (FACT, `FUN_14076ebe0`),
 //!   and a target is hit when its body, an upright column [`TARGET_RADIUS`] wide and its height
-//!   tall, meets the shape (ours: the client meets the target's physics body, which troved does
-//!   not model).
+//!   tall, meets the shape (ours: the client meets the target's physics body, which troved models
+//!   for a compound alone, each of its capsules, [`MeleeReach::reaches_capsule`]).
 //! - A shape on a bone (the weapon's: the knight's, the ninja's, the lancer's capsule) moves with
 //!   the swing's animation. With the animation read ([`Sweep`], from the install's Granny files,
 //!   `trove_content::tables::Swings`), the shape is placed at the bone's place and turn at every
@@ -321,6 +321,42 @@ impl MeleeReach {
             }
         }
     }
+
+    /// Whether a melee hit from feet at `at`, facing `yaw`, meets a capsule of a compound body,
+    /// every point within `radius` of the segment `core` (module docs): the shape placed as for a
+    /// column, met by the capsule; without a facing or a read swing of a shape on a bone, the
+    /// column's rule at the capsule's point nearest `at`.
+    #[must_use]
+    pub fn reaches_capsule(
+        &self,
+        at: [f32; 3],
+        yaw: Option<f32>,
+        core: ([f32; 3], [f32; 3]),
+        radius: f32,
+    ) -> bool {
+        // Into the attacker frame (module docs).
+        let frame = |yaw: f32, point: [f32; 3]| {
+            let (sin, cos) = yaw.sin_cos();
+            let [dx, dy, dz] = sub(point, at);
+            [dx * cos - dz * sin, dy, dx * sin + dz * cos]
+        };
+        match (yaw, self.sweep.as_deref()) {
+            (Some(yaw), Some(sweep)) => {
+                let (a, b) = (frame(yaw, core.0), frame(yaw, core.1));
+                let meets = |anchor: &Anchor| meets(&self.shape, anchor, a, b, radius);
+                sweep.anchors.iter().any(meets)
+            }
+            (Some(yaw), None) if !self.on_bone => {
+                let feet = Anchor {
+                    at: [0.0; 3],
+                    turn: [0.0, 0.0, 0.0, 1.0],
+                };
+                let (a, b) = (frame(yaw, core.0), frame(yaw, core.1));
+                meets(&self.shape, &feet, a, b, radius)
+            }
+            _ => self.reaches(at, yaw, nearest(core.0, core.1, at), radius, 0.0),
+        }
+    }
 }
 
 /// How far from its anchor `shape` reaches at most, in any direction.
@@ -419,6 +455,12 @@ pub(crate) fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 
 /// The distance from `p` to the segment from `a` to `b`.
 fn point_segment(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> f32 {
+    let c = nearest(a, b, p);
+    dot(sub(p, c), sub(p, c)).sqrt()
+}
+
+/// The point of the segment from `a` to `b` nearest `p`.
+fn nearest(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> [f32; 3] {
     let ab = sub(b, a);
     let len = dot(ab, ab);
     let t = if len > 0.0 {
@@ -426,17 +468,24 @@ fn point_segment(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> f32 {
     } else {
         0.0
     };
-    let c = [0, 1, 2].map(|i| a[i] + ab[i] * t);
-    dot(sub(p, c), sub(p, c)).sqrt()
+    [0, 1, 2].map(|i| a[i] + ab[i] * t)
 }
 
-/// The distance between the segments `p1`–`q1` and `p2`–`q2` (closest points, after Ericson's
-/// Real-Time Collision Detection 5.1.9).
-fn segment_segment(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32; 3]) -> f32 {
+/// The distance between the segments `p1`–`q1` and `p2`–`q2` ([`closest`]).
+pub(crate) fn segment_segment(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32; 3]) -> f32 {
+    let (s, t) = closest(p1, q1, p2, q2);
+    let c1 = [0, 1, 2].map(|i| p1[i] + (q1[i] - p1[i]) * s);
+    let c2 = [0, 1, 2].map(|i| p2[i] + (q2[i] - p2[i]) * t);
+    dot(sub(c1, c2), sub(c1, c2)).sqrt()
+}
+
+/// Where along the segments `p1`–`q1` and `p2`–`q2` their closest points lie, each a share of
+/// its segment (after Ericson's Real-Time Collision Detection 5.1.9).
+pub(crate) fn closest(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32; 3]) -> (f32, f32) {
     let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
     let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
     const TINY: f32 = 1e-9;
-    let (s, t) = if a <= TINY && e <= TINY {
+    if a <= TINY && e <= TINY {
         (0.0, 0.0)
     } else if a <= TINY {
         (0.0, (f / e).clamp(0.0, 1.0))
@@ -462,10 +511,7 @@ fn segment_segment(p1: [f32; 3], q1: [f32; 3], p2: [f32; 3], q2: [f32; 3]) -> f3
             }
             (s, t)
         }
-    };
-    let c1 = [0, 1, 2].map(|i| p1[i] + d1[i] * s);
-    let c2 = [0, 1, 2].map(|i| p2[i] + d2[i] * t);
-    dot(sub(c1, c2), sub(c1, c2)).sqrt()
+    }
 }
 
 #[cfg(test)]

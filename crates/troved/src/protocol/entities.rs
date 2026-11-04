@@ -1319,7 +1319,7 @@ pub fn health_update(entity: u64, health: f64) -> RawMessage {
 /// effect troved leaves out). The chest's prefab holds a current health of -1, so a chest spawned
 /// without one is dead to the client, which does not draw it (FACT, its 0x02 field 22; OBSERVED
 /// on rig 2, 2026-10-27).
-/// A Shadow Tower room's chest carries no tags. A Cursed Skulls totem names its `quest` in 0x166
+/// A tower room's chests carry no tags. A Cursed Skulls totem names its `quest` in 0x166
 /// s1 f0, the entity the client looks up at the Loot key and a hit; the prefab's 0 names none,
 /// and the client refuses both (FACT, `FUN_14082d350`). The official totems came whole with their
 /// quest's id there (OBSERVED, 21 of 21); troved overrides the prefab's, as a chest's health.

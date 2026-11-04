@@ -365,10 +365,11 @@ impl Swings {
 /// The swing of each walking creature's brain ability, by (creature, ability) ([`super::prefab_key`]
 /// of each): the first animation of the ability's state in the creature's set, and its bone's path
 /// (module docs), the feet's where its skeleton lacks the bone, as a chicken's `AP_damage` (FACT, the
-/// install).
+/// install), and its second bone's ([`super::BrainSwing::second`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureSwings {
     by: BTreeMap<(String, String), SwingPath>,
+    seconds: BTreeMap<(String, String), SwingPath>,
 }
 
 impl CreatureSwings {
@@ -376,6 +377,12 @@ impl CreatureSwings {
     #[must_use]
     pub fn get(&self, creature: &str, ability: &str) -> Option<&SwingPath> {
         self.by.get(&(prefab_key(creature), prefab_key(ability)))
+    }
+
+    /// The same swing at its second bone, if it has one and was read.
+    #[must_use]
+    pub fn second(&self, creature: &str, ability: &str) -> Option<&SwingPath> {
+        (self.seconds).get(&(prefab_key(creature), prefab_key(ability)))
     }
 
     /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in `prefabs`
@@ -388,7 +395,7 @@ impl CreatureSwings {
         prefabs: &Prefabs,
         creatures: &[&str],
     ) -> Self {
-        let mut by = BTreeMap::new();
+        let (mut by, mut seconds) = (BTreeMap::new(), BTreeMap::new());
         let ready = abilities.iter().filter(|a| abilities.engine_ready(&a.path));
         let walkers: BTreeMap<&str, &super::Prefab> = ready
             .flat_map(|ability| prefabs.reach(ability.reaches()).prefabs)
@@ -443,10 +450,22 @@ impl CreatureSwings {
                         .collect(),
                     samples,
                 };
-                by.insert((creature.path.clone(), prefab_key(ability)), path);
+                let key = (creature.path.clone(), prefab_key(ability));
+                let second = swing_of.second.as_deref().and_then(|bone| {
+                    let (_, samples, _) =
+                        swing(install, &rig.skeleton, &path.animation, bone).ok()?;
+                    let bone = bone.to_owned();
+                    Some(SwingPath {
+                        bone,
+                        samples,
+                        ..path.clone()
+                    })
+                });
+                seconds.extend(second.map(|second| (key.clone(), second)));
+                by.insert(key, path);
             }
         }
-        Self { by }
+        Self { by, seconds }
     }
 }
 
@@ -460,6 +479,7 @@ impl FromIterator<((String, String), SwingPath)> for CreatureSwings {
                     ((prefab_key(&creature), prefab_key(&ability)), path)
                 })
                 .collect(),
+            seconds: BTreeMap::new(),
         }
     }
 }

@@ -20,7 +20,7 @@
 //! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
 //! | 0x172 lock | 12 its keys, f0 of each | [`Prefab::keys`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
-//! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
+//! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, a box or a compound's shapes, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
 //! | 0x56 brain, 0xDE behaviour host | 19 sequences; 0 the behaviour | [`Sequence`], [`Behaviour`] |
 //! | 0xBA shooter use, 0x6C melee, 0x11E brain use, 0x10E self-cast | s1; its volume; 0's class, s1 1; s1 | [`super::Shooter`], [`super::MeleeVolume`], [`Prefab::brain_use`], [`Prefab::brain_shape`], [`super::SelfCast`] |
 //! | 0x164 timed state | s1 0, 4, 5, 7, 8, 11; s2 1, 2 its inline 0x108 (whose s1 follows in s2, its s2 in s3), 6 (in s4) | [`super::TimedUse`] |
@@ -591,14 +591,40 @@ fn own_fields<'a>(object: &Object<'a>) -> Object<'a> {
 }
 
 /// The rigid body 0x0A, each field at the schema's default when left out.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RigidBody {
     /// Field 11 (default 209): the groups it collides with.
     pub mask: i64,
     /// Field 12 (default 8): its collision group.
     pub group: i64,
+    /// Field 4's f3, its whole size along x, y and z (INFERRED, as a melee box's; the prefab's 0x2A
+    /// bounds equal it in every box-bodied chest, FACT the install), when that shape is a box (kind
+    /// 2, an AABB, FACT `KShapeType`); `None` for any other kind.
+    pub aabb: Option<[f32; 3]>,
     /// Field 4, its shape, when that is a capsule (kind 3); `None` for any other kind.
     pub capsule: Option<BodyCapsule>,
+    /// Field 4's attached shapes (f6), when that is a compound (kind 6); empty for any other kind.
+    pub parts: Vec<BodyPart>,
+}
+
+/// A compound body's shape, a `KAttachedShape` (f0 its `KShape`, f1 its bone, f2 its offset), as
+/// `FUN_1407f1e40` and `FUN_1407f24d0` build it (FACT): kind 1 a sphere of radius f1, kinds 3 and
+/// 4 a capsule of radius f1 along its bone's y or z (Bullet's `CapsuleZ`), its f2 from tip to tip,
+/// a box (kind 2) the ball within its f3 (ours), any other kind a sphere of 0.5. Nothing scales its
+/// radius or its core.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BodyPart {
+    /// f1: the bone it stands at (FACT `FUN_1408c7fb0`).
+    pub bone: String,
+    /// f2: where it stands from the bone, in the model's frame, which the bone's turn leaves alone.
+    pub offset: [f32; 3],
+    /// Its radius.
+    pub radius: f32,
+    /// Its core between its caps' centres, |f2 − 2r| (FACT for f2 above 2r; INFERRED below, as a
+    /// single capsule's); 0 for a sphere.
+    pub core: f32,
+    /// The axis of its bone it lies along.
+    pub axis: [f32; 3],
 }
 
 /// A rigid body's capsule, built by `FUN_1407f2ec0` → `FUN_1409100b0` from its `KShape` of kind 3
@@ -689,16 +715,16 @@ impl PhaseWay {
 pub struct Behaviour {
     /// Its class.
     pub class: String,
-    /// Field 0 (default 0): the attack state's near distance; a `shooterBasic` may back away
-    /// from a target nearer.
+    /// Field 0 (default 0): the attack state's near distance; a `shooterBasic` or a
+    /// `throwerBasic` may back away from a target nearer.
     pub near: f32,
-    /// Field 1 (default 2): the attack state's reach, a `shooterBasic`'s range; a `turret`'s
-    /// search reach (INFERRED).
+    /// Field 1 (default 2): the attack state's reach, a `shooterBasic`'s range, the distance a
+    /// `throwerBasic` holds within; a `turret`'s search reach (INFERRED).
     pub reach: f32,
     /// Field 2 (default 5): a `shooterBasic`'s give-up, in seconds; a `meleeBasic`'s and a
     /// `minionMelee`'s time between its picks (FACT `FUN_14061de30`), a `turret`'s (INFERRED).
     pub give_up: f64,
-    /// Field 3 (default 0.2): a `shooterBasic`'s chance to back away.
+    /// Field 3 (default 0.2): a `shooterBasic`'s or a `throwerBasic`'s chance to back away.
     pub back_away: f32,
 }
 
@@ -831,7 +857,12 @@ impl Prefab {
             rigid_body: first_of(RIGID_BODY).map(|object| RigidBody {
                 mask: whole(&object, 11).unwrap_or(209),
                 group: whole(&object, 12).unwrap_or(8),
+                aabb: object.get(4).and_then(Value::as_object).and_then(aabb),
                 capsule: object.get(4).and_then(Value::as_object).and_then(capsule),
+                parts: object
+                    .get(4)
+                    .and_then(Value::as_object)
+                    .map_or_else(Vec::new, parts),
             }),
             sequences: first_of(BRAIN)
                 .map(|object| sequences(&object))
@@ -1021,6 +1052,14 @@ impl Prefab {
     }
 }
 
+/// The size of a rigid body's box `KShape` ([`RigidBody::aabb`]); `None` for any other kind.
+fn aabb(object: &Object<'_>) -> Option<[f32; 3]> {
+    match shape(object)? {
+        MeleeShape::Box { size } => Some(size),
+        _ => None,
+    }
+}
+
 /// The capsule of a rigid body's `KShape` ([`BodyCapsule`]); `None` for any other kind.
 fn capsule(object: &Object<'_>) -> Option<BodyCapsule> {
     match shape(object)? {
@@ -1030,6 +1069,47 @@ fn capsule(object: &Object<'_>) -> Option<BodyCapsule> {
         }),
         _ => None,
     }
+}
+
+/// The attached shapes of a rigid body's compound `KShape` (kind 6, [`BodyPart`]); none for any
+/// other kind.
+fn parts(object: &Object<'_>) -> Vec<BodyPart> {
+    if object.get(0).and_then(Value::as_zigzag) != Some(COMPOUND) {
+        return Vec::new();
+    }
+    let part = |attached: &Object<'_>| {
+        let empty = Object::default();
+        let kshape = attached.get(0).and_then(Value::as_object).unwrap_or(&empty);
+        let vector = |object: &Object<'_>, field| {
+            let items = object.items(field).unwrap_or_default();
+            let floats: Vec<f32> = items.iter().filter_map(Value::as_f32).collect();
+            <[f32; 3]>::try_from(floats).unwrap_or_default()
+        };
+        let (radius, core, axis) = match shape(kshape) {
+            Some(MeleeShape::Sphere { radius }) => (radius, 0.0, [0.0; 3]),
+            // No Titan's holds a box (FACT, 103-457).
+            Some(MeleeShape::Box { size }) => (
+                size.into_iter().fold(f32::MAX, f32::min) / 2.0,
+                0.0,
+                [0.0; 3],
+            ),
+            Some(MeleeShape::Upright { radius, length }) => {
+                (radius, (length - 2.0 * radius).abs(), [0.0, 1.0, 0.0])
+            }
+            Some(MeleeShape::Lengthwise { radius, length }) => {
+                (radius, (length - 2.0 * radius).abs(), [0.0, 0.0, 1.0])
+            }
+            _ => (OTHER_PART_RADIUS, 0.0, [0.0; 3]),
+        };
+        BodyPart {
+            bone: text(attached, 1),
+            offset: vector(attached, 2),
+            radius,
+            core,
+            axis,
+        }
+    };
+    objects(object, 6).map(part).collect()
 }
 
 /// The first section of a component body, an empty one when it has none (absent fields take
@@ -1070,6 +1150,11 @@ const DEFAULT_GRAVITY: f32 = -10.0;
 pub(super) const CREATURE: u8 = 0x58;
 /// `KHealthBarBehavior::WorldHealth` (FACT, the enum's table at `0x14135bc90`).
 const WORLD_HEALTH: i64 = 4;
+/// A `KShape`'s compound kind, and the sphere it builds of an attached shape of a kind it does
+/// not know (FACT `FUN_1407f2ec0`, `FUN_1407f24d0`).
+const COMPOUND: i64 = 6;
+/// See [`COMPOUND`].
+const OTHER_PART_RADIUS: f32 = 0.5;
 
 // The components of a mob's or a prop's body (FACT, the schema).
 const OWN: u64 = 0x00;
@@ -1957,10 +2042,11 @@ pub struct SpawnPrefabs {
     /// A `Bone` place's bone, f15.f1.f0: its spawns stand where the bone stands in the holder's
     /// playing animation (FACT `FUN_14086c100`); `None` for another place.
     pub bone: Option<String>,
-    /// A `Basic` place's f15.f1.f0, the rotation `FUN_14086bfc0` turns its spawns by, or a `Bone`
-    /// place's f15.f1.f1.f0, the launch `FUN_14086d570` gives them, when one is written: the
-    /// engine runs neither.
+    /// A `Basic` place's f15.f1.f0, the rotation `FUN_14086bfc0` turns its spawns by, when one is
+    /// written: the engine runs none.
     pub turned: bool,
+    /// A `Bone` place's launch, when its f15.f1.f1.f0 is not 0.
+    pub launch: Option<BoneLaunch>,
     /// Field 8: how many seconds its spawns stand until they are removed, `None` for a negative
     /// one, never (FACT, the editor text of `FUN_1407954b0`).
     pub lasts: Option<f64>,
@@ -1988,10 +2074,17 @@ impl SpawnPrefabs {
         let ring = numbers.filter(|_| class.eq_ignore_ascii_case(RING));
         let basic = numbers.filter(|_| class.eq_ignore_ascii_case(BASIC));
         let bone = numbers.filter(|_| class.eq_ignore_ascii_case(BONE));
-        let launch = bone.and_then(|numbers| numbers.get(1)?.as_object());
-        let turned = basic
-            .or(launch)
-            .is_some_and(|f| floats(f, 0, [0.0; 3]) != [0.0; 3]);
+        let launch = bone.and_then(|numbers| {
+            let ranges = numbers.get(1)?.as_object()?;
+            let velocity = floats(ranges, 0, [0.0; 3]);
+            (velocity != [0.0; 3]).then(|| BoneLaunch {
+                velocity,
+                factor: floats(ranges, 1, [1.0; 2]),
+                yaw: floats(ranges, 2, [0.0; 2]),
+                level: boolean(numbers, 2, false),
+            })
+        });
+        let turned = basic.is_some_and(|f| floats(f, 0, [0.0; 3]) != [0.0; 3]);
         Self {
             spawn_type: whole(object, 1).unwrap_or(0),
             rank: whole(object, 2).unwrap_or(0),
@@ -2001,6 +2094,7 @@ impl SpawnPrefabs {
             offset: basic.map_or([0.0; 3], |numbers| floats(numbers, 1, [0.0; 3])),
             bone: bone.map(|numbers| text(numbers, 0)),
             turned,
+            launch,
             lasts: double(object, 8).filter(|secs| *secs >= 0.0),
             invincible: float(object, 11).map_or(0.0, f64::from),
             prefabs: paths(object, 16),
@@ -2033,6 +2127,21 @@ pub const RANDOM_VELOCITY: &str = "RandomVelocity";
 /// The 0x11A place at a bone of its holder (FACT, the class `bone`, `FUN_14086ba50`; the Titans'
 /// spike and summon spawners).
 pub const BONE: &str = "Bone";
+
+/// A `Bone` place's launch, f15.f1.f1 (FACT `FUN_14086d570`): each spawn leaves at f0 times a
+/// factor drawn in f1, turned by the bone's world rotation, or with [`BoneLaunch::level`] by its
+/// heading's yaw alone, then by a yaw drawn in f2 about the world's up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoneLaunch {
+    /// f0.
+    pub velocity: [f32; 3],
+    /// f1: the factor's range.
+    pub factor: [f32; 2],
+    /// f2: the yaw's range, in degrees.
+    pub yaw: [f32; 2],
+    /// The place's f15.f1.f2 (FACT `FUN_14086c100`, +0x198).
+    pub level: bool,
+}
 
 /// The numbers of a 0x11A's `RandomVelocity` place, f15.f1 (FACT: its visitor `FUN_14086e6c0`
 /// reads f4's f0 a vec3 and f1 and f2 vec2s; INFERRED their meanings from Mini Bloom's, which fit
@@ -2236,7 +2345,8 @@ pub struct Explosion {
 
 /// The pulses 0x244 hits with (FACT `FUN_1406110b0`, `FUN_140611420`, `FUN_140610a90`, xreads.md
 /// X1): the first tick pulses, then each tick a period on from the last pulse, on every hostile
-/// in the shape, no once-only set, each length of the shape grown with its entity's age.
+/// in the shape, no once-only set, each length of the shape grown with its entity's age, and on
+/// each block of the shape by f4's f31 (`FUN_140584240`, `FUN_140765c00`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Beam {
     /// Field 0 (default 0.1): seconds between pulses.
@@ -2275,11 +2385,10 @@ impl Beam {
         self.shape.map(|shape| shape.scaled(by))
     }
 
-    /// Whether the engine runs all of it: not one that moves with its owner, and no hit that
-    /// wears blocks (the exe's pass over the shape's blocks is not read).
+    /// Whether the engine runs all of it: not one that moves with its owner.
     #[must_use]
     pub fn runs_all(&self) -> bool {
-        self.stays && self.hit.hit.block_damage == 0
+        self.stays
     }
 }
 

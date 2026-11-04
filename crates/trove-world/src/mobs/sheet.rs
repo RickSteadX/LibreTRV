@@ -45,8 +45,8 @@
 //! sheet's value over the slows' alone, recomputed at each slow's change too (ours: no effect the
 //! ice mage puts on a mob has one, so the factor here keeps to the first stage's form). With no
 //! effect it is 1 and the mob moves exactly as before. Of the other stats, the mob's hits take
-//! its PhysicalDamage and IncomingDamageMod and its most health its MaxHealth over its own, as
-//! [`MobSheet::value`] gives them (Shadow Titans steps S2b and S3a).
+//! its PhysicalDamage, SpellDamage and IncomingDamageMod and its most health its MaxHealth over
+//! its own, as [`MobSheet::value`] gives them (Shadow Titans steps S2b, S3a and WP1).
 
 use std::collections::BTreeMap;
 

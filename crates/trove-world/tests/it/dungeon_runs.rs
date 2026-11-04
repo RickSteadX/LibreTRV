@@ -183,22 +183,21 @@ const SHOOTER: &str = "abilities/test/shooter";
 /// [`SHOOTER`]'s twin, whose bullet also takes what stands within 3 blocks of what it meets.
 const AREA_SHOOTER: &str = "abilities/test/area_shooter";
 
-/// [`content_with_chest`]'s, its chest in a capsule a bullet meets (made up: the install's is a
-/// kind-4 shape no shot meets), with shooters whose bullets deal 100 and a loot hat to drop.
-fn content_for_shots() -> Arc<trove_world::WorldContent> {
+/// [`content_with_chest`]'s, its chest of `health` most health in a box of `size`, group 8 and
+/// mask 209 (FACT, every dungeon chest's), with shooters whose bullets deal 100 and a loot hat to
+/// drop.
+fn content_for_shots(size: f32, health: f32) -> Arc<trove_world::WorldContent> {
     use trove_content::tables::*;
     let path = trove_world::data::Data::builtin().prop_prefab(Prop::Chest(Biome::Sea));
-    let capsule = Some(BodyCapsule {
-        radius: 0.5,
-        height: 2.0,
-    });
     let chest = Prefab {
         path: prefab_key(path),
-        stats: Some(vec![0.0, 0.0, 3.0]),
+        stats: Some(vec![0.0, 0.0, health]),
         rigid_body: Some(RigidBody {
-            mask: 208,
-            group: 4,
-            capsule,
+            mask: 209,
+            group: 8,
+            aabb: Some([size; 3]),
+            capsule: None,
+            parts: Vec::new(),
         }),
         ..Default::default()
     };
@@ -529,6 +528,81 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
         .collect();
     assert_eq!(kinds.len(), 2, "{again:?}");
     assert!(kinds.iter().all(|kind| !kind.starts_with("boss_")));
+}
+
+/// Shadow Titans step WP6a: a dungeon's mobs are born as the roster has them, whatever their kind
+/// draws by when a zone spawn bears it (`MobKind::zone_plan`, made up: no target, no sequence).
+/// Woken beside Alice, both swing at her.
+#[test]
+fn a_dungeons_mobs_swing_as_the_roster_has_them_whatever_their_kinds_zone_plan() {
+    use trove_world::mobs::{BossPlan, MobKind, MobRank};
+    let data = trove_world::data::Data::builtin();
+    let mut content = (*content_with_chest()).clone();
+    let plan = Arc::new(BossPlan {
+        sequences: Vec::new(),
+        action: 2.0,
+        search: 0.0,
+        retarget: Duration::from_secs(10),
+        near: 0.0,
+        back: 0.0,
+        hold: 0.0,
+        stays: false,
+        throws: None,
+        phases: None,
+    });
+    for biome in Biome::ALL {
+        let kind = data.biome(biome).dungeon_mob;
+        let seed = content.mob_seed(kind, 0, MobRank::Normal);
+        let mob = MobKind {
+            attack: seed.attack,
+            bounds: seed.bounds,
+            gravity: seed.gravity,
+            reach: seed.reach,
+            moves: Vec::new(),
+            plan: None,
+            zone_plan: Some(Arc::clone(&plan)),
+            prefab: Arc::default(),
+            body: None,
+            hit: None,
+        };
+        content.mob_kinds.insert(kind, mob);
+    }
+    let mut t = harness_with(Store::open_in_memory().unwrap(), Arc::new(content));
+    let world = (t.registry)
+        .fixed_tier_world(&mut t.store, ZoneLevel::new(1).unwrap())
+        .unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier = TierWorld::of_row(&row).unwrap();
+    let (_, dungeon) = ground(tier).mapped_dungeons().remove(0);
+    let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
+    let alice = crate::common::joined_entity(&joined.unwrap(), 1);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    // The dungeon's own mobs, not the open ground's, which stand farther.
+    let in_dungeon = |at: [f32; 3]| (at[0] - here[0]).hypot(at[2] - here[2]) < 12.0;
+    let start = Instant::now();
+    let mut mobs = Vec::new();
+    let mut swung = std::collections::BTreeSet::new();
+    for tick in 0..150 {
+        for event in to(&t.registry.tick(start + trove_world::mobs::TICK * tick), 1) {
+            match event {
+                WorldEvent::MobSpawned(view)
+                    if in_dungeon(view.position) && !view.kind.starts_with("boss_") =>
+                {
+                    mobs.push(view.entity);
+                }
+                WorldEvent::MobAttack { mob, target, .. } if target == alice => {
+                    swung.insert(mob);
+                }
+                _ => {}
+            }
+        }
+    }
+    let swung: Vec<bool> = mobs.iter().map(|mob| swung.contains(mob)).collect();
+    assert_eq!(swung, [true, true]);
 }
 
 /// A blow that fells whatever it reaches.
@@ -1240,11 +1314,13 @@ fn a_vanishing_block_a_player_touches_from_the_side_turns_to_air_3_7_s_later() {
     assert_eq!(instance.edit_count(), 0, "nothing for the store");
 }
 
-/// Alice (session 1) in an Adept world of [`content_for_shots`], her bullets at their shooter's
-/// speed, after her blows felled its dungeon's boss: the world, her entity, the chest the boss
-/// left and where, and when it came.
-fn chest_world() -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
-    let mut t = harness_with(Store::open_in_memory().unwrap(), content_for_shots());
+/// Alice (session 1) in an Adept world of `content`, [`content_for_shots`]'s, her bullets at
+/// their shooter's speed, after her blows felled its dungeon's boss: the world, her entity, the
+/// chest the boss left and where, and when it came.
+fn chest_world(
+    content: Arc<trove_world::WorldContent>,
+) -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content);
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
@@ -1285,13 +1361,18 @@ fn chest_world() -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) 
     (t, world, shooter, chest.unwrap(), now)
 }
 
+/// A chest is the box its prefab gives: a strike's hits and an engine bullet's land on the
+/// adventure chest's (size 1, FACT `chest_quest_standard_small`), and on the shadow chest's (1.5,
+/// its 10, FACT `chest_quest_shadow`) a bullet over its lid passes and ten bullets into its side,
+/// at its top corner and at its foot by turns, open it. Where `TROVE_INSTALL` names an install,
+/// its shadow chest's box and its totem's capsule are read from it.
 #[test]
 fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
     use trove_world::{
         HitKind, abilities::AbilityInput, ability_entities::ShotHit, combat::SHOT_RADIUS,
     };
-    let (mut t, _, shooter, (chest, at), now) = chest_world();
-    let hits = |events: &[WorldEvent]| -> Vec<(HitKind, u8)> {
+    let (mut t, _, shooter, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0));
+    let hits = |chest: EntityId, events: &[WorldEvent]| -> Vec<(HitKind, u8)> {
         let hit = |event: &WorldEvent| match event {
             WorldEvent::PropHit {
                 entity,
@@ -1364,7 +1445,7 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
     for ms in (440..=800).step_by(40) {
         ticks.extend(to(&t.registry.tick(now + Duration::from_millis(ms)), 1));
     }
-    let made = [&first, &second, &third, &input, &ticks].map(|events| hits(events));
+    let made = [&first, &second, &third, &input, &ticks].map(|events| hits(chest, events));
     let (swing, shot) = (HitKind::Swing, HitKind::Shot);
     let wanted = [
         vec![],
@@ -1389,12 +1470,61 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
         |event| matches!(event, WorldEvent::PropRemoved { entity, position } if *entity == chest && *position == at),
     );
     assert!(broke < dropped && dropped < removed, "{ticks:?}");
+    // 5. The shadow chest's box: a bullet 0.1 over its lid passes, ten into its side, at its top
+    // corner (1.4 up, 0.7 aside) and its foot (0.1 up) by turns, open it.
+    let (mut t, _, _, (chest, at), now) = chest_world(content_for_shots(1.5, 10.0));
+    let later = |ms| now + Duration::from_millis(ms);
+    step(&mut t, [at[0] - 2.5, at[1], at[2]]);
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    t.registry.ability_input(SessionId(1), begin, later(10));
+    let mut shoot = |[height, aside]: [f32; 2], ms: u64| {
+        let fired = AbilityInput::Shot {
+            counter: 1,
+            origin: [at[0] - 2.5, at[1] + height, at[2] + aside],
+            direction: [1.0, 0.0, 0.0],
+        };
+        let mut told = to(&t.registry.ability_input(SessionId(1), fired, later(ms)), 1);
+        for tick in 1..=4 {
+            told.extend(to(&t.registry.tick(later(ms + tick * 40)), 1));
+        }
+        hits(chest, &told)
+    };
+    assert_eq!(shoot([1.6, 0.0], 100), []);
+    let mut side = Vec::new();
+    for (aim, n) in [[1.4, 0.7], [0.1, 0.0]].into_iter().cycle().zip(1..=10) {
+        side.extend(shoot(aim, 100 + n * 200));
+    }
+    assert_eq!(
+        side,
+        (0..10).rev().map(|left| (shot, left)).collect::<Vec<_>>()
+    );
+    // Where `TROVE_INSTALL` names one, its shadow chest's box and its totem's capsule are read.
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let body = |prop| {
+        let path = trove_world::data::Data::builtin().prop_prefab(prop);
+        let data = install
+            .read(&format!("prefabs/{path}.binfab"))
+            .expect("held");
+        let prefab = trove_content::tables::Prefab::read(path, &data).expect("a prefab");
+        let body = prefab.rigid_body.expect("a body");
+        (body.aabb, body.capsule.map(|capsule| capsule.radius))
+    };
+    assert_eq!(body(Prop::ShadowChest), (Some([1.5; 3]), None));
+    assert_eq!(body(Prop::Skulls), (None, Some(1.0)));
 }
 
 #[test]
 fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of_its_3() {
     use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
-    let (mut t, world, alice, (chest, at), now) = chest_world();
+    let (mut t, world, alice, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0));
     let later = |ms| now + Duration::from_millis(ms);
     // PvP on; Bob beside the chest, off the line from Alice to it, and a fae on that line
     // (tuning.yaml's first `admin_spawn` offset, [3, 0, 0], puts it 3 blocks toward the chest).

@@ -153,6 +153,7 @@ fn shards() -> AbilityUse {
             pierces_terrain: false,
             cooldown: 0.0,
             bone: "VFX_shoot".into(),
+            lead: 0.0,
             charges: 1,
         }),
         ..AbilityUse::default()

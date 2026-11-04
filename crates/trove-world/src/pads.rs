@@ -21,7 +21,7 @@ use crate::error::WorldError;
 use crate::geom::BlockPos;
 use crate::objects::ObjectSpec;
 use crate::skulls::Skulls;
-use crate::tower::{Difficulty, FloorType, Next, TowerData};
+use crate::tower::{Difficulty, FloorType, Next, RoomKind, TowerData};
 
 /// A pad's width along x and z: a dungeon's box, rounded up to whole map columns.
 pub const PAD: i32 = {
@@ -231,15 +231,15 @@ impl Pads {
     }
 
     /// These rooms as a Shadow Tower run's of `tower`'s data ([`RoomRun`]), at zone level
-    /// `level`: room `i` of the floor type `kinds[i]` (by its index in the data; `None` for a
-    /// Pinnacle), its enemy spots taking its mobs in turn, each as many times as its count, with its
-    /// Cursed Skulls; its objects of a prefab the data leaves out go, and its first open next portal
-    /// stands as the closed one. `marks`, then the data's, name kits' arrivals.
+    /// `level`: room `i` of the kind `kinds[i]`, a dungeon's enemy spots taking its floor type's
+    /// mobs in turn, each as many times as its count, with its Cursed Skulls; its objects of a
+    /// prefab the data leaves out go, and its first open next portal stands as the closed one.
+    /// `marks`, then the data's, name kits' arrivals.
     #[must_use]
     pub fn with_runs(
         mut self,
         level: u8,
-        kinds: Vec<Option<usize>>,
+        kinds: Vec<RoomKind>,
         tower: &TowerData,
         marks: &[TowerArrival],
     ) -> Self {
@@ -248,8 +248,10 @@ impl Pads {
         let rooms = rooms.zip(&mut self.objects).zip(kinds);
         let is = |object: &ObjectSpec, prefab: &str| object.path.eq_ignore_ascii_case(prefab);
         for (((room, cells), objects), kind) in rooms {
-            let kind = kind.and_then(|kind| tower.floor_types.get(kind));
-            let [mobs, _] = kind.map(FloorType::waves).unwrap_or_default();
+            let [mobs, _] = kind
+                .floor_type(tower)
+                .map(FloorType::waves)
+                .unwrap_or_default();
             objects.retain(|object| !tower.left_out.iter().any(|out| is(object, out)));
             let portal = objects.iter_mut().find(|object| is(object, open));
             let next = portal.map(|portal| {

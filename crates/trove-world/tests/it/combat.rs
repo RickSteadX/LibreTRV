@@ -870,7 +870,7 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
 
 #[test]
 fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
-    use trove_world::ability_entities::sweep::Body;
+    use trove_world::ability_entities::sweep::Capsule;
     use trove_world::mobs::firefly_shooter;
     use trove_world::{MOB_TEAM, MobAttack};
 
@@ -988,7 +988,7 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
             "gone the tick after its stop"
         );
         // It rests on her body, 0.001 off its surface.
-        let gap = Body::PLAYER.capsule.gap(feet, rest);
+        let gap = Capsule::PLAYER.gap(feet, rest);
         assert!(gap.abs() <= 0.001 + 1e-3, "{gap} off her body");
         // Its last velocity: along its way, at what takes it from where it is to its rest in a
         // tick, at most its speed.

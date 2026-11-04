@@ -166,6 +166,7 @@ impl Sim {
             (None, Some(shape)) => {
                 let bone = Some(&pulse.bone).filter(|bone| !bone.is_empty());
                 let at = bone.and_then(|bone| self.posed(holder, bone, now));
+                let at = at.map(|(at, heading, _)| (at, heading));
                 let found = finder::hostile_in(self, holder, at, shape, now);
                 found.iter().map(|target| target.entity).collect()
             }

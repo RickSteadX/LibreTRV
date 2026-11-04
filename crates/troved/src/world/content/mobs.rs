@@ -1578,18 +1578,19 @@ mod tests {
             assert_eq!(born, Some(Val::I64(protocol::MOB_TEAM)), "{}", mob.name);
         }
         eprintln!("the mob prefabs' teams (0x0C f1: prefabs): {census:?}");
-        // The Spikebot's prefab holds 0, which its spawn hands on (INFERRED).
+        // The Spikebot's and the eye's prefabs hold 0, which their spawns hand on (INFERRED).
         let spikebot = "npc/shadowtitan/spikewalker_minion_spikebot";
+        let eye = "npc/shadowtitan/prophet_minion_eye";
         assert_eq!(
             given,
-            ["npc/hoppet_greybox", "npc/howlug_greybox", spikebot]
+            ["npc/hoppet_greybox", "npc/howlug_greybox", spikebot, eye]
         );
         assert_eq!(
             census,
             BTreeMap::from([
-                (0, 1),
+                (0, 2),
                 (1, 2),
-                (protocol::MOB_TEAM, Data::builtin().roster().count() - 3)
+                (protocol::MOB_TEAM, Data::builtin().roster().count() - 4)
             ])
         );
     }

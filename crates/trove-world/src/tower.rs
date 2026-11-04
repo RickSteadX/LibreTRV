@@ -80,6 +80,26 @@ impl FloorType {
     }
 }
 
+/// A run's room's kind ([`Pads::with_runs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomKind {
+    /// A dungeon of a floor type, by its index in [`TowerData::floor_types`].
+    Dungeon(usize),
+    /// A floor's Pinnacle, the floor from 1.
+    Pinnacle(usize),
+}
+
+impl RoomKind {
+    /// A dungeon's floor type of `tower`'s data; `None` for a Pinnacle.
+    #[must_use]
+    pub fn floor_type(self, tower: &TowerData) -> Option<&FloorType> {
+        match self {
+            Self::Dungeon(kind) => tower.floor_types.get(kind),
+            Self::Pinnacle(_) => None,
+        }
+    }
+}
+
 /// A room's next portal: the closed prefab it stands as until the room's clear, and the open one.
 #[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -157,6 +177,9 @@ pub struct TowerData {
     pub flux: String,
     /// How far around its Cursed Skulls a wave's mobs stand ([`crate::skulls`]).
     pub wave_reach: i32,
+    /// Where a Cursed Skulls quest leaves its rewards, its chest among them, from its totem's cell
+    /// ([`crate::skulls`]).
+    pub rewards: [f32; 3],
     /// By difficulty, the percents a member's damage gains when their class is alone in the run,
     /// then when it is one of two, and on ([`Pads::class_bonus`]).
     pub class_bonus: [Vec<u8>; 3],
@@ -401,7 +424,7 @@ impl Tower {
     }
 
     /// A run of floor `floor` at `difficulty`, by the draws of `seed` ([`TowerPlan::of`]), its
-    /// rooms on their pads as a run's ([`Pads::with_runs`], with `marks`) of their floor types, at
+    /// rooms on their pads as a run's ([`Pads::with_runs`], with `marks`) of their kinds, at
     /// floor_sets' level (INFERRED a zone level, equal in every row), its Pinnacle with its
     /// stations ([`Pads::with_stations`]); their pieces are read now.
     ///
@@ -417,7 +440,7 @@ impl Tower {
     ) -> Result<Pads, WorldError> {
         let plan = TowerPlan::of(self, floor, difficulty, seed)?;
         let level = u8::try_from(plan.level.levels[0]).unwrap_or(0);
-        let kinds = plan.rooms.iter().map(|room| room.floor_type).collect();
+        let kinds = plan.rooms.iter().map(|room| room.kind).collect();
         let rooms = plan.rooms.into_iter().map(|room| (room.kit, room.layout));
         let pads = Pads::new(rooms, self.source.as_ref())?;
         let pinnacle = pads.rooms().len() - 1;
@@ -439,7 +462,8 @@ impl Tower {
     /// A run of one room of the kit `name` ([`Tower::kit_names`], ASCII case ignored) for an admin
     /// (the owner's Q2): its layout and floor type drawn by `seed` as [`TowerPlan::of`] draws a
     /// room's, at floor 1's level of `difficulty` and at that difficulty, as no floor's
-    /// ([`Pads::at_difficulty`]), a Pinnacle's with its stations.
+    /// ([`Pads::at_difficulty`]), a Pinnacle's with its stations and of the first floor whose
+    /// Pinnacle it is (ours: its Titan).
     ///
     /// # Errors
     ///
@@ -455,19 +479,22 @@ impl Tower {
         let invalid = |what: &str| WorldError::InvalidContent(format!("tower kit {name}: {what}"));
         let named = |kit: &&Arc<Kit>| kit.name.eq_ignore_ascii_case(name);
         let pool = self.pool.iter().find(named);
-        let kit = pool.or_else(|| self.pinnacles.iter().find(named));
+        let floor = self.pinnacles.iter().position(|kit| named(&kit));
+        let kit = pool.or_else(|| self.pinnacles.get(floor?));
         let kit = kit.ok_or_else(|| invalid("not the tower's"))?;
         let mut draw = draws(seed);
         let layout = drawn_layout(kit, &mut draw, usize::from(pool.is_some()));
         let layout = layout.ok_or_else(|| invalid("gives no room"))?;
         let types = self.data.floor_types.len() as u64;
-        let floor_type = pool.and_then(|_| draw().checked_rem(types));
+        let kind = match (pool, floor) {
+            (None, Some(floor)) => RoomKind::Pinnacle(floor + 1),
+            _ => RoomKind::Dungeon(draw().checked_rem(types).map_or(0, |kind| kind as usize)),
+        };
         let level = self.level(1, difficulty).map(|level| level.levels[0]);
         let level = level
             .and_then(|level| u8::try_from(level).ok())
             .unwrap_or(0);
         let pads = Pads::new([(Arc::clone(kit), layout)], self.source.as_ref())?;
-        let kind = floor_type.map(|kind| kind as usize);
         let pads = pads.with_runs(level, vec![kind], &self.data, marks);
         let pads = pads.at_difficulty(difficulty, &self.data);
         if pool.is_some() {
@@ -497,15 +524,15 @@ impl Tower {
     }
 }
 
-/// A room of a plan: a kit's layout and, for a dungeon, its floor type.
+/// A room of a plan: a kit's layout and its kind.
 #[derive(Debug, Clone)]
 pub struct Room {
     /// The kit.
     pub kit: Arc<Kit>,
     /// Its layout.
     pub layout: Layout,
-    /// Its index in [`TowerData::floor_types`]; `None` for the Pinnacle.
-    pub floor_type: Option<usize>,
+    /// A dungeon of its floor type, or the floor's Pinnacle.
+    pub kind: RoomKind,
 }
 
 /// A floor's run, planned: its difficulty's row of floor_sets and its rooms, the dungeons first,
@@ -555,11 +582,11 @@ impl TowerPlan {
                 break;
             }
             if let Some(layout) = drawn_layout(kit, &mut draw, 1) {
-                let floor_type = draw().checked_rem(types).map(|kind| kind as usize);
+                let kind = draw().checked_rem(types).map_or(0, |kind| kind as usize);
                 rooms.push(Room {
                     kit: Arc::clone(kit),
                     layout,
-                    floor_type,
+                    kind: RoomKind::Dungeon(kind),
                 });
             }
         }
@@ -571,7 +598,7 @@ impl TowerPlan {
         rooms.push(Room {
             kit: Arc::clone(pinnacle),
             layout: layout.ok_or_else(|| invalid("its Pinnacle gives no room"))?,
-            floor_type: None,
+            kind: RoomKind::Pinnacle(floor),
         });
         Ok(Self {
             floor,

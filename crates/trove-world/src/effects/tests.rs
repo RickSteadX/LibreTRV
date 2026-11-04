@@ -494,9 +494,12 @@ fn a_mob_whose_prefab_tag_makes_it_immune_refuses_that_effect() {
         entry,
         &prefab,
         &Prefabs::default(),
-        &BlockAttacks::default(),
-        &trove_content::tables::CreatureSwings::default(),
-        &trove_content::tables::CreatureKeys::default(),
+        (
+            &BlockAttacks::default(),
+            &trove_content::tables::CreatureSwings::default(),
+            &trove_content::tables::CreatureKeys::default(),
+            &trove_content::tables::CreatureShots::default(),
+        ),
         data,
     );
     let seed = || MobSeed::new("testmob", data, 1000.0);

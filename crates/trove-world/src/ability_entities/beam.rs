@@ -9,7 +9,9 @@
 //! sets its last pulse a period back) and then at each tick a period on from its last pulse, so
 //! the ticks add drift (FACT `FUN_1406110b0`; OBSERVED 15 hits +0.04, +0.57 and +1.09 s after their
 //! spawns, on a 0.5 s period). Each pulse lands its hit on every hostile in its shape as its age
-//! scales it ([`trove_content::tables::Beam::shape_at`]), again and again, with no once-only set.
+//! scales it ([`trove_content::tables::Beam::shape_at`]), again and again, with no once-only set,
+//! then wears each block of that shape by its f31 (FACT `FUN_140610a90`, `FUN_140584240`,
+//! `FUN_140765c00`), a mob's chain's as the mob's use does, and none once its caster is gone.
 //!
 //! A 0x158 pulses first its f3 after its entity's birth, then at each tick a period on from its
 //! last pulse (FACT `FUN_1406e5140`, `FUN_1406e4fd0`; the store of the last is the 0x244's, as no
@@ -24,9 +26,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::Prefab;
+use trove_content::tables::{DamageParameters, MeleeShape, Prefab};
 
-use super::{EntitySpawn, Target, finder, sweep};
+use super::{EntitySpawn, Target, cells, finder, root_of, sweep};
 use crate::effects::NO_CASTER;
 use crate::events::{EntityId, Outgoing};
 use crate::instance::Sim;
@@ -116,7 +118,38 @@ impl Sim {
         };
         self.ents.pulsed.insert(id, now);
         let targets = finder::hostile_in(self, id, None, shape, now);
-        self.hit_targets(blocks, (id, caster, None), (&targets, &beam.hit), now, 0)
+        let mut events =
+            self.hit_targets(blocks, (id, caster, None), (&targets, &beam.hit), now, 0);
+        events.extend(self.beam_blocks(blocks, (id, caster), shape, &beam.hit, now));
+        events
+    }
+
+    /// The blocks a pulse of the entity `id` of `caster` wears at `now` with `hit` in `shape`
+    /// about its place (module docs): each cell of [`cells::shape_cells`] one hit of its f31.
+    fn beam_blocks(
+        &mut self,
+        blocks: &Blocks,
+        (id, caster): (EntityId, EntityId),
+        shape: MeleeShape,
+        hit: &DamageParameters,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let attack = hit.hit.block_attack().filter(|attack| attack.damage > 0);
+        let (Some(attack), Some(at)) = (attack, self.at(id, now)) else {
+            return Vec::new();
+        };
+        let root = root_of(&self.ents, caster);
+        let mob = self.ents.spawned.get(&id).is_some_and(|s| s.mob)
+            && self.ents.brain.contains_key(&root);
+        let mut events = Vec::new();
+        for pos in cells::shape_cells(shape, at, self.yaw(id).unwrap_or(0.0)) {
+            events.extend(if mob {
+                self.wear_by(blocks, (root, None), pos, (attack, attack.damage), now)
+            } else {
+                self.wear_cell(blocks, root, pos, attack, now)
+            });
+        }
+        events
     }
 
     /// The entity `id`'s 0x158 at `now`, over `blocks` (module docs): what a pulse due tells.
@@ -149,7 +182,8 @@ impl Sim {
         let by = area
             .by_holder
             .then_some(if caster == NO_CASTER { id } else { caster });
-        let met = |target: &Target| target.body.is_some_and(|body| mask & body.group != 0);
+        let met =
+            |target: &Target| (target.body.as_ref()).is_some_and(|body| mask & body.group != 0);
         let mut events = Vec::new();
         let targets = finder::hostile_in(self, id, None, shape, now);
         for target in targets.into_iter().filter(met) {

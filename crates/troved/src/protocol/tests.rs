@@ -2146,15 +2146,17 @@ fn a_dungeons_props_spawn_in_the_official_form() {
         parse_object_spawn(&chest).unwrap().asset_path.as_deref(),
         Some("gameplay/chest_quest_standard_small")
     );
-    // A Shadow Tower room's chest: its health, and no tags.
-    let shadow = data.prop_prefab(Prop::ShadowChest);
-    let shadow = round_trip(&prop_spawn(90_003, shadow, Prop::ShadowChest, at, 3, None));
-    let field = shadow.fields.iter().find(|field| field.num == 1);
-    let field = field.and_then(|field| field.value.as_bytes()).unwrap();
-    let view = UpdateView::parse(field).unwrap();
-    assert!(view.component(0xD4).is_none());
-    assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
-    assert!(view.component(0x166).is_none(), "a chest names no quest");
+    // A Shadow Tower room's chest and a quest's: their health, and no tags.
+    for chest in [Prop::ShadowChest, Prop::QuestChest] {
+        let asset = data.prop_prefab(chest);
+        let chest = round_trip(&prop_spawn(90_003, asset, chest, at, 3, None));
+        let field = chest.fields.iter().find(|field| field.num == 1);
+        let field = field.and_then(|field| field.value.as_bytes()).unwrap();
+        let view = UpdateView::parse(field).unwrap();
+        assert!(view.component(0xD4).is_none());
+        assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(3.0)));
+        assert!(view.component(0x166).is_none(), "a chest names no quest");
+    }
     // A Shadow Tower room's Cursed Skulls: S1's lair's totem (OBSERVED), naming its quest in 0x166
     // s1 f0, the id the client looks up at the Loot key (FACT).
     let (totem_id, quest_id) = (90_004, 90_005);
@@ -2194,10 +2196,11 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     };
     let waves = vec![(0, wave(&["npc/zq_mob"; 2])), (1, wave(&["npc/zq_boss"]))];
     assert_eq!(assault.get(1, 0), Some(Val::Map(waves)));
-    // Its first wave: the quest's s1 f1 0 and the totem's sign on; a wipe: -1, which takes the Loot
-    // key again, and the sign off; its end: 0xC0 f12, -1 again.
+    // Its first wave: the quest's s1 f1 0, the totem's mask 0 and its sign on; a wipe: -1, which
+    // takes the Loot key again, the prefab's mask, 209 (FACT), and the sign off; its end: 0xC0 f12,
+    // -1 again.
     let changes = |stage| {
-        let frame = quest_change(quest_id, totem_id, &stage).into_iter();
+        let frame = quest_change(quest_id, totem_id, &stage, Some(209)).into_iter();
         let entities = frame.map(|update| {
             let run = update.field(1).unwrap().value.as_bytes().unwrap().to_vec();
             (update.field(0).unwrap().value.as_int().unwrap(), run)
@@ -2216,11 +2219,13 @@ fn a_dungeons_props_spawn_in_the_official_form() {
         update.component(wire).and_then(|c| c.get(section, num))
     };
     assert_eq!(field(&started[0].1, 0xee, 1, 1), Some(Val::Int(0)));
+    assert_eq!(field(&started[1].1, 0x0a, 0, 11), Some(Val::Int(0)));
     assert_eq!(field(&started[1].1, 0xce, 0, 2), Some(Val::Bool(true)));
     let next = changes(wave(1));
     assert_eq!(field(&next[0].1, 0xee, 1, 1), Some(Val::Int(1)));
     let waiting = changes(Stage::Waiting);
     assert_eq!(field(&waiting[0].1, 0xee, 1, 1), Some(Val::Int(-1)));
+    assert_eq!(field(&waiting[1].1, 0x0a, 0, 11), Some(Val::Int(209)));
     assert_eq!(field(&waiting[1].1, 0xce, 0, 2), Some(Val::Bool(false)));
     let ended = changes(Stage::Ended { granted: None });
     assert_eq!(ended.len(), 1);
@@ -2289,7 +2294,7 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     assert_eq!(region, Some(Val::Obj(region_of)));
     // The 0xEE body of the quest's update in the frame of `stage`.
     let assault = |stage: Stage| {
-        let run = run_of(&quest_change(quest, totem, &stage)[0]);
+        let run = run_of(&quest_change(quest, totem, &stage, None)[0]);
         let update = UpdateView::parse_lenient(&run).unwrap();
         hex(update.component(0xee).unwrap().body())
     };
@@ -2317,7 +2322,7 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     let ended = Stage::Ended {
         granted: Some(granted),
     };
-    let end = quest_change(quest, totem, &ended);
+    let end = quest_change(quest, totem, &ended, None);
     let event = <wire::WorldNetEvent as trove_codec::typed::Message>::from_raw(&end[0]).unwrap();
     assert_eq!((event.entity_id, event.event_constant), (quest, Some(96)));
     assert_eq!(event.event_name, "QuestRewardsGranted");

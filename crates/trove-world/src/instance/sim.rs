@@ -18,7 +18,7 @@ use std::time::Instant;
 use super::{Broken, Health, Instance, Player, Vitals};
 use crate::abilities::Release;
 use crate::class::ClassId;
-use crate::combat::{CombatStats, Dice, INCOMING_DAMAGE, PHYSICAL_DAMAGE};
+use crate::combat::{CombatStats, Dice, INCOMING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE};
 use crate::content::WorldContent;
 use crate::effects::{EffectStore, Pickup};
 use crate::entities::{Birth, Entities};
@@ -67,6 +67,9 @@ pub(crate) struct Sim {
     /// The dungeon chests broken, whose loot waits for the registry's dice
     /// (`Instance::take_broken`).
     pub(crate) broken: Vec<Broken>,
+    /// The Cursed Skulls a player's hit struck, which start once the hit's source is done
+    /// (`Instance::skulls_struck`).
+    pub(crate) struck_totems: Vec<EntityId>,
     /// The cubes of the drops ([`crate::effects`]), from their birth to their going.
     pub(crate) pickups: Vec<Pickup>,
     /// The block converters' acts the effects queued for the tick ([`crate::converters`]).
@@ -101,6 +104,7 @@ impl Sim {
             ents: Entities::default(),
             wear,
             broken: Vec::new(),
+            struck_totems: Vec::new(),
             pickups: Vec::new(),
             converting: Vec::new(),
             zone_born: Vec::new(),
@@ -195,9 +199,9 @@ impl Sim {
     }
 
     /// The stats of `id`, which it hits with and is hit by: a player's sheet, a mob's with its
-    /// sheet's PhysicalDamage and IncomingDamageMod (Shadow Titans steps S3a and S2b), a minion's,
-    /// a fuse's; another ability entity hands on none. A dealer's hit adds its class bonus
-    /// ([`Sim::class_bonus`]).
+    /// sheet's PhysicalDamage, SpellDamage and IncomingDamageMod (Shadow Titans steps S3a, S2b and
+    /// WP1), a minion's, a fuse's; another ability entity hands on none. A dealer's hit adds its
+    /// class bonus ([`Sim::class_bonus`]).
     pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(CombatStats::of(&player.stats));
@@ -208,7 +212,7 @@ impl Sim {
             return Some(stats);
         };
         let mut values: [f32; STAT_COUNT] = std::array::from_fn(|stat| stats.stat(stat));
-        for stat in [PHYSICAL_DAMAGE, INCOMING_DAMAGE] {
+        for stat in [PHYSICAL_DAMAGE, SPELL_DAMAGE, INCOMING_DAMAGE] {
             values[stat] = mind.sheet.value(stat, values[stat]);
         }
         Some(CombatStats::from_values(values))

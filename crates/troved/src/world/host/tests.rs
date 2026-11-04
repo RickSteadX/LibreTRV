@@ -1194,14 +1194,29 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
 }
 
 /// Shadow Tower step T5: a room's chest goes out with its health and no quest, its Cursed Skulls
-/// totem naming its quest, the quest whole, and a change of it as its updates, each in one frame.
-/// Made-up ids and waves.
+/// totem naming its quest, the quest whole, and a change of it as its updates, each in one frame;
+/// a wave's sets the totem's mask, its prefab's 209 (FACT, the install), to 0 (step T13C). Made-up
+/// ids and waves.
 #[test]
 fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
+    use trove_content::tables::{Prefab, Prefabs, RigidBody, prefab_key};
     use trove_world::dungeon_runs::Prop;
     use trove_world::skulls::Stage;
 
-    let f = Fixture::new();
+    let mut content = (*tables::placeholder()).clone();
+    let prefab = Prefab {
+        path: prefab_key(content.data.prop_prefab(Prop::Skulls)),
+        rigid_body: Some(RigidBody {
+            mask: 209,
+            group: 8,
+            aabb: None,
+            capsule: None,
+            parts: Vec::new(),
+        }),
+        ..Prefab::default()
+    };
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([prefab]));
+    let f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
     let data = &f.host.registry().content().data;
     let (chest, totem, quest) = (EntityId(90_001), EntityId(90_002), EntityId(90_003));
     let (at, cell) = ([1.5, 32.0, 2.5], [1, 32, 2]);
@@ -1242,7 +1257,7 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
         vec![spawn(chest, Prop::ShadowChest, 3, None)],
         vec![spawn(totem, Prop::Skulls, 0, Some(quest.0))],
         vec![protocol::quest_spawn(quest.0, skulls, cell, &waves)],
-        protocol::quest_change(quest.0, totem.0, &running),
+        protocol::quest_change(quest.0, totem.0, &running, Some(209)),
     ];
     let world = Via::World(Delivery::Reliable);
     assert_eq!(sent, expected.map(|frame| vec![(frame, world)]));

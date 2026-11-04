@@ -98,6 +98,9 @@ pub(crate) struct Spawned {
     pub(crate) trap: bool,
     /// The collision mask its spawner set, `None` for its prefab's.
     pub(crate) mask: Option<i64>,
+    /// Whether a mob's chain cast it, but for a mob's bullet: its hits are that mob's while it is
+    /// in the world, and none after (`crate::ability_entities`).
+    pub(crate) mob: bool,
 }
 
 /// Where an entity is, 0x2E f0 and f6.

@@ -8,6 +8,7 @@ linger: 60                     # ours: a run's world goes this many seconds afte
 party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
 flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
 wave_reach: 3                  # ours: a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
+rewards: [0.5, 0.0, -0.5]      # OBSERVED, 3 of 3 Cursed Skulls ends (S1, c1): QuestRewardsGranted and the chest at the totem's cell plus this; ours, in the world's axes
 # WIKI ST, WEB P831: by difficulty, the percent a member's damage gains when their class is alone in the run, then
 # when it is one of two; none for three or more, nor on Normal.
 class_bonus: [[], [50, 25], [50, 25]]
@@ -78,6 +79,7 @@ floors:
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_prophet, item/shadowkey_hard_loot_prophet, item/shadowkey_ultra_loot_prophet]
     souls: {item/crafting/titansoul: [1, 2, 3]}
+    speed: 2.7                   # its Q1, the owner's: floor 1's, since it floats and its walk moves nothing
   - set: shadow_tower_boss_pinatagod
     titan: npc/shadowtitan/pinatagod
     pinnacle: {kit: shadowtower_bossarena, root: boss}

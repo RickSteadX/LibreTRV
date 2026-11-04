@@ -413,8 +413,8 @@ fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
 }
 
 /// Install-gated (`TROVE_INSTALL`), counts and field values only: the roster mobs' 0x0A capsules,
-/// or for a Titan its box (Shadow Titans step W1), and the class bullets' 0xAE f7, f10 and f14
-/// hold the census's (docs/abilities-plan.md step 6b).
+/// or for a Titan its compound (Shadow Titans step WP2a), and the class bullets' 0xAE f7, f10 and
+/// f14 hold the census's (docs/abilities-plan.md step 6b).
 #[test]
 fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0xae_fields() {
     use trove_content::tables::UseKind;
@@ -425,9 +425,13 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
     let install = trove_content::Install::open(root).expect("the install opens");
     let content = trove_world::WorldContent::from_install(&install, "en").expect("its content");
     let kinds = &content.mob_kinds;
-    let bodies: Vec<_> = kinds.values().filter_map(|kind| kind.body).collect();
-    // Every mob but the Hydrakken, whose compound shape has no box wider than the roster's.
-    assert_eq!((bodies.len(), kinds.len()), (66, 67));
+    let bodies: Vec<_> = kinds
+        .values()
+        .filter_map(|kind| kind.body.as_ref())
+        .collect();
+    // Every mob, the five Titans of 8 to 28 shapes too.
+    let compound = bodies.iter().filter(|body| body.is_compound()).count();
+    assert_eq!((bodies.len(), compound, kinds.len()), (68, 5, 68));
     assert!(
         bodies
             .iter()
@@ -811,7 +815,7 @@ fn a_titans_phase_moves_on_by_its_health_then_by_its_transitions_use() {
 /// back, left front and right back foot 0.5, 0.667, 1.833 and 2.0 s on, each gone 2 s later (its
 /// spawner's f8). At 80 %, Alice circling it 3 blocks out, its stamp's yaw follows her until
 /// 0.3 s, holds until 3.333 s, and follows again. The Prophet's tear spawn, which launches its
-/// tears, is not engine-ready.
+/// tears, is engine-ready (step WP4).
 #[test]
 fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() {
     use std::sync::Arc;
@@ -827,7 +831,7 @@ fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() 
         trove_content::tables::Readiness::of_chain(&path, &content.prefabs).chain_ready()
     };
     assert!(ready("spikewalker_spikefootstep_frontleft_spawn"));
-    assert!(!ready("prophet_crying_projectile_spawn"));
+    assert!(ready("prophet_crying_projectile_spawn"));
     let factory = crate::common::flat_worlds(&content.blocks);
     let store = trove_store::Store::open_in_memory().unwrap();
     let mut t =
@@ -1153,6 +1157,7 @@ fn a_titans_curl_stands_through_its_end_state_and_a_timed_use_cools_from_its_end
         let mut stats: [f32; trove_world::stats::STAT_COUNT] =
             std::array::from_fn(|stat| seed.stats.stat(stat));
         stats[trove_world::combat::PHYSICAL_DAMAGE] = 0.0;
+        stats[trove_world::combat::SPELL_DAMAGE] = 0.0;
         seed.stats = trove_world::combat::CombatStats::from_values(stats);
         let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
         put(t, spawned.mobs[0].position, away, spawned.mobs[0].yaw, 0.0);
@@ -1391,7 +1396,8 @@ fn a_titans_curl_takes_a_tenth_and_its_pulse_hits_once_within_its_reach() {
 /// health. Alice steps to 6 blocks: its stomp follows at the use's end, its `instant`'s
 /// `interruptible`. The Spikebots run at her at 1.5 × their speed and never use an ability; a
 /// touch takes 5.5 % of her most, every 0.75 s, from the upright capsule r 0.66, 2 long, of their
-/// file. Killing one gives no experience; the others go 60 s after their birth.
+/// file. Killing one, by a shot across her feet once she stepped on to 12, past its legs, gives no
+/// experience; the others go 60 s after their birth.
 #[test]
 fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
     use std::sync::Arc;
@@ -1435,7 +1441,9 @@ fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
         moved.unwrap();
     };
     step(&mut t, 15.0);
-    // Every event, at seconds from its Spikebots' birth; at 3 s Alice's shot across her feet.
+    // Every event, at seconds from its Spikebots' birth; at 3 s Alice steps on to 12, past the
+    // reach of its legs, which shots meet, and at 4 s, the Spikebots with her, her shot goes across
+    // her feet.
     let (mut now, mut seen, mut summoned, mut struck) = (start, Vec::new(), None, Vec::new());
     while summoned.is_none_or(|from| now - from < Duration::from_millis(60_040)) {
         assert!(now - start < Duration::from_secs(70), "no Spikebots");
@@ -1452,7 +1460,10 @@ fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
             step(&mut t, 6.0);
         }
         if once(3.0) {
-            let (x, z) = (x + 6.0 * sin, z + 6.0 * cos);
+            step(&mut t, 12.0);
+        }
+        if once(4.0) {
+            let (x, z) = (x + 12.0 * sin, z + 12.0 * cos);
             let origin = [x + 2.0 * cos, y + 1.0, z - 2.0 * sin];
             let direction = [-2.0 * cos, -0.5, 2.0 * sin];
             let blow = trove_content::tables::DamageInfo {
@@ -1936,6 +1947,665 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
     assert!((px * nx + pz * nz) / out > 0.9, "away from the fae");
 }
 
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP1): the Weeping Prophet as
+/// `!titan 2 hard 35` bears it is a level-9 boss that chases at floor 2's 2.7. Its eyes' stats
+/// effect (FACT: MaxHealth × 0.2, PhysicalDamage × 0.5), put on it at its birth here, keeps its
+/// 35 % share of the new most, and its today's moves' swing made a spell hit (made up) still deals
+/// its PhysicalDamage at birth, tuning.yaml's 1 × it.
+#[test]
+fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() {
+    use std::sync::Arc;
+    use trove_world::combat::PHYSICAL_DAMAGE;
+    use trove_world::mobs::{MobRank, TierStats};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    let (creature, effect) = (
+        "npc/shadowtitan/prophet",
+        "abilities/npc/shadowtitan/prophet_eyeshake_eye_spawn_stats",
+    );
+    let mut prophet = content.prefabs.get(creature).unwrap().clone();
+    let own = prophet.at_spawn.get_or_insert_with(Default::default);
+    own.effects.push(effect.to_owned());
+    let prefabs = std::iter::once(prophet).chain(content.prefabs.iter().cloned());
+    let prefabs = trove_content::tables::Prefabs::from_prefabs(prefabs);
+    let content = Arc::new(content.with_prefabs(prefabs));
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t =
+        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let still = Rotation::default();
+    let at = Position::new(1.5, 32.0, -0.5);
+    t.registry
+        .move_player(SessionId(1), at, still, [0.0; 3])
+        .unwrap();
+    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Hard)).unwrap();
+    seed.health = Some(seed.max_health * 0.35);
+    (seed.swing.health_share, seed.swing.damage_type) = (0.0, 1);
+    // Its left slap alone, as today's move (since step WP5 none of its moves is).
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+        sequence.weight *= u32::from(index == 3);
+        sequence.moves.iter_mut().for_each(|mv| mv.engine = false);
+    }
+    seed.plan = Some(Arc::new(plan));
+    // No mob shot reads it before WP6b.
+    assert_eq!(seed.stats.stat(27), 1.0);
+    let mut now = Instant::now();
+    let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
+    let titan = spawned.mobs[0].clone();
+    let boss = TierStats::of(trove_world::data::Data::builtin(), 9, MobRank::Boss);
+    assert_eq!(titan.max_health, boss.max_health);
+    assert_eq!(titan.speed, 27.0);
+    let health = (to(&spawned.events, 1).into_iter()).find_map(|event| match event {
+        WorldEvent::MobHealth { mob, health } if mob == titan.entity => Some(health),
+        _ => None,
+    });
+    let share = health.unwrap() / (boss.max_health * 0.2);
+    assert!((share - 0.35).abs() < 1e-6, "{share}");
+    let ([x, y, z], (sin, cos)) = (titan.position, titan.yaw.sin_cos());
+    let before = Position::new(x + 2.0 * sin, y, z + 2.0 * cos);
+    t.registry
+        .move_player(SessionId(1), before, still, [0.0; 3])
+        .unwrap();
+    let until = now + Duration::from_secs(30);
+    let amount = loop {
+        assert!(now < until, "no hit");
+        now += TICK;
+        let hurt = (to(&t.registry.tick(now), 1).into_iter()).find_map(|event| match event {
+            WorldEvent::PlayerHurt {
+                attacker, amount, ..
+            } if attacker == titan.entity => Some(amount),
+            _ => None,
+        });
+        if let Some(amount) = hurt {
+            break amount;
+        }
+    };
+    assert_eq!(amount, f64::from(boss.stats.stat(PHYSICAL_DAMAGE)));
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP2a): an idle Weeping Prophet
+/// is met by its 20 shapes where its idle loop holds them (step WP2b), not by a column at its feet
+/// or its 5 × 2.5 × 5 box. Wherever the loop has them (FACT, the probe), a bullet a block over its
+/// top, and one through its box clear of every shape, miss; one 5 up hits it, and so does one down
+/// beside its left sleeve, which its rest pose leaves clear. A blast (made up) before its chest,
+/// and a swing beside its left eye, hit it. Alice stays within its reach, so it holds.
+#[test]
+fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_not() {
+    use std::{f32::consts::SQRT_2, sync::Arc};
+    use trove_content::tables::*;
+    use trove_world::{abilities::AbilityInput, ability_entities::ShotHit, combat::MeleeReach};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    // A straight bullet of 100, and one whose life's end spawns a ball of radius 1 of 100.
+    let mut hit = Projectile::default().hit;
+    (hit.hit.flat, hit.hit.damage_type) = (100, 0);
+    let (bullet, ending, blast) = (
+        "abilities/test/bullet",
+        "abilities/test/end",
+        "abilities/test/blast",
+    );
+    let prefab = |path: &str, components: Vec<u64>| Prefab {
+        path: path.into(),
+        components,
+        gravity: Some(0.0),
+        ..Default::default()
+    };
+    let mut shot = prefab(bullet, vec![0x2E, 0xAE]);
+    shot.projectile = Some(Projectile::default());
+    shot.projectile.as_mut().unwrap().hit = hit.clone();
+    let mut ends = prefab(ending, vec![0x2E, 0xAE, 0x146]);
+    ends.projectile = Some(Projectile::default());
+    ends.projectile.as_mut().unwrap().impact_at_end = true;
+    ends.spawner = Some(Spawner::default());
+    ends.spawner.as_mut().unwrap().prefab = blast.into();
+    let mut bursts = prefab(blast, vec![0x2E, 0xB2]);
+    let shape = Some(MeleeShape::Sphere { radius: 1.0 });
+    let (offset, max_targets) = ([0.0; 3], 100);
+    bursts.explosion = Some(Explosion {
+        hit,
+        shape,
+        offset,
+        max_targets,
+    });
+    // The second's life ends √2 blocks along its way.
+    let shooter = |life: f32, bullet: &str| AbilityUse {
+        path: format!("{bullet}_shooter"),
+        components: vec![0xBA],
+        kind: UseKind::Shooter(Shooter {
+            speed: 30.0,
+            life,
+            bullets: vec![bullet.into()],
+            ..Shooter::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let uses = [shooter(1.0, bullet), shooter(SQRT_2 / 30.0, ending)];
+    let prefabs =
+        Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([shot, ends, bursts]));
+    let uses = AbilityUses::from_uses(uses).with_readiness(&prefabs);
+    let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut alice = PlayerSeed::new(t.account("Alice"));
+    alice.base_stats[27] = 1.0;
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), alice)
+        .unwrap();
+    let stand = |t: &mut Harness, [x, y, z]: [f32; 3]| {
+        let (at, still) = (Position::new(x, y, z), Rotation::default());
+        t.registry
+            .move_player(SessionId(1), at, still, [0.0; 3])
+            .unwrap();
+    };
+    stand(&mut t, [1.5, 32.0, -0.5]);
+    // It draws nothing and never turns.
+    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    plan.sequences
+        .iter_mut()
+        .for_each(|sequence| sequence.weight = 0);
+    seed.plan = Some(Arc::new(plan));
+    seed.tags.push("norotate".into());
+    let mut now = Instant::now();
+    let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
+    let prophet = spawned.mobs[0].clone();
+    // Its frame: x to its left, y up, z ahead.
+    let ([fx, fy, fz], (sin, cos)) = (prophet.position, prophet.yaw.sin_cos());
+    let way = |[x, y, z]: [f32; 3]| [x * cos + z * sin, y, z * cos - x * sin];
+    let place = |at| {
+        let [x, y, z] = way(at);
+        [fx + x, fy + y, fz + z]
+    };
+    let hits = |told: &[WorldEvent]| {
+        let on = |event: &&WorldEvent| matches!(event, WorldEvent::MobHit { mob, .. } if *mob == prophet.entity);
+        told.iter().filter(on).count()
+    };
+    // Each from Alice 2.5 above its feet: where from, which way, and its hits.
+    let shots = [
+        // 1.04 or more over every shape.
+        (bullet, [1.0, 8.47, 0.0], [-1.0, 0.0, 0.0], 0),
+        // Through its box, 0.43 or more from every shape.
+        (bullet, [3.0, 0.2, 1.2], [-1.0, 0.0, 0.0], 0),
+        // Through its head, 0.56 or more inside a shape.
+        (bullet, [4.0, 5.0, 0.0], [-1.0, 0.0, 0.0], 1),
+        // A blast 4.5 up and 1 before it, 0.17 to 0.22 from a shape, its way 0.17 clear of them.
+        (ending, [0.0, 4.5, 1.0 + SQRT_2], [0.0, 0.0, -1.0], 1),
+        // Down beside its left sleeve, 0.6 before it, which the loop fills, its sleeve or its eye
+        // 0.28 or more inside; its rest pose leaves it 0.29 clear.
+        (bullet, [1.8, 5.6, 0.6], [0.0, -1.0, 0.0], 1),
+    ];
+    for (counter, (bullet, from, along, wanted)) in (1i64..).zip(shots) {
+        stand(&mut t, place([0.0, 2.5, 0.0]));
+        let (path, item, hit) = (
+            format!("{bullet}_shooter"),
+            counter.unsigned_abs(),
+            ShotHit::Full,
+        );
+        let begin = AbilityInput::Begin {
+            item,
+            counter,
+            path,
+            hit,
+        };
+        let (origin, direction) = (place(from), way(along));
+        let shot = AbilityInput::Shot {
+            counter,
+            origin,
+            direction,
+        };
+        let mut told = to(&t.registry.ability_input(SessionId(1), begin, now), 1);
+        told.extend(to(&t.registry.ability_input(SessionId(1), shot, now), 1));
+        for _ in 0..30 {
+            now += TICK;
+            told.extend(to(&t.registry.tick(now), 1));
+        }
+        let fired = told
+            .iter()
+            .any(|event| matches!(event, WorldEvent::BulletFired { .. }));
+        assert!(fired && hits(&told) == wanted, "{from:?} {told:?}");
+    }
+    // A ball of 1.2 about Alice's feet beside its left eye, 6.2 up: 0.93 or less from a shape.
+    stand(&mut t, place([3.3, 6.2, 0.6]));
+    let shape = MeleeShape::Sphere { radius: 1.2 };
+    let reach = MeleeReach {
+        shape,
+        on_bone: false,
+        sweep: None,
+    };
+    let swing = Strike::Melee {
+        yaw: Some(prophet.yaw),
+        reach,
+        ability: false,
+    };
+    let blow = DamageInfo {
+        flat: 100,
+        damage_type: 0,
+        ..DamageInfo::DEFAULT
+    };
+    let struck = t
+        .registry
+        .strike(SessionId(1), swing, Some(&blow), now, &|_| true);
+    assert_eq!(hits(&to(&struck.unwrap().events, 1)), 1);
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP2b): a Titan's shapes
+/// stand where what it plays holds them. A Weeping Prophet at 35 %, tagged `norotate`, its Laser
+/// Barrage alone, Alice within its reach, so it holds. From 3 s into `disco` its left eye lies on
+/// the floor, (2.47, 0.74, 4.28) blocks from its feet: a bullet from ahead through the eye's rest
+/// place, (1.87, 6.62, 0.03), passes 1.09 or more from every shape and misses (at rest 0.83 inside
+/// one), and one at the dropped eye hits it (at rest 2.11 clear) (FACT, the probe).
+#[test]
+fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
+    use std::sync::Arc;
+    use trove_content::tables::*;
+    use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    // A straight bullet of 100 at 30 blocks a second.
+    let (bullet, mut flies) = ("abilities/test/bullet", Projectile::default());
+    (flies.hit.hit.flat, flies.hit.hit.damage_type) = (100, 0);
+    let shot = Prefab {
+        path: bullet.into(),
+        components: vec![0x2E, 0xAE],
+        gravity: Some(0.0),
+        projectile: Some(flies),
+        ..Default::default()
+    };
+    let shooter = AbilityUse {
+        path: format!("{bullet}_shooter"),
+        components: vec![0xBA],
+        kind: UseKind::Shooter(Shooter {
+            speed: 30.0,
+            life: 1.0,
+            bullets: vec![bullet.into()],
+            ..Shooter::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([shot]));
+    let uses = AbilityUses::from_uses([shooter]).with_readiness(&prefabs);
+    let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    alice.base_stats[27] = 1.0;
+    let joined = t.registry.join_hub(&mut t.store, SessionId(1), alice);
+    joined.unwrap();
+    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+    seed.health = Some(seed.max_health * 0.35);
+    seed.tags.push("norotate".into());
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+        sequence.weight *= u32::from(index == 2);
+    }
+    seed.plan = Some(Arc::new(plan));
+    let (start, mut used) = (Instant::now(), None::<Instant>);
+    let mut now = start;
+    let prophet = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    // Its frame: x to its left, y up, z ahead.
+    let ([fx, fy, fz], (sin, cos)) = (prophet.position, prophet.yaw.sin_cos());
+    let way = |[x, y, z]: [f32; 3]| [x * cos + z * sin, y, z * cos - x * sin];
+    let place = |at| {
+        let [x, y, z] = way(at);
+        [fx + x, fy + y, fz + z]
+    };
+    let [x, y, z] = place([0.0, 2.5, 0.0]);
+    let (at, still) = (Position::new(x, y, z), Rotation::default());
+    t.registry
+        .move_player(SessionId(1), at, still, [0.0; 3])
+        .unwrap();
+    while used.is_none_or(|from| now - from < Duration::from_secs(3)) {
+        assert!(now - start < Duration::from_secs(10), "no use");
+        now += TICK;
+        let told = to(&t.registry.tick(now), 1);
+        let use_of = |e: &WorldEvent| matches!(e, WorldEvent::MobAttack { mob, .. } if *mob == prophet.entity);
+        used = used.or(told.iter().any(use_of).then_some(now));
+    }
+    // Through the rest place, from 3.3 before it, then from 2 before it at the dropped eye.
+    let shots = [([1.87, 6.62, 3.3], -1.0, 0), ([2.47, 0.74, 2.0], 1.0, 1)];
+    for (counter, (from, along, wanted)) in (1i64..).zip(shots) {
+        let (path, item, hit) = (
+            format!("{bullet}_shooter"),
+            counter.unsigned_abs(),
+            ShotHit::Full,
+        );
+        let begin = AbilityInput::Begin {
+            item,
+            counter,
+            path,
+            hit,
+        };
+        let (origin, direction) = (place(from), way([0.0, 0.0, along]));
+        let shot = AbilityInput::Shot {
+            counter,
+            origin,
+            direction,
+        };
+        let mut told = to(&t.registry.ability_input(SessionId(1), begin, now), 1);
+        told.extend(to(&t.registry.ability_input(SessionId(1), shot, now), 1));
+        for _ in 0..15 {
+            now += TICK;
+            told.extend(to(&t.registry.tick(now), 1));
+        }
+        let on = |event: &&WorldEvent| matches!(event, WorldEvent::MobHit { mob, .. } if *mob == prophet.entity);
+        assert_eq!(told.iter().filter(on).count(), wanted, "{from:?}");
+    }
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP2a, C14): an idle Shadow
+/// Hydrakken's first `COL_torso` capsule, r 3 and 15 from end to end along its bone's z, which
+/// points to its left, lies centred on the bone (FACT `FUN_1407f1e40`, `FUN_1408c7fb0`). Wherever
+/// its idle loop has its shapes (FACT, the probe), a bullet from ahead across its right half, 4.5
+/// to the right of the bone and 2.5 up, hits it, every other shape 0.99 or more off; one 12.5 to
+/// its left and 1 up, which a capsule laid from the bone would take, passes 0.95 or more from
+/// every shape and misses. Its ends lie inside its shoulders' balls, so no bullet tells where they
+/// end. Its second, r 2.5 and 13 from end to end, stands at its offset (0, −1, −5) from the bone,
+/// times its scale 2 (FACT `FUN_1408c7fb0`): a bullet from 8 up down through it hits it, 2.2 or
+/// more inside it and 2.2 or more clear of where its offset unscaled or ignored would put it; one
+/// 6.75 along it from its centre, 0.23 or more past its end, misses, which a capsule 13 between its
+/// caps' centres would take (C20), and so would one given a mob capsule's entry rule, which a
+/// compound's capsules do not take (FACT `FUN_14077c6a0`). Bob stands at its feet, so it holds.
+#[test]
+fn a_titans_torso_capsule_lies_centred_on_its_bone() {
+    use std::sync::Arc;
+    use trove_content::tables::*;
+    use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    // A straight bullet of 100 at 30 blocks a second, for 9 blocks.
+    let (bullet, mut flies) = ("abilities/test/bullet", Projectile::default());
+    (flies.hit.hit.flat, flies.hit.hit.damage_type) = (100, 0);
+    let shot = Prefab {
+        path: bullet.into(),
+        components: vec![0x2E, 0xAE],
+        gravity: Some(0.0),
+        projectile: Some(flies),
+        ..Default::default()
+    };
+    let shooter = AbilityUse {
+        path: format!("{bullet}_shooter"),
+        components: vec![0xBA],
+        kind: UseKind::Shooter(Shooter {
+            speed: 30.0,
+            life: 0.3,
+            bullets: vec![bullet.into()],
+            ..Shooter::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([shot]));
+    let uses = AbilityUses::from_uses([shooter]).with_readiness(&prefabs);
+    let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    for (session, name) in [(1, "Alice"), (2, "Bob")] {
+        let mut seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
+        seed.base_stats[27] = 1.0;
+        let joined = t.registry.join_hub(&mut t.store, SessionId(session), seed);
+        joined.unwrap();
+    }
+    let (_, mut seed) = (content.titan_seed(4, trove_world::tower::Difficulty::Normal)).unwrap();
+    seed.tags.push("norotate".into());
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    plan.sequences
+        .iter_mut()
+        .for_each(|sequence| sequence.weight = 0);
+    seed.plan = Some(Arc::new(plan));
+    let mut now = Instant::now();
+    let hydra = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    // Its frame: x to its left, y up, z ahead.
+    let ([fx, fy, fz], (sin, cos)) = (hydra.position, hydra.yaw.sin_cos());
+    let way = |[x, y, z]: [f32; 3]| [x * cos + z * sin, y, z * cos - x * sin];
+    let place = |at| {
+        let [x, y, z] = way(at);
+        [fx + x, fy + y, fz + z]
+    };
+    let stand = |t: &mut Harness, session, at| {
+        let [x, y, z] = place(at);
+        let (at, still) = (Position::new(x, y, z), Rotation::default());
+        (t.registry
+            .move_player(SessionId(session), at, still, [0.0; 3]))
+        .unwrap();
+    };
+    stand(&mut t, 2, [0.0; 3]);
+    for _ in 0..10 {
+        now += TICK;
+        t.registry.tick(now);
+    }
+    // From 3 before it, 9 blocks back, across its right half, then 12.5 to its left; from 8 up,
+    // down through its second `COL_torso`, then past that one's left end.
+    let (back, down) = ([0.0, 0.0, -1.0], [0.0, -1.0, 0.0]);
+    let shots = [
+        ([-4.48, 2.5, 3.0], back, 1),
+        ([12.43, 1.0, 3.0], back, 0),
+        ([0.0, 8.0, -12.25], down, 1),
+        ([6.75, 8.0, -12.4], down, 0),
+    ];
+    for (counter, ([x, y, z], along, wanted)) in (1i64..).zip(shots) {
+        stand(&mut t, 1, [x, y - 1.0, z]);
+        let (path, item, hit) = (
+            format!("{bullet}_shooter"),
+            counter.unsigned_abs(),
+            ShotHit::Full,
+        );
+        let begin = AbilityInput::Begin {
+            item,
+            counter,
+            path,
+            hit,
+        };
+        let (origin, direction) = (place([x, y, z]), way(along));
+        let shot = AbilityInput::Shot {
+            counter,
+            origin,
+            direction,
+        };
+        let mut told = to(&t.registry.ability_input(SessionId(1), begin, now), 1);
+        told.extend(to(&t.registry.ability_input(SessionId(1), shot, now), 1));
+        for _ in 0..15 {
+            now += TICK;
+            told.extend(to(&t.registry.tick(now), 1));
+        }
+        let fired = told
+            .iter()
+            .any(|event| matches!(event, WorldEvent::BulletFired { .. }));
+        let on = |event: &&WorldEvent| matches!(event, WorldEvent::MobHit { mob, .. } if *mob == hydra.entity);
+        assert!(fired && told.iter().filter(on).count() == wanted, "{x} {z}");
+    }
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP3): the Weeping Prophet's
+/// slaps on the engine, the shape at each hit moment at the tentacle's tip and again at
+/// `root_JNT`, its base, with one hit set. At 50 %, its combo alone (left, right, left), Alice 1.5
+/// blocks before it, where only the base reaches her: its uses come 1.233 and 2.333 s apart, and
+/// hit her 0.533 s into the first and last and 0.567 and 1.367 s into the right one, each for its
+/// PhysicalDamage (made up). Tagged `norotate`, so it never sets off, Alice 4.75 before it, past
+/// its base's reach: the left tip hits her 0.533 s in. Alice 8 before it, its right slap: it walks
+/// at half its floor's speed from 0.367 to 2.3 s, then at full speed, and keeps its yaw from 1.1 to
+/// 1.733 s, though she steps aside at 1.2 s. From its Eye Shake's end, Alice out of its gate, it
+/// walks at full speed again.
+#[test]
+fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
+    use std::sync::Arc;
+    use trove_world::combat::{CombatStats, PHYSICAL_DAMAGE};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    // Alice outlives the Eye Shake's eyes.
+    let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    let joined = t.registry.join_hub(&mut t.store, SessionId(1), seed);
+    let alice = crate::common::joined_entity(&joined.unwrap(), 1);
+    let (tick, still, mut now) = (TICK.as_secs_f32(), Rotation::default(), Instant::now());
+    let speed = trove_world::tower::TowerData::builtin().floors[1]
+        .speed
+        .unwrap();
+    // One fight of `secs` from its first use: its sequence `drawn` alone, turning or not, Alice
+    // `ahead` of it and from 1.2 s `aside` too; the Prophet, and what Alice is told, at seconds from
+    // its first use.
+    let mut fight = |t: &mut Harness,
+                     drawn: usize,
+                     turns: bool,
+                     ahead: f32,
+                     aside: f32,
+                     secs: f32| {
+        let (_, mut seed) =
+            (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+        seed.health = Some(seed.max_health * 0.5);
+        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
+            std::array::from_fn(|stat| seed.stats.stat(stat));
+        stats[PHYSICAL_DAMAGE] = 7.0;
+        seed.stats = CombatStats::from_values(stats);
+        seed.tags.extend((!turns).then(|| "norotate".to_owned()));
+        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+        for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+            assert!(index < 3 || sequence.moves.iter().all(|mv| mv.engine));
+            sequence.weight *= u32::from(index == drawn);
+        }
+        seed.plan = Some(Arc::new(plan));
+        let prophet = t
+            .registry
+            .spawn_mobs(SessionId(1), seed, 1, now)
+            .unwrap()
+            .mobs[0]
+            .clone();
+        let ([x, y, z], (sin, cos)) = (prophet.position, prophet.yaw.sin_cos());
+        let put = |t: &mut Harness, aside: f32| {
+            let (px, pz) = (x + ahead * sin + aside * cos, z + ahead * cos - aside * sin);
+            let moved =
+                t.registry
+                    .move_player(SessionId(1), Position::new(px, y, pz), still, [0.0; 3]);
+            moved.unwrap();
+        };
+        put(t, 0.0);
+        let (start, mut used, mut seen) = (now, None::<Instant>, Vec::new());
+        while used.is_none_or(|from| (now - from).as_secs_f32() < secs) {
+            assert!(now - start < Duration::from_secs(10), "no slap");
+            now += TICK;
+            let events = to(&t.registry.tick(now), 1);
+            let uses = |event: &WorldEvent| matches!(event, WorldEvent::MobAttack { mob, .. } if *mob == prophet.entity);
+            if used.is_none() && events.iter().any(uses) {
+                used = Some(now);
+            }
+            let at = used.map_or(-1.0, |from| (now - from).as_secs_f32());
+            if (1.2..1.2 + tick).contains(&at) {
+                put(t, aside);
+            }
+            seen.extend(events.into_iter().map(|event| (at, event)));
+        }
+        t.registry.despawn_mobs(SessionId(1), now).unwrap();
+        (prophet.entity, seen)
+    };
+    let late = |at: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(at - due));
+    // Its uses and its hits on Alice: (seconds, slot or amount).
+    let told = |prophet: EntityId, seen: &[(f32, WorldEvent)]| {
+        let (mut uses, mut hits) = (Vec::new(), Vec::new());
+        for (at, event) in seen {
+            match *event {
+                WorldEvent::MobAttack { mob, slot, .. } if mob == prophet => uses.push((*at, slot)),
+                WorldEvent::PlayerHurt {
+                    victim,
+                    attacker,
+                    amount,
+                    ..
+                } if attacker == prophet && victim == alice => hits.push((*at, amount)),
+                _ => {}
+            }
+        }
+        (uses, hits)
+    };
+    let (prophet, seen) = fight(&mut t, 5, true, 1.5, 0.0, 4.7);
+    let (uses, hits) = told(prophet, &seen);
+    let [(0.0, 3), (right, 4), (left, 3)] = uses[..] else {
+        panic!("{uses:?}")
+    };
+    assert!(late(right, 1.233) && late(left - right, 2.333), "{uses:?}");
+    let due = [0.533, right + 0.567, right + 1.367, left + 0.533];
+    assert_eq!(hits.len(), due.len(), "{hits:?}");
+    for ((at, amount), due) in hits.iter().zip(due) {
+        assert!(late(*at, due) && *amount == 7.0, "{hits:?}");
+    }
+    let (prophet, seen) = fight(&mut t, 3, false, 4.75, 0.0, 4.7);
+    let (_, hits) = told(prophet, &seen);
+    assert!(
+        matches!(hits[..], [(at, 7.0), ..] if late(at, 0.533)),
+        "{hits:?}"
+    );
+    // Its course as told: (seconds, yaw, speed).
+    let (prophet, seen) = fight(&mut t, 4, true, 8.0, 4.0, 4.7);
+    let course: Vec<(f32, f32, f32)> = (seen.iter())
+        .filter_map(|(at, event)| match *event {
+            WorldEvent::MobMoved {
+                mob, yaw, velocity, ..
+            } if mob == prophet => Some((*at, yaw, velocity[0].hypot(velocity[2]))),
+            WorldEvent::MobTurned { mob, yaw } if mob == prophet => Some((*at, yaw, f32::NAN)),
+            _ => None,
+        })
+        .collect();
+    let paced = |from: f32| {
+        course
+            .iter()
+            .find(|(at, _, pace)| *at >= from && !pace.is_nan())
+    };
+    let early = |(at, _, pace): &&(f32, f32, f32)| *at < 0.367 && !pace.is_nan();
+    let (_, _, before) = course.iter().rfind(early).unwrap();
+    let (slowed, _, half) = paced(0.367).unwrap();
+    let (sped, _, full) = paced(2.3).unwrap();
+    assert!(
+        (before - speed).abs() < 1e-3 && (half - speed / 2.0).abs() < 1e-3,
+        "{course:?}"
+    );
+    assert!(
+        late(*slowed, 0.367 + tick) && late(*sped, 2.3 + tick),
+        "{course:?}"
+    );
+    assert!((full - speed).abs() < 1e-3, "{course:?}");
+    let mut slow = (course.iter()).filter(|(at, ..)| (0.367 + 2.0 * tick..2.3).contains(at));
+    assert!(slow.all(|(.., pace)| pace.is_nan() || (pace - half).abs() < 1e-3));
+    let (_, held, _) = course.iter().rfind(|(at, ..)| *at < 1.1).unwrap();
+    let turned = course.iter().find(|(at, yaw, _)| *at >= 1.1 && yaw != held);
+    assert!(
+        turned.is_some_and(|(at, ..)| (1.733..2.3).contains(at)),
+        "{course:?}"
+    );
+    // Its Eye Shake, Alice 16 aside from 1.2 s, out of its gate: it walks at full speed from the
+    // shake's end at 5.4 s, where its last `movespeed_100` lies unfired, before any next use.
+    let (prophet, seen) = fight(&mut t, 0, true, 4.0, 16.0, 6.0);
+    let walks = |(at, event): &(f32, WorldEvent)| {
+        matches!(*event, WorldEvent::MobMoved { mob, velocity, .. }
+        if mob == prophet && *at >= 5.4 && (velocity[0].hypot(velocity[2]) - speed).abs() < 1e-3)
+    };
+    let (uses, _) = told(prophet, &seen);
+    assert!(uses == [(0.0, 0)] && seen.iter().any(walks), "{uses:?}");
+}
+
 /// Install-gated (`TROVE_INSTALL`), events only (the Shadow Titans review fix, C10 and C21): a
 /// Dreadnought that draws nothing, Alice standing 1.5 blocks before it, inside its 0xDE f0 of 2,
 /// edges away from her at its 0x56 f13 of its chase speed, still facing her. A Spike Walker
@@ -2055,9 +2725,9 @@ fn a_titan_backs_off_facing_its_target_and_one_of_norotate_never_turns() {
 /// the roster's spawns): the Hydrakken's bite, whose state the data names in another case than
 /// its set, has its swing, its hit at 0.533 s. A Titan's sequence is on the engine only where the
 /// keys its uses' states fire run whole and its zone spawns bear a mob of the roster: the
-/// Daughter's 13 to 15 are not, nor the Prophet's eye shake, whose eyes the roster lacks; her
-/// sheathe (3) and the Spike Walker's stomps and Spikebots are. The eye shake's spawn is ready
-/// while the eye's shot is not, and the dino tamer's summon stays unready.
+/// Daughter's 13 is not; her sheathe (3), her beams (14, 15), the Spike Walker's stomps and
+/// Spikebots and the Prophet's whole fight (steps WP4 and WP5) are. The eye shake's spawn is ready,
+/// and so is the eye's shot (step WP6b), and the dino tamer's summon stays unready.
 #[test]
 fn a_titans_sequence_runs_on_the_engine_only_whole() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -2084,14 +2754,681 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
     };
     let (walker, prophet, luna) = (engine(1), engine(2), engine(6));
     assert!(walker[1] && walker[2] && walker[5], "{walker:?}");
-    assert!(!prophet[0], "{prophet:?}");
-    assert!(luna[3] && !luna[13] && !luna[14] && !luna[15], "{luna:?}");
+    assert!(prophet.iter().all(|on| *on), "{prophet:?}");
+    assert!(luna[3] && !luna[13] && luna[14] && luna[15], "{luna:?}");
     let ready = |path: &str| {
         let path = format!("abilities/{path}");
         trove_content::tables::Readiness::of_chain(&path, &content.prefabs).chain_ready()
     };
     assert!(ready("npc/shadowtitan/prophet_eyeshake_eye_spawn"));
     let shot = "abilities/npc/shadowtitan/prophet_floateye_shoot";
-    assert!(!trove_content::tables::Readiness::of_brain_use(shot, &content.prefabs).chain_ready());
+    assert!(trove_content::tables::Readiness::of_brain_use(shot, &content.prefabs).chain_ready());
     assert!(!ready("dinotamer/meat_summon_effect_spawnnpc_dps"));
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP4): a Weeping Prophet at 90 %
+/// in an adventure world, tagged `norotate`, drawing its Rain of Woe alone, a made-up
+/// PhysicalDamage of 7. At its `woe`'s 7 small keys 2 tears each, and 6 at the large one, leave its
+/// posed `VFX_head` in owner form at [1, 1, 1] in the head's posed frame times a factor in 1 to 10,
+/// turned by a yaw within 90° (60° for the six), each drawn anew: at the keys (0.49, −0.55, 1.57)
+/// and (0.87, 1.45, 0.38) in its frame (FACT, the probe). Bob, put a block aside from where the
+/// first lands, takes its burst's 15 + 3 × 7 in the mob's form, pushed from the burst, which wears
+/// the ground under it (f31 10 less the falloff) and goes within 0.1 s. At 80 %, its Eye Shake
+/// alone, its first eye is born at its posed `VFX_eye_R`, 5 to 6 up, and falls at 10 blocks a
+/// second squared. Killed at its first tear's birth in a PvP world, the bursts of its tears that
+/// land after its removal hurt and wear nothing.
+#[test]
+fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_its_eyes_fall() {
+    use std::sync::Arc;
+    use trove_world::combat::{CombatStats, PHYSICAL_DAMAGE};
+    use trove_world::{HitForm, HitKind};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    for (session, name) in [(1, "Alice"), (2, "Bob")] {
+        let seed = PlayerSeed::new(t.account(name));
+        let joined = (t.registry).join(&mut t.store, world, SessionId(session), seed);
+        joined.unwrap();
+    }
+    let (still, tick) = (Rotation::default(), TICK.as_secs_f32());
+    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3]| {
+        let moved =
+            (t.registry).move_player(SessionId(session), Position::new(x, y, z), still, [0.0; 3]);
+        moved.unwrap();
+    };
+    let late = |at: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(at - due));
+    let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+    let unturned = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let turn = |q, v| trove_content::granny::Matrix::compose([0.0; 3], q, unturned).apply(v);
+    // The world's `p` in the frame of a mob at `feet` facing `yaw`.
+    let framed = |p: [f32; 3], feet: [f32; 3], yaw: f32| {
+        let ([x, y, z], (sin, cos)) = (std::array::from_fn(|k| p[k] - feet[k]), yaw.sin_cos());
+        [x * cos - z * sin, y, x * sin + z * cos]
+    };
+    let creature = "npc/shadowtitan/prophet";
+    let scale = content.prefabs.get(creature).and_then(|p| p.scale).unwrap();
+    // A Prophet at `share` drawing `drawn` alone, Alice 6 blocks behind it and Bob 25.
+    let titan = |t: &mut Harness, share: f64, drawn: usize, now: Instant| {
+        let (_, mut seed) =
+            (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
+            std::array::from_fn(|stat| seed.stats.stat(stat));
+        stats[PHYSICAL_DAMAGE] = 7.0;
+        seed.stats = CombatStats::from_values(stats);
+        seed.health = Some(seed.max_health * share);
+        seed.tags.push("norotate".to_owned());
+        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+        for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+            sequence.weight *= u32::from(index == drawn);
+        }
+        seed.plan = Some(Arc::new(plan));
+        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
+        let ([x, y, z], (sin, cos)) = (spawned.mobs[0].position, spawned.mobs[0].yaw.sin_cos());
+        for (session, behind) in [(1, 6.0), (2, 25.0)] {
+            put(t, session, [x - behind * sin, y, z - behind * cos]);
+        }
+        spawned.mobs[0].clone()
+    };
+    // Every event of `secs` from its first use, at seconds from it, `step` after each tick.
+    type Step<'a> = &'a mut dyn FnMut(&mut Harness, &[WorldEvent]);
+    let fight = |t: &mut Harness, now: &mut Instant, prophet: &MobView, secs: f32, step: Step| {
+        let (start, mut from, mut seen) = (*now, None::<Instant>, Vec::new());
+        while from.is_none_or(|from| (*now - from).as_secs_f32() < secs) {
+            assert!(*now - start < Duration::from_secs(10), "no use");
+            *now += TICK;
+            let events = to(&t.registry.tick(*now), 1);
+            let used = |e: &WorldEvent| matches!(e, WorldEvent::MobAttack { mob, .. } if *mob == prophet.entity);
+            from = from.or(events.iter().any(used).then_some(*now));
+            step(t, &events);
+            let at = from.map_or(-1.0, |from| (*now - from).as_secs_f32());
+            seen.extend(events.into_iter().map(|event| (at, event)));
+        }
+        t.registry.despawn_mobs(SessionId(1), *now).unwrap();
+        seen
+    };
+    let mut now = Instant::now();
+    let prophet = titan(&mut t, 0.9, 1, now);
+    let (feet, yaw, ground) = (prophet.position, prophet.yaw, prophet.position[1]);
+    // At the first tear's birth Bob goes a block aside from where it lands.
+    let mut first: Option<([f32; 3], [f32; 3])> = None;
+    let seen = fight(&mut t, &mut now, &prophet, 5.4, &mut |t, events| {
+        let tear = events.iter().find_map(|event| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some((view.position, view.velocity?)),
+            _ => None,
+        });
+        if let (None, Some(([px, py, pz], [vx, vy, vz]))) = (first, tear) {
+            let fall = (vy + (vy * vy + 20.0 * (py - ground)).sqrt()) / 10.0;
+            let (lx, lz, way) = (px + vx * fall, pz + vz * fall, vx.hypot(vz));
+            first = Some(([lx, ground, lz], [lx - vz / way, ground, lz + vx / way]));
+            put(t, 2, first.unwrap().1);
+        }
+    });
+    let ((landing, bob), woe) = (first.unwrap(), content.keys.get(creature, "woe").unwrap());
+    let born = |end: &str| -> Vec<(f32, &trove_world::ability_entities::AbilityEntityView)> {
+        let born = seen.iter().filter_map(|(at, event)| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some((*at, view)),
+            _ => None,
+        });
+        born.filter(|(_, view)| view.prefab.ends_with(end))
+            .collect()
+    };
+    let keys = (0..64).filter_map(|n| woe.nth(n));
+    let keys =
+        keys.filter_map(|(at, key)| (at < 5.4 && key.starts_with("VFX_cryTear")).then_some(at));
+    let keys: Vec<f32> = keys.collect();
+    let tears = born("crying_projectile");
+    assert_eq!((keys.len(), tears.len()), (8, 20), "{keys:?}");
+    let mut drawn = Vec::new();
+    for (index, &(at, tear)) in tears.iter().enumerate() {
+        let pose = woe.pose("VFX_head", at).unwrap();
+        let head = pose.position.map(|axis| axis * scale);
+        assert!(late(at, keys[(index / 2).min(7)]) && tear.caster == prophet.entity && tear.flies);
+        assert!(gap(head, framed(tear.position, feet, yaw)) < 1e-3);
+        // Its launch in the Prophet's frame against [1, 1, 1] in the head's: a factor and a yaw.
+        let m = framed(tear.velocity.unwrap(), [0.0; 3], yaw);
+        let u = turn(pose.orientation, [1.0; 3]);
+        let factor = gap(m, [0.0; 3]) / 3.0f32.sqrt();
+        let off =
+            (m[1] - factor * u[1]).abs() + (m[0].hypot(m[2]) - factor * u[0].hypot(u[2])).abs();
+        let yawed = (m[0].atan2(m[2]) - u[0].atan2(u[2])).to_degrees();
+        let fan = [90.0, 60.0][usize::from(index >= 14)];
+        assert!((1.0 - 1e-3..=10.0 + 1e-3).contains(&factor) && off < 1e-3);
+        let yawed = (yawed + 540.0).rem_euclid(360.0) - 180.0;
+        assert!(yawed.abs() <= fan + 0.01);
+        drawn.push((factor, yawed));
+    }
+    // Each drawn anew: 20 draws spread over their ranges.
+    let spread = |of: fn(&(f32, f32)) -> f32| {
+        let all = drawn.iter().map(of);
+        all.clone().fold(f32::MIN, f32::max) - all.fold(f32::MAX, f32::min)
+    };
+    assert!(spread(|d| d.0) > 2.0 && spread(|d| d.1) > 30.0, "{drawn:?}");
+    let unit = |at: f32| turn(woe.pose("VFX_head", at).unwrap().orientation, [1.0; 3]);
+    assert!(gap(unit(keys[0]), [0.49, -0.55, 1.57]) < 0.05);
+    assert!(gap(unit(keys[7]), [0.87, 1.45, 0.38]) < 0.05);
+    // The first tear's burst: its hit on Bob and its wear the next tick, then its removal.
+    let blasts = born("crying_explosion");
+    let near = blasts.iter().find(|(_, b)| gap(b.position, landing) < 0.5);
+    let &(burst_at, burst) = near.unwrap();
+    let next = |(at, _): &&(f32, WorldEvent)| (at - burst_at - tick).abs() < 1e-3;
+    let next: Vec<&WorldEvent> = seen.iter().filter(next).map(|(_, e)| e).collect();
+    let (dx, dz) = (bob[0] - burst.position[0], bob[2] - burst.position[2]);
+    let pushed =
+        |[px, _, pz]: [f32; 3]| (px * dx + pz * dz) / (px.hypot(pz) * dx.hypot(dz)) > 0.999;
+    let hurt = |e: &&&WorldEvent| {
+        matches!(e, WorldEvent::PlayerHurt { attacker, kind: HitKind::Mob, form: HitForm::Direct,
+            amount, push: Some(push), .. }
+            if *attacker == prophet.entity && *amount == 15.0 + 3.0 * 7.0 && pushed(*push))
+    };
+    assert!(burst.caster == prophet.entity && next.iter().any(|e| hurt(&e)));
+    let worn = |e: &&&WorldEvent| matches!(e, WorldEvent::BlockDamaged { amount: 6..=10, power: 500, hitter, .. } if *hitter == prophet.entity);
+    let gone = seen.iter().find(|(_, e)| matches!(e, WorldEvent::AbilityEntityGone { entity, .. } if *entity == burst.entity));
+    assert!(next.iter().any(|e| worn(&e)));
+    assert!(gone.is_some_and(|(at, _)| *at > burst_at + tick + 1e-3 && at - burst_at <= 0.1));
+    // Eye Shake: its first eye, and the velocity told of it as it falls.
+    let prophet = titan(&mut t, 0.8, 0, now);
+    let (feet, yaw) = (prophet.position, prophet.yaw);
+    let seen = fight(&mut t, &mut now, &prophet, 3.0, &mut |_, _| {});
+    let shake = content.keys.get(creature, "shake").unwrap();
+    let key = (0..64)
+        .filter_map(|n| shake.nth(n))
+        .find(|(_, key)| *key == "VFX_eyeShakeSpawn");
+    let born = seen.iter().find_map(|(at, event)| match event {
+        WorldEvent::MobSpawned(view) if view.owner == Some(prophet.entity) => Some((*at, view)),
+        _ => None,
+    });
+    let (eye_at, eye) = born.unwrap();
+    let posed = shake.pose("VFX_eye_R", eye_at).unwrap();
+    let posed = posed.position.map(|axis| axis * scale);
+    assert!(late(eye_at, key.unwrap().0) && gap(posed, framed(eye.position, feet, yaw)) < 1e-3);
+    assert!(eye.kind == "prophet_eye" && (5.0..6.0).contains(&(eye.position[1] - ground)));
+    let falls = seen.iter().filter_map(|(at, event)| match *event {
+        WorldEvent::MobVelocity { mob, velocity } if mob == eye.entity && velocity[1] < 0.0 => {
+            Some((at - eye_at, velocity[1]))
+        }
+        _ => None,
+    });
+    let falls: Vec<(f32, f32)> = falls.collect();
+    let at_10 = |(after, vy): &(f32, f32)| (vy + 10.0 * after).abs() < 1e-3;
+    assert!(falls.len() > 20 && falls.iter().all(at_10), "{falls:?}");
+    // Killed at its first tear's birth, in a PvP world: the tears that land once it is gone burst,
+    // and their bursts hurt and wear nothing, though Bob stands a block from where the first lands.
+    let admin = trove_store::Actor::Admin { uid: 1000, pid: 1 };
+    (t.registry.set_pvp(&mut t.store, admin, world, true, None)).unwrap();
+    let prophet = titan(&mut t, 0.9, 1, now);
+    let lethal = trove_content::tables::DamageInfo {
+        flat: 1_000_000_000,
+        ..trove_content::tables::DamageInfo::DEFAULT
+    };
+    let (start, mut killed, mut gone, mut seen) = (now, false, None::<Instant>, Vec::new());
+    while gone.is_none_or(|at| now - at < Duration::from_secs(3)) {
+        assert!(now - start < Duration::from_secs(10), "no tear");
+        now += TICK;
+        let events = to(&t.registry.tick(now), 1);
+        let tear = events.iter().find_map(|event| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some((view.position, view.velocity?)),
+            _ => None,
+        });
+        if let (false, Some(([px, py, pz], [vx, vy, vz]))) = (killed, tear) {
+            let [x, y, z] = prophet.position;
+            put(&mut t, 1, [x + 1.0, y, z]);
+            let struck =
+                t.registry
+                    .strike(SessionId(1), Strike::Ability, Some(&lethal), now, &|_| true);
+            assert_eq!(struck.unwrap().hits, 1);
+            let fall = (vy + (vy * vy + 20.0 * (py - ground)).sqrt()) / 10.0;
+            let (lx, lz, way) = (px + vx * fall, pz + vz * fall, vx.hypot(vz));
+            put(&mut t, 2, [lx - vz / way, ground, lz + vx / way]);
+            killed = true;
+        }
+        let removed = |e: &WorldEvent| matches!(e, WorldEvent::MobRemoved { mob, .. } if *mob == prophet.entity);
+        gone = gone.or(events.iter().any(removed).then_some(now));
+        seen.extend(events.into_iter().filter(|_| gone.is_some()));
+    }
+    let burst = |e: &WorldEvent| matches!(e, WorldEvent::AbilityEntitySpawned(view) if view.prefab.ends_with("crying_explosion"));
+    let dealt = |e: &WorldEvent| {
+        matches!(
+            e,
+            WorldEvent::PlayerHurt { .. } | WorldEvent::BlockDamaged { .. }
+        )
+    };
+    assert!(
+        seen.iter().any(burst) && !seen.iter().any(dealt),
+        "{seen:?}"
+    );
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans steps WP6a and WP6b): a Weeping
+/// Prophet at 80 % tagged `norotate`, its Eye Shake alone, a made-up SpellDamage of 5, its eyes'
+/// back-off chance made 1. Its first eye takes Alice, 15 off, walking aside at 1 (the server keeps
+/// her place): it stands and uses slot 0 every 2 s, MovementSpeed × 0.6 on its sheet until 0.867 s
+/// in; 0.167 s in a bolt leaves its origin at 45 for her box centre led by her velocity, and hits
+/// her for 2 × its owner's SpellDamage (FACT `FUN_140765e60`) naming the eye. With her 25 off it
+/// chases at its speed × 1.5 (FACT, its stats effect); 10 s after its aggro it takes Bob, 8 off,
+/// and backs off facing him at 0.4 of that, using nothing meanwhile. Bob 15 off at 16 s, it stands
+/// and uses slot 0 again, and it uses nothing with a wall between them from 19 s, with Alice
+/// halfway between them from 24 s, and with Bob 48 off from 30 s (its `Shoot` gate, FACT
+/// `FUN_140700920`); between, with Alice gone from its line at 27 s, it uses slot 0.
+#[test]
+fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_spell_damage() {
+    use std::{f32::consts::FRAC_PI_2, sync::Arc};
+    use trove_world::BlockPos;
+    use trove_world::combat::{CombatStats, SPELL_DAMAGE};
+    use trove_world::mobs::{angle_between, yaw_to};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let mut content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    let kind = content.data.by_prefab("npc/shadowtitan/prophet_minion_eye");
+    let kind = content.mob_kinds.get_mut(&kind.unwrap()).unwrap();
+    let mut plan = (**kind.zone_plan.as_ref().unwrap()).clone();
+    plan.throws = Some(1.0);
+    kind.zone_plan = Some(Arc::new(plan));
+    let content = Arc::new(content);
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    for (session, name) in [(1, "Alice"), (2, "Bob")] {
+        let seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
+        let joined = (t.registry).join(&mut t.store, world, SessionId(session), seed);
+        joined.unwrap();
+    }
+    let instance = t.registry.instance(world).unwrap();
+    let [alice, bob] = [1, 2].map(|n| instance.player(SessionId(n)).unwrap().entity);
+    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3], way| {
+        let at = Position::new(x, y, z);
+        (t.registry)
+            .move_player(SessionId(session), at, Rotation::default(), way)
+            .unwrap();
+    };
+    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
+        std::array::from_fn(|stat| seed.stats.stat(stat));
+    stats[SPELL_DAMAGE] = 5.0;
+    seed.stats = CombatStats::from_values(stats);
+    seed.health = Some(seed.max_health * 0.8);
+    seed.tags.push("norotate".to_owned());
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+        sequence.weight *= u32::from(index == 0);
+    }
+    seed.plan = Some(Arc::new(plan));
+    let (start, tick) = (Instant::now(), TICK.as_secs_f32());
+    let mut now = start;
+    let prophet = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let ([x, ground, z], ahead) = (prophet.position, prophet.yaw);
+    // `n` blocks from `at` along the bearing `yaw`, on the ground.
+    let off =
+        |at: [f32; 3], yaw: f32, n: f32| [at[0] + n * yaw.sin(), ground, at[2] + n * yaw.cos()];
+    put(&mut t, 1, off([x, ground, z], ahead, -6.0), [0.0; 3]);
+    // Each tick from the first eye's aggro: the seconds since, Alice, Bob and Alice's velocity,
+    // and its events; the eye stands where its last bolt left, and is where it was told last.
+    let (mut seen, mut eye, mut aggro, mut speed) = (Vec::new(), None, None::<Instant>, 0.0);
+    let (mut placed, mut placing, mut last, mut went) = ([[0.0; 3]; 3], 0, [0.0; 3], [0.0; 3]);
+    let (mut moved, mut bearing) = (([0.0; 3], [0.0; 3], start), 0.0);
+    let reckon = |(at, velocity, from): ([f32; 3], [f32; 3], Instant), now: Instant| {
+        let secs = (now - from).as_secs_f32();
+        std::array::from_fn(|k| at[k] + velocity[k] * secs)
+    };
+    while aggro.is_none_or(|from| now - from < Duration::from_secs(33)) {
+        assert!(now - start < Duration::from_secs(50), "no eye");
+        now += TICK;
+        let events = to(&t.registry.tick(now), 1);
+        for event in &events {
+            match *event {
+                WorldEvent::MobSpawned(ref view)
+                    if view.owner == Some(prophet.entity) && eye.is_none() =>
+                {
+                    (eye, speed, placing) = (Some(view.entity), view.speed * 0.15, 1);
+                    let ([her, him], aside) = ([15.0, 40.0], [ahead.cos(), 0.0, -ahead.sin()]);
+                    placed = [
+                        off(view.position, ahead, her),
+                        off(view.position, ahead, him),
+                        aside,
+                    ];
+                }
+                WorldEvent::BulletFired { owner, origin, .. } if Some(owner) == eye => {
+                    last = origin
+                }
+                WorldEvent::MobMoved {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                } if Some(mob) == eye => (went, moved) = (velocity, (position, velocity, now)),
+                WorldEvent::MobPosition {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                } if Some(mob) == eye => moved = (position, velocity, now),
+                WorldEvent::MobState { mob, .. } if Some(mob) == eye => aggro = aggro.or(Some(now)),
+                _ => {}
+            }
+        }
+        let s = aggro.map_or(-1.0, |from| (now - from).as_secs_f32());
+        // Alice 25 off at 4.5 s; Bob 8 aside at 7 s.
+        if placing == 2 && s >= 4.5 {
+            (placed[0], placed[2]) = (off(last, ahead, 25.0), [0.0; 3]);
+        } else if placing == 3 && s >= 7.0 {
+            placed[1] = off(last, ahead + FRAC_PI_2, 8.0);
+        }
+        if [(1, true), (2, s >= 4.5), (3, s >= 7.0)].contains(&(placing, true)) {
+            placing += 1;
+            put(&mut t, 1, placed[0], placed[2]);
+            put(&mut t, 2, placed[1], [0.0; 3]);
+        } else if placing == 4 && s >= 16.0 {
+            // Bob 15 off it at 16 s, so that it stands, and Alice past its search.
+            placing += 1;
+            let at = reckon(moved, now);
+            let yaw = yaw_to(at, placed[1]);
+            (placed[0], placed[1]) = (off(at, yaw, -60.0), off(at, yaw, 15.0));
+            put(&mut t, 1, placed[0], [0.0; 3]);
+            put(&mut t, 2, placed[1], [0.0; 3]);
+        } else if placing == 4 && s >= 10.0 && went != [0.0; 3] {
+            // Bob keeps as far from it as it moves, so that it backs off to 16 s.
+            placed[1] = std::array::from_fn(|k| placed[1][k] + went[k] * tick);
+            put(&mut t, 2, placed[1], [0.0; 3]);
+        } else if placing == 5 && s >= 19.0 {
+            // At 19 s a wall halfway between them, 3 high and 5 wide.
+            placing += 1;
+            let at = reckon(moved, now);
+            let (yaw, feet) = (yaw_to(at, placed[1]), ground.floor() as i32);
+            let half = (at[0] - placed[1][0]).hypot(at[2] - placed[1][2]) / 2.0;
+            for aside in -2..=2 {
+                let [x, _, z] = off(off(at, yaw, half), yaw + FRAC_PI_2, aside as f32);
+                let [x, z] = [x, z].map(|axis| axis.floor() as i32);
+                let rock = t.instance(world).block_at(BlockPos::new(x, feet - 1, z));
+                for up in 0..3 {
+                    t.edit(2, BlockPos::new(x, feet + up, z), rock).unwrap();
+                }
+            }
+        } else if placing == 6 && s >= 24.0 {
+            // At 24 s Bob 15 off it clear of the wall, Alice halfway between them.
+            placing += 1;
+            let at = reckon(moved, now);
+            bearing = yaw_to(at, placed[1]) + FRAC_PI_2;
+            (placed[0], placed[1]) = (off(at, bearing, 7.5), off(at, bearing, 15.0));
+            put(&mut t, 1, placed[0], [0.0; 3]);
+            put(&mut t, 2, placed[1], [0.0; 3]);
+        } else if placing == 7 && s >= 27.0 {
+            // At 27 s Alice past its search again.
+            placing += 1;
+            placed[0] = off(reckon(moved, now), bearing, -60.0);
+            put(&mut t, 1, placed[0], [0.0; 3]);
+        } else if placing >= 8 && s >= 30.0 {
+            // From 30 s Bob 48 off it, however it chases him.
+            placing = 9;
+            placed[1] = off(reckon(moved, now), bearing, 48.0);
+            put(&mut t, 2, placed[1], [0.0; 3]);
+        }
+        seen.extend((s >= 0.0).then_some((s, placed, events)));
+    }
+    let eye = eye.unwrap();
+    let all = || (seen.iter()).flat_map(|(s, p, events)| events.iter().map(move |e| (*s, *p, e)));
+    let late = |at: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(at - due));
+    let unit = |v: [f32; 3]| v.map(|k| k / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
+    let used =
+        |e: &WorldEvent| matches!(e, WorldEvent::MobAttack { mob, slot: 0, .. } if *mob == eye);
+    let uses = all().filter_map(|(s, _, e)| (s < 9.0 && used(e)).then_some(s));
+    let uses: Vec<f32> = uses.collect();
+    let apart = |two: &[f32]| (two[1] - two[0] - 2.0).abs() < 1e-3;
+    assert!(uses.len() >= 4 && uses.windows(2).all(apart), "{uses:?}");
+    for &used in &uses {
+        // Its bolt at 45 a second from its feet once landed, along her lead at her middle.
+        let bolt = all().find_map(|(s, p, e)| match *e {
+            WorldEvent::BulletFired {
+                owner,
+                origin,
+                velocity,
+                ..
+            } if owner == eye && s >= used => Some((s, p, origin, velocity)),
+            _ => None,
+        });
+        let (s, [her, _, way], origin, velocity) = bolt.unwrap();
+        let rise = trove_world::motion::PLAYER_BOUNDS[1] / 2.0;
+        let to_her = unit(std::array::from_fn(|k| {
+            her[k] + rise * f32::from(k == 1) - origin[k]
+        }));
+        let led = unit(std::array::from_fn(|k| velocity[k] - way[k]));
+        let fast = (velocity.iter().map(|k| k * k).sum::<f32>().sqrt() - 45.0).abs() < 1e-2;
+        let (aimed, footed) = (
+            (0..3).all(|k| (led[k] - to_her[k]).abs() < 1e-3),
+            origin[1] == ground,
+        );
+        assert!(
+            late(s, used + 0.167) && fast && aimed && (used < 1.5 || footed),
+            "{used}"
+        );
+        let sheet = |due: f32, on: bool| {
+            all().any(|(s, _, e)| matches!(e, WorldEvent::MobSheetChanged { mob, change }
+            if *mob == eye && late(s, due) && change.added.iter().any(|(_, m)| m.modifier.stat == 8 && m.modifier.amount == 0.6) == on && (on || !change.removed.is_empty())))
+        };
+        assert!(sheet(used, true) && sheet(used + 0.867, false), "{used}");
+    }
+    assert!(all().any(|(.., e)| matches!(e, WorldEvent::PlayerHurt { victim, attacker, kind: trove_world::HitKind::Mob, amount, .. }
+        if *victim == alice && *attacker == eye && *amount == 2.0 * 5.0)));
+    // Standing until she goes 25 off, it chases her at its speed × 1.5; it takes Bob 10 s after
+    // its aggro and backs off from him, facing him, at 0.4 of that.
+    let moves = |from: f32, to: f32| {
+        all().filter_map(move |(s, p, e)| match *e {
+            WorldEvent::MobMoved {
+                mob,
+                position,
+                yaw,
+                velocity,
+                ..
+            } if mob == eye && (from..to).contains(&s) => Some((position, p, yaw, velocity)),
+            _ => None,
+        })
+    };
+    let paced = |v: [f32; 3], pace: f32| {
+        [pace, 0.6 * pace]
+            .map(|pace| (v[0].hypot(v[2]) - pace).abs() < 1e-2)
+            .contains(&true)
+    };
+    assert!(moves(1.5, 4.5).all(|(.., v)| v[0] == 0.0 && v[2] == 0.0));
+    let chases = |(at, [her, ..], _, v): ([f32; 3], [[f32; 3]; 3], f32, [f32; 3])| {
+        paced(v, speed) && angle_between(v[0].atan2(v[2]), yaw_to(at, her)) < 1e-2
+    };
+    assert!(moves(4.5, 7.0).any(chases));
+    let taken = all().find(|(.., e)| matches!(e, WorldEvent::MobState { mob, state: MobState::Chase { target } } if *mob == eye && *target == bob));
+    assert!(taken.is_some_and(|(s, ..)| (10.0..10.9).contains(&s)));
+    let (at, [_, him, _], yaw, v) = moves(10.0, 16.0).find(|(.., v)| *v != [0.0; 3]).unwrap();
+    let away = v[0] * (him[0] - at[0]) + v[2] * (him[2] - at[2]) < 0.0;
+    assert!(paced(v, 0.4 * speed) && angle_between(yaw, yaw_to(at, him)) < 1e-3 && away);
+    // It uses nothing while it backs off (FACT `FUN_14061afc0`): from its first move away from him
+    // to its next move of another kind, more than one use's 2 s.
+    let backs = |(at, [_, him, _], _, v): &([f32; 3], [[f32; 3]; 3], f32, [f32; 3])| {
+        *v != [0.0; 3] && v[0] * (him[0] - at[0]) + v[2] * (him[2] - at[2]) < 0.0
+    };
+    let told = all().filter_map(|(s, p, e)| match *e {
+        WorldEvent::MobMoved {
+            mob,
+            position,
+            yaw,
+            velocity,
+            ..
+        } if mob == eye && s >= 10.0 => Some((s, (position, p, yaw, velocity))),
+        _ => None,
+    });
+    let told: Vec<_> = told.collect();
+    let from = told.iter().position(|(_, m)| backs(m)).unwrap();
+    let to = (told[from..].iter())
+        .find(|(_, m)| !backs(m))
+        .map_or(16.0, |(s, _)| *s);
+    let backing = all().filter(|(s, ..)| (told[from].0..to).contains(s));
+    assert!(
+        to - told[from].0 > 2.0 && !backing.into_iter().any(|(.., e)| used(e)),
+        "{to}"
+    );
+    // Bob 15 off from 16 s, it stands and uses slot 0 again; with the wall between them from 19 s
+    // its `Shoot` gate finds no clear line, and it uses nothing.
+    let uses = |from: f32, to: f32| {
+        let within = |&(s, _, e): &(f32, _, &WorldEvent)| (from..to).contains(&s) && used(e);
+        all().filter(within).count()
+    };
+    assert!(uses(16.0, 19.0) > 0 && uses(19.0 + 2.0 * tick, 24.0) == 0);
+    // From 24 s Alice's body on its line, then from 30 s Bob past its 45, it uses nothing; between,
+    // with the line clear, it uses slot 0.
+    assert!(uses(24.0 + 2.0 * tick, 27.0) == 0 && uses(27.0, 30.0) > 0);
+    assert_eq!(uses(30.0 + 2.0 * tick, 33.0), 0);
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP5): a Weeping Prophet at
+/// 35 % in an adventure world, tagged `norotate`, its Laser Barrage alone, a made-up SpellDamage
+/// of 5. At each of `disco`'s 21 beam keys a beam is born in owner form at its posed `eye_L_JNT`
+/// (11) or `eye_R_JNT` (10), facing the bone's heading (C24), and goes 0.25 s later. Bob, 5 blocks
+/// along the first, takes 10 + 4 × 5 at its first tick and 0.2 s later in the mob's form naming
+/// the Prophet, pushed along it; Alice, 14 along it, takes nothing of it; a block 3 along it takes
+/// 1 wear a pulse.
+#[test]
+fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_they_reach() {
+    use std::sync::Arc;
+    use trove_world::combat::{CombatStats, SPELL_DAMAGE};
+    use trove_world::mobs::angle_between;
+    use trove_world::{BlockPos, HitForm, HitKind};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    for (session, name) in [(1, "Alice"), (2, "Bob")] {
+        let seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
+        let joined = (t.registry).join(&mut t.store, world, SessionId(session), seed);
+        joined.unwrap();
+    }
+    let instance = t.registry.instance(world).unwrap();
+    let [alice, bob] = [1, 2].map(|n| instance.player(SessionId(n)).unwrap().entity);
+    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3]| {
+        let at = Position::new(x, y, z);
+        (t.registry)
+            .move_player(SessionId(session), at, Rotation::default(), [0.0; 3])
+            .unwrap();
+    };
+    let creature = "npc/shadowtitan/prophet";
+    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
+        std::array::from_fn(|stat| seed.stats.stat(stat));
+    stats[SPELL_DAMAGE] = 5.0;
+    seed.stats = CombatStats::from_values(stats);
+    seed.health = Some(seed.max_health * 0.35);
+    seed.tags.push("norotate".to_owned());
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+        sequence.weight *= u32::from(index == 2);
+    }
+    seed.plan = Some(Arc::new(plan));
+    let (start, tick) = (Instant::now(), TICK.as_secs_f32());
+    let mut now = start;
+    let prophet = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let (feet, yaw) = (prophet.position, prophet.yaw);
+    // `n` blocks from `at` along the bearing `way`, on the ground.
+    let off =
+        |at: [f32; 3], way: f32, n: f32| [at[0] + n * way.sin(), feet[1], at[2] + n * way.cos()];
+    put(&mut t, 1, off(feet, yaw, -6.0));
+    // Each event of 8 s from its use, at seconds from it; at the first beam's birth Bob goes 5
+    // along it, Alice 14, and a block 3 along it.
+    let (mut seen, mut used, mut first) = (Vec::new(), None::<Instant>, None);
+    while used.is_none_or(|from| now - from < Duration::from_secs(8)) {
+        assert!(now - start < Duration::from_secs(10), "no use");
+        now += TICK;
+        let events = to(&t.registry.tick(now), 1);
+        let use_of = |e: &WorldEvent| matches!(e, WorldEvent::MobAttack { mob, .. } if *mob == prophet.entity);
+        used = used.or(events.iter().any(use_of).then_some(now));
+        let beam = events.iter().find_map(|event| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some(view.clone()),
+            _ => None,
+        });
+        if let (None, Some(beam)) = (&first, beam) {
+            let way = beam.yaw.unwrap();
+            put(&mut t, 2, off(beam.position, way, 5.0));
+            put(&mut t, 1, off(beam.position, way, 14.0));
+            let [x, _, z] = off(beam.position, way, 3.0).map(|k| k.floor() as i32);
+            let block = BlockPos::new(x, beam.position[1].floor() as i32, z);
+            t.edit(1, block, crate::common::RED).unwrap();
+            first = Some((way, block));
+        }
+        let at = used.map_or(-1.0, |from| (now - from).as_secs_f32());
+        seen.extend(events.into_iter().map(|event| (at, event)));
+    }
+    let late = |at: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(at - due));
+    let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+    let unturned = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let turn = |q, v| trove_content::granny::Matrix::compose([0.0; 3], q, unturned).apply(v);
+    // The world's `p` in the Prophet's frame.
+    let framed = |p: [f32; 3]| {
+        let ([x, y, z], (sin, cos)) = (std::array::from_fn(|k| p[k] - feet[k]), yaw.sin_cos());
+        [x * cos - z * sin, y, x * sin + z * cos]
+    };
+    let disco = content.keys.get(creature, "disco").unwrap();
+    let keys = (0..64)
+        .filter_map(|n| disco.nth(n))
+        .filter_map(|(at, key)| match key {
+            "VFX_eyeBeamLeft" => Some((at, "eye_L_JNT")),
+            "VFX_eyeBeamRight" => Some((at, "eye_R_JNT")),
+            _ => None,
+        });
+    let keys: Vec<(f32, &str)> = keys.collect();
+    let beams = seen.iter().filter_map(|(at, event)| match event {
+        WorldEvent::AbilityEntitySpawned(view) => Some((*at, view)),
+        _ => None,
+    });
+    let beams: Vec<_> = beams.collect();
+    let lefts = keys.iter().filter(|(_, bone)| *bone == "eye_L_JNT").count();
+    assert_eq!((keys.len(), lefts, beams.len()), (21, 11, 21));
+    let scale = content.prefabs.get(creature).and_then(|p| p.scale).unwrap();
+    for (&(key, bone), &(at, beam)) in keys.iter().zip(&beams) {
+        let pose = disco.pose(bone, at).unwrap();
+        // C24: the yaw of its +x on the ground less a quarter turn (FACT `FUN_1409068f0`).
+        let side = turn(pose.orientation, [1.0, 0.0, 0.0]);
+        let heading = yaw + side[0].atan2(side[2]) - std::f32::consts::FRAC_PI_2;
+        let placed = gap(pose.position.map(|k| k * scale), framed(beam.position)) < 1e-3;
+        let faces = angle_between(beam.yaw.unwrap(), heading) < 1e-3;
+        let owned = beam.caster == prophet.entity && !beam.flies && beam.velocity.is_none();
+        assert!(late(at, key) && placed && faces && owned, "{key} {bone}");
+        let gone = seen.iter().find(|(_, e)| matches!(e, WorldEvent::AbilityEntityGone { entity, .. } if *entity == beam.entity));
+        assert!(gone.is_some_and(|(s, _)| s - at > 0.25 && s - at <= 0.25 + tick + 1e-3));
+    }
+    // The first beam's two pulses, a tick after its birth and 0.2 s later.
+    let ((way, block), born) = (first.unwrap(), beams[0].0);
+    let pulses = |at: &[f32]| at.len() == 2 && late(at[0], tick) && late(at[1], tick + 0.2);
+    let of_first = |s: f32| (born..born + 0.25 + tick).contains(&s);
+    let along = |[x, _, z]: [f32; 3]| x * way.sin() + z * way.cos() > 0.999 * x.hypot(z);
+    // Each hit on `who` while the first beam lives: when, and whether in its form and amount.
+    let hurt = |who| -> Vec<(f32, bool)> {
+        let hits = seen.iter().filter_map(|(s, e)| match e {
+            WorldEvent::PlayerHurt { victim, .. } if *victim == who && of_first(*s) => Some((
+                s - born,
+                matches!(e, WorldEvent::PlayerHurt { attacker, kind: HitKind::Mob, form: HitForm::Direct, amount, push: Some(push), .. }
+                    if *attacker == prophet.entity && *amount == 10.0 + 4.0 * 5.0 && along(*push)),
+            )),
+            _ => None,
+        });
+        hits.collect()
+    };
+    let on_bob = hurt(bob);
+    let at: Vec<f32> = on_bob.iter().map(|hit| hit.0).collect();
+    assert!(pulses(&at) && on_bob.iter().all(|hit| hit.1), "{on_bob:?}");
+    assert!(hurt(alice).is_empty(), "{:?}", hurt(alice));
+    let worn = seen.iter().filter(|(s, e)| of_first(*s) && matches!(e, WorldEvent::BlockDamaged { pos, amount: 1, power: 200, hitter } if *pos == block && *hitter == prophet.entity));
+    assert!(pulses(&worn.map(|(s, _)| s - born).collect::<Vec<f32>>()));
 }

@@ -1653,7 +1653,8 @@ impl Instance {
     /// `input` of `session`'s player at `now` (module docs): what it makes for whom, the player's
     /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet, a
     /// release's summons, a cast's effects), then a self-cast's effects' on its caster and their
-    /// spawns'. Nothing for a player not here.
+    /// spawns', then the Cursed Skulls its hits struck ([`Instance::skulls_struck`]). Nothing for
+    /// a player not here.
     pub(crate) fn ability_input(
         &mut self,
         session: SessionId,
@@ -1685,6 +1686,7 @@ impl Instance {
         } = scene;
         events.extend(self.hand_off(handed, now));
         events.extend(self.apply_casts(session, applies, now));
+        events.extend(self.skulls_struck(now));
         events
     }
 

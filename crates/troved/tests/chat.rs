@@ -163,7 +163,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
          shadowshroom_rogue, shadow_spectre, stingshot, shocksting, shadow_bat, shadow_knight, \
          shredclaw_shadow, shadowshroom_king, shadowshroom_queen, shadow_slugger, \
          shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, pinata_god, \
-         shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot."
+         shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, prophet_eye."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -270,7 +270,8 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              shadowshroom_wizard, shadowshroom_rogue, shadow_spectre, stingshot, shocksting, \
              shadow_bat, shadow_knight, shredclaw_shadow, shadowshroom_king, shadowshroom_queen, \
              shadow_slugger, shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, \
-             pinata_god, shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot.",
+             pinata_god, shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, \
+             prophet_eye.",
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),

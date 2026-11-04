@@ -5,20 +5,26 @@
 //! [`Sim::at`], [`Sim::yaw`] and [`Sim::scale_of`] give them (ours). A mob's use ends at its
 //! `interruptible`, since its use is always released (FACT `FUN_14076f910`, `FUN_14076f890`); it
 //! hits in a mob's form ([`crate::combat::HitKind::Mob`]) and wears blocks as their hitter by its
-//! f31 alone (ours, as a player's through the block tool's gates). A mob's 0x10E puts its f2 on
-//! itself at its begin, cast by itself (FACT `FUN_1407428b0`); its brain times its end.
+//! f31 alone (ours, as a player's through the block tool's gates). A 0x6C's shape at its f20 bone
+//! too meets what it may hit at each moment, one hit set for both (FACT `FUN_14076e360`, Shadow
+//! Titans step WP3). A mob's 0x10E puts its f2 on itself at its begin, cast by itself (FACT
+//! `FUN_1407428b0`); its brain times its end. A mob's 0xBA ends at its shooting animation's
+//! `interruptible`, its f11 mods on its sheet under its ability from its begin to its end, or to
+//! the begin of a use that replaces it (FACT `FUN_14078ecd0`, `FUN_14078dfb0`; Shadow Titans step
+//! WP6b).
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use trove_content::tables::{DamageParameters, Prefab, SwingPath};
+use trove_content::tables::{DamageParameters, Modifier, Prefab, SwingPath};
 
 use super::{Target, root_of};
 use crate::attack::{self, AttackReach};
-use crate::combat::{Anchor, MOB_HEIGHT, MeleeReach, Sweep, TARGET_RADIUS};
+use crate::combat::{Anchor, MeleeReach, Sweep};
 use crate::effects::Via;
 use crate::events::{EntityId, Outgoing};
 use crate::instance::Sim;
+use crate::mobs::sheet::MobModifier;
 use crate::motion::{Blocks, Terrain};
 use crate::{BlockPos, Position};
 
@@ -47,6 +53,9 @@ pub(crate) struct Uses {
     swing: Option<Swing>,
     /// Whether a use ends at its `interruptible`: a mob's (module docs).
     released: bool,
+    /// The slots of a mob's uses another's begin replaced before their end was seen, whose cast
+    /// mods come off at its next tick (`Sim::swing_on`).
+    replaced: Vec<usize>,
 }
 
 impl Uses {
@@ -81,8 +90,11 @@ impl Uses {
         self.swing.is_some()
     }
 
-    /// The use of `slot` begins at `now`.
+    /// The use of `slot` begins at `now`, in place of any under way.
     pub(crate) fn begin(&mut self, slot: usize, now: Instant) {
+        let old = self.swing.as_ref().map(|swing| swing.slot);
+        self.replaced
+            .extend(old.filter(|&old| self.released && old != slot));
         self.swing = Some(Swing {
             slot,
             began: now,
@@ -125,8 +137,9 @@ impl Sim {
         Some(&mut walker.uses)
     }
 
-    /// The creature `id`'s use under way at `now` over `blocks` (module docs): what its hits and
-    /// its shots tell, then at its end its slow's.
+    /// The creature `id`'s use under way at `now` over `blocks` (module docs): what the removal of
+    /// the cast mods of the uses it replaced tells, what its hits and its shots tell, then at its
+    /// end its slow's.
     pub(crate) fn swing_on(
         &mut self,
         blocks: &Blocks,
@@ -134,24 +147,34 @@ impl Sim {
         now: Instant,
     ) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
+        let mut events = Vec::new();
+        let replaced = self
+            .uses_mut(id)
+            .map(|uses| std::mem::take(&mut uses.replaced));
+        for slot in replaced.unwrap_or_default() {
+            let item = self.uses(id).and_then(|uses| uses.item(slot));
+            if let Some((item, _)) = item {
+                events.extend(self.casting(id, item, None));
+            }
+        }
         let Some(uses) = self.uses(id) else {
-            return Vec::new();
+            return events;
         };
         let Some(swing) = uses.swing.clone() else {
-            return Vec::new();
+            return events;
         };
         let released = uses.released;
         let Some((item, ability)) = uses.items.get(swing.slot) else {
-            return Vec::new();
+            return events;
         };
         let (item, ability) = (*item, content.prefabs.get(ability));
         let elapsed = now.saturating_duration_since(swing.began).as_secs_f32();
         let spawned = self.ents.spawned.get(&id);
         let creature = spawned.map_or(String::new(), |spawned| spawned.prefab.clone());
         let path = ability.and_then(|ability| content.swings.get(&creature, &ability.path));
+        let second = ability.and_then(|ability| content.swings.second(&creature, &ability.path));
         let shots = ability.and_then(|ability| content.shots.get(&creature, &ability.path));
         let (mut struck, mut worn, mut fired) = (swing.struck, swing.worn, swing.fired);
-        let mut events = Vec::new();
         let cast = ability.and_then(|ability| ability.self_cast.as_ref());
         if let Some(cast) = cast.filter(|_| fired == 0 && self.ents.brain.contains_key(&id)) {
             fired = 1;
@@ -172,7 +195,7 @@ impl Sim {
                 struck.clear();
                 worn.clear();
             }
-            let reach = self.swing_reach(id, ability, path, moment);
+            let reach = self.swing_reach(id, ability, [Some(path), second], moment);
             let targets = reach
                 .as_ref()
                 .map_or_else(Vec::new, |reach| self.swung_at(id, reach, &struck, now));
@@ -193,8 +216,16 @@ impl Sim {
                 Some(end) if released => end,
                 _ => path.duration,
             })
-            .or(shots.map(|shots| shots.duration));
+            .or(shots
+                .map(|shots| (shots.interruptible.filter(|_| released)).unwrap_or(shots.duration)));
         let ends = !lasts.is_some_and(|duration| elapsed < duration);
+        let shooter = ability.and_then(|ability| ability.shooter.as_ref());
+        if let Some(mods) = shooter.map(|shooter| &shooter.cast_modifiers[..])
+            && released
+            && !mods.is_empty()
+        {
+            events.extend(self.casting(id, item, (!ends).then_some(mods)));
+        }
         let Some(uses) = self.uses_mut(id) else {
             return events;
         };
@@ -212,21 +243,47 @@ impl Sim {
         events
     }
 
-    /// What `moment` seconds into `path` of `ability` the creature `id` reaches (module docs).
+    /// The mob `id`'s shooter's mods `on` its sheet under its ability `item`, `None` off (module
+    /// docs), told once.
+    fn casting(&mut self, id: EntityId, item: EntityId, on: Option<&[Modifier]>) -> Vec<Outgoing> {
+        let mind = self.ents.brain.get(&id);
+        if mind.is_none_or(|mind| mind.sheet.effect_keys(item).is_empty() == on.is_none()) {
+            return Vec::new();
+        }
+        // The ability's id's eight bytes as they are, as a timed use's.
+        let source = item.0 as i64;
+        let mods = on.unwrap_or_default().iter();
+        let mods = mods.map(|modifier| MobModifier {
+            modifier: modifier.clone(),
+            source,
+        });
+        match self.set_mob_mods(id, item, mods.collect()) {
+            Some(change) if !change.is_empty() => {
+                self.to_all(&crate::events::WorldEvent::MobSheetChanged { mob: id, change })
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// What `moment` seconds into the `paths` of `ability`, its bone's and its second bone's, the
+    /// creature `id` reaches (module docs).
     fn swing_reach(
         &self,
         id: EntityId,
         ability: &Prefab,
-        path: &SwingPath,
+        paths: [Option<&SwingPath>; 2],
         moment: f32,
     ) -> Option<MeleeReach> {
-        let (volume, pose) = (ability.melee.as_ref()?, path.at(moment)?);
+        let volume = ability.melee.as_ref()?;
         let scale = self.scale_of(id);
-        let anchor = Anchor {
-            at: pose.position.map(|axis| axis * scale),
-            turn: pose.orientation,
-        };
-        Some(MeleeReach::of(volume).with_sweep(Sweep::new([anchor]).map(Arc::new)))
+        let anchors = paths.into_iter().flatten().filter_map(|path| {
+            let pose = path.at(moment)?;
+            Some(Anchor {
+                at: pose.position.map(|axis| axis * scale),
+                turn: pose.orientation,
+            })
+        });
+        Some(MeleeReach::of(volume).with_sweep(Sweep::new(anchors).map(Arc::new)))
     }
 
     /// The blocks of `reach` not yet `worn` that the creature `id`'s `hit` wears (module docs).
@@ -285,7 +342,7 @@ impl Sim {
                 target.hostile
                     && (!mob || self.ents.session.contains_key(&target.entity))
                     && !struck.contains(&target.entity)
-                    && reach.reaches(at, yaw, target.feet, TARGET_RADIUS, MOB_HEIGHT)
+                    && target.reached(reach, at, yaw)
             })
             .collect()
     }

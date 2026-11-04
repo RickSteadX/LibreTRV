@@ -60,6 +60,7 @@ pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
 pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockTransformer};
+pub use effects::BodyPart;
 pub use effects::Returner;
 pub use effects::{
     ANIMATION_COMPONENT, APPLY_EFFECTS_COMPONENT, AREA_CAP_COMPONENT, AT_SPAWN_COMPONENT, Applies,
@@ -76,7 +77,7 @@ pub use effects::{
     TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
-pub use effects::{BONE, BrainShape, NPC_ZONE};
+pub use effects::{BONE, BoneLaunch, BrainShape, NPC_ZONE};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
@@ -96,7 +97,8 @@ pub use items::{
     PlacementMaterial, load_placeable_items, placement, placement_material,
 };
 pub use keys::{
-    CHANNEL, Clip, CreatureKeys, INTERRUPTIBLE, KeyTimes, MOVE_STATE, MOVESPEED, ROTATE, ShotKeys,
+    CHANNEL, Clip, CreatureKeys, IDLE_STATE, INTERRUPTIBLE, KeyTimes, MOVE_STATE, MOVESPEED,
+    ROTATE, ShotKeys,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use look::{
@@ -115,7 +117,7 @@ pub use recipes::{
     Collectable, Param, RECIPE_COLLECTION_PATH, RECIPE_DIR, Recipe, RecipeBook, RecipeItem,
     Requirement,
 };
-pub use shots::{CreatureShots, SHOT_EVENT, ShotEvent, ShotTimes};
+pub use shots::{CreatureShots, SHOT_EVENT, SIDE_SHOT_EVENTS, ShotEvent, ShotTimes};
 pub use stations::{
     CRAFTING_COMPONENT, Category, INTERACTION_REQUIREMENT_COMPONENT, PROFESSION_DIR,
     ProfessionTier, Professions, STATION_COMPONENT, Station, StationBook,

@@ -44,6 +44,8 @@
 
 use trove_content::tables::DamageInfo;
 
+use crate::ability_entities::Target;
+use crate::ability_entities::sweep::Body;
 use crate::data::Combat;
 use crate::events::{EntityId, Outgoing};
 use crate::mobs;
@@ -60,6 +62,7 @@ pub use hit::{
 pub use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
 pub(crate) use melee::bound;
 pub(crate) use melee::rotate;
+pub(crate) use melee::segment_segment;
 pub use melee::{Anchor, HAND_REACH, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
 
 /// The attack of a strike of `kind` whose ability troved knows no damage of (a puppet's, or an
@@ -247,15 +250,13 @@ pub(crate) fn swing_hits(at: [f32; 3], yaw: Option<f32>, target: [f32; 3]) -> bo
     }
 }
 
-/// Whether `strike`, made from feet at `at`, reaches a target of a mob's or player's body whose
-/// feet are at `target`; a shot reaches nothing here ([`shot_hits`]).
-pub(crate) fn strike_reaches(strike: &Strike, at: [f32; 3], target: [f32; 3]) -> bool {
+/// Whether `strike`, made from feet at `at`, reaches `target`, a mob's or a player's body, a
+/// compound's by its shapes ([`Target::reached`]); a shot reaches nothing here ([`shot_hits`]).
+pub(crate) fn strike_reaches(strike: &Strike, at: [f32; 3], target: &Target) -> bool {
     match strike {
-        Strike::Swing { yaw } => swing_hits(at, *yaw, target),
-        Strike::Ability => ability_hits(at, target),
-        Strike::Melee { yaw, reach, .. } => {
-            reach.reaches(at, *yaw, target, TARGET_RADIUS, MOB_HEIGHT)
-        }
+        Strike::Swing { yaw } => swing_hits(at, *yaw, target.feet),
+        Strike::Ability => ability_hits(at, target.feet),
+        Strike::Melee { yaw, reach, .. } => target.reached(reach, at, *yaw),
         Strike::Shot { .. } => false,
     }
 }
@@ -265,13 +266,13 @@ pub(crate) fn ability_hits(at: [f32; 3], target: [f32; 3]) -> bool {
     mobs::distance(at, target) <= ABILITY_REACH && (target[1] - at[1]).abs() <= SWING_HEIGHT + 1.0
 }
 
-/// The first of `targets` (entity, feet position) a shot from `origin` along `direction` hits
-/// within [`SHOT_RANGE`], if any, and how far along the line: the line passes within
-/// [`SHOT_RADIUS`] of the target's axis between its feet and [`MOB_HEIGHT`].
+/// The first of `targets` a shot from `origin` along `direction` hits within [`SHOT_RANGE`], if
+/// any, and how far along the line: the line passes within [`SHOT_RADIUS`] of the target's axis
+/// between its feet and [`MOB_HEIGHT`], or of a shape of a compound body ([`Target::cores`]).
 pub(crate) fn shot_hits(
     origin: [f32; 3],
     direction: [f32; 3],
-    targets: impl Iterator<Item = (EntityId, [f32; 3])>,
+    targets: impl Iterator<Item = Target>,
 ) -> Option<(f32, EntityId)> {
     let [dx, dy, dz] = direction;
     let length = (dx * dx + dy * dy + dz * dz).sqrt();
@@ -279,28 +280,44 @@ pub(crate) fn shot_hits(
         return None;
     }
     let unit = [dx / length, dy / length, dz / length];
+    let end = [0, 1, 2].map(|k| origin[k] + unit[k] * SHOT_RANGE);
     let mut best: Option<(f32, EntityId)> = None;
-    for (entity, target) in targets {
-        // Along the line, the point nearest the target's axis on the ground plane.
-        let along = (target[0] - origin[0]) * unit[0] + (target[2] - origin[2]) * unit[2];
-        let flat = unit[0].hypot(unit[2]);
-        let t = if flat > f32::EPSILON {
-            (along / (flat * flat)).clamp(0.0, SHOT_RANGE)
+    for target in targets {
+        let compound = target.body.as_ref().is_some_and(Body::is_compound);
+        let along = if compound {
+            let met = target.cores().filter_map(|core| {
+                let (s, _) = melee::closest(origin, end, core.from, core.to);
+                let near = melee::segment_segment(origin, end, core.from, core.to);
+                (near <= core.radius + SHOT_RADIUS).then_some(s * SHOT_RANGE)
+            });
+            met.min_by(f32::total_cmp)
         } else {
-            0.0
+            column_hit(origin, unit, target.feet)
         };
-        let point = [
-            origin[0] + unit[0] * t,
-            origin[1] + unit[1] * t,
-            origin[2] + unit[2] * t,
-        ];
-        let near = mobs::distance(point, target) <= SHOT_RADIUS;
-        let level = point[1] >= target[1] - SHOT_RADIUS && point[1] <= target[1] + MOB_HEIGHT;
-        if near && level && best.is_none_or(|(nearest, _)| t < nearest) {
-            best = Some((t, entity));
+        if let Some(t) = along
+            && best.is_none_or(|(nearest, _)| t < nearest)
+        {
+            best = Some((t, target.entity));
         }
     }
     best
+}
+
+/// How far along the line from `origin` along `unit` a shot meets the column on `feet`
+/// ([`shot_hits`]), if it does.
+fn column_hit(origin: [f32; 3], unit: [f32; 3], feet: [f32; 3]) -> Option<f32> {
+    // Along the line, the point nearest the target's axis on the ground plane.
+    let along = (feet[0] - origin[0]) * unit[0] + (feet[2] - origin[2]) * unit[2];
+    let flat = unit[0].hypot(unit[2]);
+    let t = if flat > f32::EPSILON {
+        (along / (flat * flat)).clamp(0.0, SHOT_RANGE)
+    } else {
+        0.0
+    };
+    let point = [0, 1, 2].map(|k| origin[k] + unit[k] * t);
+    let near = mobs::distance(point, feet) <= SHOT_RADIUS;
+    let level = point[1] >= feet[1] - SHOT_RADIUS && point[1] <= feet[1] + MOB_HEIGHT;
+    (near && level).then_some(t)
 }
 
 /// The dice for critical hits (module docs).
@@ -365,18 +382,55 @@ mod tests {
 
     #[test]
     fn a_shot_hits_the_nearest_target_along_its_line() {
+        use crate::ability_entities::sweep::{Part, Shape};
+        let target = |entity, feet, body| Target {
+            entity: EntityId(entity),
+            feet,
+            yaw: 0.0,
+            scale: 1.0,
+            hostile: true,
+            body,
+        };
         let (near, far) = (EntityId(2), EntityId(3));
-        let targets = [(far, [10.5, 85.0, 0.0]), (near, [4.5, 85.0, 0.3])];
-        let shot = |direction| shot_hits([0.0, 86.5, 0.0], direction, targets.into_iter());
+        let targets = [
+            target(3, [10.5, 85.0, 0.0], None),
+            target(2, [4.5, 85.0, 0.3], None),
+        ];
+        let shot = |direction| shot_hits([0.0, 86.5, 0.0], direction, targets.clone().into_iter());
         let (along, hit) = shot([1.0, 0.0, 0.0]).unwrap();
         assert_eq!(hit, near);
         assert!((along - 4.5).abs() < 1e-4, "{along}");
         assert_eq!(shot([-1.0, 0.0, 0.0]), None, "behind the shooter");
         assert_eq!(shot([0.0, 0.0, 0.0]), None, "no direction");
-        assert_eq!(
-            shot_hits([f32::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], targets.into_iter()),
-            None
+        let nan = shot_hits(
+            [f32::NAN, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            targets.clone().into_iter(),
         );
+        assert_eq!(nan, None);
+        // A compound's ball of radius 1, 5 above its feet: met there, above the column.
+        let ball = Part {
+            bone: "head".into(),
+            pose: trove_content::tables::SwingSample {
+                time: 0.0,
+                position: [0.0, 5.0, 0.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+            },
+            offset: [0.0; 3],
+            half: [0.0; 3],
+            radius: 1.0,
+        };
+        let shape = Shape::Compound(vec![ball].into());
+        let body = Body { shape, ..Body::MOB };
+        let high = [target(4, [6.0, 85.0, 0.0], Some(body)), targets[0].clone()];
+        let at = |y: f32| shot_hits([0.0, y, 0.0], [1.0, 0.0, 0.0], high.clone().into_iter());
+        assert_eq!(at(90.5).map(|(_, hit)| hit), Some(EntityId(4)));
+        assert_eq!(
+            at(91.95),
+            None,
+            "1.95 over its centre, past the ball and the shot's radius"
+        );
+        assert_eq!(at(86.5).map(|(_, hit)| hit), Some(far), "under the ball");
     }
 
     #[test]

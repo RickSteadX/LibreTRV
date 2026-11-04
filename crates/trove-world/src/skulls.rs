@@ -5,22 +5,29 @@
 //! captured lairs' kind-5 cell with its record: a block change carries no record, so such a cell
 //! could not come back after a wipe (ours).
 //!
-//! - The Loot key or an interaction at one within the dungeons' `portal_reach`, or a strike that
-//!   reaches it (`Instance::strike`'s; an engine's hit does not, as the engine's targets hold no
-//!   totem), starts its waves ([`Skulls`]): a tag 3's the room's floor type's mobs, then its
-//!   mini bosses; the tag 4's the Dream Monster, once every tag-3 quest of the room has ended. A
-//!   wave's mobs stand on the free cells nearest the totem within shadow_tower.yaml's
-//!   `wave_reach` that a walk from it reaches, at the room's level; the next wave comes once they
-//!   are all gone, killed or taken away by an admin. After its last wave its quest has ended: the
-//!   totem goes, its part's barricades may open ([`crate::traps`]), and for the tag 4 the room is
-//!   cleared ([`crate::dungeon_runs`]). At the death of a mini boss or the Dream Monster each
-//!   player in the room rolls the run's key's fragments at its difficulty
-//!   ([`crate::tower::TowerData::drops`], step T10), which fall for them where it fell.
+//! - The Loot key or an interaction at one within the dungeons' `portal_reach`, or a player's hit
+//!   on it, a strike's or the engine's (the client sends none, FACT; WIKI ST: "attacking it"),
+//!   starts its waves ([`Skulls`]): a tag 3's the room's floor type's mobs, then its mini bosses;
+//!   the tag 4's the Dream Monster, once every tag-3 quest of the room has ended; a Pinnacle's one
+//!   tag 4's its floor's Titan (step T13B; WIKI ST), born as `!titan` bears it, else the Dream
+//!   Monster, and not while neither can be. While its waves run its body's mask is 0, so no hit
+//!   meets it, and a wipe gives back its prefab's ([`armed_mask`]; OBSERVED, the official start's
+//!   0; INFERRED, the re-arm). A wave's mobs stand on the free cells nearest the totem within
+//!   shadow_tower.yaml's `wave_reach` that a walk from it reaches, at the room's level; the next
+//!   wave comes once they are all gone, killed or taken away by an admin. After its last wave its
+//!   quest has ended, its rewards at the totem's cell plus shadow_tower.yaml's `rewards`: the totem
+//!   goes, a tag 3's dungeon chest ([`Prop::QuestChest`]) comes there in the same tick (OBSERVED,
+//!   every official quest's end), its part's barricades may open ([`crate::traps`]), and for the
+//!   tag 4 the room is cleared, its chest there too ([`crate::dungeon_runs`]). At the death of a
+//!   mini boss or the Dream Monster each player in the room rolls the run's key's fragments at its
+//!   difficulty ([`crate::tower::TowerData::drops`], step T10), which fall for them where it fell.
 //! - A player who died in a room during the wave running there may not respawn until that wave is
 //!   over (WIKI ST: no tombstone, no revive), then comes back at the room's arrival
 //!   ([`crate::pads::RoomRun::arrival`]), as a knockout does at once (deaths off: nobody dies, so
 //!   nothing waits). Once no living player is in the room while a wave runs, that is a wipe: the
-//!   wave's mobs go and its totem is armed again. Potions are not refilled (the owner's Q6).
+//!   wave's mobs go with what they cast and the mobs they own (a Titan's Spikebots; WIKI ST:
+//!   "start over again from just before the totem is activated"), and its totem is armed again.
+//!   Potions are not refilled (the owner's Q6).
 //! - A room that sleeps arms its totems again; an ended quest stays ended while the world is
 //!   loaded.
 //! - Each totem names its quest, an entity of its own that no prefab holds, shown once the totem
@@ -30,24 +37,26 @@
 //!   quest line counts (FACT, `FUN_140820600`); after its end it stays, ended, until the room
 //!   sleeps, as the official one stayed (OBSERVED), and a player who comes is shown it so.
 //!
-//! The ranks are ours: Normal mobs, Elite mini bosses and Dream Monster.
+//! The ranks are ours: Normal mobs, Elite mini bosses and Dream Monster; a Titan's is `!titan`'s.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use tracing::debug;
+use tracing::{debug, info, warn};
 
+use crate::content::WorldContent;
 use crate::dungeon_runs::{Prop, Run, RunProp, stand};
 use crate::dungeons::{PlacedDungeon, Spot};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 use crate::loot_tags::Roll;
-use crate::mobs::MobRank;
-use crate::tower::{Difficulty, FloorType, TowerData};
+use crate::mobs::{MobRank, MobSeed};
+use crate::pads::RoomRun;
+use crate::tower::{Difficulty, RoomKind, TowerData};
 
-/// A wave: its mobs' prefabs, one a mob, their rank, and what each player in its room rolls at
-/// the death of one.
+/// A wave: its mobs' prefabs, one a mob, their rank, what each player in its room rolls at the
+/// death of one, and a Pinnacle's floor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wave {
     /// The prefabs.
@@ -56,10 +65,12 @@ pub struct Wave {
     pub rank: MobRank,
     /// The rolls.
     pub loot: Vec<Roll>,
+    /// A Pinnacle's: its floor, from 1, whose Titan is its one mob.
+    pub titan: Option<usize>,
 }
 
-/// A room's Cursed Skulls (module docs): the waves at its quest spots and at its boss spot, and how
-/// far around a totem a wave's mobs stand.
+/// A room's Cursed Skulls (module docs): the waves at its quest spots and at its boss spot, how
+/// far around a totem a wave's mobs stand, and who stands in for a Titan that cannot be born.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skulls {
     /// A tag 3's waves.
@@ -68,37 +79,62 @@ pub struct Skulls {
     pub boss: Vec<Wave>,
     /// How far around its totem a wave's mobs stand, in blocks.
     pub reach: i32,
+    /// Where its quests leave their rewards, from their totems' cells.
+    pub rewards: [f32; 3],
+    /// The prefab born in a Titan's place when it cannot be: the Dream Monster's (ours).
+    pub stand_in: String,
 }
 
 impl Skulls {
-    /// The Cursed Skulls of a room of floor type `kind` of `tower`: none without one (a Pinnacle,
-    /// until step T7).
+    /// The Cursed Skulls of a room of `kind` of `tower` (module docs): a dungeon's two tag-3 waves
+    /// and the Dream Monster's, a Pinnacle's one tag-4 wave of its floor's Titan; none for a floor
+    /// or floor type the data lacks.
     #[must_use]
-    pub fn of(kind: Option<&FloorType>, tower: &TowerData) -> Self {
-        let Some(kind) = kind else {
-            return Self::default();
+    pub fn of(kind: RoomKind, tower: &TowerData) -> Self {
+        let wave = |mobs, rank, loot: &[Roll], titan| Wave {
+            mobs,
+            rank,
+            loot: loot.to_vec(),
+            titan,
         };
-        let [mobs, mini_bosses] = kind.waves();
+        let (quest, boss) = match kind {
+            RoomKind::Pinnacle(floor) => {
+                let row = floor.checked_sub(1).and_then(|at| tower.floors.get(at));
+                let Some(row) = row else {
+                    return Self::default();
+                };
+                let titan = wave(vec![row.titan.clone()], MobRank::Boss, &[], Some(floor));
+                (Vec::new(), vec![titan])
+            }
+            RoomKind::Dungeon(_) => {
+                let Some(kind) = kind.floor_type(tower) else {
+                    return Self::default();
+                };
+                let [mobs, mini_bosses] = kind.waves();
+                let quest = vec![
+                    wave(mobs, MobRank::Normal, &[], None),
+                    wave(mini_bosses, MobRank::Elite, &tower.drops, None),
+                ];
+                let dream = vec![tower.dream_monster.clone()];
+                (quest, vec![wave(dream, MobRank::Elite, &tower.drops, None)])
+            }
+        };
         Self {
-            quest: vec![
-                Wave {
-                    mobs,
-                    rank: MobRank::Normal,
-                    loot: Vec::new(),
-                },
-                Wave {
-                    mobs: mini_bosses,
-                    rank: MobRank::Elite,
-                    loot: tower.drops.clone(),
-                },
-            ],
-            boss: vec![Wave {
-                mobs: vec![tower.dream_monster.clone()],
-                rank: MobRank::Elite,
-                loot: tower.drops.clone(),
-            }],
+            quest,
+            boss,
             reach: tower.wave_reach,
+            rewards: tower.rewards,
+            stand_in: tower.dream_monster.clone(),
         }
+    }
+
+    /// Where the quest of a totem at the spot `at` leaves its rewards (module docs).
+    #[must_use]
+    pub fn rewards_at(&self, at: [i32; 3]) -> [f32; 3] {
+        #[allow(clippy::cast_precision_loss)]
+        let [x, y, z] = at.map(|at| at as f32);
+        let [dx, dy, dz] = self.rewards;
+        [x + dx, y + dy, z + dz]
     }
 
     /// A tag 4's waves at `boss`, else a tag 3's.
@@ -130,10 +166,19 @@ pub enum Stage {
     },
     /// It ended.
     Ended {
-        /// At the end itself, where its rewards are: its totem's place (ours); `None` for a
-        /// player who comes later.
+        /// At the end itself, where its rewards are ([`Skulls::rewards_at`]); `None` for a player
+        /// who comes later.
         granted: Option<[f32; 3]>,
     },
+}
+
+/// The collision mask of an armed totem's body, its prefab's 0x0A f11 (FACT 209); `None` for a
+/// prefab with no rigid body. A totem's is 0 while its waves run (module docs).
+#[must_use]
+pub fn armed_mask(content: &WorldContent) -> Option<i64> {
+    let path = content.data.prop_prefab(Prop::Skulls);
+    let prefab = content.prefabs.get(path)?;
+    prefab.rigid_body.as_ref().map(|body| body.mask)
 }
 
 /// Whether `totem`, among the room's standing `totems`, may start once no wave of it runs: at the
@@ -309,11 +354,11 @@ impl Instance {
         Some(self.wave(origin, prop, 0, now))
     }
 
-    /// The totems among the props `struck` a strike reached at `now` start their waves (module
-    /// docs).
-    pub(crate) fn skulls_struck(&mut self, struck: &[EntityId], now: Instant) -> Vec<Outgoing> {
+    /// The totems players' hits struck since the last call
+    /// ([`crate::instance::Sim::struck_totems`]) start their waves at `now` (module docs).
+    pub(crate) fn skulls_struck(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        for &prop in struck {
+        for prop in std::mem::take(&mut self.sim.struck_totems) {
             let run = self.sim.ents.prop.get(&prop).map(|entry| entry.run);
             if let Some(origin) = run.filter(|&origin| self.may_start(origin, prop)) {
                 events.extend(self.wave(origin, prop, 0, now));
@@ -366,11 +411,15 @@ impl Instance {
         let places = self.wave_places(at, room.skulls.reach, wave.mobs.len());
         let mut born = Vec::new();
         for (mob, cell) in wave.mobs.iter().zip(places).take(room_left) {
-            let Some(kind) = content.data.by_prefab(mob) else {
+            let Some(seed) = self.wave_seed(room, wave, mob) else {
                 continue;
             };
-            let seed = content.mob_seed(kind, room.level, wave.rank);
             born.push(self.born(&seed, stand(cell), cell, 0.0, now));
+        }
+        if born.is_empty() && wave.titan.is_some() {
+            // Else it would end at the next look and leave the vault for nothing.
+            warn!(world = %self.id(), ?at, "a Pinnacle's Titan is not born; its skulls stay armed");
+            return Vec::new();
         }
         let mobs: Vec<EntityId> = born.iter().map(|view| view.entity).collect();
         debug!(world = %self.id(), ?at, index, mobs = mobs.len(), "a totem's wave");
@@ -387,6 +436,7 @@ impl Instance {
                 totem.wave = Some(wave);
             }
         }
+        self.arm(prop, false);
         let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
         let activations = born.iter().map(|view| (due, view.entity));
         self.runs.activations.extend(activations);
@@ -395,6 +445,54 @@ impl Instance {
             .collect();
         told.extend(change.iter().flat_map(|event| self.to_all(event)));
         told
+    }
+
+    /// The totem `prop`'s body meets hits again when `armed`, else none (module docs).
+    fn arm(&mut self, prop: EntityId, armed: bool) {
+        let mask = if armed {
+            armed_mask(self.content()).unwrap_or(0)
+        } else {
+            0
+        };
+        if let Some(body) = self.sim.ents.body.get_mut(&prop) {
+            body.mask = mask;
+        }
+    }
+
+    /// The seed of the mob `mob` of `wave` in `room` (module docs): a Titan as `!titan` seeds it at
+    /// the run's difficulty ([`crate::WorldContent::titan_seed`]), else its stand-in; any other at
+    /// the room's level and the wave's rank.
+    fn wave_seed(&self, room: &RoomRun, wave: &Wave, mob: &str) -> Option<MobSeed> {
+        let content = self.content();
+        let at_level =
+            |mob| Some(content.mob_seed(content.data.by_prefab(mob)?, room.level, wave.rank));
+        let Some(floor) = wave.titan else {
+            return at_level(mob);
+        };
+        let difficulty = self.pads().and_then(|pads| pads.difficulty());
+        let Some((_, seed)) =
+            difficulty.and_then(|difficulty| content.titan_seed(floor, difficulty))
+        else {
+            warn!(
+                world = %self.id(),
+                floor,
+                "a Pinnacle's Titan cannot be born; the Dream Monster comes"
+            );
+            return at_level(&room.skulls.stand_in);
+        };
+        let sequences = seed.plan.as_ref().map_or(&[][..], |plan| &plan.sequences);
+        let engine = sequences.iter();
+        let engine = engine.filter(|sequence| sequence.moves.first().is_some_and(|mv| mv.engine));
+        let (engine, sequences) = (engine.count(), sequences.len());
+        info!(
+            world = %self.id(),
+            floor,
+            titan = %seed.kind,
+            sequences,
+            engine,
+            "a Pinnacle's Titan, its sequences, those on the engine"
+        );
+        Some(seed)
     }
 
     /// Where `count` mobs of a wave stand around the totem at `at` (module docs): the cells within
@@ -431,9 +529,10 @@ impl Instance {
     }
 
     /// The Cursed Skulls of the room woken at `origin`, looked at at `now` (module docs): a wipe
-    /// takes the waves' mobs away and arms their totems again; a wave whose mobs are all gone
-    /// brings the next, and after the last its totem goes and its quest has ended. The mobs gone
-    /// since the last look are told of as died, and those killed leave their wave's loot due.
+    /// takes the waves' mobs away, with their casts and the mobs they own, and arms their totems
+    /// again; a wave whose mobs are all gone brings the next, and after the last its totem goes and
+    /// its quest has ended. The mobs gone since the last look are told of as died, and those killed
+    /// leave their wave's loot due.
     pub(crate) fn tick_skulls(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let pads = self.pads().cloned();
         let Some(run) = self.runs.runs.get_mut(&origin) else {
@@ -488,6 +587,17 @@ impl Instance {
                 next.push((totem.prop, Some(index + 1)));
             }
         }
+        // A wipe's mobs go as at a `!despawn`, their casts first, and the mobs they own with them.
+        let owned = self.sim.ents.brain.iter().filter(|(_, mind)| {
+            let owner = mind.view.owner;
+            owner.is_some_and(|owner| gone.contains(&owner))
+        });
+        let owned: Vec<EntityId> = owned.map(|(&mob, _)| mob).collect();
+        gone.extend(owned);
+        let mut events = Vec::new();
+        for &mob in &gone {
+            events.extend(self.sim.drop_ability_entities_of(mob));
+        }
         for mob in gone {
             if let Some(position) = self.sim.remove_mob(mob, now) {
                 told.push(WorldEvent::MobRemoved { mob, position });
@@ -509,7 +619,7 @@ impl Instance {
             });
             self.runs.wave_loot.extend(loot);
         }
-        let mut events: Vec<Outgoing> = told.iter().flat_map(|event| self.to_all(event)).collect();
+        events.extend(told.iter().flat_map(|event| self.to_all(event)));
         for (prop, index) in next {
             let run = self.runs.runs.get_mut(&origin);
             let totem = run.and_then(|run| run.totems.iter_mut().find(|totem| totem.prop == prop));
@@ -522,21 +632,25 @@ impl Instance {
             match index {
                 None => {
                     debug!(world = %self.id(), ?at, "a wipe; the totem is armed again");
+                    self.arm(prop, true);
                     events.extend(self.to_all(&armed_again));
                 }
                 Some(index) if index < waves.len() => {
                     events.extend(self.wave(origin, prop, index, now));
                 }
-                Some(_) => events.extend(self.end_quest(origin, prop)),
+                Some(_) => {
+                    let rewards = pads.runs()[room].skulls.rewards_at(at);
+                    events.extend(self.end_quest(origin, prop, rewards));
+                }
             }
         }
         events
     }
 
-    /// The quest of the totem `prop` of the room woken at `origin` has ended (module docs): it
-    /// stays as its totem goes, and a boss spot's totem that may start now shows its own, to every
-    /// player present.
-    fn end_quest(&mut self, origin: [i32; 3], prop: EntityId) -> Vec<Outgoing> {
+    /// The quest of the totem `prop` of the room woken at `origin` has ended, its rewards at
+    /// `rewards` (module docs): it stays as its totem goes, a tag 3's chest comes there, and a boss
+    /// spot's totem that may start now shows its own, to every player present.
+    fn end_quest(&mut self, origin: [i32; 3], prop: EntityId, rewards: [f32; 3]) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.get_mut(&origin) else {
             return Vec::new();
         };
@@ -556,14 +670,23 @@ impl Instance {
         let Some(position) = self.sim.remove_prop(prop) else {
             return Vec::new();
         };
-        let granted = Some(stand(totem.at));
-        let mut told = vec![
-            changed(&totem, Stage::Ended { granted }),
-            WorldEvent::PropRemoved {
-                entity: prop,
-                position,
-            },
-        ];
+        let granted = Some(rewards);
+        let mut told = vec![changed(&totem, Stage::Ended { granted })];
+        if !totem.boss {
+            let chest = self.sim.ids.next();
+            let entry = RunProp {
+                prop: Prop::QuestChest,
+                run: origin,
+                partner: None,
+            };
+            self.spawn_prop(chest, entry, rewards);
+            debug!(world = %self.id(), at = ?rewards, "a quest's chest");
+            told.extend(self.prop_shown(chest));
+        }
+        told.push(WorldEvent::PropRemoved {
+            entity: prop,
+            position,
+        });
         told.extend(freed.into_iter().flat_map(|prop| self.quest_shown(prop)));
         told.iter().flat_map(|event| self.to_all(event)).collect()
     }

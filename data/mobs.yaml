@@ -101,3 +101,4 @@ roster:
   - {name: daughter_of_the_moon, prefab: npc/shadowtitan/luna}
   # Their minions, born of a zone spawn (0x11A f1 2) as mobs: WIKI names, FACT prefabs.
   - {name: spikebot, prefab: npc/shadowtitan/spikewalker_minion_spikebot}
+  - {name: prophet_eye, prefab: npc/shadowtitan/prophet_minion_eye, attack_state: throwattack}  # FACT: throwerBasic's state 2 (FUN_14074f380); OBSERVED for throwers

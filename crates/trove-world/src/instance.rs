@@ -30,6 +30,7 @@ use crate::block::Block;
 use trove_content::tables::DamageInfo;
 
 use crate::abilities::{Interaction, Prediction};
+use crate::ability_entities::Target;
 use crate::class::ClassId;
 use crate::columns::{
     COLUMN_CELLS, COLUMN_EDGE, ColumnTerrain, EncodedColumn, block_cell, column_origin,
@@ -2665,7 +2666,7 @@ impl Instance {
 
     /// Clears the woken dungeon at `origin` when its boss died, or a run's room once the quest of
     /// its boss spot's skulls has ended ([`crate::skulls`]): its chest where the boss fell or at
-    /// the room's boss spot, its completion portals, its traps off ([`Instance::clear_traps`]), and
+    /// that quest's rewards, its completion portals, its traps off ([`Instance::clear_traps`]), and
     /// the room's next portal to open.
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, RunProp, stand};
@@ -2675,13 +2676,15 @@ impl Instance {
         let roster = Roster::of(&run.dungeon, &self.content.data.tuning().dungeons);
         let ended = roster.boss.is_some_and(|at| self.runs.ended.contains(&at));
         let (fell, next) = match run.room {
-            // Once, and not for a room without skulls at its boss spot (a Pinnacle, until T7).
+            // Once, after its boss spot's quest has ended (a Pinnacle's: its Titan's;
+            // crate::skulls).
             Some(_) if self.runs.cleared.contains(&origin) || !ended => return Vec::new(),
             Some(room) => {
-                let pads = self.pads();
-                let next = pads.and_then(|pads| pads.runs().get(room)?.next.clone());
+                let room = self.pads().and_then(|pads| pads.runs().get(room));
+                let next = room.and_then(|room| room.next.clone());
                 let exit = self.exit_of_run(run);
-                (roster.boss.map_or(exit, stand), next)
+                let rewards = |at| room.map_or(stand(at), |room| room.skulls.rewards_at(at));
+                (roster.boss.map_or(exit, rewards), next)
             }
             None => match self.boss_fell(run.boss, now) {
                 Some(fell) => (fell, None),
@@ -2972,9 +2975,9 @@ impl Instance {
     /// live mobs it reaches lose health, chase the attacker or die, each in id order with the
     /// rolls of `dice` for a critical and a double hit; in a PvP world the other players it
     /// reaches and `sees` are hurt after them, each with its rolls; last the dungeons' chests it
-    /// reaches lose a hit each, rolling nothing, a shot's only when it met neither. A shot whose
-    /// origin lies farther than [`SHOT_ORIGIN_SLACK`] from the attacker hits nothing and rolls
-    /// nothing.
+    /// reaches lose a hit each, rolling nothing, and its Cursed Skulls start, a shot's only when it
+    /// met neither. A shot whose origin lies farther than [`SHOT_ORIGIN_SLACK`] from the attacker
+    /// hits nothing and rolls nothing.
     pub(crate) fn strike(
         &mut self,
         session: SessionId,
@@ -3025,22 +3028,24 @@ impl Instance {
         } else {
             Vec::new()
         };
-        // The dungeons' live props, in the runs' order (crate::dungeon_runs): a chest with vitals,
-        // and a run's room's Cursed Skulls, which a strike starts (crate::skulls).
-        let skulls = crate::dungeon_runs::Prop::Skulls;
+        // The props a player's hit takes (`Sim::takes_hits`), in the runs' order
+        // (crate::dungeon_runs): a chest with health left, and a run's room's Cursed Skulls not
+        // started, which a hit starts (crate::skulls).
         let live_chests: Vec<(EntityId, [f32; 3])> = self
             .props_by_run()
             .into_iter()
-            .filter(|&(id, prop)| ents.vitals.contains_key(&id) || prop.prop == skulls)
+            .filter(|&(id, _)| self.sim.takes_hits(id))
             .filter_map(|(id, _)| Some((id, ents.place.get(&id)?.at)))
             .collect();
-        let within = |list: &[(EntityId, [f32; 3])], reaches: &dyn Fn([f32; 3]) -> bool| {
-            let reached = list.iter().filter(|(_, position)| reaches(*position));
+        let target =
+            |&(id, feet): &(EntityId, [f32; 3])| self.sim.target(id, feet, attacker_entity, now);
+        let within = |list: &[(EntityId, [f32; 3])], reaches: &dyn Fn(&Target) -> bool| {
+            let reached = list.iter().filter(|entry| reaches(&target(entry)));
             reached.map(|(id, _)| *id).collect::<Vec<EntityId>>()
         };
         let (hit, victims, chests) = match strike {
             Strike::Swing { .. } | Strike::Ability | Strike::Melee { .. } => {
-                let reaches = |target: [f32; 3]| strike_reaches(&strike, at, target);
+                let reaches = |target: &Target| strike_reaches(&strike, at, target);
                 (
                     within(&mobs, &reaches),
                     within(&players, &reaches),
@@ -3053,8 +3058,8 @@ impl Instance {
                     debug!(session = %session, "a shot from away from its shooter; refused");
                     return Ok(StrikeOutcome::default());
                 }
-                let mob = shot_hits(origin, direction, mobs.iter().copied());
-                let player = shot_hits(origin, direction, players.iter().copied());
+                let mob = shot_hits(origin, direction, mobs.iter().map(target));
+                let player = shot_hits(origin, direction, players.iter().map(target));
                 // A shot stops at the first target along its line, and reaches a chest only when
                 // it met no mob or player.
                 let (hit, victims) = match (mob, player) {
@@ -3066,7 +3071,7 @@ impl Instance {
                     (None, None) => (Vec::new(), Vec::new()),
                 };
                 let chest = if hit.is_empty() && victims.is_empty() {
-                    shot_hits(origin, direction, live_chests.iter().copied())
+                    shot_hits(origin, direction, live_chests.iter().map(target))
                 } else {
                     None
                 };
@@ -3083,6 +3088,7 @@ impl Instance {
             session: Some(session),
             stats: attacker_stats,
             at: Some(at),
+            along: None,
             kind,
             preferred: preferred_type(&self.content, attacker_class),
             path: HitPath::Today,
@@ -3110,13 +3116,13 @@ impl Instance {
                 events.extend(landing.events);
             }
         }
-        // Last the dungeons' chests it reached; their landings roll no dice.
+        // Last the dungeons' props it reached; their landings roll no dice.
         for &chest in &chests {
             if let Some(landing) = self.sim.land(chest, &blow, now, Rolls::With(&mut *dice)) {
                 events.extend(landing.events);
             }
         }
-        events.extend(self.skulls_struck(&chests, now));
+        events.extend(self.skulls_struck(now));
         Ok(StrikeOutcome {
             hits: hit.len() + victims.len(),
             events,
@@ -3133,8 +3139,8 @@ impl Instance {
     /// regrow, dead players learn that they may respawn and claimed cornerstones rise
     /// ([`Instance::raise_cornerstones`]); last, the players' interactions run
     /// their queues, the shots they let through firing their bullets, and their cooldowns tick
-    /// ([`crate::abilities`]). The effects' hits and the entities' roll the instance's own dice and
-    /// read its deaths switch.
+    /// ([`crate::abilities`]), and the Cursed Skulls their hits struck start. The effects' hits and
+    /// the entities' roll the instance's own dice and read its deaths switch.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         self.last_tick = Some(now);
         let mut events = self.tick_dungeons(now);
@@ -3191,6 +3197,8 @@ impl Instance {
         let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
         let born = std::mem::take(&mut self.sim.zone_born).into_iter();
         self.runs.activations.extend(born.map(|mob| (due, mob)));
+        // The Cursed Skulls the tick's hits struck start (crate::skulls).
+        events.extend(self.skulls_struck(now));
         // The births and removals of the dungeons, the spawner and the deaths due.
         events.extend(self.tell_world_health());
         events
@@ -3335,7 +3343,8 @@ impl Sim {
             }
         }
         // Which of its sequences' conditions hold, for each mob that draws them (`Sim::meets`),
-        // and where their gates stand (`Sim::gate_anchors`).
+        // with their `Shoot` gates (`Sim::sights`), and where their gates stand
+        // (`Sim::gate_anchors`).
         let holds: Vec<(EntityId, Vec<bool>, _)> = self
             .ents
             .brain
@@ -3345,6 +3354,7 @@ impl Sim {
                 let holds = sequences.iter().map(|sequence| {
                     let condition = sequence.condition.as_ref();
                     condition.is_none_or(|condition| self.meets(id, condition))
+                        && (sequence.shot).is_none_or(|range| self.sights(blocks, id, range, now))
                 });
                 Some((id, holds.collect(), self.gate_anchors(id, now)))
             })
@@ -3567,6 +3577,7 @@ impl Sim {
             session: None,
             stats: mob_stats,
             at: Some(from),
+            along: None,
             kind: HitKind::Mob,
             preferred: PreferredType::Classless,
             path: HitPath::Today,

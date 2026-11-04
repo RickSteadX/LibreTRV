@@ -25,6 +25,12 @@
 //!
 //! Step S3b: a 0x10E's use plays its state's first animation once, as a 0x6C's does.
 //!
+//! Step WP2b: standing, neither using nor walking, a mob whose set's [`IDLE_STATE`] was read (a
+//! Titan's) plays it, looping from the tick it stood, its keys unfired (ours; its client may show
+//! its `idle_aggro`, and which the server posed is UNKNOWN). Its compound body's shapes, its gates
+//! and its held bones stand in the pose of what it plays, its use's state, else its walk, else its
+//! idle ([`Sim::pose`]; FACT `FUN_14053b880`, `FUN_1408c7cb0`: the playing pose, each tick).
+//!
 //! Step S4: while its use's state plays an animation of root motion
 //! ([`trove_content::tables::Clip::drift`]), that moves the mob along its facing, times its 0x2E
 //! f4, whatever its mods, and its walk does not play (ours; the Spike Walker's roll, the design's
@@ -36,19 +42,26 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{
-    BrainShape, CHANNEL, MOVE_STATE, MOVESPEED, Prefab, Prefabs, ROTATE, Readiness,
+    BrainShape, CHANNEL, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED, Prefab, Prefabs, ROTATE,
+    Readiness, SwingSample,
 };
 
 use super::sheet::MobModifier;
 use super::{Act, Mind};
-use crate::combat::{Anchor, rotate};
+use crate::ability_entities::sweep::Core;
+use crate::combat::{Anchor, rotate, segment_segment};
 use crate::effects::Via;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
-use crate::motion::Blocks;
+use crate::motion::{Blocks, PLAYER_BOUNDS};
 
 /// How many events one state fires at one tick at most (ours, as a minion's keys).
 const MAX_EVENTS: usize = 8;
+
+/// The group and the mask of a `Shoot` gate's line test: it meets the bodies of the groups the
+/// mask holds, but its mob's and its target's (FACT `FUN_140700920`'s call `FUN_140885b40(world,
+/// muzzle, target, 0x40, 0x40F, self, target, 1)`).
+const SIGHT_LINE: (i64, i64) = (0x40, 0x40F);
 
 /// A state a mob plays (module docs): which, since when, and how many of its events fired.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,11 +109,12 @@ impl Playing {
     }
 }
 
-/// What a mob plays (module docs): its use's state and its walk.
+/// What a mob plays (module docs): its use's state, its walk, else its idle.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Played {
     using: Option<Playing>,
     walk: Option<Playing>,
+    idle: Option<Playing>,
     /// The slots whose effect and mods a new use's begin is to take off.
     closing: Vec<usize>,
 }
@@ -215,6 +229,11 @@ impl Sim {
                         mind.ai.hold_turn(false);
                     }
                 }
+            }
+            if played.using.is_some() || played.walk.is_some() {
+                played.idle = None;
+            } else if played.idle.is_none() && content.keys.get(creature, IDLE_STATE).is_some() {
+                played.idle = Some(Playing::new(IDLE_STATE, now));
             }
         }
         let mut events = self.drive_mobs(now);
@@ -335,26 +354,88 @@ impl Sim {
         events
     }
 
-    /// Where the mob `id` holds `bone` at `now`, and the bone's heading (module docs); `None` for
-    /// an `id` that is no mob, or plays no state with the bone's path.
-    pub(crate) fn posed(&self, id: EntityId, bone: &str, now: Instant) -> Option<([f32; 3], f32)> {
-        let mind = self.ents.brain.get(&id)?;
+    /// Where the mob `id` holds `bone` at `now` in its frame, in model units, and its turn: in what
+    /// it plays (module docs); `None` for an `id` that is no mob, or plays no state with the bone's
+    /// path.
+    pub(crate) fn pose(&self, id: EntityId, bone: &str, now: Instant) -> Option<SwingSample> {
+        let (times, elapsed) = self.playing(id, now)?;
+        times.pose(bone, elapsed)
+    }
+
+    /// What the mob `id` plays at `now` (module docs), its use's state, else its walk, else its
+    /// idle, and how far into it.
+    pub(crate) fn playing(&self, id: EntityId, now: Instant) -> Option<(&KeyTimes, f32)> {
+        let played = &self.ents.brain.get(&id)?.played;
         let creature = &self.ents.spawned.get(&id)?.prefab;
-        let playing = mind.played.using.as_ref().or(mind.played.walk.as_ref())?;
-        let times = self.content.keys.get(creature, &playing.state)?;
-        let elapsed = now.saturating_duration_since(playing.started).as_secs_f32();
-        let pose = times.pose(bone, elapsed)?;
+        let playing = (played.using.as_ref()).or(played.walk.as_ref());
+        let on = playing.or(played.idle.as_ref())?;
+        let elapsed = now.saturating_duration_since(on.started).as_secs_f32();
+        Some((self.content.keys.get(creature, &on.state)?, elapsed))
+    }
+
+    /// Where the mob `id` holds `bone` at `now`, the bone's heading and its turn in the mob's frame
+    /// (module docs); `None` for an `id` that is no mob, or plays no state with the bone's path.
+    pub(crate) fn posed(
+        &self,
+        id: EntityId,
+        bone: &str,
+        now: Instant,
+    ) -> Option<([f32; 3], f32, [f32; 4])> {
+        let mind = self.ents.brain.get(&id)?;
+        let pose = self.pose(id, bone, now)?;
         let (yaw, scale) = (mind.ai.yaw(), self.scale_of(id));
         let offset = pose.position.map(|axis| axis * scale);
         let [dx, dy, dz] = crate::ability_entities::cells::turned(offset, yaw);
         let [x, y, z] = mind.ai.position(now);
-        Some(([x + dx, y + dy, z + dz], yaw + heading(pose.orientation)))
+        let turn = pose.orientation;
+        Some(([x + dx, y + dy, z + dz], yaw + heading(turn), turn))
+    }
+
+    /// Whether a `Shoot` gate of `range` of the mob `id` finds its target at `now` over `blocks`
+    /// (FACT `FUN_140700920`): the target's box centre within `range` of the mob's, with no block
+    /// bullets meet between and no body of [`SIGHT_LINE`]'s groups but theirs (ours: from its box
+    /// centre, as a muzzle of no bone).
+    pub(crate) fn sights(&self, blocks: &Blocks, id: EntityId, range: f32, now: Instant) -> bool {
+        let Some(mind) = self.ents.brain.get(&id) else {
+            return false;
+        };
+        let target = mind.ai.target();
+        let (from, to) = (
+            mind.ai.centre(now),
+            target.and_then(|t| self.box_centre(t, now)),
+        );
+        let Some(to) = to else {
+            return false;
+        };
+        let away = ((0..3).map(|k| (to[k] - from[k]).powi(2)))
+            .sum::<f32>()
+            .sqrt();
+        if away > range || crate::ability_entities::sweep::first_block(from, to, blocks).is_some() {
+            return false;
+        }
+        let (group, mask) = SIGHT_LINE;
+        let between = |core: Core| segment_segment(from, to, core.from, core.to) <= core.radius;
+        let others = self.targets(id, now).into_iter();
+        let others = others.filter(|other| Some(other.entity) != target);
+        let mut met =
+            others.filter(|other| other.body.as_ref().is_some_and(|b| b.meets(mask, group)));
+        !met.any(|other| other.cores().any(between))
+    }
+
+    /// The middle of the box of `id`, a player or a mob, at `now` (FACT `FUN_14078d860`: the box's
+    /// (min + max) / 2): a player's of [`PLAYER_BOUNDS`] at its size.
+    pub(crate) fn box_centre(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
+        if let Some(mind) = self.ents.brain.get(&id) {
+            return Some(mind.ai.centre(now));
+        }
+        let [x, y, z] = self.player_of(id)?.1.position.to_array();
+        Some([x, y + PLAYER_BOUNDS[1] * self.size_factor(id) / 2.0, z])
     }
 
     /// Where each sequence's gate of the `meleeBoss` `id` stands at `now`, in its frame (FACT the
     /// finder base's slots 11 to 13, `FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`): at its
-    /// bone posed in the state it plays, its use's else its walk, or standing in its skeleton's
-    /// rest pose (ours, until its idle is sampled), times its 0x2E f4, its offset in the bone's
+    /// bone posed in the state it plays, its use's else its walk else its idle, or standing in its
+    /// skeleton's rest pose (ours, where none poses it), times its 0x2E f4, its offset in the bone's
     /// frame, turned with the bone; `None` for a gate of no bone, or of one its skeleton lacks
     /// (ours), which stands at its feet.
     pub(crate) fn gate_anchors(&self, id: EntityId, now: Instant) -> Vec<Option<Anchor>> {
@@ -365,15 +446,8 @@ impl Sim {
         let Some(plan) = mind.ai.plan() else {
             return Vec::new();
         };
-        let keys = &self.content.keys;
-        let playing = mind.played.using.as_ref().or(mind.played.walk.as_ref());
-        let pose = |bone: &str| {
-            let played = playing.and_then(|on| {
-                let elapsed = now.saturating_duration_since(on.started).as_secs_f32();
-                keys.get(&spawned.prefab, &on.state)?.pose(bone, elapsed)
-            });
-            played.or_else(|| keys.rest(&spawned.prefab, bone))
-        };
+        let rest = |bone: &str| self.content.keys.rest(&spawned.prefab, bone);
+        let pose = |bone: &str| self.pose(id, bone, now).or_else(|| rest(bone));
         let scale = self.scale_of(id);
         let anchor = |gate: &BrainShape| {
             let pose = pose(gate.bone.as_deref()?)?;

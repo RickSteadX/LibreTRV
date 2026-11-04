@@ -6,9 +6,10 @@
 //!   closed form: exact at every step's end, a short last step within 0.004 blocks (ours).
 //! - Bodies: a zero-radius segment from the step's start to its end against each body's capsule
 //!   core (`FUN_1408bd370` → `FUN_14090c260`), its entry the contact and its normal outward from
-//!   the core; and a point probe of `PROBE_RADIUS` at the step's start (`FUN_1408bd530`), its
-//!   normal against the velocity there. One contact a body, the probe's when both meet it; a
-//!   body the projectile hit already is met too (`super::contact` hits it once).
+//!   the core, or against its box, the normal the face's it enters by (ours); and a point probe
+//!   of `PROBE_RADIUS` at the step's start (`FUN_1408bd530`), its normal against the velocity
+//!   there. One contact a body, the probe's when both meet it; a body the projectile hit already
+//!   is met too (`super::contact` hits it once).
 //! - A body is met when the pair test passes (`FUN_14090e690`): the projectile's mask but bit 0
 //!   holds the body's group, and the body's mask holds the projectile's group.
 //! - Blocks, with mask bit 0: every cell the segment crosses, its start cell included, at its
@@ -21,27 +22,31 @@
 //! - A step that ends below `FALL_OUT_Y` removes the projectile with no impact
 //!   (`FUN_140786630`); there is no floor.
 //!
-//! Bodies: a mob's or a dungeon chest's capsule from its prefab's 0x0A, unscaled (`Body::of`;
-//! a chest's INFERRED, an object's capsule read as a creature's), one from its 0x2A box for a
-//! mob of a wider compound shape (`Body::of_box`, ours), or the commonest roster body for a mob
-//! without one ([`Body::MOB`], ours); a player's [`Body::PLAYER`], from its birth. The
-//! install's chest has no body: its shape is of kind 4, which no reader reads. The candidates
-//! are the hostile live ones, a healing projectile's friends and a 0x22A's owner, where troved
-//! holds them at the sweep (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at
-//! most what gravity drops in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's has
-//! none.
+//! Bodies: a mob's capsule from its prefab's 0x0A, unscaled (`Body::of`), a Titan's compound
+//! shapes (`Body::compound`), a dungeon prop's capsule or box from there, standing on its feet
+//! (`Body::of_prop`: a Cursed Skulls totem's capsule, a chest's [`Aabb`]; INFERRED), or the
+//! commonest roster body for a mob without one ([`Body::MOB`], ours); a player's
+//! [`Body::PLAYER`], from its birth. A step meets each capsule of a compound body apart, the
+//! first it touches its contact. The candidates are the hostile live ones, a healing
+//! projectile's friends and a 0x22A's owner, where troved holds them at the sweep
+//! (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at most what gravity drops
+//! in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's has none.
 //!
 //! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; the
 //! convex sweep of 0xAE f22 and f23 (off for the firefly's bullet); a 0xAE's bounce (f11 to f13, 0
 //! in every ability prefab); lag compensation (the owner's +0x230, unread, and troved measures no
 //! latency).
 
-use trove_content::tables::RigidBody;
+use std::sync::Arc;
 
+use trove_content::tables::{RigidBody, SwingSample};
+
+use crate::combat::rotate;
 use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::motion::Blocks;
 
+use super::cells::turned;
 use super::contact::REST_OFFSET;
 use super::{Flight, STEP_SECONDS, TERRAIN_MASK, Target, distance, first_touch, lerp, unit};
 
@@ -67,6 +72,14 @@ pub struct Capsule {
 }
 
 impl Capsule {
+    /// A player's: radius 0.6, 1.5 from tip to tip (FACT `FUN_1408d1450`), standing on its feet
+    /// (INFERRED).
+    pub const PLAYER: Self = Self {
+        radius: 0.6,
+        low: 0.6,
+        high: 0.9,
+    };
+
     /// A mob's, from its prefab's 0x0A capsule of `radius` and `height` from tip to tip: never
     /// scaled by 0x2E f4; entering the world adds 1 to its height and lowers it 0.5, so its core
     /// has half the length |h + 1 − 2r| and its centre stands h/2 − 0.46 above the feet (FACT
@@ -82,31 +95,178 @@ impl Capsule {
         }
     }
 
+    /// A dungeon prop's, from its prefab's 0x0A capsule of `radius` and `height` from tip to tip:
+    /// standing on its feet, never shorter than its ball (INFERRED, as a player's: a totem's ball
+    /// of radius 1 then fills its 0x2A bounds of 2, FACT the install, where the creature rule's
+    /// would sink half of it under its floor).
+    #[must_use]
+    pub fn standing(radius: f32, height: f32) -> Self {
+        Self {
+            radius,
+            low: radius,
+            high: (height - radius).max(radius),
+        }
+    }
+
     /// Its centre above its feet.
     #[must_use]
     pub(crate) fn centre(&self) -> f32 {
         (self.low + self.high) / 2.0
     }
 
-    /// The point of the core of the body on `feet` nearest `point`.
-    fn nearest(&self, feet: [f32; 3], point: [f32; 3]) -> [f32; 3] {
-        let y = point[1].clamp(feet[1] + self.low, feet[1] + self.high);
-        [feet[0], y, feet[2]]
+    /// Its core on `feet`.
+    pub(crate) fn core(&self, feet: [f32; 3]) -> Core {
+        let [x, y, z] = feet;
+        Core {
+            from: [x, y + self.low, z],
+            to: [x, y + self.high, z],
+            radius: self.radius,
+        }
     }
 
     /// How far `point` lies outside the body on `feet`, below 0 inside it.
     #[must_use]
     pub fn gap(&self, feet: [f32; 3], point: [f32; 3]) -> f32 {
-        distance(point, self.nearest(feet, point)) - self.radius
+        self.core(feet).gap(point)
     }
 }
 
-/// What a sweep can touch of an entity (module docs): its capsule and its rigid body's collision
-/// group (0x0A f12) and mask (f11).
+/// A body's box, its 0x0A shape of kind 2: axis-aligned (FACT, `KShapeType` 2 is an AABB), its
+/// f3 its whole size (FACT for a melee shape, `FUN_14090b390` takes half of it each way; INFERRED
+/// for a body's), never scaled or turned, its centre half its height above the feet (INFERRED:
+/// the chest's model stands on its floor, and its 0x2A bounds equal the box, FACT the install;
+/// OBSERVED, the client's icicles shatter on it).
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aabb {
+    /// Half its size along x, y and z, in blocks.
+    pub half: [f32; 3],
+}
+
+impl Aabb {
+    /// A prefab's, from its 0x0A box's whole size.
+    #[must_use]
+    pub fn of_prefab(size: [f32; 3]) -> Self {
+        Self {
+            half: size.map(|side| side / 2.0),
+        }
+    }
+
+    /// How far `point` lies off its faces on `feet` along each axis, below 0 within them, and
+    /// on which side of its centre.
+    fn off(&self, feet: [f32; 3], point: [f32; 3]) -> ([f32; 3], [bool; 3]) {
+        let centre = [feet[0], feet[1] + self.half[1], feet[2]];
+        let way = [0, 1, 2].map(|axis| point[axis] - centre[axis]);
+        let off = [0, 1, 2].map(|axis| way[axis].abs() - self.half[axis]);
+        (off, way.map(|axis| axis < 0.0))
+    }
+
+    /// How far `point` lies outside it on `feet`, below 0 inside it.
+    #[must_use]
+    pub fn gap(&self, feet: [f32; 3], point: [f32; 3]) -> f32 {
+        let (off, _) = self.off(feet, point);
+        let inside = off[0].max(off[1]).max(off[2]).min(0.0);
+        distance([0.0; 3], off.map(|axis| axis.max(0.0))) + inside
+    }
+
+    /// The outward normal at `point` near it on `feet`: the face's it lies farthest off.
+    fn normal(&self, feet: [f32; 3], point: [f32; 3]) -> [f32; 3] {
+        let (off, below) = self.off(feet, point);
+        let face = (0..3)
+            .max_by(|&x, &y| off[x].total_cmp(&off[y]))
+            .unwrap_or(0);
+        let mut normal = [0.0; 3];
+        normal[face] = if below[face] { -1.0 } else { 1.0 };
+        normal
+    }
+}
+
+/// A capsule where it stands: every point within `radius` of the segment from `from` to `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Core {
+    pub(crate) from: [f32; 3],
+    pub(crate) to: [f32; 3],
+    pub(crate) radius: f32,
+}
+
+impl Core {
+    /// The point of its segment nearest `point`: an upright one's at that point's height.
+    pub(crate) fn nearest(&self, point: [f32; 3]) -> [f32; 3] {
+        let (from, to) = (self.from, self.to);
+        if from[0] == to[0] && from[2] == to[2] {
+            return [
+                from[0],
+                point[1].clamp(from[1].min(to[1]), from[1].max(to[1])),
+                from[2],
+            ];
+        }
+        let way = [0, 1, 2].map(|axis| to[axis] - from[axis]);
+        let dot = |a: [f32; 3]| (0..3).map(|axis| a[axis] * way[axis]).sum::<f32>();
+        let along = dot([0, 1, 2].map(|axis| point[axis] - from[axis])) / dot(way);
+        lerp(from, to, along.clamp(0.0, 1.0))
+    }
+
+    /// How far `point` lies outside it, below 0 inside it.
+    pub(crate) fn gap(&self, point: [f32; 3]) -> f32 {
+        distance(point, self.nearest(point)) - self.radius
+    }
+}
+
+/// A compound body's shape (`trove_content::tables::BodyPart`) at its bone in its skeleton's
+/// rest pose or as it plays, in the model's frame (x to its left, y up, z ahead): steps WP2a, WP2b.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// Its bone.
+    pub bone: Arc<str>,
+    /// Where its bone stands and its turn, in model units: in its skeleton's rest pose, or as its
+    /// mob plays (`Body::posed`).
+    pub pose: SwingSample,
+    /// Its offset, in model units, not turned by its bone.
+    pub offset: [f32; 3],
+    /// Half its core, along its axis in its bone's frame, in blocks.
+    pub half: [f32; 3],
+    /// Its radius.
+    pub radius: f32,
+}
+
+/// At the origin, unturned.
+const UNPOSED: SwingSample = SwingSample {
+    time: 0.0,
+    position: [0.0; 3],
+    orientation: [0.0, 0.0, 0.0, 1.0],
+};
+
+impl Part {
+    /// Its core on `feet`, facing `yaw`, drawn at `scale`: its centre's place, never its core or
+    /// its radius, times the scale (FACT `FUN_1408c7fb0`).
+    fn core(&self, feet: [f32; 3], yaw: f32, scale: f32) -> Core {
+        let at = self.pose.position;
+        let centre = turned([0, 1, 2].map(|k| (at[k] + self.offset[k]) * scale), yaw);
+        let half = turned(rotate(self.pose.orientation, self.half), yaw);
+        Core {
+            from: [0, 1, 2].map(|axis| feet[axis] + centre[axis] - half[axis]),
+            to: [0, 1, 2].map(|axis| feet[axis] + centre[axis] + half[axis]),
+            radius: self.radius,
+        }
+    }
+}
+
+/// What a body is made of.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    /// One upright capsule.
+    Capsule(Capsule),
+    /// One box.
+    Box(Aabb),
+    /// A compound's shapes, each a capsule or a ball.
+    Compound(Arc<[Part]>),
+}
+
+/// What a sweep can touch of an entity (module docs): its shape and its rigid body's collision
+/// group (0x0A f12) and mask (f11).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Body {
-    /// Its capsule.
-    pub capsule: Capsule,
+    /// Its shape.
+    pub shape: Shape,
     /// The group it is in.
     pub group: i64,
     /// The groups it meets.
@@ -115,58 +275,127 @@ pub struct Body {
 
 impl Body {
     /// A prefab's from its rigid body `rigid` (module docs): its capsule, unscaled
-    /// ([`Capsule::of_prefab`]), with its group and mask; `None` for a shape of another kind.
-    pub(crate) fn of(rigid: RigidBody) -> Option<Self> {
-        let capsule = rigid.capsule?;
+    /// ([`Capsule::of_prefab`]), or its box ([`Aabb::of_prefab`]), with its group and mask; `None`
+    /// for a shape of another kind.
+    pub(crate) fn of(rigid: &RigidBody) -> Option<Self> {
+        let shape = match (rigid.capsule, rigid.aabb) {
+            (Some(capsule), _) => {
+                Shape::Capsule(Capsule::of_prefab(capsule.radius, capsule.height))
+            }
+            (None, Some(size)) => Shape::Box(Aabb::of_prefab(size)),
+            (None, None) => return None,
+        };
         Some(Self {
-            capsule: Capsule::of_prefab(capsule.radius, capsule.height),
+            shape,
             group: rigid.group,
             mask: rigid.mask,
         })
     }
 
-    /// A body of `rigid`'s group and mask whose shape is no capsule (a Titan's compound shape,
-    /// unread), from its prefab's box `bounds` (0x2A f0, width, height and depth; ours): the
-    /// upright capsule as wide as its narrower side, its core centred in its height; `None` for a
-    /// box no wider than [`Body::MOB`]. Until a box body exists it is short of a long box: the
-    /// Spike Walker's 5 × 2.5 × 7 gives a ball of radius 2.5 centred 1.25 up, a block short of
-    /// the box's front and back and 1.25 above its top.
-    pub(crate) fn of_box(bounds: [f32; 3], rigid: RigidBody) -> Option<Self> {
-        let [width, height, depth] = bounds;
-        let radius = width.min(depth) / 2.0;
-        let half = (height / 2.0 - radius).max(0.0);
-        (radius > Self::MOB.capsule.radius).then_some(Self {
-            capsule: Capsule {
-                radius,
-                low: height / 2.0 - half,
-                high: height / 2.0 + half,
-            },
+    /// A prefab's from its rigid body `rigid` of a compound shape, each part at its bone where
+    /// `rest` has it, else at the origin unturned, as a bone its skeleton lacks (FACT
+    /// `FUN_14053b880`; [`Part`]); `None` for a shape of another kind. Its capsules take no entry
+    /// rule (FACT `FUN_14077c6a0`).
+    pub(crate) fn compound(
+        rigid: &RigidBody,
+        rest: impl Fn(&str) -> Option<SwingSample>,
+    ) -> Option<Self> {
+        let part = |part: &trove_content::tables::BodyPart| Part {
+            bone: part.bone.as_str().into(),
+            pose: rest(&part.bone).unwrap_or(UNPOSED),
+            offset: part.offset,
+            half: part.axis.map(|axis| axis * part.core / 2.0),
+            radius: part.radius,
+        };
+        (!rigid.parts.is_empty()).then(|| Self {
+            shape: Shape::Compound(rigid.parts.iter().map(part).collect()),
             group: rigid.group,
             mask: rigid.mask,
         })
+    }
+
+    /// A dungeon prop's from its rigid body `rigid` (module docs): as [`Body::of`], but a capsule
+    /// stands on its feet ([`Capsule::standing`]).
+    pub(crate) fn of_prop(rigid: &RigidBody) -> Option<Self> {
+        let mut body = Self::of(rigid)?;
+        if let Some(capsule) = rigid.capsule {
+            body.shape = Shape::Capsule(Capsule::standing(capsule.radius, capsule.height));
+        }
+        Some(body)
     }
 
     /// A mob's whose prefab gives no capsule: the commonest roster body, a biped of radius 0.8 and
     /// 1.8 tall (ours), with the mask and the group of every roster mob (FACT, the install's
     /// census: 41 of 41 have mask 208 and group 4).
     pub const MOB: Self = Self {
-        capsule: Capsule::of_prefab(0.8, 1.8),
+        shape: Shape::Capsule(Capsule::of_prefab(0.8, 1.8)),
         group: 4,
         mask: 208,
     };
 
-    /// A player's: radius 0.6, 1.5 from tip to tip, group 2 and mask 0xF0 (FACT `FUN_1408d1450`,
-    /// through the setters the schema names for 0x0A f12 and f11), standing on its feet
-    /// (INFERRED).
+    /// A player's: [`Capsule::PLAYER`], group 2 and mask 0xF0 (FACT `FUN_1408d1450`, through the
+    /// setters the schema names for 0x0A f12 and f11).
     pub const PLAYER: Self = Self {
-        capsule: Capsule {
-            radius: 0.6,
-            low: 0.6,
-            high: 0.9,
-        },
+        shape: Shape::Capsule(Capsule::PLAYER),
         group: 2,
         mask: 0xF0,
     };
+
+    /// It with a compound's parts at their bones where `pose` has them now (FACT `FUN_1408c7cb0`:
+    /// each tick re-places them in the playing pose), else as they were; as it is for a capsule.
+    pub(crate) fn posed(&self, pose: impl Fn(&str) -> Option<SwingSample>) -> Self {
+        let Shape::Compound(parts) = &self.shape else {
+            return self.clone();
+        };
+        let part = |part: &Part| Part {
+            pose: pose(&part.bone).unwrap_or(part.pose),
+            ..part.clone()
+        };
+        Self {
+            shape: Shape::Compound(parts.iter().map(part).collect()),
+            ..self.clone()
+        }
+    }
+
+    /// Whether it is a compound's.
+    #[must_use]
+    pub fn is_compound(&self) -> bool {
+        matches!(self.shape, Shape::Compound(_))
+    }
+
+    /// Its centre above its feet: its capsule's, its box's; 0 for a compound's.
+    pub(crate) fn centre(&self) -> f32 {
+        match &self.shape {
+            Shape::Capsule(capsule) => capsule.centre(),
+            Shape::Box(aabb) => aabb.half[1],
+            Shape::Compound(_) => 0.0,
+        }
+    }
+
+    /// Its capsules on `feet`, facing `yaw`, drawn at `scale`; none for a box.
+    pub(crate) fn cores(
+        &self,
+        feet: [f32; 3],
+        yaw: f32,
+        scale: f32,
+    ) -> impl Iterator<Item = Core> + '_ {
+        let (capsule, parts) = match &self.shape {
+            Shape::Capsule(capsule) => (Some(capsule.core(feet)), &[][..]),
+            Shape::Box(_) => (None, &[][..]),
+            Shape::Compound(parts) => (None, &parts[..]),
+        };
+        capsule
+            .into_iter()
+            .chain(parts.iter().map(move |part| part.core(feet, yaw, scale)))
+    }
+
+    /// Its box, when it is one.
+    pub(crate) fn aabb(&self) -> Option<Aabb> {
+        match self.shape {
+            Shape::Box(aabb) => Some(aabb),
+            _ => None,
+        }
+    }
 
     /// Whether a query of the collision mask `mask` and group `group` meets it (FACT
     /// `FUN_14090e690`): a sweep's asks with a projectile's 0xAE f6 but bit 0 (`FUN_1408bdb50`),
@@ -195,7 +424,7 @@ const TURN_AT_OWNER: i64 = 2;
 pub(crate) const PIERCE_AFTER_TURN: i64 = -2;
 
 /// What a step meets, where, and the normal there (zero for none).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Contact {
     pub(crate) point: [f32; 3],
     pub(crate) normal: [f32; 3],
@@ -203,7 +432,7 @@ pub(crate) struct Contact {
 }
 
 /// A contact's other side.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Met {
     /// The body `body` of `target`.
     Body { target: Target, body: Body },
@@ -317,13 +546,13 @@ pub(crate) fn contacts(
 ) -> Vec<Contact> {
     let mut met: Vec<Contact> = targets
         .iter()
-        .filter_map(|target| body_contact(step, flight, *target))
+        .filter_map(|target| body_contact(step, flight, target))
         .collect();
     if flight.mask & TERRAIN_MASK != 0 {
         met.extend(block_contacts(step, blocks));
     }
     let from = step.from;
-    let order = |contact: &Contact| match contact.met {
+    let order = |contact: &Contact| match &contact.met {
         Met::Block { .. } => (0, EntityId(0)),
         Met::Body { target, .. } => (1, target.entity),
     };
@@ -337,27 +566,36 @@ pub(crate) fn contacts(
 }
 
 /// The contact of `step` with the body of `target`, when `flight` meets it (module docs).
-fn body_contact(step: &Step, flight: &Flight, target: Target) -> Option<Contact> {
-    let body = target
-        .body
+fn body_contact(step: &Step, flight: &Flight, target: &Target) -> Option<Contact> {
+    let body = (target.body.as_ref())
         .filter(|body| body.meets(flight.mask & !TERRAIN_MASK, flight.group))?;
-    let gap = |along: f32| {
-        body.capsule
-            .gap(target.feet, lerp(step.from, step.to, along))
-    };
-    let (point, normal) = if gap(0.0) <= PROBE_RADIUS {
+    let (point, normal) = if target.gap(step.from).is_some_and(|gap| gap <= PROBE_RADIUS) {
         let back = unit(step.velocity).map_or([0.0; 3], |way| way.map(|axis| -axis));
         (step.from, back)
     } else {
-        let point = lerp(step.from, step.to, first_touch(gap)?);
-        let core = body.capsule.nearest(target.feet, point);
-        let out = unit([0, 1, 2].map(|axis| point[axis] - core[axis]));
-        (point, out.unwrap_or([0.0; 3]))
+        // The first touch of each of its capsules and of its box, the earliest its contact.
+        let at = |along: f32| lerp(step.from, step.to, along);
+        let cores = target.cores().filter_map(|core| {
+            let along = first_touch(|along| core.gap(at(along)))?;
+            let point = at(along);
+            let near = core.nearest(point);
+            let out = unit([0, 1, 2].map(|axis| point[axis] - near[axis]));
+            Some((along, out.unwrap_or([0.0; 3])))
+        });
+        let aabb = body.aabb().and_then(|aabb| {
+            let along = first_touch(|along| aabb.gap(target.feet, at(along)))?;
+            Some((along, aabb.normal(target.feet, at(along))))
+        });
+        let (along, normal) = cores.chain(aabb).min_by(|x, y| x.0.total_cmp(&y.0))?;
+        (at(along), normal)
     };
     Some(Contact {
         point,
         normal,
-        met: Met::Body { target, body },
+        met: Met::Body {
+            target: target.clone(),
+            body: body.clone(),
+        },
     })
 }
 

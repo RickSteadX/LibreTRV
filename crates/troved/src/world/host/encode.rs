@@ -773,7 +773,13 @@ impl WorldHost {
                 quest,
                 totem,
                 stage,
-            } => vec![(protocol::quest_change(quest.0, totem.0, stage), world)],
+            } => {
+                let armed = trove_world::skulls::armed_mask(self.registry.content());
+                vec![(
+                    protocol::quest_change(quest.0, totem.0, stage, armed),
+                    world,
+                )]
+            }
             WorldEvent::Explored { regions } => one(protocol::zone_state(regions), world),
             WorldEvent::PropHit {
                 entity,

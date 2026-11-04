@@ -343,14 +343,15 @@ impl WorldContent {
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
         let swings = CreatureSwings::load(install, &abilities, &prefabs, &titans);
         let keys = CreatureKeys::load(install, &prefabs, &titans);
-        let mob_kinds = crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys);
+        let shots = CreatureShots::load(install, &prefabs);
+        let mob_kinds =
+            crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);
         let throw_points = ThrowPoints::load(install)?;
         let recipes = RecipeBook::load(install)?;
         let stations = StationBook::load(install)?;
         let professions = Professions::load(install)?;
         let claims = Claims::load(install)?;
         let floor_sets = FloorSets::load(install)?;
-        let shots = CreatureShots::load(install, &prefabs);
         let shot_keys = ShotKeys::load(install, &abilities);
         tracing::info!(
             palette = blocks.palette_len(),
@@ -436,6 +437,7 @@ fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String>
         Prop::Completion,
         Prop::Teleporter,
         Prop::ShadowChest,
+        Prop::QuestChest,
         Prop::Skulls,
         Prop::Vault,
     ];

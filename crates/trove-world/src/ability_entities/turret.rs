@@ -17,7 +17,8 @@
 //! along its facing once the target is gone, at the shooter's speed × stat 27 for its life (FACT
 //! `FUN_14078e3e0`); it ends with its animation. Their hits are the minion's, with its stats.
 //! Left out: the 0x16 first-use touch (as a mob's attack), the state's give-up and a kill's
-//! experience.
+//! experience. A mob's use (`uses`) fires so too, at its target's box centre led by its velocity
+//! × 0xBA f26 (FACT `FUN_14078d860`; Shadow Titans step WP6b).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -238,7 +239,35 @@ impl Sim {
         events
     }
 
-    /// One volley of `count` bullets of the minion `id` at `now` over `blocks` (module docs): of
+    /// Which way a shot of the mob `id` leaves `origin` at `now` at `speed` (module docs): at its
+    /// target's box centre, led by its velocity × `lead` (FACT `FUN_14078d860`, the gravity-free
+    /// intercept of `FUN_1408860d0`); `None` without a live target.
+    fn mob_aim(
+        &self,
+        id: EntityId,
+        origin: [f32; 3],
+        (lead, speed): (f32, f32),
+        now: Instant,
+    ) -> Option<[f32; 3]> {
+        let target = self.ents.brain.get(&id)?.ai.target();
+        let target = target.filter(|&target| !self.ents.dead(target))?;
+        let centre = self.box_centre(target, now)?;
+        let moving = self.player_of(target).map(|(_, player)| player.velocity);
+        let velocity = moving.unwrap_or_default().map(|axis| axis * lead);
+        // The time t > 0 at which |d + velocity t| = speed t, where the shot outruns it (ours
+        // else: at its centre).
+        let d: [f32; 3] = std::array::from_fn(|k| centre[k] - origin[k]);
+        let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f32>();
+        let (a, b) = (speed * speed - dot(velocity, velocity), dot(d, velocity));
+        let t = if a > 0.0 {
+            (b + (b * b + a * dot(d, d)).sqrt()) / a
+        } else {
+            0.0
+        };
+        unit(std::array::from_fn(|k| d[k] + velocity[k] * t))
+    }
+
+    /// One volley of `count` bullets of the creature `id` at `now` over `blocks` (module docs): of
     /// `shooter`, from its bone at `bone` in the model's frame, the use's shot `number`.
     pub(super) fn volley(
         &mut self,
@@ -248,12 +277,11 @@ impl Sim {
         count: usize,
         now: Instant,
     ) -> Vec<Outgoing> {
-        let (Some(place), Some(stats)) = (self.ents.place.get(&id), self.ents.stats.get(&id))
-        else {
+        let (Some(at), Some(stats)) = (self.at(id, now), self.ents.stats.get(&id)) else {
             return Vec::new();
         };
-        let yaw = place.yaw.unwrap_or(0.0);
-        let origin = turned(place.at, bone, yaw, self.scale_of(id));
+        let yaw = self.yaw(id).unwrap_or(0.0);
+        let origin = turned(at, bone, yaw, self.scale_of(id));
         let speed = shooter.speed * stats.stat(PROJECTILE_SPEED);
         let rise = self.content.data.tuning().ai.aim_height;
         let aim = self
@@ -265,6 +293,7 @@ impl Sim {
             .and_then(|target| self.at(target, now));
         let way = aim
             .and_then(|[x, y, z]| unit([x - origin[0], y + rise - origin[1], z - origin[2]]))
+            .or_else(|| self.mob_aim(id, origin, (shooter.lead, shooter.speed), now))
             .unwrap_or([yaw.sin(), 0.0, yaw.cos()]);
         let velocity = way.map(|axis| axis * speed);
         let mut events = Vec::new();
@@ -285,6 +314,7 @@ impl Sim {
                 life: Some(shooter.life),
                 mask: Some(SHOT_MASK),
                 pierce: Some(shooter.pierce()),
+                shot: true,
                 ..EntitySpawn::new(bullet, origin, id)
             };
             events.extend(self.spawn_at(blocks, spawn, now, 0));
