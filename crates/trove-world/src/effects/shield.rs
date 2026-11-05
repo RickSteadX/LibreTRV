@@ -1,10 +1,14 @@
 //! The shield (0x106 s2) in the instance's hit application (docs/abilities-plan.md step 5): each
 //! shield its holder holds, in id order, clamps and counts the hits it acts on, and one used up
-//! goes.
+//! goes. Before them each damage modifier (0x20A) the holder holds, in id order, scales the hits
+//! of the types it lists (Shadow Titans step DN1); one with a capacity is not run (the readiness
+//! rule), and a mob takes no push here for its push factors to scale.
 
 use std::cmp::Ordering;
 
-use trove_content::tables::{DamageInfo, EffectDetail, Shield};
+use trove_content::tables::{
+    DAMAGE_MODIFIER_COMPONENT, DamageInfo, DamageModifier, EffectDetail, Shield,
+};
 
 use super::EffectStore;
 use crate::combat::NO_DAMAGE_FACTORS;
@@ -17,7 +21,10 @@ use crate::instance::Sim;
 pub(crate) struct Incoming {
     /// What it takes after the modifiers ([`crate::combat::damage_taken`]).
     pub(crate) amount: i64,
-    /// Its `DamageParameters` f24: it passes every shield (FACT `FUN_14078c120`).
+    /// Its damage type, f11, a class-preferred one resolved by its dealer's class.
+    pub(crate) damage_type: i64,
+    /// Its `DamageParameters` f24: it passes every shield and damage modifier (FACT
+    /// `FUN_14078c120`, `FUN_1406f89d0`).
     pub(crate) passes_shields: bool,
     /// Its flags, f18; bit 2 ([`NO_DAMAGE_FACTORS`]) passes every shield (FACT `FUN_14078c120`).
     pub(crate) flags: i64,
@@ -30,8 +37,8 @@ pub(crate) struct Incoming {
 }
 
 impl Incoming {
-    /// A hit of `info` taking `amount`, from an attacker at `from` on a holder at `at` of
-    /// `max_health`.
+    /// A hit of `info`, its type resolved, taking `amount`, from an attacker at `from` on a holder
+    /// at `at` of `max_health`.
     pub(crate) fn of(
         info: &DamageInfo,
         amount: i64,
@@ -41,6 +48,7 @@ impl Incoming {
     ) -> Self {
         Self {
             amount,
+            damage_type: info.damage_type,
             passes_shields: info.passes_shields,
             flags: info.flags,
             from,
@@ -57,12 +65,22 @@ pub(crate) struct Shielded {
     pub(crate) amount: i64,
     /// The shields it used up, which go after the hit ([`Sim::end_spent_shields`]).
     pub(crate) spent: Vec<EntityId>,
+    /// The damage modifiers that scaled it and show it ([`DamageModifier::shows`]).
+    pub(crate) modified: Vec<EntityId>,
 }
 
 /// The shield of the prefab at `path` in `content`.
 fn shield_of<'c>(content: &'c WorldContent, path: &str) -> Option<&'c Shield> {
     match &content.prefabs.get(path)?.effect.as_ref()?.detail {
         EffectDetail::Shield { shield, .. } => Some(shield),
+        _ => None,
+    }
+}
+
+/// The damage modifier of the prefab at `path` in `content`.
+fn modifier_of<'c>(content: &'c WorldContent, path: &str) -> Option<&'c DamageModifier> {
+    match &content.prefabs.get(path)?.effect.as_ref()?.detail {
+        EffectDetail::DamageModifier(modifier) => Some(modifier),
         _ => None,
     }
 }
@@ -92,8 +110,9 @@ fn clamp(amount: i64, low: f32, high: f32) -> i64 {
 }
 
 impl EffectStore {
-    /// The shields `holder` holds on the hit `hit`: what the hit takes after them, and the shields
-    /// it used up. A hit with f24 or flag bit 2 passes them all.
+    /// The damage modifiers and shields `holder` holds on the hit `hit` (module docs): what the hit
+    /// takes after them, the shields it used up and the modifiers that show it. A hit with f24
+    /// passes them all, one with flag bit 2 every shield.
     pub(crate) fn shield(
         &mut self,
         content: &WorldContent,
@@ -103,8 +122,29 @@ impl EffectStore {
         let mut shielded = Shielded {
             amount: hit.amount,
             spent: Vec::new(),
+            modified: Vec::new(),
         };
-        if hit.passes_shields || hit.flags & NO_DAMAGE_FACTORS != 0 {
+        if hit.passes_shields {
+            return shielded;
+        }
+        let held = self
+            .on(holder)
+            .filter(|e| e.component == DAMAGE_MODIFIER_COMPONENT);
+        let modifiers = held.filter_map(|effect| {
+            let modifier = modifier_of(content, &effect.prefab)?;
+            let takes = modifier.takes(hit.damage_type);
+            takes.then_some((effect.id, modifier))
+        });
+        for (id, modifier) in modifiers {
+            // Truncated, as the clamp's (ours).
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            let amount = (shielded.amount as f64 * f64::from(modifier.damage)) as i64;
+            shielded.amount = amount.max(0);
+            if modifier.shows {
+                shielded.modified.push(id);
+            }
+        }
+        if hit.flags & NO_DAMAGE_FACTORS != 0 {
             return shielded;
         }
         let registered: Vec<EntityId> = self

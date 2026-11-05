@@ -143,18 +143,20 @@ fn the_check_follows_the_type_the_class_the_binding_and_the_level() {
 
 #[test]
 fn a_roll_values_the_stats_by_rarity_and_level() {
-    // Maximum health: 100 a tier; a Shadow1 piece (tier 8) at level 2 tops at 960, the 5-star
-    // value 1.5 times the 0-star one.
+    // Maximum health: 100 a tier; a Shadow1 piece (tier 8) has a 0-star value of 720 to 800, and
+    // a 5-star value its star gain times that (forge.yaml's, else tuning's 1.5).
     let def = hat(0);
+    let gains = &crate::forge::ForgeData::builtin().star_gain;
+    let gain = gains.of(stat_kind::MAXIMUM_HEALTH, item_rarity::SHADOW1);
     let rolled = roll(&def, item_rarity::SHADOW1, 2, 7, gear()).unwrap();
     assert_eq!((rolled.rarity, rolled.level), (item_rarity::SHADOW1, 2));
     // The primary and the two secondaries a Shadow piece drops with, 0x100 field 3 counting them.
     assert_eq!((rolled.rolls.len(), rolled.secondaries), (3, 2));
     let first = &rolled.rolls[0];
     assert_eq!((first.stat, first.op, first.boosts), (2, 1, 0));
-    let health = rolled.stats[0].amount;
-    assert!((864.0..=960.0).contains(&health), "{health}");
-    assert!((first.value * 1.5 - first.top).abs() < 0.01);
+    assert!((720.0..=800.0).contains(&first.value), "{}", first.value);
+    let ratio = f64::from(first.top / first.value);
+    assert!((ratio - gain.unwrap_or(1.5)).abs() < 1e-5, "{ratio}");
     // Each roll's modifier adds its amount at the piece's level, or its percent.
     assert_eq!(rolled.stats.len(), 3);
     for (stat, roll) in rolled.stats.iter().zip(&rolled.rolls) {
@@ -172,6 +174,28 @@ fn a_roll_values_the_stats_by_rarity_and_level() {
     assert_eq!(roll(&def, 0, 9, 1, gear()).unwrap().level, 5);
     // An item that is no gear has nothing to roll.
     assert_eq!(roll(&ItemDef::new("item/zq_potion"), 0, 0, 1, gear()), None);
+}
+
+#[test]
+fn a_new_roll_takes_its_stats_official_star_gain() {
+    // A Crystal5 hat's maximum health: its 5-star value over its 0-star one is the goldens' for
+    // that stat at Crystal5 (forge.yaml); at Radiant3, where they show none, 1.5 (tuning's).
+    let gains = &crate::forge::ForgeData::builtin().star_gain;
+    let health = stat_kind::MAXIMUM_HEALTH;
+    assert_eq!(gains.of(health, item_rarity::RADIANT3), None);
+    let crystal = gains.of(health, item_rarity::CRYSTAL5).unwrap();
+    for (rarity, gain) in [
+        (item_rarity::CRYSTAL5, crystal),
+        (item_rarity::RADIANT3, 1.5),
+    ] {
+        let rolled = roll(&hat(0), rarity, 5, 11, gear()).unwrap();
+        assert_eq!(kinds(&rolled)[0], health);
+        let first = &rolled.rolls[0];
+        let ratio = f64::from(first.top / first.value);
+        assert!((ratio - gain).abs() < 1e-5, "{ratio} at {rarity}");
+        // At 5 stars its amount is its 5-star value.
+        assert!((rolled.stats[0].amount - first.top).abs() < 0.01);
+    }
 }
 
 /// The kinds of a piece's rolls.

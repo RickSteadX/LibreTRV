@@ -711,10 +711,10 @@ fn turned([x, y, z]: [f32; 3], yaw: f32) -> [f32; 3] {
 
 /// Whether the effect `effect` passes CanApply on `holder`, which casts it (FACT `FUN_1406bbe00`,
 /// which a 0x10E's check asks of each effect of its f2 with the caster as holder,
-/// `FUN_140742080`): the effect store's answer with the caster as holder and as caster, asked
-/// before the player is borrowed.
-fn can_apply(instance: &Instance, holder: EntityId, effect: &str) -> bool {
-    crate::effects::can_apply(instance, holder, holder, effect)
+/// `FUN_140742080`): the effect store's answer at `now` with the caster as holder and as caster,
+/// asked before the player is borrowed.
+fn can_apply(instance: &Instance, holder: EntityId, effect: &str, now: Instant) -> bool {
+    crate::effects::can_apply(instance, holder, holder, effect, now)
 }
 
 impl Player {
@@ -1493,12 +1493,13 @@ impl Player {
 
 impl Instance {
     /// The paths of the 0x10E abilities among `begins` whose f2 effects do not all pass
-    /// CanApply on `holder`, their caster ([`can_apply`]; module docs). Asked before
+    /// CanApply on `holder`, their caster, at `now` ([`can_apply`]; module docs). Asked before
     /// the player is borrowed, for what its check reads.
     fn cannot_apply<'p>(
         &self,
         holder: EntityId,
         begins: impl IntoIterator<Item = &'p str>,
+        now: Instant,
     ) -> BTreeSet<String> {
         let abilities = &self.content().abilities;
         begins
@@ -1508,7 +1509,7 @@ impl Instance {
                 UseKind::SelfCast(cast) => !cast
                     .effects
                     .iter()
-                    .all(|effect| can_apply(self, holder, effect)),
+                    .all(|effect| can_apply(self, holder, effect, now)),
                 _ => false,
             })
             .map(|ability| ability.path.clone())
@@ -1516,10 +1517,16 @@ impl Instance {
     }
 
     /// What the check of `holder`, a player of the instance, reads of the instance for `begins`,
-    /// the paths of the begins it may try (module docs): asked before the player is borrowed.
-    fn asked<'p>(&self, holder: EntityId, begins: impl IntoIterator<Item = &'p str>) -> Asked {
+    /// the paths of the begins it may try, at `now` (module docs): asked before the player is
+    /// borrowed.
+    fn asked<'p>(
+        &self,
+        holder: EntityId,
+        begins: impl IntoIterator<Item = &'p str>,
+        now: Instant,
+    ) -> Asked {
         Asked {
-            cannot_apply: self.cannot_apply(holder, begins),
+            cannot_apply: self.cannot_apply(holder, begins, now),
             stunned: self.sim.effects.holds_stun(holder),
         }
     }
@@ -1670,7 +1677,7 @@ impl Instance {
             }
             _ => None,
         };
-        let asked = self.asked(holder, arriving);
+        let asked = self.asked(holder, arriving, now);
         let content = Arc::clone(self.content());
         let sessions: Vec<SessionId> = self.sessions().collect();
         let Some(player) = self.player_mut(session) else {
@@ -1703,7 +1710,7 @@ impl Instance {
         for &session in &sessions {
             while let Some(player) = self.player_state(session) {
                 let begins = player.interaction().queued_begins();
-                let asked = self.asked(player.entity, begins);
+                let asked = self.asked(player.entity, begins, now);
                 let Some(player) = self.player_mut(session) else {
                     break;
                 };

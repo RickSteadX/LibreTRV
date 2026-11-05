@@ -17,7 +17,8 @@
 //! `FUN_1406d9120`, `FUN_1406d84c0`; [`trove_content::tables::ChannelUse`], Shadow Titans step
 //! PG1). A tick due at or past its release does not run (ours). A mob's 0x6C's f19 slow is on its
 //! sheet from its begin to its end, as a 0xBA's mods (Shadow Titans step PG3, as a walker's
-//! `swing_slow`).
+//! `swing_slow`). A mob's 0x78 slows it and tells its aim at its begin; its states run the rest
+//! (`crate::mobs`'s `leap`, Shadow Titans step DN5).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -191,6 +192,11 @@ impl Sim {
                 events.extend(self.run_spawns(blocks, applied.spawns, now));
             }
         }
+        let leaps = ability.filter(|ability| ability.leap.is_some());
+        if let Some(ability) = leaps.filter(|_| fired == 0 && self.ents.brain.contains_key(&id)) {
+            fired = 1;
+            events.extend(self.leap_begins(id, (item, ability), now));
+        }
         if let (Some(ability), Some(channel), Some(path)) = (ability, channel, path)
             && let Some((_, _, hit)) = ability.hits.first()
         {
@@ -266,7 +272,12 @@ impl Sim {
 
     /// The mob `id`'s shooter's, channel's or swing's mods `on` its sheet under its ability `item`,
     /// `None` off (module docs), told once.
-    fn casting(&mut self, id: EntityId, item: EntityId, on: Option<&[Modifier]>) -> Vec<Outgoing> {
+    pub(crate) fn casting(
+        &mut self,
+        id: EntityId,
+        item: EntityId,
+        on: Option<&[Modifier]>,
+    ) -> Vec<Outgoing> {
         let mind = self.ents.brain.get(&id);
         if mind.is_none_or(|mind| mind.sheet.effect_keys(item).is_empty() == on.is_none()) {
             return Vec::new();

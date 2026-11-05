@@ -56,7 +56,7 @@ pub struct UpgradeStation {
 impl UpgradeStation {
     pub(super) fn read(object: &Object<'_>) -> Self {
         let offer = |offer: &Object<'_>| Offer {
-            materials: materials(offer),
+            materials: materials(offer, 0),
             offered: int(offer, 2).is_some_and(|flag| flag != 0),
         };
         Self {
@@ -104,7 +104,7 @@ impl ItemUpgrades {
         let record = |record: &Object<'_>| {
             let keys = record.get(1).and_then(int_map).unwrap_or_default().iter();
             let keys = keys.filter_map(|(key, cost)| {
-                Some((i64::try_from(*key).ok()?, materials(cost.as_object()?)))
+                Some((i64::try_from(*key).ok()?, materials(cost.as_object()?, 0)))
             });
             (int(record, 0).unwrap_or_default(), keys.collect())
         };
@@ -131,11 +131,11 @@ impl ItemUpgrades {
     }
 }
 
-/// The materials of a `MaterialCost` or a cost record, field 0.
-fn materials(object: &Object<'_>) -> Vec<Material> {
+/// The materials of field `number`, a `MaterialCost`'s or a cost record's 0.
+pub(super) fn materials(object: &Object<'_>, number: u64) -> Vec<Material> {
     let material = |material: &Object<'_>| Material {
         prefab: text(material, 0),
         count: int(material, 1).unwrap_or_default(),
     };
-    objects(object, 0).map(material).collect()
+    objects(object, number).map(material).collect()
 }

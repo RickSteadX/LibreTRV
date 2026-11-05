@@ -210,6 +210,41 @@ pub fn aim_direction(shooter: u64, item: i64, aim: [f32; 3]) -> RawMessage {
     action_event(shooter, crate::world::shop::RECEIVE_ITEM_RPC, &params, bar)
 }
 
+/// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetPositionTarget", int 60, string (vec3f target, vec3f
+/// start)·00), 4: 11}`: the item RPC of a mob's leap 0x78 on its ability `item`, which its ability
+/// slots 0x16 hold (FACT the RPC; ours the form, a launcher's ([`aim_direction`]) with the mob's
+/// container; Shadow Titans step DN5).
+#[must_use]
+pub fn leap_aim(mob: u64, item: u64, target: [f32; 3], start: [f32; 3]) -> RawMessage {
+    let aim = [Param::Vec3f(target), Param::Vec3f(start)];
+    leap_rpc(mob, item, net_event::SET_POSITION_TARGET, &aim)
+}
+
+/// The same of `SetLeapVelocity (vec3f velocity)` ([`leap_aim`]).
+#[must_use]
+pub fn leap_velocity(mob: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
+    leap_rpc(
+        mob,
+        item,
+        net_event::SET_LEAP_VELOCITY,
+        &[Param::Vec3f(velocity)],
+    )
+}
+
+/// The item RPC `rpc` with `params` of a mob's leap ([`leap_aim`]).
+fn leap_rpc(mob: u64, item: u64, rpc: &str, params: &[Param]) -> RawMessage {
+    let mut payload = net_event::encode_params(params);
+    payload.push(0x00);
+    let params = [
+        Param::Int64(i64::try_from(item).unwrap_or(0)),
+        Param::text(rpc),
+        Param::Int(i64::from(net_event::LEAP_COMPONENT)),
+        Param::text(payload),
+    ];
+    let slots = net_event::MOB_SLOTS_COMPONENT_ID;
+    action_event(mob, crate::world::shop::RECEIVE_ITEM_RPC, &params, slots)
+}
+
 /// `CancelInteractionRPC {0: player, 1: (i64 counter)}`, no field 4, 46 B: the server ends the
 /// interaction the counter names, to the player and the others (OBSERVED 0.19 to 0.28 s after the
 /// begin, 3 times to the player and 8 times for other players; s7-net-events section 7.2). troved
@@ -222,6 +257,48 @@ pub fn cancel_interaction(player: u64, counter: i64) -> RawMessage {
         net_event::CANCEL_INTERACTION_RPC,
         &[Param::Int64(counter)],
         0,
+    )
+}
+
+/// `OnDeconstructFailed {0: own, 1: (int collected, bool unknown, bool full), 4: 266}`: items of a
+/// `Deconstruct` were not collected; the window rebuilds its list and says "full", else
+/// "unknown", else "does not Loot Collect into anything" (FACT, `FUN_140249380`,
+/// `FUN_1402495c0`; no refusal OBSERVED).
+#[must_use]
+pub fn deconstruct_failed(own: u64, collected: i64, unknown: bool, full: bool) -> RawMessage {
+    let flag = |set: bool| Param::Uint(u64::from(set));
+    action_event(
+        own,
+        net_event::ON_DECONSTRUCT_FAILED,
+        &[Param::Int(collected), flag(unknown), flag(full)],
+        net_event::DECONSTRUCT_COMPONENT_ID,
+    )
+}
+
+/// `OnBuyBackFailed {0: own, 1: (int bought), 4: 266}`: records of a `BuyBack` were not bought
+/// back; the window rebuilds its list and says so (FACT, `FUN_1402494b0`; none OBSERVED).
+#[must_use]
+pub fn buy_back_failed(own: u64, bought: i64) -> RawMessage {
+    action_event(
+        own,
+        net_event::ON_BUY_BACK_FAILED,
+        &[Param::Int(bought)],
+        net_event::DECONSTRUCT_COMPONENT_ID,
+    )
+}
+
+/// `ReceiveItemRPC (gem, "OnUpgradeFinished", 361, (int result))` on the container holding the gem
+/// ([`super::store::item_rpc_reply`]): what came of its upgrade, which the gem windows show (FACT,
+/// 0x2D2's handler; OBSERVED S1, `(int 2)` with field 4 364, before the upgrade's update).
+#[must_use]
+pub fn upgrade_finished(own: u64, container: u32, item: u64, result: i64) -> RawMessage {
+    super::store::item_rpc_reply(
+        own,
+        container,
+        i64::try_from(item).unwrap_or(i64::MAX),
+        net_event::ON_UPGRADE_FINISHED,
+        net_event::GEM_COMPONENT_ID.into(),
+        &[Param::Int(result)],
     )
 }
 

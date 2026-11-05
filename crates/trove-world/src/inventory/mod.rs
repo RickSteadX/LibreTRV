@@ -35,10 +35,10 @@ mod slots;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use trove_content::tables::{ItemCatalog, ItemDef, item_type};
+use trove_content::tables::{GemTiers, ItemCatalog, ItemDef, item_type};
 
 pub use container::{Container, ContainerKind, Trashed};
-pub use item::{GearData, GemData, Item, ItemData, Slot};
+pub use item::{GearData, GemData, GemRoll, Item, ItemData, Slot};
 pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
 pub use slots::{
     CLASS_COUNT, CLASS_SLOTS, GEM_SLOTS, QuickSlotChange, QuickSlotMode, QuickSlots, class_offset,
@@ -51,6 +51,11 @@ use crate::loot::ItemStack;
 /// The reason the Deleted list notes for a trash (FACT, `FUN_140749ea0` passes 2 to
 /// `FUN_140706860`).
 pub const TRASH_REASON: i64 = 2;
+
+/// The reason the Deleted list notes for an item the Loot Collector took (OBSERVED 1 of 1, the
+/// copy's `DeletedMetaData`). Such a copy never leaves the list (ours: else every collect could be
+/// had again for free; lc/design-lc-final.md section 2.3).
+pub const DECONSTRUCT_REASON: i64 = 1;
 
 /// The age past which the Deleted list, when full, gives up its oldest item whatever its rarity
 /// (FACT, `FUN_140706460`; the 168 is FACT, its unit, hours, INFERRED from the call that makes
@@ -422,8 +427,10 @@ impl Inventory {
     }
 
     /// Puts each item's stored values in the current form ([`ItemData::settle`]), after a load.
-    pub(crate) fn settle(&mut self) {
-        self.containers.values_mut().for_each(Container::settle);
+    pub(crate) fn settle(&mut self, tiers: &GemTiers) {
+        for container in self.containers.values_mut() {
+            container.settle(tiers);
+        }
     }
 
     /// The quick slots.
@@ -585,13 +592,14 @@ impl Inventory {
     /// which keeps its entity; the source keeps the rest. `TakeFrom` is the same move started from
     /// the target (`FUN_14074b710`).
     ///
-    /// The item may go when one of the two is a personal chest, the Deleted list or the overflow,
-    /// or a crafting material goes from the bag to the currency bag (FACT, the same-owner cases of
-    /// `FUN_140749530`); and a target bag takes only what its category puts there: the build,
-    /// geode and discovery bags their own, the bag its own and the currency bag's (FACT,
-    /// `FUN_14074b920`). The model leaves out what else `FUN_140749530` allows (another entity's
-    /// containers, which troved's community chests will need; the gems, which the gem window
-    /// socket through `TakeFrom`; items that may move anywhere).
+    /// The item may go when one of the two is a personal chest, the Deleted list (but for a
+    /// collected item's copy, [`DECONSTRUCT_REASON`]) or the overflow, or a crafting material goes
+    /// from the bag to the currency bag (FACT, the same-owner cases of `FUN_140749530`); and a
+    /// target bag takes only what its category puts there: the build, geode and discovery bags
+    /// their own, the bag its own and the currency bag's (FACT, `FUN_14074b920`). The model leaves
+    /// out what else `FUN_140749530` allows (another entity's containers, which troved's community
+    /// chests will need; the gems, which the gem window socket through `TakeFrom`; items that may
+    /// move anywhere).
     ///
     /// # Errors
     ///
@@ -618,7 +626,7 @@ impl Inventory {
         let item = held.item.clone();
         let def = items.get(&item.prefab);
         let destination = self.open(to)?;
-        if from == to || !may_move(from, to, def) {
+        if from == to || !may_move(from, to, def) || self.collected(from, at) {
             return Err(InventoryRefusal::CannotHold);
         }
         let stackable = def.is_some_and(|def| def.stackable);
@@ -672,6 +680,9 @@ impl Inventory {
         let held = source.get(at).ok_or(InventoryRefusal::NoItem)?;
         if count < 1 || count > held.count {
             return Err(InventoryRefusal::BadCount);
+        }
+        if self.collected(from, at) {
+            return Err(InventoryRefusal::CannotHold);
         }
         let item = held.item.clone();
         let stackable = items.get(&item.prefab).is_some_and(|def| def.stackable);
@@ -778,6 +789,7 @@ impl Inventory {
             id: ids.next(),
             prefab: def.path.clone(),
             data: stack.data.clone(),
+            locked: None,
         };
         let mut touched = Touched::of(self);
         let container = self
@@ -925,7 +937,8 @@ impl Inventory {
     ///
     /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::InvalidSlot`],
     /// [`InventoryRefusal::NoItem`], [`InventoryRefusal::BadCount`] for a count of 0 or above the
-    /// stack, and [`InventoryRefusal::NoRoom`] for part of a stack onto a filled slot.
+    /// stack, [`InventoryRefusal::NoRoom`] for part of a stack onto a filled slot and
+    /// [`InventoryRefusal::CannotHold`] for a collected item's copy ([`DECONSTRUCT_REASON`]).
     pub fn move_across(
         &mut self,
         from: (ContainerKind, usize),
@@ -943,6 +956,9 @@ impl Inventory {
             .ok_or(InventoryRefusal::NoContainer)?;
         if from.0 == to.0 || !source.valid(from.1) || !target.valid(to.1) {
             return Err(InventoryRefusal::InvalidSlot);
+        }
+        if self.collected(from.0, from.1) {
+            return Err(InventoryRefusal::CannotHold);
         }
         let held = source.get(from.1).ok_or(InventoryRefusal::NoItem)?.clone();
         if count < 1 || count > held.count {
@@ -1041,6 +1057,37 @@ impl Inventory {
         at: usize,
         data: ItemData,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
+        self.patch(kind, at, |item| item.data = data)
+    }
+
+    /// Sets the Loot Collector lock of the item in slot `at` of `kind` (`SetDeconstructLocked`),
+    /// kept only when it is not the item's default ([`crate::deconstruct::lock_default`] by its
+    /// prefab in `items`), so a default is never taken for a choice; sent as a patch of that
+    /// entity (OBSERVED, its 0x62 field 22 alone).
+    ///
+    /// # Errors
+    ///
+    /// As [`Inventory::replace_data`].
+    pub fn set_locked(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        locked: bool,
+        items: &ItemCatalog,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        self.patch(kind, at, |item| {
+            let default = crate::deconstruct::lock_default(items.get(&item.prefab), &item.data);
+            item.locked = (locked != default).then_some(locked);
+        })
+    }
+
+    /// `change` made to the item in slot `at` of `kind` in place ([`Inventory::replace_data`]).
+    fn patch(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        change: impl FnOnce(&mut Item),
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
         let mut touched = Touched::of(self);
         let item = self
             .containers
@@ -1048,7 +1095,7 @@ impl Inventory {
             .ok_or(InventoryRefusal::NoContainer)?
             .item_mut(at)
             .ok_or(InventoryRefusal::NoItem)?;
-        item.data = data;
+        change(item);
         touched.slot(kind, at);
         touched.patched.insert((kind, at));
         Ok(touched.finish(self))
@@ -1088,6 +1135,7 @@ impl Inventory {
             id: ids.next(),
             prefab: stack.prefab.clone(),
             data: stack.data.clone(),
+            locked: None,
         };
         if let Some(container) = self.containers.get_mut(&kind) {
             container.add_at(at, item, stack.count.min(kind.stack_limit()));
@@ -1096,22 +1144,42 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
-    /// `TrashItem (slot, count)` on `kind` (FACT, `FUN_140749ea0`): `count` of the item goes. An
-    /// equippable item (with 0x82) of a rarity above Resplendent, or a geode companion, waits in
-    /// the Deleted list as a clone of that count under a new id, noted with `now` (seconds since
-    /// the Unix epoch) and [`TRASH_REASON`] (FACT, `FUN_140706860`), in its first empty slot. A full
-    /// list first gives up its oldest item when that one is older than [`DELETED_KEEP_SECS`], else
-    /// the oldest of its lowest rarity (FACT, `FUN_140705d40`, `FUN_140706460`).
+    /// `TrashItem (slot, count)` on `kind` (FACT, `FUN_140749ea0`): [`Inventory::destroy`] for
+    /// [`TRASH_REASON`].
     ///
     /// # Errors
     ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
-    /// [`InventoryRefusal::BadCount`].
+    /// As [`Inventory::destroy`].
     pub fn trash(
         &mut self,
         kind: ContainerKind,
         at: usize,
         count: u32,
+        items: &ItemCatalog,
+        ids: &EntityIds,
+        now: u64,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        self.destroy(kind, at, count, TRASH_REASON, items, ids, now)
+    }
+
+    /// `count` of the item in slot `at` of `kind` goes, a trash's or the Loot Collector's. An
+    /// equippable item (with 0x82) of a rarity above Resplendent, or a geode companion, waits in
+    /// the Deleted list as a clone of that count under a new id, noted with `now` (seconds since
+    /// the Unix epoch) and `reason` (FACT, `FUN_140706860`), in its first empty slot. A full list
+    /// first gives up its oldest item when that one is older than [`DELETED_KEEP_SECS`], else the
+    /// oldest of its lowest rarity (FACT, `FUN_140705d40`, `FUN_140706460`).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
+    /// [`InventoryRefusal::BadCount`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn destroy(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        count: u32,
+        reason: i64,
         items: &ItemCatalog,
         ids: &EntityIds,
         now: u64,
@@ -1127,7 +1195,8 @@ impl Inventory {
         let item = held.item.clone();
         let mut touched = Touched::of(self);
         if kind != ContainerKind::Deleted && kept_when_trashed(&item, items.get(&item.prefab)) {
-            self.keep_trashed(item.clone_as(ids.next()), count, items, now, &mut touched);
+            let note = Trashed { at: now, reason };
+            self.keep_trashed(item.clone_as(ids.next()), count, items, note, &mut touched);
         }
         if let Some(container) = self.containers.get_mut(&kind) {
             container.remove(at, count);
@@ -1142,7 +1211,7 @@ impl Inventory {
         item: Item,
         count: u32,
         items: &ItemCatalog,
-        now: u64,
+        note: Trashed,
         touched: &mut Touched,
     ) {
         let Some(deleted) = self.containers.get_mut(&ContainerKind::Deleted) else {
@@ -1151,7 +1220,7 @@ impl Inventory {
         let at = match deleted.slots().iter().position(Option::is_none) {
             Some(at) => Some(at),
             None => {
-                let given_up = given_up(deleted, items, now);
+                let given_up = given_up(deleted, items, note.at);
                 if let Some(at) = given_up {
                     let count = deleted.get(at).map_or(0, |slot| slot.count);
                     deleted.remove(at, count);
@@ -1164,14 +1233,15 @@ impl Inventory {
         };
         let limit = ContainerKind::Deleted.stack_limit();
         deleted.add_at(at, item, count.min(limit));
-        deleted.note_trashed(
-            at,
-            Trashed {
-                at: now,
-                reason: TRASH_REASON,
-            },
-        );
+        deleted.note_trashed(at, note);
         touched.slot(ContainerKind::Deleted, at);
+    }
+
+    /// Whether slot `at` of `kind` holds a collected item's copy, which stays in the Deleted list
+    /// ([`DECONSTRUCT_REASON`]).
+    fn collected(&self, kind: ContainerKind, at: usize) -> bool {
+        let note = self.containers.get(&kind).and_then(|held| held.trashed(at));
+        kind == ContainerKind::Deleted && note.is_some_and(|note| note.reason == DECONSTRUCT_REASON)
     }
 
     /// `ReorderAndCleanUp (first, end, order)` on `kind` (FACT, `FUN_140746080`): at most once a
@@ -1379,16 +1449,13 @@ fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bo
 }
 
 /// Whether a trashed item waits in the Deleted list (FACT, `FUN_140706860`): it is equippable
-/// (0x82) and of a rarity above Resplendent (0x62 field 9, its own for rolled gear), or a geode
+/// (0x82) and of a rarity above Resplendent (0x62 field 9, its own when it has one), or a geode
 /// companion.
 fn kept_when_trashed(item: &Item, def: Option<&ItemDef>) -> bool {
     let Some(def) = def else {
         return false;
     };
-    let rarity = match &item.data {
-        ItemData::Gear(gear) => gear.rarity,
-        _ => def.rarity,
-    };
+    let rarity = item.data.rarity().unwrap_or(def.rarity);
     def.equip.is_some()
         && (rarity > trove_content::tables::item_rarity::RESPLENDENT
             || def.item_type == item_type::GEODE_COMPANION)
@@ -1398,9 +1465,9 @@ fn kept_when_trashed(item: &Item, def: Option<&ItemDef>) -> bool {
 /// older than [`DELETED_KEEP_SECS`], else the oldest of those of its lowest rarity; the first of
 /// equals.
 fn given_up(deleted: &Container, items: &ItemCatalog, now: u64) -> Option<usize> {
-    let rarity_of = |slot: &Slot| match &slot.item.data {
-        ItemData::Gear(gear) => gear.rarity,
-        _ => items.get(&slot.item.prefab).map_or(0, |def| def.rarity),
+    let rarity_of = |slot: &Slot| {
+        let prefab = || items.get(&slot.item.prefab).map_or(0, |def| def.rarity);
+        slot.item.data.rarity().unwrap_or_else(prefab)
     };
     let held: Vec<(usize, u64, i64)> = deleted
         .slots()

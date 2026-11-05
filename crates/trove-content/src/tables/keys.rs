@@ -47,6 +47,10 @@ pub const MOVESPEED: &str = "movespeed_";
 /// with the first (FACT `FUN_14063bc70`, `FUN_14063bb00`; [`super::TimedUse::held`]).
 pub const CHANNEL: [&str; 2] = ["hit_begin", "hit_end"];
 
+/// The events of a leap's states at which it jumps (its begin's) and hits (its landing's) (FACT
+/// `FUN_140766c30`: events 15 and 2; [`super::LeapUse`]).
+pub const LEAP_EVENTS: [&str; 2] = ["leap", "hit"];
+
 /// The event of a self-cast's state at which its use ends, with its f11 false (FACT
 /// `FUN_1407426d0`, event 3; [`super::SelfCast::field_11`]).
 pub const INTERRUPTIBLE: &str = "interruptible";
@@ -212,11 +216,11 @@ impl CreatureKeys {
     /// animation set ([`super::Prefab::rig`]) and each state a 0x2BA of `prefabs` asks its graph
     /// for ([`GRAPH_MODE`]), and for the `creatures`, its own, each state their brains' uses play
     /// ([`Prefab::use_states`]) and [`MOVE_STATE`], what the state plays when an animation of it
-    /// holds one of the keys (for its own, or its turning, pace, [`CHANNEL`], [`INTERRUPTIBLE`] or
-    /// a bone it follows: where its chain's `Bone` spawns and held pulses stand, and its brain
-    /// uses' shapes, [`super::BrainShape`]), and the rest pose of its own's followed bones and its
-    /// body's ([`super::BodyPart`]). A set or an animation that cannot be read leaves its
-    /// creature's state out.
+    /// holds one of the keys (for its own, or its turning, pace, [`CHANNEL`], [`INTERRUPTIBLE`],
+    /// [`LEAP_EVENTS`] or a bone it follows: where its chain's `Bone` spawns, pulses and shaped
+    /// hits stand, and its brain uses' shapes, [`super::BrainShape`]), and the rest pose of its own's
+    /// followed bones and its body's ([`super::BodyPart`]). A set or an animation that cannot be
+    /// read leaves its creature's state out.
     #[must_use]
     pub fn load(install: &Install, prefabs: &Prefabs, creatures: &[&str]) -> Self {
         let states: BTreeSet<&str> = prefabs
@@ -257,6 +261,9 @@ impl CreatureKeys {
             let casts: BTreeSet<&str> = (used.iter())
                 .filter_map(|used| Some(used.self_cast.as_ref()?.state.as_str()))
                 .collect();
+            let leaps: BTreeSet<&str> = (used.iter().filter_map(|used| used.leap.as_ref()))
+                .flat_map(|leap| [leap.states[0].as_str(), leap.states[2].as_str()])
+                .collect();
             // Its own's skeleton, the bones it follows and their rest pose.
             let skeleton = (creature.rig.as_ref().filter(|_| own))
                 .and_then(|(skeleton, _)| install.read(&format!("models/{skeleton}")).ok())
@@ -282,6 +289,7 @@ impl CreatureKeys {
                 let control: &[&str] = match (channels.contains(state), casts.contains(state)) {
                     (true, _) => &CHANNEL,
                     (false, true) => &[INTERRUPTIBLE],
+                    (false, false) if leaps.contains(state) => &LEAP_EVENTS,
                     (false, false) => &[],
                 };
                 let keys = (creature.text_keys.as_slice(), control);
@@ -308,7 +316,7 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
 }
 
 /// The bones of `skeleton` that `creature`, a creature of its own, follows, by name, with their
-/// index: where the `Bone` and `ThrowTarget` spawns and the timed uses' held pulses of its chain
+/// index: where the `Bone` and `ThrowTarget` spawns, the pulses and the shaped hits of its chain
 /// stand, its brain uses' shapes ([`super::BrainShape`]) and `Throw` gates' throw bone, and its
 /// body's shapes ([`super::BodyPart`]).
 fn followed<'a>(
@@ -323,7 +331,8 @@ fn followed<'a>(
             .and_then(|timed| timed.held.as_deref());
         match &held.unwrap_or(prefab).effect.as_ref()?.detail {
             EffectDetail::Spawn(spawn) => spawn.bone.as_deref(),
-            EffectDetail::Pulse(pulse) if held.is_some() => Some(pulse.bone.as_str()),
+            EffectDetail::Pulse(pulse) => Some(pulse.bone.as_str()),
+            EffectDetail::ShapedHit(shaped) => shaped.finder.bone.as_deref(),
             _ => None,
         }
     };
@@ -442,12 +451,46 @@ fn is_shot_event(text: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
 }
 
-/// What `state` of the set `file` plays (module docs), each of its animations the one whose
-/// events it hands on ([`gsf::event_source`]), else its first, with its events among `keys`
-/// kept and, for a creature of its own (`own`: its skeleton and the bones to follow), its
-/// turning and pace, the events `control` ([`CHANNEL`], [`INTERRUPTIBLE`]), and those bones'
-/// paths; `None` when the set lacks it, an animation of it cannot be read, or none holds a key or
-/// a path.
+/// The animation files `state` of the set `file` plays in turn: a state machine that hands on no
+/// events of its own from its start, its variants' ([`gsf::entered`]); else each state's that
+/// hands on its events ([`gsf::event_source`]), else its first, on by its `tr_onloop`, stopping
+/// at one it played; `None` when the set lacks one, or past [`MAX_CLIPS`].
+fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<String>> {
+    let heard = |name: &str| gsf::event_source(file, name).ok().flatten();
+    let entered = (heard(state).is_none()).then(|| gsf::entered(file, state).ok());
+    let entered = entered.flatten().unwrap_or_default();
+    if !entered.is_empty() {
+        let files = gsf::state_files(sources, state);
+        let variant = |name: &String| files.iter().find(|(variant, _)| variant == name);
+        return entered
+            .iter()
+            .map(|name| Some(variant(name)?.1.clone()))
+            .collect();
+    }
+    let (mut paths, mut names): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut next = Some(state.to_owned());
+    let new = |names: &[String], name: &str| !names.iter().any(|n| n.eq_ignore_ascii_case(name));
+    while let Some(name) = next.take().filter(|name| new(&names, name)) {
+        if names.len() == MAX_CLIPS {
+            return None;
+        }
+        let files = gsf::state_files(sources, &name);
+        let source = heard(&name);
+        let named = |s: &Source| s.path.last() == source.as_ref();
+        let picked =
+            (files.iter()).find(|(_, path)| sources.iter().any(|s| s.file == *path && named(s)));
+        paths.push(picked.or(files.first())?.1.clone());
+        next = gsf::on_loop(file, &name).ok().flatten();
+        names.push(name);
+    }
+    Some(paths)
+}
+
+/// What `state` of the set `file` plays (module docs), its animations as [`chain`] gives them,
+/// with their events among `keys` kept and, for a creature of its own (`own`: its skeleton and the
+/// bones to follow), its turning and pace, the events `control` ([`CHANNEL`], [`INTERRUPTIBLE`],
+/// [`LEAP_EVENTS`]), and those bones' paths; `None` when the set lacks it, an animation of it
+/// cannot be read, or none holds a key or a path.
 fn played(
     install: &Install,
     file: &GrannyFile,
@@ -457,20 +500,8 @@ fn played(
     own: Option<(&Skeleton, &BTreeMap<&str, usize>)>,
 ) -> Option<KeyTimes> {
     let mut clips = Vec::new();
-    let mut names: Vec<String> = Vec::new();
-    let mut next = Some(state.to_owned());
-    let new = |names: &[String], name: &str| !names.iter().any(|n| n.eq_ignore_ascii_case(name));
-    while let Some(name) = next.take().filter(|name| new(&names, name)) {
-        if names.len() == MAX_CLIPS {
-            return None;
-        }
-        let files = gsf::state_files(sources, &name);
-        let heard = gsf::event_source(file, &name).ok().flatten();
-        let named = |source: &Source| source.path.last() == heard.as_ref();
-        let heard =
-            (files.iter()).find(|(_, path)| sources.iter().any(|s| s.file == *path && named(s)));
-        let (_, path) = heard.or(files.first())?;
-        let data = install.read(path).ok()?;
+    for path in chain(file, sources, state)? {
+        let data = install.read(&path).ok()?;
         let animation = Animation::read(&GrannyFile::parse(&data).ok()?).ok()?;
         let duration = Some(animation.duration).filter(|d| d.is_finite() && *d >= 0.0)?;
         let control = |text: &str| {
@@ -503,8 +534,6 @@ fn played(
             bones: bones.unwrap_or_default(),
             drift,
         });
-        next = gsf::on_loop(file, &name).ok().flatten();
-        names.push(name);
     }
     let keyed = (clips.iter()).any(|clip| !clip.keys.is_empty() || !clip.bones.is_empty());
     keyed.then_some(KeyTimes { clips })

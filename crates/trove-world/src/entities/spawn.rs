@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::Prefab;
 
-use super::{Entities, Place, Spawned};
+use super::{Entities, Marked, Place, Spawned};
+use crate::ability_entities::finder::STATIONARY_TARGET;
 use crate::ability_entities::sweep::Body;
 use crate::ability_entities::{
-    Blast, EntitySpawn, Fall, Flight, InheritedStats, Minion, life_end, root_of,
+    Blast, EntitySpawn, Fall, Flight, InheritedStats, Minion, held_end, life_end, root_of,
 };
 use crate::allies::Follow;
 use crate::combat::CombatStats;
@@ -26,7 +27,7 @@ pub(crate) enum Birth<'a> {
     /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet
     /// and the players told of it. It reads the prefab's tags, 0x140, 0xAE with its gravity, 0xB2
     /// and 0x142 and, with neither a flight nor a blast, a thrown one's gravity and its spawner's
-    /// f8 where it has no 0x142, whether a mob's chain casts it, never its team
+    /// f8 where it comes first, whether a mob's chain casts it, never its team
     /// (which goes out with its birth alone), AI, sequences or body, nor but for a fuse its health
     /// or stats.
     Ability {
@@ -69,6 +70,9 @@ pub(crate) enum Birth<'a> {
         at: [f32; 3],
         per_hit: Option<f64>,
     },
+    /// A stationary target's: where it stands, tagged [`STATIONARY_TARGET`], and what it goes
+    /// with; nothing else (`crate::ability_entities::finder`).
+    Marker { at: [f32; 3], with: Marked },
     /// An ally's: its NPC prefab (when the content holds it), where it comes and its follow
     /// state. It reads the prefab's team alone, never its AI, health, stats or body (allies
     /// never fight or get hit), and its player's entry names it (`crate::allies`).
@@ -135,6 +139,11 @@ impl Entities {
                 let body = rigid.and_then(Body::of_prop);
                 self.body.extend(body.map(|body| (id, body)));
                 self.prop.insert(id, prop);
+            }
+            Birth::Marker { at, with } => {
+                self.place.insert(id, Place { at, yaw: None });
+                self.tags.insert(id, vec![STATIONARY_TARGET.to_owned()]);
+                self.marker.insert(id, with);
             }
             Birth::Ally { prefab, at, follow } => {
                 let yaw = Some(0.0);
@@ -228,12 +237,16 @@ impl Entities {
                 } else if spawn.velocity != [0.0; 3] {
                     self.fall.insert(id, Fall::new(prefab, spawn));
                 }
-                // One that neither flies nor blasts and has no 0x142 goes at its spawner's f8.
+                // One that neither flies nor blasts goes at the first of its 0x142 and its
+                // spawner's f8 (FACT, the first timer wins), else a mob's chain's at its timed
+                // class's end.
                 let still = !self.projectile.contains_key(&id) && !self.blast.contains_key(&id);
                 let lasts = spawn.lasts.filter(|_| still);
                 let lasts = lasts
                     .and_then(|secs| born.checked_add(Duration::try_from_secs_f64(secs).ok()?));
-                if let Some(at) = life_end(prefab, born).or(lasts) {
+                let held = held_end(prefab, born).filter(|_| still && mob);
+                let own = life_end(prefab, born).into_iter().chain(lasts).min();
+                if let Some(at) = own.or(held) {
                     self.lifetime.insert(id, at);
                 }
             }

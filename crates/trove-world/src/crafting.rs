@@ -57,6 +57,7 @@ use trove_content::tables::{
     ItemCatalog, Recipe, RecipeItem, Requirement, Station, profession, recipe_item_type,
 };
 
+use crate::WorldContent;
 use crate::events::{EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate};
@@ -735,13 +736,8 @@ fn station_allows(
 ) -> Result<(), CraftRefusal> {
     let (player, content) = (subject.player, subject.content);
     let (at, station) = request.station.ok_or(CraftRefusal::NotAllowed)?;
-    let reach = f64::from(content.data.tuning().crafting.station_reach);
-    let distance = player.position.distance_squared(at).sqrt();
-    if distance > 2.0 * reach {
+    if !reaches(player.position, at, content) {
         return Err(CraftRefusal::NotAllowed);
-    }
-    if distance > reach {
-        debug!(distance, recipe = %recipe.id, "a craft beyond the station reach, allowed");
     }
     if !subject.meets_all(&Requirement::list(&station.requirement)) {
         return Err(CraftRefusal::NotAllowed);
@@ -756,6 +752,18 @@ fn station_allows(
     } else {
         Err(CraftRefusal::NotAllowed)
     }
+}
+
+/// Whether a player at `at` reaches the station standing at `stands`: within twice tuning.yaml's
+/// `crafting.station_reach`, logged beyond it (the client's own range is U9); a craft's, an
+/// upgrade's and the Loot Collector's.
+pub(crate) fn reaches(at: Position, stands: Position, content: &WorldContent) -> bool {
+    let reach = f64::from(content.data.tuning().crafting.station_reach);
+    let distance = at.distance_squared(stands).sqrt();
+    if distance > reach && distance <= 2.0 * reach {
+        debug!(distance, "beyond the station reach, allowed");
+    }
+    distance <= 2.0 * reach
 }
 
 /// Makes the items of `recipe` that would be counted at `steps` in `inventory`, each its

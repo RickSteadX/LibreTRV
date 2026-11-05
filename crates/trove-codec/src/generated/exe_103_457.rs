@@ -66887,7 +66887,7 @@ pub mod net_events {
         ::trove_codec::__gen::NetEventSignature {
             name: "OnDeconstructFailed",
             component: ::core::option::Option::Some(266),
-            handled: &[&[]],
+            handled: &[&[ParamKind::Int, ParamKind::UintOrBool, ParamKind::UintOrBool]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
@@ -67932,8 +67932,8 @@ pub mod net_events {
         ::trove_codec::__gen::NetEventSignature {
             name: "SetPositionTarget",
             component: ::core::option::Option::Some(60),
-            handled: &[&[]],
-            sent: &[&[ParamKind::Vec3f]],
+            handled: &[&[ParamKind::Vec3f, ParamKind::Vec3f]],
+            sent: &[&[ParamKind::Vec3f, ParamKind::Vec3f]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "SetPreferredNameColorType",

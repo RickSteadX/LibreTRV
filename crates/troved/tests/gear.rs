@@ -9,7 +9,9 @@
 //! worn piece's amounts and unbinds it below its new level, at a login too, the Chaos Forge draws
 //! a piece's last stats anew, and the Enchanted Forge adds a stat, boosts it, lowers the required
 //! level and puts an aura on a worn sword, which its rig shows (F8), and names the next aura
-//! before it is paid for (F9). The items, the looks, the auras and the power ranks are made up; the players are the
+//! before it is paid for (F9), the Gem Forge raises a socketed gem's stat for a focus (F11), and
+//! the Gems tab levels a gem up for its dust or fills its karma bar (F12).
+//! The items, the looks, the auras and the power ranks are made up; the players are the
 //! synthetic builder's.
 
 mod support;
@@ -33,7 +35,7 @@ use trove_content::tables::{
     Station, StationBook, UpgradeStation, item_rarity, item_type, slot_type, upgrade_station,
     upgrade_type,
 };
-use trove_entity::{Change, EntityView, UpdateView, Val};
+use trove_entity::{Change, EntityView, Obj, UpdateView, Val};
 use trove_store::ItemRow;
 use trove_world::WorldContent;
 use trove_world::inventory::{ContainerKind, class_slot, global_slot};
@@ -61,6 +63,15 @@ const SWORD: &str = "equipment/zq_sword";
 const SPEAR: &str = "equipment/zq_spear";
 /// The rarity step's materials: cores, souls and deepstone.
 const MYSTIC: [&str; 3] = ["item/zq_core", "item/zq_soul", "item/zq_deepstone"];
+/// The Loot Collector's materials, a filler and a yellow gem of tier 8.
+const LOOT: [&str; 3] = [
+    "item/zq_block_element",
+    "item/zq_gemdust_yellow",
+    "item/zq_junk",
+];
+const GEM: &str = "item/gem/zq_yellow_t8";
+/// A flux rock, which the Loot Collector shows unlocked by its tag.
+const ROCK: &str = "item/zq_fluxrock";
 /// The equipment component, whose events `EquipItem` and `UnequipAndRemove` are (field 4 = 66).
 const EQUIPMENT: u32 = 66;
 
@@ -129,11 +140,38 @@ fn content() -> Arc<WorldContent> {
         items.push(weapon);
     }
     let materials = [FLUX, TENTACLE, PEARL, TOME, GLIM];
-    items.extend(materials.iter().chain(&MYSTIC).map(|path| ItemDef {
-        category: "Crafting".into(),
-        stackable: true,
-        ..ItemDef::new(path)
-    }));
+    items.extend(
+        materials
+            .iter()
+            .chain(&MYSTIC)
+            .chain(&LOOT)
+            .map(|path| ItemDef {
+                category: "Crafting".into(),
+                stackable: true,
+                ..ItemDef::new(path)
+            }),
+    );
+    let gem = trove_content::tables::Gem {
+        tier: 8,
+        colours: vec![3],
+        class: -1,
+        level: -1,
+        pool: Vec::new(),
+        augments: Vec::new(),
+    };
+    items.push(ItemDef {
+        category: "Gems".into(),
+        rarity: item_rarity::SHADOW1,
+        item_type: item_type::GEM,
+        equip: hat(GEM, item_rarity::SHADOW1).equip,
+        gem: Some(gem),
+        ..ItemDef::new(GEM)
+    });
+    let unlocked = vec![trove_world::deconstruct::UNLOCKED_TAG.to_owned()];
+    items.push(ItemDef {
+        tags: unlocked,
+        ..ItemDef::new(ROCK)
+    });
     let placeholder = troved::world::tables::placeholder();
     Arc::new(
         Arc::unwrap_or_clone(placeholder)
@@ -742,7 +780,8 @@ async fn the_rarity_step_keeps_the_amounts_and_unbinds_a_hat_the_class_cannot_we
         assert_eq!(delta(0x62).get(0, 9), Some(Val::Int(item_rarity::MYSTIC1)));
         let gear = delta(0x100);
         assert_eq!(gear.get(0, 7), Some(Val::Int(0)));
-        // 0 stars of 150 to 225 (150 × 1.5, tuning's gain), as 5 stars of 100 to 150 were.
+        // 0 stars of 150, as 5 stars of 100 to 150 were, to 150 × the goldens' star gain of
+        // maximum health at Mystic1 (forge.yaml).
         let only = |list| match list {
             Some(Val::List(list)) if list.len() == 1 => list[0].clone(),
             other => panic!("not one: {other:?}"),
@@ -751,7 +790,13 @@ async fn the_rarity_step_keeps_the_amounts_and_unbinds_a_hat_the_class_cannot_we
             panic!("not a roll");
         };
         assert_eq!(roll.get(0, 8), Some(&Val::F32(150.0)));
-        assert_eq!(roll.get(0, 9), Some(&Val::F32(225.0)));
+        let gains = &trove_world::forge::ForgeData::builtin().star_gain;
+        let health = trove_world::gear::stat_kind::MAXIMUM_HEALTH;
+        let gain = gains.of(health, item_rarity::MYSTIC1).unwrap();
+        let Some(Val::F32(top)) = roll.get(0, 9) else {
+            panic!("no 5-star value: {roll:?}");
+        };
+        assert!((f64::from(*top) - 150.0 * gain).abs() < 0.01, "{top}");
         let Val::Obj(stat) = only(delta(0x82).field(1)) else {
             panic!("not a stat");
         };
@@ -1454,6 +1499,453 @@ async fn the_enchanted_forge_previews_the_next_aura_and_the_upgrade_puts_it_on()
     harness.stop().await;
 }
 
+/// Gear upgrade step LC2: at a Loot Collector, `Deconstruct ([3, 4], [1, 1], station)` of a
+/// Legendary hat at 2 stars and a tier 8 yellow gem (the install's rows for them, in made-up
+/// prefabs) with the currency bag full answers only `OnDeconstructFailed (0, false, true)`. With
+/// room, after the tooltip's delay, one update empties both slots, brings their yields and keeps
+/// the gem's copy in the Deleted list, noted as collected, which a `GiveTo` cannot take out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_loot_collector_turns_a_hat_and_a_gem_into_their_yields_or_says_it_is_full() {
+    use trove_content::tables::{DeconstructBook, YieldRule};
+
+    let [block, dust, junk] = LOOT;
+    let given = |prefab: &str, count| Material {
+        prefab: prefab.into(),
+        count,
+    };
+    let rule = |tags: &[&str], fixed, level: i64, at_level| YieldRule {
+        tags: tags.iter().map(|tag| (*tag).into()).collect(),
+        fixed,
+        by_level: BTreeMap::from([(level, vec![at_level])]),
+    };
+    let equipment = rule(&["Legendary"], vec![given(block, 4)], 2, given(FLUX, 60));
+    let gems = rule(
+        &["tier 8", "$GemElementYellow"],
+        Vec::new(),
+        1,
+        given(dust, 35),
+    );
+    let kind = upgrade_station::DECONSTRUCTOR;
+    let mut content = forge_content(kind, &[], BTreeMap::new());
+    content.deconstruct = DeconstructBook::default()
+        .with_table(item_type::HAT, kind, "equipment", vec![equipment])
+        .with_table(item_type::GEM, kind, "gem", vec![gems]);
+    let hat = json!({"gear": {"rarity": item_rarity::LEGENDARY, "level": 2, "form": 1,
+        "rolls": [{"stat": 2, "op": 1, "boosts": 0, "value": 100.0, "top": 150.0}],
+        "stats": [], "look": null}});
+    let gem = json!({"gem": {"tier": 8, "level": 1, "stats": []}});
+    let mut rows = vec![
+        row(ContainerKind::Adventure, 3, HAT, 1, Some(hat)),
+        row(ContainerKind::Adventure, 4, GEM, 1, Some(gem)),
+    ];
+    rows.extend((0..500).map(|slot| row(ContainerKind::Currency, slot, junk, 1, None)));
+    let (mut harness, tap, mut session, station) =
+        at_forge(900_000_000_000_780, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    let event = |name: &str, constant: ContainerKind, params| NetEvent {
+        name: name.into(),
+        params,
+        constant: Some(constant.index()),
+    };
+    let collect = NetEvent {
+        constant: Some(266),
+        ..event(
+            "Deconstruct",
+            ContainerKind::Adventure,
+            vec![
+                NetParam::List(vec![NetParam::Int(3), NetParam::Int(4)]),
+                NetParam::List(vec![NetParam::Int(1), NetParam::Int(1)]),
+                NetParam::Int64(station),
+            ],
+        )
+    };
+    let trash = |slot| {
+        let params = vec![NetParam::Int(slot), NetParam::Int(1)];
+        event("TrashItem", ContainerKind::Currency, params)
+    };
+    let failed = || {
+        let events = support::store::events_of(&tap.messages(Leg::World, Dir::ToClient));
+        let failed = events
+            .into_iter()
+            .filter(|(name, _)| name == "OnDeconstructFailed");
+        failed.map(|(_, params)| params).collect::<Vec<_>>()
+    };
+
+    // The currency bag full: nothing taken, nothing given.
+    session.send_net_event(&collect).await.unwrap();
+    wait_for_record(&tap, "the refusal", |_| !failed().is_empty()).await;
+    let flags = [NetParam::Int(0), NetParam::Uint(0), NetParam::Uint(1)];
+    assert_eq!(failed(), [flags.to_vec()]);
+    assert!(own_updates(&tap, own, 0x196).is_empty());
+
+    // Three slots made free: both collected in one update.
+    for slot in 0..3 {
+        session.send_net_event(&trash(slot)).await.unwrap();
+    }
+    wait_for_record(&tap, "the trashes", |_| {
+        own_updates(&tap, own, 0x120).len() == 3
+    })
+    .await;
+    let asked = std::time::Instant::now();
+    session.send_net_event(&collect).await.unwrap();
+    wait_for_record(&tap, "the collect", |_| {
+        !own_updates(&tap, own, 0x196).is_empty()
+    })
+    .await;
+    assert!(asked.elapsed() >= troved::world::EQUIP_ANSWER_DELAY);
+    let runs = own_updates(&tap, own, 0x196);
+    let update = UpdateView::parse(&runs[0]).unwrap();
+    let wires: Vec<u64> = update.components().iter().map(|c| c.wire()).collect();
+    assert_eq!(wires, [0x196, 0x120, 0x2aa, 0x214]);
+    let emptied = Change::Update(troved::protocol::empty_slot());
+    let bag = update.component(0x196).unwrap().patch(0, 0).unwrap();
+    assert_eq!(bag.entries, [(3, emptied.clone()), (4, emptied)]);
+    let stack = |change: &Change| {
+        let Change::Update(Val::Obj(slot)) = change else {
+            panic!("not a slot: {change:?}");
+        };
+        let (Some(Val::Prefab { path, id, .. }), Some(Val::Int(count))) =
+            (slot.get(0, 0), slot.get(0, 1))
+        else {
+            panic!("not a stack: {slot:?}");
+        };
+        (path.clone(), *id, *count)
+    };
+    let currency = update.component(0x120).unwrap().patch(0, 0).unwrap();
+    let given = currency.entries.iter().map(|(_, at)| stack(at));
+    let given: Vec<_> = given.map(|(path, _, count)| (path, count)).collect();
+    let yields = [(block, 4), (FLUX, 60), (dust, 35)].map(|(path, n)| (path.to_owned(), n));
+    assert_eq!(given, yields);
+    let deleted = update.component(0x2aa).unwrap();
+    let [(0, kept)] = &deleted.patch(0, 0).unwrap().entries[..] else {
+        panic!("not one copy in the first slot");
+    };
+    let login = own_entity(&tap);
+    let login = EntityView::parse(&login).unwrap();
+    let Some(Val::List(bag)) = login.component(0x196).unwrap().get(0, 0) else {
+        panic!("no bag at the login");
+    };
+    let (path, id, _) = stack(kept);
+    let was = stack(&Change::Update(bag[4].clone())).1;
+    assert!(path == GEM && id != was, "not the gem under a new id");
+    let [(0, Change::Update(Val::Obj(note)))] = &deleted.patch(1, 1).unwrap().entries[..] else {
+        panic!("no note of the copy");
+    };
+    assert_eq!(note.get(0, 1), Some(&Val::Int(1)), "not noted as collected");
+    assert_eq!(failed().len(), 1, "a refusal answered the collect");
+
+    // The copy stays: a GiveTo to the bag changes nothing before a later trash's update.
+    let mut give = vec![NetParam::Int64(i64::try_from(own).unwrap())];
+    let bag = i64::from(ContainerKind::Adventure.index());
+    give.extend([0, 1, bag, 0, -1].map(NetParam::Int));
+    let give = event("GiveTo", ContainerKind::Deleted, give);
+    session.send_net_event(&give).await.unwrap();
+    session.send_net_event(&trash(3)).await.unwrap();
+    wait_for_record(&tap, "the last trash", |_| {
+        own_updates(&tap, own, 0x120).len() == 5
+    })
+    .await;
+    assert_eq!(own_updates(&tap, own, 0x2aa).len(), 1);
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// Gear upgrade step LC3: a flux rock, unlocked by its tag, logs in with 0x62 field 22 at 0, and a
+/// `Deconstruct` of it fails for want of a yield alone. `ReceiveItemRPCFromClient (rock,
+/// "SetDeconstructLocked", 49, 0, (uint 1))` answers one update patching its bag slot in place
+/// with its 0x62 `{22: 1}` alone, and the same `Deconstruct` then answers `OnDeconstructFailed (0,
+/// true, false)` and takes nothing. A rejoin logs it in locked; unlocked with `(uint 0)`, its
+/// stored row keeps nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lock_keeps_an_item_from_the_loot_collector_and_lasts_past_a_rejoin() {
+    use trove_entity::ComponentView;
+
+    const LOCKER: u64 = 900_000_000_000_781;
+    let content = forge_content(upgrade_station::DECONSTRUCTOR, &[], BTreeMap::new());
+    let rows = vec![row(ContainerKind::Adventure, 3, ROCK, 1, None)];
+    let (mut harness, tap, mut session, station) = at_forge(LOCKER, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    // The rock's id and its 0x62 field 22 in the last login's bag.
+    let rock = |tap: &Tap| {
+        let login = own_entity(tap);
+        let login = EntityView::parse(&login).unwrap();
+        let Some(Val::List(bag)) = login.component(0x196).unwrap().get(0, 0) else {
+            panic!("no bag");
+        };
+        let Val::Obj(slot) = &bag[3] else {
+            panic!("not a slot");
+        };
+        let Some(Val::Prefab { id, overrides, .. }) = slot.get(0, 0) else {
+            panic!("not a prefab pointer");
+        };
+        let (_, identity) = overrides.iter().find(|(wire, _)| *wire == 0x62).unwrap();
+        let identity = ComponentView::parse_delta(0x62, identity).unwrap();
+        (*id, identity.get(0, 22))
+    };
+    let lock = |item, locked| {
+        let mut payload = troved::world::net_event::encode_params(&[NetParam::Uint(locked)]);
+        payload.push(0x00);
+        NetEvent {
+            name: "ReceiveItemRPCFromClient".into(),
+            params: vec![
+                NetParam::Int64(item),
+                NetParam::Text(b"SetDeconstructLocked".to_vec().into()),
+                NetParam::Int(49),
+                NetParam::Int64(0),
+                NetParam::Text(payload.into()),
+            ],
+            constant: Some(ContainerKind::Adventure.index()),
+        }
+    };
+    let collect = NetEvent {
+        name: "Deconstruct".into(),
+        params: vec![
+            NetParam::List(vec![NetParam::Int(3)]),
+            NetParam::List(vec![NetParam::Int(1)]),
+            NetParam::Int64(station),
+        ],
+        constant: Some(266),
+    };
+    let failed = || {
+        let events = support::store::events_of(&tap.messages(Leg::World, Dir::ToClient));
+        let failed = events
+            .into_iter()
+            .filter(|(name, _)| name == "OnDeconstructFailed");
+        failed.map(|(_, params)| params).collect::<Vec<_>>()
+    };
+
+    let (id, unlocked) = rock(&tap);
+    assert_eq!(unlocked, Some(Val::Int(0)));
+    session.send_net_event(&collect).await.unwrap();
+    wait_for_record(&tap, "the first refusal", |_| failed().len() == 1).await;
+    session.send_net_event(&lock(id, 1)).await.unwrap();
+    wait_for_record(&tap, "the lock", |_| {
+        !own_updates(&tap, own, 0x196).is_empty()
+    })
+    .await;
+    let runs = own_updates(&tap, own, 0x196);
+    let update = UpdateView::parse(&runs[0]).unwrap();
+    let bag = update.component(0x196).unwrap().patch(0, 0).unwrap();
+    let [(3, Change::Update(Val::Obj(slot)))] = &bag.entries[..] else {
+        panic!("not slot 3 alone: {:?}", bag.entries);
+    };
+    let Some(Val::Patch { changes }) = slot.get(0, 0) else {
+        panic!("not changed in place: {slot:?}");
+    };
+    let [(0x62, identity)] = &changes[..] else {
+        panic!("not its 0x62 alone");
+    };
+    let identity = ComponentView::parse_delta(0x62, identity).unwrap();
+    assert_eq!(identity.get(0, 22), Some(Val::Int(1)));
+    session.send_net_event(&collect).await.unwrap();
+    wait_for_record(&tap, "the second refusal", |_| failed().len() == 2).await;
+    let flags = |unknown| vec![NetParam::Int(0), NetParam::Uint(unknown), NetParam::Uint(0)];
+    assert_eq!(failed(), [flags(0), flags(1)]);
+    assert_eq!(own_updates(&tap, own, 0x196).len(), 1, "the rock was taken");
+
+    // A rejoin keeps the lock; an unlock back to the default stores nothing.
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    let mut session = login_with(tap.as_addr(), client_config(LOCKER)).await;
+    let own = session.own_entity_id().unwrap();
+    let (id, locked) = rock(&tap);
+    assert_eq!(locked, Some(Val::Int(1)));
+    let before = own_updates(&tap, own, 0x196).len();
+    session.send_net_event(&lock(id, 0)).await.unwrap();
+    wait_for_record(&tap, "the unlock", |_| {
+        own_updates(&tap, own, 0x196).len() > before
+    })
+    .await;
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+    let mut store = trove_store::Store::open(&harness.db_path).unwrap();
+    let account = store.accounts().find_by_glyph_id(&LOCKER.to_string());
+    let rows = store.items().load(account.unwrap().unwrap().id).unwrap();
+    let stored = rows.iter().find(|row| row.prefab == ROCK).unwrap();
+    assert_eq!(stored.data, None);
+}
+
+/// Gear upgrade step LC4: `Deconstruct ([3, 4], [1, 1], station)` of two Legendary hats at 2 stars
+/// ends its update with their records in 0x214 (op 1: the hat as it was under a new id, count 1, a
+/// time, the yield per unit, the station's kind). One flux short, `BuyBack ([0, 1], [1, 1],
+/// station)` gives one update, the first hat back under a new id with its values, its yield taken
+/// and its record removed (op 3), then `OnBuyBackFailed (1)`; the failed try keeps nothing it
+/// took, so a Block Element trashed leaves 3. A rejoin's 0x214 holds the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buy_back_returns_a_collected_hat_for_its_yield_again() {
+    use trove_content::tables::{DeconstructBook, YieldRule};
+
+    const COLLECTOR: u64 = 900_000_000_000_782;
+    let block = LOOT[0];
+    let given = |prefab: &str, count| Material {
+        prefab: prefab.into(),
+        count,
+    };
+    let rule = YieldRule {
+        tags: vec!["Legendary".into()],
+        fixed: vec![given(block, 4)],
+        by_level: BTreeMap::from([(2, vec![given(FLUX, 60)])]),
+    };
+    let kind = upgrade_station::DECONSTRUCTOR;
+    let mut content = forge_content(kind, &[], BTreeMap::new());
+    content.deconstruct =
+        DeconstructBook::default().with_table(item_type::HAT, kind, "equipment", vec![rule]);
+    let hat = |value: f32| {
+        let rolls = json!([{"stat": 2, "op": 1, "boosts": 0, "value": value, "top": value * 1.5}]);
+        let gear = json!({"rarity": item_rarity::LEGENDARY, "level": 2, "form": 1,
+            "rolls": rolls, "stats": [], "look": null});
+        Some(json!({ "gear": gear }))
+    };
+    let rows = vec![
+        row(ContainerKind::Adventure, 3, HAT, 1, hat(100.0)),
+        row(ContainerKind::Adventure, 4, HAT, 1, hat(200.0)),
+    ];
+    let (mut harness, tap, mut session, station) = at_forge(COLLECTOR, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    // An item's path, id and values, in a slot or a record.
+    let item = |value: Option<&Val>| match value {
+        Some(Val::Obj(slot)) => slot.get(0, 0).cloned(),
+        other => other.cloned(),
+    };
+    let item = |value| match item(value) {
+        Some(Val::Prefab {
+            path,
+            id,
+            overrides,
+        }) => (path, id, overrides),
+        other => panic!("not an item: {other:?}"),
+    };
+    let login = own_entity(&tap);
+    let login = EntityView::parse(&login).unwrap();
+    let Some(Val::List(bag)) = login.component(0x196).unwrap().get(0, 0) else {
+        panic!("no bag at the login");
+    };
+    let (_, first, values) = item(bag.get(3));
+    let request = |name: &str, picks: [i64; 2]| NetEvent {
+        name: name.into(),
+        params: vec![
+            NetParam::List(picks.map(NetParam::Int).to_vec()),
+            NetParam::List(vec![NetParam::Int(1); 2]),
+            NetParam::Int64(station),
+        ],
+        constant: Some(266),
+    };
+    let update = |at: usize| {
+        let run = own_updates(&tap, own, 0x214).swap_remove(at);
+        let wires: Vec<u64> = UpdateView::parse(&run).unwrap().wires().collect();
+        assert_eq!(wires, [0x196, 0x120, 0x214]);
+        run
+    };
+
+    let collect = request("Deconstruct", [3, 4]);
+    session.send_net_event(&collect).await.unwrap();
+    wait_for_record(&tap, "the collect", |_| {
+        !own_updates(&tap, own, 0x214).is_empty()
+    })
+    .await;
+    let run = update(0);
+    let log = UpdateView::parse(&run).unwrap();
+    let log = log.component(0x214).unwrap().patch(0, 0).unwrap();
+    let [(0, Change::Replace(Val::Obj(record))), (1, _)] = &log.entries[..] else {
+        panic!("not two records added: {:?}", log.entries);
+    };
+    assert_eq!((log.count, log.removed.len()), (2, 0));
+    let (path, id, kept) = item(record.get(0, 0));
+    assert!(
+        path == HAT && id != first && kept == values,
+        "not the hat as it was"
+    );
+    assert_eq!(record.get(0, 1), Some(&Val::Int(1)));
+    assert!(matches!(record.get(0, 2), Some(Val::Obj(at)) if at.get(0, 0).is_some()));
+    let given = |prefab: &str, count| {
+        let material = Obj::new().with(0, Val::Str(prefab.into()));
+        Val::Obj(material.with(1, Val::Int(count)))
+    };
+    let per_unit = Val::List(vec![given(block, 4), given(FLUX, 60)]);
+    assert_eq!(record.get(0, 3), Some(&per_unit));
+    assert_eq!(record.get(0, 6), Some(&Val::Int(kind)));
+
+    // One flux trashed: the first hat comes back alone.
+    let trash = |slot| NetEvent {
+        name: "TrashItem".into(),
+        params: vec![NetParam::Int(slot), NetParam::Int(1)],
+        constant: Some(ContainerKind::Currency.index()),
+    };
+    session.send_net_event(&trash(1)).await.unwrap();
+    session
+        .send_net_event(&request("BuyBack", [0, 1]))
+        .await
+        .unwrap();
+    let failed = || {
+        let events = support::store::events_of(&tap.messages(Leg::World, Dir::ToClient));
+        let failed = events
+            .into_iter()
+            .filter(|(name, _)| name == "OnBuyBackFailed");
+        failed.map(|(_, params)| params).collect::<Vec<_>>()
+    };
+    wait_for_record(&tap, "the buy back", |_| !failed().is_empty()).await;
+    assert_eq!(failed(), [vec![NetParam::Int(1)]]);
+    let run = update(1);
+    let messages = tap.messages(Leg::World, Dir::ToClient);
+    let sent = |m: &RawMessage| m.field(1)?.value.as_bytes().cloned();
+    let updated = messages
+        .iter()
+        .position(|m| sent(m).is_some_and(|sent| sent == run));
+    let refused = messages.iter().position(|m| {
+        m.type_id == wire::WorldNetEvent::TYPE_ID && server_event(m).1 == "OnBuyBackFailed"
+    });
+    assert!(
+        matches!((updated, refused), (Some(updated), Some(refused)) if updated < refused),
+        "the refusal came first"
+    );
+    let update = UpdateView::parse(&run).unwrap();
+    let bag = update.component(0x196).unwrap().patch(0, 0).unwrap();
+    let [(_, Change::Update(back))] = &bag.entries[..] else {
+        panic!("not one slot filled: {:?}", bag.entries);
+    };
+    let (path, back, kept) = item(Some(back));
+    assert!(path == HAT && ![first, id].contains(&back) && kept == values);
+    let currency = update.component(0x120).unwrap().patch(0, 0).unwrap();
+    let left = |count| Change::Update(Val::Obj(Obj::new().with(1, Val::Int(count))));
+    assert_eq!(currency.entries, [(0, left(4)), (1, left(59))]);
+    let log = update.component(0x214).unwrap().patch(0, 0).unwrap();
+    assert_eq!((log.count, log.entries.len(), log.removed), (1, 0, vec![0]));
+
+    // The failed try kept nothing it took: a Block Element trashed leaves 3.
+    let before = own_updates(&tap, own, 0x120).len();
+    session.send_net_event(&trash(0)).await.unwrap();
+    wait_for_record(&tap, "the trash", |_| {
+        own_updates(&tap, own, 0x120).len() > before
+    })
+    .await;
+    let run = own_updates(&tap, own, 0x120).swap_remove(before);
+    let update = UpdateView::parse(&run).unwrap();
+    let currency = update.component(0x120).unwrap().patch(0, 0).unwrap();
+    assert_eq!(currency.entries, [(0, left(3))]);
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    let session = login_with(tap.as_addr(), client_config(COLLECTOR)).await;
+    let login = own_entity(&tap);
+    let login = EntityView::parse(&login).unwrap();
+    let records = login.component(0x214).unwrap().get(0, 0);
+    let Some(Val::Map(records)) = records else {
+        panic!("no records at the login: {records:?}");
+    };
+    let [(1, Val::Obj(record))] = &records[..] else {
+        panic!("not the second hat's record alone: {records:?}");
+    };
+    let whole = (record.get(0, 4), record.get(0, 5));
+    assert_eq!(
+        whole,
+        (Some(&Val::List(Vec::new())), Some(&Val::Bool(false)))
+    );
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
 /// A style over the hat.
 const CROWN: &str = "zq_crown.blueprint";
 
@@ -1658,6 +2150,609 @@ async fn two_players_see_each_others_hat_its_style_and_its_removal() {
     }
     drop(a);
     drop(b);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// A gem's 0x2D2 field 5 entry: its `StatRollInfo` fields 0, 2, 8 and 9, its list, its field 5,
+/// and the amount of 0x82's modifier at its place; a stat with no roll has no fields 8, 9 and 5,
+/// here 0.
+type SentRoll = (i64, f32, f32, f32, Vec<f32>, i64, f32);
+
+/// Each roll of the gem in the bag slot `slot`.
+fn gem_rolls(slot: &Val) -> Vec<SentRoll> {
+    let Val::Obj(slot) = slot else {
+        panic!("not a slot");
+    };
+    let Some(Val::Prefab { overrides, .. }) = slot.get(0, 0) else {
+        panic!("not a prefab pointer");
+    };
+    sent_rolls(overrides)
+}
+
+/// Each roll a gem's components `sent` carry.
+fn sent_rolls(sent: &[(u64, Vec<u8>)]) -> Vec<SentRoll> {
+    let float = |value: Option<&Val>| match value {
+        Some(Val::F32(value)) => *value,
+        other => panic!("not a float: {other:?}"),
+    };
+    let objects = |list: Option<&Val>| match list {
+        Some(Val::List(list)) => list.clone(),
+        other => panic!("not a list: {other:?}"),
+    };
+    let int = |value: Option<&Val>| match value {
+        Some(Val::Int(value)) => *value,
+        other => panic!("not an int: {other:?}"),
+    };
+    let delta = |wire| {
+        let (_, body) = sent.iter().find(|(at, _)| *at == wire).unwrap();
+        trove_entity::ComponentView::parse_delta(wire, body).unwrap()
+    };
+    let Some(Val::Obj(rolls)) = delta(0x2d2).field(5) else {
+        panic!("no rolls");
+    };
+    let amounts = objects(delta(0x82).field(1).as_ref());
+    let entries = objects(rolls.get(0, 0));
+    let fields = |(entry, amount): (&Val, &Val)| {
+        let (Val::Obj(entry), Val::Obj(amount)) = (entry, amount) else {
+            panic!("not an entry");
+        };
+        let Some(Val::Obj(info)) = entry.get(0, 0) else {
+            panic!("no StatRollInfo");
+        };
+        let ups = objects(entry.get(0, 1))
+            .iter()
+            .map(|up| float(Some(up)))
+            .collect();
+        let [low, high] = [8, 9].map(|field| info.get(0, field).map_or(0.0, |v| float(Some(v))));
+        let (stat, value) = (int(info.get(0, 0)), float(info.get(0, 2)));
+        let fractions = entry.get(0, 5).map_or(0, |v| int(Some(v)));
+        let amount = float(amount.get(0, 2));
+        (stat, value, low, high, ups, fractions, amount)
+    };
+    entries.iter().zip(&amounts).map(fields).collect()
+}
+
+/// Gear upgrade step F10: gems log in in the official form, on a made-up tier 8 of six levels
+/// whose level 1 gives a stat and its list a second, level 5 a third and every other level a step
+/// to each. A gem made at level 6 has, in each 0x2D2 field 5 entry, its fraction and then a −1 for
+/// each step after the stat came (levels 2 to 4 and 6 for the first two, 6 for the third),
+/// fields 8 and 9 its range plus those steps, field 5 its one fraction, and 0x82 its value. A gem
+/// stored before keeps its amounts: critical hit 2.25 with two steps gets the fraction 0.25,
+/// critical damage 26, above its 10 to 20, the fraction 1 and three steps, and physical damage
+/// 10,000,000, past what the tier's four steps reach, no roll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gems_log_in_with_their_rolls_in_the_official_form_and_stored_ones_keep_their_amounts() {
+    use trove_content::tables::{GemLevel, GemStatRange, GemTier, GemTiers, WeightedStat};
+    use trove_world::gems::{GemSpec, make};
+    use trove_world::inventory::ItemData;
+
+    let ranges = [
+        (0, 100.0, 200.0, 20.0),
+        (7, 1.0, 2.0, 0.5),
+        (22, 10.0, 20.0, 2.0),
+    ];
+    let level = |at| {
+        let rewards = vec![if at == 1 || at == 5 { 2 } else { 3 }];
+        let random = vec![(1.0, vec![2]); usize::from(at == 1)];
+        (
+            at,
+            GemLevel {
+                rewards,
+                random,
+                ..GemLevel::default()
+            },
+        )
+    };
+    let tier = GemTier {
+        highest_level: 6,
+        stat_count: 3,
+        ranges: ranges
+            .map(|(stat, low, high, step)| GemStatRange {
+                stat,
+                op: 1,
+                low,
+                high,
+                step,
+            })
+            .to_vec(),
+        levels: (1..=6).map(level).collect(),
+        ..GemTier::default()
+    };
+    let mut content = Arc::unwrap_or_clone(content());
+    let mut def = content.items.get(GEM).unwrap().clone();
+    let weighted = |(stat, ..): (i64, f32, f32, f32)| WeightedStat {
+        stat,
+        op: 1,
+        weight: 1.0,
+    };
+    def.gem.as_mut().unwrap().pool = ranges.map(weighted).to_vec();
+    let spec = GemSpec {
+        level: Some(6),
+        ..GemSpec::default()
+    };
+    let made = ItemData::Gem(make(&def, 8, Some(&tier), &spec, 7).unwrap());
+    content.gem_tiers = GemTiers {
+        tiers: BTreeMap::from([(8, tier)]),
+    };
+    let modifier = |stat, amount| json!({"stat": stat, "op": 1, "amount": amount, "label": "", "flags": 3, "depth_factor": 0.0, "depth_mode": 0, "added": 0.0});
+    let stored = json!({"gem": {"tier": 8, "level": 3, "steps": [2, 0],
+        "stats": [modifier(7, 2.25), modifier(22, 26.0), modifier(0, 1.0e7)]}});
+    let bag = |slot, data| row(ContainerKind::Adventure, slot, GEM, 1, Some(data));
+    let rows = vec![bag(0, serde_json::to_value(made).unwrap()), bag(1, stored)];
+    let (mut harness, tap, session, _) = at_forge(900_000_000_000_781, content, rows, None).await;
+    let entity = own_entity(&tap);
+    let view = EntityView::parse(&entity).unwrap();
+    let Some(Val::List(bag)) = view.component(0x196).unwrap().get(0, 0) else {
+        panic!("no bag");
+    };
+    let made = gem_rolls(&bag[0]);
+    assert_eq!(made.len(), 3);
+    for (at, (stat, value, low, high, ups, fractions, amount)) in made.into_iter().enumerate() {
+        let steps = if at < 2 { 4 } else { 1 };
+        let (_, tier_low, tier_high, step) = ranges.into_iter().find(|r| r.0 == stat).unwrap();
+        assert!((0.0..1.0).contains(&ups[0]), "{ups:?}");
+        assert_eq!(ups[1..], vec![-1.0; steps]);
+        #[allow(clippy::cast_precision_loss)]
+        let stepped = steps as f32 * step;
+        assert_eq!((low, high), (tier_low + stepped, tier_high + stepped));
+        assert_eq!(fractions, 1);
+        assert_eq!((value, amount), (low + ups[0] * (high - low), value));
+    }
+    assert_eq!(
+        gem_rolls(&bag[1]),
+        [
+            (7, 2.25, 2.0, 3.0, vec![0.25, -1.0, -1.0], 1, 2.25),
+            (22, 26.0, 16.0, 26.0, vec![1.0, -1.0, -1.0, -1.0], 1, 26.0),
+            (0, 1.0e7, 0.0, 0.0, Vec::new(), 0, 1.0e7),
+        ]
+    );
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// Gear upgrade step F11, S1's shape at a Gem Forge: on the active class's socketed gem, after a
+/// request naming no focus, which sends nothing, `UpgradeItem (class × 0x10000, 364, 9, forge,
+/// "item/gem/booster/augment2", 0)` answers `OnUpgradeFinished (int 2)` on the gem inventory, then
+/// one update: Glim −75 and the focus −1, the class's gem entry patched with roll 0's fraction and
+/// value up 5 % of its range and roll 1 as it was, and the gems' stats.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_gem_forge_raises_a_socketed_gem_s_stat_for_a_focus_and_answers_its_result_first() {
+    use trove_content::tables::{Booster, GemStatRange, GemTier, GemTiers};
+    const FOCUS: &str = "item/gem/booster/augment2";
+
+    let glim = Material {
+        prefab: GLIM.into(),
+        count: 75,
+    };
+    let offered = [(upgrade_type::ADD_GEM_STAT_BONUS, vec![glim])];
+    let content = forge_content(upgrade_station::GEM_FORGE, &offered, BTreeMap::new());
+    let mut items = content.items.items.clone();
+    items.push(ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        booster: Some(Booster {
+            augment: 0.05,
+            ..Booster::default()
+        }),
+        ..ItemDef::new(FOCUS)
+    });
+    let range = |stat, low, high, step| GemStatRange {
+        stat,
+        op: 1,
+        low,
+        high,
+        step,
+    };
+    let tier = GemTier {
+        highest_level: 5,
+        stat_count: 3,
+        ranges: vec![range(0, 100.0, 200.0, 20.0), range(7, 1.0, 2.0, 0.5)],
+        ..GemTier::default()
+    };
+    let content = content
+        .with_items(ItemCatalog::from_items(items))
+        .with_gem_tiers(GemTiers {
+            tiers: BTreeMap::from([(8, tier)]),
+        });
+    // In each class's first gem slot a gem of two rolls, each a fraction of 0.5 and a step: 170
+    // of 120 to 220, and 2 of 1.5 to 2.5. In the currency bag 100 Glim and 2 foci.
+    let modifier = |stat, amount| json!({"stat": stat, "op": 1, "amount": amount, "label": "", "flags": 3, "depth_factor": 0.0, "depth_mode": 0, "added": 0.0});
+    let roll = |stat, low, high| json!({"stat": stat, "op": 1, "ups": [0.5, -1.0], "low": low, "high": high});
+    let gem = json!({"gem": {"tier": 8, "level": 2,
+        "stats": [modifier(0, 170.0), modifier(7, 2.0)],
+        "rolls": [roll(0, 120.0, 220.0), roll(7, 1.5, 2.5)]}});
+    let socketed = |class: i64| {
+        let slot = u32::try_from(class << 16).unwrap();
+        row(ContainerKind::Gems, slot, GEM, 1, Some(gem.clone()))
+    };
+    let mut rows: Vec<ItemRow> = CLASS_NUMBERS.iter().map(|(n, _)| socketed(*n)).collect();
+    rows.push(row(ContainerKind::Currency, 0, GLIM, 100, None));
+    rows.push(row(ContainerKind::Currency, 1, FOCUS, 2, None));
+    let (mut harness, tap, mut session, forge) =
+        at_forge(900_000_000_000_782, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    let entity = own_entity(&tap);
+    let view = EntityView::parse(&entity).unwrap();
+    let Some(Val::Int(class)) = view.component(0x14).unwrap().get(0, 2) else {
+        panic!("no active class");
+    };
+    let improve = |booster: &str| {
+        let mut event = upgrade_item(class << 16, upgrade_type::ADD_GEM_STAT_BONUS, forge);
+        event.params[1] = NetParam::Int(i64::from(ContainerKind::Gems.index()));
+        event.params[4] = NetParam::Text(booster.as_bytes().to_vec().into());
+        event.params[5] = NetParam::Int(0);
+        event
+    };
+    session
+        .send_net_event(&improve("item/gem/booster/chaosspark"))
+        .await
+        .unwrap();
+    let asked = std::time::Instant::now();
+    session.send_net_event(&improve(FOCUS)).await.unwrap();
+    wait_for_record(&tap, "the upgrade's update", |_| {
+        !own_updates(&tap, own, 0x2d8).is_empty()
+    })
+    .await;
+    assert!(asked.elapsed() >= troved::world::EQUIP_ANSWER_DELAY);
+
+    // The result on the gem inventory, once, before the one update.
+    let messages = tap.messages(Leg::World, Dir::ToClient);
+    let runs = own_updates(&tap, own, 0x2d8);
+    assert_eq!(runs.len(), 1, "the refused request was answered");
+    let sent = |at: &usize| messages[*at].type_id == wire::WorldNetEvent::TYPE_ID;
+    let finished: Vec<usize> = (0..messages.len())
+        .filter(|at| sent(at) && server_event(&messages[*at]).1 == "ReceiveItemRPC")
+        .collect();
+    let [at] = finished[..] else {
+        panic!("not one result: {finished:?}");
+    };
+    let event = wire::WorldNetEvent::from_raw(&messages[at]).unwrap();
+    assert_eq!(event.event_constant, Some(ContainerKind::Gems.index()));
+    let mut result = troved::world::net_event::encode_params(&[NetParam::Int(2)]);
+    result.push(0);
+    let named = NetParam::text("OnUpgradeFinished");
+    let answer = [named, NetParam::Int(361), NetParam::text(result)];
+    assert_eq!(server_event(&messages[at]).2[1..], answer);
+    let run = |message: &RawMessage| message.field(1)?.value.as_bytes().cloned();
+    let updated = messages
+        .iter()
+        .position(|message| run(message).is_some_and(|run| run == runs[0]));
+    assert!(
+        updated.is_some_and(|updated| at < updated),
+        "the result came after"
+    );
+
+    // The cost, the gem in place and the gems' stats.
+    let update = UpdateView::parse(&runs[0]).unwrap();
+    let wires: Vec<u64> = update.components().iter().map(|c| c.wire()).collect();
+    assert_eq!(wires, [0x120, 0x2d8, 0x0e]);
+    let currency = update.component(0x120).unwrap().patch(0, 0).unwrap();
+    assert_eq!(currency.entries, [(0, left(25)), (1, left(1))]);
+    let changes = patched_gem(&update, class);
+    let raised = 0.5_f32 + 0.05;
+    let value = 120.0 + raised * 100.0;
+    assert_eq!(
+        sent_rolls(&changes),
+        [
+            (0, value, 120.0, 220.0, vec![raised, -1.0], 1, value),
+            (7, 2.0, 1.5, 2.5, vec![0.5, -1.0], 1, 2.0),
+        ]
+    );
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// A slot's count left, as a container's delta carries it.
+fn left(count: i64) -> Change {
+    Change::Update(Val::Obj(trove_entity::Obj::new().with(1, Val::Int(count))))
+}
+
+/// The components of the gem `update` patches in place, alone in the first gem slot of `class`.
+fn patched_gem(update: &UpdateView, class: i64) -> Vec<(u64, Vec<u8>)> {
+    use trove_content::binfab::{DeltaEntry, Pointer, Value};
+
+    let gems = update.component(0x2d8).unwrap();
+    let Some(Value::MapDelta { entries, .. }) = gems.sections()[0].get(0) else {
+        panic!("not a map delta of the classes");
+    };
+    let [(entry, DeltaEntry::Update(Value::Object(entry_body)))] = &entries[..] else {
+        panic!("not one class patched: {entries:?}");
+    };
+    assert_eq!(*entry, u64::try_from(class).unwrap());
+    let Some(Value::VectorDelta { entries, .. }) = entry_body.get(0) else {
+        panic!("not the class's slots in part");
+    };
+    let [(0, Value::Object(slot))] = &entries[..] else {
+        panic!("not the first slot alone: {entries:?}");
+    };
+    let Some(Value::Pointer(Pointer::Other(payload))) = slot.get(0) else {
+        panic!("not a pointer: {slot:?}");
+    };
+    let changes = payload.strip_prefix(&[1, 0]).expect("changed in place");
+    let changes = UpdateView::parse(changes).unwrap();
+    let changes = changes.components().iter();
+    changes.map(|c| (c.wire(), c.body().to_vec())).collect()
+}
+
+/// Gear upgrade step F12, S1's level-up in the Gems tab: the active class's socketed gem at level
+/// 5 of 7, whose level 6 costs flux 19 and yellow dust 10 and is sure (made up) and gives each
+/// roll a step. A request naming a booster the player lacks sends nothing. `UpgradeItem (class ×
+/// 0x10000, 364, 7, 0, "", −1)` answers `OnUpgradeFinished (int 2)`, then one update: the flux and
+/// the dust taken, the gem patched in place at level 6 with a −1 on each roll, and the gems'
+/// stats. The next try, at a level that (made up) never succeeds, still takes its cost, answers
+/// `(int 3)` and leaves the gem at level 6 with 25 karma in its 0x2A4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gem_level_up_takes_its_dust_and_steps_each_roll_and_a_failure_fills_the_karma() {
+    use trove_content::tables::{GemDusts, GemInsurance, GemLevel, GemStatRange, GemTier};
+    const DUST: &str = LOOT[1];
+
+    let range = |stat, low, high, step| GemStatRange {
+        stat,
+        op: 1,
+        low,
+        high,
+        step,
+    };
+    let level = |chance| GemLevel {
+        rewards: vec![3],
+        materials: vec![Material {
+            prefab: FLUX.into(),
+            count: 19,
+        }],
+        chance,
+        dust: 10,
+        ..GemLevel::default()
+    };
+    let tier = GemTier {
+        highest_level: 7,
+        stat_count: 3,
+        ranges: vec![
+            range(0, 100.0, 200.0, 20.0),
+            range(22, 10.0, 20.0, 2.0),
+            range(7, 1.0, 2.0, 0.5),
+        ],
+        levels: BTreeMap::from([(6, level(1.0)), (7, level(0.0))]),
+        ..GemTier::default()
+    };
+    let mut content = Arc::unwrap_or_clone(content());
+    content.gem_tiers.tiers.insert(8, tier);
+    let mut dusts = vec![(String::new(), String::new()); 6];
+    dusts[3].0 = DUST.into();
+    content.gem_dusts = GemDusts { fields: dusts };
+    let horseshoe = "item/gem/booster/zq_horseshoe";
+    content.gem_insurance = GemInsurance {
+        entries: vec![(horseshoe.into(), upgrade_type::ADD_GEM_QUALITY)],
+    };
+    // S1's gem: physical and critical damage with three steps, critical hit with none, each at a
+    // fraction of 0.5. In the currency bag the flux and the dust of two tries.
+    let modifier = |stat, amount| json!({"stat": stat, "op": 1, "amount": amount, "label": "", "flags": 3, "depth_factor": 0.0, "depth_mode": 0, "added": 0.0});
+    let roll =
+        |stat, ups, low, high| json!({"stat": stat, "op": 1, "ups": ups, "low": low, "high": high});
+    let stepped = json!([0.5, -1.0, -1.0, -1.0]);
+    let gem = json!({"gem": {"tier": 8, "level": 5,
+        "stats": [modifier(0, 210.0), modifier(22, 21.0), modifier(7, 1.5)],
+        "rolls": [roll(0, &stepped, 160.0, 260.0), roll(22, &stepped, 16.0, 26.0),
+            roll(7, &json!([0.5]), 1.0, 2.0)]}});
+    let socketed = |class: i64| {
+        let slot = u32::try_from(class << 16).unwrap();
+        row(ContainerKind::Gems, slot, GEM, 1, Some(gem.clone()))
+    };
+    let mut rows: Vec<ItemRow> = CLASS_NUMBERS.iter().map(|(n, _)| socketed(*n)).collect();
+    rows.push(row(ContainerKind::Currency, 0, FLUX, 38, None));
+    rows.push(row(ContainerKind::Currency, 1, DUST, 20, None));
+    let (mut harness, tap, mut session, _) =
+        at_forge(900_000_000_000_783, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    let entity = own_entity(&tap);
+    let view = EntityView::parse(&entity).unwrap();
+    let Some(Val::Int(class)) = view.component(0x14).unwrap().get(0, 2) else {
+        panic!("no active class");
+    };
+    let level_up = |booster: &str| {
+        let mut event = upgrade_item(class << 16, upgrade_type::ADD_GEM_QUALITY, 0);
+        event.params[1] = NetParam::Int(i64::from(ContainerKind::Gems.index()));
+        event.params[4] = NetParam::Text(booster.as_bytes().to_vec().into());
+        event
+    };
+    session.send_net_event(&level_up(horseshoe)).await.unwrap();
+    let mut results = Vec::new();
+    for tries in 1..=2 {
+        session.send_net_event(&level_up("")).await.unwrap();
+        wait_for_record(&tap, "the try's update", |_| {
+            own_updates(&tap, own, 0x2d8).len() == tries
+        })
+        .await;
+        let messages = tap.messages(Leg::World, Dir::ToClient);
+        let sent = messages
+            .iter()
+            .filter(|m| m.type_id == wire::WorldNetEvent::TYPE_ID);
+        let finished = sent.filter(|m| server_event(m).1 == "ReceiveItemRPC");
+        results.extend(
+            finished
+                .skip(results.len())
+                .map(|m| server_event(m).2[3].clone()),
+        );
+    }
+    let result = |result| {
+        let mut params = troved::world::net_event::encode_params(&[NetParam::Int(result)]);
+        params.push(0);
+        NetParam::text(params)
+    };
+    assert_eq!(
+        results,
+        [result(2), result(3)],
+        "the refused request was answered"
+    );
+
+    // The success: the cost, the gem a level up with a step on each roll, and the gems' stats.
+    let runs = own_updates(&tap, own, 0x2d8);
+    let update = UpdateView::parse(&runs[0]).unwrap();
+    let wires: Vec<u64> = update.components().iter().map(|c| c.wire()).collect();
+    assert_eq!(wires, [0x120, 0x2d8, 0x0e]);
+    let currency = update.component(0x120).unwrap().patch(0, 0).unwrap();
+    assert_eq!(currency.entries, [(0, left(19)), (1, left(10))]);
+    let changes = patched_gem(&update, class);
+    let field = |changes: &[(u64, Vec<u8>)], wire, field| {
+        let (_, body) = changes.iter().find(|(at, _)| *at == wire).unwrap();
+        trove_entity::ComponentView::parse_delta(wire, body)
+            .unwrap()
+            .field(field)
+    };
+    assert_eq!(field(&changes, 0x2d2, 4), Some(Val::Int(6)));
+    let four = vec![0.5, -1.0, -1.0, -1.0, -1.0];
+    assert_eq!(
+        sent_rolls(&changes),
+        [
+            (0, 230.0, 180.0, 280.0, four.clone(), 1, 230.0),
+            (22, 23.0, 18.0, 28.0, four, 1, 23.0),
+            (7, 2.0, 1.5, 2.5, vec![0.5, -1.0], 1, 2.0),
+        ]
+    );
+    assert!(changes.iter().all(|(wire, _)| *wire != 0x2a4));
+
+    // The failure: the cost again, and the gem at level 6 with its karma.
+    let update = UpdateView::parse(&runs[1]).unwrap();
+    let currency = update.component(0x120).unwrap().patch(0, 0).unwrap();
+    let emptied: Vec<u64> = currency.entries.iter().map(|(at, _)| *at).collect();
+    assert_eq!(emptied, [0, 1]);
+    let changes = patched_gem(&update, class);
+    assert_eq!(field(&changes, 0x2d2, 4), Some(Val::Int(6)));
+    let karma = trove_entity::Obj::new()
+        .with(0, Val::Str("success".into()))
+        .with(1, Val::Int(25));
+    let karma = Some(Val::List(vec![Val::Obj(karma)]));
+    assert_eq!(field(&changes, 0x2a4, 0), karma);
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// Gear upgrade step F13, a tier-up in the Gems tab: the active class's socketed gem at the top
+/// level, 5, of a made-up tier 8 whose record lets it go up as a Crystal1 gem for a converter. A
+/// request naming another converter the tab offers sends nothing. `UpgradeItem (class × 0x10000,
+/// 364, 13, 0, converter, −1)` answers `OnUpgradeFinished (int 2)`, then one update: one converter
+/// taken, the gem patched in place at tier 9 and level 5 with 0x62 field 9 22, each roll's list
+/// kept over tier 9's ranges, and the gems' stats.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gem_at_its_top_level_goes_up_a_tier_for_its_converter_and_keeps_its_rolls() {
+    use trove_content::tables::{GemInsurance, GemStatRange, GemTier};
+    // Two of the catalog's materials stand in for two converters the tab offers.
+    const CONVERTER: &str = TENTACLE;
+    const OTHER: &str = PEARL;
+
+    let range = |stat, low, high, step| GemStatRange {
+        stat,
+        op: 1,
+        low,
+        high,
+        step,
+    };
+    let from = GemTier {
+        highest_level: 5,
+        stat_count: 3,
+        ranges: vec![range(0, 100.0, 200.0, 20.0), range(7, 1.0, 2.0, 0.5)],
+        tier_up: (2, item_rarity::CRYSTAL1),
+        converter: vec![Material {
+            prefab: CONVERTER.into(),
+            count: 1,
+        }],
+        ..GemTier::default()
+    };
+    let to = GemTier {
+        highest_level: 7,
+        stat_count: 3,
+        ranges: vec![range(0, 200.0, 300.0, 40.0), range(7, 2.0, 3.0, 1.0)],
+        ..GemTier::default()
+    };
+    let mut content = Arc::unwrap_or_clone(content());
+    content.gem_tiers.tiers.extend([(8, from), (9, to)]);
+    let upgrade = upgrade_type::UPGRADE_GEM_TIER;
+    content.gem_insurance = GemInsurance {
+        entries: vec![(CONVERTER.into(), upgrade), (OTHER.into(), upgrade)],
+    };
+    // A gem of two rolls: physical damage at a fraction of 0.5 and two steps, 190 of 140 to 240,
+    // and critical hit at 0.5 and a step, 2 of 1.5 to 2.5. In the currency bag both converters.
+    let modifier = |stat, amount| json!({"stat": stat, "op": 1, "amount": amount, "label": "", "flags": 3, "depth_factor": 0.0, "depth_mode": 0, "added": 0.0});
+    let roll =
+        |stat, ups, low, high| json!({"stat": stat, "op": 1, "ups": ups, "low": low, "high": high});
+    let gem = json!({"gem": {"tier": 8, "level": 5,
+        "stats": [modifier(0, 190.0), modifier(7, 2.0)],
+        "rolls": [roll(0, json!([0.5, -1.0, -1.0]), 140.0, 240.0),
+            roll(7, json!([0.5, -1.0]), 1.5, 2.5)]}});
+    let socketed = |class: i64| {
+        let slot = u32::try_from(class << 16).unwrap();
+        row(ContainerKind::Gems, slot, GEM, 1, Some(gem.clone()))
+    };
+    let mut rows: Vec<ItemRow> = CLASS_NUMBERS.iter().map(|(n, _)| socketed(*n)).collect();
+    rows.push(row(ContainerKind::Currency, 0, CONVERTER, 2, None));
+    rows.push(row(ContainerKind::Currency, 1, OTHER, 1, None));
+    let (mut harness, tap, mut session, _) =
+        at_forge(900_000_000_000_784, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    let entity = own_entity(&tap);
+    let view = EntityView::parse(&entity).unwrap();
+    let Some(Val::Int(class)) = view.component(0x14).unwrap().get(0, 2) else {
+        panic!("no active class");
+    };
+    let tier_up = |booster: &str| {
+        let mut event = upgrade_item(class << 16, upgrade, 0);
+        event.params[1] = NetParam::Int(i64::from(ContainerKind::Gems.index()));
+        event.params[4] = NetParam::Text(booster.as_bytes().to_vec().into());
+        event
+    };
+    session.send_net_event(&tier_up(OTHER)).await.unwrap();
+    tokio::time::sleep(5 * troved::world::EQUIP_ANSWER_DELAY).await;
+    let answered = tap.messages(Leg::World, Dir::ToClient).iter().any(|m| {
+        m.type_id == wire::WorldNetEvent::TYPE_ID && server_event(m).1 == "ReceiveItemRPC"
+    });
+    assert!(
+        !answered && own_updates(&tap, own, 0x2d8).is_empty(),
+        "the other was answered"
+    );
+    session.send_net_event(&tier_up(CONVERTER)).await.unwrap();
+    wait_for_record(&tap, "the tier-up's update", |_| {
+        !own_updates(&tap, own, 0x2d8).is_empty()
+    })
+    .await;
+    let messages = tap.messages(Leg::World, Dir::ToClient);
+    let sent = messages
+        .iter()
+        .filter(|m| m.type_id == wire::WorldNetEvent::TYPE_ID);
+    let finished = sent.filter(|m| server_event(m).1 == "ReceiveItemRPC");
+    let results: Vec<NetParam> = finished.map(|m| server_event(m).2[3].clone()).collect();
+    let mut result = troved::world::net_event::encode_params(&[NetParam::Int(2)]);
+    result.push(0);
+    assert_eq!(results, [NetParam::text(result)], "the other was answered");
+
+    // One converter, the gem a tier up of Crystal1 at the same level, its lists kept.
+    let runs = own_updates(&tap, own, 0x2d8);
+    assert_eq!(runs.len(), 1, "the other was answered");
+    let update = UpdateView::parse(&runs[0]).unwrap();
+    let wires: Vec<u64> = update.components().iter().map(|c| c.wire()).collect();
+    assert_eq!(wires, [0x120, 0x2d8, 0x0e]);
+    let currency = update.component(0x120).unwrap().patch(0, 0).unwrap();
+    assert_eq!(currency.entries, [(0, left(1))]);
+    let changes = patched_gem(&update, class);
+    let field = |wire, field| {
+        let (_, body) = changes.iter().find(|(at, _)| *at == wire).unwrap();
+        trove_entity::ComponentView::parse_delta(wire, body)
+            .unwrap()
+            .field(field)
+    };
+    assert_eq!(field(0x2d2, 0), Some(Val::Int(9)));
+    assert_eq!(field(0x2d2, 4), Some(Val::Int(5)));
+    assert_eq!(field(0x62, 9), Some(Val::Int(item_rarity::CRYSTAL1)));
+    assert_eq!(
+        sent_rolls(&changes),
+        [
+            (0, 330.0, 280.0, 380.0, vec![0.5, -1.0, -1.0], 1, 330.0),
+            (7, 3.5, 3.0, 4.0, vec![0.5, -1.0], 1, 3.5),
+        ]
+    );
+    drop(session);
     harness.wait_for_sessions(0).await;
     harness.stop().await;
 }

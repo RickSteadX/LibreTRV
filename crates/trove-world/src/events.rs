@@ -77,6 +77,8 @@
 //! | an effect's end: its expiry or its holder's death at the tick, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
 //! | a player who comes later ([`crate::effects`], the join and [`crate::Registry::show_mobs`]) | per effect a player present holds, [`WorldEvent::EffectAdded`] then its mods' [`WorldEvent::EffectStatsChanged`], after the players present and the cornerstones; per live mob, after its activation, [`WorldEvent::EffectAdded`] per effect, then one [`WorldEvent::MobSheetChanged`] with every effect entry | that player |
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
+//! | a hit a damage modifier that shows scaled ([`crate::effects`]) | [`WorldEvent::DamageModified`], before the hit's events | every player present |
+//! | a mob's leap ([`crate::mobs`]): its begin; its jump | [`WorldEvent::MobLeapAim`]; [`WorldEvent::MobLeapt`], then its [`WorldEvent::MobMoved`] | every player present |
 //! | a stun's start and end on a mob ([`crate::effects`]); a later arrival's show of a stunned mob | [`WorldEvent::MobAiFlags`], beside the stun's [`WorldEvent::EffectAdded`] and [`WorldEvent::MobSheetChanged`] | every player present; the arrival |
 //! | an effect hit's landing ([`crate::effects`]): at the tick, after the effects' ends, a damage over time's ticks and end hits; at an apply, the start hits of the damage over time it adds; at the first of the two, a class switch's end hits; at both, the start hits of the effects their f16 adds | [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] in the effect form, or [`WorldEvent::NothingDealt`]; [`WorldEvent::ExperienceGained`] for a kill; the effects their f16 applies; at the tick the births of the spawns their f16 asks for come after the mobs' events ([`WorldEvent::AbilityEntitySpawned`], the row "the tick: ability entities"), at an apply as its caller makes them (the rows below) | as for a strike |
 //! | a shot fired ([`crate::ability_entities`]): a player's, each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]); a mob's, at the tick (above) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits, block contacts and a fall below y −10, below) | every player present (a player's shot: the owner included) |
@@ -86,6 +88,8 @@
 //! | the tick, after the chests' loot: each player's crafting histories whose timepoint passed ([`crate::crafting`]) | [`WorldEvent::CraftingReset`] | that player |
 //! | the tick, after the resets: each player's craft ([`crate::Registry::begin_craft`]); its interrupt ([`crate::Registry::interrupt_craft`]) | [`WorldEvent::CraftStarted`] at the first tick after its request, then [`WorldEvent::Crafted`] at each tick that made items and at its end, with the slots they changed and what the host grants; at an interrupt the items due, then the end | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
 //! | a forge window's preview ([`crate::Registry::preview_upgrade`]), and an upgrade of the item it shows ([`crate::Registry::upgrade_item`]) | [`WorldEvent::UpgradePreviewed`], after the upgrade's | that player |
+//! | a gem's upgrade ([`crate::Registry::upgrade_item`]) | [`WorldEvent::UpgradeFinished`], before the upgrade's | that player |
+//! | a Loot Collector's collect ([`crate::Registry::deconstruct`]) or Buy Back ([`crate::Registry::buy_back`]) | [`WorldEvent::Deconstructed`] with every slot it changed and the records it added or dropped, then [`WorldEvent::DeconstructFailed`] when an item failed, or [`WorldEvent::BuyBackFailed`] when a record failed | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
 //! | a heal that restores health, a 0x1D6's add or a projectile's friendly hit ([`crate::effects`], [`crate::ability_entities`]), its effects first; on a player its energy | [`WorldEvent::Healed`], then [`WorldEvent::Scaled`] when a 0x2BC its target holds moved far enough; [`WorldEvent::EnergySet`] | every player present; the player alone |
 //! | a minion's birth, a spawn of a creature prefab ([`crate::ability_entities`]); its first tick | [`WorldEvent::MinionSpawned`], then [`WorldEvent::AbilityEntityGone`] per minion its 0x162 took away, then what its birth's effects and spawns tell; [`WorldEvent::MinionActivated`] or a walker's [`WorldEvent::WalkerActivated`] | every player present; the players told of its birth who are still present |
 //! | a minion's tick: a text key of the state a 0x2BA plays on it ([`crate::ability_entities`]) | what the key's effect's apply tells (the rows on effects) | as there |
@@ -537,6 +541,28 @@ pub enum WorldEvent {
         /// ([`crate::mobs::sheet`]): the map's count, as it stood when the change was told.
         size: usize,
     },
+    /// A mob's leap (0x78) began: its ability's copy on every client faces `target` and leaves
+    /// from `start` (`SetPositionTarget`; ours, Shadow Titans step DN5).
+    MobLeapAim {
+        /// The mob.
+        mob: EntityId,
+        /// Its leap's ability item.
+        item: EntityId,
+        /// Where it leaps to.
+        target: [f32; 3],
+        /// Where it leaps from.
+        start: [f32; 3],
+    },
+    /// A mob's leap jumped at `velocity` (`SetLeapVelocity`, FACT `FUN_14075c980`; Shadow Titans
+    /// step DN5).
+    MobLeapt {
+        /// The mob.
+        mob: EntityId,
+        /// Its leap's ability item.
+        item: EntityId,
+        /// Its velocity, in blocks per second.
+        velocity: [f32; 3],
+    },
     /// The mob turned where it stands.
     MobTurned {
         /// The mob.
@@ -806,6 +832,39 @@ pub enum WorldEvent {
         /// What changed.
         update: InventoryUpdate,
     },
+    /// A player's Loot Collector collected or bought back items ([`crate::deconstruct`]): its
+    /// slots as [`WorldEvent::InventoryChanged`] has them, then its records added (`Some`) or
+    /// dropped (`None`) by key, and how many it holds after them.
+    Deconstructed {
+        /// The player entity.
+        player: EntityId,
+        /// What changed.
+        update: InventoryUpdate,
+        /// The records that changed.
+        log: Vec<crate::deconstruct::RecordChange>,
+        /// The records held after them.
+        held: usize,
+    },
+    /// Records of a player's `BuyBack` were not bought back ([`crate::deconstruct`]): how many
+    /// were (FACT, `FUN_1402494b0`).
+    BuyBackFailed {
+        /// The player entity.
+        player: EntityId,
+        /// The records bought back.
+        bought: i64,
+    },
+    /// Items of a player's `Deconstruct` were not collected ([`crate::deconstruct`]): how many
+    /// were, and the flags the client picks its text by (FACT, `FUN_1402495c0`).
+    DeconstructFailed {
+        /// The player entity.
+        player: EntityId,
+        /// The items collected.
+        collected: i64,
+        /// Whether one failed for a reason the window has no text for.
+        unknown: bool,
+        /// Whether one failed for want of room.
+        full: bool,
+    },
     /// Loot fell as a cube that collects itself ([`crate::loot::LootCube`]): it appears holding its
     /// item and flies to its owner at once.
     LootCollected(crate::loot::LootCube),
@@ -892,6 +951,19 @@ pub enum WorldEvent {
         bindings: Vec<(i64, i64)>,
         /// What the change made of its stats.
         stats: StatChange,
+    },
+    /// A player's gem was upgraded ([`crate::forge`]): the registry index of the container holding
+    /// it, the gem and the result, a `gem_upgrade_result`, which the gem windows show (FACT,
+    /// `FUN_140683110`).
+    UpgradeFinished {
+        /// The player entity.
+        player: EntityId,
+        /// The registry index of the gem's container.
+        container: u32,
+        /// The gem.
+        item: EntityId,
+        /// What came of it.
+        result: i64,
     },
     /// What a player's forge window would show of an upgrade ([`crate::forge`]): the item as the
     /// upgrade would make it, under an id of its own, and the id of the item it is made from;
@@ -1081,6 +1153,13 @@ pub enum WorldEvent {
         attacker: EntityId,
         /// The mob or player entity it hit.
         target: EntityId,
+    },
+    /// A damage modifier (0x20A) that shows it scaled a hit on its holder, before the hit's own
+    /// events: `OnDamageModified` on the modifier, to every client, which plays its particles and
+    /// sound (FACT `FUN_1406f89d0`, mode 3; Shadow Titans step DN1).
+    DamageModified {
+        /// The modifier, a held effect.
+        effect: EntityId,
     },
     /// A mob's AI flags changed, at its first stun's start and its last one's end
     /// ([`crate::effects`]): its AI's 0x56 f17 (+0x3a0) as it now stands, the stun's bit (the value

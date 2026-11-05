@@ -8,8 +8,9 @@
 //! player's world: a placed object, by its prefab in the install's stations, or a spawn of the
 //! hub entry, by its own 0x98 and 0x7A where it carries them inline (the entry's form B, whose
 //! lists can differ from the install's: the featured bench) and by its prefab otherwise (form A).
-//! A forge is found alike by its 0x124, and the client opens its window too (FACT `FUN_140252690`;
-//! gear upgrade design section 2), where troved serves it ([`SERVED_UPGRADE_STATIONS`]).
+//! A forge or a Loot Collector is found alike by its 0x124, and the client opens its window too
+//! (FACT `FUN_140252690`; gear upgrade design section 2), where troved serves it
+//! ([`serves`]).
 //! trove-world checks the craft and runs it on its tick ([`trove_world::Registry::begin_craft`]);
 //! a refusal answers nothing, as the client has no message for one (FACT), and is logged by its
 //! reason.
@@ -32,7 +33,7 @@ use std::sync::Arc;
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
 use trove_content::binfab;
-use trove_content::tables::{RecipeItem, Station, StationBook, upgrade_station};
+use trove_content::tables::{ItemCatalog, RecipeItem, Station, StationBook, upgrade_station};
 use trove_entity::{ComponentView, UpdateView, Val};
 use trove_store::{AccountId, Store};
 use trove_world::inventory::InventoryUpdate;
@@ -44,21 +45,30 @@ use crate::protocol::{self, CraftingChange, messages as wire};
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's crafting.
 pub(crate) const CRAFTING_KEY: &str = "crafting";
 
-/// The upgrade stations whose windows troved serves: the Forge, Chaos Forge, Enchanted Forge and
-/// Gem Forge. Any other's interaction stays cancelled (ours: the Loot Collector's, Ring
-/// Polisher's, Companion and Module Forges' operations are other systems).
-const SERVED_UPGRADE_STATIONS: [i64; 4] = [
+/// The forges whose windows troved serves, besides the [`DECONSTRUCTORS`]: the Forge, Chaos Forge,
+/// Enchanted Forge and Gem Forge. Any other upgrade station's interaction stays cancelled (ours:
+/// the Ring Polisher's, Companion and Module Forges' operations are other systems).
+const FORGES: [i64; 4] = [
     upgrade_station::FORGE,
     upgrade_station::CHAOS_FORGE,
     upgrade_station::ADVANCED_FORGE,
     upgrade_station::GEM_FORGE,
 ];
 
-/// Whether troved serves `station`'s window: a crafting station's, or an upgrade station's of
-/// [`SERVED_UPGRADE_STATIONS`].
-pub(super) fn serves(station: &Station) -> bool {
+/// The stations whose window is the Loot Collector's: the Loot Collector, the Forever Home Finder
+/// and the compost bins (FACT, `FUN_140252690` opens UI 0x35C for each).
+pub(super) const DECONSTRUCTORS: [i64; 3] = [
+    upgrade_station::DECONSTRUCTOR,
+    upgrade_station::FOREVER_HOME_FINDER,
+    upgrade_station::COMPOST_DECONSTRUCTOR,
+];
+
+/// Whether troved serves `station`'s window: a crafting station's, one of the [`FORGES`], or one of
+/// the [`DECONSTRUCTORS`] when `content` has the install's yields.
+pub(super) fn serves(station: &Station, content: &trove_world::WorldContent) -> bool {
     let kind = station.upgrades.as_ref().map(|upgrades| upgrades.kind);
-    kind.is_none_or(|kind| SERVED_UPGRADE_STATIONS.contains(&kind))
+    let collects = !content.deconstruct.is_empty();
+    kind.is_none_or(|kind| FORGES.contains(&kind) || (collects && DECONSTRUCTORS.contains(&kind)))
 }
 
 impl WorldHost {
@@ -150,7 +160,8 @@ impl WorldHost {
             featured: Some(String::new()),
             ..CraftingChange::default()
         };
-        match protocol::crafting_update(entity.0, &InventoryUpdate::default(), &change) {
+        let items = &self.registry.content().items;
+        match protocol::crafting_update(entity.0, &InventoryUpdate::default(), &change, items) {
             Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
             Err(error) => error!(%error, "the featured craft's answer could not be built"),
         }
@@ -236,7 +247,7 @@ fn entry_station(
 
 /// The frame that tells a player's own client of its craft's `event` (the encode table's
 /// `CraftStarted`, `Crafted` and `CraftingReset` rows, module docs); `None` for any other event.
-pub(super) fn frame(event: &WorldEvent) -> Option<Vec<RawMessage>> {
+pub(super) fn frame(event: &WorldEvent, items: &ItemCatalog) -> Option<Vec<RawMessage>> {
     let none = InventoryUpdate::default();
     let (player, update, change, completed) = match event {
         WorldEvent::CraftStarted {
@@ -285,7 +296,7 @@ pub(super) fn frame(event: &WorldEvent) -> Option<Vec<RawMessage>> {
         }
         _ => return None,
     };
-    let built = match protocol::crafting_update(player.0, update, &change) {
+    let built = match protocol::crafting_update(player.0, update, &change, items) {
         Ok(built) => built,
         Err(error) => {
             // The deltas are checked by the host's tests; this is a bug.

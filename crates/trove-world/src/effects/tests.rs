@@ -525,7 +525,7 @@ fn a_running_cooldown_for_its_path_refuses_an_effect_on_a_player() {
         .unwrap()
         .cooldowns_mut()
         .start(&prefab_key(MARK), 2.0, "", "", 1, false);
-    assert!(!can_apply(rig.view(), alice, alice, MARK));
+    assert!(!can_apply(rig.view(), alice, alice, MARK, rig.at(0)));
     assert_eq!(
         rig.apply(alice, alice, None, MARK, Via::Applier, 0)
             .outcome(),
@@ -546,12 +546,24 @@ fn can_apply_asks_canapply_alone_and_refuses_a_missing_holder_or_prefab() {
     let mut rig = Rig::new([unique(bare(MARK, 1.0)), guard]);
     let alice = rig.join(1);
     let mob = rig.mob(1);
-    assert!(can_apply(rig.view(), mob, alice, MARK));
-    assert!(!can_apply(rig.view(), mob, alice, "abilities/test/none"));
-    assert!(!can_apply(rig.view(), EntityId(999_999), alice, MARK));
+    assert!(can_apply(rig.view(), mob, alice, MARK, rig.at(0)));
+    assert!(!can_apply(
+        rig.view(),
+        mob,
+        alice,
+        "abilities/test/none",
+        rig.at(0)
+    ));
+    assert!(!can_apply(
+        rig.view(),
+        EntityId(999_999),
+        alice,
+        MARK,
+        rig.at(0)
+    ));
     // An intercept that would block it is not asked.
     rig.apply(mob, alice, None, "abilities/test/guard", Via::Hit, 0);
-    assert!(can_apply(rig.view(), mob, alice, MARK));
+    assert!(can_apply(rig.view(), mob, alice, MARK, rig.at(0)));
     assert!(matches!(
         rig.apply(mob, alice, None, MARK, Via::Hit, 10).outcome(),
         Some(Outcome::Intercepted { blocked: true, .. })

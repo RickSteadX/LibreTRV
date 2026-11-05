@@ -109,7 +109,7 @@ fn mob() -> (MobSeed, MobView) {
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 22] {
+fn sizes(ents: &Entities) -> [usize; 23] {
     let Entities {
         spawned,
         place,
@@ -133,6 +133,7 @@ fn sizes(ents: &Entities) -> [usize; 22] {
         session,
         prop,
         ally,
+        marker,
     } = ents;
     [
         spawned.len(),
@@ -157,6 +158,7 @@ fn sizes(ents: &Entities) -> [usize; 22] {
         session.len(),
         prop.len(),
         ally.len(),
+        marker.len(),
     ]
 }
 
@@ -196,7 +198,8 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     };
     ents.prop.insert(ID, prop);
     ents.ally.insert(ID, follow());
-    assert_eq!(sizes(&ents), [1; 22]);
+    ents.marker.insert(ID, super::Marked::Mob(ID));
+    assert_eq!(sizes(&ents), [1; 23]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -206,7 +209,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             held: true,
         })
     );
-    assert_eq!(sizes(&ents), [0; 22]);
+    assert_eq!(sizes(&ents), [0; 23]);
     assert_eq!(ents.despawn(ID), None);
     // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
     // nothing.
@@ -219,9 +222,9 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             born,
         },
     );
-    assert_ne!(sizes(&ents), [0; 22]);
+    assert_ne!(sizes(&ents), [0; 23]);
     assert_eq!(ents.despawn(ID), None);
-    assert_eq!(sizes(&ents), [0; 22]);
+    assert_eq!(sizes(&ents), [0; 23]);
 }
 
 #[test]
@@ -273,7 +276,7 @@ fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_tak
     );
     // Its place, team and follow state alone: neither cast, hit, holding effects nor thinking.
     let ally = [
-        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
     ];
     assert_eq!(sizes(&ents), ally);
     assert_eq!((ents.place[&ID].at, ents.team[&ID]), (at, 3));

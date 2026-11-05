@@ -572,10 +572,16 @@ impl Sim {
             now,
         };
         let mut spent = Vec::new();
+        // The damage modifiers read a type 4 as its dealer's class has it, on either path.
+        let typed = class_preferred(damage, dealer.preferred).unwrap_or(*damage);
         for _ in 0..if dealt.double { 2 } else { 1 } {
-            let incoming = Incoming::of(damage, amount, dealer.at, feet, max);
+            let incoming = Incoming::of(&typed, amount, dealer.at, feet, max);
             let shielded = self.effects.shield(&self.content, target, &incoming);
             spent.extend(shielded.spent);
+            for effect in shielded.modified {
+                let modified = WorldEvent::DamageModified { effect };
+                landing.events.extend(self.to_all(&modified));
+            }
             if dealer.took_nothing(amount, shielded.amount) {
                 landing.events.extend(Self::nothing_dealt(dealer, target));
                 continue;
@@ -834,7 +840,11 @@ impl Sim {
         out: &mut Landing,
     ) -> bool {
         let dealer = &struck.hit.dealer;
-        let Some((before, after, wounded)) = self.wound(session, amount, struck.now) else {
+        let root = root_of(&self.ents, dealer.entity);
+        let mobs = self.ents.brain.contains_key(&root);
+        let saveless = mobs && struck.hit.damage.passes_shields;
+        let Some((before, after, wounded)) = self.wound(session, (amount, saveless), struck.now)
+        else {
             return true;
         };
         let saved = wounded == Wounded::Saved;
@@ -843,8 +853,6 @@ impl Sim {
             debug!(attacker = %dealer.entity, victim = %struck.target, ?wounded, "a player's hit to 0");
         }
         // A mob's chain's hit on a player who lives on pushes it (module docs of crate::combat).
-        let root = root_of(&self.ents, dealer.entity);
-        let mobs = self.ents.brain.contains_key(&root);
         let away = (dealer.at).map(|from| std::array::from_fn(|k| struck.feet[k] - from[k]));
         let push = match (dealer.along.or(away), self.combat_stats(struck.target)) {
             (Some(away), Some(stats)) if mobs && wounded == Wounded::Hurt => knockback(
@@ -885,11 +893,13 @@ impl Sim {
     /// 0x02 f12 world entry clears). Else it dies (0, its regeneration stopped, its death begun),
     /// or with the deaths switch off it is knocked out, whole again and shown at 1; either forgets
     /// its last save (FACT `FUN_1408bfb90`: f11 back to −10). A hurt or a save starts its
-    /// regeneration `combat.regen_period_ms` on, unless one is due sooner. `None` for one not here.
+    /// regeneration `combat.regen_period_ms` on, unless one is due sooner. A hit `saveless`, a
+    /// mob's chain's with f24 set, is never saved (FACT `FUN_1408bfb90`: rec+0x8C; a player's
+    /// chain's stays as it was, Shadow Titans step DN4). `None` for one not here.
     fn wound(
         &mut self,
         session: SessionId,
-        amount: f64,
+        (amount, saveless): (f64, bool),
         now: Instant,
     ) -> Option<(f64, f64, Wounded)> {
         let regen = self.content.data.tuning().combat.regen_period;
@@ -905,6 +915,7 @@ impl Sim {
                     || player
                         .last_save
                         .is_none_or(|at| now.duration_since(at) >= SAVE_GAP);
+                let due = due && !saveless;
                 due.then(|| {
                     vitals.now = PLAYER_LEAST;
                     player.last_save = Some(now);

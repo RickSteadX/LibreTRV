@@ -297,6 +297,38 @@ exe_enum! {
     }
 }
 
+exe_enum! {
+    /// `KGemLevelRewardType`, what a gem tier's level record gives at that level (FACT, the table
+    /// at `0x14135d1e0`; `super::GemLevel`).
+    gem_level_reward {
+        ADD_STAT = 0 "AddStat",
+        UPGRADE_STAT = 1 "UpgradeStat",
+        ADD_STAT_AND_UPGRADE = 2 "AddStatAndUpgrade",
+        UPGRADE_ALL_STATS = 3 "UpgradeAllStats",
+        UPGRADE_SET_BONUSES = 4 "UpgradeSetBonuses",
+    }
+}
+
+exe_enum! {
+    /// `KUpgradeType`, whether a gem level costs dust, amber or both (FACT, the table at
+    /// `0x14135d270`; `super::GemLevel`).
+    gem_upgrade_cost {
+        DUST = 0 "Dust",
+        AMBER = 1 "Amber",
+        DUST_AND_AMBER = 2 "DustAndAmber",
+    }
+}
+
+exe_enum! {
+    /// `KGemTierUpgradeType`, whether a gem at its tier's highest level may go up a tier (FACT, the
+    /// table at `0x14135d2d0`, names paired by string order, INFERRED; `super::GemTier`).
+    gem_tier_upgrade {
+        CANNOT_UPGRADE = 0 "CannotUpgrade",
+        MAX_TIER = 1 "MaxTier",
+        INCREMENT_TIER = 2 "IncrementTier",
+    }
+}
+
 /// The slot types: [`slot_type::ALL`] without `None` (FACT; troved's `SLOT_TYPES`, the length of
 /// 0x84 field 0).
 pub const SLOT_TYPE_COUNT: usize = 53;

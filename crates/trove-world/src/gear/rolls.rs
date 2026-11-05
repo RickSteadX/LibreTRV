@@ -16,7 +16,8 @@
 //! | The look | a dropped piece's from the loot pool of its item type, every official piece carrying it in 0x1BA; troved draws one for a loot piece when it is given the pool's looks (`gear grant --random`), and a piece the admin names keeps its own |
 //!
 //! The values are troved's (the owner's decision 4, data/tuning.yaml's `gear`): a stat's tier-1
-//! value, raised by each tier (the rarity + 1) and each level (`level_gain`), the top of its range;
+//! value, raised by each tier (the rarity + 1) and each level (the stat's official star gain at
+//! the rarity, data/forge.yaml's `star_gain`, else `level_gain`), the top of its range;
 //! a roll lands in the top tenth. Within a group the stats are drawn alike (INFERRED: the counts
 //! were uneven, and the official weights are on the official server). What the admin gives is
 //! taken, checked against these rules ([`PieceRefusal`]); the rest is rolled. A roll keeps its
@@ -28,6 +29,7 @@ use trove_content::tables::{Appearance, ItemDef, Modifier, StatRoll, item_rarity
 
 use crate::WorldContent;
 use crate::data::Gear;
+use crate::forge::ForgeData;
 use crate::inventory::GearData;
 use crate::stats::op;
 
@@ -354,16 +356,17 @@ pub fn range(kind: StatKind, rarity: i64, level: i64, tuning: &Gear) -> (f32, f3
         .find(|(known, _)| *known == kind)
         .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // tiers to 32, f32s
-    let top = (f64::from(unit) * (rarity.max(0) + 1) as f64 * gain(level, tuning)) as f32;
+    let top =
+        (f64::from(unit) * (rarity.max(0) + 1) as f64 * gain(kind, rarity, level, tuning)) as f32;
     (top * tuning.roll_floor, top)
 }
 
-/// The 5-star value of a new roll whose 0-star value is `value`: `value` × (1 + 5 × tuning's
-/// `level_gain`) (design section 3.8).
+/// The 5-star value of a new roll of `kind` at `rarity` whose 0-star value is `value`: `value` ×
+/// its official star gain, else × (1 + 5 × tuning's `level_gain`) (design sections 3.8 and 14).
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // back to an f32
-pub fn top_of(value: f32, tuning: &Gear) -> f32 {
-    (f64::from(value) * gain(LEVEL_MAX, tuning)) as f32
+pub fn top_of(value: f32, kind: StatKind, rarity: i64, tuning: &Gear) -> f32 {
+    (f64::from(value) * gain(kind, rarity, LEVEL_MAX, tuning)) as f32
 }
 
 /// A new roll's 0-star value of `kind` at `rarity`, drawn in its [`range`] at level 0.
@@ -372,12 +375,17 @@ pub(crate) fn draw(kind: StatKind, rarity: i64, dice: &mut Dice, tuning: &Gear) 
     low + (high - low) * dice.unit()
 }
 
-/// What a new piece's roll at `level` is over its 0-star value: 1 + `level` × tuning's
-/// `level_gain`.
-fn gain(level: i64, tuning: &Gear) -> f64 {
+/// What a new roll of `kind` at `rarity` and `level` is over its 0-star value: 1 + `level` × its
+/// gain a level, a fifth of what its official star gain adds (forge.yaml's `star_gain`), else
+/// tuning's `level_gain`.
+fn gain(kind: StatKind, rarity: i64, level: i64, tuning: &Gear) -> f64 {
     #[allow(clippy::cast_precision_loss)] // 0 to 5
-    let level = level.clamp(0, LEVEL_MAX) as f64;
-    1.0 + level * tuning.level_gain
+    let (level, levels) = (level.clamp(0, LEVEL_MAX) as f64, LEVEL_MAX as f64);
+    let per_level = ForgeData::builtin()
+        .star_gain
+        .of(kind, rarity)
+        .map_or(tuning.level_gain, |ratio| (ratio - 1.0) / levels);
+    1.0 + level * per_level
 }
 
 /// A stat the admin gives: its kind and, when given, its amount.
@@ -518,7 +526,7 @@ pub fn make(
                         level,
                     });
                 }
-                (f64::from(*amount) / gain(level, tuning)) as f32
+                (f64::from(*amount) / gain(*kind, rarity, level, tuning)) as f32
             }
             _ => draw(*kind, rarity, &mut dice, tuning),
         };
@@ -527,7 +535,7 @@ pub fn make(
             op: kind.op,
             boosts: 0,
             value,
-            top: top_of(value, tuning),
+            top: top_of(value, *kind, rarity, tuning),
         });
     }
     let look = match &spec.look {

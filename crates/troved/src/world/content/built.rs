@@ -522,6 +522,9 @@ pub struct PlayerBuilder {
     /// The ids of the recipes every player knows, as the registry spells them
     /// ([`tables::RecipeBook::defaults`]).
     recipes: Vec<String>,
+    /// The world content's item catalog, which the containers' item bodies read
+    /// ([`PlayerBuilder::with_world`]).
+    items: Arc<tables::ItemCatalog>,
 }
 
 /// The swings of one melee ability ([`PlayerBuilder::swing_set`]): its variants, in
@@ -840,6 +843,7 @@ impl PlayerBuilder {
             swings,
             scale: trove_world::data::Data::builtin().player_scale(),
             recipes: Vec::new(),
+            items: Arc::default(),
         })
     }
 
@@ -864,6 +868,7 @@ impl PlayerBuilder {
             swings: BTreeMap::new(),
             scale: trove_world::data::Data::builtin().player_scale(),
             recipes: Vec::new(),
+            items: Arc::default(),
         }
     }
 
@@ -876,8 +881,9 @@ impl PlayerBuilder {
     }
 
     /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]), player
-    /// scale, so that a player is drawn at the scale its throws are worked out at, and the recipes
-    /// every player knows ([`PlayerBuilder::with_recipes`]).
+    /// scale, so that a player is drawn at the scale its throws are worked out at, the recipes
+    /// every player knows ([`PlayerBuilder::with_recipes`]) and the item catalog
+    /// ([`PlayerBuilder::with_items`]).
     #[must_use]
     pub fn with_world(self, content: &trove_world::WorldContent) -> Self {
         Self {
@@ -885,7 +891,15 @@ impl PlayerBuilder {
             ..self
                 .with_attacks(content.attacks.clone())
                 .with_recipes(content.recipes.defaults())
+                .with_items(Arc::clone(&content.items))
         }
+    }
+
+    /// This builder with `items` as the item catalog the containers' item bodies read.
+    #[must_use]
+    pub fn with_items(mut self, items: Arc<tables::ItemCatalog>) -> Self {
+        self.items = items;
+        self
     }
 
     /// What the class abilities' attacks do to blocks, by prefab path.
@@ -1629,7 +1643,7 @@ impl PlayerBuilder {
                 if container.kind() == ContainerKind::Class {
                     entity.push(&self.class_inventory(profile, container)?);
                 } else {
-                    entity.push(&protocol::container_body(container)?);
+                    entity.push(&protocol::container_body(container, &self.items)?);
                 }
                 continue;
             }
@@ -1671,6 +1685,10 @@ impl PlayerBuilder {
                 }
                 TOWER_COMPONENT if !profile.tower.is_empty() => {
                     entity.push(&tower_body(&profile.tower)?);
+                }
+                protocol::DECONSTRUCTED if !profile.deconstructed.is_empty() => {
+                    let records = &profile.deconstructed;
+                    entity.push(&protocol::deconstructed_body(records, &self.items)?);
                 }
                 look::STYLES => {
                     entity.push(&look::styles_body(profile)?);
@@ -2160,7 +2178,7 @@ impl PlayerBuilder {
             .into_iter()
             .map(|(at, restyle)| Ok((at, restyle.components()?)))
             .collect::<Result<protocol::SlotOverrides, BuildError>>()?;
-        protocol::container_body_with(container, &extra)
+        protocol::container_body_with(container, &extra, &self.items)
     }
 
     /// The overrides a style puts over the class inventory's pieces of `profile`'s player, by
@@ -3570,6 +3588,7 @@ mod tests {
                         id: trove_world::EntityId(*id),
                         prefab: (*prefab).into(),
                         data: trove_world::inventory::ItemData::Plain,
+                        locked: None,
                     },
                     count: 1,
                 }),

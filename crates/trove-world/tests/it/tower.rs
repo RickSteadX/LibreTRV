@@ -33,11 +33,14 @@ fn count(room: &Room, spot: Spot) -> usize {
 
 #[test]
 fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its_pinnacle() {
+    let data = TowerData::builtin();
+    // A `!titan` birth's spot takes a stationary target (Shadow Titans step DN4), and floor 5's
+    // Titan walks at the owner's 5.0 (its Q2).
+    assert!(data.titan_marker && data.floors[4].speed == Some(5.0));
     let Some(root) = crate::common::install_root() else {
         return;
     };
     let install = trove_content::Install::open(&root).unwrap();
-    let data = TowerData::builtin();
     for prefab in data.prefabs() {
         let path = format!("prefabs/{prefab}.binfab");
         assert!(install.entry(&path).is_some(), "{prefab}");

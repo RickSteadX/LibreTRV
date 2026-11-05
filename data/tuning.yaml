@@ -151,7 +151,7 @@ gear:
     critical_damage: 1.0            # ours
     light: 5.0                      # ours
   roll_floor: 0.9                   # ours: the top tenth of the range
-  level_gain: 0.1                   # ours: a level adds a tenth of a new piece's 0-star value to its rolls
+  level_gain: 0.1                   # ours: a level adds a tenth of a new roll's 0-star value where forge.yaml's star_gain has none
 
 # Worn blocks and placed objects (trove_world::wear).
 wear:

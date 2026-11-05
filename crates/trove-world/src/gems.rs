@@ -5,19 +5,22 @@
 //! `item/gem/large/<colour>_<ability>_t<n>`, the empowered ones, each of an ability; the colours
 //! red (fire), blue (water), yellow (air) and opal (cosmic). A gem's prefab names the stats it may
 //! roll with their weights (`Gem::pool`, 0x2D2 field 3) and its tier (0x2D2 field 0); the tier's
-//! record names each stat's range and how many stats a gem rolls (`GemTier`). INFERRED, how the
-//! official server used them: a gem rolls the record's number of stats, drawn by weight without
-//! one twice and with one damage at most, physical or magic (OBSERVED: none of the goldens' gems
-//! had both, docs/research/gear-items.md section 5.2), each from low to high, and each level
-//! above the first adds a step to one of them.
+//! record names each stat's range, how many stats a gem holds and what each level gives
+//! (`GemTier`). INFERRED, how the official server used them (gear upgrade design section 7.4;
+//! the forms OBSERVED on every gem of the goldens): from level 1 to the gem's, each level's
+//! rewards, and level 1's random list, add a stat with one fraction of its range while the gem
+//! holds fewer than the count, else a fraction to a random stat, or a step to every stat
+//! ([`GemRoll`]); a stat is drawn by weight without one twice and with one damage at most,
+//! physical or magic (OBSERVED: none of the goldens' gems had both, docs/research/gear-items.md
+//! section 5.2).
 //! What the admin gives is taken, checked against these ([`GemRefusal`]); the rest is rolled.
 
-use trove_content::tables::{GemTier, ItemDef, Modifier};
+use trove_content::tables::{Gem, GemTier, ItemDef, Modifier, gem_level_reward as reward};
 
 use crate::WorldContent;
 use crate::gear::stat_kind::{MAGIC_DAMAGE, PHYSICAL_DAMAGE};
 use crate::gear::{Dice, GivenStat, StatKind};
-use crate::inventory::GemData;
+use crate::inventory::{GemData, GemRoll};
 
 /// A gem's element, by the colour its prefabs are named by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -335,20 +338,7 @@ pub fn make(
             return Err(GemRefusal::Twice(given.kind));
         }
     }
-    // The pool: the prefab's stats with a weight and a range at the tier, each once.
-    let mut pool: Vec<(StatKind, f32)> = Vec::new();
-    for entry in &gem.pool {
-        let kind = StatKind {
-            stat: entry.stat,
-            op: entry.op,
-        };
-        if entry.weight > 0.0
-            && record.range(kind.stat, kind.op).is_some()
-            && !pool.iter().any(|(known, _)| *known == kind)
-        {
-            pool.push((kind, entry.weight));
-        }
-    }
+    let mut pool = pool(gem, record, |_| false);
     let count = usize::try_from(record.stat_count)
         .unwrap_or_default()
         .min(pool.len());
@@ -364,7 +354,6 @@ pub fn make(
     if !spec.unchecked && spec.stats.len() > count {
         return Err(GemRefusal::TooMany(count));
     }
-    let damage = |kind: &StatKind| *kind == PHYSICAL_DAMAGE || *kind == MAGIC_DAMAGE;
     if !spec.unchecked
         && spec
             .stats
@@ -375,102 +364,232 @@ pub fn make(
     {
         return Err(GemRefusal::BothDamages);
     }
-    let mut kinds: Vec<StatKind> = spec.stats.iter().map(|given| given.kind).collect();
-    pool.retain(|(kind, _)| !kinds.contains(kind));
-    while kinds.len() < count && !pool.is_empty() {
-        // One damage at most (module docs).
-        if kinds.iter().any(damage) {
-            pool.retain(|(kind, _)| !damage(kind));
-            if pool.is_empty() {
-                break;
-            }
-        }
-        let total: f32 = pool.iter().map(|(_, weight)| weight).sum();
-        let mut at = dice.unit() * total;
-        let index = pool
+    let given: Vec<StatKind> = spec.stats.iter().map(|given| given.kind).collect();
+    pool.retain(|(kind, _)| !given.contains(kind));
+    let fixed = |kind: &StatKind| {
+        spec.stats
             .iter()
-            .position(|(_, weight)| {
-                at -= weight;
-                at < 0.0
-            })
-            .unwrap_or(pool.len() - 1);
-        kinds.push(pool.remove(index).0);
-    }
-    // A step for each level above the first, to the stats rolled.
-    let rolled: Vec<usize> = (0..kinds.len())
-        .filter(|&index| {
-            !spec
-                .stats
-                .iter()
-                .any(|given| given.kind == kinds[index] && given.amount.is_some())
-        })
-        .collect();
-    let mut steps = vec![0_i64; kinds.len()];
-    for _ in 1..level {
-        let at = dice.below(i64::try_from(rolled.len()).unwrap_or_default());
-        if let Some(index) = usize::try_from(at).ok().and_then(|at| rolled.get(at)) {
-            steps[*index] += 1;
+            .any(|g| g.kind == *kind && g.amount.is_some())
+    };
+    // Each level's rewards in turn (module docs); the stats given come first, all of them by level
+    // 1, and a fraction goes to a roll not given its amount.
+    let mut rolls: Vec<(StatKind, Vec<f32>)> = Vec::new();
+    // A level past the tier's highest, under the override, gives nothing more.
+    for at in 1..=level.min(highest.max(1)) {
+        let open = |kind: &StatKind| !fixed(kind);
+        reach(
+            at,
+            record,
+            &mut rolls,
+            (&given, &mut pool),
+            &open,
+            &mut dice,
+        );
+        while at == 1 && rolls.len() < given.len() {
+            add(&given, &mut rolls, &mut pool, &mut dice);
         }
     }
-    let mut stats = Vec::with_capacity(kinds.len());
-    let mut taken = Vec::with_capacity(kinds.len());
-    for (index, kind) in kinds.iter().enumerate() {
-        let given = spec.stats.iter().find(|given| given.kind == *kind);
+    let mut gem = GemData {
+        tier,
+        level,
+        ..GemData::default()
+    };
+    for (kind, ups) in rolls {
+        let amount = spec
+            .stats
+            .iter()
+            .find(|given| given.kind == kind)
+            .and_then(|given| given.amount);
         let Some(range) = record.range(kind.stat, kind.op) else {
             // Only a stat given under the override has no range: its amount is needed.
-            let amount = given
-                .and_then(|given| given.amount)
-                .ok_or(GemRefusal::NoRange(*kind))?;
-            taken.push(0);
-            stats.push(Modifier {
-                stat: kind.stat,
-                op: kind.op,
-                amount,
-                label: String::new(),
-                flags: Modifier::DEFAULT_FLAGS,
-                depth_factor: 0.0,
-                depth_mode: 0,
-                added: 0.0,
-            });
+            gem.stats
+                .push(modifier(kind, amount.ok_or(GemRefusal::NoRange(kind))?));
             continue;
         };
-        #[allow(clippy::cast_precision_loss)]
-        let most = range.high + range.step * (level - 1) as f32;
-        let amount = match given.and_then(|given| given.amount) {
-            Some(amount) if !spec.unchecked && !(range.low..=most).contains(&amount) => {
+        let mut roll = GemRoll::of(range, ups);
+        if let Some(amount) = amount {
+            if !spec.unchecked && !(roll.low..=roll.high).contains(&amount) {
+                let (low, high) = (roll.low, roll.high);
                 return Err(GemRefusal::Amount {
-                    stat: *kind,
-                    low: range.low,
-                    high: most,
+                    stat: kind,
+                    low,
+                    high,
                     tier,
                     level,
                 });
             }
-            Some(amount) => amount,
-            None => {
-                #[allow(clippy::cast_precision_loss)]
-                let boosted = range.step * steps[index] as f32;
-                range.low + (range.high - range.low) * dice.unit() + boosted
-            }
-        };
-        taken.push(steps[index]);
-        stats.push(Modifier {
-            stat: kind.stat,
-            op: kind.op,
-            amount,
-            label: String::new(),
-            flags: Modifier::DEFAULT_FLAGS,
-            depth_factor: 0.0,
-            depth_mode: 0,
-            added: 0.0,
-        });
+            let Some(fitted) = roll.fit(range, amount, record.most_steps()) else {
+                // Past what the tier's steps reach: an override, as a stat without a range.
+                gem.stats.push(modifier(kind, amount));
+                continue;
+            };
+            roll = fitted;
+        }
+        gem.stats
+            .push(modifier(kind, amount.unwrap_or_else(|| roll.value())));
+        gem.rolls.push(roll);
     }
-    Ok(GemData {
+    Ok(gem)
+}
+
+/// `gem` of `def` a level up, what its next level of `tier` gives as [`make`] gives it, a stat it
+/// gains drawn from the rest of its pool (gear upgrade design section 7.4); its rolls' ranges and
+/// its amounts follow, a stat without a range keeping its own.
+pub(crate) fn level_up(gem: &mut GemData, def: &ItemDef, tier: &GemTier, dice: &mut Dice) {
+    let held: Vec<StatKind> = gem
+        .stats
+        .iter()
+        .map(|s| StatKind {
+            stat: s.stat,
+            op: s.op,
+        })
+        .collect();
+    let one_damage = held.iter().any(damage);
+    let made = def.gem.as_ref();
+    let barred = |kind: &StatKind| held.contains(kind) || (one_damage && damage(kind));
+    let mut pool = made.map_or_else(Vec::new, |made| pool(made, tier, barred));
+    let ups = |kind: &StatKind| gem.roll(kind.stat, kind.op).map(|roll| roll.ups.clone());
+    let mut rolls: Vec<_> = held
+        .iter()
+        .map(|k| (*k, ups(k).unwrap_or_default()))
+        .collect();
+    let open = |kind: &StatKind| gem.roll(kind.stat, kind.op).is_some();
+    reach(
+        gem.level + 1,
         tier,
-        level,
-        stats,
-        steps: taken,
-    })
+        &mut rolls,
+        (&[], &mut pool),
+        &open,
+        dice,
+    );
+    gem.level += 1;
+    gem.rolls.clear();
+    for (at, (kind, ups)) in rolls.into_iter().enumerate() {
+        let Some(range) = tier.range(kind.stat, kind.op) else {
+            continue;
+        };
+        let roll = GemRoll::of(range, ups);
+        match gem.stats.get_mut(at) {
+            Some(stat) => stat.amount = roll.value(),
+            None => gem.stats.push(modifier(kind, roll.value())),
+        }
+        gem.rolls.push(roll);
+    }
+}
+
+/// What reaching `level` of `record` gives `rolls` (module docs): its rewards, and its random
+/// list's at their chances; while they are fewer than the tier's count, a stat of `given`, else
+/// one drawn from `pool`, else a fraction to a roll `open` takes.
+fn reach(
+    level: i64,
+    record: &GemTier,
+    rolls: &mut Vec<(StatKind, Vec<f32>)>,
+    (given, pool): (&[StatKind], &mut Vec<(StatKind, f32)>),
+    open: &dyn Fn(&StatKind) -> bool,
+    dice: &mut Dice,
+) {
+    let most = usize::try_from(record.stat_count).unwrap_or_default();
+    let mut rewards = Vec::new();
+    if let Some(entry) = record.levels.get(&level) {
+        rewards.extend(&entry.rewards);
+        for (chance, more) in &entry.random {
+            if dice.unit() < *chance {
+                rewards.extend(more);
+            }
+        }
+    }
+    for reward in rewards {
+        let adds = matches!(reward, reward::ADD_STAT | reward::ADD_STAT_AND_UPGRADE);
+        let added = adds && rolls.len() < most && add(given, rolls, pool, dice);
+        match reward {
+            reward::UPGRADE_ALL_STATS => rolls.iter_mut().for_each(|(_, ups)| ups.push(-1.0)),
+            reward::ADD_STAT_AND_UPGRADE | reward::UPGRADE_STAT if !added => {
+                let open: Vec<usize> = (0..rolls.len()).filter(|&i| open(&rolls[i].0)).collect();
+                if let Some(&index) = dice.pick(&open) {
+                    rolls[index].1.push(dice.unit());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The stats of `made`'s pool with a weight and a range at `record`, each once with its weight,
+/// but none `barred`.
+pub(crate) fn pool(
+    made: &Gem,
+    record: &GemTier,
+    barred: impl Fn(&StatKind) -> bool,
+) -> Vec<(StatKind, f32)> {
+    let mut pool: Vec<(StatKind, f32)> = Vec::new();
+    for entry in &made.pool {
+        let kind = StatKind {
+            stat: entry.stat,
+            op: entry.op,
+        };
+        let fresh = !barred(&kind) && !pool.iter().any(|(known, _)| *known == kind);
+        if entry.weight > 0.0 && record.range(kind.stat, kind.op).is_some() && fresh {
+            pool.push((kind, entry.weight));
+        }
+    }
+    pool
+}
+
+/// Physical or magic damage, of which a gem rolls one at most (module docs).
+fn damage(kind: &StatKind) -> bool {
+    *kind == PHYSICAL_DAMAGE || *kind == MAGIC_DAMAGE
+}
+
+/// Adds a roll of one fraction to `rolls`: the next of `given`, else one drawn by weight from
+/// `pool`, one damage at most; false when the pool has none left.
+fn add(
+    given: &[StatKind],
+    rolls: &mut Vec<(StatKind, Vec<f32>)>,
+    pool: &mut Vec<(StatKind, f32)>,
+    dice: &mut Dice,
+) -> bool {
+    let kind = match given.get(rolls.len()) {
+        Some(kind) => *kind,
+        None => {
+            if rolls.iter().any(|(kind, _)| damage(kind)) {
+                pool.retain(|(kind, _)| !damage(kind));
+            }
+            let Some(index) = weighted(pool, dice) else {
+                return false;
+            };
+            pool.remove(index).0
+        }
+    };
+    rolls.push((kind, vec![dice.unit()]));
+    true
+}
+
+/// The place in `pool` of a stat drawn by its weight; `None` for an empty pool.
+pub(crate) fn weighted(pool: &[(StatKind, f32)], dice: &mut Dice) -> Option<usize> {
+    if pool.is_empty() {
+        return None;
+    }
+    let total: f32 = pool.iter().map(|(_, weight)| weight).sum();
+    let mut at = dice.unit() * total;
+    let index = pool.iter().position(|(_, weight)| {
+        at -= weight;
+        at < 0.0
+    });
+    Some(index.unwrap_or(pool.len() - 1))
+}
+
+/// The modifier of `amount` of `kind` a gem gives.
+fn modifier(kind: StatKind, amount: f32) -> Modifier {
+    Modifier {
+        stat: kind.stat,
+        op: kind.op,
+        amount,
+        label: String::new(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    }
 }
 
 #[cfg(test)]

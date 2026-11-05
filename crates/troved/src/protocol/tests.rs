@@ -1493,6 +1493,55 @@ fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
     assert_eq!(round_trip(&later[0]), update);
 }
 
+/// Shadow Titans step DN5, made-up values: a mob's leap tells `SetPositionTarget (target, start)`
+/// and `SetLeapVelocity (velocity)` as item RPCs on its ability, on 0x78 in the ability slots'
+/// field 4, each payload in its event's sent kinds of the schema, then a zero.
+#[test]
+fn a_mobs_leap_tells_its_aim_and_velocity_in_the_schemas_kinds() {
+    use trove_codec::generated::exe_103_457::net_events::SIGNATURES;
+    let ([target, start], velocity) = ([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [0.5, 10.0, -0.5]);
+    let rpcs = [
+        (
+            leap_aim(41, 9, target, start),
+            net_event::SET_POSITION_TARGET,
+        ),
+        (leap_velocity(41, 9, velocity), net_event::SET_LEAP_VELOCITY),
+    ];
+    let mut told = Vec::new();
+    for (message, rpc) in rpcs {
+        let (name, mob, slots, params) = event_parts(&message);
+        assert_eq!(
+            (name.as_str(), mob, slots),
+            (
+                "ReceiveItemRPC",
+                41,
+                Some(net_event::MOB_SLOTS_COMPONENT_ID)
+            )
+        );
+        let [
+            Param::Int64(9),
+            Param::Text(called),
+            Param::Int(on),
+            Param::Text(payload),
+        ] = &params[..]
+        else {
+            panic!("{params:?}");
+        };
+        assert!(called.expose() == rpc.as_bytes() && *on == i64::from(net_event::LEAP_COMPONENT));
+        let (zero, payload) = payload.expose().split_last().unwrap();
+        let sent = SIGNATURES
+            .iter()
+            .find(|event| event.name == rpc)
+            .unwrap()
+            .sent;
+        let params = net_event::parse_params_as(payload, sent[0]).unwrap();
+        assert!(*zero == 0 && params.len() == sent[0].len());
+        told.push(params);
+    }
+    let aim = vec![Param::Vec3f(target), Param::Vec3f(start)];
+    assert_eq!(told, [aim, vec![Param::Vec3f(velocity)]]);
+}
+
 #[test]
 fn the_death_update_and_the_respawn_gate_read_back_through_the_schema() {
     let read = |message: &RawMessage| {

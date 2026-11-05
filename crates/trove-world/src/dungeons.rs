@@ -762,6 +762,10 @@ fn lair_name(name: &str) -> Option<(&str, &str)> {
     (letter && number && !word.is_empty()).then_some((word, design))
 }
 
+/// The block tag of a stationary target (FACT: `BlockTag_Stationary_Target`, 63, in the exe's
+/// block-tag table; INFERRED that a server entity stood at it).
+pub const STATIONARY_TAG: u8 = 63;
+
 /// A tag's meaning to troved (the stub's numbers, w11 section 1, INFERRED; 5 and 6 are FACT
 /// collision volumes and mean nothing here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -884,6 +888,25 @@ impl PlacedDungeon {
         });
         let spots = tags.filter_map(|(tag, at)| Some((Spot::of(tag)?, self.world(at))));
         spots.collect()
+    }
+
+    /// Where its stationary targets stand ([`crate::ability_entities::finder`]): one a part that
+    /// holds a [`STATIONARY_TAG`] cell, at its first such cell's centre, at the height of the
+    /// part's boss spot, else the cell's own (ours: the Dreadnought's arena holds two, both at its
+    /// centre, FACT; one keeps one bomb, Shadow Titans step DN4).
+    #[must_use]
+    pub fn stationary_targets(&self) -> Vec<[f32; 3]> {
+        let parts = self.layout.placed.iter().enumerate();
+        let marked = parts.filter_map(|(part, placed)| {
+            let tags = &self.kit.pieces[placed.piece].shape.tags;
+            let tag = tags.iter().find(|tag| tag.number == STATIONARY_TAG)?;
+            let [x, y, z] = self.world(placed.at(tag.pos));
+            let spots = self.spots_of(part);
+            let boss = spots.iter().find(|(spot, _)| *spot == Spot::Boss);
+            let y = boss.map_or(y, |(_, at)| at[1]);
+            Some(crate::dungeon_runs::stand([x, y, z]))
+        });
+        marked.collect()
     }
 
     /// Its pieces' footprints in the world, the lowest x and z and the highest, both inclusive.

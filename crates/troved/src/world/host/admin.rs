@@ -376,7 +376,8 @@ impl WorldHost {
     /// `!titan`: the Titan of the Shadow Tower's floor `floor` at `difficulty` beside `account`'s
     /// player, as trove-world seeds it ([`trove_world::WorldContent::titan_seed`]: a boss at its
     /// floor set's level) at `health` percent of its most, and brings it into being
-    /// ([`Registry::spawn_mobs`], one), born as [`WorldHost::spawn_objects`]'s are.
+    /// ([`Registry::spawn_mobs`], one), born as [`WorldHost::spawn_objects`]'s are, its spot
+    /// marked as shadow_tower.yaml's `titan_marker` says.
     pub(crate) fn spawn_titan(
         &mut self,
         account: AccountId,
@@ -399,6 +400,7 @@ impl WorldHost {
         if health < 100 {
             seed.health = Some(seed.max_health * f64::from(health) / 100.0);
         }
+        seed.marked = trove_world::tower::TowerData::builtin().titan_marker;
         self.spawn_seeded(session, seed, 1)
     }
 

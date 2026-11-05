@@ -39,6 +39,7 @@ use trove_frame::{Flag, FrameCodec, FramingKeys, OutFrame, Role};
 use trove_store::Store;
 use troved::protocol;
 use troved::reading::{self, WorldAssignment};
+use troved::world::content::PlayerBuilder;
 use troved::{Limits, RecordingNotifier, RunningServer, ServerBuilder, Timeouts};
 
 /// Upper bound for any single wait in a test.
@@ -97,7 +98,8 @@ pub struct Options {
     pub allowed_cidrs: Option<Vec<IpNet>>,
     pub prepare: Option<Prepare>,
     /// The hub entry and the players troved builds into it; the synthetic one
-    /// ([`synthetic_entry`]) when `None`.
+    /// ([`synthetic_entry`]) when `None`, its players reading `world_content`'s items as
+    /// startup's do.
     pub content: Option<Arc<troved::HubEntry>>,
     /// The class numbering; troved's default (the exe's class enum) when `None`.
     pub class_numbering: Option<troved::ClassNumbering>,
@@ -209,6 +211,14 @@ impl Harness {
         if let Some(prepare) = options.prepare {
             prepare(&mut store);
         }
+        let content = match (options.content, &options.world_content) {
+            (Some(content), _) => content,
+            (None, Some(world)) => {
+                let players = PlayerBuilder::synthetic().with_items(Arc::clone(&world.items));
+                Arc::new(troved::HubEntry::synthetic_with(players, None).unwrap())
+            }
+            (None, None) => synthetic_entry(),
+        };
         let mut harness = Self {
             dir,
             sock_dir: short_tempdir(),
@@ -219,7 +229,7 @@ impl Harness {
                 timeouts: options.timeouts,
                 limits: options.limits,
                 allowed_cidrs: options.allowed_cidrs,
-                content: options.content.unwrap_or_else(synthetic_entry),
+                content,
                 class_numbering: options.class_numbering,
                 chat_accounts: options.chat_accounts,
                 mobs: options.mobs,

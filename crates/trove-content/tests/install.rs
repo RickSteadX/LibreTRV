@@ -1715,7 +1715,81 @@ fn gem_tiers_name_their_power_rank_keys_and_empowered_gems_their_augments() {
             .values()
             .all(|tier| tier.power_rank_keys[0] >= 600)
     );
+    // The level rewards: a stat at level 1, its list's second always and a third at 35 %, a step
+    // at 2; tier 10's stat at 5, random upgrade at 15 and two steps at 16 (gear upgrade design
+    // section 7.4).
+    let rewards = |tier, level| tiers.get(tier).unwrap().levels[&level].clone();
+    let first = rewards(1, 1);
+    assert_eq!(first.rewards, [2]);
+    assert_eq!(first.random, [(1.0, vec![2]), (0.35, vec![2])]);
+    let at = |tier, level| rewards(tier, level).rewards;
+    assert_eq!([at(1, 2), at(10, 5), at(10, 15)], [[3], [2], [1]]);
+    assert_eq!(at(10, 16), [3, 3]);
+    // Reroll Stat's cost, none at tier 150, and each focus's share of a range (design section 7.2).
+    let reroll = |tier| tiers.get(tier).unwrap().reroll.clone();
+    let cost: Vec<_> = reroll(1).into_iter().map(|m| (m.prefab, m.count)).collect();
+    let spark = "item/gem/booster/chaosspark".to_owned();
+    assert_eq!(
+        cost,
+        [("item/crafting/warpseed".to_owned(), 75), (spark, 1)]
+    );
+    assert!(reroll(150).is_empty());
     let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    let augment = |n| {
+        let focus = catalog.get(&format!("item/gem/booster/augment{n}"));
+        focus
+            .and_then(|item| item.booster)
+            .map(|booster| booster.augment)
+    };
+    assert_eq!(
+        [1, 2, 3].map(augment),
+        [Some(0.025), Some(0.05), Some(0.125)]
+    );
+    // A level's cost and chances (design section 7.4): S1's tier 6 level 6 took flux 19 and yellow
+    // dust 10; tier 11 asks amber too at 26. The colours' dusts, opal's at field 4, and the boosters.
+    let six = rewards(6, 6);
+    let flux = [("item/crafting/flux".to_owned(), 19)];
+    let cost: Vec<_> = six
+        .materials
+        .into_iter()
+        .map(|m| (m.prefab, m.count))
+        .collect();
+    assert_eq!((cost, six.dust, six.cost), (flux.to_vec(), 10, 0));
+    assert_eq!((six.chance, six.double), (0.72, 0.005));
+    let late = rewards(11, 26);
+    assert_eq!((late.cost, late.dust, late.amber), (2, 1850, 1));
+    let dusts = tables::GemDusts::load(install).expect("dusts");
+    let dust = |colour| dusts.of(colour).map(|(dust, _)| dust.clone());
+    assert_eq!(dust(3).as_deref(), Some("item/crafting/gemdust_yellow"));
+    assert_eq!(dust(5).as_deref(), Some("item/crafting/gemdust_opal"));
+    let insurance = tables::GemInsurance::load(install).expect("insurance");
+    assert!(insurance.offers("item/gem/booster/booster2", 7));
+    assert!(insurance.offers("item/gem/booster/booster6", 13));
+    // Tier-up (design section 7.5): 10 becomes 11 of Crystal1 for a Crystal Gem Converter, 11
+    // becomes 12 of Mystic1 for a Mystic one, and 12 goes no further.
+    let up = |tier| {
+        let tier = tiers.get(tier).unwrap();
+        let cost: Vec<_> = tier
+            .converter
+            .iter()
+            .map(|m| (m.prefab.clone(), m.count))
+            .collect();
+        (tier.tier_up, cost)
+    };
+    let converter = |n| vec![(format!("item/gem/booster/booster{n}"), 1)];
+    assert_eq!(up(10), ((2, 22), converter(6)));
+    assert_eq!(up(11), ((2, 27), converter(7)));
+    assert_eq!(up(12), ((0, 0), Vec::new()));
+    assert!(insurance.offers("item/gem/booster/booster7", 13));
+    let booster = |name| {
+        catalog
+            .get(&format!("item/gem/booster/{name}"))
+            .unwrap()
+            .booster
+    };
+    let factors = |name| booster(name).map(|b| (b.chance, b.double));
+    assert_eq!(factors("booster2"), Some((1.5, 1.0)));
+    assert_eq!(factors("booster4"), Some((3.0, 5.0)));
     let gems: Vec<_> = catalog
         .items
         .iter()

@@ -4,17 +4,20 @@
 //! | What | Form | Basis |
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
-//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: a rolled piece's rarity (0x62 field 9), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5) and stats | FACT the pointer reader `FUN_140762660`; the official server sent whole entities (OBSERVED), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
+//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `trove_world::deconstruct::lock_default`), a rolled piece's rarity (0x62 field 9), troved's tag of an Uncommon or better piece (0xD4 field 1, `trove_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9) | FACT the pointer reader `FUN_140762660`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces, lc/design-lc-final.md section 5), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
-//! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
+//! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash, 1 for a Loot Collector's collect) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
 //! | a gem slot's change | a delta of field 0's map: each changed class's entry patched in place (op 2), its `{f0}` the 12 slots' sparse form with the changed slots alone (`Val::Elements`), the map's count 18 | OBSERVED that an upgrade patched one class's entry in place (gear-items.md section 5.3); FACT the sparse form, which keeps the other slots' entities (encoding.md section 3.1) |
+//! | the Loot Collector's records (0x214 field 0) | a map by key of `DeconstructRecord {0: the item, 1: count, 2: timepoint in Unix ms, 3: [{0: material, 1: count per unit}], 4: [] and 5: false whole only, 6: station kind}`; a change inserts (op 1) and removes (op 3) entries, the map's count the records held after it, last in the update | OBSERVED forms, 22 of 22 adds (lc/design-lc-final.md section 7); the removal INFERRED from 0x1BC's |
 //! | the quick slots in the own entity | 0x5E fields 2, 3 and 7, each mode's global slots (−1 for none); the PvP mode, which has none, left out | OBSERVED: fields 2 and 3 in the s1b own entity; FACT the sizes 2, 8, 0 and 3 (inventory section 2.6) |
 //! | a change | a delta of field 0 with the container's size and only the changed slots: a slot that kept its entity `{f1: count}`, one whose item's values changed in place (an upgrade) `{f0: 01 00 [the item's own values]}` with no count, one that holds another entity `{f0: the item, f1: count}`, an emptied one `{f0: 00, f1: 0}`; a quick slot that followed a moved stack as a delta of its element of 0x5E | OBSERVED (sections 2.6 and 3.1; the in-place form S1's gem upgrade, gear-items.md section 5.3, INFERRED the same for gear); FACT that a delta element is read into the element the client holds, so the entity of a slot left out of it stays |
 
 use std::collections::BTreeMap;
 
+use trove_content::tables::{ItemCatalog, ItemDef};
 use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val};
 use trove_world::EntityId;
+use trove_world::deconstruct::{DeconstructRecord, RecordChange};
 use trove_world::inventory::{
     CLASS_COUNT, Container, ContainerKind, GEM_SLOTS, GearData, GemData, InventoryChange,
     InventoryUpdate, Item, ItemData, QuickSlotChange, QuickSlotMode, QuickSlots, Slot, gem_slot,
@@ -49,47 +52,77 @@ pub fn empty_slot() -> Val {
     Val::Obj(Obj::new().with(0, Val::Null).with(1, Val::Int(0)))
 }
 
-/// A filled slot: `{f0: the item, f1: count}`.
+/// A filled slot: `{f0: the item, f1: count}`, the item's prefab read in `items`.
 ///
 /// # Errors
 ///
 /// [`BuildError`] when an override of the item's data does not fit its component, a bug here.
-pub fn slot_value(slot: &Slot) -> Result<Val, BuildError> {
-    slot_value_with(slot, &[])
+pub fn slot_value(slot: &Slot, items: &ItemCatalog) -> Result<Val, BuildError> {
+    slot_value_with(slot, &[], items)
 }
 
 /// [`slot_value`] with `extra` read over the item after its own values: the components of a
 /// style its class put over it (`crate::world::content` gives them).
-fn slot_value_with(slot: &Slot, extra: &[(u64, Vec<u8>)]) -> Result<Val, BuildError> {
+fn slot_value_with(
+    slot: &Slot,
+    extra: &[(u64, Vec<u8>)],
+    items: &ItemCatalog,
+) -> Result<Val, BuildError> {
     Ok(Val::Obj(
         Obj::new()
-            .with(0, item_pointer(&slot.item, extra)?)
+            .with(0, item_pointer(&slot.item, extra, items)?)
             .with(1, Val::Int(i64::from(slot.count))),
     ))
 }
 
 /// The item, as the client builds it from its prefab with the item's own values over it (module
 /// docs), then `extra`.
-fn item_pointer(item: &Item, extra: &[(u64, Vec<u8>)]) -> Result<Val, BuildError> {
+fn item_pointer(
+    item: &Item,
+    extra: &[(u64, Vec<u8>)],
+    items: &ItemCatalog,
+) -> Result<Val, BuildError> {
     let id = i64::try_from(item.id.0).unwrap_or(i64::MAX);
-    let mut overrides = item_overrides(&item.data)?;
+    let mut overrides = item_overrides(&item.data, item.locked, items.get(&item.prefab))?;
     overrides.extend(extra.iter().cloned());
     Ok(Val::prefab_with(&item.prefab, id, overrides))
 }
 
-/// The components of `data` the client reads over an item's prefab (module docs): none for a
-/// plain item, a rolled piece's or a gem's own values.
+/// The components of `data` the client reads over the prefab `def` (module docs): every item's
+/// lock, its player's choice `locked` or else its default, then a rolled piece's or a gem's own
+/// values.
 ///
 /// # Errors
 ///
 /// [`BuildError`] when an override does not fit its component, a bug here.
-pub(crate) fn item_overrides(data: &ItemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
+pub(crate) fn item_overrides(
+    data: &ItemData,
+    locked: Option<bool>,
+    def: Option<&ItemDef>,
+) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
+    let mut identity = Delta::new(0x62)?;
+    let locked = locked.unwrap_or_else(|| trove_world::deconstruct::lock_default(def, data));
+    identity.set(DECONSTRUCT_LOCK, Val::Int(i64::from(locked)))?;
     match data {
-        ItemData::Plain => Ok(Vec::new()),
-        ItemData::Gear(gear) => gear_overrides(gear),
-        ItemData::Gem(gem) => gem_overrides(gem),
+        ItemData::Plain => Ok(vec![(0x62, identity.encode())]),
+        ItemData::Gear(gear) => {
+            let tag = def.and_then(|def| trove_world::gear::server_tag(def, data));
+            gear_overrides(gear, identity, tag)
+        }
+        ItemData::Gem(gem) => {
+            if let Some(rarity) = gem.rarity {
+                identity.set(9, Val::Int(rarity))?;
+            }
+            let mut out = vec![(0x62, identity.encode())];
+            out.extend(gem_overrides(gem)?);
+            Ok(out)
+        }
     }
 }
+
+/// The item's Loot Collector lock, 0x62 field 22 (FACT: the getter `FUN_140768f60`; a value the
+/// client resolves itself it sends back as `SetDeconstructLocked`, `FUN_140769280`).
+const DECONSTRUCT_LOCK: u64 = 22;
 
 /// Components read over some slots' items after their own values, by local slot: a style's look
 /// over a class inventory piece (`crate::world::content`'s look of gear).
@@ -107,10 +140,14 @@ fn stats_override(stats: &[trove_content::tables::Modifier]) -> Result<Delta, Bu
     Ok(equip)
 }
 
-/// A rolled piece's overrides (module docs). Its look's tags are left as the prefab has them:
-/// `EquipmentAppearance` field 4 is an array of an element type the schema does not yet name.
-fn gear_overrides(gear: &GearData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
-    let mut identity = Delta::new(0x62)?;
+/// A rolled piece's overrides over `identity` (module docs), with `tag` in 0xD4 field 1. Its
+/// look's tags are left as the prefab has them: `EquipmentAppearance` field 4 is an array of an
+/// element type the schema does not yet name.
+fn gear_overrides(
+    gear: &GearData,
+    mut identity: Delta,
+    tag: Option<&str>,
+) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     identity.set(9, Val::Int(gear.rarity))?;
     let mut rolls = Delta::new(0x100)?;
     if let Some(offset) = gear.level_requirement {
@@ -170,6 +207,11 @@ fn gear_overrides(gear: &GearData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     out.insert(0, (0x62, identity.encode()));
     out.push((0x82, stats_override(&gear.stats)?.encode()));
     out.push((0x100, rolls.encode()));
+    if let Some(tag) = tag {
+        let mut tags = Delta::new(0xd4)?;
+        tags.set(1, Val::List(vec![Val::Str(tag.to_owned())]))?;
+        out.push((0xd4, tags.encode()));
+    }
     Ok(out)
 }
 
@@ -177,8 +219,11 @@ fn gear_overrides(gear: &GearData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
 /// and its stats (0x82 field 1). The rolls are what the item's details list (FACT,
 /// `FUN_140327a50` reads field 5's entries), one per stat: its `StatRollInfo` with the stat, the
 /// amount and the operation (fields 0, 2 and 3; OBSERVED on the rig, 2026-10-27: the details
-/// showed field 2, not 1 or 8 or 9), and a boost of 1.0 for each level step it took (the entry's
-/// field 1, which the gem's power rank reads, `FUN_1407ddde0`).
+/// showed field 2, not 1 or 8 or 9), and for a stat with a roll its low and high (fields 8 and 9),
+/// its fractions and steps (the entry's field 1, which the gem's power rank reads,
+/// `FUN_1407ddde0`) and its fractions' count (field 5), as on every official gem (OBSERVED); and
+/// once it has karma, its 0x2A4 `{0: [{0: "success", 1: karma}]}`, an empty list at 0 (FACT, the
+/// getter `FUN_1406ec090`; OBSERVED forms, gear upgrade design section 7.4).
 fn gem_overrides(gem: &GemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     let mut data = Delta::new(0x2d2)?;
     data.set(0, Val::Int(gem.tier))?;
@@ -186,36 +231,48 @@ fn gem_overrides(gem: &GemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     let rolls = gem
         .stats
         .iter()
-        .enumerate()
-        .map(|(index, stat)| {
-            let steps = gem.steps.get(index).copied().unwrap_or_default();
-            Val::Obj(
-                Obj::new()
-                    .with(
-                        0,
-                        Val::Obj(
-                            Obj::new()
-                                .with(0, Val::Int(stat.stat))
-                                .with(2, Val::F32(stat.amount))
-                                .with(3, Val::Int(stat.op)),
-                        ),
-                    )
-                    .with(
-                        1,
-                        Val::List((0..steps.max(0)).map(|_| Val::F32(1.0)).collect()),
-                    ),
-            )
+        .map(|stat| {
+            let roll = gem.roll(stat.stat, stat.op);
+            let mut info = Obj::new()
+                .with(0, Val::Int(stat.stat))
+                .with(2, Val::F32(stat.amount))
+                .with(3, Val::Int(stat.op));
+            if let Some(roll) = roll {
+                info = info
+                    .with(8, Val::F32(roll.low))
+                    .with(9, Val::F32(roll.high));
+            }
+            let ups = roll.map_or(&[][..], |roll| roll.ups.as_slice());
+            let ups = Val::List(ups.iter().copied().map(Val::F32).collect());
+            let mut entry = Obj::new().with(0, Val::Obj(info)).with(1, ups);
+            if let Some(roll) = roll {
+                entry = entry.with(5, Val::Int(i64::try_from(roll.fractions()).unwrap_or(0)));
+            }
+            Val::Obj(entry)
         })
         .collect();
     data.set(5, Val::Obj(Obj::new().with(0, Val::List(rolls))))?;
-    Ok(vec![
+    let mut out = vec![
         (0x2d2, data.encode()),
         (0x82, stats_override(&gem.stats)?.encode()),
-    ])
+    ];
+    if let Some(karma) = gem.karma {
+        let entry = Obj::new()
+            .with(0, Val::Str("success".into()))
+            .with(1, Val::Int(karma));
+        let mut bar = Delta::new(0x2a4)?;
+        bar.set(0, Val::List(vec![Val::Obj(entry); usize::from(karma > 0)]))?;
+        out.push((0x2a4, bar.encode()));
+    }
+    Ok(out)
 }
 
 /// The slots of `container`, each filled or empty, `extra` over the items it names.
-fn slots(container: &Container, extra: &SlotOverrides) -> Result<Vec<Val>, BuildError> {
+fn slots(
+    container: &Container,
+    extra: &SlotOverrides,
+    items: &ItemCatalog,
+) -> Result<Vec<Val>, BuildError> {
     container
         .slots()
         .iter()
@@ -223,19 +280,20 @@ fn slots(container: &Container, extra: &SlotOverrides) -> Result<Vec<Val>, Build
         .map(|(at, slot)| match slot {
             None => Ok(empty_slot()),
             Some(slot) => {
-                slot_value_with(slot, extra.get(&at).map(Vec::as_slice).unwrap_or_default())
+                let extra = extra.get(&at).map(Vec::as_slice).unwrap_or_default();
+                slot_value_with(slot, extra, items)
             }
         })
         .collect()
 }
 
-/// The body of `container` in the own entity (module docs).
+/// The body of `container` in the own entity (module docs), its items' prefabs read in `items`.
 ///
 /// # Errors
 ///
 /// [`BuildError`] when a body does not fit the client's class, a bug here.
-pub fn container_body(container: &Container) -> Result<Body, BuildError> {
-    container_body_with(container, &SlotOverrides::new())
+pub fn container_body(container: &Container, items: &ItemCatalog) -> Result<Body, BuildError> {
+    container_body_with(container, &SlotOverrides::new(), items)
 }
 
 /// [`container_body`] with `extra` read over the items of the slots it names.
@@ -246,12 +304,13 @@ pub fn container_body(container: &Container) -> Result<Body, BuildError> {
 pub fn container_body_with(
     container: &Container,
     extra: &SlotOverrides,
+    items: &ItemCatalog,
 ) -> Result<Body, BuildError> {
     let kind = container.kind();
     let mut body = Body::new(container_wire(kind))?;
     match kind {
         ContainerKind::Gems => {
-            let all = slots(container, extra)?;
+            let all = slots(container, extra, items)?;
             let entries = (0..CLASS_COUNT)
                 .map(|class| {
                     let first = gem_slot(class, 0).unwrap_or(0);
@@ -265,7 +324,7 @@ pub fn container_body_with(
             body.set(0, Val::Map(entries))?;
         }
         ContainerKind::Deleted => {
-            body.set_in(0, 0, Val::List(slots(container, extra)?))?;
+            body.set_in(0, 0, Val::List(slots(container, extra, items)?))?;
             let notes: Vec<(u64, i64)> = (0..container.len())
                 .map(|at| {
                     container
@@ -292,10 +351,10 @@ pub fn container_body_with(
         // The ServiceInventory (0x822) has a field 0 in sections 0 and 1: its slots are
         // section 0's (FACT, its visitor).
         ContainerKind::Service => {
-            body.set_in(0, 0, Val::List(slots(container, extra)?))?;
+            body.set_in(0, 0, Val::List(slots(container, extra, items)?))?;
         }
         _ => {
-            body.set(0, Val::List(slots(container, extra)?))?;
+            body.set(0, Val::List(slots(container, extra, items)?))?;
         }
     }
     if !container.is_open() {
@@ -304,7 +363,7 @@ pub fn container_body_with(
     Ok(body)
 }
 
-/// A timepoint (`timepoint`, its field 0 seconds since the Unix epoch).
+/// A timepoint (`timepoint`, its field 0 seconds since the Unix epoch, or a record's milliseconds).
 fn timepoint(at: u64) -> Val {
     Val::Obj(Obj::new().with(0, Val::I64(i64::try_from(at).unwrap_or(i64::MAX))))
 }
@@ -314,14 +373,17 @@ fn deleted_note(at: u64, reason: i64) -> Val {
     Val::Obj(Obj::new().with(0, timepoint(at)).with(1, Val::Int(reason)))
 }
 
-/// The delta of one container's change (module docs); always `Some` now that the gem inventory's
-/// changes have their form.
+/// The delta of one container's change (module docs), its items' prefabs read in `items`; always
+/// `Some` now that the gem inventory's changes have their form.
 ///
 /// # Errors
 ///
 /// [`BuildError`] when a delta does not fit the client's class, a bug here.
-pub fn container_delta(change: &InventoryChange) -> Result<Option<Delta>, BuildError> {
-    container_delta_with(change, &SlotOverrides::new())
+pub fn container_delta(
+    change: &InventoryChange,
+    items: &ItemCatalog,
+) -> Result<Option<Delta>, BuildError> {
+    container_delta_with(change, &SlotOverrides::new(), items)
 }
 
 /// [`container_delta`] with `extra` read over the items it places in the slots it names.
@@ -332,6 +394,7 @@ pub fn container_delta(change: &InventoryChange) -> Result<Option<Delta>, BuildE
 pub fn container_delta_with(
     change: &InventoryChange,
     extra: &SlotOverrides,
+    items: &ItemCatalog,
 ) -> Result<Option<Delta>, BuildError> {
     let mut delta = Delta::new(container_wire(change.container))?;
     let value_of = |at: &usize, slot: &Option<Slot>| -> Result<Val, BuildError> {
@@ -339,14 +402,15 @@ pub fn container_delta_with(
         Ok(match slot {
             None => empty_slot(),
             Some(slot) if change.patched.contains(at) => {
-                let mut changes = item_overrides(&slot.item.data)?;
+                let (item, def) = (&slot.item, items.get(&slot.item.prefab));
+                let mut changes = item_overrides(&item.data, item.locked, def)?;
                 changes.extend(extra.iter().cloned());
                 Val::Obj(Obj::new().with(0, Val::Patch { changes }))
             }
             Some(slot) if change.kept.contains(at) => {
                 Val::Obj(Obj::new().with(1, Val::Int(i64::from(slot.count))))
             }
-            Some(slot) => slot_value_with(slot, extra)?,
+            Some(slot) => slot_value_with(slot, extra, items)?,
         })
     };
     if change.container == ContainerKind::Gems {
@@ -431,10 +495,84 @@ fn quick_slots_delta(changes: &[QuickSlotChange]) -> Result<Delta, BuildError> {
 pub fn inventory_update(
     entity: u64,
     update: &InventoryUpdate,
+    items: &ItemCatalog,
 ) -> Result<Option<RawMessage>, BuildError> {
     let mut run = UpdateBuilder::new();
-    let any = push_inventory(&mut run, update)?;
+    let any = push_inventory(&mut run, update, items)?;
     Ok(any.then(|| entity_update(entity, &[run.bytes()])))
+}
+
+/// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update` as
+/// [`inventory_update`] gives them, then its Loot Collector records' `changes`, `held` after them
+/// (module docs); `None` when nothing goes on the wire.
+///
+/// # Errors
+///
+/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+pub fn deconstructed_update(
+    entity: u64,
+    update: &InventoryUpdate,
+    changes: &[RecordChange],
+    held: usize,
+    items: &ItemCatalog,
+) -> Result<Option<RawMessage>, BuildError> {
+    let mut run = UpdateBuilder::new();
+    let any = push_inventory(&mut run, update, items)?;
+    if !changes.is_empty() {
+        let mut log = Delta::new(DECONSTRUCTED)?;
+        for (key, record) in changes {
+            match record {
+                Some(record) => log.insert_entry(0, *key, record_value(record, false, items)?)?,
+                None => log.remove_entry(0, *key)?,
+            };
+        }
+        log.map_count(0, held as u64)?;
+        run.push_delta(&log);
+    }
+    Ok((any || !changes.is_empty()).then(|| entity_update(entity, &[run.bytes()])))
+}
+
+/// The own entity's 0x214 holding `records` by key (module docs).
+///
+/// # Errors
+///
+/// [`BuildError`] when the body does not fit the client's class, a bug here.
+pub fn deconstructed_body(
+    records: &[(u64, DeconstructRecord)],
+    items: &ItemCatalog,
+) -> Result<Body, BuildError> {
+    let entries = records
+        .iter()
+        .map(|(key, record)| Ok::<_, BuildError>((*key, record_value(record, true, items)?)));
+    let mut body = Body::new(DECONSTRUCTED)?;
+    body.set(0, Val::Map(entries.collect::<Result<_, _>>()?))?;
+    Ok(body)
+}
+
+/// The own entity's Loot Collector records (FACT, component 0x214).
+pub const DECONSTRUCTED: u64 = 0x214;
+
+/// A `DeconstructRecord` (module docs), `whole` in the entity's body.
+fn record_value(
+    record: &DeconstructRecord,
+    whole: bool,
+    items: &ItemCatalog,
+) -> Result<Val, BuildError> {
+    let yields = record.yields.iter().map(|material| {
+        let given = Obj::new().with(0, Val::Str(material.prefab.clone()));
+        Val::Obj(given.with(1, Val::Int(material.count)))
+    });
+    let mut value = Obj::new()
+        .with(0, item_pointer(&record.item, &[], items)?)
+        .with(1, Val::Int(i64::from(record.count)))
+        .with(2, timepoint(record.at))
+        .with(3, Val::List(yields.collect()));
+    if whole {
+        value = value
+            .with(4, Val::List(Vec::new()))
+            .with(5, Val::Bool(false));
+    }
+    Ok(Val::Obj(value.with(6, Val::Int(record.kind))))
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update` as
@@ -443,9 +581,10 @@ pub(super) fn inventory_update_then(
     entity: u64,
     update: &InventoryUpdate,
     last: &Delta,
+    items: &ItemCatalog,
 ) -> Result<RawMessage, BuildError> {
     let mut run = UpdateBuilder::new();
-    push_inventory(&mut run, update)?;
+    push_inventory(&mut run, update, items)?;
     run.push_delta(last);
     Ok(entity_update(entity, &[run.bytes()]))
 }
@@ -461,9 +600,10 @@ pub(super) fn inventory_update_then(
 pub fn stored_item_update(
     entity: u64,
     preview: Option<&(Item, EntityId)>,
+    items: &ItemCatalog,
 ) -> Result<RawMessage, BuildError> {
     let (made, original) = match preview {
-        Some((made, original)) => (item_pointer(made, &[])?, original.0),
+        Some((made, original)) => (item_pointer(made, &[], items)?, original.0),
         None => (Val::Null, 0),
     };
     let mut stored = Delta::new(STORED_ITEM)?;
@@ -480,10 +620,14 @@ const STORED_ITEM: u64 = 0x126;
 
 /// Pushes the deltas of `update` onto `run`, in container order, then the quick slots; whether
 /// any went.
-fn push_inventory(run: &mut UpdateBuilder, update: &InventoryUpdate) -> Result<bool, BuildError> {
+fn push_inventory(
+    run: &mut UpdateBuilder,
+    update: &InventoryUpdate,
+    items: &ItemCatalog,
+) -> Result<bool, BuildError> {
     let mut any = false;
     for change in &update.changes {
-        if let Some(delta) = container_delta(change)? {
+        if let Some(delta) = container_delta(change, items)? {
             run.push_delta(&delta);
             any = true;
         }
@@ -505,8 +649,9 @@ fn push_inventory(run: &mut UpdateBuilder, update: &InventoryUpdate) -> Result<b
 pub fn chest_update(
     chest: u64,
     change: &InventoryChange,
+    items: &ItemCatalog,
 ) -> Result<Option<RawMessage>, BuildError> {
-    Ok(container_delta(change)?.map(|delta| {
+    Ok(container_delta(change, items)?.map(|delta| {
         let mut run = UpdateBuilder::new();
         run.push_delta(&delta);
         entity_update(chest, &[run.bytes()])
@@ -520,9 +665,13 @@ pub fn chest_update(
 /// # Errors
 ///
 /// [`BuildError`] when the body does not fit the client's class, a bug here.
-pub fn service_inventory(service: u64, held: &Container) -> Result<RawMessage, BuildError> {
+pub fn service_inventory(
+    service: u64,
+    held: &Container,
+    items: &ItemCatalog,
+) -> Result<RawMessage, BuildError> {
     let mut run = UpdateBuilder::new();
-    run.push(&container_body(held)?);
+    run.push(&container_body(held, items)?);
     Ok(entity_update(service, &[run.bytes()]))
 }
 
@@ -538,10 +687,11 @@ pub fn chest_spawn(
     cell: [i32; 3],
     rotation: u8,
     held: &Container,
+    items: &ItemCatalog,
 ) -> Result<RawMessage, BuildError> {
     let mut run = UpdateBuilder::new();
     if held.slots().iter().any(Option::is_some) {
-        run.push(&container_body(held)?);
+        run.push(&container_body(held, items)?);
     }
     let more = run.bytes();
     Ok(super::placed_object_spawn_with(
@@ -589,6 +739,7 @@ pub fn equipment_change(
     stats: &trove_world::stats::StatChange,
     extra: &SlotOverrides,
     look: &LookDelta,
+    items: &ItemCatalog,
 ) -> Result<Option<RawMessage>, BuildError> {
     let mut run = UpdateBuilder::new();
     let mut any = false;
@@ -599,7 +750,7 @@ pub fn equipment_change(
         } else {
             &none
         };
-        if let Some(delta) = container_delta_with(change, extra)? {
+        if let Some(delta) = container_delta_with(change, extra, items)? {
             run.push_delta(&delta);
             any = true;
         }
@@ -648,12 +799,18 @@ mod tests {
 
     use super::*;
 
+    /// A catalog without the tests' made-up prefabs.
+    fn none() -> ItemCatalog {
+        ItemCatalog::default()
+    }
+
     fn plain(prefab: &str, id: u64, count: u32) -> Slot {
         Slot {
             item: Item {
                 id: EntityId(id),
                 prefab: prefab.into(),
                 data: ItemData::Plain,
+                locked: None,
             },
             count,
         }
@@ -678,7 +835,7 @@ mod tests {
         let weapon = class_slot(0, trove_content::tables::slot_type::WEAPON).unwrap();
         class.put(weapon, Some(plain("equipment/zq_sword", 42, 1)));
         for container in inventory.containers() {
-            let body = container_body(container).unwrap();
+            let body = container_body(container, &none()).unwrap();
             let kind = container.kind();
             if matches!(kind, ContainerKind::Gems | ContainerKind::Deleted) {
                 continue;
@@ -688,7 +845,11 @@ mod tests {
         }
         let slots = read(
             ContainerKind::Adventure,
-            &container_body(inventory.container(ContainerKind::Adventure).unwrap()).unwrap(),
+            &container_body(
+                inventory.container(ContainerKind::Adventure).unwrap(),
+                &none(),
+            )
+            .unwrap(),
         );
         assert_eq!(slots.len(), 150);
         assert_eq!(slots[0], empty_slot());
@@ -697,12 +858,13 @@ mod tests {
         };
         assert!(matches!(
             filled.get(0, 0),
-            Some(Val::Prefab { path, id: 41, overrides }) if path == "item/zq_potion" && overrides.is_empty()
+            Some(Val::Prefab { path, id: 41, overrides })
+                if path == "item/zq_potion" && overrides.iter().map(|(w, _)| *w).eq([0x62])
         ));
         assert_eq!(filled.get(0, 1), Some(&Val::Int(12)));
         let slots = read(
             ContainerKind::Class,
-            &container_body(inventory.container(ContainerKind::Class).unwrap()).unwrap(),
+            &container_body(inventory.container(ContainerKind::Class).unwrap(), &none()).unwrap(),
         );
         assert_eq!(slots.len(), 108);
         assert_ne!(slots[weapon], empty_slot());
@@ -767,6 +929,7 @@ mod tests {
             &stats,
             &extra,
             &look,
+            &none(),
         )
         .unwrap()
         .unwrap();
@@ -811,6 +974,7 @@ mod tests {
                 &Default::default(),
                 &SlotOverrides::new(),
                 &LookDelta::default(),
+                &none(),
             )
             .unwrap()
             .is_none()
@@ -824,7 +988,8 @@ mod tests {
             .container_mut(ContainerKind::Gems)
             .unwrap()
             .put(gem_slot(2, 5).unwrap(), Some(plain("item/gem/zq", 7, 1)));
-        let gems = container_body(inventory.container(ContainerKind::Gems).unwrap()).unwrap();
+        let gems =
+            container_body(inventory.container(ContainerKind::Gems).unwrap(), &none()).unwrap();
         let bytes = gems.encode();
         let view = ComponentView::parse(0x2d8, &bytes).unwrap();
         assert!(view.notes().is_empty(), "{:?}", view.notes());
@@ -846,7 +1011,8 @@ mod tests {
             .container_mut(ContainerKind::Adventure)
             .unwrap()
             .put(0, Some(plain("equipment/zq_hat", 8, 1)));
-        let deleted = container_body(trashed.container(ContainerKind::Deleted).unwrap()).unwrap();
+        let deleted =
+            container_body(trashed.container(ContainerKind::Deleted).unwrap(), &none()).unwrap();
         let bytes = deleted.encode();
         let view = ComponentView::parse(0x2aa, &bytes).unwrap();
         assert!(view.notes().is_empty(), "{:?}", view.notes());
@@ -862,22 +1028,25 @@ mod tests {
     fn a_chest_spawns_with_what_it_holds_and_its_change_reads_back() {
         let mut chest = Container::new(ContainerKind::Service, 16);
         // Empty: the plain object spawn.
-        let empty = chest_spawn(700, "placeable/zq_chest", [1, 2, 3], 0, &chest).unwrap();
+        let empty = chest_spawn(700, "placeable/zq_chest", [1, 2, 3], 0, &chest, &none()).unwrap();
         assert_eq!(
             empty,
             super::super::placed_object_spawn(700, "placeable/zq_chest", [1, 2, 3], 0)
         );
         chest.put(2, Some(plain("item/zq_potion", 41, 3)));
-        let spawn = chest_spawn(700, "placeable/zq_chest", [1, 2, 3], 0, &chest).unwrap();
+        let spawn = chest_spawn(700, "placeable/zq_chest", [1, 2, 3], 0, &chest, &none()).unwrap();
         let run = spawn.field(1).unwrap().value.as_bytes().unwrap();
         let update = UpdateView::parse(run).unwrap();
         let wires: Vec<u64> = update.wires().collect();
         assert_eq!(wires, [0x2e, 0x822]);
-        let held = read(ContainerKind::Service, &container_body(&chest).unwrap());
+        let held = read(
+            ContainerKind::Service,
+            &container_body(&chest, &none()).unwrap(),
+        );
         assert_eq!(held.len(), 16);
         // A change of slot 2: the delta of 0x822 on the chest's entity.
         let change = trove_world::InventoryChange::of(&chest, &[2], &[]);
-        let message = chest_update(700, &change).unwrap().unwrap();
+        let message = chest_update(700, &change, &none()).unwrap().unwrap();
         let run = message.field(1).unwrap().value.as_bytes().unwrap();
         let update = UpdateView::parse(run).unwrap();
         let delta =
@@ -891,7 +1060,7 @@ mod tests {
     fn a_closed_container_says_so() {
         let mut chest = Container::new(ContainerKind::PersonalChest6, 50);
         chest.set_open(false);
-        let body = container_body(&chest).unwrap();
+        let body = container_body(&chest, &none()).unwrap();
         let bytes = body.encode();
         let view = ComponentView::parse(0x82e, &bytes).unwrap();
         assert_eq!(view.get(0, 1), Some(Val::Bool(false)));
@@ -947,7 +1116,16 @@ mod tests {
                 depth_mode: 0,
                 added: 0.0,
             }],
-            steps: vec![1],
+            rolls: vec![trove_world::inventory::GemRoll {
+                stat: 22,
+                op: 1,
+                ups: vec![0.5, -1.0],
+                low: 3.0,
+                high: 4.0,
+            }],
+            steps: Vec::new(),
+            karma: None,
+            rarity: None,
         });
         for data in [gear, gem] {
             let slot = Slot {
@@ -955,10 +1133,11 @@ mod tests {
                     id: EntityId(9),
                     prefab: "equipment/zq_hat".into(),
                     data,
+                    locked: None,
                 },
                 count: 1,
             };
-            let Val::Obj(value) = slot_value(&slot).unwrap() else {
+            let Val::Obj(value) = slot_value(&slot, &none()).unwrap() else {
                 panic!("not an object");
             };
             let Some(Val::Prefab { overrides, .. }) = value.get(0, 0) else {
@@ -997,7 +1176,7 @@ mod tests {
         let update = inventory
             .trash(ContainerKind::Adventure, 0, 1, &catalog, &ids, 7_000)
             .unwrap();
-        let message = inventory_update(1234, &update).unwrap().unwrap();
+        let message = inventory_update(1234, &update, &none()).unwrap().unwrap();
         let run = message.fields[1].value.as_bytes().unwrap().to_vec();
         let view = UpdateView::parse(&run).unwrap();
         let bag = view.component(0x196).unwrap();
@@ -1036,7 +1215,9 @@ mod tests {
         let mut update = inventory
             .swap_within(ContainerKind::Adventure, 0, 4, 2, &catalog, &ids)
             .unwrap();
-        let delta = container_delta(&update.changes[0]).unwrap().unwrap();
+        let delta = container_delta(&update.changes[0], &none())
+            .unwrap()
+            .unwrap();
         let bytes = delta.encode();
         let view = ComponentView::parse_delta(0x196, &bytes).unwrap();
         assert!(view.notes().is_empty(), "{:?}", view.notes());
@@ -1055,7 +1236,7 @@ mod tests {
         update = inventory
             .swap_within(ContainerKind::Adventure, 0, 9, 3, &catalog, &ids)
             .unwrap();
-        let message = inventory_update(1234, &update).unwrap().unwrap();
+        let message = inventory_update(1234, &update, &none()).unwrap().unwrap();
         let run = message.fields[1].value.as_bytes().unwrap().to_vec();
         let view = UpdateView::parse(&run).unwrap();
         assert!(view.component(0x196).is_some());
@@ -1066,7 +1247,7 @@ mod tests {
         );
         // Nothing for the wire: no message.
         assert!(
-            inventory_update(1234, &InventoryUpdate::default())
+            inventory_update(1234, &InventoryUpdate::default(), &none())
                 .unwrap()
                 .is_none()
         );
@@ -1093,8 +1274,7 @@ mod tests {
             ItemData::Gem(GemData {
                 tier: 110,
                 level,
-                stats: Vec::new(),
-                steps: Vec::new(),
+                ..GemData::default()
             })
         };
         let held = |prefab: &str, id, data| {
@@ -1116,7 +1296,7 @@ mod tests {
         ] {
             update.merge(inventory.replace_data(kind, at, data).unwrap());
         }
-        let message = inventory_update(1234, &update).unwrap().unwrap();
+        let message = inventory_update(1234, &update, &none()).unwrap().unwrap();
         let run = message.fields[1].value.as_bytes().unwrap().to_vec();
         let view = UpdateView::parse(&run).unwrap();
         let bag = view.component(0x196).unwrap().patch(0, 0).unwrap();
@@ -1164,6 +1344,76 @@ mod tests {
         };
         let changes = payload.strip_prefix(&[1, 0]).expect("changed in place");
         let changed: Vec<u64> = UpdateView::parse(changes).unwrap().wires().collect();
-        assert_eq!(changed, [0x2d2, 0x82]);
+        assert_eq!(changed, [0x62, 0x2d2, 0x82]);
+    }
+
+    #[test]
+    fn every_item_carries_its_loot_collector_lock_and_rolled_gear_its_tag() {
+        use trove_content::tables::item_type::{NONE, WEAPON_BOW, WEAPON_MELEE};
+        use trove_world::deconstruct::UNLOCKED_TAG;
+
+        // A flux rock with the tag that unlocks it, a crafting item without, and a rolled
+        // Uncommon bow and Common sword, in a bag: each body's 0x62 f9 and f22 and 0xD4 f1
+        // (lc/design-lc-final.md section 5; made-up prefabs).
+        let def = |path: &str, item_type, tags: &[&str]| ItemDef {
+            item_type,
+            tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            ..ItemDef::new(path)
+        };
+        let rolled = |rarity| {
+            ItemData::Gear(GearData {
+                rarity,
+                ..GearData::default()
+            })
+        };
+        let held = [
+            (
+                def("item/zq_fluxrock", NONE, &[UNLOCKED_TAG]),
+                ItemData::Plain,
+            ),
+            (def("item/crafting/zq_ore", NONE, &[]), ItemData::Plain),
+            (def("equipment/zq_bow", WEAPON_BOW, &[]), rolled(1)),
+            (def("equipment/zq_sword", WEAPON_MELEE, &[]), rolled(0)),
+        ];
+        let mut inventory = Inventory::new();
+        let bag = inventory.container_mut(ContainerKind::Adventure).unwrap();
+        for (at, (def, data)) in held.iter().enumerate() {
+            let mut slot = plain(&def.path, 50 + at as u64, 1);
+            slot.item.data = data.clone();
+            bag.put(at, Some(slot));
+        }
+        let items = ItemCatalog::from_items(held.into_iter().map(|(def, _)| def).collect());
+        let bag = inventory.container(ContainerKind::Adventure).unwrap();
+        let shown: Vec<_> = read(
+            ContainerKind::Adventure,
+            &container_body(bag, &items).unwrap(),
+        )[..4]
+            .iter()
+            .map(|slot| {
+                let Val::Obj(slot) = slot else {
+                    panic!("{slot:?}")
+                };
+                let Some(Val::Prefab { overrides, .. }) = slot.get(0, 0) else {
+                    panic!("{slot:?}");
+                };
+                let field = |wire, number| {
+                    let (_, body) = overrides.iter().find(|(w, _)| *w == wire)?;
+                    ComponentView::parse_delta(wire, body)
+                        .unwrap()
+                        .get(0, number)
+                };
+                (field(0x62, 9), field(0x62, 22), field(0xd4, 1))
+            })
+            .collect();
+        let bow_tag = Val::List(vec![Val::Str("Gear Weapon Bow".into())]);
+        assert_eq!(
+            shown,
+            [
+                (None, Some(Val::Int(0)), None),
+                (None, Some(Val::Int(1)), None),
+                (Some(Val::Int(1)), Some(Val::Int(0)), Some(bow_tag)),
+                (Some(Val::Int(0)), Some(Val::Int(0)), None),
+            ]
+        );
     }
 }

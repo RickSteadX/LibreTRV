@@ -27,7 +27,7 @@
 //! (OBSERVED: `abilities/icemage/iceshards` names `abilities/icemage/iceshards_bullet`); its
 //! attack is the projectile's. An ability hurts through whichever of its components holds
 //! `DamageParameters` that deal damage ([`DAMAGE_PARAMETERS`]): the knight's `charge` through its
-//! dash component 0x78, whose field 1 hits what it meets (FACT, the exe). Most abilities hurt
+//! dash component 0x78, whose field 1 is its end hit (FACT, the exe). Most abilities hurt
 //! through the prefabs they name: a spawner, an effect, a projectile or an explosion (the ice
 //! mage's `freezeblast` names `freezeblast_effect_spawner` in its 0x10E, FACT the install); an
 //! ability's hit is then the first of those, breadth first, whose `DamageParameters` deal damage
@@ -60,9 +60,9 @@ pub const SHOOTER_COMPONENT: u64 = 0xBA;
 /// The explosion component; its `DamageParameters` are field 1.
 pub const EXPLOSION_COMPONENT: u64 = 0xB2;
 
-/// The dash component (the knight's `charge`): its `DamageParameters` are field 1, the hit on
-/// each entity it meets on the way (`FUN_14075cf80`, `FUN_14075bfc0`, at `+0xE0`), and field 12,
-/// a hit around it (`FUN_14075bd30`, at `+0x630`) (FACT, the exe).
+/// The dash component (the knight's `charge`, a Titan's leap): its `DamageParameters` are field 1,
+/// the hit about it at its end, a charge's or a leap's (`FUN_14075bfc0`, at `+0xE0`), and field
+/// 12, a charge's hit on its way, each tick (`FUN_14075bd30`, at `+0x630`) (FACT, the exe).
 pub const DASH_COMPONENT: u64 = 0x78;
 
 /// Every place a component holds `DamageParameters` (component, field, in the component's second
@@ -170,7 +170,8 @@ pub struct DamageInfo {
     /// path sets it to "the attacker is the holder"). Not used yet.
     pub names_attacker: bool,
     /// Field 24: whether the hit passes a shield's clamp (FACT, `FUN_14078c120`, the note's
-    /// section 4.4: a 0x106 shield intercepts only hits with it false). Not used yet.
+    /// section 4.4: a 0x106 shield intercepts only hits with it false) and the death save (FACT
+    /// `FUN_1408bfb90`).
     pub passes_shields: bool,
     /// Field 27: the damage a hit must reach for its knockback to apply (FACT, `FUN_1408bfb90`,
     /// the note's section 3.8).

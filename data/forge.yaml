@@ -76,3 +76,53 @@ auras:
     - {name: stellar_vengeance_01, file: character_aura_stellar_vengeance_01}
     - {name: berserker_head, file: character_bomberRoyale_ability_helm_berzerking_01}          # (O)
     - {name: dour_head, file: character_bomberRoyale_ability_helm_dour_01}                     # (O)
+
+# The Gem Forge's Reroll Stat (design section 7.2): the new stat is drawn by weight from the gem's pool, never one the
+# gem holds nor a variant of another stat it holds; the rerolled stat's own variant may come (WIKI Gem Forge).
+gem_reroll:
+  variants: [[physical_damage, magic_damage]]  # WIKI Gem Forge (its one example); OBSERVED 0 of 98 own gems hold both
+
+# The Gems tab's level-ups (design section 7.4; the owner's answer of 2026-11-04: the game's odds). A try costs its
+# level's materials, dust and amber whether it succeeds or not; a failure fills the gem's karma bar (125, FACT), and a
+# full bar makes the next try succeed.
+gem_levels:
+  chance: install          # install: the level's chance (FACT, gem_upgradedata), times a booster's; always: every try
+  karma_per_failure: 25    # ours: five failures in a row fill the bar, so the sixth try succeeds
+
+# The official star gains (design part 14): a new roll's 5-star value over its 0-star value (0x100 field 8's f9 over
+# f8), by troved's stat name, then rarity: ratio. Every row OBSERVED, the five goldens read in place: 775 pieces, each
+# (stat, rarity) held by at least 3, in which the ratio is one constant whatever the item type. A new roll (a drop, a
+# grant, a stat the Chaos or Enchanted Forge gives) and the rarity step take it; a stat or rarity not listed takes
+# tuning's 1 + 5 × gear.level_gain. A stored piece keeps its own.
+star_gain:
+  physical_damage: {0: 1.2857, 1: 1.75, 2: 1.7692, 5: 1.2543, 6: 1.1909, 7: 1.2202, 8: 1.2095, 13: 1.6294,
+                    17: 1.0115, 19: 1.0113, 22: 1.1905, 23: 1.25, 24: 1.4159, 25: 1.6296, 26: 1.8519, 27: 1.1667}
+  magic_damage: {1: 1.75, 2: 1.7692, 4: 1.3806, 5: 1.2543, 6: 1.1909, 7: 1.2202, 8: 1.2095, 9: 1.1939, 15: 1.0118,
+                 17: 1.0115, 19: 1.0113, 22: 1.1905, 23: 1.25, 24: 1.4159, 25: 1.6296, 26: 1.8519, 27: 1.1667}
+  maximum_health: {1: 1.5, 2: 1.5055, 4: 1.3576, 5: 1.3622, 6: 1.2476, 7: 1.3632, 8: 1.2882, 9: 1.2374, 13: 1.6813,
+                   22: 1.1818, 23: 1.2, 24: 1.2857, 25: 1.4194, 26: 1.5882, 27: 1.0741}
+  maximum_health_percent: {5: 1.375, 7: 1.4615, 13: 1.4795, 22: 1.1111, 23: 1.1111, 24: 1.2, 25: 1.3636, 26: 1.5942}
+  health_regen: {1: 1.75, 4: 1.7273, 5: 1.7273, 7: 1.6333, 8: 1.4163, 13: 1.7338, 17: 1.0084, 22: 1.1667,
+                 23: 1.1765, 24: 1.2987, 25: 1.3793, 26: 1.6327, 27: 1.0938}
+  energy_regen: {2: 2.0, 6: 1.1724, 7: 1.2571, 22: 1.0833, 24: 1.1029, 25: 1.1111, 26: 1.1184, 27: 1.0588}
+  stability: {4: 1.2295, 7: 1.2264, 8: 1.1805, 22: 1.082, 24: 1.1029, 25: 1.1571, 26: 1.2222, 27: 1.1364}
+  critical_hit: {6: 1.0, 7: 1.0, 17: 1.0, 19: 1.0, 22: 1.0938, 23: 1.1176, 24: 1.1351, 25: 1.1463, 26: 1.1522,
+                 27: 1.0189}
+  movement_speed: {1: 1.0, 2: 1.0, 4: 1.0, 5: 1.0, 7: 1.0, 8: 1.0, 13: 1.0, 17: 1.0, 19: 1.0, 22: 1.0833,
+                   23: 1.1667, 24: 1.25, 25: 1.2308, 26: 1.3077, 27: 1.0588}
+  jump: {1: 1.0, 4: 1.0, 5: 1.0, 7: 1.0, 8: 1.0, 15: 1.0, 22: 1.0714, 23: 1.0667, 24: 1.0625, 25: 1.0588,
+         26: 1.0556, 27: 1.2105}
+  magic_find: {4: 1.2727, 7: 1.2174, 19: 1.0, 22: 1.25, 23: 1.4118, 24: 1.3636, 25: 1.3333, 26: 1.25, 27: 1.2}
+  lasermancy: {7: 1.2222, 25: 1.3333, 26: 1.5068}
+  attack_speed: {1: 1.0, 2: 1.0, 4: 1.0, 5: 1.0, 7: 1.0, 8: 1.0, 13: 1.0, 17: 1.0, 19: 1.0, 22: 1.0455, 23: 1.0909,
+                 24: 1.1364, 25: 1.1304, 26: 1.1739, 27: 1.0741}
+  critical_damage: {1: 1.0, 2: 1.0, 4: 1.0, 5: 1.0, 7: 1.0, 8: 1.0, 9: 1.0, 13: 1.0, 22: 1.0333, 23: 1.0323,
+                    24: 1.0312, 25: 1.0303, 26: 1.0294, 27: 1.0571}
+  light: {22: 4.0, 23: 1.75, 24: 1.4286, 25: 1.3, 26: 1.2308, 27: 1.125}
+
+# The Loot Collector's Buy Back (lc/design-lc-final.md section 7): each account's records, kept in memory while
+# troved runs. The yields stay the install's own tables.
+deconstruct:
+  log_size: 100       # ours: records kept per account, the oldest dropped. OBSERVED: at most 13 held, no cap seen
+  log_minutes: 60     # ours: how long a record can be bought back. OBSERVED: a log outlived a world change 30 min
+                      # later, and 13 of 14 later logins had none

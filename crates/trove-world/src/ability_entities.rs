@@ -14,8 +14,11 @@
 //! gone at the next tick; one that flies its life out goes, its impact spawned only with 0xAE f20;
 //! one that falls below y −10 goes with none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, then wears the
 //! blocks of its shape by the exe's falloff (`Sim::blast_blocks`, `cells`), and goes a tick
-//! later. A 0x142 removes its entity after f0 seconds. A 0x140 makes the entity an effect holder
-//! that applies its lists to itself. A fuse ([`Prefab::is_fuse`]) stands where its projectile
+//! later. A 0x142 removes its entity after f0 seconds, or one that neither flies nor blasts its
+//! spawner's f8 first, else a mob's chain's at its timed class's end (`held_end`). A 0x140 makes
+//! the entity an effect holder
+//! that applies its lists to itself, an ability entity in f1 born at it (FACT `FUN_1406be050`;
+//! Shadow Titans step DN1). A fuse ([`Prefab::is_fuse`]) stands where its projectile
 //! rests with its prefab's health and stats, its 0x13C's effect ends it, cast by no one, nothing
 //! else hits it (ours), its 0x12C spawns what follows at the next tick, and it goes a tick after
 //! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). A minion is
@@ -67,7 +70,11 @@
 //! target: the lob at f0 under f1 to the target's box centre, led by its velocity, that its f6
 //! takes (`traps::lob`), else any lob, else a line between straight up and the target; each entry,
 //! one a listed prefab at most, leaves at it as a `Bone` launch does, heading along it, and flies
-//! at its own gravity (FACT `FUN_14086cc20`; Shadow Titans step HK2). A Titan's
+//! at its own gravity (FACT `FUN_14086cc20`; Shadow Titans step HK2). An `Arc` place fans its
+//! list before its holder, entry i of n at f0 and heading X, its holder's heading plus f4 plus
+//! i × f3 ÷ max(n − 1, 1) degrees, f2 from there, facing X and leaving at f1 turned by X (FACT
+//! `FUN_14086bbc0`; step DN3); a `Target` place stands entry i at what its finder found i-th about
+//! its holder plus f2, at rest, heading 0 (FACT `FUN_14086ca40`; step DN4). A Titan's
 //! zone spawns' mobs count apart, within the world's `titan_summons` (PG6).
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
@@ -134,7 +141,7 @@ mod uses;
 mod walker;
 
 /// A bone's turn where its holder poses none: no turn, as the exe's for a bone the skeleton lacks.
-const UNTURNED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+pub(crate) const UNTURNED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The range of the share of the way from straight up to the line at which a `ThrowTarget` throws
 /// at a target out of its reach (FACT `FUN_14086cc20` → `FUN_140905dc0(0.3, 0.7)`, Shadow Titans
@@ -356,6 +363,17 @@ pub(crate) fn life_end(prefab: &Prefab, born: Instant) -> Option<Instant> {
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .and_then(|lasts| born.checked_add(lasts))
+}
+
+/// When an entity of `prefab` born at `born` with no end of its own goes, cast in a mob's chain:
+/// the one rule of such an entity, at the end of the last finite timed thing it holds, here its own
+/// timed class's, base f4 × f25 (ours, INFERRED: an effect's expiry is server code, FACT stub;
+/// Shadow Titans D10, the Daughter's L9 one rule with it). `None` for none.
+pub(crate) fn held_end(prefab: &Prefab, born: Instant) -> Option<Instant> {
+    let base = &prefab.effect.as_ref()?.base;
+    let seconds = f64::from(base.duration) * f64::from(base.factor);
+    let lasts = Duration::try_from_secs_f64(seconds).ok()?;
+    born.checked_add(lasts).filter(|_| !lasts.is_zero())
 }
 
 /// What a projectile met: each body it hit, once (FACT `FUN_140784ac0`, `FUN_140784a00`), and each
@@ -1403,7 +1421,7 @@ impl Sim {
     /// The hits of the entity `entity` of `caster`, born `depth` spawns deep (0 at the tick), on
     /// `targets` with `hit` at `now` over `blocks` (module docs), its effect's source `source`:
     /// each target's hit, its effect and that effect's spawns, then the kills' experience.
-    fn hit_targets(
+    pub(crate) fn hit_targets(
         &mut self,
         blocks: &Blocks,
         (entity, caster, source): (EntityId, EntityId, Option<i64>),
@@ -1526,7 +1544,9 @@ impl Sim {
             };
             if spawn.random.is_none()
                 && spawn.ring.is_none()
+                && spawn.arc.is_none()
                 && spawn.bone.is_none()
+                && spawn.target.is_none()
                 && !spawn.place.eq_ignore_ascii_case(BASIC_PLACE)
             {
                 debug!(place = %spawn.place, "a spawn place the engine does not know; at the holder");
@@ -1554,20 +1574,49 @@ impl Sim {
             let most = spawn.prefabs.len();
             let throws = (spawn.throw.as_deref())
                 .map(|throw| self.throws_at(blocks, throw, (request.caster, at), most, now));
+            // A `Target`'s entries, at what its finder finds about the holder, in its order
+            // (FACT `FUN_14086ca40`).
+            let targeted = spawn.target.as_deref().map(|target| {
+                let found = finder::find(self, request.holder, &target.finder, now);
+                let found = found.into_iter().filter_map(|id| self.at(id, now));
+                let offset = |at: [f32; 3]| [0, 1, 2].map(|k| at[k] + target.offset[k]);
+                found.map(offset).collect::<Vec<_>>()
+            });
             let count = throws.as_ref().map_or(most, Vec::len);
+            let count = targeted.as_ref().map_or(count, |at| at.len().min(count));
             for (place, prefab) in spawn.prefabs.iter().enumerate().take(count) {
                 let throw = throws.as_ref().map(|throws| throws[place]);
+                let marked = targeted.as_ref().map(|found| found[place]);
+                // An `Arc`'s entry heads its fan's way (module docs).
+                let fanned = spawn.arc.map(|arc| {
+                    let step = arc.span / (count.max(2) - 1) as f32;
+                    facing.unwrap_or(0.0) + (arc.start + step * place as f32).to_radians()
+                });
                 let yaw = throw.map_or(yaw, |(_, heading)| Some(heading));
-                let (from, velocity) = match (&spawn.random, &spawn.ring, &spawn.launch) {
+                let yaw = fanned.or(yaw);
+                let places = (&spawn.random, &spawn.ring, &spawn.arc, &spawn.launch);
+                let (from, velocity) = match places {
                     (Some(random), ..) => self.thrown(at, random),
-                    (None, Some(ring), _) => ringed(at, ring, start + gap * place as f32),
-                    (None, None, Some(launch)) => {
+                    (None, Some(ring), ..) => ringed(at, ring, start + gap * place as f32),
+                    (None, None, Some(arc), _) => {
+                        let ring = Ring {
+                            radius: arc.radius,
+                            velocity: arc.launch,
+                            offset: arc.offset,
+                        };
+                        ringed(at, &ring, fanned.unwrap_or(0.0))
+                    }
+                    (None, None, None, Some(launch)) => {
                         let turns = (turn, facing.unwrap_or(0.0), yaw.unwrap_or(0.0));
                         (at, self.launched(launch, turns))
                     }
-                    (None, None, None) => ([0, 1, 2].map(|k| at[k] + spawn.offset[k]), [0.0; 3]),
+                    (None, None, None, None) => {
+                        ([0, 1, 2].map(|k| at[k] + spawn.offset[k]), [0.0; 3])
+                    }
                 };
                 let velocity = throw.map_or(velocity, |(launch, _)| launch);
+                let yaw = marked.map_or(yaw, |_| Some(0.0));
+                let (from, velocity) = marked.map_or((from, velocity), |at| (at, [0.0; 3]));
                 let creature = content.prefabs.get(prefab).map(|own| own.kind);
                 if spawn.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND) {
                     let born = (from, yaw.unwrap_or(0.0), velocity);
@@ -1785,7 +1834,7 @@ impl Sim {
         let life = self.ents.projectile.get(&id).map(|flight| flight.life);
         let flies = life.is_some();
         let (later, spawns) = match spawn.hit {
-            ShotHit::Full => self.birth_effects(id, spawn.caster, prefab, now),
+            ShotHit::Full => self.birth_effects(blocks, (id, spawn.caster), prefab, (now, depth)),
             ShotHit::DamageOnly => (Vec::new(), Vec::new()),
         };
         // A mob's bullet and shot and a minion's take a number of their own.
@@ -1844,14 +1893,16 @@ impl Sim {
         events
     }
 
-    /// The effects at spawn (0x140) of the new entity `id` of `prefab`, cast by `caster` (module
-    /// docs): what the players are told of them beside its spawn, and the spawns they ask for.
+    /// The effects at spawn (0x140) of the new entity `id` of `prefab`, cast by `caster`, `depth`
+    /// spawns deep over `blocks` (module docs): what the players are told of them beside its
+    /// spawn, and the spawns they ask for. An ability entity it lists is born at it, as its
+    /// caster's (FACT `FUN_1406be050`; Shadow Titans step DN1).
     fn birth_effects(
         &mut self,
-        id: EntityId,
-        caster: EntityId,
+        blocks: &Blocks,
+        (id, caster): (EntityId, EntityId),
         prefab: &Prefab,
-        now: Instant,
+        (now, depth): (Instant, u8),
     ) -> (Vec<Outgoing>, Vec<SpawnRequest>) {
         let Some(at_spawn) = &prefab.at_spawn else {
             return (Vec::new(), Vec::new());
@@ -1860,7 +1911,26 @@ impl Sim {
         let source = spare_of(id);
         let mut events = Vec::new();
         let mut spawns = Vec::new();
+        let content = Arc::clone(&self.content);
         for path in spawn_effects(at_spawn) {
+            let listed = content.prefabs.get(path);
+            let entity = listed.filter(|listed| {
+                let effect = listed.effect.is_some() || listed.sets_removal.is_some();
+                !effect && listed.kind != CREATURE_KIND
+            });
+            if let (Some(entity), Some(at)) = (entity, self.at(id, now)) {
+                let held = self.ents.spawned.get(&id);
+                let birth = EntitySpawn {
+                    yaw: self.yaw(id),
+                    team: Some(self.ents.team(id)),
+                    parent: Some(id),
+                    trap: held.is_some_and(|held| held.trap),
+                    mob: held.is_some_and(|held| held.mob),
+                    ..EntitySpawn::new(&entity.path, at, caster)
+                };
+                events.extend(self.spawn_at(blocks, birth, now, depth + 1));
+                continue;
+            }
             let application = self.apply((id, caster, source), path, Via::Applier, now);
             // Its own adds go in its spawn.
             events.extend(application.events.into_iter().filter(|out| {

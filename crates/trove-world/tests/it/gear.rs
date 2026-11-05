@@ -457,3 +457,117 @@ fn better_gear_deals_more_damage() {
     assert_eq!(after, expected);
     assert!(after > 150.0);
 }
+
+/// On 103-457, as the forges' install figures are: the Loot Collector gives what the official
+/// server gave for each captured item, a mold first for a 3-star Uncommon bow with troved's tag,
+/// and the item facts its design rests on hold (lc/design-lc-final.md sections 4 and 5).
+#[test]
+fn the_loot_collector_gives_what_the_install_says() {
+    use item_rarity::{COMMON, LEGENDARY, UNCOMMON};
+    use item_type::{FACE, HAT, WEAPON_BOW, WEAPON_MELEE, WEAPON_STAFF};
+    use trove_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
+    use trove_content::tables::{DeconstructBook, upgrade_station};
+    use trove_content::{Install, binfab};
+    use trove_world::inventory::{GearData, GemData};
+
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let version = read_manifest_version(&root.join(MANIFEST_FILE_NAME)).unwrap();
+    if version != "STABLE-103-457-A-339204" {
+        return;
+    }
+    let install = Install::open(&root).unwrap();
+    let items = ItemCatalog::load(&install).unwrap();
+    let book = DeconstructBook::load(&install).unwrap();
+    let piece = |kind, rarity, level| {
+        let def = items
+            .items
+            .iter()
+            .find(|d| d.item_type == kind && d.gear.is_some());
+        let gear = GearData {
+            rarity,
+            level,
+            ..GearData::default()
+        };
+        (def.unwrap(), ItemData::Gear(gear))
+    };
+    let gem = |path| {
+        let def = items.get(path).unwrap();
+        let tier = def.gem.as_ref().unwrap().tier;
+        let level = 1;
+        (
+            def,
+            ItemData::Gem(GemData {
+                tier,
+                level,
+                ..GemData::default()
+            }),
+        )
+    };
+    let plain = |path| (items.get(path).unwrap(), ItemData::Plain);
+    let flux = "item/crafting/flux";
+    let block = "item/crafting/gearcrafting/block_element";
+    let mold = "item/crafting/gearcrafting/mold_weapon_bow";
+    let banner = "item/crafting/delvebanner/banner_flag_fae_wings_001";
+    for ((def, data), given) in [
+        (piece(WEAPON_MELEE, COMMON, 0), vec![(flux, 1)]),
+        (piece(FACE, UNCOMMON, 0), vec![(block, 1), (flux, 5)]),
+        (
+            piece(WEAPON_STAFF, LEGENDARY, 0),
+            vec![(block, 4), (flux, 40)],
+        ),
+        (piece(HAT, LEGENDARY, 2), vec![(block, 4), (flux, 60)]),
+        (
+            gem("item/gem/small/red_t2"),
+            vec![("item/crafting/gemdust_red", 2)],
+        ),
+        (
+            gem("item/gem/small/yellow_t8"),
+            vec![("item/crafting/gemdust_yellow", 35)],
+        ),
+        (plain("item/fluxrock_01"), vec![(flux, 100)]),
+        (plain(banner), vec![("item/food/delve/tier_01", 10)]),
+        (
+            piece(WEAPON_BOW, UNCOMMON, 3),
+            vec![(mold, 1), (block, 1), (flux, 8)],
+        ),
+    ] {
+        let item = trove_world::deconstruct::subject(def, &data);
+        let got = book.yields(&item, upgrade_station::DECONSTRUCTOR);
+        let got: Vec<_> = got.iter().map(|m| (m.prefab.as_str(), m.count)).collect();
+        assert_eq!(got, given, "{}", def.path);
+    }
+    // The facts: a blacklisted unlocker, every gem equippable, the captured yellow gem's rarity
+    // and type, and no gear prefab with tags of its own in 0xD4 field 1, which troved's tag
+    // replaces.
+    assert!(book.blacklisted("item/unlocker/mastery_arsenal"));
+    assert!(
+        items
+            .items
+            .iter()
+            .filter(|d| d.gem.is_some())
+            .all(|d| d.has(0x82))
+    );
+    let yellow = items.get("item/gem/small/yellow_t8").unwrap();
+    assert_eq!(
+        (yellow.rarity, yellow.item_type),
+        (item_rarity::SHADOW1, item_type::GEM)
+    );
+    for def in items
+        .items
+        .iter()
+        .filter(|d| d.gear.is_some() && d.has(0xd4))
+    {
+        let prefab = install
+            .read(&format!("prefabs/{}.binfab", def.path))
+            .unwrap();
+        let entity = binfab::parse_entity(&prefab).unwrap();
+        let tags = binfab::parse_sections(entity.component(0xd4).unwrap());
+        let added = tags
+            .root()
+            .and_then(|root| root.items(1))
+            .unwrap_or_default();
+        assert!(added.is_empty(), "{}", def.path);
+    }
+}

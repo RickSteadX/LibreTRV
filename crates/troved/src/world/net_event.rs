@@ -208,6 +208,11 @@ pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
 /// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
 pub const CANCEL_FISHING: &str = "CancelFishing";
+/// A hit a damage modifier (0x20A) scaled, `()`, on the modifier, to every client (FACT
+/// `FUN_1406f89d0`, mode 3; Shadow Titans step DN1).
+pub const ON_DAMAGE_MODIFIED: &str = "OnDamageModified";
+/// Field 4 of `OnDamageModified`: 261, the damage modifier 0x20A, the set's component of it.
+pub const DAMAGE_MODIFIER_COMPONENT: u32 = component(ON_DAMAGE_MODIFIED);
 /// A knockback, `(vec3f velocity)` added to the entity's, on the transform component (FACT,
 /// `FUN_1408f8d60`; OBSERVED, s8-mob-attacks section 4.1).
 pub const ADD_EXTERNAL_VELOCITY_LOCAL: &str = "AddExternalVelocityLocal";
@@ -346,6 +351,15 @@ pub const SET_AIM_DIRECTION_AND_FIRE: &str = "SetAimDirectionAndFire";
 /// index [`LAUNCHER_COMPONENT`] is (FACT `FUN_14065a870`; OBSERVED, docs/research/strikes.md
 /// section 7).
 pub const SET_AIM_DIRECTION: &str = "SetAimDirection";
+/// The item RPCs of a leap, on 0x78: `(vec3f target, vec3f start)` that its copy faces and leaves
+/// from, and `(vec3f velocity)` it jumps at (FACT `FUN_14075cb10`, `FUN_14075c980`).
+pub const SET_POSITION_TARGET: &str = "SetPositionTarget";
+/// See [`SET_POSITION_TARGET`].
+pub const SET_LEAP_VELOCITY: &str = "SetLeapVelocity";
+/// The leap 0x78's index, which its item RPCs carry: 60, the set's component of both.
+pub const LEAP_COMPONENT: u32 = component(SET_LEAP_VELOCITY);
+/// The ability slots 0x16's index, 0x16 ÷ 2: field 4 of a mob's item RPCs (`protocol::leap_aim`).
+pub const MOB_SLOTS_COMPONENT_ID: u32 = 11;
 /// The item RPC of a picker's use, `(int slot)` in its payload, on 0x144, whose index
 /// [`PICKER_COMPONENT`] is (FACT `FUN_1406e57e0`; OBSERVED, docs/research/s8-combat.md section 3.3).
 pub const VERIFY_SLOT: &str = "VerifySlot";
@@ -534,6 +548,36 @@ pub const CLEAR_STORED_ITEM: &str = "ClearStoredItem";
 pub const FORGE_COMPONENT_ID: u32 = component(CLEAR_STORED_ITEM);
 /// The forge events (`crate::world::game`), each with [`FORGE_COMPONENT_ID`].
 pub const FORGE_EVENTS: [&str; 3] = [UPGRADE_ITEM, PREVIEW_UPGRADE_ITEM, CLEAR_STORED_ITEM];
+/// The answer to a gem's upgrade, `(int result)`, an item RPC on the gem's 0x2D2 (FACT, its
+/// handler; OBSERVED S1 as `(int 2)`).
+pub const ON_UPGRADE_FINISHED: &str = "OnUpgradeFinished";
+/// The gem component 0x2D2's index, 361, the set's component of [`ON_UPGRADE_FINISHED`].
+pub const GEM_COMPONENT_ID: u32 = component(ON_UPGRADE_FINISHED);
+
+/// The Loot Collector window's request, `(list<int> global slot, list<int> count, i64 station)`
+/// on the own 0x214 (FACT, `FUN_140326870`; OBSERVED 22 of 22 with field 4 266).
+pub const DECONSTRUCT: &str = "Deconstruct";
+/// The answer when items were not collected, `(int collected, bool unknown, bool full)` on the
+/// own 0x214 (FACT, its handler `FUN_140249380`).
+pub const ON_DECONSTRUCT_FAILED: &str = "OnDeconstructFailed";
+/// Field 4 of the Loot Collector's events: 266, the own 0x214.
+pub const DECONSTRUCT_COMPONENT_ID: u32 = component(DECONSTRUCT);
+/// What the window sends when a row is locked, `(int global slot)` on the own 0x214 (FACT,
+/// `FUN_14066d7f0`; INFERRED a quest's hook), taken with no answer (ours).
+pub const ON_ITEM_LOCKED: &str = "OnItemLocked";
+/// The window's Buy Back, `(list<int> record key, list<int> count, i64 station)` on the own 0x214
+/// (FACT, `FUN_14066d260`).
+pub const BUY_BACK: &str = "BuyBack";
+/// The answer when records were not bought back, `(int bought)` on the own 0x214 (FACT, its
+/// handler `FUN_1402494b0`).
+pub const ON_BUY_BACK_FAILED: &str = "OnBuyBackFailed";
+/// The Loot Collector's events (`crate::world::game`), each with [`DECONSTRUCT_COMPONENT_ID`].
+pub const DECONSTRUCT_EVENTS: [&str; 3] = [DECONSTRUCT, BUY_BACK, ON_ITEM_LOCKED];
+/// An item's Loot Collector lock its player set, `(bool)` in `ReceiveItemRPCFromClient`'s
+/// wrapping on the item's 0x62 (FACT, `FUN_140769280`; OBSERVED 1 of 1 as `(uint 0)`).
+pub const SET_DECONSTRUCT_LOCKED: &str = "SetDeconstructLocked";
+/// The identity component 0x62's index, 49, the component of [`SET_DECONSTRUCT_LOCKED`].
+pub const IDENTITY_COMPONENT_ID: u32 = component(SET_DECONSTRUCT_LOCKED);
 
 /// A recipe item learnt, `(i64, i64)` on its collectable component (FACT, `FUN_140249cd0`; the
 /// values are UNKNOWN), or the RPC of that name in `ReceiveItemRPCFromClient`'s wrapping

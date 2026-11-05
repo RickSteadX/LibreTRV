@@ -595,6 +595,16 @@ pub fn nothing_dealt(dealer: u64, target: u64) -> RawMessage {
     on_damage_dealt(dealer, target, 0)
 }
 
+/// `OnDamageModified {0: modifier, 1: (), 4: 261}`, to every client: the damage modifier (0x20A)
+/// `modifier`, an effect, scaled a hit on its holder, and the client plays its particles and sound
+/// (FACT `FUN_1406f89d0`, mode 3, and its handler `FUN_1406f85c0`; the effect as its actor
+/// INFERRED from the component's index).
+#[must_use]
+pub fn on_damage_modified(modifier: u64) -> RawMessage {
+    let component = net_event::DAMAGE_MODIFIER_COMPONENT;
+    action_event(modifier, net_event::ON_DAMAGE_MODIFIED, &[], component)
+}
+
 /// A model an ability entity shows: a blueprint and its parts' float (OBSERVED on every icicle,
 /// the blueprint from the caster's look; note section 4.2).
 #[derive(Debug, Clone, Copy, PartialEq)]

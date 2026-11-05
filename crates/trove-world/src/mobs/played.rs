@@ -40,6 +40,10 @@
 //! f4, whatever its mods, and its walk does not play (ours; the Spike Walker's roll, the design's
 //! 12.5 model units a second × 0.5). Its mind waits meanwhile, and a wall or a drop's edge stops
 //! it (ours).
+//!
+//! Step DN5: a leap's use plays its states by its legs (`super::leap`): its begin's on until its
+//! jump, its flight's on until it lands, its landing's once; the begin's `leap` and the landing's
+//! `hit` run there.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,6 +54,7 @@ use trove_content::tables::{
     Readiness, SwingSample, THROW_BONE, ThrowTarget,
 };
 
+use super::leap::Leg;
 use super::sheet::MobModifier;
 use super::{Act, Mind};
 use crate::ability_entities::sweep::Core;
@@ -82,10 +87,12 @@ pub(crate) struct Playing {
     keyed: bool,
     /// A 0x164's slot on the engine, whose effect and mods its [`CHANNEL`] put on and take off.
     channel: Option<usize>,
+    /// A leap's slot on the engine, and its leg (`super::leap`).
+    leap: Option<(usize, Leg)>,
 }
 
 impl Playing {
-    fn new(state: &str, started: Instant) -> Self {
+    pub(super) fn new(state: &str, started: Instant) -> Self {
         let state = state.to_owned();
         Self {
             state,
@@ -95,6 +102,16 @@ impl Playing {
             then: None,
             keyed: true,
             channel: None,
+            leap: None,
+        }
+    }
+
+    /// A leap's state of `slot` playing its `leg` from `now` (module docs).
+    pub(super) fn leg(state: &str, slot: usize, leg: Leg, now: Instant) -> Self {
+        Self {
+            lasts: (leg != Leg::Landing).then_some(f32::INFINITY),
+            leap: Some((slot, leg)),
+            ..Self::new(state, now)
         }
     }
 
@@ -109,10 +126,13 @@ impl Playing {
                 ..Self::new(&timed.begin, now)
             },
             (None, Some(swing)) => Self::new(&swing.state, now),
-            (None, None) => match (&used.channel, &used.self_cast, &used.shooter) {
-                (Some(channel), _, _) => Self::new(&channel.state, now),
-                (None, Some(cast), _) => Self::new(&cast.state, now),
-                (None, None, shooter) => {
+            (None, None) => match (&used.channel, &used.self_cast, &used.shooter, &used.leap) {
+                (Some(channel), ..) => Self::new(&channel.state, now),
+                (None, Some(cast), ..) => Self::new(&cast.state, now),
+                (None, None, None, Some(leap)) if keyed => {
+                    Self::leg(&leap.states[0], slot, Leg::Begin, now)
+                }
+                (None, None, shooter, _) => {
                     Self::new(&shooter.as_ref().filter(|_| shoots)?.state, now)
                 }
             },
@@ -124,7 +144,7 @@ impl Playing {
 /// What a mob plays (module docs): its use's state, its walk, else its idle.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Played {
-    using: Option<Playing>,
+    pub(super) using: Option<Playing>,
     walk: Option<Playing>,
     idle: Option<Playing>,
     /// The slots whose effect and mods a new use's begin is to take off.
@@ -183,6 +203,7 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let mut effects: Vec<(EntityId, &str)> = Vec::new();
         let mut channels: Vec<(EntityId, usize, Channel)> = Vec::new();
+        let mut leaps: Vec<((EntityId, usize), Leg)> = Vec::new();
         let (brains, spawned) = (&mut self.ents.brain, &self.ents.spawned);
         for (&id, mind) in brains.iter_mut().filter(|(_, mind)| !mind.ai.dead()) {
             let Some(creature) = spawned.get(&id).map(|spawned| spawned.prefab.as_str()) else {
@@ -226,6 +247,10 @@ impl Sim {
                         mind.ai.hold_turn(off == 0);
                     } else if let Some(pace) = pace {
                         mind.ai.pace = pace.map_or(1.0, |pace| pace / 100.0);
+                    } else if let Some((slot, leg)) =
+                        on.leap.filter(|&(_, leg)| leg.cue() == Some(event))
+                    {
+                        leaps.push(((id, slot), leg));
                     } else if on.keyed {
                         let entries = prefab.into_iter().flat_map(|prefab| &prefab.text_keys);
                         let keyed = entries.filter(|entry| entry.key.eq_ignore_ascii_case(event));
@@ -247,6 +272,10 @@ impl Sim {
                     }
                 }
             }
+            let leap = played.using.as_ref().and_then(|on| on.leap);
+            if let Some((slot, leg @ Leg::Flight(_))) = leap {
+                leaps.push(((id, slot), leg));
+            }
             if played.using.is_some() || played.walk.is_some() {
                 played.idle = None;
             } else if played.idle.is_none() && content.keys.get(creature, IDLE_STATE).is_some() {
@@ -254,6 +283,9 @@ impl Sim {
             }
         }
         let mut events = self.drive_mobs(now);
+        for (used, leg) in leaps {
+            events.extend(self.leap_on(blocks, used, leg, now));
+        }
         for (id, slot, what) in channels {
             events.extend(self.channel(blocks, (id, slot), what, now));
         }
@@ -488,26 +520,32 @@ impl Sim {
     /// frame, turned with the bone; `None` for a gate of no bone, or of one its skeleton lacks
     /// (ours), which stands at its feet.
     pub(crate) fn gate_anchors(&self, id: EntityId, now: Instant) -> Vec<Option<Anchor>> {
-        let (Some(mind), Some(spawned)) = (self.ents.brain.get(&id), self.ents.spawned.get(&id))
-        else {
+        let Some(plan) = self.ents.brain.get(&id).and_then(|mind| mind.ai.plan()) else {
             return Vec::new();
         };
-        let Some(plan) = mind.ai.plan() else {
-            return Vec::new();
-        };
-        let rest = |bone: &str| self.content.keys.rest(&spawned.prefab, bone);
-        let pose = |bone: &str| self.pose(id, bone, now).or_else(|| rest(bone));
-        let scale = self.scale_of(id);
-        let anchor = |gate: &BrainShape| {
-            let pose = pose(gate.bone.as_deref()?)?;
-            let offset = rotate(pose.orientation, gate.offset);
-            Some(Anchor {
-                at: [0, 1, 2].map(|k| pose.position[k] * scale + offset[k]),
-                turn: pose.orientation,
-            })
-        };
+        let anchor = |gate: &BrainShape| self.anchor(id, gate.bone.as_deref()?, gate.offset, now);
         let gates = plan.sequences.iter().map(|sequence| sequence.gate.as_ref());
         gates.map(|gate| gate.and_then(anchor)).collect()
+    }
+
+    /// Where a shape at `bone` of the mob `id`, `offset` in the bone's frame, stands at `now` in
+    /// its frame, as its gates do ([`Sim::gate_anchors`]); `None` for a bone it neither poses nor
+    /// rests.
+    pub(crate) fn anchor(
+        &self,
+        id: EntityId,
+        bone: &str,
+        offset: [f32; 3],
+        now: Instant,
+    ) -> Option<Anchor> {
+        let creature = &self.ents.spawned.get(&id)?.prefab;
+        let rest = || self.content.keys.rest(creature, bone);
+        let pose = self.pose(id, bone, now).or_else(rest)?;
+        let (offset, scale) = (rotate(pose.orientation, offset), self.scale_of(id));
+        Some(Anchor {
+            at: [0, 1, 2].map(|k| pose.position[k] * scale + offset[k]),
+            turn: pose.orientation,
+        })
     }
 }
 

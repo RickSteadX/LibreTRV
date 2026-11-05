@@ -21,7 +21,7 @@ use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_content::tables::{
-    Gear, Gem, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers, ItemCatalog, ItemDef,
+    Gear, Gem, GemLevel, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers, ItemCatalog, ItemDef,
     WeightedStat, item_type,
 };
 use trove_entity::{Change, EntityView, Obj, UpdateView, Val};
@@ -123,7 +123,22 @@ fn content() -> Arc<WorldContent> {
                     highest_level: 6,
                     stat_count: 2,
                     ranges: vec![range(7, 1.0), range(22, 10.0)],
-                    power_rank_keys: [0; 5],
+                    // A stat at level 1 and its list's second, a step at each level after.
+                    levels: (1..=6)
+                        .map(|level| {
+                            let rewards = vec![if level == 1 { 2 } else { 3 }];
+                            let random = vec![(1.0, vec![2]); usize::from(level == 1)];
+                            (
+                                level,
+                                GemLevel {
+                                    rewards,
+                                    random,
+                                    ..GemLevel::default()
+                                },
+                            )
+                        })
+                        .collect(),
+                    ..GemTier::default()
                 },
             ),
             (

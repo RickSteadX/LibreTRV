@@ -66,9 +66,9 @@ use super::effects::{
     prefab_key, whole, wholes,
 };
 use super::{
-    ABILITY_PREFABS, Behaviour, CLASS_DIR, Condition, DamageParameters, EffectDetail,
-    EquipmentAbility, Finder, GRAPH_MODE, ItemCatalog, MeleeVolume, Modifier, Prefab, Prefabs,
-    Sequence, Spawner, SwingPath,
+    ABILITY_PREFABS, Behaviour, CLASS_DIR, Condition, DASH_COMPONENT, DamageParameters,
+    EffectDetail, EquipmentAbility, Finder, GRAPH_MODE, ItemCatalog, MeleeVolume, Modifier, Prefab,
+    Prefabs, Sequence, Spawner, SwingPath,
 };
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
@@ -154,8 +154,10 @@ pub const RUN_USES: [u64; 9] = [
 /// A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156; the dungeon traps' step
 /// P5 the area 0x158; the Shadow Titans' step HK6 the pull 0x23E, held and told, a player's own
 /// client moving it (a mob's or a minion's the authority would, which troved does not), so off a
-/// player's chain ([`Readiness::of`]).
-pub const RUN: [u64; 53] = [
+/// player's chain ([`Readiness::of`]); their step DN1 the damage modifier 0x20A, off a player's
+/// chain too (players' shields stay as they are, the Dreadnought's design's backlog); their step
+/// DN2 the shaped hit 0x2FE.
+pub const RUN: [u64; 55] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -209,6 +211,8 @@ pub const RUN: [u64; 53] = [
     super::HOLDER_HIDE_COMPONENT,
     FAMILIAR_USE,
     super::PULL_COMPONENT,
+    super::DAMAGE_MODIFIER_COMPONENT,
+    super::SHAPED_HIT_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -418,9 +422,12 @@ pub const PASSIVE: [(u64, &str); 40] = [
 
 /// The finder classes the engine runs (plan step 6): the source `Chunk`, the filters `Hostile`,
 /// `Hurtable`, `Friendly`, `IsOwner` and the set `SetAll`, the sorts `Random` and `None` (FACT, the
-/// ice mage's, the knight's and the boomerang catches' finders in the install).
-pub const FINDER_CLASSES: [&str; 8] = [
-    "Chunk", "SetAll", "Hostile", "Hurtable", "Friendly", "IsOwner", "Random", "None",
+/// ice mage's, the knight's and the boomerang catches' finders in the install); the source
+/// `Physics` since the Shadow Titans' step DN2, the filter `HasTag` since step DN4, each where it
+/// runs whole ([`super::Finder::unrun`]).
+pub const FINDER_CLASSES: [&str; 10] = [
+    "Chunk", "Physics", "SetAll", "Hostile", "Hurtable", "Friendly", "IsOwner", "Random", "None",
+    "HasTag",
 ];
 
 /// The conditions' classes a chain may hold though the engine does not read them, each with its
@@ -457,14 +464,17 @@ pub const INLINE_EFFECT_CLASSES: [&str; 6] = [
 /// The places of 0x11A the engine runs, ASCII case ignored: `Basic`, at the holder (the note's
 /// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), the
 /// cyclone's `Ring`, set round it (Boomeranger step A7), the Titans' `Bone`, at a bone of it
-/// (Shadow Titans step S1a), and their `ThrowTarget`, thrown at its brain's target where it runs
-/// ([`super::ThrowTarget::runs`], step HK2).
-pub const SPAWN_PLACES: [&str; 5] = [
+/// (Shadow Titans step S1a), their `ThrowTarget`, thrown at its brain's target where it runs
+/// ([`super::ThrowTarget::runs`], step HK2), their `Arc`, fanned before it, and `Target`, at what
+/// its finder finds, off a player's chain ([`Readiness::of`], steps DN3 and DN4).
+pub const SPAWN_PLACES: [&str; 7] = [
     super::BASIC,
     super::RANDOM_VELOCITY,
     super::RING,
     super::BONE,
     super::THROW_TARGET,
+    super::ARC,
+    super::TARGET,
 ];
 
 /// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
@@ -475,9 +485,10 @@ pub const BRAIN_CLASSES: [&str; 4] = ["turret", "immobile", "meleeBasic", "minio
 /// The 0x11E classes the engine runs, ASCII case ignored: `Shoot`, whose ability a turret fires
 /// at its target (chloromancer step C6), a walker's `AreaPhysics` (Boomeranger step A11), and
 /// `NoTarget`, which gates no draw of a `meleeBoss`'s (Shadow Titans step S4; the install's two
-/// are the Spike Walkers' rolls, FACT), and `Throw`, a spawner's lob, where it names one that runs
-/// ([`super::Prefab::throws`], step HK2).
-pub const BRAIN_USES: [&str; 4] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw"];
+/// are the Spike Walkers' rolls, FACT), `Throw`, a spawner's lob, where it names one that runs
+/// ([`super::Prefab::throws`], step HK2), and `finder`, whose finder must find someone
+/// ([`super::Prefab::gate_finder`], step DN5).
+pub const BRAIN_USES: [&str; 5] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw", "finder"];
 
 /// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
 /// On any other prefab the engine does not run it.
@@ -913,8 +924,7 @@ pub struct Readiness {
     pub unknown_classes: Vec<String>,
     /// The prefabs of the chain with a field the engine does not run: a 0x5C with a second list,
     /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C), a 0x12C with an event or gate it does not
-    /// run ([`super::Trigger::unread`]), a 0x108 without a finder whose shape sits aside
-    /// ([`super::Pulse::sits_aside`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
+    /// run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
     /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
     /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
     /// ([`super::PickupDrop::unread`]), a 0x156 but one a pickup puts on its taker, a player, and on
@@ -926,8 +936,11 @@ pub struct Readiness {
     /// `AreaPhysics` on another. The item too, as a thrower its client does not predict, with f22,
     /// or with fuel or a mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a
     /// 0x11E whose class the table does not hold, or a launcher with a cost or a mask
-    /// ([`Launcher::runs_all`]), or whose chain holds a pull ([`super::PULL_COMPONENT`]) or a zone
-    /// impact's creature.
+    /// ([`Launcher::runs_all`]), or whose chain holds a pull ([`super::PULL_COMPONENT`]), a damage
+    /// modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]), a zone impact's creature, a 0x108 without a
+    /// finder whose shape sits aside ([`super::Pulse::sits_aside`]), an `Arc` or `Target` place; or
+    /// a damage modifier with a capacity ([`super::DamageModifier::capacity`]) or a shaped hit that
+    /// wears blocks (its f31, [`super::ShapedHit`]) anywhere.
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -941,11 +954,28 @@ impl Readiness {
         let mut ready = Self::reaching(ability, ability.reaches(), effects, None);
         // A player's chain puts its pulls on mobs, which the authority moves, and its zone impacts
         // bear mobs a player would own (Shadow Titans steps HK6 and HK5): troved models neither.
+        // Its damage modifiers are players' shields, which stay as they are (step DN1); its pulses
+        // at a bone stand where troved poses no player, and its arcs are the gem novas' and the
+        // seekers', each its own check (step DN3), as are its tag finders and targets (step DN4).
         let reach = effects.reach(ability.reaches());
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
         let bears = impacts.any(|impact| impact.spawn_type == NPC_ZONE && creature(&impact.prefab));
-        if ready.kinds.contains_key(&super::PULL_COMPONENT) || bears {
+        let modifies = ready.kinds.contains_key(&super::DAMAGE_MODIFIER_COMPONENT);
+        let mob_only = reach
+            .prefabs
+            .iter()
+            .any(|p| match p.effect.as_ref().map(|e| &e.detail) {
+                Some(EffectDetail::Pulse(pulse)) => p.finder.is_none() && pulse.sits_aside(),
+                Some(EffectDetail::Spawn(spawn)) => {
+                    spawn.place.eq_ignore_ascii_case(super::ARC) || spawn.target.is_some()
+                }
+                _ => false,
+            });
+        let found = reach.prefabs.iter().filter_map(|p| p.finder.as_ref());
+        let mut classes = ability.finder.iter().chain(found).flat_map(Finder::filters);
+        let mob_only = mob_only || classes.any(|class| class == super::HAS_TAG);
+        if ready.kinds.contains_key(&super::PULL_COMPONENT) || modifies || bears || mob_only {
             ready.unread.push(ability.path.clone());
         }
         ready
@@ -956,8 +986,9 @@ impl Readiness {
     /// PG3), a timed state read whole ([`TimedUse::unread`]) or a self-cast with no finder
     /// that runs whole ([`SelfCast::runs_on_mob`]) or a `Shoot` shooter, one pass a use (FACT
     /// `FUN_14078ecd0`; Shadow Titans step WP6b), or a channel a mob runs whole
-    /// ([`ChannelUse::runs_on_mob`], step PG1; a player's stays off, as 0x184 is in no list), and
-    /// the chain from it, its use run; [`Readiness::chain_ready`] answers.
+    /// ([`ChannelUse::runs_on_mob`], step PG1; a player's stays off, as 0x184 is in no list), or a
+    /// leap read whole ([`LeapUse::unread`], step DN5), and the chain from it, its use run;
+    /// [`Readiness::chain_ready`] answers.
     #[must_use]
     pub fn of_brain_use(path: &str, effects: &Prefabs) -> Self {
         let item = AbilityUse {
@@ -974,8 +1005,9 @@ impl Readiness {
             used.shooter.is_some() && class.is_some_and(|class| class.eq_ignore_ascii_case("Shoot"))
         };
         let channels = |used: &Prefab| used.channel.as_ref().is_some_and(ChannelUse::runs_on_mob);
+        let leaps = |used: &Prefab| used.leap.as_ref().is_some_and(|leap| !leap.unread);
         let whole = effects.get(path).is_some_and(|used| {
-            let runs = timed(used) || cast(used) || shoots(used) || channels(used);
+            let runs = timed(used) || cast(used) || shoots(used) || channels(used) || leaps(used);
             swings_whole(used) || runs
         });
         let mut ready = Self::reaching(&item, vec![path], effects, whole.then(|| prefab_key(path)));
@@ -1061,7 +1093,12 @@ impl Readiness {
             .collect();
         for prefab in &reach.prefabs {
             let runs_swing = swung.contains(&prefab.path);
-            let used = [super::MELEE_COMPONENT, TIMED_USE, CHANNEL_USE];
+            let used = [
+                super::MELEE_COMPONENT,
+                TIMED_USE,
+                CHANNEL_USE,
+                DASH_COMPONENT,
+            ];
             kinds.extend(
                 prefab
                     .components
@@ -1069,7 +1106,16 @@ impl Readiness {
                     .copied()
                     .filter(|kind| !(runs_swing && used.contains(kind))),
             );
-            finders.extend(prefab.finder.iter());
+            let shaped = match prefab.effect.as_ref().map(|effect| &effect.detail) {
+                Some(EffectDetail::ShapedHit(hit)) => Some(&hit.finder),
+                _ => None,
+            };
+            let targeted = match prefab.effect.as_ref().map(|effect| &effect.detail) {
+                Some(EffectDetail::Spawn(spawn)) => spawn.target.as_ref().map(|t| &t.finder),
+                _ => None,
+            };
+            let own = prefab.finder.iter().chain(prefab.gate_finder.as_ref());
+            finders.extend(own.chain(shaped).chain(targeted));
             if let Some(at_spawn) = &prefab.at_spawn {
                 classes.extend(at_spawn.inline.iter().map(|inline| inline.class.as_str()));
             }
@@ -1083,10 +1129,8 @@ impl Readiness {
                             && !effects.get(&trigger.applies.effect).is_some_and(Prefab::is_spawn)))
                 })
             };
-            let finder_shapeless = prefab
-                .finder
-                .as_ref()
-                .is_some_and(|finder| finder.shape.is_none());
+            let finder_shapeless =
+                (prefab.finder.iter().chain(shaped)).any(|finder| finder.shape.is_none());
             let explosion_shapeless = prefab
                 .explosion
                 .as_ref()
@@ -1117,7 +1161,6 @@ impl Readiness {
             });
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
                 Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
-                Some(EffectDetail::Pulse(pulse)) => prefab.finder.is_none() && pulse.sits_aside(),
                 Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
                 Some(EffectDetail::Spawn(spawn)) => {
@@ -1127,9 +1170,12 @@ impl Readiness {
                     let unrun_mob = mob && (!spawn.stats.is_empty() || spawn.flags[3]);
                     let unrun_mods = !spawn.field_14.is_empty() && !runs_mods(spawn, effects);
                     let unrun_throw = spawn.throw.as_ref().is_some_and(|throw| !throw.runs());
-                    spawn.turned || unrun_mob || unrun_mods || unrun_throw
+                    let scatters = spawn.target.as_ref().is_some_and(|target| target.scatters);
+                    spawn.turned || unrun_mob || unrun_mods || unrun_throw || scatters
                 }
                 Some(EffectDetail::Random(random)) => !random.runs_all(),
+                Some(EffectDetail::DamageModifier(modifier)) => modifier.capacity > 0.0,
+                Some(EffectDetail::ShapedHit(hit)) => hit.hit.hit.block_damage > 0,
                 Some(EffectDetail::Resize { other_parts, .. }) => {
                     *other_parts || !taken.contains(prefab.path.as_str())
                 }
@@ -1206,8 +1252,10 @@ impl Readiness {
                 .into_iter()
                 .chain(std::iter::once(finder.filter.as_str()))
                 .chain(finder.filter_set.iter().map(String::as_str));
-            for class in named {
-                if !FINDER_CLASSES.contains(&class) && !unknown_classes.iter().any(|c| c == class) {
+            let unrun = finder.unrun().into_iter();
+            let unknown = |class: &&str| !FINDER_CLASSES.contains(class);
+            for class in named.filter(unknown).chain(unrun) {
+                if !unknown_classes.iter().any(|c| c == class) {
                     unknown_classes.push(class.to_owned());
                 }
             }
@@ -1777,8 +1825,8 @@ pub struct TimedUse {
     /// the fields after it in s2, its s2 the next section; FACT, the registry), a prefab at
     /// `held` ([`Prefabs::get`]), which the state's `hit_end` takes off too.
     pub held: Option<Box<Prefab>>,
-    /// Whether it holds what the engine does not run: energy it spends (s1 f11), its effect and
-    /// mods from its begin (s2 f6, in s4; none of the install's) or an effect at an offset.
+    /// Whether it holds what the engine does not run: energy it spends (s1 f11) or its effect and
+    /// mods from its begin (s2 f6, in s4; none of the install's).
     pub unread: bool,
 }
 
@@ -1805,7 +1853,7 @@ impl TimedUse {
         let pulse = held
             .as_ref()
             .and_then(|held| match &held.effect.as_ref()?.detail {
-                EffectDetail::Pulse(pulse) => Some((!pulse.applies.effect.is_empty(), pulse.aside)),
+                EffectDetail::Pulse(pulse) => Some(!pulse.applies.effect.is_empty()),
                 _ => None,
             });
         let mods = s2.get(1).and_then(Value::as_object);
@@ -1816,10 +1864,8 @@ impl TimedUse {
             end: text(s1, 5),
             cooldown: double(s1, 8).unwrap_or(0.0),
             mods: mods.map_or_else(Vec::new, |mods| Modifier::read_list(mods, 0)),
-            unread: whole(s1, 11).unwrap_or(0) != 0
-                || boolean(&section(4), 6, false)
-                || pulse.is_some_and(|(applies, aside)| applies && aside),
-            held: held.filter(|_| pulse.is_some_and(|(applies, _)| applies)),
+            unread: whole(s1, 11).unwrap_or(0) != 0 || boolean(&section(4), 6, false),
+            held: held.filter(|_| pulse == Some(true)),
         }
     }
 
@@ -1920,6 +1966,59 @@ impl ChannelUse {
         let longest = self.start(path).map(|start| start + CHANNEL_LONGEST);
         let ends = path.event(CHANNEL_EVENTS[1]).into_iter().chain(longest);
         ends.fold(path.duration, f32::min)
+    }
+}
+
+/// The movement type (s1 f16) of a dash 0x78 that leaps (FACT, the exe's `MovementType_Leap`).
+pub const LEAP_MOVEMENT: i64 = 2;
+
+/// The dash 0x78 as a mob's leap, a brain's use (s1; FACT `FUN_14075cd50`, `FUN_14075a930`,
+/// `FUN_14075d820`, `FUN_14075bfc0`; Shadow Titans step DN5): its begin plays f13 and slows its
+/// user by f4 until its jump at the state's `leap` event; it flies playing f14 and lands playing
+/// f15, whose `hit` hits about it with f1. Each field at the schema's default when left out; f0,
+/// f12 (a charge's path hit) and f29 are not a mob leap's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeapUse {
+    /// f13, f14 and f15: the states of its begin, its flight and its landing.
+    pub states: [String; 3],
+    /// f1: the hit at its landing.
+    pub hit: DamageParameters,
+    /// f3 (default 1): that hit's radius about its user's box centre.
+    pub radius: f32,
+    /// f4 (default 1): its user's MovementSpeed factor from its begin to its jump.
+    pub slow: f32,
+    /// f20: the speed of its lob at its target.
+    pub speed: f32,
+    /// f21: the speed it rises at without one.
+    pub rise: f32,
+    /// f23: how many seconds of its flight ahead a falling user's landing looks.
+    pub sweep: f32,
+    /// f24: its cooldown in seconds, from its begin.
+    pub cooldown: f64,
+    /// Whether it holds what a mob's leap does not run: another movement type than
+    /// [`LEAP_MOVEMENT`] (f16; a charge, a teleport), energy (f5) or a hit that wears blocks.
+    pub unread: bool,
+}
+
+impl LeapUse {
+    pub(super) fn read(object: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let hit =
+            DamageParameters::read(object.get(1).and_then(Value::as_object).unwrap_or(&empty));
+        let unread = whole(object, 16).unwrap_or(0) != LEAP_MOVEMENT
+            || whole(object, 5).unwrap_or(0) != 0
+            || hit.hit.block_damage > 0;
+        Self {
+            states: [13, 14, 15].map(|field| text(object, field)),
+            hit,
+            radius: float(object, 3).unwrap_or(1.0),
+            slow: float(object, 4).unwrap_or(1.0),
+            speed: float(object, 20).unwrap_or(0.0),
+            rise: float(object, 21).unwrap_or(0.0),
+            sweep: float(object, 23).unwrap_or(0.0),
+            cooldown: double(object, 24).unwrap_or(0.0),
+            unread,
+        }
     }
 }
 
@@ -2881,7 +2980,7 @@ mod tests {
                     field(1, object(vec![field(0, sphere(2.0))])),
                 ]),
             ),
-            field(2, object(vec![string(0, "HasTag")])),
+            field(2, object(vec![string(0, "preventfiltertag")])),
         ]);
         let tagged = AbilityUses::from_uses([read(vec![
             (SELF_CAST_USE, body(vec![vec![], vec![]])),
@@ -2889,7 +2988,9 @@ mod tests {
         ])]);
         let readiness = readiness_of(&tagged, &Prefabs::default());
         assert!(
-            readiness.unknown_classes.contains(&"HasTag".to_owned()),
+            readiness
+                .unknown_classes
+                .contains(&"preventfiltertag".to_owned()),
             "{readiness:?}"
         );
         assert!(readiness.shapeless.is_empty());
@@ -3230,7 +3331,8 @@ mod tests {
             let aura = tables::Prefab::read("abilities/zq/aura", &data).unwrap();
             readiness_of(&cast, &Prefabs::from_prefabs([aura])).unread
         };
-        assert_eq!(unread("AP_hand"), ["abilities/zq/aura"]);
+        // A player's, as troved poses no player (a mob's runs, Shadow Titans step DN3).
+        assert_eq!(unread("AP_hand"), ["abilities/zq/use"]);
         assert!(unread("").is_empty());
     }
 

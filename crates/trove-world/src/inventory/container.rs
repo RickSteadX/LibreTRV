@@ -347,9 +347,9 @@ impl Container {
 
     /// Puts each item's stored values in the current form ([`super::ItemData::settle`]), after a
     /// load.
-    pub(crate) fn settle(&mut self) {
+    pub(crate) fn settle(&mut self, tiers: &trove_content::tables::GemTiers) {
         for slot in self.slots.iter_mut().flatten() {
-            slot.item.data.settle();
+            slot.item.data.settle(tiers);
         }
     }
 

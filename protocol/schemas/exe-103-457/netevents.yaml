@@ -1149,7 +1149,11 @@ OnDeclineInvitation:
 OnDeconstructFailed:
   component: 266
   params_handled:
-    - []
+    - [int, uint_or_bool, uint_or_bool]
+  notes: >-
+    0x214 (index 266) handles it: its slot 21 FUN_140249710 reads an int and two bools (FUN_140249380), the
+    items collected and the unknown and full flags FUN_1402495c0 shows (FACT, read by hand where the seed has
+    no parameters); the client never sends it.
 
 OnEntityDied:
   component: 289
@@ -2146,9 +2150,14 @@ SetPlatformSubscriptionBonus:
 SetPositionTarget:
   component: 60
   params_handled:
-    - []
+    - [vec3f, vec3f]
   params_sent:
-    - [vec3f]
+    - [vec3f, vec3f]
+  notes: >-
+    0x78 (index 60) handles it: its sender FUN_14075cb10 writes two vec3f, the target and the start (two
+    FUN_140921910 calls; FACT, read by hand where the seed has one), and its handler FUN_14075c770 reads what
+    the sender writes (INFERRED; the Shadow Titans' step DN5). The seed's other sender, FUN_140271230 (one
+    vec3f), is not read, so not listed.
 
 SetPreferredNameColorType:
   params_handled:

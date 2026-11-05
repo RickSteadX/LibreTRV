@@ -61,9 +61,10 @@
 //! and draws nothing while it does (FACT `FUN_14061afc0`, `FUN_14061b2b0`; Shadow Titans step
 //! WP6a). A `Shoot` gate finds the target within its shooter's f0 × f1 with a clear line, by blocks
 //! and bodies (`Sim::sights`), a `Throw` gate where its spawner's lob from its throw bone, else its
-//! feet, passes the blocks (`Sim::throws`; step HK2); each is read at the tick's start, so a mob's
-//! first draw after its aggro waits a quarter of its action for it (ours). A `meleeBoss`'s 0x10E
-//! use ends at its state's [`INTERRUPTIBLE`] (FACT `FUN_1407426d0`). A Titan of shadow_tower.yaml's
+//! feet, passes the blocks (`Sim::throws`; step HK2), and a `finder` gate where its finder finds
+//! someone (`finder::finds`; step DN5); each is read at the tick's start, so a mob's first draw
+//! after its aggro waits a quarter of its action for it (ours). A `meleeBoss`'s 0x10E use ends at
+//! its state's [`INTERRUPTIBLE`] (FACT `FUN_1407426d0`). A Titan of shadow_tower.yaml's
 //! `crowding` and its zone spawns' mobs, of 0x56 f16, add their crowd's push to their velocity
 //! ([`crowding`]; Shadow Titans step PG6).
 //!
@@ -80,9 +81,9 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     Behaviour, BlockAttacks, BrainShape, Condition, CreatureKeys, CreatureShots, CreatureSwings,
-    DamageInfo, INTERRUPTIBLE, PROJECTILE_COMPONENT, PhaseRule, PhaseWay, Prefab, Prefabs,
-    Projectile, Readiness, SHOOTER_COMPONENT, SelfCast, Shooter, TRANSFORM_COMPONENT, ThrowTarget,
-    TimedUse, prefab_key,
+    DamageInfo, Finder, INTERRUPTIBLE, LEAP_EVENTS, PROJECTILE_COMPONENT, PhaseRule, PhaseWay,
+    Prefab, Prefabs, Projectile, Readiness, SHOOTER_COMPONENT, SelfCast, Shooter,
+    TRANSFORM_COMPONENT, ThrowTarget, TimedUse, prefab_key,
 };
 
 use crate::ability_entities::sweep::Body;
@@ -95,6 +96,7 @@ use crate::events::EntityId;
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
 
+mod leap;
 pub(crate) mod parts;
 mod played;
 pub mod sheet;
@@ -426,6 +428,10 @@ pub struct MobSeed {
     pub crowds: bool,
     /// Whether it walks ([`MobKind::walks`]).
     pub walks: bool,
+    /// Whether its birth spot takes a stationary target that goes with it
+    /// ([`crate::ability_entities::finder`]): troved's `!titan`, as data/shadow_tower.yaml's
+    /// `titan_marker` says.
+    pub marked: bool,
 }
 
 /// A mob's stats without a tier: the incoming and outgoing factors at 1, every other stat 0, so
@@ -484,11 +490,12 @@ pub struct BossMove {
     pub power: f32,
     /// From the move to its use's end, when its sequence's next starts: a 0x6C's `interruptible`
     /// in its swing, else its end (FACT `FUN_14076f890`); a 0x184's release
-    /// ([`trove_content::tables::ChannelUse::release`]); a 0x164's [`TimedUse::lasts`]; else its
-    /// hit and the AI's `boss_recovery` (ours, until the 0x10E is timed).
+    /// ([`trove_content::tables::ChannelUse::release`]); a 0x164's [`TimedUse::lasts`]; a 0x78's
+    /// latest, its hit ending it sooner (`Brain::end_leap`); else its hit and the AI's
+    /// `boss_recovery` (ours, until the 0x10E is timed).
     pub lasts: Duration,
-    /// How long its ability cools from the move: 0x6C f23, 0x10E s1 f3 or 0x184 s1 f17, or a
-    /// 0x164's s1 f8 from its use's end (FACT `FUN_14063b1b0`).
+    /// How long its ability cools from the move: 0x6C f23, 0x10E s1 f3, 0x184 s1 f17 or 0x78 s1
+    /// f24, or a 0x164's s1 f8 from its use's end (FACT `FUN_14063b1b0`, `FUN_14075cd50`).
     pub cooldown: Duration,
     /// Whether a mob that draws uses it on the engine (`crate::ability_entities`): its sequence's
     /// every ability a mob's use the engine runs whole, with its swing read, its shots read whole
@@ -516,6 +523,9 @@ pub struct BossSequence {
     /// Its first ability's `Throw` gate, its spawner's place: the lob it takes must reach the
     /// target (FACT `FUN_140702450`; `Sim::throws`).
     pub throw: Option<ThrowTarget>,
+    /// Its first ability's `finder` gate, which must find someone about the mob (FACT the client's
+    /// gate gathers, `FUN_140701640`; INFERRED the server's draw).
+    pub finder: Option<Finder>,
     /// Its abilities' moves, in turn.
     pub moves: Vec<BossMove>,
 }
@@ -733,7 +743,8 @@ impl MobKind {
                 None => {
                     let shot = shots.get(&prefab.path, &used.path);
                     let shoots = shot.is_some_and(trove_content::tables::ShotTimes::whole);
-                    swings.get(&prefab.path, &used.path).is_some() || casts(used) || shoots
+                    let leaps = leap_ends(keys, prefab, used).is_some();
+                    swings.get(&prefab.path, &used.path).is_some() || casts(used) || shoots || leaps
                 }
             };
             read && used.use_states().all(fires)
@@ -775,6 +786,7 @@ impl MobKind {
                         .and_then(Prefab::thrown)
                         .filter(|throw| throw.runs())
                         .cloned(),
+                    finder: first.and_then(|first| first.gate_finder.clone()),
                     moves: moves.map(|mv| BossMove { engine, ..mv }).collect(),
                 }
             })
@@ -948,11 +960,15 @@ fn boss_moves(
                 .or(shot.map(|shot| f64::from(shot.interruptible.unwrap_or(shot.duration))))
                 .or(timed.map(TimedUse::lasts))
                 .or(interruptible.map(f64::from))
+                .or(own
+                    .and_then(|own| leap_ends(keys, prefab, own))
+                    .map(f64::from))
                 .map(secs);
             let cooldown = own.and_then(|own| own.swing.as_ref().map(|swing| swing.cooldown));
             let cooldown = cooldown.or(cast.map(|cast| cast.cooldown));
             let cooldown = cooldown.or(channel.map(|channel| channel.cooldown));
             let cooldown = cooldown.or(timed.map(|timed| timed.lasts() + timed.cooldown));
+            let cooldown = cooldown.or(own.and_then(|own| Some(own.leap.as_ref()?.cooldown)));
             Some(BossMove {
                 slot,
                 weight: sequence.weight,
@@ -967,6 +983,16 @@ fn boss_moves(
             })
         })
         .collect()
+}
+
+/// The latest `creature`'s use of `used`'s leap ends, its states read: at its landing's hit after
+/// its jump and its flight's [`leap::LEAP_LONGEST`] (FACT `FUN_14075d820`, `FUN_14075bfc0`).
+fn leap_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f32> {
+    let [begin, flight, landing] = &used.leap.as_ref()?.states;
+    let jump = keys.get(&creature.path, begin)?.first(LEAP_EVENTS[0])?;
+    keys.get(&creature.path, flight)?;
+    let hit = keys.get(&creature.path, landing)?.first(LEAP_EVENTS[1])?;
+    Some(jump + leap::LEAP_LONGEST + hit)
 }
 
 /// When `creature`'s use of the self-cast `cast` ends: at its state's [`INTERRUPTIBLE`] (FACT
@@ -1060,6 +1086,7 @@ impl MobSeed {
             owner: None,
             crowds: false,
             walks: true,
+            marked: false,
         }
     }
 
@@ -1450,6 +1477,12 @@ pub(crate) struct Brain {
     /// The velocity its played state's root motion moves it at (`played`), whatever its mods: its
     /// mind waits while it holds, and a wall or a drop's edge stops it (ours).
     drive: Option<[f32; 3]>,
+    /// Whether it leaps (`leap`): its mind waits and no crowd pushes it from its jump to its use's
+    /// end (FACT `FUN_14075a930`: 0x58 +0x2AC |= 7).
+    leaping: bool,
+    /// The point its last leap aimed at (`leap`), which one with no target turns to and tests
+    /// (FACT `FUN_14075a930`: +0x1460).
+    leap_mark: Option<[f32; 3]>,
     /// The factor its velocity was last set with ([`Brain::set_motion`]).
     velocity_factor: f32,
     // docs/abilities-plan.md step 5 (module docs).
@@ -1544,6 +1577,8 @@ impl Brain {
             turn_word: if never_turns { NO_ROTATE } else { 0 },
             back: seed.plan.as_ref().map(|plan| plan.back),
             drive: None,
+            leaping: false,
+            leap_mark: None,
             velocity_factor: 1.0,
             meant: [0.0; 3],
             stunned: false,
@@ -1850,7 +1885,7 @@ impl Brain {
         let here = self.position(now);
         match self.state {
             State::Dead => return acts,
-            _ if self.drive.is_some() => {}
+            _ if self.drive.is_some() || self.leaping => {}
             State::Idle | State::Walk => {
                 if let Some(target) = self.aggro(here, players) {
                     self.state = State::Chase { target };
@@ -2736,6 +2771,44 @@ impl Brain {
         self.drive.is_some()
     }
 
+    /// Its gravity, which its fall and its leap take.
+    pub(crate) fn gravity(&self) -> f32 {
+        self.gravity
+    }
+
+    /// It leaps from where it is at `now` at `velocity`, facing `yaw` whatever holds its turn (FACT
+    /// `FUN_14075a930`: a direct set): it flies under its gravity as a thrown mob, its course gone,
+    /// until its use ends ([`Brain::end_leap`]); the move as players are told it.
+    pub(crate) fn leap(&mut self, now: Instant, velocity: [f32; 3], yaw: f32) -> Act {
+        let position = self.position(now);
+        self.throw(position, velocity);
+        (self.since, self.told_position, self.yaw) = (now, now, yaw);
+        (self.meant, self.pushed, self.leaping) = ([0.0; 3], [0.0; 2], true);
+        Act::Move {
+            position,
+            yaw,
+            look: yaw,
+            velocity,
+        }
+    }
+
+    /// Whether it stands at `now`, or falls and its box meets a block within the next `secs` of
+    /// its flight (FACT `FUN_14075d820`, `FUN_14075e030`: a sweep along its velocity; ours, an axis
+    /// at a time, blocks alone).
+    pub(crate) fn lands_within(&self, now: Instant, secs: f32, terrain: &impl Terrain) -> bool {
+        let at = body_box(self.position(now), self.bounds);
+        let meets = |axis: usize| sweep(at, axis, self.velocity[axis] * secs, terrain).1;
+        self.grounded || (self.velocity[1] <= 0.0 && (0..3).any(meets))
+    }
+
+    /// Its leap's use ends at `now`: its mind goes on (FACT `FUN_14075c4a0`).
+    pub(crate) fn end_leap(&mut self, now: Instant) {
+        self.leaping = false;
+        if let Some(drawing) = &mut self.drawing {
+            drawing.ends = drawing.ends.min(now);
+        }
+    }
+
     /// Whether the factor on its course is 0, a root: it stands without heading anew.
     fn rooted(&self) -> bool {
         self.factor() <= 0.0
@@ -2779,11 +2852,10 @@ impl Brain {
 
     /// The push its velocity takes: its crowd's, a rooted or standing mob's too, but none while a
     /// stun holds it (FACT: the stun sets the lock bit, `FUN_14079dda0`, by which
-    /// `FUN_14077b610` skips it), on a drive (INFERRED: a 0x78 leap, which moves its mob by
-    /// itself, sets that bit too, `FUN_14075a930`) or in the air (ours: its fall and its throw
-    /// stand as they are).
+    /// `FUN_14077b610` skips it), on a drive or a leap (FACT: a 0x78 leap sets that bit too,
+    /// `FUN_14075a930`) or in the air (ours: its fall and its throw stand as they are).
     fn push(&self) -> [f32; 2] {
-        let free = self.grounded && self.drive.is_none() && !self.stunned;
+        let free = self.grounded && self.drive.is_none() && !self.leaping && !self.stunned;
         if free { self.crowd } else { [0.0; 2] }
     }
 
@@ -2861,6 +2933,8 @@ pub(crate) struct Mind {
     pub(crate) played: played::Played,
     /// Its parts that come off (`parts`).
     pub(crate) parts: Option<parts::Parts>,
+    /// The effect paths whose apply cooldown runs on it, until when ([`crate::effects`]).
+    pub(crate) cooling: BTreeMap<String, Instant>,
 }
 
 impl Mind {
@@ -2881,6 +2955,7 @@ impl Mind {
             sheet: sheet::MobSheet::new(&seed.ai),
             remove_at: None,
             unhurt_until: None,
+            cooling: BTreeMap::new(),
             summoned: false,
             world_health: seed
                 .prefab

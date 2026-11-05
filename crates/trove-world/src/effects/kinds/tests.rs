@@ -1511,7 +1511,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         at_holder: false,
         shape: None,
         bone: String::new(),
-        aside: false,
+        offset: [0.0; 3],
         delay: 0.0,
     };
     let aura = Prefab {
@@ -1519,6 +1519,10 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
             count: 16,
             source: "Chunk".into(),
             shape: Some(MeleeShape::Sphere { radius: 5.0 }),
+            bone: None,
+            offset: [0.0; 3],
+            types: vec![0, 44],
+            tag: None,
             filter: "Hostile".into(),
             filter_set: Vec::new(),
             sort: "None".into(),

@@ -379,6 +379,7 @@ impl WorldHost {
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
     /// | `MobState` | the AI state's update ([`protocol::mob_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
     /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a minion's without the 0x16 first-use touch, as a mob's | world, reliable | OBSERVED (s8-mob-attacks section 2.1; the chloromancer golden of 2026-10-31, 6 of 6 plants that fired) |
+    /// | `MobLeapAim`, `MobLeapt` | `ReceiveItemRPC` of the leap's item, `SetPositionTarget (target, start)` or `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::leap_aim`], [`protocol::leap_velocity`]) | world, reliable: a client's copy jumps at what it was last told | FACT the RPCs (exe 103-457); the form ours, a launcher's on the mob's slots (Shadow Titans step DN5) |
     /// | `MinionCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes) |
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
@@ -398,6 +399,10 @@ impl WorldHost {
     /// | `EquipmentChanged` | `WORLD_ENTITY_UPDATE` of the player with the changed containers' slots, the quick slots that followed, 0x84 field 0's elements of the slot types bound anew and the stats' delta ([`protocol::equipment_change`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED order of the others' equips (docs/research/gear-items.md section 3.4); the own form INFERRED the same until capture shot 1 |
     /// | `StatsChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of its stats 0x0E: the modifier keys that went, the entries that came and the map's size, the context when it changed, a summon's cast modifiers and a throw's slow in the effect form with their item as source ([`protocol::stats_update_sourced`]), to every player present | world, reliable | FACT fields, OBSERVED delta form (the `protocol::stats` module's docs) |
     /// | `InventoryChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container that changed, its size and the slots trove-world named, then the quick slots that followed ([`protocol::inventory_update`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED forms (docs/research/gear-inventory.md sections 2.6 and 3.1) |
+    /// | `Deconstructed` | as `InventoryChanged`, then the player's 0x214 records added and dropped ([`protocol::deconstructed_update`]), to the owner | world, reliable | OBSERVED order 0x196, 0x120, 0x2AA, 0x214 (lc/design-lc-final.md section 2.4) |
+    /// | `BuyBackFailed` | `OnBuyBackFailed (int bought)` on the player's 0x214 ([`protocol::buy_back_failed`]), after the Buy Back's update, to the owner | world, reliable | FACT form (`FUN_1402494b0`); the exchange INFERRED (section 7) |
+    /// | `DeconstructFailed` | `OnDeconstructFailed (int collected, bool unknown, bool full)` on the player's 0x214 ([`protocol::deconstruct_failed`]), after the collect's update, to the owner | world, reliable | FACT form (`FUN_140249380`); no refusal OBSERVED (lc/design-lc-final.md section 2.4) |
+    /// | `UpgradeFinished` | `ReceiveItemRPC (gem, "OnUpgradeFinished", 361, (int result))` on the gem's container ([`protocol::upgrade_finished`]), before the upgrade's update, to the owner | world, reliable | OBSERVED (S1's gem upgrade, `(int 2)` with field 4 364); for the Gem Forge's types INFERRED (gear upgrade design section 3.4) |
     /// | `UpgradePreviewed` | `WORLD_ENTITY_UPDATE` of the player with its 0x126 whole: f0 the item made as an item pointer, or null, f1 the item's id (0 with a null f0), f2 0 ([`protocol::stored_item_update`]), to the owner | world, reliable | FACT what the window reads (`FUN_140336a90`, `FUN_1406ebe70`); the answer INFERRED (gear upgrade design section 3.6) |
     /// | `CraftStarted` | `WORLD_ENTITY_UPDATE` of the player with its crafting component 0x7A's delta {f3 the recipe, f6 true, f7 the items after the first, f8 0} ([`protocol::crafting_update`]), to the owner | world, reliable | OBSERVED (8 of 8 crafts, 93 to 129 ms after `BeginCrafting`; crafting design section 3.4), without f5 and f15 (the `crafting` module's docs) |
     /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
@@ -427,6 +432,7 @@ impl WorldHost {
     /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), in an update of its own, where the official server put it in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1); its own update ours |
     /// | `Healed` | `SetHealthLocal` on the target; for the healer's own client `QueueCombatText` of kind 5 after it, in one frame | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 72 of 72 heals of plants; S1's heals of players) |
     /// | `NothingDealt` | `OnDamageDealt (target, 0)` alone ([`protocol::nothing_dealt`]), to the attacker's own client | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.8) |
+    /// | `DamageModified` | `OnDamageModified ()` on the modifier ([`protocol::on_damage_modified`]) | world, reliable | FACT mode 3 (Shadow Titans step DN1); its actor INFERRED |
     /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds, a throw's or a launcher's gravity in 0x2E f3; a returner's 0x22A in 0xAE's place with its f7, f11 and s1.f2; a mob's with team 2 and a number of its own; for the others a launcher's led by its `SetAimDirection` ([`protocol::aim_direction`]) in one frame | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2; a throw's and a launcher's, docs/research/strikes.md sections 6 and 7) |
     /// | `BulletTurned` | one update of its 0x22A: f3 with what its hit changes, f4 empty, f7 ([`protocol::bullet_turned`]) | world, reliable | OBSERVED 75 of 75, the new capture N |
     /// | `AbilityEntitySpawned` | its form-A spawn, a thrown one's velocity in 0x2E f1, its team in 0x0C f1 where its prefab holds another, a fuse's health in 0x02 f22, a capped prefab's birth in 0x162 f5, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; the team, S1's Mini Bloom seed) |
@@ -517,6 +523,7 @@ impl WorldHost {
                         object.cell.to_array(),
                         object.rotation,
                         held,
+                        &self.registry.content().items,
                     ) {
                         Ok(spawn) => one(spawn, world),
                         Err(error) => {
@@ -555,7 +562,7 @@ impl WorldHost {
                     }
                     None => chest.0,
                 };
-                match protocol::chest_update(target, change) {
+                match protocol::chest_update(target, change, &self.registry.content().items) {
                     Ok(Some(update)) => one(update, world),
                     Ok(None) => Vec::new(),
                     Err(error) => {
@@ -687,6 +694,17 @@ impl WorldHost {
             | WorldEvent::MinionUsed { minion: mob, slot } => {
                 one(protocol::mob_attack(mob.0, u64::from(*slot)), world)
             }
+            WorldEvent::MobLeapAim {
+                mob,
+                item,
+                target,
+                start,
+            } => one(protocol::leap_aim(mob.0, item.0, *target, *start), world),
+            WorldEvent::MobLeapt {
+                mob,
+                item,
+                velocity,
+            } => one(protocol::leap_velocity(mob.0, item.0, *velocity), world),
             WorldEvent::MinionCooled { minion, path } => one(
                 protocol::cooldown_complete(
                     minion.0,
@@ -938,7 +956,7 @@ impl WorldHost {
             // A cube of loot appears thrown up and flies to its owner, all in one frame; its
             // removal follows its flight; the owner's notice a second after its first item.
             WorldEvent::LootCollected(cube) | WorldEvent::LootSpawned(cube) => {
-                let spawn = match protocol::loot_cube_spawn(cube) {
+                let spawn = match protocol::loot_cube_spawn(cube, &self.registry.content().items) {
                     Ok(spawn) => spawn,
                     Err(error) => {
                         // The overrides are checked by the protocol's tests; this is a bug.
@@ -1017,7 +1035,7 @@ impl WorldHost {
                 })
             }
             WorldEvent::InventoryChanged { player, update } => {
-                match protocol::inventory_update(player.0, update) {
+                match protocol::inventory_update(player.0, update, &self.registry.content().items) {
                     Ok(Some(update)) => one(update, world),
                     Ok(None) => Vec::new(),
                     Err(error) => {
@@ -1036,7 +1054,10 @@ impl WorldHost {
                 stats,
             } => {
                 let (extra, look) = looks.get(&player.0).cloned().unwrap_or_default();
-                match protocol::equipment_change(player.0, update, bindings, stats, &extra, &look) {
+                let items = &self.registry.content().items;
+                match protocol::equipment_change(
+                    player.0, update, bindings, stats, &extra, &look, items,
+                ) {
                     Ok(Some(update)) => one(update, world),
                     Ok(None) => Vec::new(),
                     Err(error) => {
@@ -1067,8 +1088,47 @@ impl WorldHost {
                     }
                 }
             }
+            WorldEvent::Deconstructed {
+                player,
+                update,
+                log,
+                held,
+            } => {
+                let items = &self.registry.content().items;
+                match protocol::deconstructed_update(player.0, update, log, *held, items) {
+                    Ok(Some(update)) => one(update, world),
+                    Ok(None) => Vec::new(),
+                    Err(error) => {
+                        // The deltas are checked by the protocol's tests; this is a bug.
+                        error!(%error, "a Loot Collector's change could not be built");
+                        Vec::new()
+                    }
+                }
+            }
+            WorldEvent::BuyBackFailed { player, bought } => {
+                one(protocol::buy_back_failed(player.0, *bought), world)
+            }
+            WorldEvent::DeconstructFailed {
+                player,
+                collected,
+                unknown,
+                full,
+            } => one(
+                protocol::deconstruct_failed(player.0, *collected, *unknown, *full),
+                world,
+            ),
+            WorldEvent::UpgradeFinished {
+                player,
+                container,
+                item,
+                result,
+            } => one(
+                protocol::upgrade_finished(player.0, *container, item.0, *result),
+                world,
+            ),
             WorldEvent::UpgradePreviewed { player, preview } => {
-                match protocol::stored_item_update(player.0, preview.as_ref()) {
+                let items = &self.registry.content().items;
+                match protocol::stored_item_update(player.0, preview.as_ref(), items) {
                     Ok(update) => one(update, world),
                     Err(error) => {
                         // The deltas are checked by the protocol's tests; this is a bug.
@@ -1080,7 +1140,9 @@ impl WorldHost {
             WorldEvent::CraftStarted { .. }
             | WorldEvent::Crafted { .. }
             | WorldEvent::CraftingReset { .. } => {
-                super::crafting::frame(event).map_or_else(Vec::new, |frame| vec![(frame, world)])
+                let items = &self.registry.content().items;
+                super::crafting::frame(event, items)
+                    .map_or_else(Vec::new, |frame| vec![(frame, world)])
             }
             // Deliberately unsent: `PowerRankChanged`, whose number the client computes from the
             // stats (0x0E) the change that raised it sends. Without a wire form: `Joined` (the
@@ -1650,6 +1712,7 @@ impl WorldHost {
                 one(protocol::nothing_dealt(attacker.0, target.0))
             }
             WorldEvent::NothingDealt { .. } => Vec::new(),
+            WorldEvent::DamageModified { effect } => one(protocol::on_damage_modified(effect.0)),
             WorldEvent::Healed {
                 target,
                 healer,

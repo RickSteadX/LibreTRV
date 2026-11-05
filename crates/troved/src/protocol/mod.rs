@@ -103,8 +103,8 @@ pub use abilities::{
     EffectAdd, EffectChange, EffectMap, EffectMapChange, EffectRefresh, InheritedStats, Model,
     ModifierEntry, PLAYER_TEAM, ability_entity_spawn, cooldowns_delta, cooldowns_update,
     effect_damage_received, effect_refresh_rpc, effects_delta, effects_update, mob_ai_flags,
-    modifier_entry, modifiers_delta, modifiers_update, nothing_dealt, set_combat_energy_local,
-    set_hit_invincibility,
+    modifier_entry, modifiers_delta, modifiers_update, nothing_dealt, on_damage_modified,
+    set_combat_energy_local, set_hit_invincibility,
 };
 pub use auth::{
     AUTH_PING_STEP, CLUSTER_NAME, GLOBAL_CHANNEL, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL,
@@ -157,10 +157,12 @@ pub use events::{
     privilege_event, queue_combat_text, rotation_local, set_health_local, set_velocity,
     show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
+pub use events::{buy_back_failed, deconstruct_failed, leap_aim, leap_velocity, upgrade_finished};
 pub use inventory::{
-    LookDelta, SlotOverrides, chest_spawn, chest_update, container_body, container_body_with,
-    container_delta, container_delta_with, container_wire, empty_slot, equipment_change,
-    inventory_update, quick_slots_body, service_inventory, slot_value, stored_item_update,
+    DECONSTRUCTED, LookDelta, SlotOverrides, chest_spawn, chest_update, container_body,
+    container_body_with, container_delta, container_delta_with, container_wire, deconstructed_body,
+    deconstructed_update, empty_slot, equipment_change, inventory_update, quick_slots_body,
+    service_inventory, slot_value, stored_item_update,
 };
 pub use loot::{
     LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,

@@ -10,9 +10,9 @@ use trove_content::Install;
 
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots,
-    CreatureSwings, FloorSets, GemSlots, GemTiers, ItemCatalog, ItemUpgrades, LanguageTable,
-    MasteryTable, PowerRankTable, Prefabs, Professions, RecipeBook, ShotKeys, StationBook,
-    ThrowPoints,
+    CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
+    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, PowerRankTable, Prefabs, Professions,
+    RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -32,10 +32,15 @@ pub struct WorldContent {
     /// The held items that place objects ([`ObjectCatalog`]); empty unless given.
     pub objects: ObjectCatalog,
     /// What each item prefab is ([`ItemCatalog`]), which the inventory asks how items stack and
-    /// where they go ([`crate::Inventory`]); empty unless given.
-    pub items: ItemCatalog,
+    /// where they go ([`crate::Inventory`]); empty unless given. Shared with troved's player
+    /// builder, whose item bodies read it.
+    pub items: Arc<ItemCatalog>,
     /// Each gem tier's highest level ([`GemTiers`]); empty unless given.
     pub gem_tiers: GemTiers,
+    /// Each gem colour's dust and amber ([`GemDusts`]); empty unless read or given.
+    pub gem_dusts: GemDusts,
+    /// The boosters the Gems tab offers ([`GemInsurance`]); empty unless read or given.
+    pub gem_insurance: GemInsurance,
     /// The gem slots every class has ([`GemSlots`], `crate::sockets`); empty unless given.
     pub gem_slots: GemSlots,
     /// Each class's gear table by file stem ([`ClassGear`]): the weapon types it equips
@@ -93,6 +98,8 @@ pub struct WorldContent {
     pub stations: StationBook,
     /// The gear upgrade costs ([`ItemUpgrades`]); empty unless read or given.
     pub upgrades: ItemUpgrades,
+    /// The Loot Collector's yields ([`DeconstructBook`]); empty unless read or given.
+    pub deconstruct: DeconstructBook,
     /// The Enchanted Forge's aura rotations ([`AuraBook`]); empty unless read or given.
     pub auras: AuraBook,
     /// The professions' tiers ([`Professions`]); empty unless read or given.
@@ -119,8 +126,10 @@ impl WorldContent {
             blocks,
             classes,
             objects: ObjectCatalog::default(),
-            items: ItemCatalog::default(),
+            items: Arc::default(),
             gem_tiers: GemTiers::default(),
+            gem_dusts: GemDusts::default(),
+            gem_insurance: GemInsurance::default(),
             gem_slots: GemSlots::default(),
             class_gear: BTreeMap::new(),
             power_ranks: PowerRankTable::default(),
@@ -139,6 +148,7 @@ impl WorldContent {
             recipes: RecipeBook::default(),
             stations: StationBook::default(),
             upgrades: ItemUpgrades::default(),
+            deconstruct: DeconstructBook::default(),
             auras: AuraBook::default(),
             professions: Professions::default(),
             claims: Claims::default(),
@@ -256,7 +266,7 @@ impl WorldContent {
     /// This content with `items` as its item catalog.
     #[must_use]
     pub fn with_items(mut self, items: ItemCatalog) -> Self {
-        self.items = items;
+        self.items = Arc::new(items);
         self
     }
 
@@ -300,7 +310,8 @@ impl WorldContent {
     /// which keeps an object item only when its object's prefab is in the install), the class
     /// table (`prefabs/class/*.binfab`, display names from `languages/<locale>/`) and the item
     /// catalog (every item prefab, [`ItemCatalog::load`]), the gem tiers
-    /// (`prefabs/gems/meta/gem_upgradedata.binfab`, [`GemTiers::load`]), the gem slots
+    /// (`prefabs/gems/meta/gem_upgradedata.binfab`, [`GemTiers::load`]) with the gem dusts and the
+    /// Gems tab's boosters ([`GemDusts::load`], [`GemInsurance::load`]), the gem slots
     /// (`prefabs/gems/meta/gem_gemuserinfo.binfab`, [`GemSlots::load`]), the classes' gear tables
     /// ([`tables::load_class_gear`]) and the power rank table
     /// (`prefabs/meta/powerrank.binfab`, [`PowerRankTable::load`]) and the Trove mastery track
@@ -311,8 +322,9 @@ impl WorldContent {
     /// ([`CreatureShots::load`], [`CreatureKeys::load`]) with the swings and keys of
     /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims and floor sets
     /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
-    /// [`FloorSets::load`]) and the gear upgrade costs ([`ItemUpgrades::load`]), from the user's
-    /// install. Only archive files are read, through trove-content.
+    /// [`FloorSets::load`]), the gear upgrade costs ([`ItemUpgrades::load`]) and the Loot
+    /// Collector's yields ([`DeconstructBook::load`]), from the user's install. Only archive files
+    /// are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -344,6 +356,7 @@ impl WorldContent {
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
             .collect();
         let gem_tiers = GemTiers::load(install)?;
+        let (gem_dusts, gem_insurance) = (GemDusts::load(install)?, GemInsurance::load(install)?);
         let gem_slots = GemSlots::load(install)?;
         let class_gear = tables::load_class_gear(install)?;
         let power_ranks = PowerRankTable::load(install)?;
@@ -368,6 +381,7 @@ impl WorldContent {
         let recipes = RecipeBook::load(install)?;
         let stations = StationBook::load(install)?;
         let upgrades = ItemUpgrades::load(install)?;
+        let deconstruct = DeconstructBook::load(install)?;
         let auras = AuraBook::load(install);
         let professions = Professions::load(install)?;
         let claims = Claims::load(install)?;
@@ -401,8 +415,10 @@ impl WorldContent {
             blocks,
             classes,
             objects,
-            items: catalog,
+            items: Arc::new(catalog),
             gem_tiers,
+            gem_dusts,
+            gem_insurance,
             gem_slots,
             class_gear,
             power_ranks,
@@ -421,6 +437,7 @@ impl WorldContent {
             recipes,
             stations,
             upgrades,
+            deconstruct,
             auras,
             professions,
             claims,

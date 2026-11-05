@@ -27,7 +27,7 @@
 //! - `brain`, 0x56, 0xDE and 0x6C: a mob's AI, swing, sheet, birth record and removal time;
 //!   `minion`, 0x56 and 0xDE: a minion's brain ([`crate::ability_entities`]), never a mob's;
 //! - `session`: a player's session, its key in the player store; `prop`: a dungeon prop's own
-//!   ([`crate::dungeon_runs`]); `ally`: an ally's follow state.
+//!   ([`crate::dungeon_runs`]); `ally`: an ally's follow state; `marker`: a stationary target's.
 //!
 //! Four rules:
 //! 1. A system that emits events walks one id list once and branches on presence.
@@ -85,6 +85,14 @@ pub(crate) struct Entities {
     pub(crate) session: BTreeMap<EntityId, SessionId>,
     pub(crate) prop: BTreeMap<EntityId, RunProp>,
     pub(crate) ally: BTreeMap<EntityId, Follow>,
+    pub(crate) marker: BTreeMap<EntityId, Marked>,
+}
+
+/// What a stationary target goes with: the woken dungeon at this origin, or this mob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Marked {
+    Run([i32; 3]),
+    Mob(EntityId),
 }
 
 /// What an entity was born from.
@@ -150,6 +158,7 @@ impl Entities {
             session,
             prop,
             ally,
+            marker,
         } = self;
         let cast = owner.remove(&id).is_some();
         spawned.remove(&id);
@@ -173,6 +182,7 @@ impl Entities {
         session.remove(&id);
         prop.remove(&id);
         ally.remove(&id);
+        marker.remove(&id);
         let at = stop.or(last);
         // Every cast is placed at its birth, so no despawn tells the origin for want of a place.
         debug_assert!(!cast || at.is_some(), "{id} had no place");

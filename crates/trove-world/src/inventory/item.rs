@@ -1,7 +1,7 @@
 //! What a slot holds: an item entity and its count.
 
 use serde::{Deserialize, Serialize};
-use trove_content::tables::{Appearance, Modifier, StatRoll};
+use trove_content::tables::{Appearance, GemStatRange, GemTiers, Modifier, StatRoll};
 
 use crate::events::EntityId;
 use crate::gear::LEVEL_MAX;
@@ -18,6 +18,9 @@ pub struct Item {
     pub prefab: String,
     /// What it holds beyond its prefab's values.
     pub data: ItemData,
+    /// Its player's Loot Collector lock, 0x62 field 22, when it is not the item's default
+    /// (`crate::deconstruct::lock_default`); `None` for that default.
+    pub locked: Option<bool>,
 }
 
 impl Item {
@@ -89,16 +92,32 @@ pub struct GearData {
 const LEGACY_LEVEL_GAIN: f64 = 0.1;
 
 impl ItemData {
+    /// Its own rarity, 0x62 field 9: a rolled piece's, or a gem's once it went up a tier; `None`
+    /// for its prefab's.
+    #[must_use]
+    pub fn rarity(&self) -> Option<i64> {
+        match self {
+            Self::Gear(gear) => Some(gear.rarity),
+            Self::Gem(gem) => gem.rarity,
+            Self::Plain => None,
+        }
+    }
+
     /// Puts values stored in an older form into the current one, keeping every amount: the
     /// store's loads run it on each item they read. A piece's secondaries are its rolls after the
     /// leading ones, which rows stored before they were kept count as 0. A piece stored before
     /// the official form held as each roll's value its amount at the piece's level L: its 0-star
     /// value is value × 10/(10 + L) and its 5-star value value × 15/(10 + L), its stats staying
-    /// as stored.
+    /// as stored. A gem stored before its rolls were kept gets them from `tiers` ([`GemData`]).
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // levels 0 to 5, f32s
-    pub fn settle(&mut self) {
-        let Self::Gear(gear) = self else {
-            return;
+    pub fn settle(&mut self, tiers: &GemTiers) {
+        let gear = match self {
+            Self::Gear(gear) => gear,
+            Self::Gem(gem) => {
+                gem.settle(tiers);
+                return;
+            }
+            Self::Plain => return,
         };
         gear.secondaries = i64::try_from(gear.rolls.len() - gear.leading()).unwrap_or_default();
         if gear.form == 0 {
@@ -115,7 +134,7 @@ impl ItemData {
 }
 
 /// A rolled gem (docs/research/gear-items.md section 5.2).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GemData {
     /// Its tier, 0x2D2 field 0.
     pub tier: i64,
@@ -124,10 +143,141 @@ pub struct GemData {
     pub level: i64,
     /// The modifiers it gives while socketed, 0x82 field 1.
     pub stats: Vec<Modifier>,
-    /// How many level steps each of `stats` took (`crate::gems::make`), 0x2D2 field 5's boosts;
-    /// none in rows stored before they were kept.
+    /// The roll of each of `stats` with a range at its tier, 0x2D2 field 5's entries.
     #[serde(default)]
+    pub rolls: Vec<GemRoll>,
+    /// How many level steps each of `stats` took, in rows stored before `rolls` (none in older
+    /// ones), which [`ItemData::settle`] turns into rolls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<i64>,
+    /// Its level-up karma, the int of its 0x2A4 entry "success" (FACT, `FUN_1406ec090`), once a
+    /// try at its next level failed (`crate::forge`); `None` before, when it has no 0x2A4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub karma: Option<i64>,
+    /// Its own rarity, 0x62 field 9, once it went up a tier (`crate::forge`); `None` for its
+    /// prefab's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rarity: Option<i64>,
+}
+
+impl GemData {
+    /// The roll of `stat` with the operation `op`.
+    #[must_use]
+    pub fn roll(&self, stat: i64, op: i64) -> Option<&GemRoll> {
+        self.rolls
+            .iter()
+            .find(|roll| roll.stat == stat && roll.op == op)
+    }
+
+    /// Rolls for a gem stored without them (design section 3.8): each stat with a range at its
+    /// tier a fraction and its stored steps, more steps when its amount lies above that, no more
+    /// than the tier's levels give ([`trove_content::tables::GemTier::most_steps`]), and the
+    /// fraction that gives its amount, at least 0 and at most 1; an amount below its range rises
+    /// to it, every other stays as stored. A stat whose amount lies past what those steps reach,
+    /// or is not a number, stays an override with no roll, as one without a range.
+    fn settle(&mut self, tiers: &GemTiers) {
+        let Some(tier) = tiers.get(self.tier).filter(|_| self.rolls.is_empty()) else {
+            return;
+        };
+        let most = tier.most_steps();
+        for (at, stat) in self.stats.iter_mut().enumerate() {
+            let Some(range) = tier.range(stat.stat, stat.op) else {
+                continue;
+            };
+            let steps = self.steps.get(at).copied().unwrap_or_default();
+            let steps = usize::try_from(steps).unwrap_or_default().min(most);
+            let ups = std::iter::once(0.0).chain(std::iter::repeat_n(-1.0, steps));
+            let Some(roll) = GemRoll::of(range, ups.collect()).fit(range, stat.amount, most) else {
+                continue;
+            };
+            if stat.amount < roll.low {
+                stat.amount = roll.value();
+            }
+            self.rolls.push(roll);
+        }
+        self.steps.clear();
+    }
+}
+
+/// One stat of a gem in the official form (OBSERVED, every gem of the five goldens; design
+/// section 3.8): a fraction from 0 to 1 for each random roll of the stat, a range of the tier
+/// each, and −1 for each level step, the tier's step each. Its value lies from `low` to `high`
+/// as the fractions' mean.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GemRoll {
+    /// The stat.
+    pub stat: i64,
+    /// The operation of its modifier.
+    pub op: i64,
+    /// Its fractions and steps, the entry's field 1.
+    pub ups: Vec<f32>,
+    /// Its value at fractions of 0, `StatRollInfo` field 8.
+    pub low: f32,
+    /// At fractions of 1, field 9.
+    pub high: f32,
+}
+
+impl GemRoll {
+    /// The roll of `range`'s stat with `ups`.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // a few dozen ups
+    pub fn of(range: &GemStatRange, ups: Vec<f32>) -> Self {
+        let fractions = ups.iter().filter(|up| **up >= 0.0).count() as f32;
+        let steps = ups.len() as f32 - fractions;
+        Self {
+            stat: range.stat,
+            op: range.op,
+            low: fractions * range.low + steps * range.step,
+            high: fractions * range.high + steps * range.step,
+            ups,
+        }
+    }
+
+    /// How many fractions it has, the entry's field 5 (OBSERVED, 269 of 269 rolls).
+    #[must_use]
+    pub fn fractions(&self) -> usize {
+        self.ups.iter().filter(|up| **up >= 0.0).count()
+    }
+
+    /// Its value.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn value(&self) -> f32 {
+        let sum: f32 = self.ups.iter().filter(|up| **up >= 0.0).sum();
+        let mean = sum / self.fractions().max(1) as f32;
+        self.low + mean * (self.high - self.low)
+    }
+
+    /// This roll of `range` with the value `amount`: steps added while it lies above the range, no
+    /// more than `most` in all, then each fraction set to give it, at least 0 and at most 1; `None`
+    /// for an amount not finite or past what `most` steps reach.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn fit(mut self, range: &GemStatRange, amount: f32, most: usize) -> Option<Self> {
+        if !amount.is_finite() {
+            return None;
+        }
+        // A thousandth of a step for the f32s' noise.
+        let noise = 1e-3 * range.step.max(0.0);
+        if range.step > 0.0 && amount > self.high {
+            let excess = ((amount - self.high) / range.step - 1e-3).ceil() as usize;
+            let room = most.saturating_sub(self.ups.len() - self.fractions());
+            self.ups.extend(std::iter::repeat_n(-1.0, excess.min(room)));
+            self = Self::of(range, self.ups);
+        }
+        if amount > self.high + noise {
+            return None;
+        }
+        let share = if self.high > self.low {
+            ((amount - self.low) / (self.high - self.low)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        for up in self.ups.iter_mut().filter(|up| **up >= 0.0) {
+            *up = share;
+        }
+        Some(self)
+    }
 }
 
 /// A filled slot: an item and how many of it, at least 1 (FACT, `{f0: the item, f1: count}`,

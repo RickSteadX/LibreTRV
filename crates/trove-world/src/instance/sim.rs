@@ -21,7 +21,7 @@ use crate::class::ClassId;
 use crate::combat::{CombatStats, Dice, INCOMING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE};
 use crate::content::WorldContent;
 use crate::effects::{EffectStore, Pickup};
-use crate::entities::{Birth, Entities};
+use crate::entities::{Birth, Entities, Marked};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::motion::Blocks;
@@ -257,7 +257,23 @@ impl Sim {
     pub(crate) fn remove_mob(&mut self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
         let position = self.ents.brain.get(&id)?.ai.position(now);
         self.ents.despawn(id);
+        self.unmark(Marked::Mob(id));
         Some(position)
+    }
+
+    /// A stationary target at `at` that goes with `with`, told to no one
+    /// ([`crate::ability_entities::finder`]).
+    pub(crate) fn mark(&mut self, at: [f32; 3], with: Marked) {
+        let id = self.ids.next();
+        self.ents.spawn(id, Birth::Marker { at, with });
+    }
+
+    /// Takes the stationary targets that go with `with` away, telling no one.
+    pub(crate) fn unmark(&mut self, with: Marked) {
+        let marked = self.ents.marker.iter().filter(|(_, goes)| **goes == with);
+        for id in marked.map(|(&id, _)| id).collect::<Vec<_>>() {
+            self.ents.despawn(id);
+        }
     }
 
     /// Takes the dungeon prop `id` away (rule 4 of `entities.rs`), telling nobody: where it stood,

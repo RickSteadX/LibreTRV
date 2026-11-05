@@ -1,0 +1,489 @@
+//! The Loot Collector (lc/design-lc-final.md): the tag set and level an item's yield is looked
+//! up by ([`subject`], the yield itself `trove_content::tables::DeconstructBook::yields`), whether
+//! its window shows the item locked until its player unlocks it ([`lock_default`]), and the
+//! collect ([`Registry::deconstruct`]). They read the item as the client sees it: troved's own
+//! values over its prefab's.
+//!
+//! The window computes its preview itself and sends its whole queue in one `Deconstruct (list<int>
+//! global slot, list<int> count, i64 station)` (FACT, `FUN_140326870`). Each item is checked and
+//! collected on its own, all of it or nothing, as a craft's item (section 2.2): the station is a
+//! Loot Collector, compost bin or Forever Home Finder within reach whose requirement the player
+//! meets (the host's), the slot one of the bags the window lists holding the count, the prefab
+//! neither blacklisted nor a fish (ours: their rules match values set per catch, which troved never
+//! sets), its yield not empty, and the yield × count fits where each material goes. The item goes
+//! as a trash's does, a copy kept in the Deleted list noted [`DECONSTRUCT_REASON`]. The items
+//! collected change the inventory in one update, and any that failed are answered with the flags
+//! the client picks its text by ([`WorldEvent::DeconstructFailed`]). A locked item, by its player
+//! ([`Registry::set_lock`]) or by default, fails as a blacklisted one.
+//!
+//! Each item collected leaves a record in its player's 0x214 (section 7), which `BuyBack` at a
+//! station of the same kind turns back into the item for its yield again ([`Registry::buy_back`]).
+//! An account keeps them in memory while troved runs, within data/forge.yaml's limits.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use tracing::debug;
+use trove_content::tables::{
+    Deconstructable, ItemDef, Material, item_rarity, item_type, rarity_tag,
+};
+use trove_store::AccountId;
+
+use crate::WorldContent;
+use crate::crafting::reaches;
+use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
+use crate::forge::{ForgeData, take};
+use crate::gear::server_tag;
+use crate::geom::Position;
+use crate::inventory::{
+    ContainerKind, DECONSTRUCT_REASON, Inventory, InventoryRefusal, InventoryUpdate, Item,
+    ItemData, resolve_global,
+};
+use crate::loot::ItemStack;
+use crate::moves::{InventoryError, inventory_events};
+use crate::registry::Registry;
+
+/// The bags the window lists, global ranges 0, 1, 4 and 5 (FACT `FUN_140326b20`).
+const LISTED: [ContainerKind; 4] = [
+    ContainerKind::Adventure,
+    ContainerKind::Build,
+    ContainerKind::Currency,
+    ContainerKind::Geode,
+];
+
+/// A collected item's record, 0x214's `DeconstructRecord` (FACT; OBSERVED form,
+/// lc/design-lc-final.md section 7).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeconstructRecord {
+    /// The item as it was, under a new id (OBSERVED 22 of 22).
+    pub item: Item,
+    /// How many went.
+    pub count: u32,
+    /// When, the wall clock's Unix milliseconds.
+    pub at: u64,
+    /// What one gave, in rule order: what buying it back costs per unit (FACT, the window's cost).
+    pub yields: Vec<Material>,
+    /// The kind of station that collected it, which alone buys it back (ours).
+    pub kind: i64,
+}
+
+/// A record added (`Some`) or dropped (`None`), by its key.
+pub type RecordChange = (u64, Option<DeconstructRecord>);
+
+/// An account's records by key, the keys counting up while troved runs, so a row the window still
+/// shows never names another record (ours).
+#[derive(Debug, Default)]
+pub(crate) struct Records {
+    next: u64,
+    held: BTreeMap<u64, DeconstructRecord>,
+}
+
+impl Records {
+    fn add(&mut self, record: DeconstructRecord) -> RecordChange {
+        let key = self.next;
+        self.next += 1;
+        self.held.insert(key, record.clone());
+        (key, Some(record))
+    }
+
+    /// Drops, oldest first, the records older than forge.yaml's `log_minutes` at `now` (Unix ms)
+    /// and those past its `log_size`.
+    fn prune(&mut self, now: u64) -> Vec<RecordChange> {
+        let rules = &ForgeData::builtin().deconstruct;
+        let since = now.saturating_sub(rules.log_minutes.saturating_mul(60_000));
+        let mut dropped = Vec::new();
+        loop {
+            let held = self.held.len();
+            let Some(oldest) = self.held.first_entry() else {
+                break;
+            };
+            if oldest.get().at >= since && held <= rules.log_size {
+                break;
+            }
+            dropped.push((oldest.remove_entry().0, None));
+        }
+        dropped
+    }
+}
+
+/// Why an item was not collected: which of `OnDeconstructFailed`'s flags it sets, unknown, none or
+/// full (FACT, `FUN_1402495c0` says "full" first, then "unknown", then "does not Loot Collect into
+/// anything").
+enum Failure {
+    Unknown,
+    Nothing,
+    Full,
+}
+
+/// The tag that leaves an item other than gear, a gem, a fish or a mod unlocked (FACT
+/// `FUN_140768d80`; the install's flux rocks, rune blocks and some crafting items carry it).
+pub const UNLOCKED_TAG: &str = "deconstructUnlocked";
+
+/// The gear, gem, fish and mod item components the lock default tells items apart by (FACT
+/// `FUN_140768d80`).
+const GEAR: u64 = 0x100;
+const GEM: u64 = 0x2d2;
+const FISH: u64 = 0x26e;
+const MOD: u64 = 0x2be;
+
+/// The key of a gem colour (0x2D2 field 1) in the rules' tags (FACT `FUN_1407e1380`).
+fn colour_key(colour: i64) -> Option<&'static str> {
+    Some(match colour {
+        0 => "$GemElementRed",
+        1 => "$GemElementBlue",
+        2 => "$GemElementGreen",
+        3 => "$GemElementYellow",
+        5 => "$GemElementOpal",
+        _ => return None,
+    })
+}
+
+/// Whether the Loot Collector shows `data` of the `def` item locked by default, 0x62 field 22
+/// (FACT `FUN_140768d80`): gear and gems from Crystal 1 on, by 0x62 field 20 when the prefab sets
+/// it, else by the field 9 troved sends; never fish or mod items; any other item unless it has
+/// [`UNLOCKED_TAG`].
+#[must_use]
+pub fn lock_default(def: Option<&ItemDef>, data: &ItemData) -> bool {
+    let has = |component| def.is_some_and(|def| def.has(component));
+    if matches!(data, ItemData::Gear(_) | ItemData::Gem(_)) || has(GEAR) || has(GEM) {
+        let rarity = match def.map_or(-1, |def| def.lock_rarity) {
+            -1 => rarity(def, data),
+            set => set,
+        };
+        return rarity >= item_rarity::CRYSTAL1;
+    }
+    let unlocked = def.is_some_and(|def| def.tags.iter().any(|tag| tag == UNLOCKED_TAG));
+    !(has(FISH) || has(MOD) || unlocked)
+}
+
+/// The 0x62 field 9 troved sends: the item's own, else the prefab's.
+fn rarity(def: Option<&ItemDef>, data: &ItemData) -> i64 {
+    let prefab = || def.map_or(item_rarity::COMMON, |def| def.rarity);
+    data.rarity().unwrap_or_else(prefab)
+}
+
+/// What the Loot Collector looks `data` of the `def` item up by (FACT `FUN_1405ad700`): its tags
+/// with troved's [`server_tag`], its rarity's tag, a piece's `stat bonus <its boosts>` and stars, a
+/// gem's `tier <n>`, first colour and level, and the slot count of an item with 0x370 as level.
+#[must_use]
+pub fn subject<'a>(def: &'a ItemDef, data: &ItemData) -> Deconstructable<'a> {
+    let mut tags = def.tags.clone();
+    tags.extend(server_tag(def, data).map(str::to_owned));
+    tags.push(rarity_tag(rarity(Some(def), data)));
+    let mut level = -1;
+    let piece = match data {
+        ItemData::Gear(gear) => Some((gear.level, &gear.rolls)),
+        _ => def.gear.as_ref().map(|gear| (gear.level, &gear.rolls)),
+    };
+    if let Some((stars, rolls)) = piece {
+        let boosts: i64 = rolls.iter().map(|roll| roll.boosts).sum();
+        tags.push(format!("stat bonus {boosts}"));
+        level = stars;
+    }
+    if let Some(gem) = &def.gem {
+        let (tier, at) = match data {
+            ItemData::Gem(own) => (own.tier, own.level),
+            _ => (gem.tier, gem.level),
+        };
+        tags.push(format!("tier {tier}"));
+        tags.extend(
+            gem.colours
+                .first()
+                .and_then(|c| colour_key(*c))
+                .map(str::to_owned),
+        );
+        level = at;
+    }
+    Deconstructable {
+        path: &def.path,
+        item_type: def.item_type,
+        collection: def.collection,
+        tags,
+        level: def.slot_count.unwrap_or(level),
+    }
+}
+
+impl Registry {
+    /// `Deconstruct` of `session`'s player (module docs): each of `items`, a global slot and a
+    /// count, collected at the station of the kind the host found standing at its position, or
+    /// failed with the unknown flag for `None`; `now` the wall clock's Unix milliseconds, which
+    /// the Deleted list and the records note. The player is told of the items collected and their
+    /// records, the others present as of any inventory change, then the player of those that
+    /// failed.
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryError::NotInWorld`].
+    pub fn deconstruct(
+        &mut self,
+        session: SessionId,
+        items: &[(i64, i64)],
+        station: Option<(Position, i64)>,
+        now: u64,
+    ) -> Result<Vec<Outgoing>, InventoryError> {
+        let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
+        let (content, ids) = (Arc::clone(self.content()), self.entity_ids().clone());
+        let station = station.filter(|(stands, _)| reaches(player.position, *stands, &content));
+        let (entity, account) = (player.entity, player.account);
+        let mut inventory = player.inventory.clone();
+        let mut log = self.logs.remove(&account).unwrap_or_default();
+        let (mut update, mut changes) = (InventoryUpdate::default(), Vec::new());
+        let (mut collected, mut unknown, mut full) = (0, false, false);
+        for &item in items {
+            let mut tried = inventory.clone();
+            let done = station
+                .ok_or(Failure::Unknown)
+                .and_then(|(_, kind)| collect(&mut tried, item, kind, (&content, &ids), now));
+            match done {
+                Ok((change, record)) => {
+                    inventory = tried;
+                    update.merge(change);
+                    changes.push(log.add(record));
+                    collected += 1;
+                }
+                Err(Failure::Unknown) => unknown = true,
+                Err(Failure::Full) => full = true,
+                Err(Failure::Nothing) => {}
+            }
+        }
+        changes.extend(log.prune(now));
+        let mut events = self.told(session, account, (inventory, update), (log, changes));
+        if usize::try_from(collected) != Ok(items.len()) {
+            let failed = WorldEvent::DeconstructFailed {
+                player: entity,
+                collected,
+                unknown,
+                full,
+            };
+            events.push(Outgoing::new(session, failed));
+        }
+        Ok(events)
+    }
+
+    /// `BuyBack` of `session`'s player (module docs): each of `picks`, a record's key and its
+    /// count, bought back at the station of the kind the host found standing at its position, of
+    /// the record's kind, its count the record's (ours: the window sends it), all of it or
+    /// nothing: the yield × the count goes and the item comes back under a new id, at its default
+    /// lock. `now` is the wall clock's Unix milliseconds. Told as a collect is, then the player of
+    /// the records that failed.
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryError::NotInWorld`].
+    pub fn buy_back(
+        &mut self,
+        session: SessionId,
+        picks: &[(i64, i64)],
+        station: Option<(Position, i64)>,
+        now: u64,
+    ) -> Result<Vec<Outgoing>, InventoryError> {
+        let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
+        let (content, ids) = (Arc::clone(self.content()), self.entity_ids().clone());
+        let station = station.filter(|(stands, _)| reaches(player.position, *stands, &content));
+        let (entity, account) = (player.entity, player.account);
+        let mut inventory = player.inventory.clone();
+        let mut log = self.logs.remove(&account).unwrap_or_default();
+        let (mut update, mut changes) = (InventoryUpdate::default(), log.prune(now));
+        let mut bought = 0;
+        for &(key, count) in picks {
+            let key = u64::try_from(key).unwrap_or(u64::MAX);
+            let record = log.held.get(&key).filter(|record| {
+                station.is_some_and(|(_, kind)| kind == record.kind)
+                    && i64::from(record.count) == count
+            });
+            let mut tried = inventory.clone();
+            let Some(Ok(change)) = record.map(|record| restore(&mut tried, record, &content, &ids))
+            else {
+                continue;
+            };
+            inventory = tried;
+            update.merge(change);
+            log.held.remove(&key);
+            changes.push((key, None));
+            bought += 1;
+        }
+        let mut events = self.told(session, account, (inventory, update), (log, changes));
+        if usize::try_from(bought) != Ok(picks.len()) {
+            let failed = WorldEvent::BuyBackFailed {
+                player: entity,
+                bought,
+            };
+            events.push(Outgoing::new(session, failed));
+        }
+        Ok(events)
+    }
+
+    /// `account`'s records at `now` (Unix ms), those past forge.yaml's limits dropped: its own
+    /// entity's 0x214 at its entry.
+    pub fn deconstruct_log(
+        &mut self,
+        account: AccountId,
+        now: u64,
+    ) -> Vec<(u64, DeconstructRecord)> {
+        let Some(log) = self.logs.get_mut(&account) else {
+            return Vec::new();
+        };
+        log.prune(now);
+        log.held.clone().into_iter().collect()
+    }
+
+    /// Puts `account`'s `log` and its player's `inventory` back after a collect or a Buy Back of
+    /// `session`, the players present told as of any inventory change, the player's own change
+    /// carrying the records' `changes` ([`WorldEvent::Deconstructed`]).
+    fn told(
+        &mut self,
+        session: SessionId,
+        account: AccountId,
+        (inventory, update): (Inventory, InventoryUpdate),
+        (log, changes): (Records, Vec<RecordChange>),
+    ) -> Vec<Outgoing> {
+        let held = log.held.len();
+        self.logs.insert(account, log);
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        player.inventory = inventory;
+        let entity = player.entity;
+        self.note_inventory(account, &update, None);
+        let others = self.located(session).map_or_else(
+            |_| Vec::new(),
+            |(_, instance)| instance.sessions().filter(|&to| to != session).collect(),
+        );
+        let (player, log) = (entity, changes);
+        let own = WorldEvent::Deconstructed {
+            player,
+            update: update.clone(),
+            log,
+            held,
+        };
+        let mut events = inventory_events(session, entity, update, others);
+        match events.first_mut() {
+            Some(first) => first.event = own,
+            None => events.push(Outgoing::new(session, own)),
+        }
+        events
+    }
+
+    /// `SetDeconstructLocked` of `session`'s player: the item `item`, which it holds in a bag the
+    /// window lists, locked or unlocked ([`Inventory::set_locked`]), the players present told as of
+    /// any inventory change (OBSERVED: the slot patched in place).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryError::NotInWorld`], and [`InventoryRefusal::NoItem`] for an item the player
+    /// does not hold there.
+    pub fn set_lock(
+        &mut self,
+        session: SessionId,
+        item: i64,
+        locked: bool,
+    ) -> Result<Vec<Outgoing>, InventoryError> {
+        let content = Arc::clone(self.content());
+        let player = self.player_mut(session).ok_or(InventoryError::NotInWorld)?;
+        let held = u64::try_from(item).ok().map(EntityId);
+        let held = held.and_then(|id| player.inventory.find(id));
+        let held = held.filter(|(bag, ..)| LISTED.contains(bag));
+        let (kind, at, _) = held.ok_or(InventoryRefusal::NoItem)?;
+        let inventory = &mut player.inventory;
+        let update = inventory.set_locked(kind, at, locked, &content.items)?;
+        let account = player.account;
+        self.note_inventory(account, &update, None);
+        Ok(self.gear_outcome(session, update, &[]))
+    }
+}
+
+/// Collects the item `(slot, count)` of `inventory` at a station of `kind` (module docs): the
+/// count goes ([`Inventory::destroy`]) and its yield × count comes ([`Inventory::add`]), with its
+/// record.
+fn collect(
+    inventory: &mut Inventory,
+    (slot, count): (i64, i64),
+    kind: i64,
+    (content, ids): (&WorldContent, &EntityIds),
+    now: u64,
+) -> Result<(InventoryUpdate, DeconstructRecord), Failure> {
+    let (bag, at) = resolve_global(slot)
+        .filter(|(bag, _)| LISTED.contains(bag))
+        .ok_or(Failure::Unknown)?;
+    let held = inventory.container(bag).and_then(|bag| bag.get(at));
+    let held = held.ok_or(Failure::Unknown)?;
+    let count = u32::try_from(count)
+        .ok()
+        .filter(|count| (1..=held.count).contains(count));
+    let count = count.ok_or(Failure::Unknown)?;
+    let def = content
+        .items
+        .get(&held.item.prefab)
+        .ok_or(Failure::Unknown)?;
+    let default = || lock_default(Some(def), &held.item.data);
+    let locked = held.item.locked.unwrap_or_else(default);
+    if content.deconstruct.blacklisted(&def.path) || locked || def.item_type == item_type::FISH {
+        return Err(Failure::Unknown);
+    }
+    let yields = content
+        .deconstruct
+        .yields(&subject(def, &held.item.data), kind);
+    if yields.is_empty() {
+        return Err(Failure::Nothing);
+    }
+    let record = DeconstructRecord {
+        item: held.item.clone_as(ids.next()),
+        count,
+        at: now,
+        yields: yields.clone(),
+        kind,
+    };
+    let items = &content.items;
+    let mut update = inventory
+        .destroy(bag, at, count, DECONSTRUCT_REASON, items, ids, now / 1000)
+        .map_err(|_| Failure::Unknown)?;
+    for material in yields {
+        let total = u32::try_from(material.count)
+            .ok()
+            .and_then(|n| n.checked_mul(count));
+        let stack = ItemStack::new(material.prefab, total.ok_or(Failure::Full)?);
+        let added = inventory.add(&stack, items, ids).map_err(|refusal| {
+            if refusal == InventoryRefusal::UnknownItem {
+                lacking(&stack.prefab);
+            }
+            Failure::Full
+        })?;
+        update.merge(added);
+    }
+    Ok((update, record))
+}
+
+/// Logs, the first time for each prefab, a yield the item catalog lacks (section 2.3).
+fn lacking(prefab: &str) {
+    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if LOGGED
+        .lock()
+        .is_ok_and(|mut logged| logged.insert(prefab.to_owned()))
+    {
+        debug!(%prefab, "a Loot Collector yield the item catalog lacks");
+    }
+}
+
+/// Buys `record` back into `inventory` (module docs): its yield × its count goes ([`take`]) and
+/// its item comes ([`Inventory::add`]).
+fn restore(
+    inventory: &mut Inventory,
+    record: &DeconstructRecord,
+    content: &WorldContent,
+    ids: &EntityIds,
+) -> Result<InventoryUpdate, ()> {
+    let count = i64::from(record.count);
+    let cost: Vec<Material> = record
+        .yields
+        .iter()
+        .map(|material| Material {
+            prefab: material.prefab.clone(),
+            count: material.count.saturating_mul(count),
+        })
+        .collect();
+    let mut update = take(inventory, &cost, content).map_err(|_| ())?;
+    let item = &record.item;
+    let stack = ItemStack::new(item.prefab.clone(), record.count).with_data(item.data.clone());
+    update.merge(inventory.add(&stack, &content.items, ids).map_err(|_| ())?);
+    Ok(update)
+}

@@ -1966,7 +1966,8 @@ impl Instance {
     /// player, with an entity id and the next one for its ability, and shown to every player
     /// present. Refused, drawing no id, when the world would keep more than its `world.max_mobs`,
     /// a Titan's summons not counted (`Sim::mobs_held`). One that never walks comes alone, its
-    /// `ahead` along the player's facing (Shadow Titans step HK1).
+    /// `ahead` along the player's facing (Shadow Titans step HK1). A marked one's spot takes a
+    /// stationary target that goes with it ([`MobSeed::marked`]).
     pub(crate) fn spawn_mobs(
         &mut self,
         session: SessionId,
@@ -1995,7 +1996,12 @@ impl Instance {
         let mut born = Vec::with_capacity(count);
         for &offset in offsets.iter().take(count) {
             let (position, home, yaw) = mob_place(at, offset);
-            born.push(self.born(seed, position, home, yaw, now));
+            let view = self.born(seed, position, home, yaw, now);
+            if seed.marked {
+                self.sim
+                    .mark(view.position, crate::entities::Marked::Mob(view.entity));
+            }
+            born.push(view);
         }
         let told: Vec<SessionId> = self.sim.players.keys().copied().collect();
         let mut events: Vec<Outgoing> = (born.iter())
@@ -2301,6 +2307,9 @@ impl Instance {
                 self.spawn_prop(id, end, stand(here));
                 shown.extend(self.prop_shown(id));
             }
+        }
+        for at in dungeon.stationary_targets() {
+            self.sim.mark(at, crate::entities::Marked::Run(origin));
         }
         let skulls = room.and_then(|room| Some(&pads.as_ref()?.runs().get(room)?.skulls));
         let raised = skulls.map(|skulls| self.raise_skulls(origin, &dungeon, skulls));
@@ -2779,6 +2788,7 @@ impl Instance {
         let Some(run) = self.runs.runs.remove(&origin) else {
             return Vec::new();
         };
+        self.sim.unmark(crate::entities::Marked::Run(origin));
         let ours: Vec<EntityId> = self
             .sim
             .ents
@@ -3366,8 +3376,8 @@ impl Sim {
             }
         }
         // Which of its sequences' conditions hold, for each mob that draws them (`Sim::meets`),
-        // with their `Shoot` and `Throw` gates (`Sim::sights`, `Sim::throws`), and where their
-        // gates stand (`Sim::gate_anchors`).
+        // with their `Shoot`, `Throw` and `finder` gates (`Sim::sights`, `Sim::throws`,
+        // `finder::finds`), and where their gates stand (`Sim::gate_anchors`).
         let holds: Vec<(EntityId, Vec<bool>, _)> = self
             .ents
             .brain
@@ -3380,6 +3390,9 @@ impl Sim {
                         && (sequence.shot).is_none_or(|range| self.sights(blocks, id, range, now))
                         && (sequence.throw.as_ref())
                             .is_none_or(|throw| self.throws(blocks, id, throw, now))
+                        && (sequence.finder.as_ref()).is_none_or(|finder| {
+                            crate::ability_entities::finder::finds(self, id, finder, now)
+                        })
                 });
                 Some((id, holds.collect(), self.gate_anchors(id, now)))
             })

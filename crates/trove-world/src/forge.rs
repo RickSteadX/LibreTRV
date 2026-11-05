@@ -12,8 +12,12 @@
 //!
 //! A piece with no stats of its own (the starter weapon, a plain grant) has its stats rolled at
 //! its first upgrade, in the same transaction, as every official piece carried rolled values
-//! (OBSERVED, 775 of 775; design section 3.9), from its id, so a preview shows them. The
-//! upgrade's own rolls draw from the request's seed.
+//! (OBSERVED, 775 of 775; design section 3.9), from its id, so a preview shows them; a plain gem is
+//! made at level 1 of its tier the same way. The upgrade's own rolls draw from the request's seed.
+//! A gem's upgrade is answered first with its result (`OnUpgradeFinished`, OBSERVED S1; design
+//! section 3.4), then as a change of its gems; a gem's level-up, which needs no station, may fail
+//! and still takes its cost (design section 7.4, the owner's answer), and its tier-up takes a
+//! converter (section 7.5).
 //!
 //! The gear window shows the rarity step's values and the next aura from a preview it asks for
 //! ([`Registry::preview_upgrade`]): the item as the upgrade would make it, which the player's
@@ -22,15 +26,15 @@
 mod auras;
 mod data;
 mod gear;
+mod gems;
 
 pub use auras::{Aura, AuraBook, AuraEntry, AuraLists};
-pub use data::ForgeData;
+pub use data::{DeconstructLog, ForgeData, GemChance, GemLevels, GemReroll, StarGains};
 
 use std::sync::Arc;
 
-use tracing::debug;
 use trove_content::tables::{
-    ItemDef, ItemUpgrades, Material, Offer, Station, item_rarity, slot_type, upgrade_type,
+    ItemDef, Material, Offer, Station, gem_upgrade_result, item_rarity, slot_type, upgrade_type,
 };
 
 use crate::WorldContent;
@@ -144,22 +148,35 @@ impl Registry {
         let offer = offer(player.position, request, &content)?;
         let (kind, at) = resolve(request.slot, request.container).ok_or(ForgeRefusal::NoItem)?;
         let (held, def, mut data) = checked(&player.inventory, (kind, at), request, &content)?;
-        let cost = cost(request.upgrade, &data, offer, &content.upgrades);
+        let efficiency = player.stats.value(crate::stats::GEM_EFFICIENCY);
+        let cost = cost(request, (def, &data), offer, efficiency, &content);
         if cost.is_empty() {
             return Err(ForgeRefusal::Cost);
         }
         let mut tried = player.inventory.clone();
-        let mut update = take(&mut tried, cost, &content)?;
-        apply(&mut data, def, request, &content);
+        let mut update = take(&mut tried, &cost, &content)?;
+        let gem = matches!(data, ItemData::Gem(_));
+        let result = apply(&mut data, def, request, &content);
         let replaced = tried.replace_data(kind, at, data);
         update.merge(replaced.map_err(|_| ForgeRefusal::NoItem)?);
-        let account = player.account;
-        let shown = player.previewed.filter(|(item, _)| *item == held.id);
+        let (account, entity, item) = (player.account, player.entity, held.id);
+        let shown = player.previewed.filter(|(previewed, _)| *previewed == item);
         let player = self.player_mut(session).ok_or(ForgeRefusal::NotInWorld)?;
         player.inventory = tried;
         let quick = self.quick_slots_of(session, &update);
         self.note_inventory(account, &update, quick);
-        let mut events = self.forge_outcome(session, update, (kind, at));
+        let mut events = Vec::new();
+        if gem {
+            let container = kind.index();
+            let finished = WorldEvent::UpgradeFinished {
+                player: entity,
+                container,
+                item,
+                result,
+            };
+            events.push(Outgoing::new(session, finished));
+        }
+        events.extend(self.forge_outcome(session, update, (kind, at)));
         if let Some((_, upgrade)) = shown {
             let mut again = *request;
             again.upgrade = upgrade;
@@ -219,6 +236,7 @@ impl Registry {
             id: self.next_entity_id(),
             prefab: held.prefab.clone(),
             data,
+            locked: held.locked,
         };
         Some((made, held.id))
     }
@@ -244,11 +262,10 @@ impl Registry {
     }
 }
 
-/// The station's offer of the request's type (FACT, `FUN_1406eaf30`; check step 1): within twice
-/// tuning.yaml's `crafting.station_reach`, logged beyond it, as a craft's station
-/// ([`crate::crafting`]), with its flag set and its listed cost not empty, the upgrade table's
-/// Common key 0 for the stars and the rarity step (FACT, `FUN_1407efc40`); `None` for a type that
-/// needs no station.
+/// The station's offer of the request's type (FACT, `FUN_1406eaf30`; check step 1): within reach,
+/// as a craft's station ([`crate::crafting`]), with its flag set and its listed cost not empty,
+/// the upgrade table's Common key 0 for the stars and the rarity step, gem tier 1's Reroll Stat
+/// cost for that (FACT, `FUN_1407efc40`); `None` for a type that needs no station.
 fn offer<'a>(
     at: Position,
     request: &UpgradeRequest<'a>,
@@ -258,13 +275,8 @@ fn offer<'a>(
         return Ok(None);
     }
     let (stands, station) = request.station.ok_or(ForgeRefusal::Station)?;
-    let reach = f64::from(content.data.tuning().crafting.station_reach);
-    let distance = at.distance_squared(stands).sqrt();
-    if distance > 2.0 * reach {
+    if !crate::crafting::reaches(at, stands, content) {
         return Err(ForgeRefusal::Station);
-    }
-    if distance > reach {
-        debug!(distance, "an upgrade beyond the station reach, allowed");
     }
     let offer = station
         .upgrades
@@ -274,6 +286,10 @@ fn offer<'a>(
     let listed = match request.upgrade {
         upgrade_type::ADD_QUALITY | upgrade_type::INCREASE_RARITY => {
             content.upgrades.cost(item_rarity::COMMON, 0)
+        }
+        upgrade_type::RESELECT_GEM_STATS => {
+            let tier = content.gem_tiers.get(1);
+            tier.map_or(&[][..], |tier| tier.reroll.as_slice())
         }
         _ => &offer.materials,
     };
@@ -322,18 +338,41 @@ fn checked<'a, 'c>(
     if slot_type == slot_type::RING && NOT_FOR_RINGS.contains(&request.upgrade) {
         return Err(ForgeRefusal::NotUpgradable);
     }
-    if !allows(&data, def, request.upgrade, content) {
+    if !allows(&data, def, request, content) {
         return Err(ForgeRefusal::NotAllowed);
     }
-    if !request.booster.is_empty() {
+    if !fits(request, &data, content) {
         return Err(ForgeRefusal::Booster);
     }
     Ok((&held.item, def, data))
 }
 
+/// Whether the request's booster is the one its type takes (check step 6; FACT, the gem window's
+/// fixed options; design section 3.3): a focus for Improve Stat, the Chaos Spark for Reroll Stat,
+/// the Chaos Flare for Move Boost, none or one the Gems tab offers for it (`gem_insurancedata`) for
+/// a gem's level-up, one it offers that is the tier's converter for its tier-up, none for the
+/// others.
+fn fits(request: &UpgradeRequest<'_>, data: &ItemData, content: &WorldContent) -> bool {
+    let insured = content
+        .gem_insurance
+        .offers(request.booster, request.upgrade);
+    match (request.upgrade, data) {
+        (upgrade_type::ADD_GEM_QUALITY, _) => request.booster.is_empty() || insured,
+        (upgrade_type::UPGRADE_GEM_TIER, ItemData::Gem(gem)) => {
+            let converter = gems::converter(gem, content);
+            insured && converter.iter().any(|m| m.prefab == request.booster)
+        }
+        (upgrade_type::ADD_GEM_STAT_BONUS, _) => gems::focus(request.booster, content).is_some(),
+        (upgrade_type::RESELECT_GEM_STATS, _) => request.booster == gems::CHAOS_SPARK,
+        (upgrade_type::MOVE_GEM_UPGRADE, _) => request.booster == gems::CHAOS_FLARE,
+        _ => request.booster.is_empty(),
+    }
+}
+
 /// The values an upgrade works on (check step 2): a rolled piece's or a gem's own, or, for a
 /// piece with no stats of its own, its stats rolled at its prefab's rarity and level from its id,
-/// so that a preview and the upgrade roll the same (module docs).
+/// so that a preview and the upgrade roll the same, and for a gem with none, the gem made at level
+/// 1 of its prefab's tier from its id (module docs).
 fn upgradable(
     def: &ItemDef,
     item: &Item,
@@ -341,6 +380,15 @@ fn upgradable(
 ) -> Result<ItemData, ForgeRefusal> {
     if !matches!(item.data, ItemData::Plain) {
         return Ok(item.data.clone());
+    }
+    if let Some(gem) = &def.gem {
+        let first = crate::gems::GemSpec {
+            level: Some(1),
+            ..crate::gems::GemSpec::default()
+        };
+        let record = content.gem_tiers.get(gem.tier);
+        let made = crate::gems::make(def, gem.tier, record, &first, item.id.0);
+        return made.map(ItemData::Gem).map_err(|_| ForgeRefusal::Unrolled);
     }
     let level = def.gear.as_ref().ok_or(ForgeRefusal::NotUpgradable)?.level;
     let rarity = crate::gear::effective_rarity(def, &item.data);
@@ -350,48 +398,98 @@ fn upgradable(
         .ok_or(ForgeRefusal::Unrolled)
 }
 
-/// Whether the item's own rule allows `upgrade` (check step 5): a piece's ([`gear::allows`]);
-/// troved forges no gem type yet.
-fn allows(data: &ItemData, def: &ItemDef, upgrade: i64, content: &WorldContent) -> bool {
+/// Whether the item's own rule allows the request's type (check step 5): a piece's
+/// ([`gear::allows`]) or a gem's ([`gems::allows`]).
+fn allows(
+    data: &ItemData,
+    def: &ItemDef,
+    request: &UpgradeRequest<'_>,
+    content: &WorldContent,
+) -> bool {
     match data {
-        ItemData::Gear(piece) => gear::allows(piece, def, upgrade, content),
-        ItemData::Gem(_) | ItemData::Plain => false,
+        ItemData::Gear(piece) => gear::allows(piece, def, request.upgrade, content),
+        ItemData::Gem(gem) => gems::allows(gem, def, request, content),
+        ItemData::Plain => false,
     }
 }
 
 /// `request`'s upgrade, which the item allows ([`allows`]), done to its values, its draws from the
-/// request's seed.
-fn apply(data: &mut ItemData, def: &ItemDef, request: &UpgradeRequest<'_>, content: &WorldContent) {
+/// request's seed; the result a gem's answer carries, a level-up's own ([`gems::level`]), else
+/// Success (INFERRED, design section 3.4).
+fn apply(
+    data: &mut ItemData,
+    def: &ItemDef,
+    request: &UpgradeRequest<'_>,
+    content: &WorldContent,
+) -> i64 {
     let mut dice = Dice(request.seed);
-    if let ItemData::Gear(piece) = data {
-        gear::apply(piece, def, request.upgrade, &mut dice, content);
+    match data {
+        ItemData::Gear(piece) => gear::apply(piece, def, request.upgrade, &mut dice, content),
+        ItemData::Gem(gem) if request.upgrade == upgrade_type::ADD_GEM_QUALITY => {
+            return gems::level(gem, def, request.booster, &mut dice, content);
+        }
+        ItemData::Gem(gem) if request.upgrade == upgrade_type::UPGRADE_GEM_TIER => {
+            gems::tier_up(gem, content);
+        }
+        ItemData::Gem(gem) => gems::apply(gem, def, request, &mut dice, content),
+        ItemData::Plain => {}
     }
+    gem_upgrade_result::SUCCESS
 }
 
-/// What `upgrade` of the item of `data` costs (FACT, `FUN_1406eb030`): a piece's star the upgrade
-/// table's record of its rarity at key stars + 1, its rarity step the next rarity's key 0
-/// (`FUN_1407efe80`, `FUN_1407eff10`), any other type the station's materials.
-fn cost<'a>(
-    upgrade: i64,
-    data: &ItemData,
-    offer: Option<&'a Offer>,
-    upgrades: &'a ItemUpgrades,
-) -> &'a [Material] {
-    match (upgrade, data) {
+/// What the request's upgrade of the item of `data` costs (FACT, `FUN_1406eb030`): a piece's star
+/// the upgrade table's record of its rarity at key stars + 1, its rarity step the next rarity's key
+/// 0 (`FUN_1407efe80`, `FUN_1407eff10`), a gem's Reroll Stat its tier's list (`FUN_14019d330`),
+/// its level-up its next level's ([`gems::level_cost`], less the player's `efficiency`), its
+/// tier-up its tier's converter ([`gems::converter`]; the booster that names it not again), any
+/// other type the station's materials, and Improve Stat its focus too (ours: the window lists it,
+/// FACT, and WIKI Gem Forge says a focus and Glim; design section 3.3).
+fn cost(
+    request: &UpgradeRequest<'_>,
+    (def, data): (&ItemDef, &ItemData),
+    offer: Option<&Offer>,
+    efficiency: f32,
+    content: &WorldContent,
+) -> Vec<Material> {
+    let upgrades = &content.upgrades;
+    let listed = offer.map_or(&[][..], |offer| offer.materials.as_slice());
+    match (request.upgrade, data) {
         (upgrade_type::ADD_QUALITY, ItemData::Gear(piece)) => {
-            upgrades.cost(piece.rarity, piece.level + 1)
+            upgrades.cost(piece.rarity, piece.level + 1).to_vec()
         }
         (upgrade_type::INCREASE_RARITY, ItemData::Gear(piece)) => {
-            upgrades.cost(piece.rarity + 1, 0)
+            upgrades.cost(piece.rarity + 1, 0).to_vec()
         }
-        (upgrade_type::ADD_QUALITY | upgrade_type::INCREASE_RARITY, _) => &[],
-        _ => offer.map_or(&[], |offer| offer.materials.as_slice()),
+        (upgrade_type::RESELECT_GEM_STATS, ItemData::Gem(gem)) => {
+            let tier = content.gem_tiers.get(gem.tier);
+            tier.map_or_else(Vec::new, |tier| tier.reroll.clone())
+        }
+        (upgrade_type::ADD_GEM_QUALITY, ItemData::Gem(gem)) => {
+            gems::level_cost(gem, def, request.booster, efficiency, content)
+        }
+        (upgrade_type::UPGRADE_GEM_TIER, ItemData::Gem(gem)) => {
+            gems::converter(gem, content).to_vec()
+        }
+        (
+            upgrade_type::ADD_QUALITY
+            | upgrade_type::INCREASE_RARITY
+            | upgrade_type::RESELECT_GEM_STATS,
+            _,
+        ) => Vec::new(),
+        (upgrade_type::ADD_GEM_STAT_BONUS, _) => {
+            let focus = Material {
+                prefab: request.booster.to_owned(),
+                count: 1,
+            };
+            listed.iter().cloned().chain([focus]).collect()
+        }
+        _ => listed.to_vec(),
     }
 }
 
 /// Takes `cost` from `inventory` (check step 7), each material over the containers a craft takes
 /// from, as the client counts them (FACT, `FUN_1407ec9c0`; [`Inventory::take_prefab`]).
-fn take(
+pub(crate) fn take(
     inventory: &mut Inventory,
     cost: &[Material],
     content: &WorldContent,

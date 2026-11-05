@@ -42,7 +42,9 @@ impl WorldHost {
     ) -> Result<(), ForgeRefusal> {
         let station = self
             .station_at(session, item.station)
-            .filter(|(_, station)| station.upgrades.is_some() && crafting::serves(station));
+            .filter(|(_, station)| {
+                station.upgrades.is_some() && crafting::serves(station, self.registry.content())
+            });
         let request = UpgradeRequest {
             slot: item.slot,
             container: item.container,

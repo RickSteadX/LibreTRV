@@ -29,15 +29,28 @@
 //! record's field 4 at `FUN_1407e1720`'s +0x3A0): field 4's fields 0 to 4 are power rank keys,
 //! a `GemTier<n>Stat`, `…StatUpgradeMin`, `…StatUpgradeMax`, `…StatUpgradeFixed` and the tier's
 //! own key (tier 1: 600, 601, 602, 603, 600; tier 3: 604, 609, 610, 611, 604)
-//! ([`GemTier::power_rank_keys`]). The
-//! records' other fields (upgrade costs, field 4's fields 5 to 9) are left out, as are
-//! `gem_upgradematerialslist` and `gem_insurancedata`.
+//! ([`GemTier::power_rank_keys`]).
+//!
+//! FACT, the install: a level record's field 5 lists what reaching the level gives, each a
+//! `KGemLevelRewardType` ([`gem_level_reward`](super::gem_level_reward)), and level 1's field 9
+//! more of them, each list with its chance (`{0: chance, 1: [reward]}`) ([`GemLevel`]). A record's
+//! field 6 is what the Gem Forge's Reroll Stat costs, Glim 75 and a Chaos Spark, empty on tier 150
+//! (FACT, `FUN_14019d330`). What reaching a level costs is its field 0's materials and its field 7
+//! dust and field 11 amber of the gem's first colour, as its field 10 asks (FACT, `FUN_140682c20`),
+//! the colour's dust and amber those of `gem_upgradematerialslist` ([`GemDusts`]); its fields 4 and
+//! 3 are the chance a try succeeds and the chance it goes two levels (INFERRED, gear upgrade design
+//! section 7.4). `gem_insurancedata` lists the boosters the Gems tab offers ([`GemInsurance`]).
+//! A record's field 8 says whether a gem at its highest level may go up a tier (FACT,
+//! `FUN_140682660`) and the rarity it takes then, 22 or 27 where it may (INFERRED: the next tier's
+//! prefabs are of that rarity), and its field 9 what that costs, a converter (FACT, gear upgrade
+//! design section 7.5). The records' other fields (repairs, field 4's fields 5 to 9) are left out.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::catalog::{float, int, objects};
+use super::catalog::{float, int, objects, text};
+use super::upgrades::{Material, materials};
 use crate::binfab;
 use crate::{Error, Install};
 
@@ -46,6 +59,12 @@ pub const GEM_SLOTS_PATH: &str = "prefabs/gems/meta/gem_gemuserinfo.binfab";
 
 /// Where the gem tiers live.
 pub const GEM_TIERS_PATH: &str = "prefabs/gems/meta/gem_upgradedata.binfab";
+
+/// Where the gem dusts and ambers live.
+pub const GEM_DUSTS_PATH: &str = "prefabs/gems/meta/gem_upgradematerialslist.binfab";
+
+/// Where the Gems tab's boosters live.
+pub const GEM_INSURANCE_PATH: &str = "prefabs/gems/meta/gem_insurancedata.binfab";
 
 /// One gem slot (module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -151,6 +170,37 @@ pub struct GemTier {
     pub ranges: Vec<GemStatRange>,
     /// Field 4's fields 0 to 4: the power rank keys of the gem power rank (module docs).
     pub power_rank_keys: [i64; 5],
+    /// Field 2: each level's record, by level.
+    pub levels: BTreeMap<i64, GemLevel>,
+    /// Field 6: what Reroll Stat costs (module docs).
+    pub reroll: Vec<Material>,
+    /// Field 8: whether a gem at the highest level goes up a tier, a
+    /// [`gem_tier_upgrade`](super::gem_tier_upgrade), and the rarity it takes then (module docs).
+    pub tier_up: (i64, i64),
+    /// Field 9: what going up a tier costs (module docs).
+    pub converter: Vec<Material>,
+}
+
+/// What reaching a level of a gem tier gives (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GemLevel {
+    /// Field 5: each reward once, a [`gem_level_reward`](super::gem_level_reward).
+    pub rewards: Vec<i64>,
+    /// Field 9: more rewards, each list given at its chance.
+    pub random: Vec<(f32, Vec<i64>)>,
+    /// Field 0: what reaching it costs besides dust and amber.
+    pub materials: Vec<Material>,
+    /// Field 4: the chance a try at it succeeds.
+    pub chance: f32,
+    /// Field 3: the chance a success goes on to the level after it.
+    pub double: f32,
+    /// Field 10: whether it costs dust, amber or both, a
+    /// [`gem_upgrade_cost`](super::gem_upgrade_cost).
+    pub cost: i64,
+    /// Field 7: how much dust.
+    pub dust: i64,
+    /// Field 11: how much amber.
+    pub amber: i64,
 }
 
 impl GemTier {
@@ -160,6 +210,19 @@ impl GemTier {
         self.ranges
             .iter()
             .find(|range| range.stat == stat && range.op == op)
+    }
+
+    /// The most level steps one stat of the tier can take: each `UpgradeAllStats` its levels give,
+    /// their random lists' among them.
+    #[must_use]
+    pub fn most_steps(&self) -> usize {
+        let lists = self.levels.values().flat_map(|level| {
+            let random = level.random.iter().flat_map(|(_, more)| more);
+            level.rewards.iter().chain(random)
+        });
+        lists
+            .filter(|reward| **reward == super::gem_level_reward::UPGRADE_ALL_STATS)
+            .count()
     }
 }
 
@@ -195,6 +258,8 @@ impl GemTiers {
                         }
                     })
                     .collect();
+                let up = record.get(8).and_then(binfab::Value::as_object);
+                let up = |number| up.and_then(|up| int(up, number)).unwrap_or_default();
                 Some((
                     i64::try_from(*tier).ok()?,
                     GemTier {
@@ -208,6 +273,31 @@ impl GemTiers {
                                 std::array::from_fn(|n| int(keys, n as u64).unwrap_or_default())
                             })
                             .unwrap_or_default(),
+                        levels: levels
+                            .iter()
+                            .filter_map(|(level, record)| {
+                                let record = record.as_object()?;
+                                let random = objects(record, 9)
+                                    .map(|entry| {
+                                        (float(entry, 0).unwrap_or_default(), ints(entry, 1))
+                                    })
+                                    .collect();
+                                let record = GemLevel {
+                                    rewards: ints(record, 5),
+                                    random,
+                                    materials: materials(record, 0),
+                                    chance: float(record, 4).unwrap_or_default(),
+                                    double: float(record, 3).unwrap_or_default(),
+                                    cost: int(record, 10).unwrap_or_default(),
+                                    dust: int(record, 7).unwrap_or_default(),
+                                    amber: int(record, 11).unwrap_or_default(),
+                                };
+                                Some((i64::try_from(*level).ok()?, record))
+                            })
+                            .collect(),
+                        reroll: materials(record, 6),
+                        tier_up: (up(0), up(1)),
+                        converter: materials(record, 9),
                     },
                 ))
             })
@@ -266,6 +356,91 @@ impl GemTiers {
     pub fn is_empty(&self) -> bool {
         self.tiers.is_empty()
     }
+}
+
+/// The dust and the amber of each gem colour (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GemDusts {
+    /// The root's fields 0 to 5, each `{0: dust, 1: amber}`.
+    pub fields: Vec<(String, String)>,
+}
+
+impl GemDusts {
+    /// Parses the list; `None` when its root does not parse.
+    #[must_use]
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let doc = binfab::parse_sections(data);
+        let root = doc.root()?;
+        let pair = |number| {
+            let pair = root.get(number).and_then(binfab::Value::as_object);
+            pair.map_or_else(Default::default, |pair| (text(pair, 0), text(pair, 1)))
+        };
+        Some(Self {
+            fields: (0..6).map(pair).collect(),
+        })
+    }
+
+    /// Reads [`GEM_DUSTS_PATH`]; none when the file does not parse.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the file is missing or cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        Ok(Self::parse(&install.read(GEM_DUSTS_PATH)?).unwrap_or_default())
+    }
+
+    /// The dust and the amber of `colour`, a `KGemColor`: field `colour`, but Dull's 4 reads field
+    /// 5 and Opal's 5 field 4 (FACT, `FUN_1407e1900`, `FUN_1407e19f0`).
+    #[must_use]
+    pub fn of(&self, colour: i64) -> Option<&(String, String)> {
+        let field = match colour {
+            4 => 5,
+            5 => 4,
+            colour => colour,
+        };
+        self.fields.get(usize::try_from(field).ok()?)
+    }
+}
+
+/// The boosters the Gems tab offers (module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GemInsurance {
+    /// The root's field 0: each entry's field 0, the booster's prefab, and its field 5, the
+    /// [`upgrade_type`](super::upgrade_type) it is for.
+    pub entries: Vec<(String, i64)>,
+}
+
+impl GemInsurance {
+    /// Parses the list; `None` when its root does not parse.
+    #[must_use]
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let doc = binfab::parse_sections(data);
+        let entry = |entry: &binfab::Object<'_>| (text(entry, 0), int(entry, 5).unwrap_or(-1));
+        Some(Self {
+            entries: objects(doc.root()?, 0).map(entry).collect(),
+        })
+    }
+
+    /// Reads [`GEM_INSURANCE_PATH`]; none when the file does not parse.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the file is missing or cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        Ok(Self::parse(&install.read(GEM_INSURANCE_PATH)?).unwrap_or_default())
+    }
+
+    /// Whether `booster` is offered for `upgrade`.
+    #[must_use]
+    pub fn offers(&self, booster: &str, upgrade: i64) -> bool {
+        self.entries.contains(&(booster.to_owned(), upgrade))
+    }
+}
+
+/// The zigzag ints of a list field.
+fn ints(object: &binfab::Object<'_>, number: u64) -> Vec<i64> {
+    let items = object.items(number).unwrap_or_default();
+    items.iter().filter_map(binfab::Value::as_zigzag).collect()
 }
 
 /// A map's entries, keyed by integers.

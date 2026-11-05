@@ -10,8 +10,8 @@ use trove_content::tables::{
     item_type,
 };
 use trove_store::Store;
-use trove_world::inventory::GemData;
 use trove_world::inventory::gem_slot;
+use trove_world::inventory::{GemData, GemRoll};
 use trove_world::sockets::SocketRefusal;
 use trove_world::stats::GEM_LABEL;
 use trove_world::{ContainerKind, ItemData, ItemStack, PlayerSeed, SessionId, WorldEvent};
@@ -55,6 +55,7 @@ fn harness() -> Harness {
         stat_count: 1,
         ranges: Vec::new(),
         power_rank_keys: keys,
+        ..GemTier::default()
     };
     let content = Arc::new(
         Arc::unwrap_or_clone(content())
@@ -80,8 +81,10 @@ fn harness() -> Harness {
     Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory))
 }
 
-/// A gem of `tier` with one roll of 50 maximum health, two level steps.
+/// A gem of `tier` with one roll of 50 maximum health, its fraction 0.5 and two level steps.
 fn rolled(tier: i64) -> ItemData {
+    let ups = vec![0.5, -1.0, -1.0];
+    let (low, high) = (40.0, 60.0);
     ItemData::Gem(GemData {
         tier,
         level: 3,
@@ -95,7 +98,16 @@ fn rolled(tier: i64) -> ItemData {
             depth_mode: 0,
             added: 0.0,
         }],
-        steps: vec![2],
+        rolls: vec![GemRoll {
+            stat: 2,
+            op: 1,
+            ups,
+            low,
+            high,
+        }],
+        steps: Vec::new(),
+        karma: None,
+        rarity: None,
     })
 }
 
@@ -166,9 +178,9 @@ fn a_socketed_gem_moves_adds_its_stats_and_power_rank_and_comes_back() {
     let containers: Vec<ContainerKind> = update.changes.iter().map(|c| c.container).collect();
     assert_eq!(containers, [ContainerKind::Adventure, ContainerKind::Gems]);
     assert!(stats.added.iter().all(|(_, m)| m.label == GEM_LABEL));
-    // 4 for its roll, 3 for each of two steps (UpgradeMax at 1.0); the tier's own key, 604,
-    // the table lacks.
-    let rank = 4 + 2 * 3;
+    // 4 for its roll, 2 for its fraction (halfway from UpgradeMin's 1 to UpgradeMax's 3) and
+    // 9 for each step (UpgradeFixed); the tier's own key, 604, the table lacks.
+    let rank = 4 + 2 + 2 * 9;
     assert_eq!(gem_rank(&t), Some(rank as f32));
     assert_eq!(
         own.last(),

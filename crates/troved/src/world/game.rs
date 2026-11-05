@@ -579,6 +579,10 @@ async fn net_event(
         consume_event(player, entry, item, &name).await;
         return Ok(());
     }
+    if let Some((item, locked)) = deconstruct_lock(&event) {
+        lock_event(player, entry, item, locked).await;
+        return Ok(());
+    }
     match event.event_name.as_str() {
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
         net_event::ASSIGN_TO_HUB_WORLD => {
@@ -648,6 +652,13 @@ async fn net_event(
                 && net_event::FORGE_EVENTS.contains(&forge) =>
         {
             forge_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        collect
+            if event.event_constant == Some(net_event::DECONSTRUCT_COMPONENT_ID)
+                && net_event::DECONSTRUCT_EVENTS.contains(&collect) =>
+        {
+            deconstruct_event(player, entry, &event, &name).await;
             Ok(())
         }
         action if net_event::ACTION_EVENTS.contains(&action) => {
@@ -1168,12 +1179,34 @@ async fn crafting_event(
     }
 }
 
+/// A request the world host carries out (`job`) no sooner than [`super::EQUIP_ANSWER_DELAY`] after
+/// it arrived: an answer in the frame of the client's tooltip that changes or deletes the item the
+/// tooltip shows crashed the real client (docs/research/client-crashes.md section 8). A refusal,
+/// given back, and a world host gone are logged at debug under the request's `name`.
+async fn answer_later<E, F>(player: &Player<'_>, name: &str, job: F) -> Option<E>
+where
+    E: std::fmt::Display + Send + 'static,
+    F: FnOnce(&mut trove_store::Store, &mut host::WorldHost) -> Result<(), E> + Send + 'static,
+{
+    tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
+    match player.shared.store.call_world(job).await {
+        Ok(Ok(())) => None,
+        Ok(Err(refusal)) => {
+            debug!(%refusal, "{name} refused");
+            Some(refusal)
+        }
+        Err(gone) => {
+            debug!(%gone, "{name} not done");
+            None
+        }
+    }
+}
+
 /// A forge window's `UpgradeItem (slot, container, type, station, booster, arg)` on the own 0x126
 /// (gear upgrade design section 3.1), done by the world host ([`host::WorldHost::upgrade_item`])
-/// no sooner than [`super::EQUIP_ANSWER_DELAY`] after it, as the client's tooltip needs
-/// (OBSERVED, 0.103 s officially); a refusal changes and answers nothing and is logged, a piece
-/// whose stats cannot be rolled once at info, as the client offers its upgrade. Its
-/// `PreviewUpgradeItem (slot, container, type, booster)` is answered at once and its
+/// as [`answer_later`] answers (OBSERVED, 0.103 s officially); a refusal changes and answers
+/// nothing, a piece whose stats cannot be rolled logged once at info, as the client offers its
+/// upgrade. Its `PreviewUpgradeItem (slot, container, type, booster)` is answered at once and its
 /// `ClearStoredItem ()` not at all (design section 3.6).
 async fn forge_event(
     player: &Player<'_>,
@@ -1198,26 +1231,79 @@ async fn forge_event(
         note_event(entry, name, "a forge event in another layout; ignored");
         return;
     };
-    let done = if name == net_event::PREVIEW_UPGRADE_ITEM {
+    let refusal = if name == net_event::PREVIEW_UPGRADE_ITEM {
         let preview = store.call_world(move |_, world| world.preview_upgrade(session, &request));
-        preview.await
+        match preview.await {
+            Ok(Ok(())) => None,
+            Ok(Err(refusal)) => {
+                debug!(%refusal, "{name} refused");
+                Some(refusal)
+            }
+            Err(gone) => {
+                debug!(%gone, "a preview not done");
+                None
+            }
+        }
     } else {
-        // Not before the frame of the client's tooltip is over (`EQUIP_ANSWER_DELAY`).
-        tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
-        store
-            .call_world(move |_, world| world.upgrade_item(session, &request))
-            .await
+        let upgrade =
+            move |_: &mut _, world: &mut host::WorldHost| world.upgrade_item(session, &request);
+        answer_later(player, name, upgrade).await
     };
-    match done {
-        Ok(Ok(())) => {}
-        Ok(Err(trove_world::ForgeRefusal::Unrolled)) => note_event(
+    if refusal == Some(trove_world::ForgeRefusal::Unrolled) {
+        note_event(
             entry,
             name,
             "an upgrade of a piece whose stats cannot be rolled; refused",
-        ),
-        Ok(Err(refusal)) => debug!(%refusal, "{name} refused"),
-        Err(gone) => debug!(%gone, "an upgrade not done"),
+        );
     }
+}
+
+/// A Loot Collector window's `Deconstruct (list<int> global slot, list<int> count, i64 station)`
+/// on the own 0x214 (lc/design-lc-final.md section 2.1), done by the world host
+/// ([`host::WorldHost::deconstruct`]) as [`answer_later`] answers, as a collect deletes the item
+/// the tooltip may show (INFERRED; 0.088 to 0.137 s officially, OBSERVED 22 of 22). Lists of
+/// other lengths, or entries that do not read, are noted and ignored; `OnItemLocked` is taken. A
+/// `BuyBack` of records comes in the same form (section 7).
+async fn deconstruct_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    use net_event::Param;
+
+    if !entry.joined || event.event_name == net_event::ON_ITEM_LOCKED {
+        trace!(event = %name, "a collect before the player entered its world, or a lock; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let request = match &params[..] {
+        [Param::List(slots), Param::List(counts), station] if slots.len() == counts.len() => {
+            let pairs = slots.iter().zip(counts);
+            let items = pairs.map(|(slot, count)| Some((slot.as_i64()?, count.as_i64()?)));
+            items.collect::<Option<_>>().zip(station.as_i64())
+        }
+        _ => None,
+    };
+    let Some((items, station)) = request else {
+        note_event(entry, name, "a collect in another layout; ignored");
+        return;
+    };
+    let operation = if event.event_name == net_event::BUY_BACK {
+        host::Operation::BuyBack
+    } else {
+        host::Operation::Collect
+    };
+    let request = host::Deconstruct {
+        operation,
+        items,
+        station,
+    };
+    let session = player.session;
+    answer_later(player, name, move |store, world| {
+        world.deconstruct(store, session, &request)
+    })
+    .await;
 }
 
 /// The request of a forge window's `UpgradeItem` of six parameters, or of its `PreviewUpgradeItem`
@@ -1292,6 +1378,42 @@ fn consumed_item(event: &wire::WorldNetEvent) -> Option<i64> {
         }
         _ => None,
     }
+}
+
+/// The item and the lock of a Loot Collector row's `SetDeconstructLocked (bool)` in
+/// `ReceiveItemRPCFromClient`'s wrapping on the identity component (lc/design-lc-final.md section
+/// 6): locked for any value but 0.
+fn deconstruct_lock(event: &wire::WorldNetEvent) -> Option<(i64, bool)> {
+    if event.event_name != net_event::RECEIVE_ITEM_RPC_FROM_CLIENT {
+        return None;
+    }
+    let params = net_event::parse_params(&event.params.bytes).ok()?;
+    let [item, rpc, component, _, payload, ..] = params.as_slice() else {
+        return None;
+    };
+    let lock = rpc.as_text()? == net_event::SET_DECONSTRUCT_LOCKED.as_bytes();
+    let identity = component.as_i64() == Some(net_event::IDENTITY_COMPONENT_ID.into());
+    let payload = payload.as_text().filter(|_| lock && identity)?;
+    let values = net_event::parse_params(payload.strip_suffix(&[0x00]).unwrap_or(payload)).ok()?;
+    let [value] = values.as_slice() else {
+        return None;
+    };
+    Some((item.as_i64()?, value.as_i64()? != 0))
+}
+
+/// A Loot Collector row's lock ([`deconstruct_lock`]), kept by the world host and the item patched
+/// in place ([`host::WorldHost::set_lock`]) as [`answer_later`] answers (OBSERVED 0.155 s).
+async fn lock_event(player: &Player<'_>, entry: &Entry, item: i64, locked: bool) {
+    let name = net_event::SET_DECONSTRUCT_LOCKED;
+    if !entry.joined {
+        trace!(event = %name, "a lock before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    answer_later(player, name, move |_, world| {
+        world.set_lock(session, item, locked)
+    })
+    .await;
 }
 
 /// A recipe item's `Consume` ([`consumed_item`]): the world host teaches the player what it
@@ -1380,22 +1502,14 @@ async fn equip(
 const GEMS_COMPONENT: u32 = 363;
 
 /// A gem socketed or removed through the world host ([`super::host::WorldHost::gem_request`]),
-/// which answers the player and the others no sooner than [`super::EQUIP_ANSWER_DELAY`] after the
-/// request, as its bar and bindings may change; a refusal changes nothing and is logged.
+/// which answers the player and the others as [`answer_later`] answers, as its bar and bindings
+/// may change; a refusal changes nothing.
 async fn gem_request(player: &Player<'_>, request: host::GemRequest) {
     let session = player.session;
-    // Not before the frame of the client's tooltip is over (`EQUIP_ANSWER_DELAY`).
-    tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
-    match player
-        .shared
-        .store
-        .call_world(move |store, world| world.gem_request(store, session, request))
-        .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(refusal)) => debug!(%refusal, "a gem request refused"),
-        Err(gone) => debug!(%gone, "a gem request not done"),
-    }
+    answer_later(player, "a gem request", move |store, world| {
+        world.gem_request(store, session, request)
+    })
+    .await;
 }
 
 /// The collection kind of the styles (`KCollectionType` 0, `EquipmentAppearance`).

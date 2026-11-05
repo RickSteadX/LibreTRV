@@ -2,7 +2,7 @@
 //! palette, the language strings, the items with what gear needs besides them (the power rank
 //! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
 //! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
-//! upgrade stations and costs, and the Shadow Tower's floor sets.
+//! upgrade stations and costs, the Loot Collector's yields, and the Shadow Tower's floor sets.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -16,6 +16,7 @@ mod claims;
 mod class;
 mod class_gear;
 mod converter;
+mod deconstruct;
 mod effects;
 mod enums;
 mod gems;
@@ -47,6 +48,7 @@ pub use abilities::{
     UseKind,
 };
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
+pub use abilities::{LEAP_MOVEMENT, LeapUse};
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
 pub use attacks::{
@@ -55,14 +57,17 @@ pub use attacks::{
     PROJECTILE_COMPONENT, SHOOTER_COMPONENT,
 };
 pub use catalog::{
-    AUGMENT_COMPONENT, Appearance, COLLECTABLE_COMPONENT, CollectionBonus, Equip, Gear, Gem,
-    IDENTITY_COMPONENT, ItemCatalog, ItemDef, MOUNT_DATA_COMPONENT, Modifier, MountAccessory,
+    AUGMENT_COMPONENT, Appearance, Booster, COLLECTABLE_COMPONENT, CollectionBonus, Equip, Gear,
+    Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef, MOUNT_DATA_COMPONENT, Modifier, MountAccessory,
     StatRoll, WeightedStat, item_def,
 };
 pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
 pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockTransformer};
+pub use deconstruct::{
+    BLACKLIST_PATH, DECONSTRUCT_PATH, DeconstructBook, Deconstructable, YieldRule, rarity_tag,
+};
 pub use effects::BodyPart;
 pub use effects::Returner;
 pub use effects::{
@@ -79,29 +84,34 @@ pub use effects::{
     StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT,
     TRANSFORM_COMPONENT, TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
+pub use effects::{ARC, ArcPlace, TARGET, TargetPlace};
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_ZONE, THROW_TARGET, ThrowTarget};
+pub use effects::{CANDIDATE_TYPES, HAS_TAG, SERVER_ENTITY};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
     PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect, SLOT_HIDE_COMPONENT,
     SlotHide,
 };
+pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
 pub use effects::{PhaseRule, PhaseWay};
 pub use enums::{
-    SLOT_TYPE_COUNT, appearance_type, collection_type, gem_upgrade_result, item_rarity, item_type,
-    profession, recipe_item_type, repeat_increase_type, slot_type, upgrade_station, upgrade_type,
+    SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,
+    gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, profession, recipe_item_type,
+    repeat_increase_type, slot_type, upgrade_station, upgrade_type,
 };
 pub use gems::{
-    GEM_SLOTS_PATH, GEM_TIERS_PATH, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers,
+    GEM_DUSTS_PATH, GEM_INSURANCE_PATH, GEM_SLOTS_PATH, GEM_TIERS_PATH, GemDusts, GemInsurance,
+    GemLevel, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers,
 };
 pub use items::{
     ANCHOR_TYPES, PLACEABLE_PREFABS, PLACEMENT_COMPONENT, PlaceableItem, PlaceableItems,
     PlacementMaterial, load_placeable_items, placement, placement_material,
 };
 pub use keys::{
-    CHANNEL, Clip, CreatureKeys, IDLE_STATE, INTERRUPTIBLE, KeyTimes, MOVE_STATE, MOVESPEED,
-    ROTATE, ShotKeys,
+    CHANNEL, Clip, CreatureKeys, IDLE_STATE, INTERRUPTIBLE, KeyTimes, LEAP_EVENTS, MOVE_STATE,
+    MOVESPEED, ROTATE, ShotKeys,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use look::{

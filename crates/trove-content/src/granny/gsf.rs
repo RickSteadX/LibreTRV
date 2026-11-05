@@ -318,10 +318,49 @@ pub fn scaled_variants(file: &GrannyFile, state: &str) -> Result<BTreeSet<String
 ///
 /// [`GrannyError`] when the file is not laid out as the module docs say.
 pub fn on_loop(file: &GrannyFile, state: &str) -> Result<Option<String>, GrannyError> {
+    match state_node(file, state)? {
+        Some(node) => looped(&node),
+        None => Ok(None),
+    }
+}
+
+/// What the state machine `state` (found as [`state_cycle`] finds it) plays when entered anew:
+/// its `StartState`, then each one's `tr_onloop` end within it, until one comes again or has
+/// none, which loops (module docs; FACT, the Dreadnought's set: its `leap_prep_begin` starts at its
+/// own `leap_prep_begin`, then `leap_prep_cycle`); empty for a state that is no state machine.
+///
+/// # Errors
+///
+/// [`GrannyError`] when the file is not laid out as the module docs say.
+pub fn entered(file: &GrannyFile, state: &str) -> Result<Vec<String>, GrannyError> {
     let Some(node) = state_node(file, state)? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let Some((_, transition)) = transitions(&node)?
+    let machine = node
+        .field("state_machineToken")?
+        .map(|machine| machine.as_reference());
+    let Some(machine) = machine.transpose()?.flatten() else {
+        return Ok(Vec::new());
+    };
+    let children = children(&node)?;
+    let names = (children.iter().map(name_of)).collect::<Result<Vec<_>, _>>()?;
+    let start = usize::try_from(machine.int("StartState")?).ok();
+    let mut at = start.filter(|&start| start < children.len());
+    let mut played: Vec<String> = Vec::new();
+    while let Some(index) = at.take() {
+        let Some(name) = names[index].clone().filter(|name| !played.contains(name)) else {
+            break;
+        };
+        played.push(name);
+        let next = looped(&children[index])?;
+        at = next.and_then(|next| names.iter().position(|name| name.as_ref() == Some(&next)));
+    }
+    Ok(played)
+}
+
+/// The node `node`'s `tr_onloop` goes on to ([`on_loop`]); `None` without one.
+fn looped(node: &Object<'_>) -> Result<Option<String>, GrannyError> {
+    let Some((_, transition)) = transitions(node)?
         .into_iter()
         .find(|(kind, _)| kind == "ContextUID_tr_onloop")
     else {

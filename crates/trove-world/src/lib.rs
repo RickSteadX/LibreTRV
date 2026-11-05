@@ -225,6 +225,7 @@ mod cornerstone;
 pub mod cornerstone_file;
 pub mod crafting;
 pub mod data;
+pub mod deconstruct;
 pub mod drops;
 pub mod dungeon_runs;
 pub mod dungeons;

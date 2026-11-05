@@ -900,6 +900,7 @@ mod tests {
                         id: EntityId(*id),
                         prefab: (*prefab).into(),
                         data: ItemData::Plain,
+                        locked: None,
                     },
                     count: 1,
                 }),

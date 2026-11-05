@@ -147,8 +147,9 @@ pub fn crafting_update(
     entity: u64,
     update: &InventoryUpdate,
     change: &CraftingChange,
+    items: &trove_content::tables::ItemCatalog,
 ) -> Result<RawMessage, BuildError> {
-    inventory_update_then(entity, update, &crafting_delta(change)?)
+    inventory_update_then(entity, update, &crafting_delta(change)?, items)
 }
 
 /// A placed crafting station's spawn ([`super::placed_object_spawn`]) with 0x7A f14, the

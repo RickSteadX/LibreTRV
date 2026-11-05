@@ -1,7 +1,7 @@
 //! Choosing and making gems, on made-up gems and tiers.
 
 use trove_content::tables::{
-    Gem, GemStatRange, GemTier, GemTiers, ItemCatalog, ItemDef, WeightedStat, item_type,
+    Gem, GemLevel, GemStatRange, GemTier, GemTiers, ItemCatalog, ItemDef, WeightedStat, item_type,
 };
 
 use super::*;
@@ -62,8 +62,14 @@ fn content() -> WorldContent {
 }
 
 /// A tier of three stats and ten levels: physical and magic damage 10 to 20 (a step of 2),
-/// critical hit and critical damage 1 to 2 (a step of 0.5).
+/// critical hit and critical damage 1 to 2 (a step of 0.5); level 1 gives a stat and its list two
+/// more, levels 5 and 10 a stat or a fraction, every other level a step.
 fn tier() -> GemTier {
+    let level = |level| GemLevel {
+        rewards: vec![if level == 1 || level % 5 == 0 { 2 } else { 3 }],
+        random: vec![(1.0, vec![2]); if level == 1 { 2 } else { 0 }],
+        ..GemLevel::default()
+    };
     let range = |stat, low, high, step| GemStatRange {
         stat,
         op: 1,
@@ -81,7 +87,8 @@ fn tier() -> GemTier {
             range(7, 1.0, 2.0, 0.5),
             range(22, 1.0, 2.0, 0.5),
         ],
-        power_rank_keys: [0; 5],
+        levels: (1..=10).map(|at| (at, level(at))).collect(),
+        ..GemTier::default()
     }
 }
 
@@ -175,7 +182,7 @@ fn a_choice_picks_among_the_gems_that_fit_it() {
 }
 
 #[test]
-fn a_gem_rolls_its_tier_s_count_of_stats_by_weight_with_a_step_a_level() {
+fn a_gem_rolls_its_stats_by_weight_and_takes_each_level_s_rewards() {
     let def = gem("item/gem/small/blue_t1", 1);
     let record = tier();
     for seed in 0..100 {
@@ -186,19 +193,16 @@ fn a_gem_rolls_its_tier_s_count_of_stats_by_weight_with_a_step_a_level() {
         let mut stats: Vec<i64> = made.stats.iter().map(|stat| stat.stat).collect();
         stats.sort_unstable();
         assert!(stats == [0, 7, 22] || stats == [1, 7, 22], "{stats:?}");
-        // Each within its range and the steps of its level.
-        let steps: f32 = made
-            .stats
-            .iter()
-            .map(|stat| {
-                let range = record.range(stat.stat, 1).unwrap();
-                assert!(stat.amount >= range.low);
-                (stat.amount - range.low) / range.step
-            })
-            .sum();
-        #[allow(clippy::cast_precision_loss)]
-        let most = (made.level - 1) as f32 + 3.0 * 5.0;
-        assert!(steps <= most + 0.01, "{steps} {most}");
+        // All three at level 1, so a step a roll at each level but 5 and 10, and a fraction
+        // more at those; each amount its roll's value.
+        let level = usize::try_from(made.level).unwrap();
+        let ups = || made.rolls.iter().flat_map(|roll| &roll.ups);
+        let count = |sign: f32| ups().filter(|up| up.signum() == sign).count();
+        let (steps, fractions) = (level - 1 - level / 5, 3 + level / 5);
+        assert_eq!((count(-1.0), count(1.0)), (3 * steps, fractions));
+        for (stat, roll) in made.stats.iter().zip(&made.rolls) {
+            assert_eq!((stat.stat, stat.amount), (roll.stat, roll.value()));
+        }
     }
 }
 

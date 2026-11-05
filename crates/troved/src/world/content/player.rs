@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use trove_content::tables::EffectMappings;
+use trove_world::deconstruct::DeconstructRecord;
 use trove_world::inventory::Inventory;
 use trove_world::stats::StatSheet;
 use trove_world::tower::Difficulty;
@@ -92,6 +93,9 @@ pub struct PlayerProfile {
     /// Its Shadow Tower floors as the tower window reads them from its 0x272 f0
     /// (`trove_world::tower::Times::shown`): floor, difficulty and best seconds.
     pub tower: Vec<(usize, Difficulty, f32)>,
+    /// Its Loot Collector records by key, which its 0x214 holds for Buy Back
+    /// (`trove_world::Registry::deconstruct_log`).
+    pub deconstructed: Vec<(u64, DeconstructRecord)>,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -143,6 +147,7 @@ impl PlayerProfile {
             launcher: None,
             boat: EffectMappings::default(),
             tower: Vec::new(),
+            deconstructed: Vec::new(),
         }
     }
 
@@ -178,6 +183,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_tower(mut self, tower: Vec<(usize, Difficulty, f32)>) -> Self {
         self.tower = tower;
+        self
+    }
+
+    /// This profile with its Loot Collector records (see [`PlayerProfile::deconstructed`]).
+    #[must_use]
+    pub fn with_deconstructed(mut self, records: Vec<(u64, DeconstructRecord)>) -> Self {
+        self.deconstructed = records;
         self
     }
 

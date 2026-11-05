@@ -112,6 +112,7 @@ impl Chests {
         store: &mut Store,
         object: ObjectId,
         ids: &crate::events::EntityIds,
+        tiers: &trove_content::tables::GemTiers,
     ) -> Result<&mut Container, trove_store::StoreError> {
         if let std::collections::btree_map::Entry::Vacant(vacant) = self.held.entry(object) {
             let mut chest = Container::new(ContainerKind::Service, self.slots);
@@ -131,6 +132,7 @@ impl Chests {
                                 id: ids.next(),
                                 prefab: row.prefab,
                                 data,
+                                locked: None,
                             },
                             count: row.count,
                         }),
@@ -140,7 +142,7 @@ impl Chests {
                     }
                 }
             }
-            chest.settle();
+            chest.settle(tiers);
             vacant.insert(chest);
         }
         Ok(self.held.get_mut(&object).expect("inserted above"))
@@ -152,8 +154,9 @@ impl Chests {
         store: &mut Store,
         object: ObjectId,
         ids: &crate::events::EntityIds,
+        tiers: &trove_content::tables::GemTiers,
     ) -> Result<(), trove_store::StoreError> {
-        self.load(store, object, ids).map(|_| ())
+        self.load(store, object, ids, tiers).map(|_| ())
     }
 
     /// The chest of `object` as loaded, if it is.
@@ -255,7 +258,7 @@ impl Registry {
             .collect();
         let mut chests = std::mem::take(&mut self.chests);
         let moved = (|| -> Result<_, ChestError> {
-            let container = chests.load(store, object, &ids)?;
+            let container = chests.load(store, object, &ids, &content.gem_tiers)?;
             let player = self.player_mut(session).ok_or(ChestError::NotInWorld)?;
             let account = player.account;
             let (update, change) = match request {
@@ -331,7 +334,7 @@ impl Registry {
         chest: EntityId,
     ) -> Result<Option<Container>, WorldError> {
         let instance = self.located_mut(session)?;
-        let ids = instance.ids().clone();
+        let (ids, content) = (instance.ids().clone(), Arc::clone(instance.content()));
         let Some(object) = instance
             .objects()
             .find(|view| view.entity == Some(chest) && is_community_chest(&view.path))
@@ -341,7 +344,7 @@ impl Registry {
         };
         Ok(Some(
             self.chests
-                .load(store, object, &ids)
+                .load(store, object, &ids, &content.gem_tiers)
                 .map_err(WorldError::from)?
                 .clone(),
         ))

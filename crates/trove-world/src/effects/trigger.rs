@@ -184,7 +184,7 @@ impl Sim {
             if cooling || !holder_counts || !(on_dead || self.live(target)) {
                 continue;
             }
-            if self.check(target, path, effect).is_err()
+            if self.check(target, path, effect, now).is_err()
                 || (trigger.chance < 1.0 && f64::from(self.dice.unit()) > trigger.chance)
             {
                 continue;

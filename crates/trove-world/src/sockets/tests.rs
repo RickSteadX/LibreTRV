@@ -98,7 +98,7 @@ fn a_power_the_player_has_is_refused_unless_its_own_gem_is_replaced() {
 }
 
 #[test]
-fn the_gem_power_rank_counts_the_tier_each_roll_and_each_level_step() {
+fn the_gem_power_rank_counts_the_tier_each_roll_each_fraction_and_each_level_step() {
     // Tier 3's keys and their power ranks in 103-457: Stat 0, UpgradeMin 16, UpgradeMax 21,
     // UpgradeFixed 1, the tier's own 0.
     let tier = GemTier {
@@ -109,13 +109,15 @@ fn the_gem_power_rank_counts_the_tier_each_roll_and_each_level_step() {
         rows: BTreeMap::from([(604, 0), (609, 16), (610, 21), (611, 1)]),
     };
     assert_eq!(gem_power_rank(&tier, &ranks, &[]), 0);
-    // Three rolls and one level step: 21, as the rig's gem window showed.
-    assert_eq!(gem_power_rank(&tier, &ranks, &[1, 0, 0]), 21);
-    // Each roll's own key and each step count.
+    // Three rolls and one float of 1.0: 21, as the rig's gem window showed.
+    assert_eq!(gem_power_rank(&tier, &ranks, &[&[1.0], &[], &[]]), 21);
+    // Each roll's own key, a fraction from UpgradeMin to UpgradeMax and a step UpgradeFixed.
     let keyed = PowerRankTable {
         rows: BTreeMap::from([(604, 5), (609, 16), (610, 21), (611, 1)]),
     };
-    assert_eq!(gem_power_rank(&tier, &keyed, &[2, 0]), 5 + 5 + 5 + 2 * 21);
+    let rolls: [&[f32]; 2] = [&[0.5, -1.0, -1.0], &[1.0]];
+    // The first roll's 5 + 18.5 + 2 truncated.
+    assert_eq!(gem_power_rank(&tier, &keyed, &rolls), 5 + 25 + (5 + 21));
     // A tier whose keys the table lacks counts nothing.
-    assert_eq!(gem_power_rank(&GemTier::default(), &ranks, &[1]), 0);
+    assert_eq!(gem_power_rank(&GemTier::default(), &ranks, &[&[1.0]]), 0);
 }

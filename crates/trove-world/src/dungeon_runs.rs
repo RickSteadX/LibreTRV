@@ -337,6 +337,9 @@ mod tests {
         assert_eq!(roster.enemies, [[100, 71, -46]]);
         // None: no boss.
         assert_eq!(Roster::of(&dungeon(&[(1, [0, 1, 0])]), caps()).boss, None);
+        // The Dreadnought's arena's tags: one stationary target (Shadow Titans step DN4).
+        let arena = dungeon(&[(63, [0, 0, 1]), (4, [0, 2, 0]), (63, [0, 3, 0])]);
+        assert_eq!(arena.stationary_targets(), [[100.5, 72.0, -48.5]]);
     }
 
     #[test]

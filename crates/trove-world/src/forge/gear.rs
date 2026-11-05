@@ -84,7 +84,7 @@ pub(super) fn apply(
                     op: stat.op,
                     boosts: 0,
                     value,
-                    top: top_of(value, tuning),
+                    top: top_of(value, stat, piece.rarity, tuning),
                 });
                 piece.secondaries =
                     i64::try_from(piece.rolls.len() - piece.leading()).unwrap_or_default();
@@ -99,7 +99,7 @@ pub(super) fn apply(
             piece.level = 0;
             for roll in &mut piece.rolls {
                 roll.value = roll.top;
-                roll.top = top_of(roll.value, tuning);
+                roll.top = top_of(roll.value, kind_of(roll), piece.rarity, tuning);
             }
         }
         upgrade_type::PICK_NEW_STATS => {
@@ -178,6 +178,6 @@ fn pick_new_stats(piece: &mut GearData, kind: GearKind, dice: &mut Dice, tuning:
         let roll = &mut piece.rolls[at];
         (roll.stat, roll.op) = (stat.stat, stat.op);
         roll.value = draw(stat, rarity, dice, tuning);
-        roll.top = top_of(roll.value, tuning);
+        roll.top = top_of(roll.value, stat, rarity, tuning);
     }
 }

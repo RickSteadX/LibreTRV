@@ -297,7 +297,7 @@ impl Sim {
             events.extend(self.to_told(&told, &event));
         }
         events.extend(self.cap(id, prefab));
-        let (later, spawns) = self.birth_effects(id, spawn.caster, prefab, now);
+        let (later, spawns) = self.birth_effects(blocks, (id, spawn.caster), prefab, (now, depth));
         events.extend(later);
         events.extend(self.run_spawns_at(blocks, spawns, now, depth + 1));
         events

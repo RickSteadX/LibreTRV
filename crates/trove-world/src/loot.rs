@@ -360,12 +360,9 @@ fn waits(def: &ItemDef) -> bool {
     def.gear.is_some() || def.gem.is_some()
 }
 
-/// The rarity the loot-all filter reads of `cube` of `def`: a rolled piece's, else its prefab's.
+/// The rarity the loot-all filter reads of `cube` of `def`: its own, else its prefab's.
 fn rarity_of(cube: &LootCube, def: &ItemDef) -> i64 {
-    match &cube.data {
-        ItemData::Gear(gear) => gear.rarity,
-        _ => def.rarity,
-    }
+    cube.data.rarity().unwrap_or(def.rarity)
 }
 
 /// The flight time of a cube at `at` to a player standing at `standing`: the distance over

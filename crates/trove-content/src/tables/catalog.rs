@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields | [`ItemDef`] |
 //! |---|---|---|
-//! | 0x62 identity | 1 name key, 2 category, 5 description key, 8 stackable, 9 rarity, 10 item type, 17 rarity override | `name_key`, `category`, `description_key`, `stackable`, `rarity`, `item_type`, `rarity_override` |
+//! | 0x62 identity | 1 name key, 2 category, 5 description key, 8 stackable, 9 rarity, 10 item type, 17 rarity override, 20 the Loot Collector's lock rarity | `name_key`, `category`, `description_key`, `stackable`, `rarity`, `item_type`, `rarity_override`, `lock_rarity` |
 //! | 0x4A model | 0 blueprint | `blueprint` |
 //! | 0x82 equippable | 0 slot type, 1 modifiers, 3 power rank key, 4 class | [`Equip`] |
 //! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects | [`Gear`] |
@@ -23,9 +23,11 @@
 //! | 0xD4 tags | 0 and 1 | `tags` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
-//! | 0x1BE collectable | 8 the collectables it unlocks, in its second section | `teaches`: the recipes among them |
+//! | 0x1BE collectable | 8 the collectables it unlocks, in its second section | `teaches`: the recipes among them; `collection` |
+//! | 0x370 | 1 its slots | `slot_count` |
 //! | 0x1DE interaction requirements | 0 and 1 the requirements | `requirements` |
 //! | 0x170 channelled use (s1) | 0 its seconds | `channel` |
+//! | 0x2DE booster | 1 and 2 a level-up booster's factors, 5 a focus's augment | [`Booster`] |
 
 use serde::{Deserialize, Serialize};
 
@@ -278,6 +280,33 @@ pub struct Gem {
     pub augments: Vec<String>,
 }
 
+/// A booster's data, component 0x2DE (index 367), which only the server reads (FACT, its fields
+/// `{0, 1, 2 float, 3 int, 4 enum, 5 float}`, `FUN_1406828d0`). Its default is the component's:
+/// no augment and both factors 1.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Booster {
+    /// Field 5: the share of a gem stat's range a Gem Forge focus adds to each fraction of its
+    /// roll (FACT 0.025, 0.05 and 0.125 on the three foci; the reading INFERRED, WIKI 2.5, 5 and
+    /// 12.5 %); 0 on the other boosters.
+    pub augment: f32,
+    /// Field 2, 1 when unset (FACT): what a level-up booster multiplies a gem level's chance by
+    /// (INFERRED, gear upgrade design section 7.4: 1.5 on the Glittering Horseshoe, "+50 %").
+    pub chance: f32,
+    /// Field 1, 1 when unset (FACT): what it multiplies the chance of going two levels by
+    /// (INFERRED: 5 on the Lapis Luckbug, "Double +500 %").
+    pub double: f32,
+}
+
+impl Default for Booster {
+    fn default() -> Self {
+        Self {
+            augment: 0.0,
+            chance: 1.0,
+            double: 1.0,
+        }
+    }
+}
+
 /// One item prefab (module docs).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ItemDef {
@@ -334,6 +363,18 @@ pub struct ItemDef {
     pub requirements: Vec<Requirement>,
     /// 0x170 section 1 field 0: how long its use channels, in seconds (a key's, FACT 2.0).
     pub channel: Option<f64>,
+    /// 0x1BE: the collection type the Loot Collector routes a collectable by, its first
+    /// collectable's (FACT `FUN_1405ad700`); −1 when it lists none or sets field 9, where the
+    /// client calls a function not read (UNKNOWN). `None` for an item that is no collectable.
+    pub collection: Option<i64>,
+    /// 0x370: the length of field 1, the Loot Collector's level of an item with it (FACT
+    /// `FUN_1405ad700` counts a list of 32-byte entries; field 1 INFERRED).
+    pub slot_count: Option<i64>,
+    /// 0x62 field 20: the rarity the Loot Collector's lock default reads before field 9, −1 for
+    /// none (FACT `FUN_140768d80`, `[rdi+0x3f8]`).
+    pub lock_rarity: i64,
+    /// 0x2DE: a booster's data.
+    pub booster: Option<Booster>,
 }
 
 impl ItemDef {
@@ -365,6 +406,10 @@ impl ItemDef {
             teaches: Vec::new(),
             requirements: Vec::new(),
             channel: None,
+            collection: None,
+            slot_count: None,
+            lock_rarity: -1,
+            booster: None,
         }
     }
 
@@ -398,6 +443,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         rarity: int(o, 9).unwrap_or_default(),
         item_type: int(o, 10).unwrap_or(-1),
         rarity_override: int(o, 17).unwrap_or(-1),
+        lock_rarity: int(o, 20).unwrap_or(-1),
         ..ItemDef::new(path)
     })?;
     let second = |kind| {
@@ -513,6 +559,20 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             .map(Requirement::list)
             .unwrap_or_default(),
         channel: second(CHANNEL_COMPONENT).and_then(|channel| channel.get(0)?.as_f64()),
+        collection: entity.component(COLLECTABLE_COMPONENT).map(|body| {
+            let collectable = merged(body);
+            let first = objects(&collectable, 8).next().map(Collectable::read);
+            let unread = int(&collectable, 9).is_some_and(|set| set != 0);
+            first.filter(|_| !unread).map_or(-1, |first| first.kind)
+        }),
+        slot_count: component(&entity, 0x370, |o| {
+            i64::try_from(o.items(1).map_or(0, <[_]>::len)).unwrap_or(i64::MAX)
+        }),
+        booster: component(&entity, 0x2de, |o| Booster {
+            augment: float(o, 5).unwrap_or_default(),
+            chance: float(o, 2).unwrap_or(1.0),
+            double: float(o, 1).unwrap_or(1.0),
+        }),
         ..identity
     })
 }

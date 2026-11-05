@@ -1147,7 +1147,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
     assert_eq!(
         messages,
         &[
-            protocol::loot_cube_spawn(&cube).unwrap(),
+            protocol::loot_cube_spawn(&cube, &Default::default()).unwrap(),
             protocol::set_velocity(70_000, cube.toss),
             protocol::loot_cube_collected(70_000, 41, 0.25),
         ]
@@ -1167,7 +1167,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
     assert_eq!(
         spawned[0].0,
         [
-            protocol::loot_cube_spawn(&waiting).unwrap(),
+            protocol::loot_cube_spawn(&waiting, &Default::default()).unwrap(),
             protocol::set_velocity(70_000, cube.toss),
         ]
     );
@@ -2862,10 +2862,19 @@ fn crafting_fixture_with(
     station: trove_content::tables::Station,
     more: Vec<trove_content::tables::Recipe>,
 ) -> Fixture {
+    let content = crafting_content(station, more);
+    Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content))
+}
+
+/// The world content of [`crafting_fixture_with`], its Loot Collector book of one table.
+fn crafting_content(
+    station: trove_content::tables::Station,
+    more: Vec<trove_content::tables::Recipe>,
+) -> trove_world::WorldContent {
     use crate::world::content::SYNTHETIC_MARK;
     use trove_content::tables::{
-        Claim, Claims, Collectable, ItemCatalog, ItemDef, MasteryTable, ProfessionTier,
-        Professions, Recipe, RecipeBook, RecipeItem, StationBook, collection_type,
+        Claim, Claims, Collectable, DeconstructBook, ItemCatalog, ItemDef, MasteryTable,
+        ProfessionTier, Professions, Recipe, RecipeBook, RecipeItem, StationBook, collection_type,
         recipe_item_type,
     };
 
@@ -2957,13 +2966,15 @@ fn crafting_fixture_with(
         ..MasteryTable::default()
     };
     content.stations = StationBook::from_stations([(STATION.to_owned(), station)]);
+    let kind = trove_content::tables::upgrade_station::DECONSTRUCTOR;
+    content.deconstruct = DeconstructBook::default().with_table(-1, kind, "zq", Vec::new());
     let mut tiers = vec![Vec::new(); 7];
     tiers[1] = vec![ProfessionTier {
         recipes: vec!["recipe_zq_ring".into()],
         ..ProfessionTier::default()
     }];
     content.professions = Professions::from_tiers(tiers);
-    Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content))
+    content
 }
 
 /// Alice (session 1) and Bob (2) beside the placeholder station an admin placed, which Alice holds
@@ -3178,28 +3189,45 @@ fn a_station_is_left_to_its_window_and_a_profession_skill_is_kept() {
     assert_eq!(entity.component(0x7a).unwrap().get(0, 13), Some(skills));
 }
 
-/// A Chaos Forge's interaction is left to its window as a bench's, while a Ring Polisher's (0x124
-/// kind 10) is still cancelled for its player and those shown it (gear upgrade step F1).
+/// A Chaos Forge's, a Loot Collector's and a compost bin's interactions are left to their windows
+/// as a bench's, while a Ring Polisher's (0x124 kind 10), and a Loot Collector's without the
+/// install's yields, are still cancelled for its player and those shown it (gear upgrade steps F1
+/// and LC2).
 #[test]
 fn a_forge_is_left_to_its_window_and_a_ring_polisher_is_cancelled() {
-    use trove_content::tables::upgrade_station::{CHAOS_FORGE, UPGRADE_TREE};
-    use trove_content::tables::{Station, UpgradeStation};
+    use trove_content::tables::upgrade_station::{
+        CHAOS_FORGE, COMPOST_DECONSTRUCTOR, DECONSTRUCTOR, UPGRADE_TREE,
+    };
+    use trove_content::tables::{DeconstructBook, Station, UpgradeStation};
 
-    for (kind, cancelled) in [(CHAOS_FORGE, false), (UPGRADE_TREE, true)] {
+    for (kind, yields, cancelled) in [
+        (CHAOS_FORGE, true, false),
+        (DECONSTRUCTOR, true, false),
+        (COMPOST_DECONSTRUCTOR, true, false),
+        (DECONSTRUCTOR, false, true),
+        (UPGRADE_TREE, true, true),
+    ] {
         let upgrades = UpgradeStation {
             kind,
             ..UpgradeStation::default()
         };
-        let mut f = crafting_fixture(Station {
+        let station = Station {
             upgrades: Some(upgrades),
             ..Station::default()
-        });
+        };
+        let mut content = crafting_content(station, Vec::new());
+        if !yields {
+            content.deconstruct = DeconstructBook::default();
+        }
+        let content = Arc::new(content);
+        let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, content);
         let (station, mut to_alice, mut to_bob) = at_station(&mut f, 1);
         f.host
             .world_interaction(&mut f.store, SessionId(1), station as i64, 7);
         let cancel = protocol::cancel_interaction(41, 7);
-        assert_eq!(drain(&mut to_alice).contains(&cancel), cancelled, "{kind}");
-        assert_eq!(drain(&mut to_bob).contains(&cancel), cancelled, "{kind}");
+        let told = |to: &mut OutboxReader| drain(to).contains(&cancel);
+        let both = (told(&mut to_alice), told(&mut to_bob));
+        assert_eq!(both, (cancelled, cancelled), "{kind} {yields}");
     }
 }
 
@@ -5435,7 +5463,8 @@ fn placing_takes_from_the_build_bag_and_an_owners_object_comes_back() {
         stackable: true,
         ..ItemDef::new(path)
     };
-    content.items = ItemCatalog::from_items(vec![def(blue, "Blocks"), def(WORKBENCH, "Building")]);
+    content.items =
+        ItemCatalog::from_items(vec![def(blue, "Blocks"), def(WORKBENCH, "Building")]).into();
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -7848,7 +7877,8 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
             category: "Items".into(),
             gem: Some(gem),
             ..ItemDef::new(GEM)
-        }]);
+        }])
+        .into();
         let slot = GemSlot {
             min_tier: 0,
             max_tier: 99,
@@ -8077,6 +8107,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             field_7: Vec::new(),
             held: true,
             ends_children: true,
+            delay: 0.0,
             icon: "ui/zq/empower.png".into(),
         });
         let swap = EffectDetail::Swap(vec![Swap {
@@ -8105,7 +8136,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             at_holder: false,
             shape: None,
             bone: String::new(),
-            aside: false,
+            offset: [0.0; 3],
             delay: 1.0,
         });
         let heal = EffectDetail::Heal(HealingParameters {
@@ -8118,6 +8149,10 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             count: 5,
             source: "Chunk".into(),
             shape: Some(MeleeShape::Sphere { radius: 7.0 }),
+            bone: None,
+            offset: [0.0; 3],
+            types: vec![0, 44],
+            tag: None,
             filter: "Friendly".into(),
             filter_set: Vec::new(),
             sort: "None".into(),
@@ -8144,7 +8179,8 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             category: "Items".into(),
             gem: Some(gem),
             ..ItemDef::new(GEM)
-        }]);
+        }])
+        .into();
         let slot = GemSlot {
             min_tier: 0,
             max_tier: 99,
@@ -8319,7 +8355,7 @@ fn an_engine_bullet_that_wears_a_block_out_takes_it_away() {
             category: "Blocks".into(),
             ..ItemDef::new(PLAZA_ITEM)
         };
-        content.items = ItemCatalog::from_items(vec![block]);
+        content.items = ItemCatalog::from_items(vec![block]).into();
     });
     // Alice places a colour block (50 to wear) on the flat ground beside her.
     f.step(1, [40.0, 0.0, 0.0]);
@@ -8501,7 +8537,7 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
             stackable: true,
             ..ItemDef::new(BOMB)
         };
-        content.items = ItemCatalog::from_items(vec![ItemDef::new(PLAZA_ITEM), bomb]);
+        content.items = ItemCatalog::from_items(vec![ItemDef::new(PLAZA_ITEM), bomb]).into();
     });
     // Alice holds 2 bombs in her bag and stands beside a colour block she placed.
     let (alice, server) = (f.host.members[&SessionId(1)].account, Actor::server());
@@ -8726,7 +8762,7 @@ fn a_ridden_conveyances_launcher_fires_and_wears_a_block() {
             ..ItemDef::new(&format!("collections/{kind}/{SYNTHETIC_MARK}_1"))
         };
         let items = vec![conveyance("mount", CANNON), conveyance("boat", HULL_CANNON)];
-        content.items = ItemCatalog::from_items(items);
+        content.items = ItemCatalog::from_items(items).into();
     });
     // Alice stands beside a colour block she placed; her taps aim at it.
     f.step(1, [40.0, 0.0, 0.0]);
@@ -8843,7 +8879,7 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
             }],
             ..ItemDef::new(&format!("collections/mount/{SYNTHETIC_MARK}_1"))
         };
-        content.items = ItemCatalog::from_items(vec![mount]);
+        content.items = ItemCatalog::from_items(vec![mount]).into();
     });
     f.step(1, [40.0, 0.0, 0.0]);
     let t0 = Instant::now();
@@ -9118,7 +9154,7 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
             ..item("boat", 1, &["galleon"])
         };
         let items = vec![dragon, galleon, item("boat", 2, &["clipper"])];
-        content.items = ItemCatalog::from_items(items);
+        content.items = ItemCatalog::from_items(items).into();
     });
     let content = Arc::clone(f.host.registry.content());
     let (abilities, prefabs, items) = (&content.abilities, &content.prefabs, &content.items);
@@ -9580,7 +9616,7 @@ fn picker_fixture_with(unready: bool) -> (Fixture, OutboxReader, OutboxReader) {
         ..ItemDef::new(path)
     };
     let weapons = PICKER_WEAPONS.map(|(path, item_type)| weapon(path, item_type));
-    content.items = ItemCatalog::from_items(weapons.into());
+    content.items = ItemCatalog::from_items(weapons.into()).into();
     let gear = ClassGear {
         item_types: vec![5, 14],
         ..ClassGear::default()

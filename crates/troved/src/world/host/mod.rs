@@ -171,6 +171,7 @@ use crate::world::walker::Walker;
 mod admin;
 mod collections;
 mod crafting;
+mod deconstruct;
 mod encode;
 mod forge;
 mod mapdata;
@@ -183,6 +184,7 @@ use admin::LastStamp;
 pub(crate) use admin::{
     ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
 };
+pub(crate) use deconstruct::{Deconstruct, Operation};
 use encode::Via;
 pub(crate) use encode::class_switch_update;
 pub(crate) use forge::UpgradeItem;
@@ -1467,16 +1469,20 @@ impl WorldHost {
         )
     }
 
-    /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]),
-    /// which only its own entity's spawn carries.
+    /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]) and
+    /// its Loot Collector records, which only its own entity's spawn carries.
     pub(crate) fn own_profile(
-        &self,
+        &mut self,
         store: &mut Store,
         session: SessionId,
     ) -> Option<PlayerProfile> {
         let account = self.members.get(&session)?.account;
+        let records = self
+            .registry
+            .deconstruct_log(account, deconstruct::unix_ms());
         let profile = self.player_profile(store, session)?;
-        Some(profile.with_tower(self.tower_shown(store, account)))
+        let profile = profile.with_tower(self.tower_shown(store, account));
+        Some(profile.with_deconstructed(records))
     }
 
     /// `session`'s player began an interaction `counter` with the world entity `subject`
@@ -1523,7 +1529,7 @@ impl WorldHost {
         }
         // A station's window is the client's too, where troved serves it (`crafting`).
         let station = self.station_at(session, subject);
-        if station.is_some_and(|(_, station)| crafting::serves(&station)) {
+        if station.is_some_and(|(_, station)| crafting::serves(&station, self.registry.content())) {
             trace!(session = %session, "a station's window opened");
             return;
         }
@@ -1574,7 +1580,7 @@ impl WorldHost {
                 return;
             }
         };
-        match protocol::service_inventory(service, &held) {
+        match protocol::service_inventory(service, &held, &self.registry.content().items) {
             Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
             Err(error) => error!(%error, "a community chest's slots could not be built"),
         }

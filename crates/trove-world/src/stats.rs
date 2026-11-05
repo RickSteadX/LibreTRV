@@ -82,6 +82,10 @@ pub const COOLDOWN_SPEED: usize = 18;
 /// least 1 (FACT, the stat names of `FUN_140873600`, `FUN_1407578d0`; [`crate::crafting`]).
 pub const CRAFTING_SPEED: usize = 17;
 
+/// The gem dust saving stat, `GemEfficiency`: a gem level's dust and amber cost less its percent
+/// (FACT, `FUN_140682c20`; [`crate::forge`]).
+pub const GEM_EFFICIENCY: usize = 33;
+
 /// The Trove mastery's label (FACT, the 0x1C4 class's vtable name, `FUN_140227100`; OBSERVED on
 /// the official entities).
 pub const MASTERY_LABEL: &str = "metamods";

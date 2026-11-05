@@ -12,13 +12,17 @@
 //! fires at its add, or s2.f6 seconds later, then on the same rule. Each fire runs its prefab's
 //! finder about its holder anew ([`crate::ability_entities::finder`]), or without one takes the
 //! hostiles in its own shape s2.f2 at its holder's place, so it moves with a bullet, or at its
-//! s2.f0 bone as a mob holder plays (FACT `FUN_1405fc160`; none without a shape, ours; Shadow
-//! Titans step S2b), and its s1.f0 goes on each entity found, or with
+//! s2.f0 bone posed as a mob holder plays (else in its rest pose), turned with the bone and moved
+//! s2.f7 in world axes (FACT `FUN_1405fc160`; none without a shape, ours; Shadow Titans steps S2b
+//! and DN3), and its s1.f0 goes on each entity found, or with
 //! s2.f3 on its holder once, cast and mapped as its s1 says
 //! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11. By its
 //! own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED a
 //! melee boomerang's entry never stretched, why UNKNOWN); a mob's fire, either way, as `apply`
 //! says of a mob's 0x108 (Shadow Titans step HK5). A refresh moves neither kind's fires.
+//!
+//! A mob's delayed one-shot 0x5C fires once, at its delay's first tick: its list goes on its
+//! holder, cast as it was, and it ends ([`crate::effects`]; Shadow Titans step DN4).
 //!
 //! A block converter (0x1F4 as `TransformerPrefab`) acts at its add and each action f2 after,
 //! where its holder stands and as it faces, for the instance to put its cells
@@ -31,7 +35,7 @@ use tracing::debug;
 use trove_content::tables::{BlockTransformer, EffectDetail, Periodic, Pulse};
 
 use super::{Application, Ask, Refresh, Via};
-use crate::ability_entities::finder;
+use crate::ability_entities::{cells, finder};
 use crate::converters::Conversion;
 use crate::events::EntityId;
 use crate::instance::{Landed, Sim};
@@ -70,9 +74,9 @@ impl Sim {
     }
 
     /// The periodic kinds' part of the tick at `now`, after the effects' ends: each held 0x13C or
-    /// 0x108 whose next fire `now` reached fires, in id order (module docs); what the players are
-    /// told and the spawns asked for. The damage over time's hits these queue land with the tick's
-    /// own ([`Sim::tick_damage`]).
+    /// 0x108, or a mob's delayed 0x5C, whose next fire `now` reached fires, in id order (module
+    /// docs); what the players are told and the spawns asked for. The damage over time's hits
+    /// these queue land with the tick's own ([`Sim::tick_damage`]).
     pub(crate) fn tick_periodic(&mut self, now: Instant) -> Landed {
         let mut landed = Landed::default();
         let due: Vec<EntityId> = self
@@ -102,6 +106,16 @@ impl Sim {
                 }
                 Some(EffectDetail::Convert(transformer)) => {
                     self.convert(id, transformer, now);
+                    continue;
+                }
+                Some(EffectDetail::Apply(list)) => {
+                    let who = (effect.holder, effect.caster, effect.source);
+                    for next in &list.effects {
+                        let applied = self.apply_queued(who, next, Via::Applier, now);
+                        landed.events.extend(applied.events);
+                        landed.spawns.extend(applied.spawns);
+                    }
+                    self.end_effect(id, true, &mut landed.events);
                     continue;
                 }
                 _ => continue,
@@ -168,9 +182,14 @@ impl Sim {
             (Some(finder), _) => finder::find(self, holder, finder, now),
             (None, Some(shape)) => {
                 let bone = Some(&pulse.bone).filter(|bone| !bone.is_empty());
-                let at = bone.and_then(|bone| self.posed(holder, bone, now));
-                let at = at.map(|(at, heading, _)| (at, heading));
-                let found = finder::hostile_in(self, holder, at, shape, now);
+                let mut anchor = bone.and_then(|bone| self.anchor(holder, bone, [0.0; 3], now));
+                // Its offset in world axes, into the holder's frame.
+                let yaw = self.yaw(holder).unwrap_or(0.0);
+                let offset = cells::turned(pulse.offset, -yaw);
+                if let Some(anchor) = &mut anchor {
+                    anchor.at = [0, 1, 2].map(|k| anchor.at[k] + offset[k]);
+                }
+                let found = finder::hostile_in(self, holder, anchor, shape, now);
                 found.iter().map(|target| target.entity).collect()
             }
             (None, None) => {

@@ -210,6 +210,9 @@ pub struct TowerData {
     pub crowding: Vec<String>,
     /// Kits' arrivals, which win over the rule ([`crate::pads::RoomRun::arrival`]).
     pub arrivals: Vec<TowerArrival>,
+    /// Whether a `!titan` birth's spot takes a stationary target ([`crate::MobSeed::marked`]).
+    #[serde(default)]
+    pub titan_marker: bool,
     /// What each player in a room gets at the death of a mob of a wave of its mini bosses or its
     /// Dream Monster ([`crate::skulls`]), rolled at the run's difficulty: the install's fragments
     /// ([`TowerData::with_recipes`]), none before.

@@ -928,14 +928,14 @@ fn the_boomerangs_are_returners_with_a_second_hit_and_a_turn_at_their_distance()
         "abilities/adventurer/revamp/boomerang_damage_effect_melee"
     );
     assert_eq!(
-        (aura.period, aura.shape, aura.aside, aura.delay),
+        (aura.period, aura.shape, aura.offset, aura.delay),
         (
             0.25,
             Some(MeleeShape::Upright {
                 radius: 1.75,
                 length: 3.0
             }),
-            false,
+            [0.0; 3],
             0.0
         )
     );

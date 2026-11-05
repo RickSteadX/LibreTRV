@@ -11,11 +11,15 @@
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
 //! carries one of its immunity tags, a running cooldown of its path, and requirements (0x1DE) its
 //! holder, or with f2 its owner, fails. A 0x5C applies its list, and is held when s1.f2 is false:
-//! its children are then its own, which its end removes with s1.f3. A 0x226 applies one entry of its
-//! list, by weight on the dice, as a hit's effect goes on, with nothing asked again when CanApply
-//! refuses it, and is not held (FACT `FUN_140797330`). A 0x236 applies its s1.f0 to its holder
-//! once, cast and mapped as its s1 says, and does nothing more, so is not held (FACT
-//! `FUN_140703910`; not held, ours). A 0x11A asks for a spawn
+//! its children are then its own, which its end removes with s1.f3; a mob's one-shot one (s1.f2
+//! true) that holds a shape the players see (`TOLD_SHAPE`) is held and told for a tick, the parent
+//! of none (ours, a player's twin OBSERVED; Shadow Titans step DN2), and a mob's with a delay,
+//! s1.f10, is held, told so, to its delay's first tick, which applies its list and ends it
+//! (`periodic`; INFERRED, WIKI: the World Ender's bomb falls past its 1 s; step DN4). A 0x226
+//! applies one entry of its list, by weight on the dice, as a hit's effect goes on, with nothing
+//! asked again when CanApply refuses it, and is not held (FACT `FUN_140797330`). A 0x236 applies
+//! its s1.f0 to its holder once, cast and mapped as its s1 says, and does nothing more, so is not
+//! held (FACT `FUN_140703910`; not held, ours). A 0x11A asks for a spawn
 //! ([`Application::spawns`]) and is not held; a 0x220 sets its holder's removal once (FACT
 //! `FUN_1406ed7f0`), an ability entity's (`entities.rs`), and is not held. A copy of the same
 //! prefab from the same caster is refreshed; of a mob's cast, the first copy its base's
@@ -33,8 +37,9 @@
 //! effect off it. A requirement's `Tags` also counts the tags of a player's bar items (ours: the
 //! exe's test reads no bar, X7, but `boomeranger_ability` sits on a bar item alone and its cuts ran
 //! in 18 of 18 triples, OBSERVED). Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal
-//! (INFERRED). Not checked: f3's world flag, which no troved world sets, and a mob's cooldowns,
-//! which it does not hold.
+//! (INFERRED). Not checked: f3's world flag, which no troved world sets. A mob's cooldown of a
+//! path is the one an add of an effect of base f9 starts on it, told to no one (INFERRED the
+//! writer, census section 33; Shadow Titans step DN1).
 //!
 //! An effect lasts f4 × f25 seconds, × f7 on a player, and a negative one never ends. It ends at
 //! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
@@ -46,7 +51,8 @@
 //! (`Sim::mob_born`, Shadow Titans step S3a). A mob's cast ends at its prefab's 0x142 if that
 //! comes first, refreshed or not (FACT `FUN_1406ed5f0`; Shadow Titans step HK6). The
 //! stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which fires
-//! first at its add), the trigger (0x12C) and the scale by health (0x2BC) have their own files; a
+//! first at its add), the trigger (0x12C), the shaped hit (0x2FE) and the scale by health (0x2BC)
+//! have their own files; a
 //! refresh leaves a kind's state as it was. A played animation (0x2BA) goes as a heal does (FACT
 //! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`). A cooldown change
 //! (0x22C) changes its player's entries as it goes on, each item found by its slot type, and is
@@ -426,16 +432,23 @@ impl Sim {
 
     /// The own prefab tags of the holder `holder` (module docs): a mob's or an ability entity's
     /// from its prefab (the tags store), none for a player, or for an entity outside the holder
-    /// store.
+    /// store but a stationary target, its own.
     fn own_tags(&self, holder: EntityId) -> &[String] {
-        if !self.ents.holder.contains_key(&holder) {
+        if !self.ents.holder.contains_key(&holder) && !self.ents.marker.contains_key(&holder) {
             return &[];
         }
         self.ents.tags.get(&holder).map_or(&[], Vec::as_slice)
     }
 
-    /// CanApply of the effect `prefab` (at `key`) on `holder`, a live holder (module docs).
-    fn check(&self, holder: EntityId, key: &str, prefab: &Prefab) -> Result<(), Refusal> {
+    /// CanApply of the effect `prefab` (at `key`) on `holder`, a live holder, at `now` (module
+    /// docs).
+    fn check(
+        &self,
+        holder: EntityId,
+        key: &str,
+        prefab: &Prefab,
+        now: Instant,
+    ) -> Result<(), Refusal> {
         let Some(effect) = &prefab.effect else {
             return Err(Refusal::Unknown);
         };
@@ -454,10 +467,15 @@ impl Sim {
         }) {
             return Err(Refusal::Immune(tag.clone()));
         }
-        // A cooldown that runs: its time remaining (INFERRED for `FUN_14065c660`, module docs).
-        if self
-            .player_of(holder)
-            .is_some_and(|(_, player)| player.cooldowns().remaining(key) > 0.0)
+        // A cooldown that runs: its time remaining (INFERRED for `FUN_14065c660`, module docs), or
+        // a mob's until its end.
+        let mob_cooling = (self.ents.brain.get(&holder))
+            .and_then(|mind| mind.cooling.get(key))
+            .is_some_and(|until| now < *until);
+        if mob_cooling
+            || self
+                .player_of(holder)
+                .is_some_and(|(_, player)| player.cooldowns().remaining(key) > 0.0)
         {
             return Err(Refusal::Cooldown);
         }
@@ -568,24 +586,25 @@ pub(crate) fn mods_source(stats: &StatEffect, holder: EntityId, effect: EntityId
 }
 
 /// Whether the effect `prefab` would pass CanApply on `holder`, a live holder of the instance
-/// (module docs): its uniqueness, its immunity tags against the holder's, the holder's cooldown
-/// for its path. Its intercepts are not asked, nor is a refresh: the client's 0x10E asks CanApply
-/// alone of each of its f2 effects on the caster (FACT `FUN_140742080`), as step 3's check does.
-/// The caster takes no part in CanApply's checks (FACT, the note's section 3.6); it is taken for
-/// the requirements component 0x1DE, which is not read (UNKNOWN). `false` for a prefab the content
-/// does not hold as an effect, or a holder that is not a live one of the instance.
+/// at `now` (module docs): its uniqueness, its immunity tags against the holder's, the holder's
+/// cooldown for its path. Its intercepts are not asked, nor is a refresh: the client's 0x10E asks
+/// CanApply alone of each of its f2 effects on the caster (FACT `FUN_140742080`), as step 3's
+/// check does. The caster takes no part in CanApply's checks (FACT, the note's section 3.6); it is
+/// taken for the requirements component 0x1DE, which is not read (UNKNOWN). `false` for a prefab
+/// the content does not hold as an effect, or a holder that is not a live one of the instance.
 pub(crate) fn can_apply(
     instance: &Instance,
     holder: EntityId,
     _caster: EntityId,
     prefab: &str,
+    now: Instant,
 ) -> bool {
     let sim = &instance.sim;
     let key = prefab_key(prefab);
     let Some(found) = sim.content.prefabs.get(&key) else {
         return false;
     };
-    sim.live(holder) && sim.check(holder, &key, found).is_ok()
+    sim.live(holder) && sim.check(holder, &key, found, now).is_ok()
 }
 
 /// Who an apply is for: its holder, its caster and its source, which every step it reaches keeps,
@@ -694,7 +713,7 @@ impl Sim {
         {
             return;
         }
-        if let Err(refusal) = self.check(ask.holder, &key, found) {
+        if let Err(refusal) = self.check(ask.holder, &key, found, now) {
             trace!(holder = %ask.holder, prefab = %key, ?refusal, "an effect refused");
             out.steps.push(step(Outcome::Refused(refusal)));
             return;
@@ -704,7 +723,24 @@ impl Sim {
                 if !list.field_7.is_empty() {
                     debug!(prefab = %key, "a 0x5C's second list (s1.f7) is not run");
                 }
-                out.steps.push(step(Outcome::Ran));
+                // A mob's with a shape the players see is held, and told, for a tick (module docs).
+                let shown = TOLD_SHAPE.iter().any(|kind| found.has(*kind));
+                let by_mob = self.ents.brain.contains_key(&ask.caster);
+                let delay = Duration::try_from_secs_f64(list.delay).ok();
+                let delay = delay.filter(|delay| by_mob && !delay.is_zero());
+                if (shown || delay.is_some()) && by_mob {
+                    let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                    if let Some(added) = self.effects.get_mut(id) {
+                        added.end = delay.is_none().then_some(now);
+                        added.state.next_fire = delay.and_then(|delay| now.checked_add(delay));
+                    }
+                    out.steps.push(step(Outcome::Added(id)));
+                    if delay.is_some() {
+                        return;
+                    }
+                } else {
+                    out.steps.push(step(Outcome::Ran));
+                }
                 for next in &list.effects {
                     self.apply_step(ask, next, Via::Applier, now, depth + 1, out);
                 }
@@ -819,6 +855,7 @@ impl Sim {
             }
             EffectDetail::Pulse(_) if self.due(id, now) => self.pulse(id, now, depth + 1, out),
             EffectDetail::Convert(transformer) => self.convert(id, transformer, now),
+            EffectDetail::ShapedHit(shaped) => self.shaped_hit(id, shaped, now, depth + 1, out),
             _ => {}
         }
     }
@@ -1053,6 +1090,11 @@ impl Sim {
             state: KindState::starting(&component.detail, now),
         };
         debug!(holder = %ask.holder, effect = %id, prefab = %key, "effect added");
+        let cools = Duration::try_from_secs_f32(found.apply_cooldown).ok();
+        let cools = cools.filter(|cools| !cools.is_zero());
+        if let (Some(cools), Some(mind)) = (cools, self.ents.brain.get_mut(&ask.holder)) {
+            mind.cooling.insert(key.to_owned(), now + cools);
+        }
         if told {
             let event = WorldEvent::EffectAdded {
                 holder: ask.holder,
@@ -1481,6 +1523,7 @@ mod pickups;
 pub(crate) use pickups::MAX_PICKUPS;
 pub(crate) use pickups::Pickup;
 mod scale;
+mod shaped;
 mod shield;
 mod stun;
 mod trigger;

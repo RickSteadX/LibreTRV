@@ -71,16 +71,13 @@ pub fn rarity_level(rarity: i64) -> i64 {
 }
 
 /// The rarity that counts for an item: its prefab's 0x62 field 17 when that is not −1, else its
-/// field 9, a rolled piece's own (FACT, `FUN_140768630`).
+/// field 9, the item's own when it has one (FACT, `FUN_140768630`; [`ItemData::rarity`]).
 #[must_use]
 pub fn effective_rarity(def: &ItemDef, data: &ItemData) -> i64 {
     if def.rarity_override != -1 {
         return def.rarity_override;
     }
-    match data {
-        ItemData::Gear(gear) => gear.rarity,
-        _ => def.rarity,
-    }
+    data.rarity().unwrap_or(def.rarity)
 }
 
 /// The class level an item asks for (FACT, `FUN_140760c50`): its rarity's
@@ -105,6 +102,32 @@ pub fn required_level(def: &ItemDef, data: &ItemData) -> i64 {
 #[must_use]
 pub fn level_offset(def: &ItemDef, own: Option<i64>) -> i64 {
     own.unwrap_or_else(|| def.gear.as_ref().map_or(0, |gear| gear.level_requirement))
+}
+
+/// The tag troved adds to a rolled piece of Uncommon or better, 0xD4 field 1's `Gear <slot>` by its
+/// item type, which earns a mold at the Loot Collector from 3 stars (lc/design-lc-final.md section
+/// 5.2): each a rule's tag (FACT, `deconstruct_equipment`); OBSERVED on 10 of 10 Uncommon and
+/// Legendary loot pieces, none in the install's prefabs (so the server added it). Common pieces
+/// get none (ours: the Common captures had no 0xD4).
+#[must_use]
+pub fn server_tag(def: &ItemDef, data: &ItemData) -> Option<&'static str> {
+    let ItemData::Gear(gear) = data else {
+        return None;
+    };
+    if gear.rarity < trove_content::tables::item_rarity::UNCOMMON {
+        return None;
+    }
+    Some(match def.item_type {
+        item_type::HAT => "Gear Hat",
+        item_type::FACE => "Gear Face",
+        item_type::WEAPON_MELEE => "Gear Weapon Melee",
+        item_type::WEAPON_PISTOL => "Gear Weapon Pistol",
+        item_type::WEAPON_BOW => "Gear Weapon Bow",
+        item_type::WEAPON_STAFF => "Gear Weapon Staff",
+        item_type::WEAPON_SPEAR => "Gear Weapon Spear",
+        item_type::WEAPON_FIST => "Gear Weapon Fist",
+        _ => return None,
+    })
 }
 
 /// Why an equip request changed nothing (module docs). The equip check's own reasons carry the

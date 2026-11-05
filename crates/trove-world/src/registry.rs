@@ -723,6 +723,8 @@ pub struct Registry {
     /// The Shadow Tower stations' portals, opening or open, by world and cell
     /// ([`Registry::begin_portal`]).
     portals: BTreeMap<(WorldId, BlockPos), Portal>,
+    /// Each account's Loot Collector records, kept while troved runs ([`crate::deconstruct`]).
+    pub(crate) logs: BTreeMap<AccountId, crate::deconstruct::Records>,
 }
 
 impl fmt::Debug for Registry {
@@ -965,6 +967,7 @@ impl Registry {
             vacant: BTreeMap::new(),
             initial_objects: BTreeMap::new(),
             portals: BTreeMap::new(),
+            logs: BTreeMap::new(),
         }
     }
 
@@ -1608,7 +1611,8 @@ impl Registry {
             .map(|object| object.id)
             .collect();
         for object in chests {
-            if let Err(error) = self.chests.preload(store, object, &self.ids) {
+            let tiers = &self.content.gem_tiers;
+            if let Err(error) = self.chests.preload(store, object, &self.ids, tiers) {
                 warn!(world = %world, object = %object, %error, "a chest's storage could not be read");
             }
         }
@@ -1907,7 +1911,7 @@ impl Registry {
             self.note_inventory(account, &given, None);
         }
         let refused = layout.fill(rows, &self.ids).len();
-        layout.settle();
+        layout.settle(&self.content.gem_tiers);
         if refused > 0 {
             warn!(
                 account = %account,

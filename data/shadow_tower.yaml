@@ -96,6 +96,7 @@ floors:
     pinnacle: {kit: shadowtower_bossarena_dreadnought, root: boss}
     loot: [item/shadowkey_loot_dreadnought, item/shadowkey_hard_loot_dreadnought, item/shadowkey_ultra_loot_dreadnought]
     souls: {item/crafting/titansoul: [1, 3, 5]}
+    speed: 5.0                   # its Q2, the owner's: INFERRED from its feet's stride in its walk, so they do not slide
   - set: shadow_tower_boss_moon
     titan: npc/shadowtitan/luna
     pinnacle: {kit: shadowdungeon_moonaltar, root: boss}
@@ -104,6 +105,7 @@ floors:
     speed: 2.8                   # her Q1, by the owner's rule; INFERRED from her feet's stride in her walk
 summons_leave: [npc/shadowtitan/pinatagod]   # the Titans whose live summons go at their deaths; the owner (Shadow Titans PG Q3; WIKI: its minions vanish)
 crowding: [npc/shadowtitan/pinatagod]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the others' fights stay as built
+titan_marker: true   # the owner (Shadow Titans DN Q1): a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
 # The owner (Q2): kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
 # which win over the teleporter rule. troved's !arrival marks one where an admin stands and prints its line; a block
 # list (`arrivals:`, then one `  - {kit: ..., piece: ..., cell: [x, y, z]}` line each) takes the place of the [].

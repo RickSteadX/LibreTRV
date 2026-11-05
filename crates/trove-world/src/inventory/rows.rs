@@ -2,8 +2,8 @@
 //! container by registry index and its slot by number (a gem slot by the client's gem slot id),
 //! and the quick slots under [`QUICK_SLOTS_KEY`] of the profile's `extra`. A row of the Deleted
 //! list keeps, besides its item's data, when the item came and why (`{"item": …, "trashed":
-//! {"at": …, "reason": …}}`), which decides what a full list gives up. Entity ids are not kept:
-//! loaded items take new ones.
+//! {"at": …, "reason": …}}`), which decides what a full list gives up, as a row keeps its item's
+//! lock (`"locked"`, [`Item::locked`]). Entity ids are not kept: loaded items take new ones.
 
 use serde_json::{Map, Value};
 use trove_store::ItemRow;
@@ -17,6 +17,10 @@ use crate::events::EntityIds;
 /// The key of `profile_meta`'s `extra` under which the quick slots are kept: an object from each
 /// mode's number, as text, to its global slots.
 pub const QUICK_SLOTS_KEY: &str = "quick_slots";
+
+/// The keys of a row that keeps more than its item's data, any of them: the data then under
+/// `item`.
+const WRAPPED: [&str; 3] = ["item", "locked", "trashed"];
 
 /// Why a stored row was left out of an inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -68,16 +72,21 @@ pub fn row_of(
         // Item data holds no map with keys other than text, so it always becomes JSON.
         data => serde_json::to_value(data).ok(),
     };
-    let data = match trashed {
-        Some(note) => {
+    let data = match (trashed, slot.item.locked) {
+        (None, None) => data,
+        (trashed, locked) => {
             let mut row = Map::new();
             if let Some(data) = data {
                 row.insert("item".to_owned(), data);
             }
-            row.insert("trashed".to_owned(), serde_json::to_value(note).ok()?);
+            if let Some(locked) = locked {
+                row.insert("locked".to_owned(), Value::Bool(locked));
+            }
+            if let Some(note) = trashed {
+                row.insert("trashed".to_owned(), serde_json::to_value(note).ok()?);
+            }
             Some(Value::Object(row))
         }
-        None => data,
     };
     Some(ItemRow {
         container: kind.index(),
@@ -108,17 +117,19 @@ impl Inventory {
                 refused.push((row, RowRefusal::PastCapacity));
                 continue;
             };
-            let (data, trashed) = match &row.data {
-                None => (Some(ItemData::Plain), None),
-                Some(value) => match value.get("trashed") {
-                    Some(note) => (
-                        value.get("item").map_or(Some(ItemData::Plain), |data| {
-                            serde_json::from_value(data.clone()).ok()
-                        }),
-                        serde_json::from_value::<Trashed>(note.clone()).ok(),
-                    ),
-                    None => (serde_json::from_value(value.clone()).ok(), None),
-                },
+            let wrapped = |value: &Value| WRAPPED.iter().any(|key| value.get(key).is_some());
+            let (data, trashed, locked) = match &row.data {
+                None => (Some(ItemData::Plain), None, None),
+                Some(value) if wrapped(value) => (
+                    value.get("item").map_or(Some(ItemData::Plain), |data| {
+                        serde_json::from_value(data.clone()).ok()
+                    }),
+                    value
+                        .get("trashed")
+                        .and_then(|note| serde_json::from_value::<Trashed>(note.clone()).ok()),
+                    value.get("locked").and_then(Value::as_bool),
+                ),
+                Some(value) => (serde_json::from_value(value.clone()).ok(), None, None),
             };
             let Some(data) = data else {
                 refused.push((row, RowRefusal::BadData));
@@ -131,6 +142,7 @@ impl Inventory {
                         id: ids.next(),
                         prefab: row.prefab,
                         data,
+                        locked,
                     },
                     count: row.count,
                 }),
@@ -268,6 +280,7 @@ mod tests {
                 id: EntityId(1),
                 prefab: prefab.into(),
                 data,
+                locked: None,
             },
             count,
         };

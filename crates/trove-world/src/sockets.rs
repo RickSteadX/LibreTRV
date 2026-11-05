@@ -19,7 +19,7 @@
 //! swaps are [`crate::Registry::swaps`], and a class gem's augments go on as a worn item's
 //! effects ([`crate::Registry::class_gems`]).
 
-use trove_content::tables::{EffectDetail, Gem, GemSlot, GemTier, PowerRankTable, Swap};
+use trove_content::tables::{EffectDetail, Gem, GemSlot, GemTier, Modifier, PowerRankTable, Swap};
 
 use crate::WorldContent;
 use crate::events::{Outgoing, SessionId, WorldEvent};
@@ -114,28 +114,32 @@ pub fn check(
 /// the client's arithmetic): with `PR[n]` the power rank of the tier record's field 4, field `n`
 /// ([`GemTier::power_rank_keys`]: 0 `Stat`, 1 `StatUpgradeMin`, 2 `StatUpgradeMax`, 3
 /// `StatUpgradeFixed`, 4 the tier's own key), `PR[4]`, plus per stat roll (0x2D2 field 5's
-/// entries, one per modifier) `PR[0]` and per float of its list, each 1.0 for a level step troved
-/// gives it, `PR[1] + (PR[2] − PR[1]) × the float` (a negative float `PR[3]` instead), the running
-/// sum truncated after each roll; the whole times 0x2D2 field 10 + 1, which troved leaves at 0.
-/// `steps` holds each roll's number of level steps. OBSERVED on the rig (2026-10-27, gdb at
+/// entries, one per modifier) `PR[0]` and per float of its list, a fraction or −1 for a level
+/// step ([`crate::inventory::GemRoll::ups`]), `PR[1] + (PR[2] − PR[1]) × the float` (a negative
+/// float `PR[3]` instead), the running sum truncated after each roll; the whole times 0x2D2 field
+/// 10 + 1, which troved leaves at 0. `rolls` holds each roll's list. OBSERVED on the rig
+/// (2026-10-27, gdb at
 /// `FUN_1407ddde0`): the record's keys sit at +0x68, +0x98, +0xC8, +0xF8 and +0x128 as fields 4,
-/// 0, 1, 2 and 3, and a tier-3 gem of three rolls and one step counted 21, `PR[1] + (PR[2] −
-/// PR[1])`, as the gem window showed.
+/// 0, 1, 2 and 3, and a tier-3 gem of three rolls and one float of 1.0 counted 21, `PR[1] +
+/// (PR[2] − PR[1])`, as the gem window showed.
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, steps: &[i64]) -> i64 {
+pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, rolls: &[&[f32]]) -> i64 {
     let pr = |n: usize| ranks.get(tier.power_rank_keys[n]) as i32;
-    let mut rolls: i32 = 0;
-    for &count in steps {
-        rolls = rolls.wrapping_add(pr(0));
+    let mut sum: i32 = 0;
+    for ups in rolls {
+        sum = sum.wrapping_add(pr(0));
         let mut part = 0.0_f32;
-        for _ in 0..count.max(0) {
-            let x = 1.0_f32;
-            part += (pr(2) - pr(1)) as f32 * x + pr(1) as f32;
+        for &x in *ups {
+            part += if x < 0.0 {
+                pr(3) as f32
+            } else {
+                (pr(2) - pr(1)) as f32 * x + pr(1) as f32
+            };
         }
-        rolls = (rolls as f32 + part) as i32;
+        sum = (sum as f32 + part) as i32;
     }
-    let total = pr(4).wrapping_add(rolls);
+    let total = pr(4).wrapping_add(sum);
     i64::from((total as f32 * 1.0) as i32)
 }
 
@@ -143,12 +147,10 @@ pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, steps: &[i64]) -> 
 /// its prefab's tier without rolls; 0 for a tier the game lacks.
 #[must_use]
 pub fn item_power_rank(item: &Item, content: &WorldContent) -> i64 {
-    let (tier, steps) = match &item.data {
+    let (tier, rolls) = match &item.data {
         ItemData::Gem(gem) => {
-            let steps: Vec<i64> = (0..gem.stats.len())
-                .map(|i| gem.steps.get(i).copied().unwrap_or_default())
-                .collect();
-            (gem.tier, steps)
+            let ups = |stat: &Modifier| gem.roll(stat.stat, stat.op).map_or(&[][..], |r| &r.ups);
+            (gem.tier, gem.stats.iter().map(ups).collect())
         }
         _ => (
             content
@@ -160,7 +162,7 @@ pub fn item_power_rank(item: &Item, content: &WorldContent) -> i64 {
         ),
     };
     content.gem_tiers.get(tier).map_or(0, |record| {
-        gem_power_rank(record, &content.power_ranks, &steps)
+        gem_power_rank(record, &content.power_ranks, &rolls)
     })
 }
 

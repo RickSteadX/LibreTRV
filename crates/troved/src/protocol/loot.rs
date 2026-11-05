@@ -65,8 +65,11 @@ fn field(number: u64, value: Value<'_>) -> Field<'_> {
 ///
 /// [`BuildError`] when the item's overrides do not fit their components, a bug here.
 #[allow(clippy::cast_possible_wrap)]
-pub fn loot_cube_spawn(cube: &LootCube) -> Result<RawMessage, BuildError> {
-    let overrides = super::inventory::item_overrides(&cube.data)?;
+pub fn loot_cube_spawn(
+    cube: &LootCube,
+    items: &trove_content::tables::ItemCatalog,
+) -> Result<RawMessage, BuildError> {
+    let overrides = super::inventory::item_overrides(&cube.data, None, items.get(&cube.prefab))?;
     let item_pointer = prefab_payload(&cube.prefab, cube.item.0 as i64, &overrides);
     let own = encode_sections(&[
         Object {
@@ -204,7 +207,7 @@ mod tests {
             look: None,
             ..trove_world::inventory::GearData::default()
         });
-        let spawn = loot_cube_spawn(&cube(gear, false)).unwrap();
+        let spawn = loot_cube_spawn(&cube(gear, false), &Default::default()).unwrap();
         let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
         let view = EntityView::parse_lenient(blob).unwrap();
         let own = view.component(0x00).unwrap();
@@ -219,7 +222,8 @@ mod tests {
     #[test]
     fn a_cube_spawns_whole_with_its_item_and_flies_to_its_collector() {
         // Made-up values: cube 70000, its item 70001, owner 41, three of an ore.
-        let spawn = loot_cube_spawn(&cube(trove_world::ItemData::Plain, true)).unwrap();
+        let cube = cube(trove_world::ItemData::Plain, true);
+        let spawn = loot_cube_spawn(&cube, &Default::default()).unwrap();
         assert_eq!(spawn.type_id, wire::WorldSpawnEntity::TYPE_ID);
         let fields: Vec<u32> = spawn.fields.iter().map(|f| f.num).collect();
         assert_eq!(fields, [0, 1, 3, 4, 5]);

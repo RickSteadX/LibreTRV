@@ -863,8 +863,10 @@ fn seed_lists(event: &Value, side: &str) -> BTreeSet<Vec<&'static str>> {
 /// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name), with
 /// the parameter lists of its handlers and senders; `component` where one component handles the event
 /// (its wire id halved, the registry index) or, for an event the client only sends, where the S7
-/// catalogue shows field 4 (OBSERVED); the owners of the others in the notes. `DetachPart` alone has
-/// the exe's own read where the seed has one string and no handler (`spikes/protomap/export_schema.py`).
+/// catalogue shows field 4 (OBSERVED); the owners of the others in the notes. Three have the exe's
+/// own read (`spikes/protomap/export_schema.py`): `DetachPart` two strings where the seed has one and
+/// no handler, `SetPositionTarget` two vec3f where the seed has one, and `OnDeconstructFailed` an int
+/// and two bools where the seed's handler has none.
 #[test]
 fn net_events() {
     let catalog = catalog();
@@ -883,10 +885,29 @@ fn net_events() {
         let def = set
             .net_event(name)
             .unwrap_or_else(|| panic!("{name} missing"));
-        if name == "DetachPart" {
-            let two = vec![vec![trove_schema::ParamKind::String; 2]];
-            assert_eq!((def.component, &def.params_handled), (Some(217), &two));
-            assert!(def.params_sent == two && def.notes.contains("by hand"));
+        let by_hand = match name {
+            "DetachPart" => Some((217, trove_schema::ParamKind::String)),
+            "SetPositionTarget" => Some((60, trove_schema::ParamKind::Vec3f)),
+            _ => None,
+        };
+        if let Some((component, kind)) = by_hand {
+            let two = vec![vec![kind; 2]];
+            assert_eq!(
+                (def.component, &def.params_handled),
+                (Some(component), &two),
+                "{name}"
+            );
+            assert!(
+                def.params_sent == two && def.notes.contains("by hand"),
+                "{name}"
+            );
+            continue;
+        }
+        if name == "OnDeconstructFailed" {
+            use trove_schema::ParamKind::{Int, UintOrBool};
+            let read = vec![vec![Int, UintOrBool, UintOrBool]];
+            assert_eq!((def.component, &def.params_handled), (Some(266), &read));
+            assert!(def.params_sent.is_empty() && def.notes.contains("by hand"));
             continue;
         }
         let words = |lists: &[Vec<trove_schema::ParamKind>]| -> BTreeSet<Vec<&'static str>> {
@@ -947,7 +968,7 @@ fn net_events() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("handled by one component", 264),
+            ("handled by one component", 262),
             ("handled by several components", 27),
             ("handled, no component", 31),
             ("sent only, component from S7", 10),

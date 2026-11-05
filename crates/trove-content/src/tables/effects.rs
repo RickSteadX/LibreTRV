@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18; each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -107,6 +107,12 @@ pub const PULSE_COMPONENT: u64 = 0x108;
 /// holder's own client, the authority's for a mob (index 287; FACT `FUN_1406f3e80`,
 /// `FUN_1406f3910`; Shadow Titans step HK6).
 pub const PULL_COMPONENT: u64 = 0x23E;
+/// The damage modifier, a listener on its holder's hits (index 261; FACT `FUN_1406f89d0`,
+/// `FUN_1406f88b0`; Shadow Titans step DN1).
+pub const DAMAGE_MODIFIER_COMPONENT: u64 = 0x20A;
+/// The shaped hit: at its start, on the server alone, its finder's targets take its hit once each
+/// (index 383; FACT `FUN_140668e50`, `FUN_140668ac0`; Shadow Titans step DN2).
+pub const SHAPED_HIT_COMPONENT: u64 = 0x2FE;
 /// The spawner that applies its effect to its holder once, at its start (FACT `FUN_140703910`;
 /// the inline `onetimeeffectspawner`, by its layout, INFERRED; Shadow Titans step HK3).
 const ONE_TIME_COMPONENT: u64 = 0x236;
@@ -386,6 +392,10 @@ pub struct Prefab {
     pub effect: Option<Effect>,
     /// That effect's base's [`Refreshes`].
     pub refreshes: Refreshes,
+    /// That effect's base's f9: for how many seconds an add of it refuses the next on its holder
+    /// (FACT CanApply `FUN_1406bffa0` reads the path's cooldown; INFERRED that the add starts it,
+    /// census section 33).
+    pub apply_cooldown: f32,
     /// Every `DamageParameters` it holds ([`DAMAGE_PARAMETERS`], in that list's order), with the
     /// component and field each sits in.
     pub hits: Vec<(u64, u64, DamageParameters)>,
@@ -486,6 +496,11 @@ pub struct Prefab {
     pub timed: Option<super::TimedUse>,
     /// 0x184 s1: its channel, a brain's use.
     pub channel: Option<super::ChannelUse>,
+    /// 0x78 s1: its leap, a brain's use.
+    pub leap: Option<super::LeapUse>,
+    /// A `finder` use's own EntityFinder (f1, its filter and sort beside it), which must find
+    /// someone about the brain (FACT `FUN_140701640`: the class's finder at +0x70).
+    pub gate_finder: Option<Finder>,
     /// 0x1D8 f0: on a pickup item, what it applies to who takes it.
     pub pickup_effects: Vec<String>,
     /// 0x172 f12: the items its lock takes, each key's f0.
@@ -821,6 +836,13 @@ impl Prefab {
             let throws = text(class, 0).eq_ignore_ascii_case("Throw");
             throws.then(|| spawner.unwrap_or_default())
         });
+        let gate_finder = first_of(BRAIN_USE_COMPONENT).and_then(|object| {
+            let class = object.get(0)?.as_object()?;
+            let own = own_fields(class);
+            let finder = own.get(1)?.as_object()?;
+            let finds = text(class, 0).eq_ignore_ascii_case("finder");
+            finds.then(|| Finder::of(finder, &own))
+        });
         let floats = |object: &Object<'_>, number| -> Vec<f32> {
             let items = object.items(number).unwrap_or_default();
             items.iter().filter_map(Value::as_f32).collect()
@@ -847,6 +869,9 @@ impl Prefab {
             effect,
             refreshes: (effect_kind.and_then(first_of).as_ref())
                 .map_or_else(Refreshes::default, Refreshes::read),
+            apply_cooldown: (effect_kind.and_then(first_of).as_ref())
+                .and_then(|base| float(base, 9))
+                .unwrap_or(0.0),
             hits: hits_of(&entity),
             converter: doc(super::BLOCK_CONVERTER)
                 .as_ref()
@@ -941,6 +966,9 @@ impl Prefab {
             timed: doc(super::TIMED_USE).map(|doc| super::TimedUse::read(&doc.sections, &held)),
             channel: doc(super::CHANNEL_USE)
                 .and_then(|doc| Some(super::ChannelUse::read(doc.sections.get(1)?))),
+            leap: doc(super::DASH_COMPONENT)
+                .and_then(|doc| Some(super::LeapUse::read(doc.sections.get(1)?))),
+            gate_finder,
             pickup_effects: first_of(PICKUP_COMPONENT)
                 .map(|object| paths(&object, 0))
                 .unwrap_or_default(),
@@ -968,17 +996,22 @@ impl Prefab {
     }
 
     /// The states a brain's use of it plays: its 0x6C's, its 0x164's, its 0x10E's, its 0x184's,
-    /// its 0xBA's.
+    /// its 0xBA's, its 0x78's.
     pub fn use_states(&self) -> impl Iterator<Item = &str> {
         let swing = self.swing.iter().map(|swing| swing.state.as_str());
         let cast = self.self_cast.iter().map(|cast| cast.state.as_str());
         let channel = self.channel.iter().map(|channel| channel.state.as_str());
         let shot = self.shooter.iter().map(|shooter| shooter.state.as_str());
+        let leap = self
+            .leap
+            .iter()
+            .flat_map(|leap| leap.states.iter().map(String::as_str));
         swing
             .chain(self.timed.iter().flat_map(super::TimedUse::states))
             .chain(cast)
             .chain(channel)
             .chain(shot)
+            .chain(leap)
     }
 
     /// Whether it is an effect written inline in another prefab ([`Prefabs::get`]), which no file
@@ -1312,10 +1345,13 @@ impl Effect {
                 field_7: paths(section(1), 7),
                 held: !boolean(section(1), 2, true),
                 ends_children: boolean(section(1), 3, false),
+                delay: float(section(1), 10).map_or(0.0, f64::from),
                 icon: text(section(0), 16),
             }),
             INTERCEPT_COMPONENT => EffectDetail::Intercept(Intercept::read(section(1))),
-            SPAWN_PREFABS_COMPONENT => EffectDetail::Spawn(SpawnPrefabs::read(section(1))),
+            SPAWN_PREFABS_COMPONENT => {
+                EffectDetail::Spawn(SpawnPrefabs::read(section(1), section(2)))
+            }
             BARE_EFFECT_COMPONENT => EffectDetail::Bare,
             PERIODIC_COMPONENT => EffectDetail::Periodic(Periodic {
                 applies: Applies::read(section(1)),
@@ -1329,7 +1365,7 @@ impl Effect {
                 period: double(section(2), 1).unwrap_or(1.0),
                 shape: section(2).get(2).and_then(Value::as_object).and_then(shape),
                 bone: text(section(2), 0),
-                aside: floats(section(2), 7, [0.0; 3]) != [0.0; 3],
+                offset: floats(section(2), 7, [0.0; 3]),
                 at_holder: boolean(section(2), 3, false),
                 delay: double(section(2), 6).unwrap_or(0.0),
             }),
@@ -1383,6 +1419,17 @@ impl Effect {
             ),
             super::BLOCK_CONVERTER => super::converter::transformer(doc)
                 .map_or(EffectDetail::Other, EffectDetail::Convert),
+            DAMAGE_MODIFIER_COMPONENT => {
+                EffectDetail::DamageModifier(DamageModifier::read(section(1)))
+            }
+            SHAPED_HIT_COMPONENT => {
+                let s1 = section(1);
+                let part = |field| s1.get(field).and_then(Value::as_object).unwrap_or(&empty);
+                EffectDetail::ShapedHit(Box::new(ShapedHit {
+                    hit: DamageParameters::read(part(0)),
+                    finder: Finder::of(part(1), s1),
+                }))
+            }
             _ => EffectDetail::Other,
         };
         Self {
@@ -1444,6 +1491,10 @@ impl Effect {
                 out.push(&heal.on_target);
                 out.push(&heal.on_healer);
             }
+            EffectDetail::ShapedHit(shaped) => {
+                out.push(&shaped.hit.on_hit);
+                out.push(&shaped.hit.second_effect);
+            }
             EffectDetail::Keys(keys) => out.extend(keys.iter().map(|key| key.effect.as_str())),
             EffectDetail::Drop(drop) => out.push(&drop.item),
             EffectDetail::Random(random) => {
@@ -1466,6 +1517,7 @@ impl Effect {
             | EffectDetail::SlotSwap { .. }
             | EffectDetail::EquipmentAbility(_)
             | EffectDetail::Convert(_)
+            | EffectDetail::DamageModifier(_)
             | EffectDetail::Other => {}
         }
     }
@@ -1609,6 +1661,10 @@ pub enum EffectDetail {
     EquipmentAbility(EquipmentAbility),
     /// 0x1F4 in its `TransformerPrefab` mode.
     Convert(super::BlockTransformer),
+    /// 0x20A.
+    DamageModifier(DamageModifier),
+    /// 0x2FE (boxed: a hit and a finder).
+    ShapedHit(Box<ShapedHit>),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
 }
@@ -1831,6 +1887,64 @@ impl Shield {
     }
 }
 
+/// The damage modifier 0x20A (s1; FACT `FUN_1406f89d0`, `FUN_1406f88b0`, `FUN_140932060`), each
+/// field at the schema's default when left out. Before a hit on its holder lands, one of a type it
+/// lists, unless the hit's `DamageParameters` f24 is set, deals `damage` of itself and pushes
+/// `push` of itself, its push's damage threshold (f27) 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DamageModifier {
+    /// Field 2 (default 1).
+    pub damage: f32,
+    /// Field 3 (default 1).
+    pub push: f32,
+    /// Field 4 (default 1): the push's floor's factor.
+    pub push_floor: f32,
+    /// Field 5 (default −1): above 0, it takes hits until they reach this share of its holder's
+    /// most health, then goes.
+    pub capacity: f32,
+    /// Field 11 (default 1): the hit's energy damage's factor.
+    pub energy: f32,
+    /// Field 8's particles or field 9's sound: each hit it cuts sends `OnDamageModified` to every
+    /// client, which plays them.
+    pub shows: bool,
+    /// Field 10 f0: the damage types it takes; empty, every one.
+    pub types: Vec<i64>,
+}
+
+impl DamageModifier {
+    fn read(object: &Object<'_>) -> Self {
+        let vfx = object.get(8).and_then(Value::as_object);
+        // f8.f0 the particle; f8.f1 its bone, which plays nothing alone.
+        let particles = vfx.is_some_and(|vfx| !text(vfx, 0).is_empty());
+        let types = object.get(10).and_then(Value::as_object);
+        Self {
+            damage: float(object, 2).unwrap_or(1.0),
+            push: float(object, 3).unwrap_or(1.0),
+            push_floor: float(object, 4).unwrap_or(1.0),
+            capacity: float(object, 5).unwrap_or(-1.0),
+            energy: float(object, 11).unwrap_or(1.0),
+            shows: particles || !text(object, 9).is_empty(),
+            types: types.map(|types| wholes(types, 0)).unwrap_or_default(),
+        }
+    }
+
+    /// Whether it acts on a hit of `damage_type`.
+    #[must_use]
+    pub fn takes(&self, damage_type: i64) -> bool {
+        self.types.is_empty() || self.types.contains(&damage_type)
+    }
+}
+
+/// The shaped hit 0x2FE (s1; FACT `FUN_140668e50`): f0 its hit, f1 its finder, f2 its block
+/// part, which wears the cells of its shape by f0's f31 (`FUN_1406688c0`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapedHit {
+    /// Field 0.
+    pub hit: DamageParameters,
+    /// Field 1.
+    pub finder: Finder,
+}
+
 /// The stun of 0x1E4 (s1). Whatever its fields, it blocks the holder's new begins (FACT
 /// `FUN_14079dda0`, the combat input's `+0xF4`; the note's section 4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1868,6 +1982,8 @@ pub struct ApplyEffects {
     pub held: bool,
     /// Field 3: its end removes its children, the effects it applied.
     pub ends_children: bool,
+    /// Field 10: how many seconds after its add it applies its list (FACT `FUN_140792c10`).
+    pub delay: f64,
     /// Its base's HUD icon, s0 f16: a held one with an icon is told (INFERRED: Empowered Growth's
     /// is, the gatling's full spawner without one is not).
     pub icon: String,
@@ -2059,8 +2175,8 @@ pub struct Pulse {
     pub shape: Option<MeleeShape>,
     /// Field 0: the bone that shape sits at, posed as its holder plays ([`Pulse::sits_aside`]).
     pub bone: String,
-    /// An offset in f7, where that shape would sit, which the engine does not run.
-    pub aside: bool,
+    /// Field 7: where that shape sits from the bone, in world axes (FACT `FUN_1405fc160`).
+    pub offset: [f32; 3],
     /// Field 3: it applies to its holder instead, once, when it found any.
     pub at_holder: bool,
     /// Field 6 (default 0): seconds to its first fire; at its start when 0 or less.
@@ -2068,11 +2184,11 @@ pub struct Pulse {
 }
 
 impl Pulse {
-    /// Whether its shape sits at a bone or an offset, which the engine runs in a mob's timed use
-    /// alone, at a bone.
+    /// Whether its shape sits at a bone or an offset, which the engine runs on a mob alone, posed
+    /// (Shadow Titans steps S2b and DN3).
     #[must_use]
     pub fn sits_aside(&self) -> bool {
-        self.aside || !self.bone.is_empty()
+        self.offset != [0.0; 3] || !self.bone.is_empty()
     }
 }
 
@@ -2141,6 +2257,8 @@ pub struct SpawnPrefabs {
     pub random: Option<RandomVelocity>,
     /// A `Ring` place's numbers, f15.f1; `None` for another place.
     pub ring: Option<Ring>,
+    /// An `Arc` place's numbers, f15.f1; `None` for another place.
+    pub arc: Option<ArcPlace>,
     /// A `Basic` place's numbers, f15.f1.f1: where its spawns stand from the holder, unturned, the
     /// big pot's 8 up (FACT `FUN_14086bfc0`).
     pub offset: [f32; 3],
@@ -2155,6 +2273,8 @@ pub struct SpawnPrefabs {
     pub launch: Option<BoneLaunch>,
     /// A `ThrowTarget` place's numbers; `None` for another place.
     pub throw: Option<Box<ThrowTarget>>,
+    /// A `Target` place's numbers; `None` for another place.
+    pub target: Option<Box<TargetPlace>>,
     /// Field 8: how many seconds its spawns stand until they are removed, `None` for a negative
     /// one, never (FACT, the editor text of `FUN_1407954b0`).
     pub lasts: Option<f64>,
@@ -2174,15 +2294,22 @@ pub struct SpawnPrefabs {
 }
 
 impl SpawnPrefabs {
-    fn read(object: &Object<'_>) -> Self {
+    /// The 0x11A of section 1 `object`, its f16 to f20 there or, as the `Target` spawners keep
+    /// them, in section 2 `tail` (FACT, the install).
+    fn read(object: &Object<'_>, tail: &Object<'_>) -> Self {
+        let tail = Some(object)
+            .filter(|s1| s1.get(16).is_some())
+            .unwrap_or(tail);
         let place = object.get(15).and_then(Value::as_object);
         let class = place.map(|place| text(place, 0)).unwrap_or_default();
         let numbers = place.and_then(|place| place.get(1)?.as_object());
         let random = numbers.filter(|_| class.eq_ignore_ascii_case(RANDOM_VELOCITY));
         let ring = numbers.filter(|_| class.eq_ignore_ascii_case(RING));
+        let arc = numbers.filter(|_| class.eq_ignore_ascii_case(ARC));
         let basic = numbers.filter(|_| class.eq_ignore_ascii_case(BASIC));
         let bone = numbers.filter(|_| class.eq_ignore_ascii_case(BONE));
         let throw = numbers.filter(|_| class.eq_ignore_ascii_case(THROW_TARGET));
+        let target = place.filter(|_| class.eq_ignore_ascii_case(TARGET));
         let thrown_from = throw.map(|numbers| match text(numbers, 7) {
             from if from.is_empty() => super::THROW_BONE.to_owned(),
             from => from,
@@ -2204,24 +2331,26 @@ impl SpawnPrefabs {
             place: class,
             random: random.map(RandomVelocity::read),
             ring: ring.map(Ring::read),
+            arc: arc.map(ArcPlace::read),
             offset: basic.map_or([0.0; 3], |numbers| floats(numbers, 1, [0.0; 3])),
             bone: bone.map(|numbers| text(numbers, 0)).or(thrown_from),
             turned,
             launch,
             throw: throw.map(|numbers| Box::new(ThrowTarget::read(numbers))),
+            target: target.map(|place| Box::new(TargetPlace::read(place))),
             lasts: double(object, 8).filter(|secs| *secs >= 0.0),
             invincible: float(object, 11).map_or(0.0, f64::from),
-            prefabs: paths(object, 16),
-            stats: wholes(object, 17),
+            prefabs: paths(tail, 16),
+            stats: wholes(tail, 17),
             field_14: paths(object, 14),
-            tags: strings(object, 18),
+            tags: strings(tail, 18),
             flags: [
                 boolean(object, 3, true),
                 boolean(object, 9, true),
                 boolean(object, 12, true),
                 boolean(object, 13, false),
-                boolean(object, 19, false),
-                boolean(object, 20, false),
+                boolean(tail, 19, false),
+                boolean(tail, 20, false),
             ],
         }
     }
@@ -2335,6 +2464,38 @@ impl RandomVelocity {
     }
 }
 
+/// The 0x11A place at what its finder finds (FACT, the class `target`, `FUN_14086bb60`; the
+/// Dreadnought's World Ender reticle and bomb).
+pub const TARGET: &str = "Target";
+
+/// A `Target` place's numbers (FACT, its visitor `FUN_14086eb40`, its generator `FUN_14086ca40`):
+/// entry i stands at what its finder found i-th about its holder plus its offset, unturned, at
+/// rest, heading 0. Its f1 and f2 lie beside its f1 in the place's object (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetPlace {
+    /// f0.
+    pub finder: Finder,
+    /// f1: whether it scatters its entries, its f1.f0 below its f1.f1 (`FUN_14086d420`).
+    pub scatters: bool,
+    /// f2, in world axes.
+    pub offset: [f32; 3],
+}
+
+impl TargetPlace {
+    fn read(place: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let numbers = place.get(1).and_then(Value::as_object).unwrap_or(&empty);
+        let finder = numbers.get(0).and_then(Value::as_object).unwrap_or(&empty);
+        let scatter = second(place, 1).and_then(Value::as_object);
+        let range = |k| scatter.and_then(|scatter| float(scatter, k)).unwrap_or(0.0);
+        Self {
+            finder: Finder::of(finder, numbers),
+            scatters: range(0) < range(1),
+            offset: floats(place, 2, [0.0; 3]),
+        }
+    }
+}
+
 /// The 0x11A place that sets its spawns round its holder (FACT, the install: the cyclone's).
 pub const RING: &str = "Ring";
 
@@ -2358,6 +2519,41 @@ impl Ring {
             radius: float(numbers, 0).unwrap_or(0.0),
             velocity: floats(numbers, 1, [0.0; 3]),
             offset: floats(numbers, 2, [0.0; 3]),
+        }
+    }
+}
+
+/// The 0x11A place that fans its spawns before its holder (FACT, the class `arc`,
+/// `FUN_14086b9f0`; the Dreadnought's fire patches, the gem novas, the shadow hunter's seekers).
+pub const ARC: &str = "Arc";
+
+/// The numbers of a 0x11A's `Arc` place, f15.f1 (FACT, its visitor `FUN_14086e780` and its
+/// generator `FUN_14086bbc0`): entry i of n stands [`ArcPlace::offset`], unturned, and
+/// [`ArcPlace::radius`] at heading X from its holder, X its holder's heading plus
+/// [`ArcPlace::start`] plus i × [`ArcPlace::span`] ÷ max(n − 1, 1) degrees, faces X and leaves at
+/// [`ArcPlace::launch`] turned by X.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArcPlace {
+    /// f0 (default 1).
+    pub radius: f32,
+    /// f1.
+    pub launch: [f32; 3],
+    /// f2.
+    pub offset: [f32; 3],
+    /// f3 (default 180), in degrees.
+    pub span: f32,
+    /// f4, in degrees.
+    pub start: f32,
+}
+
+impl ArcPlace {
+    fn read(numbers: &Object<'_>) -> Self {
+        Self {
+            radius: float(numbers, 0).unwrap_or(1.0),
+            launch: floats(numbers, 1, [0.0; 3]),
+            offset: floats(numbers, 2, [0.0; 3]),
+            span: float(numbers, 3).unwrap_or(180.0),
+            start: float(numbers, 4).unwrap_or(0.0),
         }
     }
 }
@@ -2728,10 +2924,21 @@ impl Spawner {
 pub struct Finder {
     /// f0 (default 1): how many it keeps; negative for all (plan step 6).
     pub count: i64,
-    /// f1's class: where candidates come from (`Chunk`).
+    /// f1's class: where candidates come from (`Chunk`, `Physics`).
     pub source: String,
     /// f1's object's f0: the shape about the caster.
     pub shape: Option<MeleeShape>,
+    /// f1's object's f1: the caster's bone the shape stands at; `None` at its feet (FACT, the
+    /// source base's slots 11 to 13, `FUN_1406c6fb0` to `FUN_1406c70e0`).
+    pub bone: Option<String>,
+    /// f1's object's f2: the shape's offset, in the bone's frame.
+    pub offset: [f32; 3],
+    /// A `Chunk` source's f0, beside its base in f1's object (module docs): the world entity types
+    /// it takes (FACT `FUN_1406c80e0`; [`CANDIDATE_TYPES`], [`SERVER_ENTITY`]).
+    pub types: Vec<i64>,
+    /// A plain `HasTag` filter's f1.f0, the tag a candidate's 0xD4 must hold, and whether its f1 or
+    /// f2, a test of the candidate's owner, is set (FACT `FUN_1406c5b10`).
+    pub tag: Option<(String, bool)>,
     /// f2's class (`Hostile`, `Friendly`, `SetAll`, ...).
     pub filter: String,
     /// The classes a set filter (`SetAll`) holds, in order (`Hostile`, `Hurtable`); empty for a
@@ -2749,7 +2956,11 @@ impl Finder {
     pub(super) fn read(section: &Object<'_>) -> Self {
         let empty = Object::default();
         let finder = section.get(6).and_then(Value::as_object).unwrap_or(&empty);
-        // The filter and the sort, in the finder or (module docs) in the section above it.
+        Self::of(finder, section)
+    }
+
+    /// The `EntityFinder` `finder`, its filter and its sort there or (module docs) in `section`.
+    pub(super) fn of(finder: &Object<'_>, section: &Object<'_>) -> Self {
         let held = |field| {
             finder
                 .get(field)
@@ -2757,13 +2968,30 @@ impl Finder {
                 .and_then(Value::as_object)
         };
         let source = finder.get(1).and_then(Value::as_object);
+        let base = source.and_then(|source| source.get(1)?.as_object());
         let filter = held(2);
         Self {
             count: whole(finder, 0).unwrap_or(1),
             source: source.map(|source| text(source, 0)).unwrap_or_default(),
-            shape: source
-                .and_then(|source| source.get(1)?.as_object()?.get(0)?.as_object())
+            shape: base
+                .and_then(|base| base.get(0)?.as_object())
                 .and_then(shape),
+            bone: base
+                .map(|base| text(base, 1))
+                .filter(|bone| !bone.is_empty()),
+            offset: base.map_or([0.0; 3], |base| floats(base, 2, [0.0; 3])),
+            types: source
+                .and_then(|source| second(source, 0)?.as_items())
+                .map(|types| types.iter().filter_map(whole_value).collect())
+                .unwrap_or_default(),
+            tag: (filter.filter(|filter| text(filter, 0) == HAS_TAG))
+                .and_then(|filter| filter.get(1)?.as_object())
+                .map(|tag| {
+                    (
+                        text(tag, 0),
+                        boolean(tag, 1, false) || boolean(tag, 2, false),
+                    )
+                }),
             filter: filter.map(|filter| text(filter, 0)).unwrap_or_default(),
             filter_set: filter
                 .and_then(|filter| filter.get(1)?.as_object())
@@ -2780,6 +3008,20 @@ impl Finder {
         }
     }
 
+    /// The class of it the engine does not run whole (ours; Shadow Titans step DN4): a `Chunk`
+    /// taking a type but [`CANDIDATE_TYPES`] and [`SERVER_ENTITY`], or a `HasTag` in a set or with
+    /// an owner test. A `Chunk`'s f1 is not read: with type 0 it takes every world entity (FACT
+    /// `FUN_1406c80e0`, its +0x1E0 list), and none of the 11 install finders that set it names a
+    /// stationary target's tag, so troved's candidates stand in for them (ours).
+    #[must_use]
+    pub fn unrun(&self) -> Option<&'static str> {
+        let known = |kind: &i64| CANDIDATE_TYPES.contains(kind) || *kind == SERVER_ENTITY;
+        let chunk = self.source == "Chunk" && !self.types.iter().all(known);
+        let in_set = self.filter_set.iter().any(|class| class == HAS_TAG);
+        let owner = self.tag.as_ref().is_some_and(|(_, owner)| *owner);
+        (chunk.then_some("Chunk")).or((in_set || owner).then_some(HAS_TAG))
+    }
+
     /// Its filter's classes: the set's members, or the plain filter alone.
     pub fn filters(&self) -> impl Iterator<Item = &str> {
         let plain = self
@@ -2791,6 +3033,24 @@ impl Finder {
             .into_iter()
             .chain(self.filter_set.iter().map(String::as_str))
     }
+}
+
+/// The world entity types a `Chunk` takes of today's candidates (FACT, `KWorldEntityType`, table
+/// `0x141354060`): players (0) and creatures (44), troved's candidates alike (ours).
+pub const CANDIDATE_TYPES: [i64; 2] = [0, 44];
+
+/// The world entity type `ServerEntity` (FACT, the same table), a stationary target's: the client
+/// has no class of it, so none is ever told.
+pub const SERVER_ENTITY: i64 = 40;
+
+/// The filter class of the candidates whose tags hold its tag (FACT `FUN_1406c5b10`).
+pub const HAS_TAG: &str = "HasTag";
+
+/// The second field numbered `number`: a polymorphic object's own field beside its held object's
+/// of the same number (module docs).
+fn second<'o, 'a>(object: &'o Object<'a>, number: u64) -> Option<&'o Value<'a>> {
+    let mut same = object.fields.iter().filter(|field| field.number == number);
+    same.nth(1).map(|field| &field.value)
 }
 
 /// The blueprint model 0x4A.
@@ -3653,6 +3913,10 @@ pub(super) mod tests {
                 count: 3,
                 source: "Chunk".into(),
                 shape: Some(MeleeShape::Sphere { radius: 4.5 }),
+                bone: None,
+                offset: [0.0; 3],
+                types: vec![0, 3],
+                tag: None,
                 filter: "SetAll".into(),
                 filter_set: vec!["Hostile".into(), "Zqable".into()],
                 sort: "Random".into(),
