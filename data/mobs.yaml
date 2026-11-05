@@ -109,3 +109,6 @@ roster:
   - {name: shadow_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinfae_shadow, attack_state: shootattack}  # FACT: shooterBasic's state 2 (FUN_14074f1a0); OBSERVED for shooters
   - {name: winter_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinfae_winter, attack_state: shootattack}  # FACT: shooterBasic's state 2 (FUN_14074f1a0); OBSERVED for shooters
   - {name: hydrasnek, prefab: npc/shadowtitan/hydra_snake}
+  # The Daughter of the Moon's, born of a ranked impact (0x146 f1 1) as mobs: WIKI names, FACT prefabs.
+  - {name: moon_pistol, prefab: npc/shadowtitan/luna_pistol}
+  - {name: moon_disk, prefab: abilities/npc/shadowtitan/luna_hands_fling_sawblade}

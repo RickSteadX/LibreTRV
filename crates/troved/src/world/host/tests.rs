@@ -8511,6 +8511,7 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
             shape,
             offset: [0.0; 3],
             max_targets: 100,
+            removes: true,
         };
         let blast = Prefab {
             path: prefab_key(BLAST),

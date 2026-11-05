@@ -34,6 +34,7 @@
 use trove_codec::RawMessage;
 use trove_content::tables::{AREA_CAP_COMPONENT, EQUIPMENT_ABILITY_COMPONENT};
 use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
+use trove_world::GrownHit;
 use trove_world::stats::STAT_COUNT;
 
 use super::entities::{entity_update, object_spawn, yaw_quaternion};
@@ -278,9 +279,12 @@ pub struct EffectAdd<'a> {
 }
 
 /// A copy of an effect refreshed in place: op 2, patching the effect component (OBSERVED: f1 and
-/// f5 in f1's map, f5 alone in f0's; note section 3.6). [`effect_refresh_rpc`] goes with it.
+/// f5 in f1's map, f5 alone in f0's; note section 3.6), and a damage over time's s1 hits its
+/// refresh grew, each read into the client's (FACT, Shadow Titans LU3 exe reads row 7; INFERRED
+/// that an object in a delta is read in place, as an element is, encoding.md section 3.1).
+/// [`effect_refresh_rpc`] goes with it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EffectRefresh {
+pub struct EffectRefresh<'a> {
     /// The effect's id, the key.
     pub id: u64,
     /// The wire id of its effect component.
@@ -289,6 +293,8 @@ pub struct EffectRefresh {
     pub source: Option<u64>,
     /// The world clock of the refresh, f5.
     pub start: f64,
+    /// The hits it grew.
+    pub grown: &'a [GrownHit],
 }
 
 /// A change of one effect in one map.
@@ -297,7 +303,7 @@ pub enum EffectChange<'a> {
     /// Op 1: the effect added.
     Added(EffectAdd<'a>),
     /// Op 2: the effect refreshed.
-    Refreshed(EffectRefresh),
+    Refreshed(EffectRefresh<'a>),
     /// Op 3: the effect of this id removed.
     Removed(u64),
 }
@@ -367,12 +373,18 @@ fn effect_entry(add: &EffectAdd<'_>) -> Result<Val, BuildError> {
 }
 
 /// An effect map's entry of a refresh: {f0 a patch of the effect it holds}.
-fn refresh_entry(refresh: &EffectRefresh) -> Result<Val, BuildError> {
+fn refresh_entry(refresh: &EffectRefresh<'_>) -> Result<Val, BuildError> {
     let mut effect = Body::new(refresh.component)?;
     if let Some(source) = refresh.source {
         effect.set_in(0, 1, Val::I64(signed(source)))?;
     }
     effect.set_in(0, 5, Val::F64(refresh.start))?;
+    for grown in refresh.grown {
+        let factor = grown.factor.map(|factor| (12, Val::F32(factor)));
+        let flat = grown.flat.map(|flat| (32, Val::I64(flat)));
+        let hit = (factor.into_iter().chain(flat)).fold(Obj::new(), |hit, (k, v)| hit.with(k, v));
+        effect.set_in(1, grown.hit, Val::Obj(hit))?;
+    }
     Ok(Val::Obj(Obj::new().with(
         0,
         Val::Patch {

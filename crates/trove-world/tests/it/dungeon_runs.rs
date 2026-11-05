@@ -548,9 +548,11 @@ fn a_dungeons_mobs_swing_as_the_roster_has_them_whatever_their_kinds_zone_plan()
         hold: 0.0,
         stays: false,
         returns: false,
+        still: false,
         throws: None,
         shoots: None,
         phases: None,
+        wander: None,
     });
     for biome in Biome::ALL {
         let kind = data.biome(biome).dungeon_mob;
@@ -993,6 +995,7 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
         shape,
         offset: [0.0; 3],
         max_targets: 100,
+        removes: true,
     };
     let blast = Prefab {
         path: BLAST.into(),

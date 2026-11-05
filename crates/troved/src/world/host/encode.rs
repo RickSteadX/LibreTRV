@@ -374,7 +374,7 @@ impl WorldHost {
     /// | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick, at most its speed | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets); ours the cap |
     /// | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
     /// | `MobPushed` | `SetVelocity` alone ([`protocol::set_velocity`]): a crowd's push that changed while the mob moves on | world, lossy: a newer one replaces it while it waits, and the mob's `MobPosition` tells its velocity again within a transform period | the form OBSERVED (as `MobVelocity`); lossy ours (Shadow Titans step PG6) |
-    /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics INFERRED |
+    /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor or a leashed Titan's 0x56 f12, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics and at a Titan's leash INFERRED |
     /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's; a walker's use's too | world, reliable | OBSERVED (each of the firefly's shots in S1; 69 chickens' uses, the new capture) |
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
     /// | `MobState` | the AI state's update ([`protocol::mob_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
@@ -427,7 +427,7 @@ impl WorldHost {
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
     /// | `CooldownChanged` | 0x112 op 2 with f5, f6 at a wrap or a spend, to the owner | world, reliable | OBSERVED (the owner's sync; Boomeranger design section 2.5) |
     /// | `CooldownStarted`, `CooldownCompleted` | 0x112 op 1 with the whole entry ([`protocol::cooldowns_update`]); `CooldownComplete (path, vfx, sound)` then op 3, in one frame; to the owner, the count what its client was told ([`Told`]) | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.5); op 3 with the completion, ours |
-    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told; a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
+    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told; a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client, and a damage over time's grown s1 hits (Shadow Titans LU3) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
     /// | `EffectStatsChanged`, `MobSheetChanged` | `WORLD_ENTITY_UPDATE` with the 0x0E delta: a player's with the effect's entries in the effect form, its source in f4 ([`protocol::stats_update_sourced`]); a mob's sheet's ([`protocol::modifiers_update`]), the event's count | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6) |
     /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), in an update of its own, where the official server put it in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1); its own update ours |
     /// | `Healed` | `SetHealthLocal` on the target; for the healer's own client `QueueCombatText` of kind 5 after it, in one frame | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 72 of 72 heals of plants; S1's heals of players) |
@@ -1641,6 +1641,7 @@ impl WorldHost {
                 component,
                 source,
                 start,
+                grown,
                 ..
             } => {
                 let Some(size) = told_size else {
@@ -1651,6 +1652,7 @@ impl WorldHost {
                     component: *component,
                     source: source.map(|source| source as u64),
                     start: at(*start),
+                    grown,
                 };
                 let Some(patch) = effects(
                     *holder,

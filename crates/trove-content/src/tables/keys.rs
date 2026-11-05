@@ -55,6 +55,10 @@ pub const LEAP_EVENTS: [&str; 2] = ["leap", "hit"];
 /// `FUN_1407426d0`, event 3; [`super::SelfCast::field_11`]).
 pub const INTERRUPTIBLE: &str = "interruptible";
 
+/// The events of a brain's throw's state at which it throws and, once it has, its use ends (FACT
+/// `FUN_1407aa970`, `LAB_1407aa750`: events 8 and 3; [`super::BrainThrow`]).
+pub const THROW_EVENTS: [&str; 2] = ["throw", INTERRUPTIBLE];
+
 /// How many animations one state's chain holds at most (ours; the install's longest holds two).
 const MAX_CLIPS: usize = 8;
 
@@ -217,10 +221,10 @@ impl CreatureKeys {
     /// for ([`GRAPH_MODE`]), and for the `creatures`, its own, each state their brains' uses play
     /// ([`Prefab::use_states`]) and [`MOVE_STATE`], what the state plays when an animation of it
     /// holds one of the keys (for its own, or its turning, pace, [`CHANNEL`], [`INTERRUPTIBLE`],
-    /// [`LEAP_EVENTS`] or a bone it follows: where its chain's `Bone` spawns, pulses and shaped
-    /// hits stand, and its brain uses' shapes, [`super::BrainShape`]), and the rest pose of its own's
-    /// followed bones and its body's ([`super::BodyPart`]). A set or an animation that cannot be
-    /// read leaves its creature's state out.
+    /// [`LEAP_EVENTS`], [`THROW_EVENTS`] or a bone it follows: where its chain's `Bone` spawns,
+    /// pulses and shaped hits stand, and its brain uses' shapes, [`super::BrainShape`]), and the
+    /// rest pose of its own's followed bones and its body's ([`super::BodyPart`]). A set or an
+    /// animation that cannot be read leaves its creature's state out.
     #[must_use]
     pub fn load(install: &Install, prefabs: &Prefabs, creatures: &[&str]) -> Self {
         let states: BTreeSet<&str> = prefabs
@@ -264,6 +268,9 @@ impl CreatureKeys {
             let leaps: BTreeSet<&str> = (used.iter().filter_map(|used| used.leap.as_ref()))
                 .flat_map(|leap| [leap.states[0].as_str(), leap.states[2].as_str()])
                 .collect();
+            let throws: BTreeSet<&str> = (used.iter())
+                .filter_map(|used| Some(used.thrower.as_ref()?.state.as_str()))
+                .collect();
             // Its own's skeleton, the bones it follows and their rest pose.
             let skeleton = (creature.rig.as_ref().filter(|_| own))
                 .and_then(|(skeleton, _)| install.read(&format!("models/{skeleton}")).ok())
@@ -290,6 +297,7 @@ impl CreatureKeys {
                     (true, _) => &CHANNEL,
                     (false, true) => &[INTERRUPTIBLE],
                     (false, false) if leaps.contains(state) => &LEAP_EVENTS,
+                    (false, false) if throws.contains(state) => &THROW_EVENTS,
                     (false, false) => &[],
                 };
                 let keys = (creature.text_keys.as_slice(), control);
@@ -317,8 +325,9 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
 
 /// The bones of `skeleton` that `creature`, a creature of its own, follows, by name, with their
 /// index: where the `Bone` and `ThrowTarget` spawns, the pulses and the shaped hits of its chain
-/// stand, its brain uses' shapes ([`super::BrainShape`]) and `Throw` gates' throw bone, and its
-/// body's shapes ([`super::BodyPart`]).
+/// (to the creatures it bears, [`Prefabs::reach_mob`]) stand, its brain uses' shapes
+/// ([`super::BrainShape`]), `Throw` gates' and throws' throw bone, and its body's shapes
+/// ([`super::BodyPart`]).
 fn followed<'a>(
     creature: &'a Prefab,
     prefabs: &'a Prefabs,
@@ -337,8 +346,10 @@ fn followed<'a>(
         }
     };
     let gate = |prefab: &'a Prefab| prefab.brain_shape.as_ref()?.bone.as_deref();
-    let throws = |prefab: &'a Prefab| prefab.throws.as_ref().map(|_| super::THROW_BONE);
-    let reach = prefabs.reach([creature.path.as_str()]).prefabs;
+    let throws = |prefab: &'a Prefab| {
+        (prefab.throws.is_some() || prefab.thrower.is_some()).then_some(super::THROW_BONE)
+    };
+    let reach = prefabs.reach_mob([creature.path.as_str()]).prefabs;
     let body = (creature.rigid_body.iter()).flat_map(|rigid| &rigid.parts);
     (reach.into_iter())
         .flat_map(|prefab| [bone_of(prefab), gate(prefab), throws(prefab)])

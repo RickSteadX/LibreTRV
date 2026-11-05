@@ -13,7 +13,8 @@
 //! picks when it first meets that cell, and every `repeat` on the grid of its first meeting of any
 //! while it meets one, unless it holds that effect, or at such a repeat its last copy lasted to it
 //! (FACT `FUN_140554ae0`; ours the hold test, as lava's copies were OBSERVED one at a time, 3 s
-//! apart); one whose chain the engine cannot run whole is not. No
+//! apart), its damage over time running its own rules (`crate::effects`); one whose chain the
+//! engine cannot run whole is not. No
 //! bounce is sent: the player's own client works it out (INFERRED, the exe's code path). A vanish
 //! row's cell of the ground goes to air `after` its first touch, from any side, keeping its value
 //! (OBSERVED; FACT that the client runs nothing for it); each cell on its own (ours, U2), and one a
@@ -260,13 +261,16 @@ impl Instance {
             let applied = self
                 .sim
                 .apply((entity, NO_CASTER, None), &key, Via::Applier, now);
+            let mut own = Vec::new();
             if let Some(&Outcome::Added(id)) = applied.outcome() {
+                self.sim.run_own_rules(id, &mut own);
                 let end = self.sim.effects.get(id).and_then(|added| added.end);
                 if let (Some(end), Some(player)) = (end, self.sim.players.get_mut(&session)) {
                     player.touching.ends.insert(effect, end);
                 }
             }
             events.extend(applied.events);
+            events.extend(own);
             events.extend(self.run_spawns(applied.spawns, now));
         }
         events

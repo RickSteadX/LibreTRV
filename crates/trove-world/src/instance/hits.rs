@@ -684,7 +684,8 @@ impl Sim {
     }
 
     /// A landing of `amount` of `struck` on its mob, every player present told: it loses health
-    /// and chases the dealer, or dies ([`Sim::mob_dies`]). Whether the hit ends there.
+    /// and chases the dealer, or dies ([`Sim::mob_dies`]), its summons with it where they leave
+    /// ([`Sim::summons_leave`]). Whether the hit ends there.
     fn mob_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
         // A minion's hit, or its effect's, names its owner and provokes nobody (ours: the official
@@ -701,6 +702,9 @@ impl Sim {
             return true;
         };
         let (before, max) = (vitals.now(), vitals.max);
+        // Its clamp, but on a hit of flag 2 (FACT `FUN_1408c1350`; Shadow Titans step LU1).
+        let clamp = mind.clamp.filter(|_| struck.hit.damage.flags & 2 == 0);
+        let amount = clamp.map_or(amount, |clamp| clamp.taken(amount, max));
         let (health_after, died, provoked) = match vitals.lower(amount, MOB_LEAST) {
             Some(left) => (
                 left,
@@ -741,6 +745,9 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()));
         out.events.extend(told);
+        if died {
+            out.events.extend(self.summons_leave(target, now));
+        }
         // Its 0x12C's f3 hears a hit of at least 1 it lives through, but a fall's (type 2) and
         // one of flag 2 (FACT `FUN_1406554e0`, the exe's `KDamageType`).
         let damage = &struck.hit.damage;
@@ -798,17 +805,8 @@ impl Sim {
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
     /// vitals and its dead state: it stops where it fell, its body goes after tuning.yaml's
     /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`; none
-    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT). A
-    /// Titan of shadow_tower.yaml's `summons_leave` takes the live mobs it owns with it, gone at
-    /// the tick's removals with no death or kill (the owner's PG Q3).
+    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT).
     fn mob_dies(&mut self, id: EntityId, now: Instant) -> u32 {
-        let leave = &crate::tower::TowerData::builtin().summons_leave;
-        if (self.ents.spawned.get(&id)).is_some_and(|own| leave.contains(&own.prefab)) {
-            let minds = self.ents.brain.values_mut();
-            for mind in minds.filter(|mind| mind.view.owner == Some(id) && !mind.ai.dead()) {
-                mind.remove_at = Some(now);
-            }
-        }
         let tuning = self.content.data.tuning();
         let tags = self.ents.tags.get(&id).map(Vec::as_slice);
         let credit =
@@ -827,6 +825,20 @@ impl Sim {
         } else {
             1
         }
+    }
+
+    /// At the death of the Titan `id` at `now`, of shadow_tower.yaml's `summons_leave`, the live
+    /// mobs it owns go with what they cast ([`Sim::take_away`]), with no death or kill (the
+    /// owner's PG Q3 and LU Q2; step T7).
+    fn summons_leave(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let leave = &crate::tower::TowerData::builtin().summons_leave;
+        if !(self.ents.spawned.get(&id)).is_some_and(|own| leave.contains(&own.prefab)) {
+            return Vec::new();
+        }
+        let minds = self.ents.brain.iter();
+        let owned = minds.filter(|(_, mind)| mind.view.owner == Some(id) && !mind.ai.dead());
+        let owned = owned.map(|(&mob, _)| mob).collect();
+        self.take_away(owned, now)
     }
 
     /// A landing of `amount` of `struck` on the player of `session`, every player present told:

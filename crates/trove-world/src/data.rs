@@ -164,6 +164,15 @@ impl Ai {
         self.walk_speed = blocks * self.walk_slow;
         self
     }
+
+    /// This mind of MovementSpeed `speed`, chasing at [`Ai::chase_speed`] and walking at that
+    /// times its walking slow.
+    #[must_use]
+    pub fn at_speed(mut self, speed: f32) -> Self {
+        self.speed = speed;
+        self.walk_speed = self.chase_speed() * self.walk_slow;
+        self
+    }
 }
 
 /// An admin's `!spawn` (tuning.yaml's `admin_spawn`).
@@ -997,7 +1006,9 @@ mod tests {
     #[test]
     fn the_built_in_data_reads_and_a_broken_name_is_refused() {
         let data = Data::builtin();
-        assert!(data.roster().all(|(_, mob)| mob.prefab.starts_with("npc/")));
+        // Every prefab an `npc/` one but the Sawblade's, a creature filed among abilities (FACT).
+        let filed = |mob: &Mob| mob.prefab.starts_with("npc/") || mob.name == "moon_disk";
+        assert!(data.roster().all(|(_, mob)| filed(mob)));
         assert_eq!(data.find("Fae"), None, "names are exact");
         let broken = BIOMES_YAML.replacen("boss: boss_dino", "boss: boss_dinosaur", 1);
         assert_eq!(

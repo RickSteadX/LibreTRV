@@ -43,7 +43,7 @@
 //! (FACT keys; INFERRED slots), the hubs' levels in the lobby and the floor's in a run (its floor
 //! set's, INFERRED a zone level) where a world of a tier has its tier's, and no lighting, music or
 //! biome, whose official values are UNKNOWN. The Pinnacle's own zone name (design section 2 row
-//! 5) waits for the Pinnacle (T7).
+//! 5) is in docs/backlog.md.
 
 use trove_codec::{Message, RawMessage};
 use trove_entity::{ObjectBuilder, Val};

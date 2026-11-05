@@ -49,6 +49,7 @@ fn prefab(components: &[u64]) -> Prefab {
             shape: None,
             offset: [0.0; 3],
             max_targets: 1,
+            removes: true,
         }),
         at_spawn: has(0x140).then(AtSpawn::default),
         lifetime: has(0x142).then_some(1.0),
@@ -66,6 +67,7 @@ fn ability(ents: &mut Entities, prefab: &Prefab, stats: Option<InheritedStats>) 
         sheet: None,
         told: vec![SessionId(1)],
         born: Instant::now(),
+        held: None,
     };
     ents.spawn(ID, birth);
 }
@@ -103,6 +105,7 @@ fn mob() -> (MobSeed, MobView) {
         speed: seed.ai.speed,
         tags: Vec::new(),
         name: None,
+        level: None,
         owner: None,
     };
     (seed, view)

@@ -306,6 +306,7 @@ fn blast_harness() -> Harness {
             shape: Some(MeleeShape::Sphere { radius: 2.5 }),
             offset: [0.0; 3],
             max_targets: 100,
+            removes: true,
         }),
         ..Prefab::default()
     };

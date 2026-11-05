@@ -217,6 +217,17 @@ pub struct BlockChange {
     pub block: Block,
 }
 
+/// A damage over time's hit a refresh grew, each value where it changed (FACT `FUN_140669c90`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrownHit {
+    /// Its field of the 0x138's s1: 1 the start's, 2 the end's, 3 the tick's.
+    pub hit: u64,
+    /// Its `DamageParameters` f12, the stat's factor.
+    pub factor: Option<f32>,
+    /// Its f32, the flat amount.
+    pub flat: Option<i64>,
+}
+
 /// What other players see of a player.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerView {
@@ -514,8 +525,9 @@ pub enum WorldEvent {
         /// The velocity that takes it to where it stops in a tick, at most its speed.
         velocity: [f32; 3],
     },
-    /// A shooting mob's pace changed: it runs at its target, its walking slow off, or it walks
-    /// round its target or away from it, the slow on (crate::mobs).
+    /// A mob's pace changed: a shooting mob runs at its target, its walking slow off, or walks
+    /// round its target or away from it, the slow on, and a Titan past its leash walks at its
+    /// 0x56 f12 (crate::mobs).
     MobPace {
         /// The mob.
         mob: EntityId,
@@ -581,7 +593,7 @@ pub enum WorldEvent {
     MobAttack {
         /// The mob.
         mob: EntityId,
-        /// The player it swings at.
+        /// The player it swings at; itself for a use that aims at nothing.
         target: EntityId,
         /// The ability slot it uses (0, its basic attack, but for a boss's moves).
         slot: u8,
@@ -1109,6 +1121,9 @@ pub enum WorldEvent {
         /// The refresh on the instance's clock, section 0 f5 in the world clock's seconds once the
         /// host has turned it ([`crate::effects`]).
         start: Instant,
+        /// The hits of a damage over time the refresh grew, in the patch to everyone (FACT, exe
+        /// reads of Shadow Titans step LU3, row 7).
+        grown: Vec<GrownHit>,
     },
     /// A held effect ended: the 0x102 removal from its map.
     EffectRemoved {

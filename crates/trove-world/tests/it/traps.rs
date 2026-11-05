@@ -113,8 +113,9 @@ fn a_player_crossing_spikes_is_hurt_once_then_once_a_second_while_it_stands_on_t
 /// the first tick past 2 s, and the next at the first tick past the 3 s touch, not at the 2 s one
 /// it lasted to. Bob steps onto a fresh cell at 1 s, which gives nothing while he holds his copy,
 /// and onto another at 2.5 s, and his next copy starts then. Dave on a toxic cell (value 32) gets
-/// `acid_toxic_damage` as Alice gets hers. Carol in the hub's acid gets the look alone, and a
-/// Hydrasnek in acid takes nothing.
+/// `acid_toxic_damage` as Alice gets hers. No health comes back while a copy is held (Shadow
+/// Titans step LU3). Carol in the hub's acid gets the look alone, and a Hydrasnek in acid takes
+/// nothing.
 #[test]
 fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
     let Some(root) = install_root() else {
@@ -179,6 +180,7 @@ fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
                     amount,
                     ..
                 } if victim == me => format!("{:.3}", amount / max),
+                WorldEvent::HealthRegenerated { entity, .. } if entity == me => "regen".to_owned(),
                 _ => continue,
             };
             seen.entry(to.0).or_default().push((ms, what));
@@ -213,7 +215,8 @@ fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
         &hits(&[2_500, 3_000]),
     ]
     .concat();
-    let alice = [&alice[..], &[gone, acid(3_050)], &hits(&[3_050])].concat();
+    let back = told(2_650, "regen");
+    let alice = [&alice[..], &[gone, back, acid(3_050)], &hits(&[3_050])].concat();
     assert_eq!(seen[&1], alice);
     assert_eq!(seen[&2], bob);
     assert_eq!(seen[&3], entered);

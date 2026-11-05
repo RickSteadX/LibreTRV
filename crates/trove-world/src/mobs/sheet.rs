@@ -6,7 +6,7 @@
 //!
 //! | Entries | Keys | Form | Who changes them |
 //! |---|---|---|---|
-//! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a provoking hit (off) |
+//! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a Titan's leash (its 0x56 f12), a provoking hit (off) |
 //! | a shot's slow | [`CAST_SLOW_KEY`] | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
 //! | an effect's mods | from `FIRST_EFFECT_KEY` up, fresh for each | the effect's 0x110 or 0x106 mods as its prefab has them, f4 the effect, or the holder when the effect's s1.f9 says so | the effect's add and its end ([`crate::effects`]) |
 //! | a timed use's mods | the same | its 0x164 s2 f1 mods, f4 its ability (Shadow Titans step S2b) | its channel's start and end (`crate::mobs`'s `played`) |
@@ -226,9 +226,9 @@ impl MobSheet {
 
     /// Follows `event`, one the players are told about this mob, for the slows it changes (module
     /// docs): a chase's state and a provoking hit take the walking slow off, a give-up's puts it
-    /// on at its walking slow, a shooter's pace and shot set theirs, and these two take the sheet's
-    /// size after them into their `size`. Any other event changes nothing, and nothing is told:
-    /// the event itself carries the change to the players.
+    /// on at its walking slow, a pace and a shooter's shot set theirs, and these two take the
+    /// sheet's size after them into their `size`. Any other event changes nothing, and nothing is
+    /// told: the event itself carries the change to the players.
     pub(crate) fn follow(&mut self, event: &mut WorldEvent) {
         match event {
             WorldEvent::MobState { state, .. } => match state {

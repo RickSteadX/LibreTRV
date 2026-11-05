@@ -1,7 +1,8 @@
 //! An aimed trap's lob (FACT, exe 103-457): the ways to throw at a target that moves on
 //! (`FUN_1408861f0`, with the Graphics Gems quartic and cubic of J. Schwarze, `FUN_14089d580` and
 //! `FUN_14089d230`), and the test of a lob's path against the blocks (`FUN_1405a7410`,
-//! `FUN_1405a7110`); a `ThrowTarget`'s pick among them (`FUN_1408865d0`, Shadow Titans step HK2).
+//! `FUN_1405a7110`); a `ThrowTarget`'s pick among them (`FUN_1408865d0`, Shadow Titans step HK2),
+//! and a mob's throw's (step LU2).
 
 use crate::ability_entities::sweep::first_block;
 use crate::ability_entities::{STEP_SECONDS, distance, unit};
@@ -80,6 +81,27 @@ pub(crate) fn pick(
     let (_, there, way) = taken;
     let velocity = way.map(|k| k * speed);
     reaches(blocks, (from, velocity, gravity), there, THROWN_NEAR).then_some(taken)
+}
+
+/// The lob of `lobs` from `from` at `speed` under `gravity` that the arc rule 0 takes over
+/// `blocks` (FACT `FUN_1408865d0`): from the one the share `roll` of them picks, in a cycle, the
+/// last whose path passes within √2 of where its target will be; else none.
+pub(crate) fn cycled(
+    blocks: &Blocks<'_>,
+    from: [f32; 3],
+    lobs: &[Lob],
+    (speed, gravity): (f32, f32),
+    roll: f32,
+) -> Option<Lob> {
+    let clear = |(_, there, way): &Lob| {
+        let velocity = way.map(|k| k * speed);
+        reaches(blocks, (from, velocity, gravity), *there, THROWN_NEAR)
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(clippy::cast_precision_loss)]
+    let start = (roll * lobs.len() as f32) as usize;
+    let turn = (0..lobs.len()).map(|k| lobs[(start + k) % lobs.len()]);
+    turn.rev().find(clear)
 }
 
 /// Whether the lob of `velocity` under `gravity` from `from` passes within `near` of `there`: the

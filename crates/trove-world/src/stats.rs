@@ -70,6 +70,9 @@ pub const MAX_HEALTH: usize = 2;
 /// The maximum energy's stat, `MaxEnergy` (FACT, the stat names of `FUN_140873600`).
 pub const MAX_ENERGY: usize = 3;
 
+/// The health's regeneration stat, `HealthRegen` (FACT, the stat names of `FUN_140873600`).
+pub const HEALTH_REGEN: usize = 4;
+
 /// The energy's regeneration stat, `EnergyRegen` (FACT, the stat names of `FUN_140873600`;
 /// [`crate::energy`]).
 pub const ENERGY_REGEN: usize = 5;
@@ -425,6 +428,17 @@ impl StatSheet {
             v = set;
         }
         limit(bound((v + b.add) * b.mul * b.sum))
+    }
+
+    /// Whether an effect's modifiers ([`Source::Effect`]) bear on `stat` and hold it at 0 or below.
+    #[must_use]
+    pub fn held_down(&self, stat: usize) -> bool {
+        let on = |key: &u64| (self.modifiers.get(key)).is_some_and(|m| m.stat == stat as i64);
+        let by_effects = self
+            .sources
+            .iter()
+            .filter(|(s, _)| matches!(s, Source::Effect(_)));
+        by_effects.flat_map(|(_, keys)| keys).any(on) && self.value(stat) <= 0.0
     }
 
     /// Every stat ([`StatSheet::value`]).

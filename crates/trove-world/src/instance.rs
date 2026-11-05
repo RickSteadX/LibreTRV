@@ -2064,6 +2064,7 @@ impl Sim {
             speed: seed.ai.speed,
             tags: seed.tags.clone(),
             name: seed.name.clone(),
+            level: seed.level,
             owner: seed.owner,
         };
         let birth = crate::entities::Birth::Mob {
@@ -3511,7 +3512,7 @@ impl Sim {
                         mind.begin_use(usize::from(slot), now, &self.content.prefabs);
                         WorldEvent::MobAttack {
                             mob: entity,
-                            target,
+                            target: target.unwrap_or(entity),
                             slot,
                         }
                     }
@@ -3649,7 +3650,8 @@ impl Sim {
 impl Instance {
     /// Hurt players heal by tuning.yaml's `combat.regen_share` of their maximum every tuning.yaml's
     /// `combat.regen_period` up to it, and every player present is told, in session order (OBSERVED
-    /// cadence, s8-mob-attacks section 5). Every player's energy regenerates, telling nobody
+    /// cadence, s8-mob-attacks section 5), but one whose effects hold its HealthRegen at 0 (ours;
+    /// FACT that regen needs it above 0). Every player's energy regenerates, telling nobody
     /// ([`crate::energy`]; at each tick, ours, so that a change of its stats counts from the tick
     /// it falls in).
     fn regenerate(&mut self, now: Instant) -> Vec<Outgoing> {
@@ -3664,7 +3666,10 @@ impl Instance {
             let Some(vitals) = sim.ents.vitals.get_mut(&player.entity) else {
                 continue;
             };
-            if vitals.now() >= vitals.max || player.regen_at.is_some_and(|at| at > now) {
+            if vitals.now() >= vitals.max
+                || player.regen_at.is_some_and(|at| at > now)
+                || player.stats.held_down(crate::stats::HEALTH_REGEN)
+            {
                 continue;
             }
             let health = vitals.regen(combat.regen_share);

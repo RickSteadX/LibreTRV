@@ -46,7 +46,10 @@
 //! heals once, never refreshed, its healer its caster or else its holder, its two effects first
 //! (as a hit's f16), and it goes (FACT `FUN_1406e5e90`). A stat effect (0x110, 0x106) puts its
 //! mods on a player's [`crate::stats::StatSheet`] or a mob's sheet ([`crate::mobs::sheet`]),
-//! whose MaxHealth the mob's most follows as a player's does. A mob's own 0x140 goes on it at its
+//! whose MaxHealth the mob's most follows as a player's does; a damage over time (0x138) a mob
+//! casts or acid's touch gives puts its s1.f8 mods on its holder so, their source the effect,
+//! and each refresh grows its hits by s1.f11 (FACT `FUN_14066a110`, `FUN_140669c90`; Shadow
+//! Titans step LU3), a player's neither (ours). A mob's own 0x140 goes on it at its
 //! birth as an ability entity's does, cast by itself, what the engine runs whole of it alone
 //! (`Sim::mob_born`, Shadow Titans step S3a). A mob's cast ends at its prefab's 0x142 if that
 //! comes first, refreshed or not (FACT `FUN_1406ed5f0`; Shadow Titans step HK6). The
@@ -81,8 +84,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    Applies, Condition, CooldownChange, EffectBase, EffectDetail, GRAPH_MODE, Prefab, RandomEffect,
-    Readiness, StatEffect, prefab_key,
+    Applies, Condition, CooldownChange, DamageInfo, EffectBase, EffectDetail, GRAPH_MODE, Modifier,
+    Prefab, RandomEffect, Readiness, StatEffect, prefab_key,
 };
 
 use crate::ability_entities::{life_end, spawn_effects};
@@ -119,7 +122,7 @@ pub(crate) const SERVER_ONLY: [u64; 8] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x27
 /// effect, attachment effects, a sound or tags (INFERRED: OBSERVED, 4 goldens, each of 32 told ones
 /// holds one, each of the Boomeranger's 4 untold none; `minibloom_spawner` told once in the capture
 /// of 103-459).
-const TOLD_SHAPE: [u64; 4] = [0x2C, 0x16A, 0x12, 0xD4];
+pub(crate) const TOLD_SHAPE: [u64; 4] = [0x2C, 0x16A, 0x12, 0xD4];
 
 /// The team, 0x0C f1, of a player's entity, its bullets and its effects (OBSERVED: every official
 /// player entity, 112 of 112 `iceshards_bullet` spawns, every add of the ice mage's effects with a
@@ -208,6 +211,11 @@ pub struct KindState {
     pub next_fire: Option<Instant>,
     /// A scale by health's (0x2BC) factor (`scale`); `None` for any other kind.
     pub scale: Option<f32>,
+    /// Whether a damage over time runs its s1.f8 mods and its s1.f11 growth (module docs).
+    pub own_rules: bool,
+    /// A damage over time's start, end and tick hits (s1.f1 to f3) as its refreshes grew them
+    /// under its own rules; `None` until a refresh grew them.
+    pub grown: Option<Box<[DamageInfo; 3]>>,
 }
 
 /// One held effect (module docs).
@@ -1024,6 +1032,9 @@ impl Sim {
         if patched.is_some() {
             effect.source = patched;
         }
+        let damage = self.content.prefabs.get(&effect.prefab).and_then(dot::of);
+        let grows = damage.filter(|_| effect.state.own_rules);
+        let grown = grows.map_or_else(Vec::new, |damage| dot::grow(damage, &mut effect.state));
         debug!(holder = %effect.holder, effect = %id, prefab = %effect.prefab, "effect refreshed");
         if !effect.told {
             return;
@@ -1036,6 +1047,7 @@ impl Sim {
             index: effect.component / 2,
             source: patched,
             start: now,
+            grown,
         };
         events.extend(self.to_all(&event));
     }
@@ -1121,30 +1133,45 @@ impl Sim {
         self.effects.insert(id, effect);
         if let Some(stats) = stat_effect(found) {
             let source = mods_source(stats, ask.holder, id);
-            self.put_mods(id, ask.holder, source, stats, events);
+            self.put_mods(id, ask.holder, source, &stats.modifiers, events);
         }
         // Step 5: a stun's, a damage over time's start.
         self.kind_started(id, now, events);
+        if self.ents.brain.contains_key(&ask.caster) {
+            self.run_own_rules(id, events);
+        }
         id
     }
 
-    /// Puts the mods `stats` of the effect `id`, their source `source`, on `holder`: a player's
-    /// sheet or a mob's; an ability entity keeps none here (module docs).
+    /// Has the damage over time `id` run its s1.f8 mods and s1.f11 growth (module docs).
+    pub(crate) fn run_own_rules(&mut self, id: EntityId, events: &mut Vec<Outgoing>) {
+        let content = Arc::clone(&self.content);
+        let Some(effect) = self.effects.get_mut(id) else {
+            return;
+        };
+        let Some(damage) = content.prefabs.get(&effect.prefab).and_then(dot::of) else {
+            return;
+        };
+        effect.state.own_rules = true;
+        let holder = effect.holder;
+        self.put_mods(id, holder, id, &damage.modifiers, events);
+    }
+
+    /// Puts the mods `modifiers` of the effect `id`, their source `source`, on `holder`: a
+    /// player's sheet or a mob's; an ability entity keeps none here (module docs).
     fn put_mods(
         &mut self,
         id: EntityId,
         holder: EntityId,
         source: EntityId,
-        stats: &StatEffect,
+        modifiers: &[Modifier],
         events: &mut Vec<Outgoing>,
     ) {
         if let Some(&session) = self.ents.session.get(&holder) {
             let Some(player) = self.players.get_mut(&session) else {
                 return;
             };
-            let change = player
-                .stats
-                .set(Source::Effect(id.0), stats.modifiers.clone());
+            let change = player.stats.set(Source::Effect(id.0), modifiers.to_vec());
             let entity = player.entity;
             self.follow_max_health(session);
             if !change.is_empty() {
@@ -1157,8 +1184,7 @@ impl Sim {
                 events.extend(self.to_all(&event));
             }
         } else {
-            let entries = stats
-                .modifiers
+            let entries = modifiers
                 .iter()
                 .map(|modifier| MobModifier {
                     modifier: modifier.clone(),
@@ -1451,7 +1477,9 @@ impl Sim {
     ) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
         let own = (self.ents.spawned.get(&id)).and_then(|own| content.prefabs.get(&own.prefab));
-        let paths = own.and_then(|own| own.at_spawn.as_ref()).map(spawn_effects);
+        let ranked = self.ents.brain.get(&id).is_some_and(|mind| mind.ranked);
+        let at_spawn = own.and_then(|own| own.at_spawn.as_ref());
+        let paths = at_spawn.map(|at_spawn| spawn_effects(at_spawn, ranked));
         let paths = paths.unwrap_or_default().into_iter().map(|path| (path, id));
         let before = self.ents.vitals.get(&id).copied();
         let mut events = Vec::new();

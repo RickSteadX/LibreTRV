@@ -206,11 +206,11 @@ impl WorldContent {
     }
 
     /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
-    /// it: the roster's mob of shadow_tower.yaml's `titan`, a boss at its floor set's level with
-    /// the set's world tags, the set's name where its prefab holds none (the Hydrakken's, FACT),
-    /// the floor's `speed`, and crowding where shadow_tower.yaml's `crowding` lists it
-    /// ([`crate::mobs::MobSeed::crowds`]); `None` for a floor whose Titan the roster or whose set
-    /// the floor sets lack.
+    /// it: the roster's mob of shadow_tower.yaml's `titan`, a boss at its floor set's level, which
+    /// its birth tells ([`crate::mobs::MobSeed::level`]), with the set's world tags, the set's name
+    /// where its prefab holds none (the Hydrakken's, FACT), the floor's `speed`, and crowding where
+    /// shadow_tower.yaml's `crowding` lists it ([`crate::mobs::MobSeed::crowds`]); `None` for a
+    /// floor whose Titan the roster or whose set the floor sets lack.
     #[must_use]
     pub fn titan_seed(
         &self,
@@ -224,7 +224,9 @@ impl WorldContent {
         let level = set.levels.get(difficulty as usize)?;
         let kind = self.data.by_prefab(&row.titan)?;
         let rank = crate::mobs::MobRank::Boss;
-        let mut seed = self.mob_seed(kind, u8::try_from(level.levels[0]).ok()?, rank);
+        let zone = u8::try_from(level.levels[0]).ok()?;
+        let mut seed = self.mob_seed(kind, zone, rank);
+        seed.level = Some(i32::from(zone));
         seed.tags.clone_from(&level.world_tags);
         let named = seed
             .prefab
@@ -240,6 +242,7 @@ impl WorldContent {
             .crowding
             .contains(&row.titan);
         seed.crowds = crowding && seed.prefab.as_ref().is_some_and(|prefab| prefab.crowds);
+        seed.clamp = seed.prefab.as_ref().and_then(|prefab| prefab.clamp);
         Some((kind, seed))
     }
 
@@ -367,8 +370,8 @@ impl WorldContent {
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
-        // And the mobs their zone spawns bear, which swing and play by their brains (PG3, PG4).
-        let borne = prefabs.reach(titans.iter().copied()).borne.into_iter();
+        // And the mobs their chains bear, which swing and play by their brains (PG3, PG4).
+        let borne = prefabs.reach_mob(titans.iter().copied()).borne.into_iter();
         let swung: Vec<&str> = (titans.iter().copied())
             .chain(borne.map(|creature| creature.path.as_str()))
             .collect();

@@ -155,6 +155,8 @@ fn dot(
             end,
             tick,
             interval,
+            modifiers: Vec::new(),
+            growth: 0.0,
         })),
     )
 }

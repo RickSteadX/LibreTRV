@@ -203,7 +203,8 @@ pub struct TowerData {
     pub fragments: Fragments,
     pub molds: Molds,
     pub floors: Vec<Floor>,
-    /// The Titans whose live summons leave at their deaths (`Sim::mob_dies`).
+    /// The Titans whose live summons leave at their deaths with what they cast
+    /// (`Sim::summons_leave`).
     pub summons_leave: Vec<String>,
     /// The Titans that crowd, with their zone spawns' mobs, where their 0x56 f16 says so
     /// ([`crate::mobs::crowding`]).

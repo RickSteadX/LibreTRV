@@ -14,8 +14,9 @@
 //! gone at the next tick; one that flies its life out goes, its impact spawned only with 0xAE f20;
 //! one that falls below y −10 goes with none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, then wears the
 //! blocks of its shape by the exe's falloff (`Sim::blast_blocks`, `cells`), and goes a tick
-//! later. A 0x142 removes its entity after f0 seconds, or one that neither flies nor blasts its
-//! spawner's f8 first, else a mob's chain's at its timed class's end (`held_end`). A 0x140 makes
+//! later, but a mob's chain's of f4 0 stays (FACT; Shadow Titans L9). A 0x142 removes its entity
+//! after f0 seconds, or one that neither flies nor blasts its spawner's f8 first, else a mob's
+//! chain's at the end of the last finite timed thing it holds (`held_end`). A 0x140 makes
 //! the entity an effect holder
 //! that applies its lists to itself, an ability entity in f1 born at it (FACT `FUN_1406be050`;
 //! Shadow Titans step DN1). A fuse ([`Prefab::is_fuse`]) stands where its projectile
@@ -57,10 +58,16 @@
 //! seed of S1's Mini Bloom), or from a `Ring` place sets them evenly round a start the dice draw,
 //! each at f0 from the holder, f2 from there, at f1 turned as its way out (OBSERVED, every group of
 //! the new capture); an item's cast is its player's (ours). A zone spawn's creature
-//! ([`NPC_ZONE`]) is a mob instead: the roster's of its prefab at the world's level, of Normal rank
+//! ([`NPC_ZONE`]) is a mob instead: the roster's of its prefab at the world's level, a Titan's at
+//! the level the Titan tells, as it tells it too (Shadow Tower step T7B), of Normal rank
 //! (INFERRED), its spawn's f18 tags added, its caster its owner (f3), unhurt for f11, gone at f8 or
 //! its 0x142, the f14 on it cast by the caster, within the world's `max_mobs` (Shadow Titans step
-//! S3b); so is a zone impact's (0x146 f1 2), born where its projectile rests, its caster's (HK5).
+//! S3b); so is a zone impact's (0x146 f1 2), born where its projectile rests, its caster's (HK5),
+//! and a mob's chain's ranked one's (f1 1), of its own 0x0E's MaxHealth and MovementSpeed (one of
+//! 0 never walking, home neither: [`MobSeed::ranked`]) and its caster's f7 stats (LU1), its
+//! 0x140's inline 0x11A applied at its birth (LU2,
+//! [`RANKED_INLINE_CLASS`]). A mob's chain's 0x210 holder is not born out of its owner's check
+//! (`Sim::owner_keeps`), nor a dead Titan's summon of shadow_tower.yaml's `summons_leave` (LU1).
 //! Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`, the traps' entities
 //! counted apart. A `Bone` place's launch throws its spawns at f0 times a factor, turned by the
 //! bone's world turn, or with its f2 by the heading alone, then by a yaw about the up axis, each
@@ -74,8 +81,9 @@
 //! list before its holder, entry i of n at f0 and heading X, its holder's heading plus f4 plus
 //! i × f3 ÷ max(n − 1, 1) degrees, f2 from there, facing X and leaving at f1 turned by X (FACT
 //! `FUN_14086bbc0`; step DN3); a `Target` place stands entry i at what its finder found i-th about
-//! its holder plus f2, at rest, heading 0 (FACT `FUN_14086ca40`; step DN4). A Titan's
-//! zone spawns' mobs count apart, within the world's `titan_summons` (PG6).
+//! its holder plus f2, at rest, heading 0 (FACT `FUN_14086ca40`; step DN4), and a
+//! `RandomInRadius` place each entry on a cell's floor about its holder (`Sim::scattered`; step
+//! LU4). A Titan's zone spawns' mobs count apart, within the world's `titan_summons` (PG6).
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
@@ -104,20 +112,23 @@ use std::time::{Duration, Instant};
 use tracing::{debug, trace};
 use trove_content::tables::{
     AtSpawn, BlockAttack, BoneLaunch, DamageInfo, DamageParameters, EffectDetail, Explosion, Fan,
-    INLINE_EFFECT_CLASSES, MeleeShape, NPC_ZONE, PULSE_COMPONENT, Prefab, Projectile,
-    RandomVelocity, Ring, SpawnPrefabs, ThrowTarget, UseKind, prefab_key,
+    INLINE_EFFECT_CLASSES, MeleeShape, NPC_RANKED, NPC_ZONE, PULSE_COMPONENT, Prefab, Prefabs,
+    Projectile, RANKED_INLINE_CLASS, RandomVelocity, Ring, Scatter, SpawnPrefabs, ThrowTarget,
+    UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
+use crate::columns::COLUMN_HEIGHT;
 use crate::combat::{HitForm, HitKind, MOB_HEIGHT, MeleeReach, TARGET_RADIUS, rotate};
-use crate::effects::{NO_CASTER, SpawnRequest, Via};
+use crate::effects::{NO_CASTER, SpawnRequest, TOLD_SHAPE, Via};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::{Dealer, Hit, HitPath, Player, Rolls, Sim, Vitals};
-use crate::mobs::{CREATURE_KIND, MobAttack, MobRank, MobView};
-use crate::motion::{Blocks, body_box, overlaps};
-use crate::stats::{STAT_COUNT, client_base_stats};
+use crate::mobs::sheet::MOVEMENT_SPEED;
+use crate::mobs::{CREATURE_KIND, MobAttack, MobRank, MobSeed, MobView};
+use crate::motion::{Blocks, Terrain, body_box, overlaps};
+use crate::stats::{MAX_HEALTH, STAT_COUNT, client_base_stats};
 use crate::traps::lob;
 
 pub(crate) use beam::Fall;
@@ -366,14 +377,26 @@ pub(crate) fn life_end(prefab: &Prefab, born: Instant) -> Option<Instant> {
 }
 
 /// When an entity of `prefab` born at `born` with no end of its own goes, cast in a mob's chain:
-/// the one rule of such an entity, at the end of the last finite timed thing it holds, here its own
-/// timed class's, base f4 × f25 (ours, INFERRED: an effect's expiry is server code, FACT stub;
-/// Shadow Titans D10, the Daughter's L9 one rule with it). `None` for none.
-pub(crate) fn held_end(prefab: &Prefab, born: Instant) -> Option<Instant> {
-    let base = &prefab.effect.as_ref()?.base;
-    let seconds = f64::from(base.duration) * f64::from(base.factor);
-    let lasts = Duration::try_from_secs_f64(seconds).ok()?;
-    born.checked_add(lasts).filter(|_| !lasts.is_zero())
+/// the one rule of such an entity, at the end of the last finite timed thing it holds, its own
+/// timed class's base f4 × f25 or an effect its 0x140 puts on it at its birth, of `prefabs`; one
+/// held for good counts for nothing (ours, INFERRED: an effect's expiry is server code, FACT stub;
+/// Shadow Titans D10 and the Daughter's L9, one rule). `None` for none.
+pub(crate) fn held_end(prefab: &Prefab, prefabs: &Prefabs, born: Instant) -> Option<Instant> {
+    let lasts = |held: &Prefab| {
+        let base = &held.effect.as_ref()?.base;
+        let seconds = f64::from(base.duration) * f64::from(base.factor);
+        Duration::try_from_secs_f64(seconds)
+            .ok()
+            .filter(|lasts| !lasts.is_zero())
+    };
+    let born_with = prefab
+        .at_spawn
+        .iter()
+        .flat_map(|at| spawn_effects(at, false));
+    let held = std::iter::once(prefab).chain(born_with.filter_map(|path| prefabs.get(path)));
+    held.filter_map(lasts)
+        .max()
+        .and_then(|lasts| born.checked_add(lasts))
 }
 
 /// What a projectile met: each body it hit, once (FACT `FUN_140784ac0`, `FUN_140784a00`), and each
@@ -668,11 +691,26 @@ impl Target {
     }
 }
 
-/// What the 0x140 `at_spawn` applies, in order: each inline of a class the engine runs, its own
-/// effect then its list, then the paths of f1.
-pub(crate) fn spawn_effects(at_spawn: &AtSpawn) -> Vec<&String> {
+/// `bone` pulled back out of the first block between `axis` and it over `blocks` by as far as
+/// it went in, as a throw leaves (FACT `FUN_1409004b0`; `Sim::throw_origin`).
+pub(crate) fn pulled_back(blocks: &Blocks, axis: [f32; 3], bone: [f32; 3]) -> [f32; 3] {
+    match sweep::first_block(axis, bone, blocks) {
+        Some((entry, normal)) => {
+            let back = distance(axis, entry);
+            [0, 1, 2].map(|k| entry[k] + back * normal[k])
+        }
+        None => bone,
+    }
+}
+
+/// What the 0x140 `at_spawn` applies, in order: each inline of a class the engine runs, a
+/// `ranked` creature's [`RANKED_INLINE_CLASS`] too, its own effect then its list, then the paths
+/// of f1.
+pub(crate) fn spawn_effects(at_spawn: &AtSpawn, ranked: bool) -> Vec<&String> {
     let inline = at_spawn.inline.iter().filter(|inline| {
-        let runs = INLINE_EFFECT_CLASSES.contains(&inline.class.as_str());
+        let class = inline.class.as_str();
+        let runs =
+            INLINE_EFFECT_CLASSES.contains(&class) || (ranked && class == RANKED_INLINE_CLASS);
         if !runs {
             debug!(class = %inline.class, "an inline effect class the engine does not run");
         }
@@ -1077,14 +1115,7 @@ impl Sim {
             None => carried,
         };
         let from = axis(feet);
-        let bone = [from[0] + dx, from[1], from[2] + dz];
-        match sweep::first_block(from, bone, blocks) {
-            Some((entry, normal)) => {
-                let back = distance(from, entry);
-                [0, 1, 2].map(|k| entry[k] + back * normal[k])
-            }
-            None => bone,
-        }
+        pulled_back(blocks, from, [from[0] + dx, from[1], from[2] + dz])
     }
 
     /// Runs the spawns of 0x11A effects an apply or a landing asked for at `now` over `blocks`
@@ -1148,7 +1179,7 @@ impl Sim {
         // One that would never go goes with its caster, a player, a mob (dead or not) or an
         // ability entity of the instance (module docs).
         let still = !ents.projectile.contains_key(&id)
-            && !ents.blast.contains_key(&id)
+            && ents.blast.get(&id).is_none_or(|blast| blast.spent)
             && !ents.lifetime.contains_key(&id);
         let present = |caster: &EntityId| {
             ents.session.contains_key(caster)
@@ -1297,16 +1328,20 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let rest = self.ents.stopped.get(&walk.id).copied();
         let creature = content.prefabs.get(&impact.prefab).map(|own| own.kind);
-        let zone = impact.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND);
+        let chain = self.ents.spawned.get(&walk.id).is_some_and(|s| s.mob);
+        let ranked = chain && impact.spawn_type == NPC_RANKED;
+        let zone = (impact.spawn_type == NPC_ZONE || ranked) && creature == Some(CREATURE_KIND);
         let stands = |prefab: &Prefab| prefab.is_minion() || prefab.is_fuse();
         let at = match rest {
             Some(rest) if zone || content.prefabs.get(&impact.prefab).is_some_and(stands) => rest,
             _ => at,
         };
         if zone {
-            // A zone mob owned by the projectile's caster, as its f3 says (Shadow Titans step HK5).
+            // A zone mob owned by the projectile's caster, as its f3 says (Shadow Titans step HK5),
+            // or a mob's ranked one, which takes its f7 (step LU1).
             let mut born = SpawnPrefabs::default();
             born.flags[0] = impact.owned[0];
+            (born.spawn_type, born.stats) = (impact.spawn_type, impact.stats.clone());
             let born_at = (at, yaw.unwrap_or(0.0), [0.0; 3]);
             let prefab = (&born, impact.prefab.as_str());
             return self.zone_born(walk.blocks, prefab, walk.caster, born_at, walk.now);
@@ -1348,6 +1383,8 @@ impl Sim {
             return Vec::new();
         };
         let (at, yaw) = (place.at, place.yaw.unwrap_or(0.0));
+        // A mob's chain's that does not remove itself stays (module docs; Shadow Titans L9).
+        let stays = spawned.mob && !explosion.removes;
         let turned = cells::turned(explosion.offset, yaw);
         let anchor = [0, 1, 2].map(|axis| at[axis] + turned[axis]);
         let mut met: Vec<(f32, Target)> = match explosion.shape {
@@ -1371,7 +1408,9 @@ impl Sim {
         if let Some(blast) = self.ents.blast.get_mut(&id) {
             blast.spent = true;
         }
-        self.ents.stopped.insert(id, at);
+        if !stays {
+            self.ents.stopped.insert(id, at);
+        }
         trace!(entity = %id, hits = targets.len(), "an explosion hit");
         let mut events = self.hit_targets(
             blocks,
@@ -1547,6 +1586,7 @@ impl Sim {
                 && spawn.arc.is_none()
                 && spawn.bone.is_none()
                 && spawn.target.is_none()
+                && spawn.scatter.is_none()
                 && !spawn.place.eq_ignore_ascii_case(BASIC_PLACE)
             {
                 debug!(place = %spawn.place, "a spawn place the engine does not know; at the holder");
@@ -1617,6 +1657,10 @@ impl Sim {
                 let velocity = throw.map_or(velocity, |(launch, _)| launch);
                 let yaw = marked.map_or(yaw, |_| Some(0.0));
                 let (from, velocity) = marked.map_or((from, velocity), |at| (at, [0.0; 3]));
+                // A `RandomInRadius`'s entry, scattered about the holder, heading 0 (module docs).
+                let scatter = spawn.scatter.as_deref();
+                let scattered = scatter.map(|scatter| self.scattered(blocks, at, scatter));
+                let (from, yaw) = scattered.map_or((from, yaw), |cell| (cell, Some(0.0)));
                 let creature = content.prefabs.get(prefab).map(|own| own.kind);
                 if spawn.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND) {
                     let born = (from, yaw.unwrap_or(0.0), velocity);
@@ -1656,6 +1700,9 @@ impl Sim {
         let titans = &crate::tower::TowerData::builtin().floors;
         let cast = self.ents.spawned.get(&caster);
         let summoned = cast.is_some_and(|cast| titans.iter().any(|f| f.titan == cast.prefab));
+        // A dead Titan whose summons leave with it bears none (the owner's PG Q3 and LU Q2).
+        let leave = &crate::tower::TowerData::builtin().summons_leave;
+        let left = cast.is_some_and(|cast| leave.contains(&cast.prefab)) && self.ents.dead(caster);
         let world = content.data.tuning().world;
         let most = if summoned {
             world.titan_summons
@@ -1663,18 +1710,34 @@ impl Sim {
             world.max_mobs
         };
         let full = self.mobs_held(summoned) >= most;
-        let Some(kind) = content.data.by_prefab(prefab).filter(|_| !full) else {
+        let Some(kind) = content.data.by_prefab(prefab).filter(|_| !full && !left) else {
             debug!(
                 prefab,
                 full, "a zone spawn's mob the roster lacks, or past the most"
             );
             return Vec::new();
         };
-        let level = u8::try_from(self.level).unwrap_or(u8::MAX);
+        // A caster that tells its level, a Titan, bears its mobs at it, and they tell it too, a
+        // ranked creature −1 (Shadow Tower step T7B); any other caster's are at the world's.
+        let told = (self.ents.brain.get(&caster)).and_then(|mind| mind.view.level);
+        let told = told.and_then(|level| u8::try_from(level).ok());
+        let level = told.unwrap_or_else(|| u8::try_from(self.level).unwrap_or(u8::MAX));
         let plan = (content.mob_kinds.get(&kind)).and_then(|kind| kind.zone_plan.as_ref());
         let mut seed = content.mob_seed(kind, level, MobRank::Normal).zoned(plan);
+        let ranked = spawn.spawn_type == NPC_RANKED;
+        seed.level = told.map(|level| if ranked { -1 } else { i32::from(level) });
         seed.tags.extend(spawn.tags.iter().cloned());
         seed.owner = spawn.flags[0].then_some(caster);
+        let own = seed.prefab.clone();
+        seed.clamp = own.as_ref().and_then(|own| own.clamp);
+        if ranked {
+            self.ranked(&mut seed, &spawn.stats, caster);
+        }
+        let owner = (own.as_deref()).zip(seed.owner);
+        if owner.is_some_and(|(own, owner)| !self.owner_keeps(own, owner, at, now)) {
+            debug!(prefab, "a mob's 0x210 refused its birth");
+            return Vec::new();
+        }
         // A crowding Titan's summons crowd too (Shadow Titans step PG6).
         let crowding = &crate::tower::TowerData::builtin().crowding;
         let crowds = cast.is_some_and(|cast| crowding.contains(&cast.prefab));
@@ -1698,6 +1761,65 @@ impl Sim {
         }
         self.zone_born.push(view.entity);
         self.birth_told(blocks, &view, (&spawn.field_14, caster), now)
+    }
+
+    /// `seed` of a creature a mob's ranked impact bears (module docs; Shadow Titans step LU1,
+    /// ours, rank −1's meaning UNKNOWN): its own 0x0E's MaxHealth and MovementSpeed, one of 0 or
+    /// less never walking (step HK1), and the stats `listed` of `caster`'s over its sheet.
+    fn ranked(&self, seed: &mut MobSeed, listed: &[i64], caster: EntityId) {
+        let own = seed.prefab.as_ref().and_then(|own| own.stats.clone());
+        let own = own.unwrap_or_default();
+        let mut values: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
+        if let Some(&most) = own.get(MAX_HEALTH).filter(|most| **most > 0.0) {
+            (seed.max_health, values[MAX_HEALTH]) = (f64::from(most), most);
+        }
+        if let Some(&speed) = own.get(MOVEMENT_SPEED) {
+            seed.ai = seed.ai.at_speed(speed);
+            seed.walks &= speed > 0.0;
+        }
+        seed.ranked = true;
+        let from = self.combat_stats(caster).unwrap_or(seed.stats);
+        for (stat, value) in values.iter_mut().enumerate() {
+            if i64::try_from(stat).is_ok_and(|id| listed.contains(&id)) {
+                *value = from.stat(stat);
+            }
+        }
+        seed.stats = crate::combat::CombatStats::from_values(values);
+    }
+
+    /// Whether 0x210's birth check keeps `prefab` born at `at` by the mob `owner` at `now`
+    /// ([`trove_content::tables::OwnerCheck`]; Shadow Titans step LU1).
+    fn owner_keeps(&self, prefab: &Prefab, owner: EntityId, at: [f32; 3], now: Instant) -> bool {
+        let Some(check) = prefab.owner_check else {
+            return true;
+        };
+        let Some(there) = self.at(owner, now) else {
+            return false;
+        };
+        let far = check.range > 0.0 && crate::mobs::distance_3d(at, there) > check.range;
+        !far && !(check.with_owner && self.ents.dead(owner))
+    }
+
+    /// Where an entry of a `RandomInRadius` place of `scatter` about `at` stands over `blocks`
+    /// (module docs; FACT `FUN_14086d420`, `FUN_140905ef0`, `FUN_140583a70`): out of a solid cell,
+    /// the first free one above it (ours, as off the moon altar's dais).
+    fn scattered(&mut self, blocks: &Blocks, at: [f32; 3], scatter: &Scatter) -> [f32; 3] {
+        let [low, high] = scatter.radius.map(|r| r * r);
+        let radius = (self.dice.unit() * (high - low) + low).sqrt();
+        let (sin, cos) = (TAU * self.dice.unit()).sin_cos();
+        let off = if low < high { radius } else { 0.0 };
+        let offset = [sin * off, 0.0, cos * off];
+        #[allow(clippy::cast_possible_truncation)]
+        let [x, mut y, z] = [0, 1, 2].map(|k| (at[k] + offset[k]).floor() as i32);
+        while blocks.solid([x, y, z]) && y < COLUMN_HEIGHT {
+            y += 1;
+        }
+        let below = (1..y).rev().find(|&below| blocks.solid([x, below, z]));
+        if let Some(floor) = below.filter(|_| scatter.drops) {
+            y = floor + 1;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        [x as f32 + 0.5, y as f32, z as f32 + 0.5]
     }
 
     /// Where a spawn of the `RandomVelocity` place `random` starts from `at`, and its velocity
@@ -1798,6 +1920,12 @@ impl Sim {
             debug!(prefab = %spawn.prefab, depth, "too many ability entities; not spawned");
             return Vec::new();
         }
+        // A mob's chain's holder of 0x210 goes at its birth as its check says (step LU1).
+        let mob = self.ents.of_mob(&spawn);
+        if mob && !self.owner_keeps(prefab, spawn.caster, spawn.position, now) {
+            debug!(prefab = %spawn.prefab, "a mob's 0x210 refused its birth");
+            return Vec::new();
+        }
         if prefab.is_minion() {
             return self.spawn_minion(blocks, spawn, prefab, now, depth);
         }
@@ -1828,6 +1956,9 @@ impl Sim {
             sheet,
             told: told.clone(),
             born: now,
+            held: mob
+                .then(|| held_end(prefab, &content.prefabs, now))
+                .flatten(),
         };
         self.ents.spawn(id, birth);
         // The flight's life when it flies, as `Entities::spawn` clamped it.
@@ -1912,7 +2043,7 @@ impl Sim {
         let mut events = Vec::new();
         let mut spawns = Vec::new();
         let content = Arc::clone(&self.content);
-        for path in spawn_effects(at_spawn) {
+        for path in spawn_effects(at_spawn, false) {
             let listed = content.prefabs.get(path);
             let entity = listed.filter(|listed| {
                 let effect = listed.effect.is_some() || listed.sets_removal.is_some();
@@ -1946,11 +2077,25 @@ impl Sim {
     }
 
     /// The effects the entity `id` holds, as its spawn carries them (module docs): no 0x108
-    /// (OBSERVED: the boomerang catches' explosions spawn with no 0x102, 75 of 75).
+    /// (OBSERVED: the boomerang catches' explosions spawn with no 0x102, 75 of 75, their 0x108s
+    /// showing nothing), but on a mob's chain's entity one that shows something (`TOLD_SHAPE`;
+    /// INFERRED from a twin, the lava converter's, 33 of 33: the Daughter's geysers).
     fn held_from_birth(&self, id: EntityId) -> Vec<BirthEffect> {
+        let mob = self
+            .ents
+            .spawned
+            .get(&id)
+            .is_some_and(|spawned| spawned.mob);
+        let shows = |path: &str| {
+            let found = self.content.prefabs.get(path);
+            found.is_some_and(|found| TOLD_SHAPE.iter().any(|kind| found.has(*kind)))
+        };
         self.effects
             .on(id)
-            .filter(|effect| effect.told && effect.component != PULSE_COMPONENT)
+            .filter(|effect| {
+                let pulse = effect.component == PULSE_COMPONENT;
+                effect.told && (!pulse || (mob && shows(&effect.prefab)))
+            })
             .map(|effect| BirthEffect {
                 effect: effect.id,
                 prefab: effect.prefab.clone(),

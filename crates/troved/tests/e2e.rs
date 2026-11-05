@@ -1394,6 +1394,7 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
             shape: Some(MeleeShape::Sphere { radius: 6.0 }),
             offset: [0.0; 3],
             max_targets: 100,
+            removes: true,
         }),
         ..Prefab::default()
     };

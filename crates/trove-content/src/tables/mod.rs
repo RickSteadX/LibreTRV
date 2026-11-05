@@ -47,6 +47,7 @@ pub use abilities::{
     SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse,
     UseKind,
 };
+pub use abilities::{BrainThrow, RANKED_INLINE_CLASS};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
 pub use abilities::{LEAP_MOVEMENT, LeapUse};
 pub use attacks::RETURNER_COMPONENT;
@@ -84,9 +85,9 @@ pub use effects::{
     StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT,
     TRANSFORM_COMPONENT, TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
-pub use effects::{ARC, ArcPlace, TARGET, TargetPlace};
+pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace};
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
-pub use effects::{BONE, BoneLaunch, BrainShape, NPC_ZONE, THROW_TARGET, ThrowTarget};
+pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
 pub use effects::{CANDIDATE_TYPES, HAS_TAG, SERVER_ENTITY};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
@@ -95,6 +96,7 @@ pub use effects::{
     SlotHide,
 };
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
+pub use effects::{HitClamp, OwnerCheck};
 pub use effects::{PhaseRule, PhaseWay};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,
@@ -111,7 +113,7 @@ pub use items::{
 };
 pub use keys::{
     CHANNEL, Clip, CreatureKeys, IDLE_STATE, INTERRUPTIBLE, KeyTimes, LEAP_EVENTS, MOVE_STATE,
-    MOVESPEED, ROTATE, ShotKeys,
+    MOVESPEED, ROTATE, ShotKeys, THROW_EVENTS,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use look::{

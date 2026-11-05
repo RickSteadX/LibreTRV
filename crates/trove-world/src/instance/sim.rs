@@ -261,6 +261,32 @@ impl Sim {
         Some(position)
     }
 
+    /// Takes the mobs `mobs` away at `now` as a `!despawn` does, with the mobs they own (0x0C f0),
+    /// theirs too, and first what all of them cast, so nothing in flight lands later: no death
+    /// and no kill, every player present told of each removal (step T7: a Pinnacle's wipe and a
+    /// `summons_leave` Titan's death, one removal per entity).
+    pub(crate) fn take_away(&mut self, mut mobs: Vec<EntityId>, now: Instant) -> Vec<Outgoing> {
+        let mut looked = 0;
+        while let Some(&owner) = mobs.get(looked) {
+            let minds = self.ents.brain.iter();
+            let owned =
+                minds.filter(|(mob, mind)| mind.view.owner == Some(owner) && !mobs.contains(mob));
+            let owned: Vec<EntityId> = owned.map(|(&mob, _)| mob).collect();
+            mobs.extend(owned);
+            looked += 1;
+        }
+        let mut events = Vec::new();
+        for &mob in &mobs {
+            events.extend(self.drop_ability_entities_of(mob));
+        }
+        for mob in mobs {
+            if let Some(position) = self.remove_mob(mob, now) {
+                events.extend(self.to_all(&WorldEvent::MobRemoved { mob, position }));
+            }
+        }
+        events
+    }
+
     /// A stationary target at `at` that goes with `with`, told to no one
     /// ([`crate::ability_entities::finder`]).
     pub(crate) fn mark(&mut self, at: [f32; 3], with: Marked) {

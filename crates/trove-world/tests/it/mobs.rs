@@ -83,6 +83,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
                 speed: tuning().ai.speed,
                 tags: Vec::new(),
                 name: None,
+                level: None,
                 owner: None,
             }
         })
@@ -431,7 +432,7 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
         .collect();
     // Every mob, the five Titans of 8 to 28 shapes too.
     let compound = bodies.iter().filter(|body| body.is_compound()).count();
-    assert_eq!((bodies.len(), compound, kinds.len()), (75, 5, 75));
+    assert_eq!((bodies.len(), compound, kinds.len()), (77, 5, 77));
     assert!(
         bodies
             .iter()
@@ -1392,12 +1393,12 @@ fn a_titans_curl_takes_a_tenth_and_its_pulse_hits_once_within_its_reach() {
 /// in an adventure world, only its Spikebots (5) and left stomp (1) left to draw and a made-up
 /// stat 24 of 0.5, Alice 15 blocks before it, past the stomp's gate. It bears the 4 Spikebots
 /// first, at its abdomen posed at the use's begin, owned by it, tagged `nokillcredit`, born as the
-/// roster's mob of the world's zone level (0 in this flat world) and then at a fifth of that
-/// health. Alice steps to 6 blocks: its stomp follows at the use's end, its `instant`'s
-/// `interruptible`. The Spikebots run at her at 1.5 × their speed and never use an ability; a
-/// touch takes 5.5 % of her most, every 0.75 s, from the upright capsule r 0.66, 2 long, of their
-/// file. Killing one, by a shot across her feet once she stepped on to 12, past its legs, gives no
-/// experience; the others go 60 s after their birth.
+/// roster's mob of the Titan's level (Shadow Tower step T7B) and then at a fifth of that health.
+/// Alice steps to 6 blocks: its stomp follows at the use's end, its `instant`'s `interruptible`.
+/// The Spikebots run at her at 1.5 × their speed and never use an ability; a touch takes 5.5 % of
+/// her most, every 0.75 s, from the upright capsule r 0.66, 2 long, of their file. Killing one, by
+/// a shot across her feet once she stepped on to 12, past its legs, gives no experience; the
+/// others go 60 s after their birth.
 #[test]
 fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
     use std::sync::Arc;
@@ -1495,8 +1496,8 @@ fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
     let [fx, _, fz] = (instant.pose("abdomen_lid_JNT", 0.0).unwrap().position).map(|a| a * scale);
     let abdomen = [x + fx * cos + fz * sin, z - fx * sin + fz * cos];
     let kind = (content.data).by_prefab("npc/shadowtitan/spikewalker_minion_spikebot");
-    // The world's zone level: 0 off an adventure ground, as this flat world is.
-    let born = content.mob_seed(kind.unwrap(), 0, trove_world::mobs::MobRank::Normal);
+    let level = u8::try_from(titan.level.unwrap()).unwrap();
+    let born = content.mob_seed(kind.unwrap(), level, trove_world::mobs::MobRank::Normal);
     let fifth = |bot: &MobView, event: &WorldEvent| {
         let WorldEvent::MobHealth { mob, health } = event else {
             return false;
@@ -2077,6 +2078,7 @@ fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_n
         shape,
         offset,
         max_targets,
+        removes: true,
     });
     // The second's life ends √2 blocks along its way.
     let shooter = |life: f32, bullet: &str| AbilityUse {
@@ -2725,8 +2727,8 @@ fn a_titan_backs_off_facing_its_target_and_one_of_norotate_never_turns() {
 /// the roster's spawns): the Hydrakken's bite, whose state the data names in another case than
 /// its set, has its swing, its hit at 0.533 s. A Titan's sequence is on the engine only where the
 /// keys its uses' states fire run whole and its zone spawns bear a mob of the roster: the
-/// Daughter's 13 is not; her sheathe (3), her beams (14, 15), the Spike Walker's stomps and
-/// Spikebots, the Prophet's whole fight (steps WP4 and WP5) and the Pinata God's (step PG1) are.
+/// Daughter's whole fight (step LU4), the Spike Walker's stomps and Spikebots, the Prophet's whole
+/// fight (steps WP4 and WP5) and the Pinata God's (step PG1) are.
 /// The eye shake's spawn is ready, and so is the eye's shot (step WP6b), and the dino tamer's
 /// summon stays unready, as does the tombraiser's basic attack, a player's 0x184.
 #[test]
@@ -2757,7 +2759,7 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
     assert!(walker[1] && walker[2] && walker[5], "{walker:?}");
     assert!(prophet.iter().all(|on| *on), "{prophet:?}");
     assert!(pinata.iter().all(|on| *on), "{pinata:?}");
-    assert!(luna[3] && !luna[13] && luna[14] && luna[15], "{luna:?}");
+    assert!(luna.iter().all(|on| *on), "{luna:?}");
     let ready = |path: &str| {
         let path = format!("abilities/{path}");
         trove_content::tables::Readiness::of_chain(&path, &content.prefabs).chain_ready()
@@ -3815,11 +3817,12 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG3): a Vengeful Pinata God
 /// drawing nothing, Alice 3 blocks behind it hitting it for shares of its most. Her hit to 93 %
 /// takes its `AP_panel_R_01` off and brings, at the next tick, wave 1: 4 Primordial Pinmen at that
-/// posed panel, owned by it, tagged `nokillcredit`, whole, facing the bone's heading (C24), each
-/// thrown 25° to 65° to its left. A hit to 92 % brings none, one to 85 % waves 2 and 3. A
-/// pinman's swipe puts its × 0.5 on its sheet from its use to 0.433 s, walking at half its pace
-/// (C11). A second, hit to 93 % and killed before the next tick, brings none; a third, born at
-/// 35 %, none until a hit takes it to 32.5 % (wave 14), and its killing hit none.
+/// posed panel, owned by it, tagged `nokillcredit`, whole at its level (Shadow Tower step T7B),
+/// facing the bone's heading (C24), each thrown 25° to 65° to its left. A hit to 92 % brings
+/// none, one to 85 % waves 2 and 3. A pinman's swipe puts its × 0.5 on its sheet from its use to
+/// 0.433 s, walking at half its pace (C11). A second, hit to 93 % and killed before the next tick,
+/// brings none; a third, born at 35 %, none until a hit takes it to 32.5 % (wave 14), and its
+/// killing hit none.
 #[test]
 fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares() {
     use std::f32::consts::{PI, TAU};
@@ -3910,7 +3913,8 @@ fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares
     .collect();
     let minion = "npc/shadowtitan/pinatagod_minion_pinman_basic";
     let kind = (content.data).by_prefab(minion).unwrap();
-    let whole = (content.mob_seed(kind, 0, MobRank::Normal)).max_health;
+    let level = u8::try_from(god.level.unwrap()).unwrap();
+    let whole = (content.mob_seed(kind, level, MobRank::Normal)).max_health;
     let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
     for view in &wave {
         let posed = |(at, yaw): &([f32; 3], f32)| {
@@ -4131,6 +4135,127 @@ fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its
     );
     let ground_there = distance(stop, home) < 1e-3 && (stop[1] - ground).abs() < 1e-3;
     assert!(ground_there && seen[taken[1]].0 > back, "{stop:?} {home:?}");
+}
+
+/// Shadow Tower step T7C, events only: a made-up Titan (a `meleeBoss` of `stay in combat` that
+/// draws nothing, 0x56 f6 4 and f12 0.3) chases Alice, who steps 0.4 farther off each tick. Once
+/// it is past 30 from where it took her, it is told idle with its walking slow at 0.3, and goes
+/// after her no more, walking at 0.3 of its speed at most. With her 8 off, within its f6 + 10 but
+/// past its f6, it takes no target for 20 s; at 3 off it takes her again.
+#[test]
+fn a_titan_led_past_its_leash_wanders_until_a_player_comes_within_its_f6() {
+    use std::sync::Arc;
+    use trove_world::mobs::{BossPlan, MobKind, Wander};
+    let mut t = Harness::new();
+    let account = t.account("Alice");
+    let alice = crate::common::joined_entity(&t.join(1, account), 1);
+    let (sight, pace) = (4.0, 0.3);
+    let plan = BossPlan {
+        sequences: Vec::new(),
+        action: 2.0,
+        search: sight + 10.0,
+        retarget: Duration::from_secs(5),
+        near: 0.0,
+        back: 0.4,
+        hold: 1.0,
+        stays: true,
+        throws: None,
+        shoots: None,
+        returns: false,
+        still: false,
+        phases: None,
+        wander: Some(Wander { sight, pace }),
+    };
+    let seed = fae();
+    let kind = MobKind {
+        attack: seed.attack.clone(),
+        bounds: seed.bounds,
+        gravity: seed.gravity,
+        reach: seed.reach,
+        moves: Vec::new(),
+        plan: Some(Arc::new(plan)),
+        zone_plan: None,
+        prefab: Arc::default(),
+        body: None,
+        hit: None,
+        walks: true,
+    };
+    let mut seed = seed.with_kind(&kind);
+    seed.boss = true;
+    let start = Instant::now();
+    let titan = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
+    // Alice `away` along +x from a spot, standing; its chase speed is MovementSpeed × 0.1.
+    let (speed, still) = (titan.speed * 0.1, Rotation::default());
+    let put = |t: &mut Harness, [x, y, z]: [f32; 3], away: f32| {
+        let at = Position::new(x + away, y, z);
+        (t.registry.move_player(SessionId(1), at, still, [0.0; 3])).unwrap();
+    };
+    // Each tick: where it is as a client reckons it, its states, its paces and its slows told.
+    let (mut now, mut moved) = (start, (titan.position, [0.0; 3], start));
+    let reckon = |(at, v, from): ([f32; 3], [f32; 3], Instant), now: Instant| -> [f32; 3] {
+        std::array::from_fn(|k| at[k] + v[k] * (now - from).as_secs_f32())
+    };
+    let mut step = |t: &mut Harness, now: &mut Instant| {
+        *now += TICK;
+        let (mut states, mut paces, mut slows) = (Vec::new(), Vec::new(), Vec::new());
+        for event in to(&t.registry.tick(*now), 1) {
+            match event {
+                WorldEvent::MobMoved {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                }
+                | WorldEvent::MobPosition {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                } if mob == titan.entity => {
+                    moved = (position, velocity, *now);
+                    paces.push(velocity[0].hypot(velocity[2]));
+                }
+                WorldEvent::MobVelocity { mob, velocity } if mob == titan.entity => {
+                    moved = (reckon(moved, *now), velocity, *now);
+                    paces.push(velocity[0].hypot(velocity[2]));
+                }
+                WorldEvent::MobState { mob, state } if mob == titan.entity => states.push(state),
+                WorldEvent::MobPace { mob, slow, .. } if mob == titan.entity => slows.push(slow),
+                _ => {}
+            }
+        }
+        (reckon(moved, *now), states, paces, slows)
+    };
+    let (mut took, mut left, mut away) = (None, None, 3.0);
+    while left.is_none() {
+        assert!(now - start < Duration::from_secs(20), "no leash");
+        put(&mut t, titan.position, away);
+        away += 0.4;
+        let (at, states, _, slows) = step(&mut t, &mut now);
+        if states.contains(&MobState::Chase { target: alice }) {
+            took = took.or(Some(at));
+        }
+        if states.contains(&MobState::Idle) {
+            assert_eq!(slows, [Some(pace)]);
+            left = Some(at);
+        }
+    }
+    let past = distance(left.unwrap(), took.unwrap());
+    assert!((30.0..30.5).contains(&past), "{past}");
+    let (mut at, mut walks) = (left.unwrap(), Vec::new());
+    let wandered = now;
+    while now - wandered < Duration::from_secs(20) {
+        put(&mut t, at, 8.0);
+        let (here, states, paces, _) = step(&mut t, &mut now);
+        assert!(states.is_empty(), "{states:?}");
+        (at, walks) = (here, [walks, paces].concat());
+    }
+    let walked: Vec<f32> = walks.into_iter().filter(|&v| v > 0.0).collect();
+    let wanders = walked.iter().all(|v| (v - pace * speed).abs() < 1e-3);
+    assert!(!walked.is_empty() && wanders, "{walked:?}");
+    put(&mut t, at, 3.0);
+    let (_, states, _, _) = step(&mut t, &mut now);
+    assert_eq!(states, [MobState::Chase { target: alice }]);
 }
 
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG5): Alice's hit takes a
@@ -4364,7 +4489,7 @@ fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
 /// brings mobs. With Alice out of their search, crowding spreads them, told as `MobPushed`: 3 s
 /// on, at most two thirds of the pairs within 1 block at 1 s still are. No tick tells her more
 /// than 400 events, the births' included. A second one's waves bring only the 9 the Titans' 100
-/// leave. Her killing blow on the first takes its 91 away at the next tick, none of them dying,
+/// leave. Her killing blow on the first takes its 91 away with it (step T7), none of them dying,
 /// and gives as much experience as one on a lone Titan.
 #[test]
 fn a_titans_91_minions_all_come_spread_out_and_leave_at_its_death() {
@@ -4476,7 +4601,7 @@ fn a_titans_91_minions_all_come_spread_out_and_leave_at_its_death() {
     let killed = strike(&mut t, &god, 1.0, now);
     now += TICK;
     let told = to(&t.registry.tick(now), 1);
-    let gone = told.iter().filter(
+    let gone = killed.iter().filter(
         |event| matches!(event, WorldEvent::MobRemoved { mob, .. } if minions.contains(mob)),
     );
     assert_eq!(gone.count(), 91);

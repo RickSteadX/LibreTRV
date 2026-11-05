@@ -381,6 +381,7 @@ impl Rig {
             sheet: None,
             told,
             born: self.at(0),
+            held: None,
         };
         self.instance().sim.ents.spawn(entity, birth);
     }

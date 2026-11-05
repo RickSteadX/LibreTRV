@@ -869,6 +869,22 @@ impl PlacedDungeon {
             .collect()
     }
 
+    /// Its first boss spot (tag 4) in the world, in placing order, and the yaw it faces: its tag's
+    /// quarter turns plus its piece's, each turning +z as [`turn`] does (0 faces +z, 1 +x; step
+    /// T7, INFERRED: the one reading under which the four Pinnacle kits' Titans face their rooms).
+    #[must_use]
+    pub fn boss_spot(&self) -> Option<([i32; 3], f32)> {
+        let tags = self.layout.placed.iter().flat_map(|placed| {
+            let tags = self.kit.pieces[placed.piece].shape.tags.iter();
+            tags.map(move |tag| (tag, placed))
+        });
+        let mut bosses = tags.filter(|(tag, _)| Spot::of(tag.number) == Some(Spot::Boss));
+        let (tag, placed) = bosses.next()?;
+        let turns = (tag.turns + placed.turns) & 3;
+        let yaw = f32::from(turns) * std::f32::consts::FRAC_PI_2;
+        Some((self.world(placed.at(tag.pos)), yaw))
+    }
+
     /// Its spots in the world in its pieces named `piece`, in placing order.
     #[must_use]
     pub fn spots_in(&self, piece: &str) -> Vec<(Spot, [i32; 3])> {

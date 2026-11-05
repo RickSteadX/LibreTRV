@@ -27,7 +27,7 @@
 //! Step S3b: a 0x10E's use plays its state's first animation once, as a 0x6C's does; step PG1: a
 //! 0x184's too, its keys on past its release to the animation's end (C8); step PG5: a Titan's
 //! summon's 0xBA's too, past its `interruptible`, so that the pinfae's charge-up walks at its
-//! `movespeed_50` (a Titan's own waits, ours).
+//! `movespeed_50`; step LU1: a Titan's own too.
 //!
 //! Step WP2b: standing, neither using nor walking, a mob whose set's [`IDLE_STATE`] was read (a
 //! Titan's) plays it, looping from the tick it stood, its keys unfired (ours; its client may show
@@ -44,6 +44,13 @@
 //! Step DN5: a leap's use plays its states by its legs (`super::leap`): its begin's on until its
 //! jump, its flight's on until it lands, its landing's once; the begin's `leap` and the landing's
 //! `hit` run there.
+//!
+//! Step LU2: a 0x72's use plays its f3 once; at its `throw` its projectile leaves the posed throw
+//! bone, else its feet, pulled out of a wall (`Sim::mob_throw`), on the lob its f23 rule takes
+//! to its target's box centre led by its velocity × f21, the arc rule 0 the last clear lob from a
+//! random one in turn; none clear, along the line from its feet to the target's; with no target,
+//! at a random heading and a rise of [`NO_TARGET_RISE`]; at f1, under f2, facing the mob (FACT
+//! `FUN_1407a9b70`, `FUN_1407aa350`, `FUN_1408865d0`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,13 +58,14 @@ use std::time::{Duration, Instant};
 use tracing::debug;
 use trove_content::tables::{
     BrainShape, CHANNEL, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED, Prefab, Prefabs, ROTATE,
-    Readiness, SwingSample, THROW_BONE, ThrowTarget,
+    Readiness, SwingSample, THROW_BONE, THROW_EVENTS, ThrowTarget,
 };
 
 use super::leap::Leg;
 use super::sheet::MobModifier;
 use super::{Act, Mind};
 use crate::ability_entities::sweep::Core;
+use crate::ability_entities::{EntitySpawn, pulled_back, unit};
 use crate::combat::{Anchor, rotate, segment_segment};
 use crate::effects::Via;
 use crate::events::{EntityId, Outgoing, WorldEvent};
@@ -67,6 +75,10 @@ use crate::traps::lob;
 
 /// How many events one state fires at one tick at most (ours, as a minion's keys).
 const MAX_EVENTS: usize = 8;
+
+/// The range of a target-less mob's throw's rise against its level unit way (FACT
+/// `FUN_1407aa350`'s draws: its heading in [0, 2π), its rise in [0.25, 1]).
+const NO_TARGET_RISE: [f32; 2] = [0.25, 1.0];
 
 /// The group and the mask of a `Shoot` gate's line test: it meets the bodies of the groups the
 /// mask holds, but its mob's and its target's (FACT `FUN_140700920`'s call `FUN_140885b40(world,
@@ -89,6 +101,8 @@ pub(crate) struct Playing {
     channel: Option<usize>,
     /// A leap's slot on the engine, and its leg (`super::leap`).
     leap: Option<(usize, Leg)>,
+    /// A throw's slot, whose [`THROW_EVENTS`] `throw` throws ([`Sim::mob_throw`]).
+    throw: Option<usize>,
 }
 
 impl Playing {
@@ -103,6 +117,7 @@ impl Playing {
             keyed: true,
             channel: None,
             leap: None,
+            throw: None,
         }
     }
 
@@ -115,9 +130,8 @@ impl Playing {
         }
     }
 
-    /// What a use of `used` in `slot` plays from `now` (module docs), a 0xBA's only where it
-    /// `shoots`.
-    fn of_use(used: &Prefab, slot: usize, now: Instant, keyed: bool, shoots: bool) -> Option<Self> {
+    /// What a use of `used` in `slot` plays from `now` (module docs).
+    fn of_use(used: &Prefab, slot: usize, now: Instant, keyed: bool) -> Option<Self> {
         let playing = match (&used.timed, &used.swing) {
             (Some(timed), _) => Self {
                 lasts: Some(timed.lasts() as f32),
@@ -132,9 +146,11 @@ impl Playing {
                 (None, None, None, Some(leap)) if keyed => {
                     Self::leg(&leap.states[0], slot, Leg::Begin, now)
                 }
-                (None, None, shooter, _) => {
-                    Self::new(&shooter.as_ref().filter(|_| shoots)?.state, now)
-                }
+                (None, None, None, None) => Self {
+                    throw: Some(slot),
+                    ..Self::new(&used.thrower.as_ref()?.state, now)
+                },
+                (None, None, shooter, _) => Self::new(&shooter.as_ref()?.state, now),
             },
         };
         Some(Self { keyed, ..playing })
@@ -189,10 +205,7 @@ impl Mind {
         let open = self.played.using.as_ref().and_then(|on| on.channel);
         self.played.closing.extend(open);
         let used = self.uses.ability(slot).and_then(|path| prefabs.get(path));
-        // A Titan's own 0xBA plays nothing yet (ours): the Daughter's charged shot and fling
-        // stand and slow her by their keys (FACT), which her fight does not take yet.
-        let shoots = self.summoned;
-        self.played.using = used.and_then(|used| Playing::of_use(used, slot, now, keyed, shoots));
+        self.played.using = used.and_then(|used| Playing::of_use(used, slot, now, keyed));
     }
 }
 
@@ -204,6 +217,7 @@ impl Sim {
         let mut effects: Vec<(EntityId, &str)> = Vec::new();
         let mut channels: Vec<(EntityId, usize, Channel)> = Vec::new();
         let mut leaps: Vec<((EntityId, usize), Leg)> = Vec::new();
+        let mut throws: Vec<(EntityId, usize)> = Vec::new();
         let (brains, spawned) = (&mut self.ents.brain, &self.ents.spawned);
         for (&id, mind) in brains.iter_mut().filter(|(_, mind)| !mind.ai.dead()) {
             let Some(creature) = spawned.get(&id).map(|spawned| spawned.prefab.as_str()) else {
@@ -251,6 +265,8 @@ impl Sim {
                         on.leap.filter(|&(_, leg)| leg.cue() == Some(event))
                     {
                         leaps.push(((id, slot), leg));
+                    } else if let Some(slot) = on.throw.filter(|_| event == THROW_EVENTS[0]) {
+                        throws.extend(on.keyed.then_some((id, slot)));
                     } else if on.keyed {
                         let entries = prefab.into_iter().flat_map(|prefab| &prefab.text_keys);
                         let keyed = entries.filter(|entry| entry.key.eq_ignore_ascii_case(event));
@@ -288,6 +304,9 @@ impl Sim {
         }
         for (id, slot, what) in channels {
             events.extend(self.channel(blocks, (id, slot), what, now));
+        }
+        for thrown in throws {
+            events.extend(self.mob_throw(blocks, thrown, now));
         }
         for (id, effect) in effects {
             if !Readiness::of_chain(effect, &content.prefabs).chain_ready() {
@@ -493,6 +512,65 @@ impl Sim {
         let lobs = lob::lobs(from, aim, moving, throw.speed, throw.gravity);
         let ways = (throw.speed, throw.gravity);
         lob::pick(blocks, from, &lobs, ways, throw.arc).is_some()
+    }
+
+    /// What the 0x72 in `slot` of the mob `id` throws at `now` over `blocks`, its state's `throw`
+    /// on the engine (module docs): what its projectile's birth tells.
+    pub(crate) fn mob_throw(
+        &mut self,
+        blocks: &Blocks,
+        (id, slot): (EntityId, usize),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let Some(mind) = self.ents.brain.get(&id) else {
+            return Vec::new();
+        };
+        let used = mind
+            .uses
+            .ability(slot)
+            .and_then(|path| content.prefabs.get(path));
+        let Some(thrown) = used.and_then(|used| used.thrower.as_ref()) else {
+            return Vec::new();
+        };
+        let throw = &thrown.thrower;
+        let (here, yaw, target) = (mind.ai.position(now), mind.ai.yaw(), mind.ai.target());
+        let from = self.posed(id, THROW_BONE, now).map_or(here, |(at, ..)| at);
+        let target = target.filter(|&target| !self.ents.dead(target));
+        let aimed =
+            target.and_then(|target| Some((self.aim_at(target, now)?, self.at(target, now)?)));
+        let ways = (throw.speed, throw.gravity);
+        let way = if let Some(((aim, moving), feet)) = aimed {
+            let led = moving.map(|axis| axis * thrown.lead);
+            let lobs = lob::lobs(from, aim, led, throw.speed, throw.gravity);
+            let picked = match thrown.arc {
+                0 => lob::cycled(blocks, from, &lobs, ways, self.dice.unit()),
+                arc => lob::pick(blocks, from, &lobs, ways, arc),
+            };
+            // None clear: along the line from its feet to the target's (FACT).
+            picked
+                .map(|(_, _, way)| way)
+                .or_else(|| unit([0, 1, 2].map(|k| feet[k] - here[k])))
+        } else {
+            let heading = std::f32::consts::TAU * self.dice.unit();
+            let [low, high] = NO_TARGET_RISE;
+            let rise = low + (high - low) * self.dice.unit();
+            unit([heading.sin(), rise, heading.cos()])
+        };
+        let Some(way) = way else {
+            return Vec::new();
+        };
+        // Out of a block between its axis, at the bone's height, and the bone (FACT).
+        let origin = pulled_back(blocks, [here[0], from[1], here[2]], from);
+        let spawn = EntitySpawn {
+            yaw: Some(yaw),
+            velocity: way.map(|axis| axis * throw.speed),
+            gravity: Some(throw.gravity),
+            mask: throw.mask(),
+            shot: true,
+            ..EntitySpawn::new(&throw.bullet, origin, id)
+        };
+        self.spawn_at(blocks, spawn, now, 0)
     }
 
     /// Where a throw at `id` aims at `now`, its box centre, and how it moves, a player's velocity

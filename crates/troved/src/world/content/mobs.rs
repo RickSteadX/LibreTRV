@@ -22,7 +22,8 @@
 //! 3.2): the position (0x2E f0); the prefab's 16 slots (0x16 f0, a delta) its brain's abilities
 //! ([`MobPrefab::abilities`]; slot 0 the mob's attack, [`Mob::ability`], for a brain of none),
 //! each under the id given with the override 0x62 {f22 1}, and f1 1; the home block and yaw (0x56
-//! f15, f26), and the name where the birth gives one (f4); the biome tag and the tags the birth
+//! f15, f26), the name where the birth gives one (f4) and the level where it tells one (f10, a
+//! Titan's and its summons', Shadow Tower step T7B); the biome tag and the tags the birth
 //! adds (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth stats, MovementSpeed the mob's speed
 //! and MaxHealth its health (0x0E f0, a delta of 47); the health (0x02 f22); the
 //! behaviour host's 59, the registry index of 0x76 (0xDE f1); and 0x76's states 1 `idlewander`, 2
@@ -298,6 +299,9 @@ impl MobPrefab {
         if let Some(name) = &view.name {
             ai.set(4, Val::Str(name.clone()))?;
         }
+        if let Some(level) = view.level {
+            ai.set(10, Val::Int(level.into()))?;
+        }
         let mut tags = Body::new(wires::TAGS)?;
         let added = view.tags.iter().map(|added| Val::Str(added.clone()));
         let biome = std::iter::once(Val::Str(tag.to_owned()));
@@ -508,6 +512,7 @@ fn plain_view(
         speed: data.tuning().ai.speed,
         tags: Vec::new(),
         name: None,
+        level: None,
         owner: None,
     }
 }
@@ -1303,10 +1308,10 @@ mod tests {
             .map(|(mob, refusal)| format!("{}: {refusal}", mob.name))
             .collect();
         assert!(refused.is_empty(), "{refused:?}");
-        // The tower's Titans, and the mobs their zone spawns bear.
+        // The tower's Titans, and the mobs their chains bear.
         let titans = trove_world::tower::TowerData::builtin().floors.iter();
         let titans: Vec<&str> = titans.map(|floor| floor.titan.as_str()).collect();
-        let minions = content.prefabs.reach(titans.iter().copied()).borne;
+        let minions = content.prefabs.reach_mob(titans.iter().copied()).borne;
         let titans: Vec<&str> = (titans.into_iter())
             .chain(minions.iter().map(|minion| minion.path.as_str()))
             .collect();
@@ -1392,7 +1397,12 @@ mod tests {
             let ai = root(wires::AI);
             assert!(ai.str(4).is_some(), "{}: a name", mob.name);
             let attacks = ai.items(19).map_or(0, <[_]>::len);
-            assert!(attacks >= 1, "{}: an attack list", mob.name);
+            // The Sawblade's is empty: it never draws (FACT).
+            assert!(
+                attacks >= 1 || mob.name == "moon_disk",
+                "{}: an attack list",
+                mob.name
+            );
             assert!(entity.component(wires::BEHAVIOUR).is_none(), "{}", mob.name);
             eprintln!(
                 "{}: kind {:#04x}, {} components, {} slots, {} stats, {attacks} attacks",

@@ -165,7 +165,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
          shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, pinata_god, \
          shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, prophet_eye, \
          primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, shadow_pinman, \
-         winter_pinman, hydrasnek."
+         winter_pinman, hydrasnek, moon_pistol, moon_disk."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -274,7 +274,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              shadow_slugger, shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, \
              pinata_god, shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, \
              prophet_eye, primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, \
-             shadow_pinman, winter_pinman, hydrasnek.",
+             shadow_pinman, winter_pinman, hydrasnek, moon_pistol, moon_disk.",
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),
@@ -605,10 +605,10 @@ fn slot_paths(birth: &Birth) -> Vec<(u64, String)> {
 }
 
 /// Install-gated (`TROVE_INSTALL`), names and counts only: `!titan 1 hard` brings the Spike
-/// Walker beside the admin as a boss of floor 1's Hard level, its brain's seven abilities in its
-/// slots in the order they first appear, its floor set's world tag among its tags, its own name
-/// (no 0x56 f4) and floor 1's speed; a roster boss's slot 0 holds its first sequence's ability
-/// (Shadow Titans step W1).
+/// Walker beside the admin as a boss of floor 1's Hard level, which its birth tells (0x56 f10;
+/// Shadow Tower step T7B), its brain's seven abilities in its slots in the order they first
+/// appear, its floor set's world tag among its tags, its own name (no 0x56 f4) and floor 1's
+/// speed; a roster boss's slot 0 holds its first sequence's ability (Shadow Titans step W1).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
     use trove_world::mobs::{MobRank, TierStats};
@@ -664,6 +664,7 @@ async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
         "{tags:?}"
     );
     assert_eq!(get(wires::AI, 4), None, "the prefab's name stands");
+    assert_eq!(get(wires::AI, 10), Some(Val::Int(9)), "its level");
     let boss = TierStats::of(Data::builtin(), 9, MobRank::Boss);
     assert_eq!(get(wires::HEALTH, 22), Some(Val::F64(boss.max_health)));
     let stats = view

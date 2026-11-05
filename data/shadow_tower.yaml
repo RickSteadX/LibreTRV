@@ -103,8 +103,8 @@ floors:
     loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
     souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
     speed: 2.8                   # her Q1, by the owner's rule; INFERRED from her feet's stride in her walk
-summons_leave: [npc/shadowtitan/pinatagod]   # the Titans whose live summons go at their deaths; the owner (Shadow Titans PG Q3; WIKI: its minions vanish)
-crowding: [npc/shadowtitan/pinatagod]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the others' fights stay as built
+summons_leave: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans whose live summons go at their deaths; the owner (Shadow Titans PG Q3, WIKI: its minions vanish; LU Q2: her pistol and Sawblades)
+crowding: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the earlier others' fights stay as built
 titan_marker: true   # the owner (Shadow Titans DN Q1): a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
 # The owner (Q2): kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
 # which win over the teleporter rule. troved's !arrival marks one where an admin stands and prints its line; a block

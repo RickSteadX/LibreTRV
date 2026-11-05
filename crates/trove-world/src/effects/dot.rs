@@ -2,16 +2,17 @@
 //! wait in the store as [`EffectHit`]s until the instance lands them (docs/abilities-plan.md step
 //! 5; the landing is `crate::instance`'s hit application).
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{
-    DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, DamageParameters, EffectDetail, Prefab,
+    DAMAGE_OVER_TIME_COMPONENT, DamageInfo, DamageOverTime, DamageParameters, EffectDetail, Prefab,
 };
 
-use super::{Application, Ask, Effect, EffectStore, NO_CASTER, Refresh, Via};
+use super::{Application, Ask, Effect, EffectStore, KindState, NO_CASTER, Refresh, Via};
 use crate::content::WorldContent;
-use crate::events::EntityId;
+use crate::events::{EntityId, GrownHit};
 use crate::instance::{Landed, Sim};
 
 /// The damage over time's wire id (FACT, the schema; trove-content's).
@@ -36,6 +37,17 @@ pub(crate) enum DotPart {
     End,
 }
 
+impl DotPart {
+    /// Its place in [`KindState::grown`], its s1 field − 1.
+    fn index(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::End => 1,
+            Self::Tick => 2,
+        }
+    }
+}
+
 /// One hit of a damage over time waiting to land: whose, which, on whom, by whom.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EffectHit {
@@ -49,23 +61,70 @@ pub(crate) struct EffectHit {
     pub(crate) holder: EntityId,
     /// The caster, the hit's attacker.
     pub(crate) caster: EntityId,
+    /// Its hit as its effect's refreshes grew it ([`KindState::grown`]); `None` for one they did
+    /// not.
+    pub(crate) grown: Option<DamageInfo>,
 }
 
 impl EffectHit {
-    /// The `DamageParameters` of this hit in `content`; `None` for a prefab that is no damage over
-    /// time there.
-    pub(crate) fn params<'c>(&self, content: &'c WorldContent) -> Option<&'c DamageParameters> {
+    /// The `DamageParameters` of this hit in `content`, grown by its refreshes; `None` for a
+    /// prefab that is no damage over time there.
+    pub(crate) fn params<'c>(
+        &self,
+        content: &'c WorldContent,
+    ) -> Option<Cow<'c, DamageParameters>> {
         let damage = of(content.prefabs.get(&self.prefab)?)?;
-        Some(match self.part {
+        let params = match self.part {
             DotPart::Start => &damage.start,
             DotPart::Tick => &damage.tick,
             DotPart::End => &damage.end,
+        };
+        Some(match self.grown {
+            Some(hit) => Cow::Owned(DamageParameters {
+                hit,
+                ..params.clone()
+            }),
+            None => Cow::Borrowed(params),
         })
     }
 }
 
+/// `effect`'s hit `part` as its refreshes grew it, when they did (`crate::effects`).
+fn grown(effect: &Effect, part: DotPart) -> Option<DamageInfo> {
+    let grown = effect.state.grown.as_deref()?;
+    Some(grown[part.index()])
+}
+
+/// One refresh of `damage` on the hits `state` holds grown, under its own rules: the hits it
+/// changed, each with only what changed (FACT `FUN_140669c90`: each written alone, and only when
+/// it changes; exe reads row 7).
+pub(crate) fn grow(damage: &DamageOverTime, state: &mut KindState) -> Vec<GrownHit> {
+    if damage.growth == 0.0 {
+        return Vec::new();
+    }
+    let starts = [&damage.start.hit, &damage.end.hit, &damage.tick.hit];
+    let grown = state
+        .grown
+        .get_or_insert_with(|| Box::new(starts.map(|hit| *hit)));
+    let mut changed = Vec::new();
+    for ((field, hit), grown) in (1..).zip(starts).zip(grown.iter_mut()) {
+        let after = damage.grow(hit, grown);
+        let factor = (after.factor != grown.factor).then_some(after.factor);
+        let flat = (after.flat != grown.flat).then_some(after.flat);
+        *grown = after;
+        if factor.is_some() || flat.is_some() {
+            changed.push(GrownHit {
+                hit: field,
+                factor,
+                flat,
+            });
+        }
+    }
+    changed
+}
+
 /// The damage over time of `prefab`, if it is one.
-fn of(prefab: &Prefab) -> Option<&DamageOverTime> {
+pub(super) fn of(prefab: &Prefab) -> Option<&DamageOverTime> {
     match &prefab.effect.as_ref()?.detail {
         EffectDetail::Damage(damage) => Some(damage),
         _ => None,
@@ -102,6 +161,7 @@ impl Sim {
             part: DotPart::Start,
             holder: effect.holder,
             caster: effect.caster,
+            grown: None,
         });
     }
 
@@ -118,6 +178,7 @@ impl Sim {
             part: DotPart::End,
             holder: effect.holder,
             caster: effect.caster,
+            grown: grown(effect, DotPart::End),
         });
     }
 
@@ -182,6 +243,7 @@ impl Sim {
                     part: DotPart::Tick,
                     holder: effect.holder,
                     caster: effect.caster,
+                    grown: grown(effect, DotPart::Tick),
                 });
                 next += step;
                 ticks += 1;

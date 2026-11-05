@@ -13,20 +13,23 @@
 //!   Monster, and not while neither can be. While its waves run its body's mask is 0, so no hit
 //!   meets it, and a wipe gives back its prefab's ([`armed_mask`]; OBSERVED, the official start's
 //!   0; INFERRED, the re-arm). A wave's mobs stand on the free cells nearest the totem within
-//!   shadow_tower.yaml's `wave_reach` that a walk from it reaches, at the room's level; the next
-//!   wave comes once they are all gone, killed or taken away by an admin. After its last wave its
-//!   quest has ended, its rewards at the totem's cell plus shadow_tower.yaml's `rewards`: the totem
-//!   goes, a tag 3's dungeon chest ([`Prop::QuestChest`]) comes there in the same tick (OBSERVED,
-//!   every official quest's end), its part's barricades may open ([`crate::traps`]), and for the
-//!   tag 4 the room is cleared, its chest there too ([`crate::dungeon_runs`]). At the death of a
-//!   mini boss or the Dream Monster each player in the room rolls the run's key's fragments at its
-//!   difficulty ([`crate::tower::TowerData::drops`], step T10), which fall for them where it fell.
+//!   shadow_tower.yaml's `wave_reach` that a walk from it reaches, at the room's level, but a
+//!   Pinnacle's Titan, or its stand-in, on the spot itself, facing its way
+//!   ([`PlacedDungeon::boss_spot`], step T7); the next wave comes once they are all gone, killed
+//!   or taken away by an admin. After its last wave its quest has ended, its rewards at the
+//!   totem's cell plus shadow_tower.yaml's `rewards`: the totem goes, a tag 3's dungeon chest
+//!   ([`Prop::QuestChest`]) comes there in the same tick (OBSERVED, every official quest's end),
+//!   its part's barricades may open ([`crate::traps`]), and for the tag 4 the room is cleared,
+//!   its chest there too ([`crate::dungeon_runs`]). At the death of a mini boss or the Dream
+//!   Monster each player in the room rolls the run's key's fragments at its difficulty
+//!   ([`crate::tower::TowerData::drops`], step T10), which fall for them where it fell.
 //! - A player who died in a room during the wave running there may not respawn until that wave is
 //!   over (WIKI ST: no tombstone, no revive), then comes back at the room's arrival
 //!   ([`crate::pads::RoomRun::arrival`]), as a knockout does at once (deaths off: nobody dies, so
-//!   nothing waits). Once no living player is in the room while a wave runs, that is a wipe: the
-//!   wave's mobs go with what they cast and the mobs they own (a Titan's Spikebots; WIKI ST:
-//!   "start over again from just before the totem is activated"), and its totem is armed again.
+//!   nothing waits). Once no living player is in the room while a wave runs, that is a wipe: in
+//!   that tick the wave's mobs go with the mobs they own (a Titan's Spikebots) and what all of
+//!   them cast, with no death or kill (`Sim::take_away`; WIKI ST: "start over again from just
+//!   before the totem is activated"), and its totem is armed again, its next start a new Titan.
 //!   Potions are not refilled (the owner's Q6).
 //! - A room that sleeps arms its totems again; an ended quest stays ended while the world is
 //!   loaded.
@@ -211,6 +214,8 @@ pub(crate) struct WaveLoot {
 pub(crate) struct Totem {
     /// Its spot.
     pub(crate) at: [i32; 3],
+    /// The yaw its spot faces: a boss spot's ([`PlacedDungeon::boss_spot`]), else 0.
+    pub(crate) yaw: f32,
     /// Whether it stands at the boss spot (tag 4).
     pub(crate) boss: bool,
     /// Its prop.
@@ -253,13 +258,11 @@ impl Instance {
         let quests = spots.iter().filter(|(spot, _)| *spot == Spot::Quest);
         let quests = quests
             .filter(|_| !skulls.quest.is_empty())
-            .map(|&(_, at)| (at, false));
-        let boss = spots.iter().find(|(spot, _)| *spot == Spot::Boss);
-        let boss = boss
-            .filter(|_| !skulls.boss.is_empty())
-            .map(|&(_, at)| (at, true));
+            .map(|&(_, at)| (at, 0.0, false));
+        let boss = dungeon.boss_spot().filter(|_| !skulls.boss.is_empty());
+        let boss = boss.map(|(at, yaw)| (at, yaw, true));
         let mut totems = Vec::new();
-        for (at, boss) in quests.chain(boss) {
+        for (at, yaw, boss) in quests.chain(boss) {
             if self.runs.ended.contains(&at) {
                 continue;
             }
@@ -272,6 +275,7 @@ impl Instance {
             self.spawn_prop(prop, entry, stand(at));
             totems.push(Totem {
                 at,
+                yaw,
                 boss,
                 prop,
                 quest,
@@ -397,7 +401,7 @@ impl Instance {
         let Some((room, totem)) = room else {
             return Vec::new();
         };
-        let at = totem.at;
+        let (at, yaw) = (totem.at, totem.yaw);
         let Some(wave) = room.skulls.waves(totem.boss).get(index) else {
             return Vec::new();
         };
@@ -408,13 +412,18 @@ impl Instance {
             .world
             .max_mobs
             .saturating_sub(self.sim.mobs_held(false));
-        let places = self.wave_places(at, room.skulls.reach, wave.mobs.len());
+        let (count, reach) = (wave.mobs.len(), room.skulls.reach);
+        let (places, yaw) = if wave.titan.is_some() {
+            (vec![at; count], yaw)
+        } else {
+            (self.wave_places(at, reach, count), 0.0)
+        };
         let mut born = Vec::new();
         for (mob, cell) in wave.mobs.iter().zip(places).take(room_left) {
             let Some(seed) = self.wave_seed(room, wave, mob) else {
                 continue;
             };
-            born.push(self.born(&seed, stand(cell), cell, 0.0, now));
+            born.push(self.born(&seed, stand(cell), cell, yaw, now));
         }
         if born.is_empty() && wave.titan.is_some() {
             // Else it would end at the next look and leave the vault for nothing.
@@ -587,22 +596,8 @@ impl Instance {
                 next.push((totem.prop, Some(index + 1)));
             }
         }
-        // A wipe's mobs go as at a `!despawn`, their casts first, and the mobs they own with them.
-        let owned = self.sim.ents.brain.iter().filter(|(_, mind)| {
-            let owner = mind.view.owner;
-            owner.is_some_and(|owner| gone.contains(&owner))
-        });
-        let owned: Vec<EntityId> = owned.map(|(&mob, _)| mob).collect();
-        gone.extend(owned);
-        let mut events = Vec::new();
-        for &mob in &gone {
-            events.extend(self.sim.drop_ability_entities_of(mob));
-        }
-        for mob in gone {
-            if let Some(position) = self.sim.remove_mob(mob, now) {
-                told.push(WorldEvent::MobRemoved { mob, position });
-            }
-        }
+        // A wipe's mobs go with the mobs they own and what all of them cast.
+        let mut events = self.sim.take_away(gone, now);
         let players = self.sim.players.iter();
         let present = players.filter(|(_, player)| pads.room_at(player.position.x) == Some(room));
         let present: Vec<SessionId> = present.map(|(&session, _)| session).collect();

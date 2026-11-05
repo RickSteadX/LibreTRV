@@ -1972,6 +1972,7 @@ fn a_self_casts_effect_is_one_copy_on_the_player_however_many_item_ids_the_clien
             index: BARE_EFFECT_COMPONENT / 2,
             source: Some(ITEM_CAST_SOURCE),
             start: rig.at(millis),
+            grown: Vec::new(),
         };
         for session in [OWNER, VIEWER] {
             let told = to(&events, session);

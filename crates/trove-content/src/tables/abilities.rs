@@ -284,8 +284,9 @@ pub const PASSIVE: [(u64, &str); 40] = [
     ),
     (
         0x210,
-        "the shield's server-only data (UNKNOWN fields; the note's section 4.4: the shield's code \
-         `FUN_14078c120` does not read it)",
+        "an owner check at its holder's birth (FACT `FUN_140735cb0`), which troved runs on a \
+         mob-owned one (tables::OwnerCheck; Shadow Titans step LU1); the shield's code \
+         `FUN_14078c120` does not read it",
     ),
     (
         0x178,
@@ -461,13 +462,19 @@ pub const INLINE_EFFECT_CLASSES: [&str; 6] = [
     "spawnrandomeffect",
 ];
 
+/// The inline class of 0x140 the engine runs on a creature a mob's ranked impact bears alone, at
+/// its birth: `spawnprefabeffect`, an inline 0x11A (INFERRED from its fields; Shadow Titans step
+/// LU2). On every other holder it stays unread.
+pub const RANKED_INLINE_CLASS: &str = "spawnprefabeffect";
+
 /// The places of 0x11A the engine runs, ASCII case ignored: `Basic`, at the holder (the note's
 /// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), the
 /// cyclone's `Ring`, set round it (Boomeranger step A7), the Titans' `Bone`, at a bone of it
 /// (Shadow Titans step S1a), their `ThrowTarget`, thrown at its brain's target where it runs
-/// ([`super::ThrowTarget::runs`], step HK2), their `Arc`, fanned before it, and `Target`, at what
-/// its finder finds, off a player's chain ([`Readiness::of`], steps DN3 and DN4).
-pub const SPAWN_PLACES: [&str; 7] = [
+/// ([`super::ThrowTarget::runs`], step HK2), their `Arc`, fanned before it, `Target`, at what
+/// its finder finds, and `RandomInRadius`, scattered about it, off a player's chain
+/// ([`Readiness::of`], steps DN3, DN4 and LU4).
+pub const SPAWN_PLACES: [&str; 8] = [
     super::BASIC,
     super::RANDOM_VELOCITY,
     super::RING,
@@ -475,6 +482,7 @@ pub const SPAWN_PLACES: [&str; 7] = [
     super::THROW_TARGET,
     super::ARC,
     super::TARGET,
+    super::RANDOM_IN_RADIUS,
 ];
 
 /// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
@@ -938,9 +946,10 @@ pub struct Readiness {
     /// 0x11E whose class the table does not hold, or a launcher with a cost or a mask
     /// ([`Launcher::runs_all`]), or whose chain holds a pull ([`super::PULL_COMPONENT`]), a damage
     /// modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]), a zone impact's creature, a 0x108 without a
-    /// finder whose shape sits aside ([`super::Pulse::sits_aside`]), an `Arc` or `Target` place; or
-    /// a damage modifier with a capacity ([`super::DamageModifier::capacity`]) or a shaped hit that
-    /// wears blocks (its f31, [`super::ShapedHit`]) anywhere.
+    /// finder whose shape sits aside ([`super::Pulse::sits_aside`]), an `Arc`, `Target` or
+    /// `RandomInRadius` place; or a damage modifier with a capacity
+    /// ([`super::DamageModifier::capacity`]) or a shaped hit that wears blocks (its f31,
+    /// [`super::ShapedHit`]) anywhere.
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -951,12 +960,13 @@ impl Readiness {
     /// What `ability` needs, with `effects` the prefabs it reaches (module docs).
     #[must_use]
     pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
-        let mut ready = Self::reaching(ability, ability.reaches(), effects, None);
+        let mut ready = Self::reaching(ability, ability.reaches(), effects, None, false);
         // A player's chain puts its pulls on mobs, which the authority moves, and its zone impacts
         // bear mobs a player would own (Shadow Titans steps HK6 and HK5): troved models neither.
         // Its damage modifiers are players' shields, which stay as they are (step DN1); its pulses
         // at a bone stand where troved poses no player, and its arcs are the gem novas' and the
-        // seekers', each its own check (step DN3), as are its tag finders and targets (step DN4).
+        // seekers', each its own check (step DN3), as are its tag finders and targets (step DN4)
+        // and its scatters, the lunar lancer's meteors and the flower gems' (step LU4).
         let reach = effects.reach(ability.reaches());
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
@@ -968,7 +978,8 @@ impl Readiness {
             .any(|p| match p.effect.as_ref().map(|e| &e.detail) {
                 Some(EffectDetail::Pulse(pulse)) => p.finder.is_none() && pulse.sits_aside(),
                 Some(EffectDetail::Spawn(spawn)) => {
-                    spawn.place.eq_ignore_ascii_case(super::ARC) || spawn.target.is_some()
+                    let arc = spawn.place.eq_ignore_ascii_case(super::ARC);
+                    arc || spawn.target.is_some() || spawn.scatter.is_some()
                 }
                 _ => false,
             });
@@ -987,7 +998,8 @@ impl Readiness {
     /// that runs whole ([`SelfCast::runs_on_mob`]) or a `Shoot` shooter, one pass a use (FACT
     /// `FUN_14078ecd0`; Shadow Titans step WP6b), or a channel a mob runs whole
     /// ([`ChannelUse::runs_on_mob`], step PG1; a player's stays off, as 0x184 is in no list), or a
-    /// leap read whole ([`LeapUse::unread`], step DN5), and the chain from it, its use run;
+    /// leap read whole ([`LeapUse::unread`], step DN5), or a throw a mob runs whole
+    /// ([`BrainThrow::runs_on_mob`], step LU2), and the chain from it, its use run;
     /// [`Readiness::chain_ready`] answers.
     #[must_use]
     pub fn of_brain_use(path: &str, effects: &Prefabs) -> Self {
@@ -1006,11 +1018,14 @@ impl Readiness {
         };
         let channels = |used: &Prefab| used.channel.as_ref().is_some_and(ChannelUse::runs_on_mob);
         let leaps = |used: &Prefab| used.leap.as_ref().is_some_and(|leap| !leap.unread);
+        let throws = |used: &Prefab| used.thrower.as_ref().is_some_and(BrainThrow::runs_on_mob);
         let whole = effects.get(path).is_some_and(|used| {
             let runs = timed(used) || cast(used) || shoots(used) || channels(used) || leaps(used);
+            let runs = runs || throws(used);
             swings_whole(used) || runs
         });
-        let mut ready = Self::reaching(&item, vec![path], effects, whole.then(|| prefab_key(path)));
+        let own = whole.then(|| prefab_key(path));
+        let mut ready = Self::reaching(&item, vec![path], effects, own, true);
         if !whole {
             ready.unread.push(prefab_key(path));
         }
@@ -1026,18 +1041,19 @@ impl Readiness {
             path: prefab_key(path),
             ..AbilityUse::default()
         };
-        Self::reaching(&item, vec![path], effects, None)
+        Self::reaching(&item, vec![path], effects, None, false)
     }
 
     /// What `ability` needs, the chain the prefabs from `start` reach, `own` a mob's use run beside
-    /// a walker's swings.
+    /// a walker's swings, a `mob`'s chain stopping at an [`super::NPC_RANKED`] impact's creature.
     fn reaching<'a>(
         ability: &'a AbilityUse,
         start: Vec<&'a str>,
         effects: &'a Prefabs,
         own: Option<String>,
+        mob: bool,
     ) -> Self {
-        let reach = effects.reach(start);
+        let reach = effects.reach_by(start, mob);
         let mut kinds: BTreeSet<u64> = ability
             .components
             .iter()
@@ -1153,11 +1169,14 @@ impl Readiness {
             });
             let creature = |path: &String| effects.get(path).is_some_and(|p| p.kind == CREATURE);
             // An impact's zone mob is its caster's, on its team, of rank 0 (f3, f4, f2), and takes
-            // neither its caster's stats (f7) nor f9, whose use is UNKNOWN (Shadow Titans HK5).
+            // neither its caster's stats (f7) nor f9, whose use is UNKNOWN (Shadow Titans HK5); a
+            // mob's ranked one is its caster's and on its team, of any rank, its f7 taken (LU1).
             let unrun_impact = prefab.spawner.as_ref().is_some_and(|impact| {
+                let ranked = mob && impact.spawn_type == super::NPC_RANKED;
                 let zone = impact.spawn_type == NPC_ZONE && creature(&impact.prefab);
-                let plain = impact.stats.is_empty() && impact.field_9.is_empty();
-                zone && !(plain && impact.owned == [true; 2] && impact.rank == 0)
+                let owned = impact.owned == [true; 2] && impact.field_9.is_empty();
+                (zone && !(owned && impact.stats.is_empty() && impact.rank == 0))
+                    || (ranked && creature(&impact.prefab) && !owned)
             });
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
                 Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
@@ -2079,7 +2098,7 @@ pub struct Thrower {
 }
 
 impl Thrower {
-    fn read(object: &Object<'_>) -> Self {
+    pub(super) fn read(object: &Object<'_>) -> Self {
         let flags = |number| {
             object
                 .get(number)
@@ -2128,6 +2147,51 @@ impl Thrower {
     #[must_use]
     pub fn cooldown_with(&self, modifiers: &[NamedModifier]) -> f64 {
         NamedModifier::apply(self.cooldown, AbilityUse::COOLDOWN, modifiers)
+    }
+}
+
+/// A brain's 0x72 (s1): its thrower and what a mob's throw reads beside it (FACT `FUN_1407aab30`,
+/// `FUN_1407a9b70`, `FUN_1407aa6b0`; Shadow Titans step LU2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrainThrow {
+    /// Its thrower.
+    pub thrower: Thrower,
+    /// Field 3: the state its begin plays.
+    pub state: String,
+    /// Fields 4 to 8: what its throw plays beside the projectile, all empty in hers.
+    pub plays: bool,
+    /// Fields 13, 14, 17 and 18 (UNKNOWN): whether any is set, all empty in hers.
+    pub unknown: bool,
+    /// Field 21 (default 1): the target's velocity times this leads a mob's aim.
+    pub lead: f32,
+    /// Field 23: the arc rule of a mob's aim, as a `ThrowTarget`'s ([`super::ThrowTarget`]).
+    pub arc: i64,
+}
+
+impl BrainThrow {
+    pub(super) fn read(object: &Object<'_>) -> Self {
+        Self {
+            thrower: Thrower::read(object),
+            state: text(object, 3),
+            plays: (4..=8).any(|number| !text(object, number).is_empty()),
+            unknown: [13, 14, 17, 18]
+                .into_iter()
+                .any(|number| !text(object, number).is_empty()),
+            lead: float(object, 21).unwrap_or(1.0),
+            arc: whole(object, 23).unwrap_or(0),
+        }
+    }
+
+    /// Whether a mob's use runs all of it: no stack, cost or fuel, which a mob holds none of, and
+    /// no slow, f22, bounce, plays, charges or unknown field, which the engine does not run on one
+    /// (ours; the Daughter's holds none).
+    #[must_use]
+    pub fn runs_on_mob(&self) -> bool {
+        let throw = &self.thrower;
+        let spends = throw.consumes || throw.cost > 0.0 || throw.fuel > 0.0;
+        let unrun = throw.field_22 || !throw.masks[1].is_empty() || self.plays || self.unknown;
+        let unrun = unrun || throw.charges != 1;
+        !spends && !unrun && (throw.slow - 1.0).abs() < f32::EPSILON && (0..=2).contains(&self.arc)
     }
 }
 

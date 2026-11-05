@@ -802,6 +802,7 @@ fn boss(at: [f32; 3], start: Instant) -> Brain {
         lasts: Duration::ZERO,
         cooldown: Duration::ZERO,
         engine: false,
+        aimless: false,
     };
     let kind = MobKind {
         attack: MobAttack::Melee,
