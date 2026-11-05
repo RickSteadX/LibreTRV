@@ -152,8 +152,10 @@ pub const RUN_USES: [u64; 9] = [
 /// A4 the returning projectile 0x22A; its step A5a the fan 0x2FC; its step A7 the beam 0x244; its
 /// step A8b the hides 0x298 and 0x216 and the familiar 0x9A; its step A12a the pick 0x226; its step
 /// A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156; the dungeon traps' step
-/// P5 the area 0x158.
-pub const RUN: [u64; 52] = [
+/// P5 the area 0x158; the Shadow Titans' step HK6 the pull 0x23E, held and told, a player's own
+/// client moving it (a mob's or a minion's the authority would, which troved does not), so off a
+/// player's chain ([`Readiness::of`]).
+pub const RUN: [u64; 53] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -206,6 +208,7 @@ pub const RUN: [u64; 52] = [
     super::SLOT_HIDE_COMPONENT,
     super::HOLDER_HIDE_COMPONENT,
     FAMILIAR_USE,
+    super::PULL_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -440,23 +443,28 @@ pub const NEVER_HOLDING: [(&str, &str); 3] = [
 
 /// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, which applies its
 /// list as 0x5C does (INFERRED from its fields, the note's section 4.2), and a fuse's 0x12C and
-/// 0x13C (strike step B4), and a melee boomerang's aura, the 0x108 inlined (Boomeranger step A5b).
-pub const INLINE_EFFECT_CLASSES: [&str; 4] = [
+/// 0x13C (strike step B4), a melee boomerang's aura, the 0x108 inlined (Boomeranger step A5b), and
+/// the Hydrakken's pool's 0x236 and 0x226 (Shadow Titans step HK3).
+pub const INLINE_EFFECT_CLASSES: [&str; 6] = [
     "spawneffectseffect",
     "combateventeffectspawner",
     "periodiceffectspawner",
     "aoeeffectspawner",
+    "onetimeeffectspawner",
+    "spawnrandomeffect",
 ];
 
 /// The places of 0x11A the engine runs, ASCII case ignored: `Basic`, at the holder (the note's
 /// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), the
-/// cyclone's `Ring`, set round it (Boomeranger step A7), and the Titans' `Bone`, at a bone of it
-/// (Shadow Titans step S1a).
-pub const SPAWN_PLACES: [&str; 4] = [
+/// cyclone's `Ring`, set round it (Boomeranger step A7), the Titans' `Bone`, at a bone of it
+/// (Shadow Titans step S1a), and their `ThrowTarget`, thrown at its brain's target where it runs
+/// ([`super::ThrowTarget::runs`], step HK2).
+pub const SPAWN_PLACES: [&str; 5] = [
     super::BASIC,
     super::RANDOM_VELOCITY,
     super::RING,
     super::BONE,
+    super::THROW_TARGET,
 ];
 
 /// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
@@ -467,12 +475,21 @@ pub const BRAIN_CLASSES: [&str; 4] = ["turret", "immobile", "meleeBasic", "minio
 /// The 0x11E classes the engine runs, ASCII case ignored: `Shoot`, whose ability a turret fires
 /// at its target (chloromancer step C6), a walker's `AreaPhysics` (Boomeranger step A11), and
 /// `NoTarget`, which gates no draw of a `meleeBoss`'s (Shadow Titans step S4; the install's two
-/// are the Spike Walkers' rolls, FACT).
-pub const BRAIN_USES: [&str; 3] = ["Shoot", AREA_PHYSICS, "NoTarget"];
+/// are the Spike Walkers' rolls, FACT), and `Throw`, a spawner's lob, where it names one that runs
+/// ([`super::Prefab::throws`], step HK2).
+pub const BRAIN_USES: [&str; 4] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw"];
 
 /// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
 /// On any other prefab the engine does not run it.
 const AREA_PHYSICS: &str = "AreaPhysics";
+
+/// Whether `prefab`'s `Throw` gate names no spawner whose `ThrowTarget` the engine runs.
+fn throws_unrun(prefab: &Prefab, effects: &Prefabs) -> bool {
+    prefab.throws.as_deref().is_some_and(|spawner| {
+        let thrown = effects.get(spawner).and_then(Prefab::thrown);
+        !thrown.is_some_and(super::ThrowTarget::runs)
+    })
+}
 
 /// Whether `prefab` swings as a brain's ability ([`AREA_PHYSICS`]).
 fn swings(prefab: &Prefab) -> bool {
@@ -901,14 +918,16 @@ pub struct Readiness {
     /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
     /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
     /// ([`super::PickupDrop::unread`]), a 0x156 but one a pickup puts on its taker, a player, and on
-    /// its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, one of
+    /// its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, a
+    /// `ThrowTarget` place or a `Throw` gate it does not run ([`super::ThrowTarget::runs`]), one of
     /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers
     /// or zone mobs, a zone spawn's f17 or f13 for a creature,
     /// a walker whose brain uses anything but whole swings and plain shots (`walker_uses`), or an
     /// `AreaPhysics` on another. The item too, as a thrower its client does not predict, with f22,
     /// or with fuel or a mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a
     /// 0x11E whose class the table does not hold, or a launcher with a cost or a mask
-    /// ([`Launcher::runs_all`]).
+    /// ([`Launcher::runs_all`]), or whose chain holds a pull ([`super::PULL_COMPONENT`]) or a zone
+    /// impact's creature.
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -919,7 +938,17 @@ impl Readiness {
     /// What `ability` needs, with `effects` the prefabs it reaches (module docs).
     #[must_use]
     pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
-        Self::reaching(ability, ability.reaches(), effects, None)
+        let mut ready = Self::reaching(ability, ability.reaches(), effects, None);
+        // A player's chain puts its pulls on mobs, which the authority moves, and its zone impacts
+        // bear mobs a player would own (Shadow Titans steps HK6 and HK5): troved models neither.
+        let reach = effects.reach(ability.reaches());
+        let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
+        let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
+        let bears = impacts.any(|impact| impact.spawn_type == NPC_ZONE && creature(&impact.prefab));
+        if ready.kinds.contains_key(&super::PULL_COMPONENT) || bears {
+            ready.unread.push(ability.path.clone());
+        }
+        ready
     }
 
     /// What the brain ability at `path` needs as a mob's use (Shadow Titans steps W5b, S2a and
@@ -1010,8 +1039,9 @@ impl Readiness {
         // An item's own 0x11E too (an NPC's, the install's throws), by its prefab's class.
         if ability.components.contains(&super::BRAIN_USE_COMPONENT) {
             let own = effects.get(&ability.path);
+            let unrun_gate = own.is_some_and(|own| throws_unrun(own, effects));
             match own.and_then(|own| own.brain_use.as_deref()) {
-                Some(class) if !class.eq_ignore_ascii_case(AREA_PHYSICS) => {
+                Some(class) if !class.eq_ignore_ascii_case(AREA_PHYSICS) && !unrun_gate => {
                     named.push((class, &BRAIN_USES[..]));
                 }
                 _ => unread.push(ability.path.clone()),
@@ -1072,9 +1102,19 @@ impl Readiness {
             if finder_shapeless || explosion_shapeless || beam_shapeless || area_shapeless {
                 shapeless.push(prefab.path.clone());
             }
-            let unrun_shape = prefab
-                .inline_details()
-                .any(|detail| matches!(detail, EffectDetail::Pulse(pulse) if pulse.sits_aside()));
+            let unrun_inline = prefab.inline_details().any(|detail| match detail {
+                EffectDetail::Pulse(pulse) => pulse.sits_aside(),
+                EffectDetail::Random(random) => !random.runs_all(),
+                _ => false,
+            });
+            let creature = |path: &String| effects.get(path).is_some_and(|p| p.kind == CREATURE);
+            // An impact's zone mob is its caster's, on its team, of rank 0 (f3, f4, f2), and takes
+            // neither its caster's stats (f7) nor f9, whose use is UNKNOWN (Shadow Titans HK5).
+            let unrun_impact = prefab.spawner.as_ref().is_some_and(|impact| {
+                let zone = impact.spawn_type == NPC_ZONE && creature(&impact.prefab);
+                let plain = impact.stats.is_empty() && impact.field_9.is_empty();
+                zone && !(plain && impact.owned == [true; 2] && impact.rank == 0)
+            });
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
                 Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
                 Some(EffectDetail::Pulse(pulse)) => prefab.finder.is_none() && pulse.sits_aside(),
@@ -1083,12 +1123,11 @@ impl Readiness {
                 Some(EffectDetail::Spawn(spawn)) => {
                     named.push((spawn.place.as_str(), &SPAWN_PLACES[..]));
                     // A zone spawn's mob takes neither its caster's stats nor its prefab (f17, f13).
-                    let creature =
-                        |path: &String| effects.get(path).is_some_and(|p| p.kind == CREATURE);
                     let mob = spawn.spawn_type == NPC_ZONE && spawn.prefabs.iter().any(creature);
                     let unrun_mob = mob && (!spawn.stats.is_empty() || spawn.flags[3]);
                     let unrun_mods = !spawn.field_14.is_empty() && !runs_mods(spawn, effects);
-                    spawn.turned || unrun_mob || unrun_mods
+                    let unrun_throw = spawn.throw.as_ref().is_some_and(|throw| !throw.runs());
+                    spawn.turned || unrun_mob || unrun_mods || unrun_throw
                 }
                 Some(EffectDetail::Random(random)) => !random.runs_all(),
                 Some(EffectDetail::Resize { other_parts, .. }) => {
@@ -1113,11 +1152,14 @@ impl Readiness {
                     .filter(|kind| !(**kind == HEALTH && prefab.is_fuse()))
                     .any(|kind| prefab.has(*kind));
             let unrun_beam = prefab.beam.as_ref().is_some_and(|beam| !beam.runs_all());
+            let unrun_gate = throws_unrun(prefab, effects);
             let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
             let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
                 || (swings(prefab) && !runs_swing);
             let others = unrun
-                || unrun_shape
+                || unrun_impact
+                || unrun_gate
+                || unrun_inline
                 || unrun_beam
                 || stray
                 || held_hide
@@ -2783,6 +2825,12 @@ mod tests {
             [tables::SLOT_SWAP_COMPONENT]
         );
         assert!(!readiness.is_ready());
+        // So does a pull, which would land on mobs; a mob's chain, landing it on players, runs it.
+        let mut pulling = prefabs.clone();
+        pulling[1].components.push(tables::PULL_COMPONENT);
+        let pulling = Prefabs::from_prefabs(pulling);
+        assert!(!readiness_of(&uses, &pulling).is_ready());
+        assert!(Readiness::of_chain("abilities/zq/applier", &pulling).chain_ready());
         // So does a prefab the chain names that the install lacks, or one never read.
         let effects =
             Prefabs::from_prefabs(prefabs[..1].to_vec()).with_missing(["abilities/zq/snare"]);

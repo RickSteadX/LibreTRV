@@ -93,14 +93,14 @@ pub(super) fn piece(
         .map_or(&def.name_key, |look| &look.name_key);
     let rarity = item_rarity::name(data.rarity).unwrap_or("Unknown");
     let stats = data
-        .rolls
+        .stats
         .iter()
-        .map(|roll| {
+        .map(|stat| {
             let kind = StatKind {
-                stat: roll.stat,
-                op: roll.op,
+                stat: stat.stat,
+                op: stat.op,
             };
-            made_stat(kind, roll.value, &spec.stats)
+            made_stat(kind, stat.amount, &spec.stats)
         })
         .collect();
     let made = MadeItem {

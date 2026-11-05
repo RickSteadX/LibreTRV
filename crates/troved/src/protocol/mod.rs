@@ -160,7 +160,7 @@ pub use events::{
 pub use inventory::{
     LookDelta, SlotOverrides, chest_spawn, chest_update, container_body, container_body_with,
     container_delta, container_delta_with, container_wire, empty_slot, equipment_change,
-    inventory_update, quick_slots_body, service_inventory, slot_value,
+    inventory_update, quick_slots_body, service_inventory, slot_value, stored_item_update,
 };
 pub use loot::{
     LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,

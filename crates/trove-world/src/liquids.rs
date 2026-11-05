@@ -5,8 +5,9 @@
 //! effect differs ends the old effect and starts the new one, its id in f0, 0 for none; so water
 //! and flowing water keep theirs, and a change of data alone sends f2 alone (OBSERVED, the ship
 //! capture of 2026-11-01: 19 entries into water, 18 exits, 27 changes of f2 alone). Only water's
-//! effect is read ([`WATER_VFX`]). No gravity goes out: the client sets its own on a new swim
-//! mode, and only then (FACT `FUN_140776e70`). A dismount takes nothing more, the rider's next
+//! and acid's effects are read ([`WATER_VFX`], [`PLASMA_VFX`]); acid's damage is a touch row's
+//! ([`crate::traps`]). No gravity goes out: the client sets its own on a new swim mode, and only
+//! then (FACT `FUN_140776e70`). A dismount takes nothing more, the rider's next
 //! move telling its cell; a dead player's state waits for its respawn, which puts it back to none,
 //! its death having ended its effect.
 
@@ -25,10 +26,19 @@ const PROBE_LIFT: f32 = 0.05;
 /// the exe's table `FUN_1400574c0`, and the install's prefab).
 pub const WATER_VFX: &str = "abilities/environment/water_vfx";
 
+/// Plasma's environment effect, which acid's cells give too: plasma's loop sound and wading
+/// particle (FACT, the exe's table `FUN_1400574c0`; OBSERVED on the hub's acid).
+pub const PLASMA_VFX: &str = "abilities/environment/plasma_vfx";
+
 /// The environment effect of a cell of `kind` (FACT, `FUN_1400574c0`): water's for water and
-/// flowing water (19, 65); the other liquids' are not read yet.
+/// flowing water (19, 65), plasma's for acid and flowing acid (83, 84); the other liquids' are
+/// not read yet.
 fn environment(kind: u16) -> Option<&'static str> {
-    matches!(kind, 19 | 65).then_some(WATER_VFX)
+    match kind {
+        19 | 65 => Some(WATER_VFX),
+        83 | 84 => Some(PLASMA_VFX),
+        _ => None,
+    }
 }
 
 /// A player's liquid state, as its 0x26 last went out (module docs).

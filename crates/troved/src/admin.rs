@@ -470,9 +470,9 @@ impl JobError {
     }
 }
 
-/// A seed for a grant's rolls (`trove_world::gear::make`, `trove_world::gems::make`): the clock's
-/// nanoseconds, so that each grant rolls its own values.
-fn roll_seed() -> u64 {
+/// A seed for a grant's rolls (`trove_world::gear::make`, `trove_world::gems::make`) or an
+/// upgrade's: the clock's nanoseconds, so that each rolls its own values.
+pub(crate) fn roll_seed() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

@@ -13,10 +13,15 @@
 //! holder, or with f2 its owner, fails. A 0x5C applies its list, and is held when s1.f2 is false:
 //! its children are then its own, which its end removes with s1.f3. A 0x226 applies one entry of its
 //! list, by weight on the dice, as a hit's effect goes on, with nothing asked again when CanApply
-//! refuses it, and is not held (FACT `FUN_140797330`). A 0x11A asks for a spawn
+//! refuses it, and is not held (FACT `FUN_140797330`). A 0x236 applies its s1.f0 to its holder
+//! once, cast and mapped as its s1 says, and does nothing more, so is not held (FACT
+//! `FUN_140703910`; not held, ours). A 0x11A asks for a spawn
 //! ([`Application::spawns`]) and is not held; a 0x220 sets its holder's removal once (FACT
 //! `FUN_1406ed7f0`), an ability entity's (`entities.rs`), and is not held. A copy of the same
-//! prefab from the same caster is refreshed. Otherwise the effect is added, in map f0 for a hit's
+//! prefab from the same caster is refreshed; of a mob's cast, the first copy its base's
+//! [`trove_content::tables::Refreshes`] lets, and a 0x108's fire leaves a held copy that takes no
+//! refresh alone (FACT `FUN_1406bbd20`; the fire's INFERRED, the Dreadnought's C19; Shadow Titans
+//! step HK5). Otherwise the effect is added, in map f0 for a hit's
 //! f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with
 //! f20 false, refreshes a copy with the source 0 whatever item cast it (ours), so a client's item
 //! ids cannot stack copies; a worn item's refreshes none (FACT), nor a 0x158's by no one (FACT,
@@ -38,7 +43,8 @@
 //! mods on a player's [`crate::stats::StatSheet`] or a mob's sheet ([`crate::mobs::sheet`]),
 //! whose MaxHealth the mob's most follows as a player's does. A mob's own 0x140 goes on it at its
 //! birth as an ability entity's does, cast by itself, what the engine runs whole of it alone
-//! (`Sim::mob_born`, Shadow Titans step S3a). The
+//! (`Sim::mob_born`, Shadow Titans step S3a). A mob's cast ends at its prefab's 0x142 if that
+//! comes first, refreshed or not (FACT `FUN_1406ed5f0`; Shadow Titans step HK6). The
 //! stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which fires
 //! first at its add), the trigger (0x12C) and the scale by health (0x2BC) have their own files; a
 //! refresh leaves a kind's state as it was. A played animation (0x2BA) goes as a heal does (FACT
@@ -52,8 +58,9 @@
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
 //! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
-//! see (`TOLD_SHAPE`), nor of an inline effect, which no file names (ours); a player who comes
-//! later is shown what is held. A mob's death or a
+//! see (`TOLD_SHAPE`), nor of an inline effect, which no file names (ours), nor of a mob's cast on
+//! itself that its 0x142 ends before its base would (ours, OBSERVED the affix magnet's aura); a
+//! player who comes later is shown what is held. A mob's death or a
 //! holder's removal drops its effects silently. A player's death ends all its effects with their removals at the next tick, a leave drops them with the
 //! player, and a class switch ends those of its old bar's items. Times are on the instance's clock
 //! until troved encodes them.
@@ -72,7 +79,7 @@ use trove_content::tables::{
     Readiness, StatEffect, prefab_key,
 };
 
-use crate::ability_entities::spawn_effects;
+use crate::ability_entities::{life_end, spawn_effects};
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Instance, Sim, Vitals};
 use crate::mobs::sheet::{MobModifier, MobSheet, SheetChange};
@@ -228,6 +235,10 @@ pub struct Effect {
     pub start: Instant,
     /// When it ends; `None` for one that never does.
     pub end: Option<Instant>,
+    /// When its 0x142 removes it, a mob's cast's (module docs).
+    pub removal: Option<Instant>,
+    /// How many times it was refreshed ([`trove_content::tables::Refreshes`]).
+    pub refreshes: u32,
     /// Its kind's state.
     pub state: KindState,
 }
@@ -398,7 +409,7 @@ impl EffectStore {
 impl Sim {
     /// Whether `holder` is a live holder of the instance: a player or a mob not dead, an ability
     /// entity of the holder store.
-    fn live(&self, holder: EntityId) -> bool {
+    pub(crate) fn live(&self, holder: EntityId) -> bool {
         self.ents.holder.contains_key(&holder) && !self.ents.dead(holder)
     }
 
@@ -599,8 +610,8 @@ enum Refresh {
     Source,
     /// None, so each worn item holds its own copy ([`Sim::apply_worn`]).
     Never,
-    /// None, and a copy from the same caster stays as it is: a 0x108's fire by its own shape
-    /// (`periodic`).
+    /// None, and a copy from the same caster stays as it is: a 0x108's fire by its own shape, or a
+    /// mob's (`periodic`).
     Keep,
 }
 
@@ -706,6 +717,13 @@ impl Sim {
                 }
                 return;
             }
+            EffectDetail::Once(applies) => {
+                out.steps.push(step(Outcome::Ran));
+                let caster = self.cast_by(ask.holder, applies);
+                let once = Ask { caster, ..ask };
+                self.apply_step(once, &applies.effect, Via::of(applies), now, depth + 1, out);
+                return;
+            }
             EffectDetail::Drop(drop) => {
                 out.steps.push(step(Outcome::Ran));
                 out.events.extend(self.drop_pickups(ask.holder, drop, now));
@@ -760,19 +778,24 @@ impl Sim {
             }
             _ => {}
         }
+        // A mob's cast refreshes by its base's rule alone (module docs).
+        let (by_mob, rule) = (self.ents.brain.contains_key(&ask.caster), found.refreshes);
         let held_copy = self
             .effects
             .on(ask.holder)
             .find(|other| {
                 other.prefab == key
                     && match ask.refresh {
+                        _ if by_mob => rule.lets(other.refreshes, other.caster == ask.caster),
                         Refresh::Caster | Refresh::Keep => other.caster == ask.caster,
                         Refresh::Source => other.caster == ask.caster || other.source == ask.source,
                         Refresh::Never => false,
                     }
             })
             .map(|other| other.id);
-        if held_copy.is_some() && matches!(ask.refresh, Refresh::Keep) {
+        let keeps = matches!(ask.refresh, Refresh::Keep) && !(by_mob && rule.refreshable);
+        let held = |other: &Effect| other.prefab == key && other.caster == ask.caster;
+        if keeps && self.effects.on(ask.holder).any(held) {
             out.steps.push(step(Outcome::Refused(Refusal::Held)));
             return;
         }
@@ -953,8 +976,12 @@ impl Sim {
             return;
         };
         effect.start = now;
+        effect.refreshes = effect.refreshes.saturating_add(1);
         let on_player = self.ents.session.contains_key(&effect.holder);
-        effect.end = end_of(base, on_player, now);
+        effect.end = end_of(base, on_player, now)
+            .into_iter()
+            .chain(effect.removal)
+            .min();
         // Patched only where its add carried one.
         let patched = effect.source.and(source);
         if patched.is_some() {
@@ -996,7 +1023,14 @@ impl Sim {
             tags.push(TRANSIENT.to_owned());
         }
         let on_player = self.ents.session.contains_key(&ask.holder);
+        let by_mob = self.ents.brain.contains_key(&ask.caster);
+        let removal = by_mob.then(|| life_end(found, now)).flatten();
+        let lasts = end_of(&component.base, on_player, now);
+        // A mob's cast on itself that its 0x142 ends is not told (module docs).
+        let ends_own = ask.holder == ask.caster
+            && removal.is_some_and(|removal| lasts.is_none_or(|lasts| removal <= lasts));
         let told = !found.is_inline()
+            && !ends_own
             && (!SERVER_ONLY.contains(&component.component)
                 || TOLD_SHAPE.iter().any(|kind| found.has(*kind))
                 || matches!(&component.detail, EffectDetail::Apply(list) if list.held && !list.icon.is_empty()));
@@ -1013,7 +1047,9 @@ impl Sim {
             parent: ask.parent,
             told,
             start: now,
-            end: end_of(&component.base, on_player, now),
+            end: lasts.into_iter().chain(removal).min(),
+            removal,
+            refreshes: 0,
             state: KindState::starting(&component.detail, now),
         };
         debug!(holder = %ask.holder, effect = %id, prefab = %key, "effect added");

@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C); each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18; each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -103,6 +103,13 @@ pub const TRIGGER_COMPONENT: u64 = 0x12C;
 /// The periodic spawner, which applies its effect to what its finder picks (index 132; FACT
 /// `FUN_1405fc500`, census exe section 6).
 pub const PULSE_COMPONENT: u64 = 0x108;
+/// The pull, which moves its holder toward the entity its 0x0C f0 names, or down, on the
+/// holder's own client, the authority's for a mob (index 287; FACT `FUN_1406f3e80`,
+/// `FUN_1406f3910`; Shadow Titans step HK6).
+pub const PULL_COMPONENT: u64 = 0x23E;
+/// The spawner that applies its effect to its holder once, at its start (FACT `FUN_140703910`;
+/// the inline `onetimeeffectspawner`, by its layout, INFERRED; Shadow Titans step HK3).
+const ONE_TIME_COMPONENT: u64 = 0x236;
 /// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
 /// section 18): one field, no effect base, so not one of [`EFFECT_COMPONENTS`].
 pub const SET_REMOVAL_COMPONENT: u64 = 0x220;
@@ -255,9 +262,10 @@ impl Prefabs {
     }
 
     /// The prefabs reached from `start` (each start included), breadth first through
-    /// [`Prefab::reaches`], but a creature a zone spawn ([`NPC_ZONE`]) bears, which is a mob of
-    /// its own; the paths among them that do not parse ([`Prefabs::unreadable`]); and those the
-    /// table has not otherwise: the ones the install lacks and the ones never read.
+    /// [`Prefab::reaches`], but a creature a zone spawn ([`NPC_ZONE`]) or a zone impact (0x146 f1
+    /// 2) bears, which is a mob of its own; the paths among them that do not parse
+    /// ([`Prefabs::unreadable`]); and those the table has not otherwise: the ones the install
+    /// lacks and the ones never read.
     #[must_use]
     pub fn reach<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
         let mut reach = Reach::default();
@@ -280,6 +288,8 @@ impl Prefabs {
                     {
                         zoned.extend(spawn.prefabs.iter().cloned());
                     }
+                    let impact = prefab.spawner.iter().filter(|s| s.spawn_type == NPC_ZONE);
+                    zoned.extend(impact.map(|s| s.prefab.clone()));
                     queue.extend(prefab.reaches().into_iter().map(prefab_key));
                     reach.prefabs.push(prefab);
                 }
@@ -374,6 +384,8 @@ pub struct Prefab {
     pub tags: Vec<String>,
     /// Its effect component, the first of [`EFFECT_COMPONENTS`] it has.
     pub effect: Option<Effect>,
+    /// That effect's base's [`Refreshes`].
+    pub refreshes: Refreshes,
     /// Every `DamageParameters` it holds ([`DAMAGE_PARAMETERS`], in that list's order), with the
     /// component and field each sits in.
     pub hits: Vec<(u64, u64, DamageParameters)>,
@@ -460,6 +472,10 @@ pub struct Prefab {
     /// 0x11E s1: an `AreaPhysics` use's shape, which must find the brain's target (FACT
     /// `FUN_1407022a0`).
     pub brain_shape: Option<BrainShape>,
+    /// A `Throw` use's own f1: the spawner whose `ThrowTarget` lob must reach the brain's target
+    /// (FACT `FUN_140702450`); empty where its f0 is 0 or its f1 empty (the user's own thrower),
+    /// which the engine does not run.
+    pub throws: Option<String>,
     /// 0x10E s1: its use, a self-cast's.
     pub self_cast: Option<super::SelfCast>,
     /// 0x6C: the volume its melee hit covers.
@@ -784,11 +800,9 @@ impl Prefab {
         let entity = binfab::parse_entity(data).ok()?;
         let doc = |kind: u64| entity.component(kind).map(binfab::parse_sections);
         let first_of = |kind: u64| doc(kind).map(|doc| first(&doc));
-        let effect = entity
-            .components
-            .iter()
-            .map(|(kind, _)| *kind)
-            .find(|kind| EFFECT_COMPONENTS.contains(kind))
+        let effect_kind = (entity.components.iter().map(|(kind, _)| *kind))
+            .find(|kind| EFFECT_COMPONENTS.contains(kind));
+        let effect = effect_kind
             .and_then(|kind| doc(kind).map(|doc| Effect::read(kind, &doc)))
             .map(|effect| effect.with_drop(first_of(DROP_TABLE_COMPONENT).as_ref()))
             .or_else(|| {
@@ -799,6 +813,14 @@ impl Prefab {
             .unwrap_or_default();
         let brain_use = first_of(BRAIN_USE_COMPONENT)
             .and_then(|object| object.get(0)?.as_object().map(|class| text(class, 0)));
+        let throws = first_of(BRAIN_USE_COMPONENT).and_then(|object| {
+            let class = object.get(0)?.as_object()?;
+            let own = own_fields(class);
+            let given = boolean(&own, 0, true);
+            let spawner = own.str(1).filter(|_| given).map(prefab_key);
+            let throws = text(class, 0).eq_ignore_ascii_case("Throw");
+            throws.then(|| spawner.unwrap_or_default())
+        });
         let floats = |object: &Object<'_>, number| -> Vec<f32> {
             let items = object.items(number).unwrap_or_default();
             items.iter().filter_map(Value::as_f32).collect()
@@ -823,6 +845,8 @@ impl Prefab {
             components: entity.components.iter().map(|(kind, _)| *kind).collect(),
             tags,
             effect,
+            refreshes: (effect_kind.and_then(first_of).as_ref())
+                .map_or_else(Refreshes::default, Refreshes::read),
             hits: hits_of(&entity),
             converter: doc(super::BLOCK_CONVERTER)
                 .as_ref()
@@ -909,6 +933,7 @@ impl Prefab {
                     })
                 }),
             brain_use,
+            throws,
             self_cast: doc(super::SELF_CAST_USE)
                 .and_then(|doc| Some(super::SelfCast::read(doc.sections.get(1)?))),
             melee: super::melee::volume_of(&entity),
@@ -985,6 +1010,15 @@ impl Prefab {
                 ..
             })
         )
+    }
+
+    /// Its 0x11A's `ThrowTarget` place, when it is a spawner of one.
+    #[must_use]
+    pub fn thrown(&self) -> Option<&ThrowTarget> {
+        match &self.effect.as_ref()?.detail {
+            EffectDetail::Spawn(spawn) => spawn.throw.as_deref(),
+            _ => None,
+        }
     }
 
     /// Whether a spawn of it is a fuse: health and no brain, an inline 0x13C and an inline 0x12C
@@ -1329,6 +1363,7 @@ impl Effect {
                 hides: boolean(section(1), 4, false),
             }),
             RANDOM_EFFECT_COMPONENT => EffectDetail::Random(RandomEffect::read(section(1))),
+            ONE_TIME_COMPONENT => EffectDetail::Once(Applies::read(section(1))),
             RESIZE_COMPONENT => EffectDetail::Resize {
                 factor: float(section(1), 3).unwrap_or(1.0),
                 other_parts: boolean(section(1), 6, false),
@@ -1414,7 +1449,8 @@ impl Effect {
             EffectDetail::Random(random) => {
                 out.extend(random.entries.iter().map(|(path, _)| path.as_str()));
             }
-            EffectDetail::Periodic(Periodic { applies, .. })
+            EffectDetail::Once(applies)
+            | EffectDetail::Periodic(Periodic { applies, .. })
             | EffectDetail::Trigger(Trigger { applies, .. })
             | EffectDetail::Pulse(Pulse { applies, .. }) => out.push(&applies.effect),
             EffectDetail::Stats(_)
@@ -1432,6 +1468,36 @@ impl Effect {
             | EffectDetail::Convert(_)
             | EffectDetail::Other => {}
         }
+    }
+}
+
+/// When a held copy of an effect is refreshed, its base's f6, f8 and f18 (FACT `FUN_1406bbd20`):
+/// only with f6, while its refreshes stay below f8 when that is above 0, and with f18 by its own
+/// caster alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Refreshes {
+    /// Field 6.
+    pub refreshable: bool,
+    /// Field 8.
+    pub most: i64,
+    /// Field 18.
+    pub own_caster: bool,
+}
+
+impl Refreshes {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            refreshable: boolean(object, 6, false),
+            most: whole(object, 8).unwrap_or(0),
+            own_caster: boolean(object, 18, false),
+        }
+    }
+
+    /// Whether a held copy refreshed `count` times takes a refresh, from its own caster when `own`.
+    #[must_use]
+    pub fn lets(self, count: u32, own: bool) -> bool {
+        let below = self.most <= 0 || i64::from(count) < self.most;
+        self.refreshable && below && (own || !self.own_caster)
     }
 }
 
@@ -1511,6 +1577,8 @@ pub enum EffectDetail {
     SlotHide(SlotHide),
     /// 0x226: one of its entries, by weight.
     Random(RandomEffect),
+    /// 0x236: what it applies to its holder at its add.
+    Once(Applies),
     /// 0x1D4 with its 0x4E: pickups for the players near.
     Drop(PickupDrop),
     /// 0x156: its holder's drawn size and box times `factor` while held.
@@ -2077,13 +2145,16 @@ pub struct SpawnPrefabs {
     /// big pot's 8 up (FACT `FUN_14086bfc0`).
     pub offset: [f32; 3],
     /// A `Bone` place's bone, f15.f1.f0: its spawns stand where the bone stands in the holder's
-    /// playing animation (FACT `FUN_14086c100`); `None` for another place.
+    /// playing animation (FACT `FUN_14086c100`); a `ThrowTarget` place's f7, else its holder's
+    /// throw bone (FACT `FUN_14086cc20`, `FUN_140765830`); `None` for another place.
     pub bone: Option<String>,
     /// A `Basic` place's f15.f1.f0, the rotation `FUN_14086bfc0` turns its spawns by, when one is
     /// written: the engine runs none.
     pub turned: bool,
     /// A `Bone` place's launch, when its f15.f1.f1.f0 is not 0.
     pub launch: Option<BoneLaunch>,
+    /// A `ThrowTarget` place's numbers; `None` for another place.
+    pub throw: Option<Box<ThrowTarget>>,
     /// Field 8: how many seconds its spawns stand until they are removed, `None` for a negative
     /// one, never (FACT, the editor text of `FUN_1407954b0`).
     pub lasts: Option<f64>,
@@ -2111,6 +2182,11 @@ impl SpawnPrefabs {
         let ring = numbers.filter(|_| class.eq_ignore_ascii_case(RING));
         let basic = numbers.filter(|_| class.eq_ignore_ascii_case(BASIC));
         let bone = numbers.filter(|_| class.eq_ignore_ascii_case(BONE));
+        let throw = numbers.filter(|_| class.eq_ignore_ascii_case(THROW_TARGET));
+        let thrown_from = throw.map(|numbers| match text(numbers, 7) {
+            from if from.is_empty() => super::THROW_BONE.to_owned(),
+            from => from,
+        });
         let launch = bone.and_then(|numbers| {
             let ranges = numbers.get(1)?.as_object()?;
             let velocity = floats(ranges, 0, [0.0; 3]);
@@ -2129,9 +2205,10 @@ impl SpawnPrefabs {
             random: random.map(RandomVelocity::read),
             ring: ring.map(Ring::read),
             offset: basic.map_or([0.0; 3], |numbers| floats(numbers, 1, [0.0; 3])),
-            bone: bone.map(|numbers| text(numbers, 0)),
+            bone: bone.map(|numbers| text(numbers, 0)).or(thrown_from),
             turned,
             launch,
+            throw: throw.map(|numbers| Box::new(ThrowTarget::read(numbers))),
             lasts: double(object, 8).filter(|secs| *secs >= 0.0),
             invincible: float(object, 11).map_or(0.0, f64::from),
             prefabs: paths(object, 16),
@@ -2178,6 +2255,56 @@ pub struct BoneLaunch {
     pub yaw: [f32; 2],
     /// The place's f15.f1.f2 (FACT `FUN_14086c100`, +0x198).
     pub level: bool,
+}
+
+/// The 0x11A place that throws its spawns at its holder's brain target (FACT, the class
+/// `throwtarget`, `FUN_14086ad90`; the Titans' spit, snake and salvo spawners).
+pub const THROW_TARGET: &str = "ThrowTarget";
+
+/// A `ThrowTarget` place's numbers, f15.f1 (FACT, its visitor `FUN_14086ec00` and its generator
+/// `FUN_14086cc20`): from its bone ([`SpawnPrefabs::bone`]) it solves the lob at f0 under f1 to
+/// where its finder's target will be and takes one by f6; each entry leaves at that lob times a
+/// factor drawn in f2, turned by a yaw drawn in f3.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThrowTarget {
+    /// f0 (default 1): the speed.
+    pub speed: f32,
+    /// f1 (default −15): the gravity its solve and its path test take.
+    pub gravity: f32,
+    /// f2 (default [1, 1]): the factor's range.
+    pub factor: [f32; 2],
+    /// f3: the yaw's range, in degrees.
+    pub yaw: [f32; 2],
+    /// f4 (default 1): entries per target.
+    pub entries: i64,
+    /// f5.f1's class: its target finder.
+    pub finder: String,
+    /// f6 (default 0): which lob it takes, 1 the soonest, 2 of two or more the latest, 0 the last
+    /// clear one from a random start.
+    pub arc: i64,
+}
+
+impl ThrowTarget {
+    fn read(numbers: &Object<'_>) -> Self {
+        let finder = numbers.get(5).and_then(Value::as_object);
+        let finder = finder.and_then(|finder| Some(text(finder.get(1)?.as_object()?, 0)));
+        Self {
+            speed: float(numbers, 0).unwrap_or(1.0),
+            gravity: float(numbers, 1).unwrap_or(-15.0),
+            factor: floats(numbers, 2, [1.0; 2]),
+            yaw: floats(numbers, 3, [0.0; 2]),
+            entries: whole(numbers, 4).unwrap_or(1),
+            finder: finder.unwrap_or_default(),
+            arc: whole(numbers, 6).unwrap_or(0),
+        }
+    }
+
+    /// Whether the engine runs it: at the brain's target (`NpcTarget`, FACT `FUN_1406c7480`), by
+    /// the arc rule 1 or 2 (Shadow Titans step HK2; no Titan holds f6 0, FACT).
+    #[must_use]
+    pub fn runs(&self) -> bool {
+        self.finder.eq_ignore_ascii_case("NpcTarget") && matches!(self.arc, 1 | 2)
+    }
 }
 
 /// The numbers of a 0x11A's `RandomVelocity` place, f15.f1 (FACT: its visitor `FUN_14086e6c0`
@@ -2527,11 +2654,14 @@ const INLINE_MARK: char = '#';
 
 /// The inline classes that are an effect component's own fields, by that component: its class and
 /// base first, then what is its s1, then its other sections (OBSERVED, the install's bombs: the
-/// same fields as a prefab's 0x12C and 0x13C; FACT, a melee boomerang's bytes, a 0x108's).
-const INLINE_COMPONENTS: [(&str, u64); 3] = [
+/// same fields as a prefab's 0x12C and 0x13C; FACT, a melee boomerang's bytes, a 0x108's; the
+/// Hydrakken's pool's 0x236 and 0x226, FACT the schema's `SpawnRandomEffect.EffectEntry`).
+const INLINE_COMPONENTS: [(&str, u64); 5] = [
     ("combateventeffectspawner", TRIGGER_COMPONENT),
     ("periodiceffectspawner", PERIODIC_COMPONENT),
     ("aoeeffectspawner", PULSE_COMPONENT),
+    ("onetimeeffectspawner", ONE_TIME_COMPONENT),
+    ("spawnrandomeffect", RANDOM_EFFECT_COMPONENT),
 ];
 
 /// The prefab at `path` of the inline effect `sections`, for a class of [`INLINE_COMPONENTS`].
@@ -2569,6 +2699,9 @@ pub struct Spawner {
     pub spawn_type: i64,
     /// Field 2: the rank (−1 for the icicle).
     pub rank: i64,
+    /// Fields 3 and 4: whether its spawn takes the caster as its owner, and its team (FACT values
+    /// 1 in the Hydrakken's shots; false when left out, ours).
+    pub owned: [bool; 2],
     /// Field 7: the stats the spawned prefab takes from the caster (INFERRED, as 0x11A f17).
     pub stats: Vec<i64>,
     /// Field 9: a list of prefabs (UNKNOWN; empty in the ice mage's).
@@ -2581,6 +2714,7 @@ impl Spawner {
             prefab: object.str(0).map(prefab_key).unwrap_or_default(),
             spawn_type: whole(object, 1).unwrap_or(0),
             rank: whole(object, 2).unwrap_or(0),
+            owned: [boolean(object, 3, false), boolean(object, 4, false)],
             stats: wholes(object, 7),
             field_9: paths(object, 9),
         }
@@ -3362,6 +3496,7 @@ pub(super) mod tests {
                 prefab: "abilities/zq/impact".into(),
                 spawn_type: 1,
                 rank: -1,
+                owned: [false; 2],
                 stats: vec![1, 7],
                 field_9: Vec::new(),
             })

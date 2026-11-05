@@ -251,7 +251,7 @@ impl Registry {
                 .move_across((kind, from), (ContainerKind::Gems, target), 1, &ids)?;
         let quick = self.quick_slots_of(session, &update);
         self.note_inventory(account, &update, quick);
-        Ok(self.gem_outcome(session, update))
+        Ok(self.gem_outcome(session, update, false))
     }
 
     /// `Unequip (gem slot, gem entity, keep, target slot)` on the gems component (module docs):
@@ -311,7 +311,7 @@ impl Registry {
         };
         let quick = self.quick_slots_of(session, &update);
         self.note_inventory(account, &update, quick);
-        Ok(self.gem_outcome(session, update))
+        Ok(self.gem_outcome(session, update, false))
     }
 
     /// The ability swaps of `session`'s player, which troved puts on the bar
@@ -378,8 +378,14 @@ impl Registry {
     /// What a change of `session`'s player's gems, `update`, tells the players present: one
     /// [`WorldEvent::EquipmentChanged`] each, without bindings, with the gems' stats
     /// ([`crate::stats::Source::Gems`]), then the player's power rank when it changed; a change
-    /// of nothing tells nothing.
-    fn gem_outcome(&mut self, session: SessionId, update: InventoryUpdate) -> Vec<Outgoing> {
+    /// of nothing tells nothing. An upgrade's change of a piece tells the same (`crate::forge`),
+    /// as an equip whenever the piece is `worn`, whose look may have changed.
+    pub(crate) fn gem_outcome(
+        &mut self,
+        session: SessionId,
+        update: InventoryUpdate,
+        worn: bool,
+    ) -> Vec<Outgoing> {
         let Ok((_, instance)) = self.located(session) else {
             return Vec::new();
         };
@@ -394,7 +400,7 @@ impl Registry {
                 equipment: true,
             },
         );
-        if stats.is_empty() {
+        if stats.is_empty() && !worn {
             return inventory_events(session, entity, update, others);
         }
         let shown = update.for_others();

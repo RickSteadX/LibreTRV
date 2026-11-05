@@ -126,6 +126,9 @@ pub struct InventoryChange {
     /// The changed slots that still hold the entity they held before, whose count or values
     /// changed in place: the client keeps that entity (a split's rest, a merge's target).
     pub kept: Vec<usize>,
+    /// The kept slots whose item's values changed in place, its count as it was (an upgrade's,
+    /// [`Inventory::replace_data`]).
+    pub patched: Vec<usize>,
     /// For the Deleted list, when the item of each changed slot that holds one came, and why
     /// ([`Container::trashed`]).
     pub trashed: Vec<(usize, Trashed)>,
@@ -159,6 +162,7 @@ impl InventoryChange {
             size: container.len(),
             slots: now,
             kept,
+            patched: Vec::new(),
             trashed: Vec::new(),
         }
     }
@@ -243,6 +247,13 @@ impl InventoryUpdate {
                     }
                     mine.slots.sort_by_key(|(at, _)| *at);
                     kept.sort_unstable();
+                    // A slot patched by either stays patched while it keeps its entity.
+                    let patched_before = std::mem::take(&mut mine.patched);
+                    mine.patched = kept
+                        .iter()
+                        .copied()
+                        .filter(|at| patched_before.contains(at) || change.patched.contains(at))
+                        .collect();
                     mine.kept = kept;
                     mine.size = change.size;
                 }
@@ -271,6 +282,8 @@ struct Touched {
     slots: BTreeMap<ContainerKind, BTreeSet<usize>>,
     quick: BTreeSet<(QuickSlotMode, usize)>,
     before: HashMap<(ContainerKind, usize), EntityId>,
+    /// The slots whose item's values changed in place.
+    patched: BTreeSet<(ContainerKind, usize)>,
 }
 
 impl Touched {
@@ -283,6 +296,7 @@ impl Touched {
                 .items()
                 .map(|(kind, at, slot)| ((kind, at), slot.item.id))
                 .collect(),
+            patched: BTreeSet::new(),
         }
     }
 
@@ -291,7 +305,7 @@ impl Touched {
     }
 
     fn finish(self, inventory: &Inventory) -> InventoryUpdate {
-        let before = &self.before;
+        let (before, patched) = (&self.before, &self.patched);
         let changes = self
             .slots
             .into_iter()
@@ -301,13 +315,18 @@ impl Touched {
                     .into_iter()
                     .map(|at| (at, container.get(at).cloned()))
                     .collect();
-                let kept = slots
+                let kept: Vec<usize> = slots
                     .iter()
                     .filter(|(at, slot)| {
                         slot.as_ref()
                             .is_some_and(|slot| before.get(&(kind, *at)) == Some(&slot.item.id))
                     })
                     .map(|(at, _)| *at)
+                    .collect();
+                let patched = kept
+                    .iter()
+                    .copied()
+                    .filter(|at| patched.contains(&(kind, *at)))
                     .collect();
                 let trashed = slots
                     .iter()
@@ -319,6 +338,7 @@ impl Touched {
                     size: container.len(),
                     slots,
                     kept,
+                    patched,
                     trashed,
                 })
             })
@@ -399,6 +419,11 @@ impl Inventory {
     /// Every container, in [`ContainerKind`] order.
     pub fn containers(&self) -> impl Iterator<Item = &Container> {
         self.containers.values()
+    }
+
+    /// Puts each item's stored values in the current form ([`ItemData::settle`]), after a load.
+    pub(crate) fn settle(&mut self) {
+        self.containers.values_mut().for_each(Container::settle);
     }
 
     /// The quick slots.
@@ -1000,6 +1025,32 @@ impl Inventory {
                 touched.slot(ContainerKind::Adventure, slot);
             }
         }
+        Ok(touched.finish(self))
+    }
+
+    /// Puts `data` in place of the values of the item in slot `at` of `kind`, which keeps its
+    /// entity and count: an upgrade's change, sent as a patch of that entity (OBSERVED, S1's gem
+    /// upgrade).
+    ///
+    /// # Errors
+    ///
+    /// [`InventoryRefusal::NoContainer`] and [`InventoryRefusal::NoItem`].
+    pub fn replace_data(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        data: ItemData,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        let mut touched = Touched::of(self);
+        let item = self
+            .containers
+            .get_mut(&kind)
+            .ok_or(InventoryRefusal::NoContainer)?
+            .item_mut(at)
+            .ok_or(InventoryRefusal::NoItem)?;
+        item.data = data;
+        touched.slot(kind, at);
+        touched.patched.insert((kind, at));
         Ok(touched.finish(self))
     }
 

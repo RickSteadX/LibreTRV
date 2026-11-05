@@ -108,3 +108,4 @@ roster:
   - {name: summer_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinman_summer}
   - {name: shadow_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinfae_shadow, attack_state: shootattack}  # FACT: shooterBasic's state 2 (FUN_14074f1a0); OBSERVED for shooters
   - {name: winter_pinman, prefab: npc/shadowtitan/pinatagod_minion_pinfae_winter, attack_state: shootattack}  # FACT: shooterBasic's state 2 (FUN_14074f1a0); OBSERVED for shooters
+  - {name: hydrasnek, prefab: npc/shadowtitan/hydra_snake}

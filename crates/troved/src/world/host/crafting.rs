@@ -8,6 +8,8 @@
 //! player's world: a placed object, by its prefab in the install's stations, or a spawn of the
 //! hub entry, by its own 0x98 and 0x7A where it carries them inline (the entry's form B, whose
 //! lists can differ from the install's: the featured bench) and by its prefab otherwise (form A).
+//! A forge is found alike by its 0x124, and the client opens its window too (FACT `FUN_140252690`;
+//! gear upgrade design section 2), where troved serves it ([`SERVED_UPGRADE_STATIONS`]).
 //! trove-world checks the craft and runs it on its tick ([`trove_world::Registry::begin_craft`]);
 //! a refusal answers nothing, as the client has no message for one (FACT), and is logged by its
 //! reason.
@@ -30,7 +32,7 @@ use std::sync::Arc;
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
 use trove_content::binfab;
-use trove_content::tables::{RecipeItem, Station, StationBook};
+use trove_content::tables::{RecipeItem, Station, StationBook, upgrade_station};
 use trove_entity::{ComponentView, UpdateView, Val};
 use trove_store::{AccountId, Store};
 use trove_world::inventory::InventoryUpdate;
@@ -41,6 +43,23 @@ use crate::protocol::{self, CraftingChange, messages as wire};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's crafting.
 pub(crate) const CRAFTING_KEY: &str = "crafting";
+
+/// The upgrade stations whose windows troved serves: the Forge, Chaos Forge, Enchanted Forge and
+/// Gem Forge. Any other's interaction stays cancelled (ours: the Loot Collector's, Ring
+/// Polisher's, Companion and Module Forges' operations are other systems).
+const SERVED_UPGRADE_STATIONS: [i64; 4] = [
+    upgrade_station::FORGE,
+    upgrade_station::CHAOS_FORGE,
+    upgrade_station::ADVANCED_FORGE,
+    upgrade_station::GEM_FORGE,
+];
+
+/// Whether troved serves `station`'s window: a crafting station's, or an upgrade station's of
+/// [`SERVED_UPGRADE_STATIONS`].
+pub(super) fn serves(station: &Station) -> bool {
+    let kind = station.upgrades.as_ref().map(|upgrades| upgrades.kind);
+    kind.is_none_or(|kind| SERVED_UPGRADE_STATIONS.contains(&kind))
+}
 
 impl WorldHost {
     /// The station `subject` names in `session`'s player's world, where it stands and what it

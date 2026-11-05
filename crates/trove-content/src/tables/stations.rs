@@ -12,7 +12,8 @@
 //! OBSERVED, the 103-457 install: 214 prefabs carry 0x98, all with 0x7A, 0x98's fields in its
 //! second section; two vendors carry a 0x7A with no categories, which is no station. A profession
 //! file's root field 0 lists its tiers `{0 name key, 1 skill, 2 recipe ids}`, the skill a zigzag
-//! int as the format's ints are (INFERRED).
+//! int as the format's ints are (INFERRED). The 15 upgrade stations, forges and deconstructors,
+//! carry 0x124 and neither ([`UpgradeStation`]).
 
 use std::collections::BTreeMap;
 
@@ -21,6 +22,7 @@ use serde::Serialize;
 use super::catalog::{int, objects, strings, text};
 use super::enums::profession;
 use super::recipes::merged;
+use super::upgrades::{UPGRADE_STATION_COMPONENT, UpgradeStation};
 use crate::binfab::{self, Entity};
 use crate::{Error, Install};
 
@@ -57,12 +59,14 @@ pub struct Station {
     pub featured: i64,
     /// Its interaction requirement, component 0x1DE's body as written; empty without one.
     pub requirement: Vec<u8>,
+    /// Component 0x124, an upgrade station's; `None` without one.
+    pub upgrades: Option<UpgradeStation>,
 }
 
 impl Station {
     /// The station an entity is from its own components (an install prefab, or a spawn that
-    /// carries them inline): one with 0x98, or with a 0x7A that lists categories; `None` for any
-    /// other, a vendor's empty 0x7A among them.
+    /// carries them inline): one with 0x98, 0x124, or a 0x7A that lists categories; `None` for
+    /// any other, a vendor's empty 0x7A among them.
     #[must_use]
     pub fn of<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<Self> {
         let station = entity.component(STATION_COMPONENT);
@@ -72,7 +76,9 @@ impl Station {
             recipes: strings(object, 1),
         };
         let categories: Vec<Category> = objects(&crafting, 14).map(category).collect();
-        if station.is_none() && categories.is_empty() {
+        let upgrades = entity.component(UPGRADE_STATION_COMPONENT);
+        let upgrades = upgrades.map(|body| UpgradeStation::read(&merged(body)));
+        if station.is_none() && categories.is_empty() && upgrades.is_none() {
             return None;
         }
         let station = merged(station.unwrap_or_default());
@@ -84,6 +90,7 @@ impl Station {
                 .component(INTERACTION_REQUIREMENT_COMPONENT)
                 .unwrap_or_default()
                 .to_vec(),
+            upgrades,
         })
     }
 
@@ -148,6 +155,11 @@ impl StationBook {
     #[must_use]
     pub fn get(&self, path: &str) -> Option<&Station> {
         self.stations.get(&path.to_ascii_lowercase())
+    }
+
+    /// Every station with its path.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Station)> {
+        self.stations.iter().map(|(p, s)| (p.as_str(), s))
     }
 
     /// Number of stations.

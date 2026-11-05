@@ -1,0 +1,78 @@
+# The forges' rules no install table holds (trove_world::forge; gear upgrade design section 3.7). The
+# comment beside a value says its source: FACT (exe or install 103-457), OBSERVED (the goldens), INFERRED or ours.
+
+# The Enchanted Forge's auras (design section 6.1): Change Aura moves a piece to the next entry of its list, and to
+# none after the last. The pool is INFERRED: every aura collectable (every player owns every collectable,
+# docs/gear-plan.md decision 3), less those with no particle file by name. The order is ours; edit both lists freely.
+# An entry <name> is worn as 0x100 f10 collections/aura/aura_<name> and f9 its particle file; troved leaves out, with
+# a warning, an entry whose collectable or particle file the install lacks. Left out: balefire_01, heckbug and
+# stellar_souls_01 (no particle file by name), stellar_blank_01 (hats wear blank_01 as none, OBSERVED).
+auras:
+  weapon_kinds: {4: pistol, 5: bow, 6: staff, 8: spear, 9: fist, 14: melee}  # OBSERVED: f9 by item type, 133 pieces
+  fallback_kind: melee     # OBSERVED: spears wore melee heart, magic, ice and fire, which have no spear file (FACT)
+  none: {name: blank_01, file: weapon_aura_blank_01}  # OBSERVED as "no aura" on weapons and hats
+  # weapon entry: f9 particles/weapon_aura_<kind>_<file>.pkfx, the piece's kind's when the install has it, else the
+  # fallback kind's; file = name when left out
+  weapon:
+    - acid_01
+    - ancient_01
+    - {name: berserker_weapon, file: bomberRoyale_berserker}  # OBSERVED on bows and fists, spelt bomberRoyale
+    - bone_01
+    - corruption_01
+    - {name: dour_weapon, file: bomberRoyale_dour}            # OBSERVED on bows and fists, spelt bomberRoyale
+    - fire_01
+    - flower_01
+    - flux_01
+    - glorious_01
+    - heart_01
+    - ice_01
+    - lightning_01
+    - lunar_01
+    - magic_01
+    - mastery_01
+    - music_01
+    - neon_01
+    - prestige_01
+    - radiantflame_01
+    - sky_01
+    - spectre_01
+    - starlight_01
+    - tentacle_01
+    - undead_01
+    - vampiric_01
+    - vengeance_01
+    - water_01
+    - winter_2015_01
+  # hat entry: f9 particles/<file>.pkfx; (O) the pair OBSERVED in the goldens, (I) INFERRED by name
+  hat:
+    - {name: stellar_atomic_01, file: character_aura_stellar_atomic_01}
+    - {name: stellar_bomb_01, file: character_aura_pvp_bomb_01}                                # (I)
+    - {name: stellar_bomb_explosion_01, file: character_aura_pvp_bomb_explosion_01}            # (I)
+    - {name: stellar_bubble_01, file: character_aura_stellar_bubble_01}                        # (O)
+    - {name: stellar_confetti_01, file: character_aura_pvp_confetti_01}                        # (I)
+    - {name: stellar_cosmic_01, file: character_aura_stellar_cosmic_01}                        # (O)
+    - {name: stellar_crybaby_01, file: character_aura_pvp_crybaby_01}                          # (O)
+    - {name: stellar_crystal_01, file: character_aura_stellar_crystal_01}                      # (O)
+    - {name: stellar_dizzy_01, file: character_aura_stellar_dizzy_01}
+    - {name: stellar_electric_01, file: character_aura_stellar_electric_01}                    # (O)
+    - {name: stellar_fire_01, file: character_aura_stellar_fire_01}
+    - {name: stellar_fireflies_01, file: character_aura_stellar_fireflies_01}                  # (O)
+    - {name: stellar_floating_bombs_01, file: character_aura_pvp_bombs_01}                     # (I)
+    - {name: stellar_glorious_01, file: character_aura_stellar_glorious_01}
+    - {name: stellar_glow_01, file: character_aura_stellar_glow_01}                            # (O)
+    - {name: stellar_halloween_01, file: character_aura_stellar_halloween_01}                  # (O)
+    - {name: stellar_heart_01, file: character_aura_stellar_heart_01}                          # (O)
+    - {name: stellar_neon_01, file: character_aura_stellar_neon_01}                            # (O)
+    - {name: stellar_onibi_01, file: character_aura_stellar_onibi_01}                          # (O)
+    - {name: stellar_prestige_01, file: character_aura_prestige_01}                            # (I)
+    - {name: stellar_shadow_01, file: character_aura_pvp_shadow_01}                            # (O)
+    - {name: stellar_snowflake_01, file: character_aura_stellar_snowflake_01}                  # (O)
+    - {name: stellar_space_01, file: character_aura_stellar_space_01}                          # (O)
+    - {name: stellar_spectre_01, file: character_aura_stellar_spectre_01}                      # (O)
+    - {name: stellar_star_01, file: character_aura_stellar_star_01}                            # (O)
+    - {name: stellar_sticky_bomb_explosion_01, file: character_aura_pvp_bomb_sticky_explosion_01}  # (I)
+    - {name: stellar_stormy_01, file: character_aura_pvp_stormy_01}                            # (O)
+    - {name: stellar_supermagical_01, file: character_aura_stellar_supermagical_01}            # (O)
+    - {name: stellar_vengeance_01, file: character_aura_stellar_vengeance_01}
+    - {name: berserker_head, file: character_bomberRoyale_ability_helm_berzerking_01}          # (O)
+    - {name: dour_head, file: character_bomberRoyale_ability_helm_dour_01}                     # (O)

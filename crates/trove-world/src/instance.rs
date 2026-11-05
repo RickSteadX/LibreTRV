@@ -283,6 +283,9 @@ pub(crate) struct Player {
     pub(crate) liquid: Liquid,
     /// The trap cells it touches ([`crate::traps`]): none at its join.
     pub(crate) touching: crate::traps::Touching,
+    /// The item and the upgrade type its forge window holds a preview of ([`crate::forge`]): none
+    /// at its join, as its own entity's 0x126 holds none.
+    pub(crate) previewed: Option<(EntityId, i64)>,
 }
 
 impl Player {
@@ -374,8 +377,8 @@ pub(crate) struct Arrival {
     pub(crate) inventory: Inventory,
     /// Its stats ([`crate::stats`]): built at a join, kept through a transfer.
     pub(crate) stats: StatSheet,
-    /// The slot types whose class inventory piece it unbound ([`crate::gear`]): none at a join,
-    /// kept through a transfer.
+    /// The slot types whose class inventory piece it unbound ([`crate::gear`]): at a join those
+    /// its class may not wear, kept through a transfer.
     pub(crate) unbound: BTreeSet<i64>,
     /// Whether its client is still loading the world ([`crate::PlayerSeed::loading`]).
     pub(crate) loading: bool,
@@ -1184,6 +1187,7 @@ impl Instance {
             crafting: arrival.crafting,
             liquid: Liquid::default(),
             touching: crate::traps::Touching::default(),
+            previewed: None,
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1961,7 +1965,8 @@ impl Instance {
     /// offset of tuning.yaml's `admin_spawn`, each on its block centre ([`mob_place`]) facing the
     /// player, with an entity id and the next one for its ability, and shown to every player
     /// present. Refused, drawing no id, when the world would keep more than its `world.max_mobs`,
-    /// a Titan's summons not counted (`Sim::mobs_held`).
+    /// a Titan's summons not counted (`Sim::mobs_held`). One that never walks comes alone, its
+    /// `ahead` along the player's facing (Shadow Titans step HK1).
     pub(crate) fn spawn_mobs(
         &mut self,
         session: SessionId,
@@ -1969,15 +1974,17 @@ impl Instance {
         count: usize,
         now: Instant,
     ) -> Result<MobsSpawned, WorldError> {
-        let at = self
+        let (at, facing) = self
             .sim
             .players
             .get(&session)
-            .map(|player| player.position)
+            .map(|player| (player.position, player.rotation.yaw))
             .ok_or(WorldError::UnknownSession(session))?;
         let held = self.sim.mobs_held(false);
         let data = Arc::clone(&self.content.data);
-        let offsets = &data.tuning().admin_spawn.offsets;
+        let spawn = &data.tuning().admin_spawn;
+        let ahead = [facing.sin() * spawn.ahead, 0.0, facing.cos() * spawn.ahead];
+        let offsets: &[_] = if seed.walks { &spawn.offsets } else { &[ahead] };
         let count = count.min(offsets.len());
         if held + count > data.tuning().world.max_mobs {
             return Err(WorldError::TooManyMobs {
@@ -3359,8 +3366,8 @@ impl Sim {
             }
         }
         // Which of its sequences' conditions hold, for each mob that draws them (`Sim::meets`),
-        // with their `Shoot` gates (`Sim::sights`), and where their gates stand
-        // (`Sim::gate_anchors`).
+        // with their `Shoot` and `Throw` gates (`Sim::sights`, `Sim::throws`), and where their
+        // gates stand (`Sim::gate_anchors`).
         let holds: Vec<(EntityId, Vec<bool>, _)> = self
             .ents
             .brain
@@ -3371,6 +3378,8 @@ impl Sim {
                     let condition = sequence.condition.as_ref();
                     condition.is_none_or(|condition| self.meets(id, condition))
                         && (sequence.shot).is_none_or(|range| self.sights(blocks, id, range, now))
+                        && (sequence.throw.as_ref())
+                            .is_none_or(|throw| self.throws(blocks, id, throw, now))
                 });
                 Some((id, holds.collect(), self.gate_anchors(id, now)))
             })

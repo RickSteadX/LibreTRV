@@ -45,7 +45,9 @@
 //! target it turns and sometimes steps every [`NO_TARGET_THINK`] (FACT `FUN_14061de30`,
 //! `FUN_140613300`, `FUN_140613750`, `FUN_140613240`). A mob turns only while its 0x56 f17 word
 //! is 0: its played state's `rotate_off` sets [`ROTATE_OFF`], a `norotate` prefab holds
-//! [`NO_ROTATE`] from its birth (FACT `FUN_14077ae10`, `FUN_14077bff0`, `FUN_14077b280`). Its
+//! [`NO_ROTATE`] from its birth (FACT `FUN_14077ae10`, `FUN_14077bff0`, `FUN_14077b280`). One
+//! whose set holds no `move_forward` neither closes on its target, backs off from one nor steps
+//! without one ([`MobKind::walks`], ours; step HK1). Its
 //! 0x270 phase moves on at the tick's start by the first of its phase's ways that holds
 //! ([`BossWay`]); none of it is sent, as the component's one section holds only the phases (FACT,
 //! the schema) and the client runs its own copy (INFERRED).
@@ -58,14 +60,16 @@
 //! [`TACTIC_PERIOD`] backs off facing one nearer than f0 with chance f3, for [`BACK_OFF`] at most
 //! and draws nothing while it does (FACT `FUN_14061afc0`, `FUN_14061b2b0`; Shadow Titans step
 //! WP6a). A `Shoot` gate finds the target within its shooter's f0 × f1 with a clear line, by blocks
-//! and bodies (`Sim::sights`); it is read at the tick's start, so a mob's first draw after its
-//! aggro waits a quarter of its action for it (ours). A `meleeBoss`'s 0x10E
+//! and bodies (`Sim::sights`), a `Throw` gate where its spawner's lob from its throw bone, else its
+//! feet, passes the blocks (`Sim::throws`; step HK2); each is read at the tick's start, so a mob's
+//! first draw after its aggro waits a quarter of its action for it (ours). A `meleeBoss`'s 0x10E
 //! use ends at its state's [`INTERRUPTIBLE`] (FACT `FUN_1407426d0`). A Titan of shadow_tower.yaml's
 //! `crowding` and its zone spawns' mobs, of 0x56 f16, add their crowd's push to their velocity
 //! ([`crowding`]; Shadow Titans step PG6).
 //!
 //! [`crate::Registry::spawn_mobs`] brings mobs of one kind beside a player, one per offset of
-//! tuning.yaml's `admin_spawn`, and at most its `world.max_mobs` per world. Mobs live in memory
+//! tuning.yaml's `admin_spawn` (one that never walks alone, its `ahead` along the player's facing),
+//! and at most its `world.max_mobs` per world. Mobs live in memory
 //! with their instance and do not survive a restart.
 //!
 //! Research: docs/research/s8-mob-motion.md and docs/research/s8-mob-attacks.md.
@@ -77,8 +81,8 @@ use std::time::{Duration, Instant};
 use trove_content::tables::{
     Behaviour, BlockAttacks, BrainShape, Condition, CreatureKeys, CreatureShots, CreatureSwings,
     DamageInfo, INTERRUPTIBLE, PROJECTILE_COMPONENT, PhaseRule, PhaseWay, Prefab, Prefabs,
-    Projectile, Readiness, SHOOTER_COMPONENT, SelfCast, Shooter, TRANSFORM_COMPONENT, TimedUse,
-    prefab_key,
+    Projectile, Readiness, SHOOTER_COMPONENT, SelfCast, Shooter, TRANSFORM_COMPONENT, ThrowTarget,
+    TimedUse, prefab_key,
 };
 
 use crate::ability_entities::sweep::Body;
@@ -420,6 +424,8 @@ pub struct MobSeed {
     /// Whether crowding pushes it ([`crowding`]): its prefab's 0x56 f16, for a Titan of
     /// shadow_tower.yaml's `crowding` and the mobs its zone spawns bear; no other mob's (ours).
     pub crowds: bool,
+    /// Whether it walks ([`MobKind::walks`]).
+    pub walks: bool,
 }
 
 /// A mob's stats without a tier: the incoming and outgoing factors at 1, every other stat 0, so
@@ -507,6 +513,9 @@ pub struct BossSequence {
     /// Its first ability's `Shoot` gate, its shooter's f0 × f1: the target within this of its
     /// muzzle with a clear line (FACT `FUN_140700920`; `Sim::sights`).
     pub shot: Option<f32>,
+    /// Its first ability's `Throw` gate, its spawner's place: the lob it takes must reach the
+    /// target (FACT `FUN_140702450`; `Sim::throws`).
+    pub throw: Option<ThrowTarget>,
     /// Its abilities' moves, in turn.
     pub moves: Vec<BossMove>,
 }
@@ -639,6 +648,8 @@ pub struct MobKind {
     pub body: Option<Body>,
     /// Its ability's hit (a shooter's, its bullet's), whose knockback its swing takes.
     pub hit: Option<DamageInfo>,
+    /// Whether it walks ([`CreatureKeys::walks`]; Shadow Titans step HK1).
+    pub walks: bool,
 }
 
 /// What a mob's kind reads beside its prefabs ([`MobKind::of`]).
@@ -760,6 +771,10 @@ impl MobKind {
                     condition: sequence.condition.clone(),
                     gate: first.and_then(|first| first.brain_shape.clone()),
                     shot: shooter.map(|shooter| shooter.speed * shooter.life),
+                    throw: (first.and_then(|first| prefabs.get(first.throws.as_deref()?)))
+                        .and_then(Prefab::thrown)
+                        .filter(|throw| throw.runs())
+                        .cloned(),
                     moves: moves.map(|mv| BossMove { engine, ..mv }).collect(),
                 }
             })
@@ -838,6 +853,7 @@ impl MobKind {
                 Body::of(rigid).or_else(|| Body::compound(rigid, rest))
             }),
             hit: attacks.damage(&mob.ability),
+            walks: keys.walks(&prefab.path),
         }
     }
 }
@@ -1043,6 +1059,7 @@ impl MobSeed {
             name: None,
             owner: None,
             crowds: false,
+            walks: true,
         }
     }
 
@@ -1082,6 +1099,7 @@ impl MobSeed {
             .with_attack(kind.attack.clone());
         seed.prefab = Some(Arc::clone(&kind.prefab));
         seed.reach = kind.reach;
+        seed.walks = kind.walks;
         if let Some(hit) = kind.hit {
             seed.swing = DamageInfo {
                 knockback: hit.knockback,
@@ -1453,6 +1471,8 @@ pub(crate) struct Brain {
     pushed: [f32; 2],
     /// Whether a block stopped its push since it last set off.
     walled: bool,
+    /// Whether it walks ([`MobSeed::walks`]): one that never does only turns (module docs).
+    walks: bool,
 }
 
 impl Brain {
@@ -1533,6 +1553,7 @@ impl Brain {
             crowd: [0.0; 2],
             pushed: [0.0; 2],
             walled: false,
+            walks: seed.walks,
         }
     }
 
@@ -1855,10 +1876,12 @@ impl Brain {
                     if self.turns() {
                         self.yaw = yaw;
                     }
-                    let steps = self.unit() * NO_TARGET_STEP < 1.0;
+                    let steps = self.unit() * NO_TARGET_STEP < 1.0 && self.walks;
                     let speed = if steps { self.ai.walk_speed } else { 0.0 };
                     let velocity = [self.yaw.sin() * speed, 0.0, self.yaw.cos() * speed];
-                    self.set_motion(now, here, velocity, &mut acts);
+                    if self.walks || self.turns() {
+                        self.set_motion(now, here, velocity, &mut acts);
+                    }
                 } else if now >= self.next_think && !self.is_boss() && !self.rooted() {
                     self.next_think = now + self.ai.wander_think;
                     self.wander(now, here, &mut acts);
@@ -2324,7 +2347,7 @@ impl Brain {
             Some(chance) => self.throw_pick(now, away, chance),
             None => away < self.near,
         };
-        if let Some(share) = self.back.filter(|_| backs) {
+        if let Some(share) = self.back.filter(|_| backs && self.walks) {
             self.back_off(now, here, at, share, acts);
             return;
         }
@@ -2344,8 +2367,9 @@ impl Brain {
         // A played state's pace of 0 stands it too, facing its target where it may turn (Shadow
         // Titans step PG1). The exe's move step runs at every update, during uses too
         // (`FUN_140613750`), and turns it by its chase (`FUN_1406130a0`, to the path) or its hold
-        // (`FUN_140612a30`, to the target; FACT, SW reads); `movespeed_0` as standing is ours.
-        if there || self.pace <= 0.0 {
+        // (`FUN_140612a30`, to the target; FACT, SW reads); `movespeed_0` as standing is ours, and
+        // so is a mob that never walks standing (step HK1).
+        if there || self.pace <= 0.0 || !self.walks {
             self.face(now, here, at, acts);
             return;
         }

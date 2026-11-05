@@ -235,6 +235,7 @@ mod tests {
                 added: 0.0,
             }],
             look: None,
+            ..GearData::default()
         })
     }
 

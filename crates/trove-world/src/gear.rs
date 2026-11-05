@@ -25,10 +25,11 @@ use std::collections::BTreeSet;
 
 use trove_content::tables::{ClassGear, ItemDef, item_type, slot_type};
 
+use crate::class::ClassId;
 use crate::events::{Outgoing, SessionId, WorldEvent};
 use crate::inventory::{
-    ContainerKind, InventoryRefusal, InventoryUpdate, ItemData, class_offset, class_slot,
-    global_slot, resolve_global,
+    ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, ItemData, class_offset,
+    class_slot, global_slot, resolve_global,
 };
 use crate::moves::inventory_events;
 use crate::registry::Registry;
@@ -83,16 +84,27 @@ pub fn effective_rarity(def: &ItemDef, data: &ItemData) -> i64 {
 }
 
 /// The class level an item asks for (FACT, `FUN_140760c50`): its rarity's
-/// ([`rarity_level`]) and its 0x100 field 1; 0 for a block (slot type 9) or an item without 0x82.
+/// ([`rarity_level`]) and its 0x100 field 1, a rolled piece's own when it has one; 0 for a block
+/// (slot type 9) or an item without 0x82.
 #[must_use]
 pub fn required_level(def: &ItemDef, data: &ItemData) -> i64 {
+    let own = match data {
+        ItemData::Gear(gear) => gear.level_requirement,
+        _ => None,
+    };
     match &def.equip {
         Some(equip) if equip.slot_type != slot_type::PLACEABLE => {
-            rarity_level(effective_rarity(def, data))
-                + def.gear.as_ref().map_or(0, |gear| gear.level_requirement)
+            rarity_level(effective_rarity(def, data)) + level_offset(def, own)
         }
         _ => 0,
     }
+}
+
+/// An item's 0x100 field 1, `own` when it has one, else its prefab's (gear upgrade design section
+/// 3.8).
+#[must_use]
+pub fn level_offset(def: &ItemDef, own: Option<i64>) -> i64 {
+    own.unwrap_or_else(|| def.gear.as_ref().map_or(0, |gear| gear.level_requirement))
 }
 
 /// Why an equip request changed nothing (module docs). The equip check's own reasons carry the
@@ -192,7 +204,7 @@ struct Wearer {
 impl Registry {
     /// The slot types whose class inventory piece `session`'s player unbound
     /// ([`Registry::unequip`]); `None` when it is in no world. A class switch binds them all
-    /// again.
+    /// again but those the class may not wear ([`check`]).
     #[must_use]
     pub fn unbound_gear(&self, session: SessionId) -> Option<&BTreeSet<i64>> {
         self.player(session).map(|player| &player.unbound)
@@ -343,7 +355,7 @@ impl Registry {
 
     /// The slot type of the piece in global slot `global` when it is bound: in the active class's
     /// slot of its slot type, and not unbound.
-    fn bound_at(&self, session: SessionId, global: i64) -> Result<i64, EquipRefusal> {
+    pub(crate) fn bound_at(&self, session: SessionId, global: i64) -> Result<i64, EquipRefusal> {
         let wearer = self.wearer(session)?;
         let (kind, at) = resolve_global(global).ok_or(EquipRefusal::NoItem)?;
         let held = self
@@ -365,6 +377,59 @@ impl Registry {
         } else {
             Err(EquipRefusal::NotBound)
         }
+    }
+
+    /// The slot types of `class`'s gear in `inventory` whose piece the class may not wear at
+    /// `level` ([`check`]). The authority unbinds a worn piece that fails the check after an
+    /// upgrade (FACT, `FUN_14078a8c0` → `FUN_1407c0fe0`), so a join and a class switch leave
+    /// these unbound too (gear upgrade design M4).
+    pub(crate) fn unwearable(
+        &self,
+        class: ClassId,
+        level: u32,
+        inventory: &Inventory,
+    ) -> BTreeSet<i64> {
+        let content = self.content();
+        let gear = content
+            .classes
+            .get(class)
+            .and_then(|entry| content.class_gear.get(&entry.key));
+        let block = self.class_block(class);
+        let number = i64::try_from(block).unwrap_or(-1);
+        let container = inventory.container(ContainerKind::Class);
+        let refused = |slot_type: &i64| {
+            let held = class_slot(block, *slot_type).and_then(|at| container?.get(at));
+            held.is_some_and(|held| {
+                let def = content.items.get(&held.item.prefab);
+                def.is_some_and(|def| check(def, &held.item.data, gear, number, level).is_err())
+            })
+        };
+        GEAR_TYPES.into_iter().filter(refused).collect()
+    }
+
+    /// [`Registry::unwearable`] of `session`'s player's active class at its level; none for a
+    /// player in no world.
+    pub(crate) fn unwearable_of(&self, session: SessionId) -> BTreeSet<i64> {
+        let Some(player) = self.player(session) else {
+            return BTreeSet::new();
+        };
+        let progress = player.progress.get(&player.class).copied();
+        let level = progress.unwrap_or_default().level;
+        self.unwearable(player.class, level, &player.inventory)
+    }
+
+    /// When the piece bound at `slot_type` is one the active class may no longer wear
+    /// ([`Registry::unwearable`]), as after an upgrade: unbound as by `UnequipItem`; whether it
+    /// was.
+    pub(crate) fn unbind_unwearable(&mut self, session: SessionId, slot_type: i64) -> bool {
+        if !self.unwearable_of(session).contains(&slot_type) {
+            return false;
+        }
+        let Some(player) = self.player_mut(session) else {
+            return false;
+        };
+        player.unbound.insert(slot_type);
+        true
     }
 
     /// The quick slots as the store keeps them, when `update` changed them.
@@ -485,11 +550,11 @@ pub const GEAR_TYPES: [i64; 6] = [
 
 mod rolls;
 
-pub(crate) use rolls::Dice;
+pub(crate) use rolls::{Dice, draw};
 pub use rolls::{
     GearKind, GivenStat, LEVEL_MAX, PieceRefusal, PieceSpec, RARITY_MAX, SECONDARIES_MAX,
-    STAT_NAMES, StatKind, dropped_secondaries, has_light, is_loot, make, primary, range, roll,
-    secondary_groups, stat_kind,
+    STAT_NAMES, StatKind, amount, dropped_secondaries, has_light, is_loot, make, primary, range,
+    roll, secondary_groups, stat_kind, top_of,
 };
 
 #[cfg(test)]

@@ -10,13 +10,15 @@ use trove_content::Install;
 
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots,
-    CreatureSwings, FloorSets, GemSlots, GemTiers, ItemCatalog, LanguageTable, MasteryTable,
-    PowerRankTable, Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    CreatureSwings, FloorSets, GemSlots, GemTiers, ItemCatalog, ItemUpgrades, LanguageTable,
+    MasteryTable, PowerRankTable, Prefabs, Professions, RecipeBook, ShotKeys, StationBook,
+    ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
 use crate::class::ClassCatalog;
 use crate::error::WorldError;
+use crate::forge::AuraBook;
 use crate::objects::ObjectCatalog;
 
 /// Block palette, object items, class table and levels, item catalog, power rank table and gem
@@ -89,6 +91,10 @@ pub struct WorldContent {
     pub recipes: RecipeBook,
     /// The crafting stations by prefab path ([`StationBook`]); empty unless read or given.
     pub stations: StationBook,
+    /// The gear upgrade costs ([`ItemUpgrades`]); empty unless read or given.
+    pub upgrades: ItemUpgrades,
+    /// The Enchanted Forge's aura rotations ([`AuraBook`]); empty unless read or given.
+    pub auras: AuraBook,
     /// The professions' tiers ([`Professions`]); empty unless read or given.
     pub professions: Professions,
     /// What each claim grants ([`Claims`]); empty unless read or given.
@@ -132,6 +138,8 @@ impl WorldContent {
             data: Arc::clone(crate::data::Data::builtin()),
             recipes: RecipeBook::default(),
             stations: StationBook::default(),
+            upgrades: ItemUpgrades::default(),
+            auras: AuraBook::default(),
             professions: Professions::default(),
             claims: Claims::default(),
             floor_sets: FloorSets::default(),
@@ -303,8 +311,8 @@ impl WorldContent {
     /// ([`CreatureShots::load`], [`CreatureKeys::load`]) with the swings and keys of
     /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims and floor sets
     /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
-    /// [`FloorSets::load`]), from the user's install. Only archive files are read, through
-    /// trove-content.
+    /// [`FloorSets::load`]) and the gear upgrade costs ([`ItemUpgrades::load`]), from the user's
+    /// install. Only archive files are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -359,10 +367,13 @@ impl WorldContent {
         let throw_points = ThrowPoints::load(install)?;
         let recipes = RecipeBook::load(install)?;
         let stations = StationBook::load(install)?;
+        let upgrades = ItemUpgrades::load(install)?;
+        let auras = AuraBook::load(install);
         let professions = Professions::load(install)?;
         let claims = Claims::load(install)?;
         let floor_sets = FloorSets::load(install)?;
         let shot_keys = ShotKeys::load(install, &abilities);
+        let (weapon_auras, hat_auras) = auras.counts();
         tracing::info!(
             palette = blocks.palette_len(),
             blocks = blocks.len(),
@@ -381,6 +392,8 @@ impl WorldContent {
             recipes = recipes.len(),
             default_recipes = recipes.defaults().len(),
             stations = stations.len(),
+            weapon_auras,
+            hat_auras,
             claims = claims.len(),
             "world content loaded from the install"
         );
@@ -407,6 +420,8 @@ impl WorldContent {
             data,
             recipes,
             stations,
+            upgrades,
+            auras,
             professions,
             claims,
             floor_sets,

@@ -1498,6 +1498,45 @@ fn gem_slots_are_four_groups_of_three() {
     assert_eq!(colours.len(), 4, "one colour per group");
 }
 
+/// The forges' 0x124 and the gear upgrade costs (gear upgrade design sections 1 and 3.3); none of
+/// the 15 upgrade stations is a crafting station.
+#[test]
+fn the_forges_offer_their_upgrades_and_the_table_prices_them() {
+    use tables::{Material, item_rarity as rarity, upgrade_station as kind};
+    let install = require_install!();
+    if !gear_pinned(install) {
+        return;
+    }
+    let stations = tables::StationBook::load(install).expect("stations");
+    let upgrade = stations.iter().filter(|(_, s)| s.upgrades.is_some());
+    let crafts = upgrade.map(|(_, s)| !s.categories.is_empty() || s.profession != -1);
+    assert_eq!(crafts.collect::<Vec<_>>(), [false; 15]);
+    let offers = |name| {
+        let path = format!("placeable/crafting/forge_{name}_interactive");
+        let forge = stations.get(&path).and_then(|s| s.upgrades.clone());
+        let forge = forge.expect(name);
+        let offered = (0..14).filter_map(|n| Some((n, forge.offer(n)?.materials.len())));
+        (forge.kind, offered.collect::<Vec<_>>())
+    };
+    assert_eq!(offers("basic"), (kind::FORGE, vec![(1, 0), (3, 0)]));
+    assert_eq!(offers("chaos"), (kind::CHAOS_FORGE, vec![(4, 2)]));
+    let enchanted = vec![(0, 1), (2, 1), (5, 1), (6, 1)];
+    assert_eq!(offers("advanced"), (kind::ADVANCED_FORGE, enchanted));
+    let gem = vec![(9, 1), (10, 0), (11, 1)];
+    assert_eq!(offers("gem"), (kind::GEM_FORGE, gem));
+    assert_eq!(offers("upgrade").0, kind::UPGRADE_TREE);
+    let material = |prefab: &str, count| Material {
+        prefab: format!("item/crafting/{prefab}"),
+        count,
+    };
+    let upgrades = tables::ItemUpgrades::load(install).expect("upgrades");
+    assert_eq!(upgrades.rarity_from, rarity::CRYSTAL5);
+    assert_eq!(upgrades.cost(rarity::COMMON, 1), [material("flux", 2)]);
+    let depths = [("deep_core", 250), ("depths_soul", 25), ("ore_deep", 100)];
+    let depths = depths.map(|(prefab, count)| material(prefab, count));
+    assert_eq!(upgrades.cost(rarity::MYSTIC1, 0), depths);
+}
+
 /// Every full class may equip its starter weapon and hangs it, its hat and its face on attach
 /// points of its own; its level map gives stat records (docs/research/gear-items.md sections 3.2
 /// and 7.2).

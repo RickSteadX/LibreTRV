@@ -202,6 +202,7 @@ mod tests {
             rolls: Vec::new(),
             stats: Vec::new(),
             look: None,
+            ..trove_world::inventory::GearData::default()
         });
         let spawn = loot_cube_spawn(&cube(gear, false)).unwrap();
         let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();

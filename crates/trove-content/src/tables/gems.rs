@@ -269,7 +269,9 @@ impl GemTiers {
 }
 
 /// A map's entries, keyed by integers.
-fn int_map<'v, 'a>(value: &'v binfab::Value<'a>) -> Option<&'v [(u64, binfab::Value<'a>)]> {
+pub(super) fn int_map<'v, 'a>(
+    value: &'v binfab::Value<'a>,
+) -> Option<&'v [(u64, binfab::Value<'a>)]> {
     match value {
         binfab::Value::Map { entries, .. } | binfab::Value::IntMap { entries, .. } => Some(entries),
         _ => None,

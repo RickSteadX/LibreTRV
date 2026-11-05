@@ -13,7 +13,7 @@
 //! | leave | [`WorldEvent::PlayerDespawned`] | every other player |
 //! | move | [`WorldEvent::PlayerMoved`] | other players within the interest radius (and the mover, for players that just came into range) |
 //! | a move into, within or out of a liquid ([`crate::liquids`]) | [`WorldEvent::LiquidChanged`], then the environment effect's [`WorldEvent::EffectRemoved`] and [`WorldEvent::EffectAdded`] | every player present, the mover included |
-//! | a move or the tick: a spike a player touches ([`crate::traps`]) | [`WorldEvent::PlayerHurt`] of [`crate::HitKind::Trap`] | every player present |
+//! | a move or the tick: a spike a player touches, or acid that gives it its effect ([`crate::traps`]) | [`WorldEvent::PlayerHurt`] of [`crate::HitKind::Trap`]; acid's [`WorldEvent::EffectAdded`] before its first hit | every player present |
 //! | the tick: the vanishing blocks due since a player first touched them ([`crate::traps`]) | one [`WorldEvent::BlocksChanged`] for all of them | every player present |
 //! | the tick: a dungeon's clear switches its traps off and opens its gates, or the end of a part's quests opens that part's ([`crate::traps`]) | one [`WorldEvent::BlocksChanged`] for all of them | every player present |
 //! | the tick: a run's last room cleared ([`crate::pads::Pads::of_floor`]) | [`WorldEvent::FloorCleared`], after the clear's props and traps | every player present |
@@ -85,6 +85,7 @@
 //! | a projectile's block contact (its sweep) or an explosion's or a beam's block pass (the tick, after its target hits) with `DamageParameters` f31 above 0, the block tool's gates letting it ([`crate::ability_entities`]) | [`WorldEvent::BlockDamaged`]; [`WorldEvent::BlockWornOut`] when it wore the block out | every player present; the worn-out block to the hitter's player alone |
 //! | the tick, after the chests' loot: each player's crafting histories whose timepoint passed ([`crate::crafting`]) | [`WorldEvent::CraftingReset`] | that player |
 //! | the tick, after the resets: each player's craft ([`crate::Registry::begin_craft`]); its interrupt ([`crate::Registry::interrupt_craft`]) | [`WorldEvent::CraftStarted`] at the first tick after its request, then [`WorldEvent::Crafted`] at each tick that made items and at its end, with the slots they changed and what the host grants; at an interrupt the items due, then the end | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
+//! | a forge window's preview ([`crate::Registry::preview_upgrade`]), and an upgrade of the item it shows ([`crate::Registry::upgrade_item`]) | [`WorldEvent::UpgradePreviewed`], after the upgrade's | that player |
 //! | a heal that restores health, a 0x1D6's add or a projectile's friendly hit ([`crate::effects`], [`crate::ability_entities`]), its effects first; on a player its energy | [`WorldEvent::Healed`], then [`WorldEvent::Scaled`] when a 0x2BC its target holds moved far enough; [`WorldEvent::EnergySet`] | every player present; the player alone |
 //! | a minion's birth, a spawn of a creature prefab ([`crate::ability_entities`]); its first tick | [`WorldEvent::MinionSpawned`], then [`WorldEvent::AbilityEntityGone`] per minion its 0x162 took away, then what its birth's effects and spawns tell; [`WorldEvent::MinionActivated`] or a walker's [`WorldEvent::WalkerActivated`] | every player present; the players told of its birth who are still present |
 //! | a minion's tick: a text key of the state a 0x2BA plays on it ([`crate::ability_entities`]) | what the key's effect's apply tells (the rows on effects) | as there |
@@ -891,6 +892,15 @@ pub enum WorldEvent {
         bindings: Vec<(i64, i64)>,
         /// What the change made of its stats.
         stats: StatChange,
+    },
+    /// What a player's forge window would show of an upgrade ([`crate::forge`]): the item as the
+    /// upgrade would make it, under an id of its own, and the id of the item it is made from;
+    /// `None` when there is nothing to show.
+    UpgradePreviewed {
+        /// The player entity.
+        player: EntityId,
+        /// The item made, and the item's id.
+        preview: Option<(crate::inventory::Item, EntityId)>,
     },
     /// A player's stats changed ([`crate::stats`]): the keys of its modifier map that went, the
     /// entries that came and the context when it changed, for its stats component's delta.

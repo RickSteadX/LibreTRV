@@ -813,6 +813,7 @@ fn boss(at: [f32; 3], start: Instant) -> Brain {
         hit: None,
         plan: None,
         zone_plan: None,
+        walks: true,
         moves: vec![
             mv(0, 5, 2.0, 3.0, 320, false, 1.0),
             mv(1, 1, 3.5, 4.5, 900, false, 2.0),

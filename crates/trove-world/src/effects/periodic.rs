@@ -17,7 +17,8 @@
 //! s2.f3 on its holder once, cast and mapped as its s1 says
 //! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11. By its
 //! own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED a
-//! melee boomerang's entry never stretched, why UNKNOWN). A refresh moves neither kind's fires.
+//! melee boomerang's entry never stretched, why UNKNOWN); a mob's fire, either way, as `apply`
+//! says of a mob's 0x108 (Shadow Titans step HK5). A refresh moves neither kind's fires.
 //!
 //! A block converter (0x1F4 as `TransformerPrefab`) acts at its add and each action f2 after,
 //! where its holder stands and as it faces, for the instance to put its cells
@@ -135,6 +136,7 @@ impl Sim {
             let (transformer, yaw) = (transformer.clone(), self.yaw(holder).unwrap_or(0.0));
             self.converting.push(Conversion {
                 transformer,
+                holder,
                 at,
                 yaw,
             });
@@ -157,9 +159,10 @@ impl Sim {
         };
         effect.state.next_fire = period(pulse.period).and_then(|step| now.checked_add(step));
         let holder = effect.holder;
+        let caster = self.cast_by(holder, &pulse.applies);
         let refresh = match found.finder {
-            Some(_) => Refresh::Caster,
-            None => Refresh::Keep,
+            Some(_) if !self.ents.brain.contains_key(&caster) => Refresh::Caster,
+            _ => Refresh::Keep,
         };
         let found = match (&found.finder, pulse.shape) {
             (Some(finder), _) => finder::find(self, holder, finder, now),
@@ -182,7 +185,7 @@ impl Sim {
         };
         let ask = Ask {
             holder,
-            caster: self.cast_by(holder, &pulse.applies),
+            caster,
             source: None,
             refresh,
             parent: Some(id),

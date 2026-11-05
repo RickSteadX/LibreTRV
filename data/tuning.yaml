@@ -48,6 +48,7 @@ ai:
 # An admin's !spawn: where its mobs stand beside the player, one to an offset.
 admin_spawn:
   offsets: [[3.0, 0.0, 0.0], [3.0, 0.0, 2.0], [3.0, 0.0, -2.0], [5.0, 0.0, 1.0], [5.0, 0.0, -1.0]]  # ours
+  ahead: 15.0                 # a mob that never walks stands alone this far along the player's facing; ours (Shadow Titans H1)
 
 # Every world's mobs: the spawner's, the dungeons' and !spawn's together.
 world:
@@ -150,6 +151,7 @@ gear:
     critical_damage: 1.0            # ours
     light: 5.0                      # ours
   roll_floor: 0.9                   # ours: the top tenth of the range
+  level_gain: 0.1                   # ours: a level adds a tenth of a new piece's 0-star value to its rolls
 
 # Worn blocks and placed objects (trove_world::wear).
 wear:

@@ -172,6 +172,7 @@ impl Ai {
 #[serde(deny_unknown_fields)]
 pub struct AdminSpawn {
     pub offsets: Vec<[f32; 3]>,
+    pub ahead: f32,
 }
 
 /// Every world's mobs (tuning.yaml's `world`).
@@ -285,12 +286,13 @@ pub struct Player {
 }
 
 /// Rolled gear (tuning.yaml's `gear`): each stat's value at its rarity's tier 1, in the order of
-/// [`STAT_NAMES`], and where a roll lands in its range.
+/// [`STAT_NAMES`], where a roll lands in its range, and what a level adds to a new piece's roll.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "GearFile")]
 pub struct Gear {
     pub(crate) ranges: Vec<(StatKind, f32)>,
     pub(crate) roll_floor: f32,
+    pub(crate) level_gain: f64,
 }
 
 #[derive(Deserialize)]
@@ -299,6 +301,7 @@ struct GearFile {
     #[serde(deserialize_with = "unique")]
     ranges: BTreeMap<String, f32>,
     roll_floor: f32,
+    level_gain: f64,
 }
 
 impl TryFrom<GearFile> for Gear {
@@ -320,6 +323,7 @@ impl TryFrom<GearFile> for Gear {
         Ok(Self {
             ranges: resolved,
             roll_floor: file.roll_floor,
+            level_gain: file.level_gain,
         })
     }
 }
@@ -454,6 +458,14 @@ pub enum Touch {
     Vanish {
         #[serde(rename = "after_ms", deserialize_with = "millis")]
         after: Duration,
+    },
+    /// It gives it the effect of `effects` its cell's value & `value_mask` picks, when it first
+    /// meets the cell and every `repeat` while it meets one, unless it holds that effect.
+    Effect {
+        value_mask: u32,
+        effects: BTreeMap<u32, String>,
+        #[serde(rename = "repeat_ms", deserialize_with = "millis")]
+        repeat: Duration,
     },
 }
 

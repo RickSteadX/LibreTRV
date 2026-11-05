@@ -1,7 +1,7 @@
 //! An aimed trap's lob (FACT, exe 103-457): the ways to throw at a target that moves on
 //! (`FUN_1408861f0`, with the Graphics Gems quartic and cubic of J. Schwarze, `FUN_14089d580` and
 //! `FUN_14089d230`), and the test of a lob's path against the blocks (`FUN_1405a7410`,
-//! `FUN_1405a7110`).
+//! `FUN_1405a7110`); a `ThrowTarget`'s pick among them (`FUN_1408865d0`, Shadow Titans step HK2).
 
 use crate::ability_entities::sweep::first_block;
 use crate::ability_entities::{STEP_SECONDS, distance, unit};
@@ -13,16 +13,24 @@ const PATH_STEPS: u16 = 90;
 /// Below this either way the solver takes a number for 0 (FACT `FUN_14089d580`).
 const ZERO: f64 = 1e-9;
 
+/// How near where its target will be a `ThrowTarget`'s lob must pass, √2 (FACT `FUN_140886900`:
+/// a squared distance of 2).
+const THROWN_NEAR: f32 = std::f32::consts::SQRT_2;
+
+/// One of [`lobs`]: its time t, where the target will be then, and the way to throw, one block
+/// long.
+pub(crate) type Lob = (f32, [f32; 3], [f32; 3]);
+
 /// The lobs at `speed` under `gravity` from `from` that meet a target aimed at `aim` and moving at
-/// `velocity`, in the solver's order: for each time t ≥ 0 at which |aim + v t − from + ½ |g| t² up|
-/// is s t, where the target will be then and the way to throw, one block long.
-pub(super) fn lobs(
+/// `velocity`, in the solver's order: one for each time t ≥ 0 at which
+/// |aim + v t − from + ½ |g| t² up| is s t.
+pub(crate) fn lobs(
     from: [f32; 3],
     aim: [f32; 3],
     velocity: [f32; 3],
     speed: f32,
     gravity: f32,
-) -> Vec<([f32; 3], [f32; 3])> {
+) -> Vec<Lob> {
     let g = gravity.abs();
     let d = [0, 1, 2].map(|k| aim[k] - from[k]);
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -47,9 +55,31 @@ pub(super) fn lobs(
         times.push(t);
         let there = [0, 1, 2].map(|k| aim[k] + velocity[k] * t);
         let lift = [0.0, g * t * t / 2.0, 0.0];
-        lobs.extend(unit([0, 1, 2].map(|k| there[k] + lift[k] - from[k])).map(|way| (there, way)));
+        let way = unit([0, 1, 2].map(|k| there[k] + lift[k] - from[k]));
+        lobs.extend(way.map(|way| (t, there, way)));
     }
     lobs
+}
+
+/// The lob of `lobs` from `from` at `speed` under `gravity` that a `ThrowTarget`'s rule `arc`
+/// takes over `blocks` (FACT `FUN_1408865d0`): 1 the soonest, 2 of two or more the latest, when
+/// its path passes within √2 of where its target will be; else none.
+pub(crate) fn pick(
+    blocks: &Blocks<'_>,
+    from: [f32; 3],
+    lobs: &[Lob],
+    (speed, gravity): (f32, f32),
+    arc: i64,
+) -> Option<Lob> {
+    let by_time = lobs.iter().copied();
+    let taken = match arc {
+        1 => by_time.min_by(|a, b| a.0.total_cmp(&b.0)),
+        2 if lobs.len() > 1 => by_time.max_by(|a, b| a.0.total_cmp(&b.0)),
+        _ => None,
+    }?;
+    let (_, there, way) = taken;
+    let velocity = way.map(|k| k * speed);
+    reaches(blocks, (from, velocity, gravity), there, THROWN_NEAR).then_some(taken)
 }
 
 /// Whether the lob of `velocity` under `gravity` from `from` passes within `near` of `there`: the

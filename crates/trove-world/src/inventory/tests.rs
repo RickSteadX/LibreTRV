@@ -616,6 +616,7 @@ fn a_full_deleted_list_gives_up_its_lowest_rarity_or_an_old_item() {
             rolls: Vec::new(),
             stats: Vec::new(),
             look: None,
+            ..GearData::default()
         })
     };
     let trash = |inventory: &mut Inventory, rarity, now| {

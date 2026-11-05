@@ -360,6 +360,7 @@ fn an_equipped_item_adds_its_stats_and_power_rank_under_its_slot_s_name() {
         rolls: Vec::new(),
         stats: vec![modifier(2, op::ADD, 300.0, "", 3)],
         look: None,
+        ..GearData::default()
     });
     let own = item_modifiers(&weapon, &rolled, &ranks(), "Weapon");
     assert_eq!((own[0].stat, own[0].amount), (2, 300.0));

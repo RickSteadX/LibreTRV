@@ -963,23 +963,23 @@ impl Registry {
     }
 
     /// The stats of a player joining with `base` and `bonuses` as its class `class`, at the levels
-    /// of `progress`, holding `inventory`, its class's gear all bound. Its active class is owned:
-    /// a join takes an owned class or the starter, and without a starter class every class is
-    /// available ([`crate::RegistryOptions::starter_class`]).
+    /// of `progress`, holding `inventory`, its class's gear bound but for the slot types of
+    /// `unbound`. Its active class is owned: a join takes an owned class or the starter, and
+    /// without a starter class every class is available
+    /// ([`crate::RegistryOptions::starter_class`]).
     pub(crate) fn joining_stats(
         &self,
         base: &[f32; STAT_COUNT],
         (bonuses, chosen): (Vec<Modifier>, Vec<Modifier>),
         class: ClassId,
         progress: &BTreeMap<ClassId, Progress>,
-        inventory: &Inventory,
+        (inventory, unbound): (&Inventory, &BTreeSet<i64>),
     ) -> StatSheet {
-        let unbound = BTreeSet::new();
         let mut sheet = StatSheet::new(*base);
         sheet.set(Source::Bonuses, bonuses);
         sheet.set(Source::Chosen, chosen);
         sheet.set(Source::Class, self.class_source(class, progress));
-        for (source, modifiers) in self.equipment_sources(class, inventory, &unbound) {
+        for (source, modifiers) in self.equipment_sources(class, inventory, unbound) {
             sheet.set(source, modifiers);
         }
         sheet.set(Source::Gems, self.gem_source(class, inventory));
@@ -987,7 +987,7 @@ impl Registry {
         let armor = armor_modifiers(
             self.class_gear(class),
             &sheet,
-            self.bound_type(class, inventory, &unbound, slot_type::WEAPON),
+            self.bound_type(class, inventory, unbound, slot_type::WEAPON),
         );
         sheet.set(Source::Armor, armor);
         sheet

@@ -156,6 +156,8 @@ pub struct CreatureKeys {
     /// For a creature of its own, where each bone it follows and each bone of its body stands in
     /// its skeleton's rest pose, by (creature, bone).
     rest: BTreeMap<(String, String), SwingSample>,
+    /// The creatures of their own whose set holds no [`MOVE_STATE`] ([`CreatureKeys::walks`]).
+    still: BTreeSet<String>,
 }
 
 impl CreatureKeys {
@@ -172,6 +174,13 @@ impl CreatureKeys {
         self.rest
             .get(&(prefab_key(creature), bone.to_owned()))
             .copied()
+    }
+
+    /// Whether `creature` walks: not when it is one of its own whose set holds no [`MOVE_STATE`],
+    /// as the Shadow Hydrakken's holds its idles alone (ours, from the set; Shadow Titans HK1).
+    #[must_use]
+    pub fn walks(&self, creature: &str) -> bool {
+        !self.still.contains(&prefab_key(creature))
     }
 
     /// The effects of `creature`'s keys that its `state` fires, as read.
@@ -219,7 +228,7 @@ impl CreatureKeys {
                 _ => None,
             })
             .collect();
-        let (mut by, mut rest) = (BTreeMap::new(), BTreeMap::new());
+        let (mut by, mut rest, mut still) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
         let of_own = |prefab: &Prefab| creatures.iter().any(|path| prefab_key(path) == prefab.path);
         let keyed = |prefab: &&Prefab| !prefab.text_keys.is_empty() || of_own(prefab);
         for creature in prefabs.iter().filter(keyed) {
@@ -235,6 +244,9 @@ impl CreatureKeys {
                 continue;
             };
             let own = of_own(creature);
+            if own && gsf::state_files(&sources, MOVE_STATE).is_empty() {
+                still.insert(creature.path.clone());
+            }
             let used = creature.brain_abilities().into_iter().filter(|_| own);
             let used: Vec<&Prefab> = used.filter_map(|ability| prefabs.get(ability)).collect();
             let uses: BTreeSet<&str> = used.iter().copied().flat_map(Prefab::use_states).collect();
@@ -278,7 +290,7 @@ impl CreatureKeys {
                 }
             }
         }
-        Self { by, rest }
+        Self { by, rest, still }
     }
 }
 
@@ -290,13 +302,15 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
                 .map(|((creature, state), times)| ((prefab_key(&creature), state), times))
                 .collect(),
             rest: BTreeMap::new(),
+            still: BTreeSet::new(),
         }
     }
 }
 
 /// The bones of `skeleton` that `creature`, a creature of its own, follows, by name, with their
-/// index: where the `Bone` spawns and the timed uses' held pulses of its chain stand, and its
-/// brain uses' shapes ([`super::BrainShape`]) and its body's ([`super::BodyPart`]).
+/// index: where the `Bone` and `ThrowTarget` spawns and the timed uses' held pulses of its chain
+/// stand, its brain uses' shapes ([`super::BrainShape`]) and `Throw` gates' throw bone, and its
+/// body's shapes ([`super::BodyPart`]).
 fn followed<'a>(
     creature: &'a Prefab,
     prefabs: &'a Prefabs,
@@ -314,10 +328,11 @@ fn followed<'a>(
         }
     };
     let gate = |prefab: &'a Prefab| prefab.brain_shape.as_ref()?.bone.as_deref();
+    let throws = |prefab: &'a Prefab| prefab.throws.as_ref().map(|_| super::THROW_BONE);
     let reach = prefabs.reach([creature.path.as_str()]).prefabs;
     let body = (creature.rigid_body.iter()).flat_map(|rigid| &rigid.parts);
     (reach.into_iter())
-        .flat_map(|prefab| [bone_of(prefab), gate(prefab)])
+        .flat_map(|prefab| [bone_of(prefab), gate(prefab), throws(prefab)])
         .flatten()
         .chain(body.map(|part| part.bone.as_str()))
         .filter_map(|bone| Some((bone, skeleton.bone(bone)?)))

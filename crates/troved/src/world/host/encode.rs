@@ -398,6 +398,7 @@ impl WorldHost {
     /// | `EquipmentChanged` | `WORLD_ENTITY_UPDATE` of the player with the changed containers' slots, the quick slots that followed, 0x84 field 0's elements of the slot types bound anew and the stats' delta ([`protocol::equipment_change`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED order of the others' equips (docs/research/gear-items.md section 3.4); the own form INFERRED the same until capture shot 1 |
     /// | `StatsChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of its stats 0x0E: the modifier keys that went, the entries that came and the map's size, the context when it changed, a summon's cast modifiers and a throw's slow in the effect form with their item as source ([`protocol::stats_update_sourced`]), to every player present | world, reliable | FACT fields, OBSERVED delta form (the `protocol::stats` module's docs) |
     /// | `InventoryChanged` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container that changed, its size and the slots trove-world named, then the quick slots that followed ([`protocol::inventory_update`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED forms (docs/research/gear-inventory.md sections 2.6 and 3.1) |
+    /// | `UpgradePreviewed` | `WORLD_ENTITY_UPDATE` of the player with its 0x126 whole: f0 the item made as an item pointer, or null, f1 the item's id (0 with a null f0), f2 0 ([`protocol::stored_item_update`]), to the owner | world, reliable | FACT what the window reads (`FUN_140336a90`, `FUN_1406ebe70`); the answer INFERRED (gear upgrade design section 3.6) |
     /// | `CraftStarted` | `WORLD_ENTITY_UPDATE` of the player with its crafting component 0x7A's delta {f3 the recipe, f6 true, f7 the items after the first, f8 0} ([`protocol::crafting_update`]), to the owner | world, reliable | OBSERVED (8 of 8 crafts, 93 to 129 ms after `BeginCrafting`; crafting design section 3.4), without f5 and f15 (the `crafting` module's docs) |
     /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
     /// | `CraftingReset` | `WORLD_ENTITY_UPDATE` of the player with 0x7A's {18: each history reset, whole, at entry k − 1 of its kind k}, to the owner | world, reliable | FACT fields (`FUN_140758d60`: the authority resets them); a renewed entry's timepoint OBSERVED (s1, 16:00 UTC); the whole entry INFERRED (U17) |
@@ -1062,6 +1063,16 @@ impl WorldHost {
                     Err(error) => {
                         // The deltas are checked by the protocol's tests; this is a bug.
                         error!(%error, "a stats change could not be built");
+                        Vec::new()
+                    }
+                }
+            }
+            WorldEvent::UpgradePreviewed { player, preview } => {
+                match protocol::stored_item_update(player.0, preview.as_ref()) {
+                    Ok(update) => one(update, world),
+                    Err(error) => {
+                        // The deltas are checked by the protocol's tests; this is a bug.
+                        error!(%error, "a forge preview could not be built");
                         Vec::new()
                     }
                 }

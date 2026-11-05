@@ -1034,7 +1034,7 @@ async fn spawn(shared: &Shared, account: AccountId, mob: MobId, count: usize) ->
         Ok(spawned) => Reply::new(
             "spawned",
             format!(
-                "Spawned {} {name} beside you, shown to {} player(s) here.",
+                "Spawned {} {name} near you, shown to {} player(s) here.",
                 spawned.placed, spawned.told
             ),
         ),
@@ -1060,7 +1060,7 @@ async fn titan(
         Ok(spawned) => Reply::new(
             "spawned",
             format!(
-                "Spawned floor {floor}'s {difficulty} Titan beside you, shown to {} player(s) here.",
+                "Spawned floor {floor}'s {difficulty} Titan near you, shown to {} player(s) here.",
                 spawned.told
             ),
         ),

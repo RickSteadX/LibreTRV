@@ -57,11 +57,17 @@
 //! ([`NPC_ZONE`]) is a mob instead: the roster's of its prefab at the world's level, of Normal rank
 //! (INFERRED), its spawn's f18 tags added, its caster its owner (f3), unhurt for f11, gone at f8 or
 //! its 0x142, the f14 on it cast by the caster, within the world's `max_mobs` (Shadow Titans step
-//! S3b). Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`, the traps' entities
+//! S3b); so is a zone impact's (0x146 f1 2), born where its projectile rests, its caster's (HK5).
+//! Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`, the traps' entities
 //! counted apart. A `Bone` place's launch throws its spawns at f0 times a factor, turned by the
 //! bone's world turn, or with its f2 by the heading alone, then by a yaw about the up axis, each
 //! drawn anew (FACT `FUN_14086d570`), and a zone spawn's mob is born where its place stands, out of
-//! the blocks, falling at that velocity as a walker is thrown (Shadow Titans step WP4). A Titan's
+//! the blocks, falling at that velocity as a walker is thrown (Shadow Titans step WP4). A
+//! `ThrowTarget` place throws from its bone, else its holder's throw bone, at its caster's brain
+//! target: the lob at f0 under f1 to the target's box centre, led by its velocity, that its f6
+//! takes (`traps::lob`), else any lob, else a line between straight up and the target; each entry,
+//! one a listed prefab at most, leaves at it as a `Bone` launch does, heading along it, and flies
+//! at its own gravity (FACT `FUN_14086cc20`; Shadow Titans step HK2). A Titan's
 //! zone spawns' mobs count apart, within the world's `titan_summons` (PG6).
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
@@ -92,7 +98,7 @@ use tracing::{debug, trace};
 use trove_content::tables::{
     AtSpawn, BlockAttack, BoneLaunch, DamageInfo, DamageParameters, EffectDetail, Explosion, Fan,
     INLINE_EFFECT_CLASSES, MeleeShape, NPC_ZONE, PULSE_COMPONENT, Prefab, Projectile,
-    RandomVelocity, Ring, SpawnPrefabs, UseKind, prefab_key,
+    RandomVelocity, Ring, SpawnPrefabs, ThrowTarget, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -105,6 +111,7 @@ use crate::instance::{Dealer, Hit, HitPath, Player, Rolls, Sim, Vitals};
 use crate::mobs::{CREATURE_KIND, MobAttack, MobRank, MobView};
 use crate::motion::{Blocks, body_box, overlaps};
 use crate::stats::{STAT_COUNT, client_base_stats};
+use crate::traps::lob;
 
 pub(crate) use beam::Fall;
 use contact::{Flown, Walk};
@@ -128,6 +135,11 @@ mod walker;
 
 /// A bone's turn where its holder poses none: no turn, as the exe's for a bone the skeleton lacks.
 const UNTURNED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// The range of the share of the way from straight up to the line at which a `ThrowTarget` throws
+/// at a target out of its reach (FACT `FUN_14086cc20` → `FUN_140905dc0(0.3, 0.7)`, Shadow Titans
+/// HK exe-reads row 3).
+const OUT_OF_REACH: [f32; 2] = [0.3, 0.7];
 
 /// A projectile's step, in seconds: 1/30 s (FACT `FUN_140787340`, `FUN_140786340`: steps of 1/30
 /// s on both sides, the note's section 3.7).
@@ -1258,19 +1270,29 @@ impl Sim {
     }
 
     /// The impact (0x146) of the projectile of `walk` facing `yaw`, spawned at `at` (module docs);
-    /// a minion or a fuse where the projectile rests, off the face it met, a minion to stand below
-    /// it.
+    /// a minion, a fuse or a zone impact's mob where the projectile rests, off the face it met, a
+    /// minion to stand below it.
     fn impact(&mut self, walk: &Walk<'_>, yaw: Option<f32>, at: [f32; 3]) -> Vec<Outgoing> {
         let Some(impact) = &walk.prefab.spawner else {
             return Vec::new();
         };
-        let prefabs = &self.content.prefabs;
+        let content = Arc::clone(&self.content);
         let rest = self.ents.stopped.get(&walk.id).copied();
+        let creature = content.prefabs.get(&impact.prefab).map(|own| own.kind);
+        let zone = impact.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND);
         let stands = |prefab: &Prefab| prefab.is_minion() || prefab.is_fuse();
         let at = match rest {
-            Some(rest) if prefabs.get(&impact.prefab).is_some_and(stands) => rest,
+            Some(rest) if zone || content.prefabs.get(&impact.prefab).is_some_and(stands) => rest,
             _ => at,
         };
+        if zone {
+            // A zone mob owned by the projectile's caster, as its f3 says (Shadow Titans step HK5).
+            let mut born = SpawnPrefabs::default();
+            born.flags[0] = impact.owned[0];
+            let born_at = (at, yaw.unwrap_or(0.0), [0.0; 3]);
+            let prefab = (&born, impact.prefab.as_str());
+            return self.zone_born(walk.blocks, prefab, walk.caster, born_at, walk.now);
+        }
         // A trap's impact is a trap's, with its projectile's team, its prefab's; a mob's chain's is
         // that chain's (module docs).
         let spawned = self.ents.spawned.get(&walk.id);
@@ -1528,7 +1550,14 @@ impl Sim {
                 posed.map_or((at, facing, UNTURNED), |(at, y, turn)| (at, Some(y), turn));
             let start = spawn.ring.map_or(0.0, |_| TAU * self.dice.unit());
             let gap = TAU / spawn.prefabs.len().max(1) as f32;
-            for (place, prefab) in spawn.prefabs.iter().enumerate() {
+            // A `ThrowTarget`'s entries, one a prefab it lists at most (the Dreadnought's C17).
+            let most = spawn.prefabs.len();
+            let throws = (spawn.throw.as_deref())
+                .map(|throw| self.throws_at(blocks, throw, (request.caster, at), most, now));
+            let count = throws.as_ref().map_or(most, Vec::len);
+            for (place, prefab) in spawn.prefabs.iter().enumerate().take(count) {
+                let throw = throws.as_ref().map(|throws| throws[place]);
+                let yaw = throw.map_or(yaw, |(_, heading)| Some(heading));
                 let (from, velocity) = match (&spawn.random, &spawn.ring, &spawn.launch) {
                     (Some(random), ..) => self.thrown(at, random),
                     (None, Some(ring), _) => ringed(at, ring, start + gap * place as f32),
@@ -1538,6 +1567,7 @@ impl Sim {
                     }
                     (None, None, None) => ([0, 1, 2].map(|k| at[k] + spawn.offset[k]), [0.0; 3]),
                 };
+                let velocity = throw.map_or(velocity, |(launch, _)| launch);
                 let creature = content.prefabs.get(prefab).map(|own| own.kind);
                 if spawn.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND) {
                     let born = (from, yaw.unwrap_or(0.0), velocity);
@@ -1630,6 +1660,51 @@ impl Sim {
         let [x, y, z] = random.velocity;
         let velocity = [x * cos + z * sin, y, z * cos - x * sin].map(|axis| axis * factor);
         ([0, 1, 2].map(|k| at[k] + random.offset[k]), velocity)
+    }
+
+    /// The launches and headings of `throw`'s entries from `from` at the brain target of `caster`
+    /// at `now` over `blocks`, `most` at most (module docs; FACT `FUN_14086cc20`): none without a
+    /// target.
+    fn throws_at(
+        &mut self,
+        blocks: &Blocks,
+        throw: &ThrowTarget,
+        (caster, from): (EntityId, [f32; 3]),
+        most: usize,
+        now: Instant,
+    ) -> Vec<([f32; 3], f32)> {
+        let mind = self.ents.brain.get(&caster);
+        let target = mind.and_then(|mind| mind.ai.target());
+        let Some((aim, moving)) = target.and_then(|target| self.aim_at(target, now)) else {
+            return Vec::new();
+        };
+        let lobs = lob::lobs(from, aim, moving, throw.speed, throw.gravity);
+        let picked = lob::pick(blocks, from, &lobs, (throw.speed, throw.gravity), throw.arc);
+        // None picked, any of them; none at all, between straight up and the line (FACT).
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[allow(clippy::cast_precision_loss)]
+        let way = if let Some((_, _, way)) = picked {
+            way
+        } else if let Some(last) = lobs.len().checked_sub(1) {
+            let any = (self.dice.unit() * lobs.len() as f32) as usize;
+            lobs[any.min(last)].2
+        } else {
+            let [low, high] = OUT_OF_REACH;
+            let r = low + (high - low) * self.dice.unit();
+            let (d, l) = ([0, 1, 2].map(|k| aim[k] - from[k]), distance(aim, from));
+            unit([r * d[0], l + r * (d[1] - l), r * d[2]]).unwrap_or([0.0, 1.0, 0.0])
+        };
+        let launch = BoneLaunch {
+            velocity: way.map(|k| k * throw.speed),
+            factor: throw.factor,
+            yaw: throw.yaw,
+            level: false,
+        };
+        let entries = usize::try_from(throw.entries).unwrap_or(0).min(most);
+        let heading = way[0].atan2(way[2]);
+        (0..entries)
+            .map(|_| (self.launched(&launch, (UNTURNED, 0.0, 0.0)), heading))
+            .collect()
     }
 
     /// The velocity `launch` gives a spawn at a bone of the turn `turn` in its holder's frame, its

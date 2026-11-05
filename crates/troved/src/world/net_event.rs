@@ -519,6 +519,22 @@ pub const CRAFTING_COMPONENT_ID: u32 = component(BEGIN_CRAFTING);
 /// The crafting component's events (`crate::world::game`), each with [`CRAFTING_COMPONENT_ID`].
 pub const CRAFTING_EVENTS: [&str; 3] = [BEGIN_CRAFTING, INTERRUPT, PURCHASE_FEATURED_CRAFTABLE];
 
+/// The forge windows' request, `(int slot, int container, int type, i64 station, string booster,
+/// int arg)` on the own 0x126 (FACT, its sender `FUN_140252c80`; OBSERVED in S1 with field 4 147;
+/// gear upgrade design section 3.1). The set's other form, `(int, int, string, i64)`, is the Ring
+/// Polisher's on 0x372 and stays unhandled.
+pub const UPGRADE_ITEM: &str = "UpgradeItem";
+/// The gear window's request for a preview, `(int slot, int container, int type, string
+/// booster)` on the own 0x126 (FACT, its sender `FUN_140252bb0` in the same vtable).
+pub const PREVIEW_UPGRADE_ITEM: &str = "PreviewUpgradeItem";
+/// The forge window's clear of its stored preview, `()` on the own 0x126 (FACT).
+pub const CLEAR_STORED_ITEM: &str = "ClearStoredItem";
+/// Field 4 of the forge events: 147, the own 0x126, the set's component of
+/// [`CLEAR_STORED_ITEM`] (the set gives `UpgradeItem` the Ring Polisher's).
+pub const FORGE_COMPONENT_ID: u32 = component(CLEAR_STORED_ITEM);
+/// The forge events (`crate::world::game`), each with [`FORGE_COMPONENT_ID`].
+pub const FORGE_EVENTS: [&str; 3] = [UPGRADE_ITEM, PREVIEW_UPGRADE_ITEM, CLEAR_STORED_ITEM];
+
 /// A recipe item learnt, `(i64, i64)` on its collectable component (FACT, `FUN_140249cd0`; the
 /// values are UNKNOWN), or the RPC of that name in `ReceiveItemRPCFromClient`'s wrapping
 /// (OBSERVED for the dragon souls; crafting design section 5).

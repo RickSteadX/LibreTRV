@@ -261,14 +261,16 @@ impl GearLooks {
 
     /// The look an item shows in `class` (a wire number) with `profile`'s styles: the style of
     /// its item type there when it has one that fits, else its own (a rolled piece's own look,
-    /// else its prefab's). `None` for an item without a model.
+    /// else its prefab's), with its own effects (an aura's), else its prefab's. `None` for an item
+    /// without a model.
     #[must_use]
     pub fn worn(&self, profile: &PlayerProfile, class: i64, item: &Item) -> Option<Worn> {
         let own = self.items.get(&item.prefab)?;
-        let rolled = match &item.data {
-            ItemData::Gear(gear) => gear.look.as_ref(),
+        let gear = match &item.data {
+            ItemData::Gear(gear) => Some(gear),
             _ => None,
         };
+        let rolled = gear.and_then(|gear| gear.look.as_ref());
         let style = profile
             .styles
             .get(&class)
@@ -306,7 +308,9 @@ impl GearLooks {
             name_key,
             description_key,
             item_type: own.item_type,
-            effects: own.effects.clone(),
+            effects: gear
+                .and_then(|gear| gear.effects.clone())
+                .unwrap_or_else(|| own.effects.clone()),
             appearance_type,
             styled: style.is_some(),
         })

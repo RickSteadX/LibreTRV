@@ -566,6 +566,7 @@ fn a_dungeons_mobs_swing_as_the_roster_has_them_whatever_their_kinds_zone_plan()
             prefab: Arc::default(),
             body: None,
             hit: None,
+            walks: true,
         };
         content.mob_kinds.insert(kind, mob);
     }

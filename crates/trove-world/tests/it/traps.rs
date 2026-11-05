@@ -1,6 +1,7 @@
 //! The dungeons' trap blocks (`trove_world::traps`): a player and a mob on spikes, with a made-up
-//! spike block.
+//! spike block, and in the install's acid.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -104,4 +105,134 @@ fn a_player_crossing_spikes_is_hurt_once_then_once_a_second_while_it_stands_on_t
             .count();
     }
     assert_eq!(hits, 0);
+}
+
+/// Shadow Titans step HK4, on the install's acid and effects: acid hurts a player in an adventure
+/// world by no one, a copy of its effect at a time. Alice steps in 20 ms off the tick's grid and
+/// stands: her 0x26 and plasma's look at once, hits of 5 % then and each 0.5 s, the copy gone in
+/// the first tick past 2 s, and the next at the first tick past the 3 s touch, not at the 2 s one
+/// it lasted to. Bob steps onto a fresh cell at 1 s, which gives nothing while he holds his copy,
+/// and onto another at 2.5 s, and his next copy starts then. Dave on a toxic cell (value 32) gets
+/// `acid_toxic_damage` as Alice gets hers. Carol in the hub's acid gets the look alone, and a
+/// Hydrasnek in acid takes nothing.
+#[test]
+fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
+    let Some(root) = install_root() else {
+        return;
+    };
+    let install = trove_content::Install::open(&root).unwrap();
+    let content = Arc::new(WorldContent::from_install(&install, "en").unwrap());
+    let acid = content.blocks.item_block("placeable/block/gameplay/acid");
+    let (acid, flat) = (Block::Palette(acid.unwrap()), flat_worlds(&content.blocks));
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(flat));
+    let world = t
+        .registry
+        .fixed_tier_world(&mut t.store, ZoneLevel::NOVICE)
+        .unwrap();
+    let mut own = BTreeMap::new();
+    for (session, name) in [(1, "Alice"), (2, "Bob"), (4, "Dave")] {
+        let seed = PlayerSeed::new(t.account(name));
+        let joined = t
+            .registry
+            .join(&mut t.store, world, SessionId(session), seed);
+        own.insert(session, joined_entity(&joined.unwrap(), session));
+    }
+    let carol = t.account("Carol");
+    own.insert(3, joined_entity(&t.join(3, carol), 3));
+    let y = SURFACE + 1;
+    for (session, x) in [(1, 0), (1, 3), (1, 4), (1, 6), (3, 40)] {
+        t.edit(session, BlockPos::new(x, y, 0), acid).unwrap();
+    }
+    let toxic = "placeable/block/gameplay/acid_toxic";
+    let toxic = Block::Palette(content.blocks.item_block(toxic).unwrap());
+    t.edit(4, BlockPos::new(10, y, 0), toxic).unwrap();
+    let max = t.registry.player_health(SessionId(1)).unwrap().max;
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    // What each is told of itself: its liquid, its effects' adds and removals, and the shares of
+    // the hits by no one.
+    let (mut seen, mut names) = (BTreeMap::<_, Vec<_>>::new(), BTreeMap::new());
+    let mut tell = |events: Vec<Outgoing>, ms: u64| {
+        for Outgoing { to, event } in events {
+            let me = own[&to.0];
+            let what = match event {
+                WorldEvent::LiquidChanged { player, now, .. } if player == me => {
+                    format!("in {}", now.kind)
+                }
+                WorldEvent::EffectAdded {
+                    holder,
+                    effect,
+                    prefab,
+                    ..
+                } if holder == me => {
+                    names.insert(effect, prefab.rsplit('/').next().unwrap().to_owned());
+                    format!("+{}", names[&effect])
+                }
+                WorldEvent::EffectRemoved { holder, effect, .. } if holder == me => {
+                    format!("-{}", names[&effect])
+                }
+                WorldEvent::PlayerHurt {
+                    victim,
+                    attacker: EntityId(0),
+                    kind: HitKind::Trap,
+                    amount,
+                    ..
+                } if victim == me => format!("{:.3}", amount / max),
+                _ => continue,
+            };
+            seen.entry(to.0).or_default().push((ms, what));
+        }
+    };
+    let step = |t: &mut Harness, session: u64, x: f32, ms: u64| {
+        let (feet, still) = (Position::new(x, y as f32, 0.5), Rotation::default());
+        let moved = (t.registry).move_player_at(SessionId(session), feet, still, [0.0; 3], at(ms));
+        moved.unwrap()
+    };
+    for (session, x) in [(1, 0.5), (2, 4.5), (3, 40.5), (4, 10.5)] {
+        tell(step(&mut t, session, x, 20), 20);
+    }
+    for ms in (50..=3_400).step_by(50) {
+        if ms == 1_000 {
+            tell(step(&mut t, 2, 3.5, ms), ms);
+        }
+        if ms == 2_500 {
+            tell(step(&mut t, 2, 6.5, ms), ms);
+        }
+        tell(t.registry.tick(at(ms)), ms);
+    }
+    let told = |ms, what: &str| (ms, what.to_owned());
+    let hits = |at: &[u64]| at.iter().map(|&ms| told(ms, "0.050")).collect::<Vec<_>>();
+    let entered = [told(20, "in 83"), told(20, "+plasma_vfx")];
+    let acid = |ms| told(ms, "+acid_damage");
+    let alice = [&entered[..], &[acid(20)], &hits(&[20, 550, 1_050, 1_550])].concat();
+    let gone = told(2_050, "-acid_damage");
+    let bob = [
+        &alice[..],
+        &[gone.clone(), acid(2_500)],
+        &hits(&[2_500, 3_000]),
+    ]
+    .concat();
+    let alice = [&alice[..], &[gone, acid(3_050)], &hits(&[3_050])].concat();
+    assert_eq!(seen[&1], alice);
+    assert_eq!(seen[&2], bob);
+    assert_eq!(seen[&3], entered);
+    let as_toxic = |(ms, what): &(u64, String)| (*ms, what.replace("acid_", "acid_toxic_"));
+    assert_eq!(seen[&4], alice.iter().map(as_toxic).collect::<Vec<_>>());
+    // A Hydrasnek born on the acid 3 blocks beside Alice is never hurt.
+    let snake = content
+        .data
+        .by_prefab("npc/shadowtitan/hydra_snake")
+        .unwrap();
+    let snake = content.mob_seed(snake, 0, trove_world::mobs::MobRank::Normal);
+    let born = t.registry.spawn_mobs(SessionId(1), snake, 1, at(3_450));
+    assert_eq!(born.unwrap().mobs[0].home, [3, y, 0]);
+    for ms in (3_500..=4_500).step_by(50) {
+        let told = t.registry.tick(at(ms));
+        assert!(
+            !told
+                .iter()
+                .any(|told| matches!(told.event, WorldEvent::MobHit { .. }))
+        );
+    }
 }

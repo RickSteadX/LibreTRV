@@ -1,6 +1,6 @@
 //! The exe's enums that items, equipment and recipes hold, as named constants: `KItemType`,
 //! `KItemRarity`, the appearance types, `KCollectionType`, the equipment slot types, the recipes'
-//! item types and count increases, and the professions.
+//! item types and count increases, the professions, and the forges' upgrade enums.
 //!
 //! FACT: each is a reflected table of the 103-457 exe, entries of `{name pointer, value, 0}` ending
 //! in `None` = −1 (docs/research/gear-items.md section 2.2; docs/research/s7-action-content.md
@@ -243,6 +243,57 @@ exe_enum! {
         MYSTICISM = 4 "Mysticism",
         MARTIAL_ARTS = 5 "MartialArts",
         GEARCRAFTING = 6 "Gearcrafting",
+    }
+}
+
+exe_enum! {
+    /// `KItemUpgradeType`, what an upgrade does: `UpgradeItem`'s third int and the index of an
+    /// upgrade station's 0x124 field 1 (FACT, the table at `0x141358970`).
+    upgrade_type {
+        ADD_STAT = 0 "AddStat",
+        ADD_QUALITY = 1 "AddQuality",
+        REDUCE_MINIMUM_LEVEL = 2 "ReduceMinimumLevel",
+        INCREASE_RARITY = 3 "IncreaseRarity",
+        PICK_NEW_STATS = 4 "PickNewStats",
+        ADD_STAT_BONUS = 5 "AddStatBonus",
+        PICK_NEW_PARTICLES = 6 "PickNewParticles",
+        ADD_GEM_QUALITY = 7 "AddGemQuality",
+        REPAIR_GEM = 8 "RepairGem",
+        ADD_GEM_STAT_BONUS = 9 "AddGemStatBonus",
+        RESELECT_GEM_STATS = 10 "ReselectGemStats",
+        MOVE_GEM_UPGRADE = 11 "MoveGemUpgrade",
+        UPGRADE_TREE_BONUS = 12 "UpgradeTreeBonus",
+        UPGRADE_GEM_TIER = 13 "UpgradeGemTier",
+    }
+}
+
+exe_enum! {
+    /// `KItemUpgradeStation`, an upgrade station's 0x124 field 0, which names the window the
+    /// client opens at it (FACT, the table at `0x141352c00`; `FUN_140252690`).
+    upgrade_station {
+        FORGE = 0 "Forge",
+        CHAOS_FORGE = 1 "ChaosForge",
+        DECONSTRUCTOR = 2 "Deconstructor",
+        ADVANCED_FORGE = 3 "AdvancedForge",
+        GEM_FORGE = 4 "GemForge",
+        COMPANION_FORGE = 5 "CompanionForge",
+        MODULE_UPGRADER = 6 "ModuleUpgrader",
+        FOREVER_HOME_FINDER = 7 "ForeverHomeFinder",
+        COMPOST_DECONSTRUCTOR = 8 "CompostDeconstructor",
+        ANY_DECONSTRUCTOR = 9 "AnyDeconstructor",
+        UPGRADE_TREE = 10 "UpgradeTree",
+    }
+}
+
+exe_enum! {
+    /// `KGemUpgradeResult`, the int of a gem's `OnUpgradeFinished` (FACT, the table at
+    /// `0x141357540`).
+    gem_upgrade_result {
+        GREAT_FAILURE = 0 "GreatFailure",
+        GREAT_SUCCESS = 1 "GreatSuccess",
+        SUCCESS = 2 "Success",
+        FAILURE = 3 "Failure",
+        REPAIRED = 4 "Repaired",
     }
 }
 

@@ -9,7 +9,11 @@
 //! it by its share of its most health (`Sim::spiked`), at most once a `repeat` whatever it
 //! touches, and again each `repeat` while it touches one, the largest share of those it meets
 //! (ours: the client's hit window is UNKNOWN; OBSERVED two hits 0.98 s apart while crossing a
-//! spike field for 1.2 s). No
+//! spike field for 1.2 s). An effect row's cell, acid, gives it by no one the effect its value
+//! picks when it first meets that cell, and every `repeat` on the grid of its first meeting of any
+//! while it meets one, unless it holds that effect, or at such a repeat its last copy lasted to it
+//! (FACT `FUN_140554ae0`; ours the hold test, as lava's copies were OBSERVED one at a time, 3 s
+//! apart); one whose chain the engine cannot run whole is not. No
 //! bounce is sent: the player's own client works it out (INFERRED, the exe's code path). A vanish
 //! row's cell of the ground goes to air `after` its first touch, from any side, keeping its value
 //! (OBSERVED; FACT that the client runs nothing for it); each cell on its own (ours, U2), and one a
@@ -61,7 +65,7 @@
 //! spot opens with the dungeon's last, none earlier in a dungeon without one (ours: such a gate
 //! may stand before the boss spot).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -69,7 +73,7 @@ use std::time::{Duration, Instant};
 use tracing::debug;
 
 use trove_content::kiwi::Cell;
-use trove_content::tables::Readiness;
+use trove_content::tables::{Readiness, prefab_key};
 use trove_store::WorldKind;
 
 use crate::ability_entities::{EntitySpawn, NO_AGGRO, distance};
@@ -78,13 +82,13 @@ use crate::columns::{AIR_CELL, column_origin, index_in_column};
 use crate::data::{Aimed, Falling, Touch, Trap};
 use crate::dungeon_runs::Gated;
 use crate::dungeons::{DungeonCells, PlacedDungeon, Spot};
-use crate::effects::NO_CASTER;
+use crate::effects::{NO_CASTER, Outcome, Via};
 use crate::events::{BlockChange, EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 use crate::motion::{PLAYER_BOUNDS, body_box};
 
-mod lob;
+pub(crate) mod lob;
 
 /// The cells the server changed while the world is loaded, never saved (module docs): over its
 /// ground, under a player's edit or a cornerstone ([`crate::motion::Blocks::cell_at`]), by map
@@ -129,12 +133,20 @@ impl Transient {
 pub const TOUCH_SKIN: f32 = 0.01;
 
 /// What a player touches (module docs).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Touching {
     /// Whether its box met a hit row's cell at its last look.
     hit: bool,
     /// When such a cell may next hurt it; `None` before its first.
     hurt_after: Option<Instant>,
+    /// The effect rows' cells its box met at its last look.
+    cells: BTreeSet<BlockPos>,
+    /// The next repeat of its grid from its first meeting of any such cell, when those it still
+    /// meets give their effects; `None` while it meets none.
+    effects_after: Option<Instant>,
+    /// The end of the last copy of each effect these cells gave it, which a repeat at or before it
+    /// counts as held though the tick may have ended it.
+    ends: BTreeMap<String, Instant>,
 }
 
 impl Touching {
@@ -142,11 +154,46 @@ impl Touching {
     fn due(&self, now: Instant) -> bool {
         self.hurt_after.is_none_or(|at| at <= now)
     }
+
+    /// Whether the effect rows' cells it meets give their effects again at `now`.
+    fn effects_due(&self, now: Instant) -> bool {
+        self.effects_after.is_some_and(|at| at <= now)
+    }
+
+    /// The repeat due by `now` on its grid, `repeat` apart from its first meeting, the latest
+    /// past any it missed; the grid then moves on past `now`, and goes with no `repeat`, when it
+    /// meets no effect row's cell.
+    fn effects_repeat(&mut self, repeat: Option<Duration>, now: Instant) -> Option<Instant> {
+        let Some(repeat) = repeat else {
+            self.effects_after = None;
+            return None;
+        };
+        let mut next = self.effects_after.unwrap_or(now + repeat);
+        let mut due = None;
+        while next <= now && due != Some(next) {
+            due = Some(next);
+            next += repeat;
+        }
+        self.effects_after = Some(next);
+        due
+    }
+}
+
+/// What a player's box meets of the touch rows (module docs).
+#[derive(Default)]
+struct Met {
+    /// The largest share a hit row's cell hurts it by, and that row's repeat.
+    hurt: Option<(f32, Duration)>,
+    /// The vanish rows' cells, each with its row's `after`.
+    vanish: Vec<(BlockPos, Duration)>,
+    /// The effect rows' cells, each with the effect its value picks and its row's repeat.
+    effects: Vec<(BlockPos, String, Duration)>,
 }
 
 impl Instance {
     /// What the player of `session` touches at `now` (module docs): the hit it takes, if one is
-    /// due, to every player present, and the vanish rows' cells it first touches.
+    /// due, and the effects it is given, to every player present, and the vanish rows' cells it
+    /// first touches.
     pub(crate) fn follow_touches(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let Some(player) = self.sim.players.get(&session) else {
             return Vec::new();
@@ -154,10 +201,14 @@ impl Instance {
         let (entity, feet) = (player.entity, player.position.to_array());
         let kind = self.kind();
         let touches = player.in_play() && matches!(kind, WorldKind::Adventure | WorldKind::Run);
-        let (hurt, vanish) = if touches {
+        let Met {
+            hurt,
+            vanish,
+            effects,
+        } = if touches {
             self.touches(entity, feet)
         } else {
-            Default::default()
+            Met::default()
         };
         for (pos, after) in vanish {
             if self.is_generated(pos) {
@@ -167,19 +218,68 @@ impl Instance {
         let Some(player) = self.sim.players.get_mut(&session) else {
             return Vec::new();
         };
-        player.touching.hit = hurt.is_some();
-        let Some((share, repeat)) = hurt.filter(|_| player.touching.due(now)) else {
-            return Vec::new();
+        let touching = &mut player.touching;
+        // The effects of the cells it first meets, and at a repeat those of all it meets whose
+        // last copy did not last to it; no grid while it meets none.
+        let again = touching.effects_repeat(effects.first().map(|&(.., repeat)| repeat), now);
+        let lasted = |effect: &String| {
+            let end = touching.ends.get(effect);
+            again.is_some_and(|again| end.is_some_and(|&end| end >= again))
         };
-        player.touching.hurt_after = Some(now + repeat);
-        self.sim.spiked(entity, share, now)
+        let given = effects.iter().filter(|(pos, effect, _)| {
+            (again.is_some() && !lasted(effect)) || !touching.cells.contains(pos)
+        });
+        let given: BTreeSet<String> = given.map(|(_, effect, _)| effect.clone()).collect();
+        touching.cells = effects.into_iter().map(|(pos, ..)| pos).collect();
+        touching.hit = hurt.is_some();
+        let mut events = Vec::new();
+        if let Some((share, repeat)) = hurt.filter(|_| touching.due(now)) {
+            touching.hurt_after = Some(now + repeat);
+            events = self.sim.spiked(entity, share, now);
+        }
+        events.extend(self.give_touched(session, entity, given, now));
+        events
+    }
+
+    /// Each of `effects` on the player `entity` of `session` at `now`, by no one, that it does not
+    /// hold and whose chain the engine runs whole (module docs): what the players are told.
+    fn give_touched(
+        &mut self,
+        session: SessionId,
+        entity: EntityId,
+        effects: BTreeSet<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        for effect in effects {
+            let key = prefab_key(&effect);
+            let held = self.sim.effects.on(entity).any(|held| held.prefab == key);
+            if held || !Readiness::of_chain(&key, &self.content().prefabs).chain_ready() {
+                continue;
+            }
+            let applied = self
+                .sim
+                .apply((entity, NO_CASTER, None), &key, Via::Applier, now);
+            if let Some(&Outcome::Added(id)) = applied.outcome() {
+                let end = self.sim.effects.get(id).and_then(|added| added.end);
+                if let (Some(end), Some(player)) = (end, self.sim.players.get_mut(&session)) {
+                    player.touching.ends.insert(effect, end);
+                }
+            }
+            events.extend(applied.events);
+            events.extend(self.run_spawns(applied.spawns, now));
+        }
+        events
     }
 
     /// The touches of the players whose box met a hit row's cell and who may be hurt again by
-    /// `now` (module docs).
+    /// `now`, or whose effect rows' cells give theirs again (module docs).
     pub(crate) fn tick_touches(&mut self, now: Instant) -> Vec<Outgoing> {
         let players = self.sim.players.iter();
-        let due = players.filter(|(_, player)| player.touching.hit && player.touching.due(now));
+        let due = players.filter(|(_, player)| {
+            let touching = &player.touching;
+            (touching.hit && touching.due(now)) || touching.effects_due(now)
+        });
         let due: Vec<SessionId> = due.map(|(&session, _)| session).collect();
         due.into_iter()
             .flat_map(|session| self.follow_touches(session, now))
@@ -431,7 +531,7 @@ impl Instance {
         let blocks = self.blocks();
         players.into_iter().find_map(|(_, middle, moving)| {
             let lobs = lob::lobs(from, middle, moving, aimed.speed, gravity).into_iter();
-            let mut lobs = lobs.map(|(there, way)| (there, way.map(|k| k * aimed.speed)));
+            let mut lobs = lobs.map(|(_, there, way)| (there, way.map(|k| k * aimed.speed)));
             let passes = |&(there, v): &([f32; 3], [f32; 3])| {
                 lob::reaches(&blocks, (from, v, gravity), there, aimed.near)
             };
@@ -533,14 +633,8 @@ impl Instance {
         self.clear_traps(&cells)
     }
 
-    /// What the box of the player `entity` on `feet` meets (module docs): the largest share of a
-    /// hit among the hit rows' cells, with its repeat, and the vanish rows' cells, with `after`.
-    #[allow(clippy::type_complexity)]
-    fn touches(
-        &self,
-        entity: EntityId,
-        feet: [f32; 3],
-    ) -> (Option<(f32, Duration)>, Vec<(BlockPos, Duration)>) {
+    /// What the box of the player `entity` on `feet` meets of the touch rows (module docs).
+    fn touches(&self, entity: EntityId, feet: [f32; 3]) -> Met {
         let factor = self.sim.size_factor(entity);
         let (low, high) = body_box(feet, PLAYER_BOUNDS.map(|side| side * factor));
         let [low, high] = [
@@ -552,6 +646,7 @@ impl Instance {
             .flat_map(|x| span(1).flat_map(move |y| span(2).map(move |z| BlockPos::new(x, y, z))));
         let (blocks, open, data) = (self.blocks(), self.is_open(), &self.content().data);
         let (mut hurt, mut vanish): (Option<(f32, Duration)>, _) = (None, Vec::new());
+        let mut effects = Vec::new();
         for pos in near {
             let Some(cell) = blocks.cell_at(pos, open) else {
                 continue;
@@ -572,9 +667,23 @@ impl Instance {
                     }
                 }
                 Touch::Vanish { after } => vanish.extend(meets.then_some((pos, *after))),
+                Touch::Effect {
+                    value_mask,
+                    effects: by_value,
+                    repeat,
+                } => {
+                    let picked = block_kinds::variant(cell.data) & value_mask;
+                    if let Some(effect) = by_value.get(&picked).filter(|_| meets) {
+                        effects.push((pos, effect.clone(), *repeat));
+                    }
+                }
             }
         }
-        (hurt, vanish)
+        Met {
+            hurt,
+            vanish,
+            effects,
+        }
     }
 }
 

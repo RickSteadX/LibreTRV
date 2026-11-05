@@ -4,9 +4,9 @@
 //!
 //! The host is split by concern: the outboxes (the `outbox` module), the encode table and what
 //! the others are shown of a player (`encode`), the map data and the cells shown (`mapdata`), a
-//! player's craft (`crafting`), and the pass-throughs of the admin socket, troved's domain
-//! operations and the admin chat commands (`admin`). The players' requests and the delivery of the
-//! encode table's frames are here.
+//! player's craft (`crafting`) and upgrade (`forge`), and the pass-throughs of the admin socket,
+//! troved's domain operations and the admin chat commands (`admin`). The players' requests and
+//! the delivery of the encode table's frames are here.
 //!
 //! # Threading and flow control
 //!
@@ -172,6 +172,7 @@ mod admin;
 mod collections;
 mod crafting;
 mod encode;
+mod forge;
 mod mapdata;
 mod outbox;
 mod plots;
@@ -184,6 +185,7 @@ pub(crate) use admin::{
 };
 use encode::Via;
 pub(crate) use encode::class_switch_update;
+pub(crate) use forge::UpgradeItem;
 pub(crate) use mapdata::MapStream;
 pub(crate) use outbox::{
     Delivery, Lane, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Pushed, map_outbox,
@@ -1519,8 +1521,9 @@ impl WorldHost {
             }
             return;
         }
-        // A station's window is the client's too (`crafting`).
-        if self.station_at(session, subject).is_some() {
+        // A station's window is the client's too, where troved serves it (`crafting`).
+        let station = self.station_at(session, subject);
+        if station.is_some_and(|(_, station)| crafting::serves(&station)) {
             trace!(session = %session, "a station's window opened");
             return;
         }

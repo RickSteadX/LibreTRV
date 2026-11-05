@@ -16,10 +16,11 @@
 //! | The look | a dropped piece's from the loot pool of its item type, every official piece carrying it in 0x1BA; troved draws one for a loot piece when it is given the pool's looks (`gear grant --random`), and a piece the admin names keeps its own |
 //!
 //! The values are troved's (the owner's decision 4, data/tuning.yaml's `gear`): a stat's tier-1
-//! value, raised by each tier (the rarity + 1) and each level (10 % a level), the top of its range;
+//! value, raised by each tier (the rarity + 1) and each level (`level_gain`), the top of its range;
 //! a roll lands in the top tenth. Within a group the stats are drawn alike (INFERRED: the counts
 //! were uneven, and the official weights are on the official server). What the admin gives is
-//! taken, checked against these rules ([`PieceRefusal`]); the rest is rolled.
+//! taken, checked against these rules ([`PieceRefusal`]); the rest is rolled. A roll keeps its
+//! 0-star and 5-star values, its amount following by the client's formula ([`GearData::restat`]).
 
 use std::fmt;
 
@@ -157,6 +158,14 @@ pub const LEVEL_MAX: i64 = 5;
 
 /// The highest rarity, Mystic5 (FACT, `KItemRarity`).
 pub const RARITY_MAX: i64 = item_rarity::MYSTIC5;
+
+/// The share of a roll's range between its 0-star and 5-star values a level adds (FACT, the
+/// client's `FUN_14078aa10`).
+const LEVEL_SHARE: f32 = 0.2;
+
+/// What a roll's amount is multiplied by for 0, 1 and 2 boosts (FACT, the client's
+/// `FUN_14078a4e0`).
+const BOOST_FACTORS: [f32; 3] = [1.0, 1.1, 1.3];
 
 /// The kinds of gear the rules know (module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,7 +345,7 @@ impl WorldContent {
 }
 
 /// troved's range of `kind` at `rarity` and `level` (module docs) by `tuning`'s ranges: where a
-/// roll lands, from its roll floor (the top tenth) up to the top.
+/// roll's amount lands, from its roll floor (the top tenth) up to the top.
 #[must_use]
 pub fn range(kind: StatKind, rarity: i64, level: i64, tuning: &Gear) -> (f32, f32) {
     let unit = tuning
@@ -344,11 +353,31 @@ pub fn range(kind: StatKind, rarity: i64, level: i64, tuning: &Gear) -> (f32, f3
         .iter()
         .find(|(known, _)| *known == kind)
         .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
-    // The tier times ten plus the level, a tenth taken last so whole values stay whole.
-    #[allow(clippy::cast_precision_loss)]
-    let scale = ((rarity.max(0) + 1) * (10 + level.clamp(0, LEVEL_MAX))) as f32;
-    let top = unit * scale / 10.0;
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // tiers to 32, f32s
+    let top = (f64::from(unit) * (rarity.max(0) + 1) as f64 * gain(level, tuning)) as f32;
     (top * tuning.roll_floor, top)
+}
+
+/// The 5-star value of a new roll whose 0-star value is `value`: `value` × (1 + 5 × tuning's
+/// `level_gain`) (design section 3.8).
+#[must_use]
+#[allow(clippy::cast_possible_truncation)] // back to an f32
+pub fn top_of(value: f32, tuning: &Gear) -> f32 {
+    (f64::from(value) * gain(LEVEL_MAX, tuning)) as f32
+}
+
+/// A new roll's 0-star value of `kind` at `rarity`, drawn in its [`range`] at level 0.
+pub(crate) fn draw(kind: StatKind, rarity: i64, dice: &mut Dice, tuning: &Gear) -> f32 {
+    let (low, high) = range(kind, rarity, 0, tuning);
+    low + (high - low) * dice.unit()
+}
+
+/// What a new piece's roll at `level` is over its 0-star value: 1 + `level` × tuning's
+/// `level_gain`.
+fn gain(level: i64, tuning: &Gear) -> f64 {
+    #[allow(clippy::cast_precision_loss)] // 0 to 5
+    let level = level.clamp(0, LEVEL_MAX) as f64;
+    1.0 + level * tuning.level_gain
 }
 
 /// A stat the admin gives: its kind and, when given, its amount.
@@ -470,13 +499,16 @@ pub fn make(
     }
     let kinds = kinds_of(def, gear, rarity, spec, &mut dice)?;
     let mut rolls = Vec::with_capacity(kinds.len());
+    // Each roll's 0-star value: drawn in its range at level 0, or an amount given at `level`
+    // brought back to it; its 5-star value follows.
+    #[allow(clippy::cast_possible_truncation)] // back to f32s
     for kind in &kinds {
-        let (low, high) = range(*kind, rarity, level, tuning);
         let value = match spec.stats.iter().find(|given| given.kind == *kind) {
             Some(GivenStat {
                 amount: Some(amount),
                 ..
             }) => {
+                let (low, high) = range(*kind, rarity, level, tuning);
                 if !spec.unchecked && !(low..=high).contains(amount) {
                     return Err(PieceRefusal::Amount {
                         stat: *kind,
@@ -486,16 +518,16 @@ pub fn make(
                         level,
                     });
                 }
-                *amount
+                (f64::from(*amount) / gain(level, tuning)) as f32
             }
-            _ => low + (high - low) * dice.unit(),
+            _ => draw(*kind, rarity, &mut dice, tuning),
         };
         rolls.push(StatRoll {
             stat: kind.stat,
             op: kind.op,
             boosts: 0,
             value,
-            top: high,
+            top: top_of(value, tuning),
         });
     }
     let look = match &spec.look {
@@ -507,16 +539,17 @@ pub fn make(
         }
         None => None,
     };
-    let leading = 1 + usize::from(has_light(rarity) && kinds.contains(&LIGHT));
-    let secondaries = i64::try_from(kinds.len().saturating_sub(leading)).unwrap_or_default();
-    Ok(GearData {
+    let mut piece = GearData {
         rarity,
         level,
-        secondaries,
-        stats: rolls.iter().map(modifier).collect(),
         rolls,
         look,
-    })
+        form: 1,
+        ..GearData::default()
+    };
+    piece.secondaries = i64::try_from(piece.rolls.len() - piece.leading()).unwrap_or_default();
+    piece.restat();
+    Ok(piece)
 }
 
 /// A rolled piece of `def` at `rarity` and `level`, the rest rolled from `seed` (as [`make`]);
@@ -531,13 +564,58 @@ pub fn roll(def: &ItemDef, rarity: i64, level: i64, seed: u64, tuning: &Gear) ->
     make(def, &spec, &[], seed, tuning).ok()
 }
 
-/// The modifier a roll gives: its value added to its stat, or its percent, with the `ModData`
+impl GearData {
+    /// Writes its stats (0x82 field 1) from its rolls at its level ([`amount`]): when it is made
+    /// or upgraded, never at a load, which keeps the amounts stored.
+    pub fn restat(&mut self) {
+        let level = self.level;
+        self.stats = self
+            .rolls
+            .iter()
+            .map(|roll| modifier(roll, amount(roll, level)))
+            .collect();
+    }
+
+    /// How many rolls lead it, those 0x100 field 8 marks in field 4: its primary and, from Crystal
+    /// on, light (OBSERVED on 775 of 775 official pieces; field 3 counts the rest).
+    #[must_use]
+    pub fn leading(&self) -> usize {
+        let light = has_light(self.rarity)
+            && self
+                .rolls
+                .get(1)
+                .is_some_and(|roll| roll.stat == LIGHT.stat && roll.op == LIGHT.op);
+        self.rolls.len().min(1 + usize::from(light))
+    }
+}
+
+/// The amount `roll` gives at `level` (FACT, the client's preview, `FUN_14078aa10` and
+/// `FUN_14078a4e0`): its 0-star value and a fifth of its range a level, times its boosts' factor
+/// (for a Multiply the part above 1), at least that plus each boost, a hundredth of one for a
+/// percent or a Multiply.
+#[must_use]
+pub fn amount(roll: &StatRoll, level: i64) -> f32 {
+    #[allow(clippy::cast_precision_loss)] // 0 to 5
+    let stars = level.clamp(0, LEVEL_MAX) as f32;
+    let value = roll.value + stars * LEVEL_SHARE * (roll.top - roll.value);
+    let boosts = roll.boosts.clamp(0, 2);
+    let factor = BOOST_FACTORS[usize::try_from(boosts).unwrap_or_default()];
+    let boosts = f32::from(u8::try_from(boosts).unwrap_or_default());
+    let (boosted, least) = match roll.op {
+        op::MULTIPLY => ((value - 1.0) * factor + 1.0, value + 0.01 * boosts),
+        op::MULTIPLY_SUM => (value * factor, value + 0.01 * boosts),
+        _ => (value * factor, value + boosts),
+    };
+    boosted.max(least)
+}
+
+/// The modifier a roll gives at `amount`: added to its stat, or its percent, with the `ModData`
 /// class's default flags, as the prefabs' own modifiers.
-fn modifier(roll: &StatRoll) -> Modifier {
+fn modifier(roll: &StatRoll, amount: f32) -> Modifier {
     Modifier {
         stat: roll.stat,
         op: roll.op,
-        amount: roll.value,
+        amount,
         label: String::new(),
         flags: Modifier::DEFAULT_FLAGS,
         depth_factor: 0.0,
@@ -772,5 +850,11 @@ impl Dice {
             return 0;
         }
         i64::try_from(self.next() % bound).unwrap_or_default()
+    }
+
+    /// One of `of` ([`Dice::below`] its length), `None` when it is empty.
+    pub(crate) fn pick<'a, T>(&mut self, of: &'a [T]) -> Option<&'a T> {
+        let at = self.below(i64::try_from(of.len()).unwrap_or_default());
+        of.get(usize::try_from(at).ok()?)
     }
 }

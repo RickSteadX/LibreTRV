@@ -165,7 +165,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
          shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, pinata_god, \
          shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, prophet_eye, \
          primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, shadow_pinman, \
-         winter_pinman."
+         winter_pinman, hydrasnek."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -181,7 +181,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     // Two fae warriors beside the admin: both players see the births, then their activations.
     assert_eq!(
         command(&mut admin.as_conn, "!SPAWN Fae 2").await,
-        "Spawned 2 fae beside you, shown to 2 player(s) here."
+        "Spawned 2 fae near you, shown to 2 player(s) here."
     );
     let births = expect_births(&mut watcher.world, 2).await;
     for birth in &births {
@@ -208,7 +208,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     // A mob S1 never showed is born from its own prefab the same way.
     assert_eq!(
         command(&mut admin.as_conn, "!spawn tortoise").await,
-        "Spawned 1 tortoise beside you, shown to 2 player(s) here."
+        "Spawned 1 tortoise near you, shown to 2 player(s) here."
     );
     let born = expect_births(&mut watcher.world, 1).await;
     check_birth(
@@ -274,7 +274,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              shadow_slugger, shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, \
              pinata_god, shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, \
              prophet_eye, primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, \
-             shadow_pinman, winter_pinman.",
+             shadow_pinman, winter_pinman, hydrasnek.",
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),
@@ -627,7 +627,7 @@ async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
     expect_activations(&mut admin.world, 1).await;
     assert_eq!(
         command(&mut admin.as_conn, "!titan 1 hard").await,
-        "Spawned floor 1's hard Titan beside you, shown to 1 player(s) here."
+        "Spawned floor 1's hard Titan near you, shown to 1 player(s) here."
     );
     let titan = expect_births(&mut admin.world, 1).await.remove(0);
     assert_eq!(titan.asset_path, "npc/shadowtitan/spikewalker");
@@ -819,17 +819,19 @@ async fn the_installs_mobs_are_born_well_formed() {
             continue;
         }
         // Both players get the births, then their activations; what the mobs do meanwhile
-        // (they wander) is skipped.
-        let births = expect_births(&mut watcher.world, 2).await;
+        // (they wander) is skipped. A Titan that never walks comes alone (Shadow Titans HK1): the
+        // reply's `Spawned <n>`.
+        let n: usize = reply["Spawned ".len()..][..1].parse().unwrap();
+        let births = expect_births(&mut watcher.world, n).await;
         for birth in &births {
             assert_eq!(birth.asset_path, mob.prefab);
             let slot = mobs.slot_ability(id, 0);
             check_birth(birth, mob, slot.as_deref().unwrap_or(&mob.ability));
         }
         let entities: Vec<u64> = births.iter().map(|birth| birth.entity).collect();
-        assert_eq!(expect_activations(&mut watcher.world, 2).await, entities);
-        assert_eq!(expect_births(&mut admin.world, 2).await, births);
-        assert_eq!(expect_activations(&mut admin.world, 2).await, entities);
+        assert_eq!(expect_activations(&mut watcher.world, n).await, entities);
+        assert_eq!(expect_births(&mut admin.world, n).await, births);
+        assert_eq!(expect_activations(&mut admin.world, n).await, entities);
         let sizes: Vec<usize> = births.iter().map(|birth| birth.overrides.len()).collect();
         eprintln!(
             "{}: births of {sizes:?} override bytes, each activated",
@@ -1019,7 +1021,7 @@ async fn kill_a_fae(
     assert!(
         command(&mut admin.as_conn, "!spawn fae")
             .await
-            .starts_with("Spawned 1 fae beside you")
+            .starts_with("Spawned 1 fae near you")
     );
     for counter in 1..=12 {
         admin

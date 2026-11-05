@@ -8,6 +8,16 @@ shared:                       # every trap that shoots or drops; FACT, FUN_14055
   muzzle: 0.6                 # its shot starts this far out along its front from its centre
   mask: 11                    # its shot's collision mask, 0xB: blocks and players, no mob
 kinds:
+  83:                         # acid: its type's touch hooks run FUN_140554ae0, on a player alone (FACT)
+    behaviour: touch
+    on_touch: effect          # by no one, unless the player holds it: ours, one copy at a time, as lava's were OBSERVED
+    value_mask: 96            # the value's bits that pick the effect, 5 and 6; FACT FUN_140554ae0
+    effects:                  # by those bits; FACT, the hook's strings
+      0: abilities/environment/acid_damage
+      32: abilities/environment/acid_toxic_damage
+      64: abilities/environment/acid_death_damage
+      96: abilities/environment/acid_curse_damage
+    repeat_ms: 1000           # again while it touches; FACT DAT_141364100
   150:                        # spikes
     behaviour: touch          # a player whose box meets the cell; FACT, component 0x26's touch
     on_touch: hit

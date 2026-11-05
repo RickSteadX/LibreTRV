@@ -140,6 +140,7 @@ impl Chests {
                     }
                 }
             }
+            chest.settle();
             vacant.insert(chest);
         }
         Ok(self.held.get_mut(&object).expect("inserted above"))

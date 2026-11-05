@@ -1,8 +1,8 @@
 //! Server-facing tables extracted from binfabs with the doc §4.5 grammar: the class list, the block
 //! palette, the language strings, the items with what gear needs besides them (the power rank
 //! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
-//! what crafting needs (the recipes, the stations, the professions and the claims), and the Shadow
-//! Tower's floor sets.
+//! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
+//! upgrade stations and costs, and the Shadow Tower's floor sets.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -35,6 +35,7 @@ mod stations;
 mod swing;
 mod throw_points;
 mod tower;
+mod upgrades;
 
 pub use abilities::Picker;
 pub use abilities::{
@@ -70,16 +71,16 @@ pub use effects::{
     BodyCapsule, Condition, DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, EFFECT_COMPONENTS, Effect,
     EffectBase, EffectDetail, Explosion, FINDER_COMPONENT, Finder, GRAPH_MODE, GrowthScale,
     HEAL_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept, InterceptEntry, MODEL_COMPONENT,
-    Model, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULSE_COMPONENT, Periodic, PlayAnimation,
-    Prefab, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity, Reach, Requirements,
-    RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT, SHIELD_EFFECT_COMPONENT,
-    SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT, STAT_EFFECT_COMPONENT,
-    STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner, StatEffect, Stun,
-    Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT, TRANSFORM_COMPONENT,
-    TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
+    Model, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULL_COMPONENT, PULSE_COMPONENT, Periodic,
+    PlayAnimation, Prefab, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity, Reach,
+    Refreshes, Requirements, RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT,
+    SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT,
+    STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner,
+    StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT,
+    TRANSFORM_COMPONENT, TRIGGER_COMPONENT, TextKey, Trigger, prefab_key,
 };
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
-pub use effects::{BONE, BoneLaunch, BrainShape, NPC_ZONE};
+pub use effects::{BONE, BoneLaunch, BrainShape, NPC_ZONE, THROW_TARGET, ThrowTarget};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
@@ -88,8 +89,8 @@ pub use effects::{
 };
 pub use effects::{PhaseRule, PhaseWay};
 pub use enums::{
-    SLOT_TYPE_COUNT, appearance_type, collection_type, item_rarity, item_type, profession,
-    recipe_item_type, repeat_increase_type, slot_type,
+    SLOT_TYPE_COUNT, appearance_type, collection_type, gem_upgrade_result, item_rarity, item_type,
+    profession, recipe_item_type, repeat_increase_type, slot_type, upgrade_station, upgrade_type,
 };
 pub use gems::{
     GEM_SLOTS_PATH, GEM_TIERS_PATH, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers,
@@ -132,3 +133,6 @@ pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,
 };
 pub use tower::{FLOOR_SETS_PATH, FloorLevel, FloorSet, FloorSets};
+pub use upgrades::{
+    ITEM_UPGRADES_PATH, ItemUpgrades, Material, Offer, UPGRADE_STATION_COMPONENT, UpgradeStation,
+};

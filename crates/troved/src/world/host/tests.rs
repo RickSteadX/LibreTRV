@@ -3178,6 +3178,31 @@ fn a_station_is_left_to_its_window_and_a_profession_skill_is_kept() {
     assert_eq!(entity.component(0x7a).unwrap().get(0, 13), Some(skills));
 }
 
+/// A Chaos Forge's interaction is left to its window as a bench's, while a Ring Polisher's (0x124
+/// kind 10) is still cancelled for its player and those shown it (gear upgrade step F1).
+#[test]
+fn a_forge_is_left_to_its_window_and_a_ring_polisher_is_cancelled() {
+    use trove_content::tables::upgrade_station::{CHAOS_FORGE, UPGRADE_TREE};
+    use trove_content::tables::{Station, UpgradeStation};
+
+    for (kind, cancelled) in [(CHAOS_FORGE, false), (UPGRADE_TREE, true)] {
+        let upgrades = UpgradeStation {
+            kind,
+            ..UpgradeStation::default()
+        };
+        let mut f = crafting_fixture(Station {
+            upgrades: Some(upgrades),
+            ..Station::default()
+        });
+        let (station, mut to_alice, mut to_bob) = at_station(&mut f, 1);
+        f.host
+            .world_interaction(&mut f.store, SessionId(1), station as i64, 7);
+        let cancel = protocol::cancel_interaction(41, 7);
+        assert_eq!(drain(&mut to_alice).contains(&cancel), cancelled, "{kind}");
+        assert_eq!(drain(&mut to_bob).contains(&cancel), cancelled, "{kind}");
+    }
+}
+
 /// A bench listing `recipes`.
 fn bench(recipes: &[&str]) -> trove_content::tables::Station {
     trove_content::tables::Station {

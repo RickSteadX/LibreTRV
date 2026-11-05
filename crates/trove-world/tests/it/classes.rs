@@ -89,6 +89,10 @@ fn every_class_of_the_install_is_switchable() {
     };
     let install = Install::open(&root).unwrap();
     let content = Arc::new(WorldContent::from_install(&install, "en").unwrap());
+    // Every aura data/forge.yaml lists has its files in the install (gear upgrade step F8).
+    let auras = &trove_world::forge::ForgeData::builtin().auras;
+    let listed = (auras.weapon.len(), auras.hat.len());
+    assert_eq!(content.auras.counts(), listed);
     let version = read_manifest_version(&root.join(MANIFEST_FILE_NAME)).unwrap();
     if version == "STABLE-103-455-A-339046" {
         // docs/research/s6-content-census.md §4 and §5.1.

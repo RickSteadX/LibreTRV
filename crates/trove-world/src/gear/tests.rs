@@ -143,28 +143,24 @@ fn the_check_follows_the_type_the_class_the_binding_and_the_level() {
 
 #[test]
 fn a_roll_values_the_stats_by_rarity_and_level() {
-    // Maximum health: 100 a tier; a Shadow1 piece (tier 8) at level 2 tops at 960.
+    // Maximum health: 100 a tier; a Shadow1 piece (tier 8) at level 2 tops at 960, the 5-star
+    // value 1.5 times the 0-star one.
     let def = hat(0);
     let rolled = roll(&def, item_rarity::SHADOW1, 2, 7, gear()).unwrap();
     assert_eq!((rolled.rarity, rolled.level), (item_rarity::SHADOW1, 2));
     // The primary and the two secondaries a Shadow piece drops with, 0x100 field 3 counting them.
     assert_eq!((rolled.rolls.len(), rolled.secondaries), (3, 2));
     let first = &rolled.rolls[0];
-    assert_eq!(
-        (first.stat, first.op, first.boosts, first.top),
-        (2, 1, 0, 960.0)
-    );
-    assert!(
-        first.value >= 864.0 && first.value <= 960.0,
-        "{}",
-        first.value
-    );
-    // Each roll's modifier adds its value, or its percent.
+    assert_eq!((first.stat, first.op, first.boosts), (2, 1, 0));
+    let health = rolled.stats[0].amount;
+    assert!((864.0..=960.0).contains(&health), "{health}");
+    assert!((first.value * 1.5 - first.top).abs() < 0.01);
+    // Each roll's modifier adds its amount at the piece's level, or its percent.
     assert_eq!(rolled.stats.len(), 3);
     for (stat, roll) in rolled.stats.iter().zip(&rolled.rolls) {
         assert_eq!(
             (stat.stat, stat.op, stat.amount),
-            (roll.stat, roll.op, roll.value)
+            (roll.stat, roll.op, amount(roll, 2))
         );
     }
     // The same seed rolls the same piece; another seed another; a level past 5 is 5.
@@ -221,14 +217,17 @@ fn every_rolled_piece_keeps_the_rules() {
             unique.sort();
             unique.dedup();
             assert_eq!(unique.len(), kinds.len());
-            // Every value within troved's range; the level from 0 to 5.
-            for roll in &piece.rolls {
+            // Every 0-star value within troved's range at level 0, and every amount within it at
+            // the piece's level; the level from 0 to 5.
+            for (roll, stat) in piece.rolls.iter().zip(&piece.stats) {
                 let kind = StatKind {
                     stat: roll.stat,
                     op: roll.op,
                 };
+                let (low, high) = range(kind, piece.rarity, 0, gear());
+                assert!((low..=high).contains(&roll.value));
                 let (low, high) = range(kind, piece.rarity, piece.level, gear());
-                assert!((low..=high).contains(&roll.value) && roll.top == high);
+                assert!(stat.amount >= low * 0.9999 && stat.amount <= high * 1.0001);
             }
             assert!((0..=LEVEL_MAX).contains(&piece.level));
             assert!((0..=RARITY_MAX).contains(&piece.rarity));

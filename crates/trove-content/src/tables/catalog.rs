@@ -151,9 +151,10 @@ pub struct StatRoll {
     /// Field 7: the stat's boosts; another needs it below 2 (FACT, `FUN_14078a5e0` case 5), and
     /// their sum scales gear's power rank (FACT, `FUN_14078aa90`).
     pub boosts: i64,
-    /// Field 8: STUB, the rolled value (0 in the prefabs).
+    /// Field 8: the value at 0 stars (0 in the prefabs; OBSERVED, the client's preview reads it
+    /// so, FACT `FUN_14078aa10`).
     pub value: f32,
-    /// Field 9: STUB, the top of its range (0 in the prefabs).
+    /// Field 9: the value at 5 stars (0 in the prefabs; as field 8).
     pub top: f32,
 }
 

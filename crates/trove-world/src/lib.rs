@@ -236,6 +236,7 @@ mod error;
 mod events;
 pub mod explored;
 pub mod finder;
+pub mod forge;
 pub mod gear;
 pub mod gems;
 mod geom;
@@ -295,6 +296,7 @@ pub use edits::FlushPolicy;
 pub use effects::{MOB_TEAM, PLAYER_TEAM};
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 pub use events::{BlockChange, EntityId, EntityIds, Outgoing, PlayerView, SessionId, WorldEvent};
+pub use forge::{ForgeRefusal, UpgradeRequest};
 pub use gear::EquipRefusal;
 pub use geom::{
     BlockPos, ChunkGeometry, ChunkPos, InvalidChunkGeometry, MAX_CHUNK_EDGE, Position, Rotation,

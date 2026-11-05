@@ -431,7 +431,7 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
         .collect();
     // Every mob, the five Titans of 8 to 28 shapes too.
     let compound = bodies.iter().filter(|body| body.is_compound()).count();
-    assert_eq!((bodies.len(), compound, kinds.len()), (74, 5, 74));
+    assert_eq!((bodies.len(), compound, kinds.len()), (75, 5, 75));
     assert!(
         bodies
             .iter()
@@ -4497,4 +4497,93 @@ fn a_titans_91_minions_all_come_spread_out_and_leave_at_its_death() {
         gained.sum::<u32>()
     });
     assert!(gained[0] > 0 && gained[0] == gained[1], "{gained:?}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step HK1): a Hydrakken born as
+/// `!titan 4` bears it, Alice facing 0.6 rad, stands alone 15 blocks along her facing, facing
+/// her. While she walks from 10 to 54 blocks off and once round behind it for 60 s it fights her
+/// and tells no move or turn, and for 30 s after she leaves it neither steps nor turns; a Spike
+/// Walker born beside her walks at her. Bob, still loading, watches. She takes no damage.
+#[test]
+fn a_titan_that_never_walks_stands_ahead_of_its_admin_and_neither_moves_nor_turns() {
+    use std::{f32::consts::TAU, sync::Arc};
+    use trove_world::mobs::{angle_between, yaw_to};
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut alice = PlayerSeed::new(t.account("Alice"));
+    alice.base_stats[trove_world::combat::INCOMING_DAMAGE] = -100.0; // whatever snakes add (HK5)
+    let mut bob = PlayerSeed::new(t.account("Bob"));
+    bob.loading = true;
+    for (session, seed) in [(1, alice), (2, bob)] {
+        let joined = t.registry.join_hub(&mut t.store, SessionId(session), seed);
+        joined.unwrap();
+    }
+    let (facing, admin) = (Rotation::new(0.6, 0.0), Position::new(1.5, 32.0, -0.5));
+    let go = |t: &mut Harness, at, way| {
+        let moved = t.registry.move_player(SessionId(1), at, facing, way);
+        moved.unwrap();
+    };
+    go(&mut t, admin, [0.0; 3]);
+    let start = Instant::now();
+    let titan = |t: &mut Harness, floor| {
+        let (_, seed) =
+            (content.titan_seed(floor, trove_world::tower::Difficulty::Normal)).unwrap();
+        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, start);
+        spawned.unwrap().mobs.remove(0)
+    };
+    let (hydra, walker) = (titan(&mut t, 4), titan(&mut t, 1));
+    let (sin, cos) = facing.yaw.sin_cos();
+    let ahead = [admin.x + 15.0 * sin, 0.0, admin.z + 15.0 * cos];
+    let faces = angle_between(hydra.yaw, yaw_to(hydra.position, admin.to_array()));
+    let off = distance(hydra.position, ahead);
+    assert!(off < 0.71 && faces < 1e-3, "{hydra:?}");
+    let [x, y, z] = hydra.position;
+    let (mut now, mut stirs, mut attacked, mut walked) = (start, Vec::new(), false, false);
+    while now - start < Duration::from_secs(90) {
+        now += TICK;
+        let at = (now - start).as_secs_f32();
+        if at <= 60.0 {
+            let (away, bearing) = (10.0 + 44.0 * at / 60.0, hydra.yaw + TAU * at / 60.0);
+            let (sin, cos) = bearing.sin_cos();
+            let (out, round) = (44.0 / 60.0, away * TAU / 60.0);
+            let way = [out * sin + round * cos, 0.0, out * cos - round * sin];
+            let her = Position::new(x + away * sin, y, z + away * cos);
+            go(&mut t, her, way);
+        } else if t.registry.world_of(SessionId(1)).is_some() {
+            t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+        }
+        for event in to(&t.registry.tick(now), 2) {
+            match event {
+                WorldEvent::MobMoved { mob, velocity, .. } if mob == walker.entity => {
+                    walked |= velocity != [0.0; 3];
+                }
+                WorldEvent::MobAttack { mob, .. } if mob == hydra.entity => attacked = true,
+                WorldEvent::MobMoved { mob, .. }
+                | WorldEvent::MobPosition { mob, .. }
+                | WorldEvent::MobVelocity { mob, .. }
+                | WorldEvent::MobPushed { mob, .. }
+                | WorldEvent::MobTurned { mob, .. }
+                    if mob == hydra.entity =>
+                {
+                    stirs.push((at, event));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(attacked && walked, "{attacked} {walked}");
+    // Its target gone, it is told standing where it was born, as it faced, and nothing more.
+    let stands = |event: &WorldEvent| {
+        matches!(*event, WorldEvent::MobMoved { position, yaw, velocity, .. }
+            if position == hydra.position && yaw == hydra.yaw && velocity == [0.0; 3])
+    };
+    let fought = stirs.iter().any(|(at, _)| *at <= 60.0);
+    assert!(!fought && stirs.iter().all(|(_, e)| stands(e)), "{stirs:?}");
 }

@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use tracing::debug;
 use trove_content::tables::{
     BrainShape, CHANNEL, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED, Prefab, Prefabs, ROTATE,
-    Readiness, SwingSample,
+    Readiness, SwingSample, THROW_BONE, ThrowTarget,
 };
 
 use super::sheet::MobModifier;
@@ -58,6 +58,7 @@ use crate::effects::Via;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::motion::{Blocks, PLAYER_BOUNDS};
+use crate::traps::lob;
 
 /// How many events one state fires at one tick at most (ours, as a minion's keys).
 const MAX_EVENTS: usize = 8;
@@ -436,6 +437,38 @@ impl Sim {
         let mut met =
             others.filter(|other| other.body.as_ref().is_some_and(|b| b.meets(mask, group)));
         !met.any(|other| other.cores().any(between))
+    }
+
+    /// Whether a `Throw` gate on `throw` of the mob `id` finds its target at `now` over `blocks`
+    /// (FACT `FUN_140702450`, `FUN_140886900`): the lob its rule takes from the mob's posed throw
+    /// bone, else its feet, to the target's box centre led by its velocity passes the blocks.
+    pub(crate) fn throws(
+        &self,
+        blocks: &Blocks,
+        id: EntityId,
+        throw: &ThrowTarget,
+        now: Instant,
+    ) -> bool {
+        let Some(mind) = self.ents.brain.get(&id) else {
+            return false;
+        };
+        let Some((aim, moving)) = mind.ai.target().and_then(|target| self.aim_at(target, now))
+        else {
+            return false;
+        };
+        let posed = self.posed(id, THROW_BONE, now);
+        let from = posed.map_or_else(|| mind.ai.position(now), |(at, ..)| at);
+        let lobs = lob::lobs(from, aim, moving, throw.speed, throw.gravity);
+        let ways = (throw.speed, throw.gravity);
+        lob::pick(blocks, from, &lobs, ways, throw.arc).is_some()
+    }
+
+    /// Where a throw at `id` aims at `now`, its box centre, and how it moves, a player's velocity
+    /// (FACT `FUN_14086cc20`: led by its velocity × 1.0).
+    pub(crate) fn aim_at(&self, id: EntityId, now: Instant) -> Option<([f32; 3], [f32; 3])> {
+        let player = self.player_of(id);
+        let moving = player.map_or([0.0; 3], |(_, player)| player.velocity);
+        Some((self.box_centre(id, now)?, moving))
     }
 
     /// The middle of the box of `id`, a player or a mob, at `now` (FACT `FUN_14078d860`: the box's

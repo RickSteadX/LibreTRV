@@ -340,6 +340,19 @@ impl Container {
         self.slots[at] = slot;
     }
 
+    /// The item at `at`, to change its values in place.
+    pub(super) fn item_mut(&mut self, at: usize) -> Option<&mut Item> {
+        Some(&mut self.slots.get_mut(at)?.as_mut()?.item)
+    }
+
+    /// Puts each item's stored values in the current form ([`super::ItemData::settle`]), after a
+    /// load.
+    pub(crate) fn settle(&mut self) {
+        for slot in self.slots.iter_mut().flatten() {
+            slot.item.data.settle();
+        }
+    }
+
     pub(crate) fn valid(&self, at: usize) -> bool {
         at < self.slots.len()
     }

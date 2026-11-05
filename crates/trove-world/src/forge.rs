@@ -1,0 +1,408 @@
+//! Item upgrades at the forges (gear upgrade design sections 3 to 6).
+//!
+//! Every forge window sends one request, `UpgradeItem (slot, container, type, station, booster,
+//! arg)`, and applies nothing itself (FACT, map-exe section 1). [`Registry::upgrade_item`] redoes
+//! the client's check in its order (FACT, `FUN_1406ebbf0`): the station offers the type within
+//! reach, the item is one an upgrade takes, a ring is spared four types, the item's own rule
+//! allows the type, the booster fits, and the player holds the cost. Then it takes the cost and
+//! puts the new values in the item's slot in one transaction, as a craft takes its ingredients
+//! ([`crate::crafting`]); the item keeps its entity and is sent as a patch of it
+//! ([`Inventory::replace_data`]). A refusal changes and sends nothing (ours: no refusal answer is
+//! OBSERVED, and the client shows the button disabled).
+//!
+//! A piece with no stats of its own (the starter weapon, a plain grant) has its stats rolled at
+//! its first upgrade, in the same transaction, as every official piece carried rolled values
+//! (OBSERVED, 775 of 775; design section 3.9), from its id, so a preview shows them. The
+//! upgrade's own rolls draw from the request's seed.
+//!
+//! The gear window shows the rarity step's values and the next aura from a preview it asks for
+//! ([`Registry::preview_upgrade`]): the item as the upgrade would make it, which the player's
+//! own 0x126 carries (FACT, `FUN_140336a90`; the answer's form INFERRED, design section 3.6).
+
+mod auras;
+mod data;
+mod gear;
+
+pub use auras::{Aura, AuraBook, AuraEntry, AuraLists};
+pub use data::ForgeData;
+
+use std::sync::Arc;
+
+use tracing::debug;
+use trove_content::tables::{
+    ItemDef, ItemUpgrades, Material, Offer, Station, item_rarity, slot_type, upgrade_type,
+};
+
+use crate::WorldContent;
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::gear::Dice;
+use crate::geom::Position;
+use crate::inventory::{
+    ContainerKind, Inventory, InventoryUpdate, Item, ItemData, global_slot, local_slot,
+    resolve_global,
+};
+use crate::registry::Registry;
+
+/// The PlayerInventory's registry index: a request naming it names a global slot (FACT, the gear
+/// window's `UpgradeItem`, `FUN_140335590`).
+pub const PLAYER_INVENTORY: i64 = 8;
+
+/// The upgrade types that need no station (FACT, `FUN_1407f00f0`).
+const WITHOUT_STATION: [i64; 4] = [
+    upgrade_type::ADD_GEM_QUALITY,
+    upgrade_type::REPAIR_GEM,
+    upgrade_type::UPGRADE_TREE_BONUS,
+    upgrade_type::UPGRADE_GEM_TIER,
+];
+
+/// The slot types an upgrade takes, besides gems (FACT, `FUN_1406ebb10`).
+const UPGRADED: [i64; 4] = [
+    slot_type::WEAPON,
+    slot_type::HAT,
+    slot_type::FACE,
+    slot_type::RING,
+];
+
+/// The types a ring is refused (FACT, `FUN_1406ebbf0`).
+const NOT_FOR_RINGS: [i64; 4] = [
+    upgrade_type::ADD_STAT,
+    upgrade_type::REDUCE_MINIMUM_LEVEL,
+    upgrade_type::PICK_NEW_STATS,
+    upgrade_type::ADD_STAT_BONUS,
+];
+
+/// The types the gear window previews (FACT, `FUN_140337e20`).
+const PREVIEWED: [i64; 2] = [
+    upgrade_type::INCREASE_RARITY,
+    upgrade_type::PICK_NEW_PARTICLES,
+];
+
+/// An `UpgradeItem` as the client sends it, with what the host knows of it.
+#[derive(Clone, Copy)]
+pub struct UpgradeRequest<'a> {
+    /// The item's slot: a global slot with [`PLAYER_INVENTORY`], else a local one.
+    pub slot: i64,
+    /// [`PLAYER_INVENTORY`], or the registry index of the item's container.
+    pub container: i64,
+    /// What it does, an [`upgrade_type`].
+    pub upgrade: i64,
+    /// The station the request names, where it stands and what it is; `None` for none, or one
+    /// whose window troved does not serve.
+    pub station: Option<(Position, &'a Station)>,
+    /// The booster's prefab the window names, or empty.
+    pub booster: &'a str,
+    /// The gem roll the window names, or −1.
+    pub arg: i64,
+    /// The seed of what the upgrade rolls.
+    pub seed: u64,
+}
+
+/// Why an upgrade changed nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ForgeRefusal {
+    /// The player is in no world.
+    #[error("the player is in no world")]
+    NotInWorld,
+    /// No station within reach that offers the type.
+    #[error("no station within reach that offers it")]
+    Station,
+    /// No item in the slot.
+    #[error("no item there")]
+    NoItem,
+    /// An item no upgrade takes, or a type its slot type is refused.
+    #[error("an item that upgrade does not take")]
+    NotUpgradable,
+    /// A piece with no stats of its own whose stats cannot be rolled.
+    #[error("a piece whose stats cannot be rolled")]
+    Unrolled,
+    /// The item's own rule refuses the type, or troved forges no such type.
+    #[error("the item does not allow it")]
+    NotAllowed,
+    /// A booster the type does not take.
+    #[error("a booster that upgrade does not take")]
+    Booster,
+    /// A cost that is empty, or more than the player holds.
+    #[error("the player lacks its cost")]
+    Cost,
+}
+
+impl Registry {
+    /// `UpgradeItem` of `session`'s player (module docs): checked as the client checks it, its
+    /// cost taken and the item changed in place; every player present is told, as of a change of
+    /// its gems, and a preview the player's window shows of the item comes again.
+    ///
+    /// # Errors
+    ///
+    /// The [`ForgeRefusal`] of the first check that fails.
+    pub fn upgrade_item(
+        &mut self,
+        session: SessionId,
+        request: &UpgradeRequest<'_>,
+    ) -> Result<Vec<Outgoing>, ForgeRefusal> {
+        let player = self.player(session).ok_or(ForgeRefusal::NotInWorld)?;
+        let content = Arc::clone(self.content());
+        let offer = offer(player.position, request, &content)?;
+        let (kind, at) = resolve(request.slot, request.container).ok_or(ForgeRefusal::NoItem)?;
+        let (held, def, mut data) = checked(&player.inventory, (kind, at), request, &content)?;
+        let cost = cost(request.upgrade, &data, offer, &content.upgrades);
+        if cost.is_empty() {
+            return Err(ForgeRefusal::Cost);
+        }
+        let mut tried = player.inventory.clone();
+        let mut update = take(&mut tried, cost, &content)?;
+        apply(&mut data, def, request, &content);
+        let replaced = tried.replace_data(kind, at, data);
+        update.merge(replaced.map_err(|_| ForgeRefusal::NoItem)?);
+        let account = player.account;
+        let shown = player.previewed.filter(|(item, _)| *item == held.id);
+        let player = self.player_mut(session).ok_or(ForgeRefusal::NotInWorld)?;
+        player.inventory = tried;
+        let quick = self.quick_slots_of(session, &update);
+        self.note_inventory(account, &update, quick);
+        let mut events = self.forge_outcome(session, update, (kind, at));
+        if let Some((_, upgrade)) = shown {
+            let mut again = *request;
+            again.upgrade = upgrade;
+            events.extend(self.preview_upgrade(session, &again).unwrap_or_default());
+        }
+        Ok(events)
+    }
+
+    /// `PreviewUpgradeItem` of `session`'s player, which its forge window sends for IncreaseRarity
+    /// and PickNewParticles, the types that roll nothing (FACT, `FUN_140337e20`; design section
+    /// 3.6): the item as the upgrade would make it, checked as [`Registry::upgrade_item`] checks
+    /// it but for the station and the cost, or nothing; the window holds it until its
+    /// `ClearStoredItem` ([`Registry::clear_stored_item`]), and an upgrade of the item shows it
+    /// again.
+    ///
+    /// # Errors
+    ///
+    /// [`ForgeRefusal::NotAllowed`] for a type the window does not preview, or
+    /// [`ForgeRefusal::NotInWorld`].
+    pub fn preview_upgrade(
+        &mut self,
+        session: SessionId,
+        request: &UpgradeRequest<'_>,
+    ) -> Result<Vec<Outgoing>, ForgeRefusal> {
+        if !PREVIEWED.contains(&request.upgrade) {
+            return Err(ForgeRefusal::NotAllowed);
+        }
+        let preview = self.preview(session, request);
+        let player = self.player_mut(session).ok_or(ForgeRefusal::NotInWorld)?;
+        player.previewed = preview.as_ref().map(|(_, item)| (*item, request.upgrade));
+        let player = player.entity;
+        let event = WorldEvent::UpgradePreviewed { player, preview };
+        Ok(vec![Outgoing::new(session, event)])
+    }
+
+    /// `ClearStoredItem` of `session`'s player: its window clears its preview itself (FACT), so
+    /// the preview is forgotten and nothing is sent.
+    pub fn clear_stored_item(&mut self, session: SessionId) {
+        if let Some(player) = self.player_mut(session) {
+            player.previewed = None;
+        }
+    }
+
+    /// What `request` would make of `session`'s player's item, under a fresh id, and the item's id
+    /// ([`Registry::preview_upgrade`]).
+    fn preview(
+        &self,
+        session: SessionId,
+        request: &UpgradeRequest<'_>,
+    ) -> Option<(Item, EntityId)> {
+        let player = self.player(session)?;
+        let content = self.content();
+        let slot = resolve(request.slot, request.container)?;
+        let (held, def, mut data) = checked(&player.inventory, slot, request, content).ok()?;
+        apply(&mut data, def, request, content);
+        let made = Item {
+            id: self.next_entity_id(),
+            prefab: held.prefab.clone(),
+            data,
+        };
+        Some((made, held.id))
+    }
+
+    /// What an upgrade of `session`'s player's item in slot `at` of `kind`, `update`, tells the
+    /// players present (design section 3.4): as a change of its gems does, the stats and power
+    /// rank of a worn piece rebuilt in place, and its look with them (an aura's particles); but a
+    /// worn piece the active class may no longer wear is unbound, as the authority checks it again
+    /// (FACT, `FUN_14078a8c0` → `FUN_1407c0fe0`, which rebuilds the look too).
+    fn forge_outcome(
+        &mut self,
+        session: SessionId,
+        update: InventoryUpdate,
+        (kind, at): (ContainerKind, usize),
+    ) -> Vec<Outgoing> {
+        let bound = global_slot(kind, at).and_then(|global| self.bound_at(session, global).ok());
+        match bound {
+            Some(slot_type) if self.unbind_unwearable(session, slot_type) => {
+                self.gear_outcome(session, update, &[slot_type])
+            }
+            _ => self.gem_outcome(session, update, bound.is_some()),
+        }
+    }
+}
+
+/// The station's offer of the request's type (FACT, `FUN_1406eaf30`; check step 1): within twice
+/// tuning.yaml's `crafting.station_reach`, logged beyond it, as a craft's station
+/// ([`crate::crafting`]), with its flag set and its listed cost not empty, the upgrade table's
+/// Common key 0 for the stars and the rarity step (FACT, `FUN_1407efc40`); `None` for a type that
+/// needs no station.
+fn offer<'a>(
+    at: Position,
+    request: &UpgradeRequest<'a>,
+    content: &WorldContent,
+) -> Result<Option<&'a Offer>, ForgeRefusal> {
+    if WITHOUT_STATION.contains(&request.upgrade) {
+        return Ok(None);
+    }
+    let (stands, station) = request.station.ok_or(ForgeRefusal::Station)?;
+    let reach = f64::from(content.data.tuning().crafting.station_reach);
+    let distance = at.distance_squared(stands).sqrt();
+    if distance > 2.0 * reach {
+        return Err(ForgeRefusal::Station);
+    }
+    if distance > reach {
+        debug!(distance, "an upgrade beyond the station reach, allowed");
+    }
+    let offer = station
+        .upgrades
+        .as_ref()
+        .and_then(|upgrades| upgrades.offer(request.upgrade))
+        .ok_or(ForgeRefusal::Station)?;
+    let listed = match request.upgrade {
+        upgrade_type::ADD_QUALITY | upgrade_type::INCREASE_RARITY => {
+            content.upgrades.cost(item_rarity::COMMON, 0)
+        }
+        _ => &offer.materials,
+    };
+    if listed.is_empty() {
+        return Err(ForgeRefusal::Station);
+    }
+    Ok(Some(offer))
+}
+
+/// The container and local slot a request names (design section 3.1): a global slot with
+/// [`PLAYER_INVENTORY`], else a slot of the container of that registry index as the store numbers
+/// it ([`local_slot`]).
+fn resolve(slot: i64, container: i64) -> Option<(ContainerKind, usize)> {
+    if container == PLAYER_INVENTORY {
+        return resolve_global(slot);
+    }
+    let kind = ContainerKind::from_index(u32::try_from(container).ok()?)?;
+    Some((kind, local_slot(kind, u32::try_from(slot).ok()?)?))
+}
+
+/// The item in slot `at` of `kind` of `inventory`, its prefab's definition and the values
+/// `request` works on, when they allow it (check steps 2 to 6).
+fn checked<'a, 'c>(
+    inventory: &'a Inventory,
+    (kind, at): (ContainerKind, usize),
+    request: &UpgradeRequest<'_>,
+    content: &'c WorldContent,
+) -> Result<(&'a Item, &'c ItemDef, ItemData), ForgeRefusal> {
+    let held = inventory
+        .container(kind)
+        .and_then(|container| container.get(at))
+        .ok_or(ForgeRefusal::NoItem)?;
+    let def = content
+        .items
+        .get(&held.item.prefab)
+        .ok_or(ForgeRefusal::NotUpgradable)?;
+    let data = upgradable(def, &held.item, content)?;
+    let slot_type = def
+        .equip
+        .as_ref()
+        .map_or(slot_type::NONE, |equip| equip.slot_type);
+    let gem = matches!(data, ItemData::Gem(_));
+    if def.item_type == -1 || !(gem || UPGRADED.contains(&slot_type)) {
+        return Err(ForgeRefusal::NotUpgradable);
+    }
+    if slot_type == slot_type::RING && NOT_FOR_RINGS.contains(&request.upgrade) {
+        return Err(ForgeRefusal::NotUpgradable);
+    }
+    if !allows(&data, def, request.upgrade, content) {
+        return Err(ForgeRefusal::NotAllowed);
+    }
+    if !request.booster.is_empty() {
+        return Err(ForgeRefusal::Booster);
+    }
+    Ok((&held.item, def, data))
+}
+
+/// The values an upgrade works on (check step 2): a rolled piece's or a gem's own, or, for a
+/// piece with no stats of its own, its stats rolled at its prefab's rarity and level from its id,
+/// so that a preview and the upgrade roll the same (module docs).
+fn upgradable(
+    def: &ItemDef,
+    item: &Item,
+    content: &WorldContent,
+) -> Result<ItemData, ForgeRefusal> {
+    if !matches!(item.data, ItemData::Plain) {
+        return Ok(item.data.clone());
+    }
+    let level = def.gear.as_ref().ok_or(ForgeRefusal::NotUpgradable)?.level;
+    let rarity = crate::gear::effective_rarity(def, &item.data);
+    let tuning = &content.data.tuning().gear;
+    crate::gear::roll(def, rarity, level, item.id.0, tuning)
+        .map(ItemData::Gear)
+        .ok_or(ForgeRefusal::Unrolled)
+}
+
+/// Whether the item's own rule allows `upgrade` (check step 5): a piece's ([`gear::allows`]);
+/// troved forges no gem type yet.
+fn allows(data: &ItemData, def: &ItemDef, upgrade: i64, content: &WorldContent) -> bool {
+    match data {
+        ItemData::Gear(piece) => gear::allows(piece, def, upgrade, content),
+        ItemData::Gem(_) | ItemData::Plain => false,
+    }
+}
+
+/// `request`'s upgrade, which the item allows ([`allows`]), done to its values, its draws from the
+/// request's seed.
+fn apply(data: &mut ItemData, def: &ItemDef, request: &UpgradeRequest<'_>, content: &WorldContent) {
+    let mut dice = Dice(request.seed);
+    if let ItemData::Gear(piece) = data {
+        gear::apply(piece, def, request.upgrade, &mut dice, content);
+    }
+}
+
+/// What `upgrade` of the item of `data` costs (FACT, `FUN_1406eb030`): a piece's star the upgrade
+/// table's record of its rarity at key stars + 1, its rarity step the next rarity's key 0
+/// (`FUN_1407efe80`, `FUN_1407eff10`), any other type the station's materials.
+fn cost<'a>(
+    upgrade: i64,
+    data: &ItemData,
+    offer: Option<&'a Offer>,
+    upgrades: &'a ItemUpgrades,
+) -> &'a [Material] {
+    match (upgrade, data) {
+        (upgrade_type::ADD_QUALITY, ItemData::Gear(piece)) => {
+            upgrades.cost(piece.rarity, piece.level + 1)
+        }
+        (upgrade_type::INCREASE_RARITY, ItemData::Gear(piece)) => {
+            upgrades.cost(piece.rarity + 1, 0)
+        }
+        (upgrade_type::ADD_QUALITY | upgrade_type::INCREASE_RARITY, _) => &[],
+        _ => offer.map_or(&[], |offer| offer.materials.as_slice()),
+    }
+}
+
+/// Takes `cost` from `inventory` (check step 7), each material over the containers a craft takes
+/// from, as the client counts them (FACT, `FUN_1407ec9c0`; [`Inventory::take_prefab`]).
+fn take(
+    inventory: &mut Inventory,
+    cost: &[Material],
+    content: &WorldContent,
+) -> Result<InventoryUpdate, ForgeRefusal> {
+    let mut update = InventoryUpdate::default();
+    for material in cost {
+        let count = u64::try_from(material.count).unwrap_or(0);
+        if count > 0 {
+            let taken = inventory.take_prefab(&material.prefab, count, &content.items);
+            update.merge(taken.map_err(|_| ForgeRefusal::Cost)?);
+        }
+    }
+    Ok(update)
+}

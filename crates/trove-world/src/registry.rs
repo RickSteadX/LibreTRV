@@ -1907,6 +1907,7 @@ impl Registry {
             self.note_inventory(account, &given, None);
         }
         let refused = layout.fill(rows, &self.ids).len();
+        layout.settle();
         if refused > 0 {
             warn!(
                 account = %account,
@@ -1984,12 +1985,14 @@ impl Registry {
             None => {}
         }
         let base_health = *health;
+        let level = seed.progress.get(&class).copied().unwrap_or_default().level;
+        let unbound = self.unwearable(class, level, &inventory);
         let mut stats = self.joining_stats(
             &base,
             (seed.bonuses, seed.chosen),
             class,
             &seed.progress,
-            &inventory,
+            (&inventory, &unbound),
         );
         stats.set(
             crate::stats::Source::Mastery,
@@ -2023,7 +2026,7 @@ impl Registry {
                 progress: seed.progress,
                 inventory,
                 stats,
-                unbound: BTreeSet::new(),
+                unbound,
                 loading: seed.loading,
                 crafting,
             },
@@ -2233,9 +2236,11 @@ impl Registry {
         // docs/abilities-plan.md steps 3 and 4: the switch drops the interaction and ends the
         // effects of the self-casts' items it began.
         events.extend(self.leave_class(session));
-        // The new class's gear is bound whole, as the switch's 0x84 shows it.
+        // The new class's gear is bound but for what it may not wear, as the switch's 0x84 shows
+        // it.
+        let unbound = self.unwearable_of(session);
         if let Some(player) = self.player_mut(session) {
-            player.unbound.clear();
+            player.unbound = unbound;
         }
         events.extend(self.restat(session, Restat::ALL));
         Ok(events)
@@ -2577,9 +2582,10 @@ impl Registry {
     // ----- spawned mobs (crate::mobs) -----
 
     /// Brings `count` mobs of `seed`'s kind into being at `now` beside the player of `session`
-    /// (troved: an admin's `!spawn`): at most one per offset of tuning.yaml's `admin_spawn`, each
-    /// on its block centre facing the player ([`crate::mobs::mob_place`]), with an entity id from
-    /// the registry's counter and the next one for its ability. Every player of the world is told
+    /// (troved: an admin's `!spawn`): at most one per offset of tuning.yaml's `admin_spawn` (one
+    /// that never walks alone, its `ahead` along the player's facing), each on its block centre
+    /// facing the player ([`crate::mobs::mob_place`]), with an entity id from the registry's
+    /// counter and the next one for its ability. Every player of the world is told
     /// ([`crate::WorldEvent::MobSpawned`]); the mobs live in memory with the instance.
     ///
     /// # Errors

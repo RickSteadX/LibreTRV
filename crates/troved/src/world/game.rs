@@ -548,9 +548,9 @@ async fn enter(
 }
 
 /// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
-/// its class, the inventory, crafting and cornerstone requests and a recipe item learnt go to the
-/// world host ([`inventory_event`], [`crafting_event`], [`cornerstone_event`],
-/// [`consume_event`]), the game actions to
+/// its class, the inventory, crafting, forge and cornerstone requests and a recipe item learnt go
+/// to the world host ([`inventory_event`], [`crafting_event`], [`forge_event`],
+/// [`cornerstone_event`], [`consume_event`]), the game actions to
 /// [`super::actions`], anything else is logged by name and parameter kinds and ignored.
 /// Parameter values are never logged: they can hold player names.
 async fn net_event(
@@ -641,6 +641,13 @@ async fn net_event(
                 && net_event::CRAFTING_EVENTS.contains(&craft) =>
         {
             crafting_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        forge
+            if event.event_constant == Some(net_event::FORGE_COMPONENT_ID)
+                && net_event::FORGE_EVENTS.contains(&forge) =>
+        {
+            forge_event(player, entry, &event, &name).await;
             Ok(())
         }
         action if net_event::ACTION_EVENTS.contains(&action) => {
@@ -1159,6 +1166,81 @@ async fn crafting_event(
     if let Err(gone) = done {
         debug!(%gone, "the world host is gone");
     }
+}
+
+/// A forge window's `UpgradeItem (slot, container, type, station, booster, arg)` on the own 0x126
+/// (gear upgrade design section 3.1), done by the world host ([`host::WorldHost::upgrade_item`])
+/// no sooner than [`super::EQUIP_ANSWER_DELAY`] after it, as the client's tooltip needs
+/// (OBSERVED, 0.103 s officially); a refusal changes and answers nothing and is logged, a piece
+/// whose stats cannot be rolled once at info, as the client offers its upgrade. Its
+/// `PreviewUpgradeItem (slot, container, type, booster)` is answered at once and its
+/// `ClearStoredItem ()` not at all (design section 3.6).
+async fn forge_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "forge event before the player entered its world; ignored");
+        return;
+    }
+    let (session, store) = (player.session, &player.shared.store);
+    if name == net_event::CLEAR_STORED_ITEM {
+        let done = store.call_world(move |_, world| world.clear_stored_item(session));
+        if let Err(gone) = done.await {
+            debug!(%gone, "the world host is gone");
+        }
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(request) = upgrade_item(name, &params) else {
+        note_event(entry, name, "a forge event in another layout; ignored");
+        return;
+    };
+    let done = if name == net_event::PREVIEW_UPGRADE_ITEM {
+        let preview = store.call_world(move |_, world| world.preview_upgrade(session, &request));
+        preview.await
+    } else {
+        // Not before the frame of the client's tooltip is over (`EQUIP_ANSWER_DELAY`).
+        tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
+        store
+            .call_world(move |_, world| world.upgrade_item(session, &request))
+            .await
+    };
+    match done {
+        Ok(Ok(())) => {}
+        Ok(Err(trove_world::ForgeRefusal::Unrolled)) => note_event(
+            entry,
+            name,
+            "an upgrade of a piece whose stats cannot be rolled; refused",
+        ),
+        Ok(Err(refusal)) => debug!(%refusal, "{name} refused"),
+        Err(gone) => debug!(%gone, "an upgrade not done"),
+    }
+}
+
+/// The request of a forge window's `UpgradeItem` of six parameters, or of its `PreviewUpgradeItem`
+/// of four, which names no station and no gem roll ([`forge_event`]).
+fn upgrade_item(name: &str, params: &[net_event::Param]) -> Option<host::UpgradeItem> {
+    let (none, no_roll) = (net_event::Param::Int64(0), net_event::Param::Int(-1));
+    let [slot, container, upgrade, station, booster, arg] = match (name, params) {
+        (net_event::UPGRADE_ITEM, [slot, container, upgrade, station, booster, arg]) => {
+            [slot, container, upgrade, station, booster, arg]
+        }
+        (net_event::PREVIEW_UPGRADE_ITEM, [slot, container, upgrade, booster]) => {
+            [slot, container, upgrade, &none, booster, &no_roll]
+        }
+        _ => return None,
+    };
+    Some(host::UpgradeItem {
+        slot: slot.as_i64()?,
+        container: container.as_i64()?,
+        upgrade: upgrade.as_i64()?,
+        station: station.as_i64()?,
+        booster: text_param(booster)?,
+        arg: arg.as_i64()?,
+    })
 }
 
 /// A cornerstone slot event ([`net_event::slot_event`]), carried out by the world host.
