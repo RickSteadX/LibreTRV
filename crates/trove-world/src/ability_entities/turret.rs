@@ -34,7 +34,8 @@ use crate::motion::Blocks;
 /// A turret's brain class (FACT `FUN_140751020`).
 pub(crate) const TURRET: &str = "turret";
 
-/// The tag of what a turret takes for no target (FACT `FUN_14077a140`).
+/// The tag of what a brain takes for no target, a turret's, a walker's or a mob's (FACT
+/// `FUN_14077a140`, `FUN_14077a7c0`).
 pub(crate) const NO_AGGRO: &str = "noaggro";
 
 /// The bullets one shot event of a turret fires (OBSERVED: 11 volleys of 2 from one origin at one

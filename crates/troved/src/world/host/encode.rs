@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::Category;
+use trove_content::tables::{Category, FuelDef, SLOT_SWAP_COMPONENT};
 use trove_entity::{Body, UpdateBuilder, Val};
 use trove_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
 use trove_world::mobs::sheet::MobModifier;
@@ -429,11 +429,13 @@ impl WorldHost {
     /// | `ItemFound` | `ApplyEffects (particles, sound, text)` on the own 0x31E ([`protocol::apply_effects`]), to the owner | world, reliable | OBSERVED (c1 and hub-world, a Chaos Chest's drop) |
     /// | `ChestBroken` | nothing: the host pays the player's daily claim ([`WorldHost::daily_claims`]) | | ours (shop step SH7) |
     /// | `InteractionStarted`, `InteractionEnded` | `BeginInteraction (item)`, `EndInteraction ()` on the player ([`protocol::begin_interaction`], [`protocol::end_interaction`]), to the others | world, reliable | FACT mode 2 (docs/research/abilities-icemage.md section 3.2) |
+    /// | `DashAimed` | `ReceiveItemRPC` of the teleport's item, `SetPositionTarget (target, position)` on its 0x78 ([`protocol::dash_aim`]), to the others | world, reliable | FACT mode 2 (`FUN_14075cb10`); the field 4 ours |
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
+    /// | `FuelChanged` | `OnFuelChanged (type, old, new)` ([`protocol::on_fuel_changed`]); after a route's events, one 0x1CC update of each holder's pools they changed ([`protocol::fuel_update`], `WorldHost::route`) | world, reliable | FACT, OBSERVED (the ninja design's section 2.5) |
     /// | `CooldownChanged` | 0x112 op 2 with f5, f6 at a wrap or a spend, to the owner | world, reliable | OBSERVED (the owner's sync; Boomeranger design section 2.5) |
     /// | `CooldownStarted`, `CooldownCompleted` | 0x112 op 1 with the whole entry ([`protocol::cooldowns_update`]); `CooldownComplete (path, vfx, sound)` then op 3, in one frame; to the owner, the count what its client was told ([`Told`]) | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.5); op 3 with the completion, ours |
-    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told; a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client, and a damage over time's grown s1 hits (Shadow Titans LU3) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
+    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told, a slot swap's s1.f10 the pick before it (neon ninja step NN4); a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client, and a damage over time's grown s1 hits (Shadow Titans LU3) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
     /// | `EffectStatsChanged`, `MobSheetChanged` | `WORLD_ENTITY_UPDATE` with the 0x0E delta: a player's with the effect's entries in the effect form, its source in f4 ([`protocol::stats_update_sourced`]); a mob's sheet's ([`protocol::modifiers_update`]), the event's count | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6) |
     /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), in an update of its own, where the official server put it in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1); its own update ours |
     /// | `Healed` | `SetHealthLocal` on the target; for the healer's own client `QueueCombatText` of kind 5 after it, in one frame | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 72 of 72 heals of plants; S1's heals of players) |
@@ -1430,15 +1432,43 @@ impl WorldHost {
             )
             .with_mastery(member.and_then(|member| self.shown_mastery(member.mastery)))
             .with_swaps(swaps)
+            .with_tiers(session.is_some_and(|session| self.engine_class(session)))
             .with_picks(
-                member
-                    .map(|member| member.picks.clone())
+                session
+                    .map(|session| self.shown_picks(session))
                     .unwrap_or_default(),
             )
             .with_cornerstones(protocol::HeldCornerstones {
                 placed: self.placed_plots(view.account),
                 ..Default::default()
             })
+            .with_fuel(
+                session
+                    .map(|session| self.fuel_shown(session))
+                    .unwrap_or_default(),
+            )
+    }
+
+    /// The pools of `session`'s player as its spawn shows them, their times in its world's clock.
+    fn fuel_shown(&self, session: SessionId) -> Vec<protocol::FuelEntry> {
+        let pools = self.registry.fuel(session).into_iter();
+        let shown = |(kind, pool): (u32, trove_world::fuel::Pool)| protocol::FuelEntry {
+            amount: Some(pool.amount),
+            at: pool.changed.map(|at| self.world_time_at(session, at)),
+            ..self.fuel_entry(kind)
+        };
+        pools.map(shown).collect()
+    }
+
+    /// An entry of a pool of `kind`, in its definition's map, with neither field.
+    pub(super) fn fuel_entry(&self, kind: u32) -> protocol::FuelEntry {
+        let def = self.registry.content().fuels.get(kind);
+        protocol::FuelEntry {
+            map: def.map_or(1, FuelDef::map),
+            kind,
+            amount: None,
+            at: None,
+        }
     }
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the
@@ -1636,9 +1666,15 @@ impl WorldHost {
             WorldEvent::InteractionEnded { player } if !own(*player) => {
                 one(protocol::end_interaction(player.0))
             }
-            WorldEvent::InteractionStarted { .. } | WorldEvent::InteractionEnded { .. } => {
-                Vec::new()
-            }
+            WorldEvent::DashAimed {
+                player,
+                item,
+                target,
+                position,
+            } if !own(*player) => one(protocol::dash_aim(player.0, *item, *target, *position)),
+            WorldEvent::InteractionStarted { .. }
+            | WorldEvent::InteractionEnded { .. }
+            | WorldEvent::DashAimed { .. } => Vec::new(),
             WorldEvent::InteractionCancelled {
                 player, counter, ..
             } => one(protocol::cancel_interaction(player.0, *counter)),
@@ -1693,6 +1729,13 @@ impl WorldHost {
                 }
                 vec![(frame, world)]
             }
+            WorldEvent::FuelChanged {
+                entity,
+                kind,
+                old,
+                new,
+                ..
+            } => one(protocol::on_fuel_changed(entity.0, *kind, *old, *new)),
             WorldEvent::EnergySet { .. }
             | WorldEvent::CooldownStarted { .. }
             | WorldEvent::CooldownChanged { .. }
@@ -2038,6 +2081,7 @@ impl WorldHost {
             born: view.start.map(|start| self.world_time_at(to, start)),
             health: view.health,
             parts: &parts,
+            prefab: self.registry.content().prefabs.get(&view.prefab),
         };
         protocol::object_spawn(
             view.entity.0,
@@ -2065,6 +2109,9 @@ impl WorldHost {
             source: effect.source.map(|source| source as u64),
             start: at(effect.start),
             next_tick: effect.next_tick.map(at),
+            swapped_from: (effect.component == SLOT_SWAP_COMPONENT)
+                .then(|| self.swapped_from(holder, &effect.prefab))
+                .flatten(),
             transient: effect.transient,
             // Only with a non-zero caster, team or origin (FACT `FUN_1406c20d0`): a worn item's
             // with 0x12A f1 false has none.

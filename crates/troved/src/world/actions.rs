@@ -20,8 +20,8 @@
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's goes to the world host, which ends the vault's opening it began | `EndInteraction ()`, but for an engine-run counter |
-//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`) | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -33,7 +33,8 @@
 //! bar and tells everyone what the engine does. Every other ability keeps today's swings and
 //! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
-//! chloromancer's ready kit since its step C8.
+//! chloromancer's ready kit since its step C8, the Boomeranger's since A9 and the neon ninja's
+//! since NN9.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -193,9 +194,9 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// The classes whose abilities go to trove-world's engine, by class file stem: the ice mage since
 /// step 9 (docs/abilities-plan.md, "Rules for every step" and step 9) and the chloromancer since
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
-/// its step A9. Every class not listed keeps today's path, but for a basic shot [`EngineAbilities`]
-/// takes.
-pub(crate) const ENGINE_CLASSES: [&str; 3] = ["icemage", "chloromancer", "adventurer"];
+/// its step A9, the neon ninja since its step NN9. Every class not listed keeps today's path, but
+/// for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 4] = ["icemage", "chloromancer", "adventurer", "neonninja"];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
 /// shots hit, the begins trove-world takes as its own rather than as an `Other`:
@@ -218,8 +219,9 @@ pub(crate) struct EngineAbilities {
     conveyances: BTreeSet<String>,
     /// Every launcher a conveyance attaches, which never takes a class ability's route.
     launchers: BTreeSet<String>,
-    /// The engine-ready pickers of the listed classes, each with whether one of its variants is
-    /// melee ([`Actions::picker_begin`]).
+    /// The engine-ready pickers of the listed classes, bare ones and fuel pickers too, each with
+    /// whether one of the slot types it may play, a slot swap's of its class too, is melee
+    /// ([`Actions::picker_begin`]).
     pickers: BTreeMap<String, bool>,
 }
 
@@ -253,10 +255,23 @@ impl EngineAbilities {
                 own.iter()
                     .any(|a| a.slot_type == Some(slot) && matches!(a.kind, UseKind::Melee(_)))
             };
+            // What the class's slot swaps make a picker play (the neon ninja's step NN4).
+            let swaps: Vec<(i64, i64)> = own
+                .iter()
+                .flat_map(|a| prefabs.reach(a.reaches()).prefabs)
+                .filter_map(|prefab| prefab.slot_swap())
+                .map(|swap| (swap.picker, swap.plays))
+                .collect();
             for ability in own.iter().filter(|a| abilities.engine_ready(&a.path)) {
+                if let UseKind::FuelPick(_) = ability.kind {
+                    pickers.insert(ability.path.clone(), false);
+                }
                 if let Some(picker) = abilities.picker(&ability.path) {
-                    let swings = picker.rule.variants.iter().any(|(_, slot)| melee(*slot));
-                    pickers.insert(ability.path.clone(), swings);
+                    let swapped = swaps
+                        .iter()
+                        .filter(|(of, _)| ability.slot_type == Some(*of));
+                    let mut slots = picker.slots().chain(swapped.map(|(_, plays)| *plays));
+                    pickers.insert(ability.path.clone(), slots.any(melee));
                 }
             }
         }
@@ -1512,8 +1527,11 @@ impl Actions {
             answer.others.push((vec![cancel], Delivery::Lossy));
         }
         // It interrupts what the engine runs and takes the counter (docs/abilities-plan.md step
-        // 3), whatever troved answered: the client began it on its own.
-        answer.inputs.push(AbilityInput::Other { counter });
+        // 3), whatever troved answered: the client began it on its own. Its path, which a held
+        // 0x5C's s1.f6 reads the tags of, only as long as the paths troved holds.
+        let path = &path[..path.len().min(MAX_PATH)];
+        let path = String::from_utf8_lossy(path).into_owned();
+        answer.inputs.push(AbilityInput::Other { counter, path });
         Some(answer)
     }
 
@@ -1639,7 +1657,8 @@ impl Actions {
     /// [`SHOTS_PER_SECOND`]; the swings or strike of its interaction are dropped, since the shot
     /// is how that ability hits. A `SetProjectileOrigin` or a `SetDirection (vec3f direction,
     /// vec3f target)` of an ability the engine runs ([`Actions::engine_item`]) goes to the inbox
-    /// instead, as a shot or an aim, and never strikes. Any other `SetProjectileOrigin` on one of
+    /// instead, as a shot or an aim, and never strikes, as does its teleport's `SetPositionTarget
+    /// (vec3f target, vec3f position)` on 0x78 (60). Any other `SetProjectileOrigin` on one of
     /// [`DRAWING_COMPONENTS`] also goes to the inbox as a shot, past the cap and outside an ability
     /// too, for the draw the client made ([`Answer::draws`]), and a launcher's (273) does nothing
     /// more. Every other RPC gets nothing, its name logged once.
@@ -1667,6 +1686,19 @@ impl Actions {
                 Answer::for_inbox(AbilityInput::Verify { counter, slot })
             });
         }
+        if rpc[..] == *net_event::SET_POSITION_TARGET.as_bytes()
+            && component.as_i64() == Some(i64::from(net_event::LEAP_COMPONENT))
+            && let Some(counter) = counter.as_i64()
+            && self.engine_item(item.as_i64(), counter)
+        {
+            let input =
+                two_vectors(payload).map(|(target, position)| AbilityInput::PositionTarget {
+                    counter,
+                    target,
+                    position,
+                });
+            return input.map_or_else(Answer::default, Answer::for_inbox);
+        }
         let shot = rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes();
         let aim = rpc[..] == *net_event::SET_DIRECTION.as_bytes();
         if (shot || aim)
@@ -1686,7 +1718,24 @@ impl Actions {
                     }
                 }
             });
-            return input.map_or_else(Answer::default, Answer::for_inbox);
+            let mut answer = input.map_or_else(Answer::default, Answer::for_inbox);
+            // A picked use's shot names the item its client plays, which the world host compares
+            // with its pick (the ninja design's D13). Its counter is required, where the design
+            // asks for none: INFERRED, the Boomeranger's picked RPCs held it 99 of 99.
+            if shot
+                && self.held(Some(counter)) == Some(&Held::Picked)
+                && let (false, Some(item)) = (answer.inputs.is_empty(), item.as_i64())
+            {
+                let path = String::new();
+                // The id's eight bytes as they are.
+                let retier = AbilityInput::Retier {
+                    counter,
+                    item: item as u64,
+                    path,
+                };
+                answer.inputs.insert(0, retier);
+            }
+            return answer;
         }
         if shot {
             let vectors = two_vectors(payload);
@@ -3409,13 +3458,17 @@ rings:
     /// steps C8 and C9), and what the Boomeranger's pickers begin on either weapon but the swings,
     /// bawk bombs among them since step A11, its urn since step A13 (Boomeranger step A9); each
     /// class's worn list is its passive, the chloromancer's Mini Bloom since step C10, the
-    /// Boomeranger's fairy beside it. The other `Full` ones are the bag throwers (strike step B2); the class
-    /// throws equip, and the rest are unpredicted or not engine-ready. A `DamageOnly` one
-    /// would be another class's basic shot: on its own bar at slot type 17 and a 0xBA, so no melee
-    /// class's basic attack, and not the shadow hunter's arrow, whose hit deals nothing, nor a shot
-    /// of a bar with an [`UNFOLLOWED_DRAWS`] component (the gunslinger's 0xC8, the dino tamer's
-    /// 0x2F8). On 103-457 there is none since the chloromancer is listed. With none listed (step
-    /// 8), the ice mage's basic shot is damage only.
+    /// Boomeranger's fairy beside it, and the neon ninja's Shadow Flip and three shuriken tiers,
+    /// its passive worn and what it cannot run yet pinned, each with why (neon ninja step NN9),
+    /// Stasis Blade and the class gem's three big tiers since step NN10, Final Technique and its
+    /// swords since step NN11.
+    /// The other `Full` ones are the bag throwers (strike step B2); the class throws equip, and
+    /// the rest are unpredicted or not engine-ready. A `DamageOnly` one would be another class's
+    /// basic shot: on its own bar at slot type 17 and a 0xBA, so no melee class's basic attack,
+    /// and not the shadow hunter's arrow, whose hit deals nothing, nor a shot of a bar with an
+    /// [`UNFOLLOWED_DRAWS`] component (the gunslinger's 0xC8, the dino tamer's 0x2F8). On 103-457
+    /// there is none since the chloromancer is listed. With none listed (step 8), the ice mage's
+    /// basic shot is damage only.
     #[test]
     fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -3460,6 +3513,11 @@ rings:
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
             "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
             "icemage/icicledrop",
+            "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
+            "neonninja/shadow_flip neonninja/shadow_flip_effect_shoot_1",
+            "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
+            "neonninja/shadow_flip_effect_shoot_big_1 neonninja/shadow_flip_effect_shoot_big_2",
+            "neonninja/shadow_flip_effect_shoot_big_3 neonninja/stasis_blade",
         ]
         .iter()
         .flat_map(|names| names.split(' '))
@@ -3558,7 +3616,9 @@ rings:
             .get(&peck)
             .and_then(|peck| peck.swing.as_ref()?.slow);
         assert_eq!(slow, Some(0.5));
-        assert_eq!(engine.pickers.len(), 3);
+        // The Boomeranger's three, the ninja's sword picker and its shuriken's two fuel pickers,
+        // the class gem's big one since step NN10.
+        assert_eq!(engine.pickers.len(), 6);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -3601,6 +3661,7 @@ rings:
         };
         assert_eq!(worn("icemage"), ["abilities/icemage/passive_icewalking"]);
         assert_eq!(worn("chloromancer"), ["abilities/chloromancer/passive"]);
+        assert_eq!(worn("neonninja"), ["abilities/neonninja/shuriken"]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -3608,6 +3669,48 @@ rings:
                 "abilities/adventurer/revamp/fairy_familiar",
             ]
         );
+        // What the ninja's engine cannot run, each with why (neon ninja step NN9): nothing since
+        // Final Technique's swords' 0x1C8 runs (NN11).
+        let ninja = "abilities/neonninja/";
+        let refused: Vec<String> = abilities
+            .class_abilities("neonninja")
+            .filter(|path| !abilities.engine_ready(path))
+            .map(|path| {
+                let ready = abilities.readiness(path).expect("held");
+                let unknown = ready.unknown().map(|kind| format!("{kind:#x}"));
+                let unread = ready.unread.iter().filter(|held| *held != path);
+                let unread = unread.map(|held| held.trim_start_matches(ninja).to_owned());
+                let why: Vec<String> = unknown.chain(unread).collect();
+                format!("{}: {}", path.trim_start_matches(ninja), why.join(" "))
+            })
+            .collect();
+        assert!(refused.is_empty(), "{refused:?}");
+        let flip = abilities
+            .get("abilities/neonninja/shadow_flip")
+            .map(|flip| &flip.kind);
+        assert!(matches!(flip, Some(UseKind::SelfCast(flip)) if flip.cost == 20));
+        // The class gem swaps the throw's picker for the big one, a ready one of the class whose
+        // three big tiers the bar then lays at the tier roles (steps NN6 and NN10).
+        let gem = prefabs.get("abilities/gems/neonninja_swap_shuriken_to_big_shuriken");
+        let Some(trove_content::tables::EffectDetail::Swap(pairs)) =
+            gem.and_then(|gem| Some(&gem.effect.as_ref()?.detail))
+        else {
+            panic!("the gem's 0x282");
+        };
+        let (throw, big) = (format!("{ninja}shadow_flip_effect_shoot"), &pairs[0].to);
+        assert_eq!(
+            (pairs.len(), &pairs[0].from, big),
+            (1, &throw, &format!("{throw}_big"))
+        );
+        let Some(UseKind::FuelPick(pick)) = abilities.get(big).map(|big| &big.kind) else {
+            panic!("a fuel picker");
+        };
+        let tiers: Vec<String> = pick.tiers.iter().map(|(_, tier)| tier.clone()).collect();
+        assert_eq!(tiers, [1, 2, 3].map(|n| format!("{big}_{n}")));
+        let of_class = abilities
+            .class_abilities("neonninja")
+            .any(|path| path == big);
+        assert!(abilities.engine_ready(big) && of_class);
         // The keys of a 0xBE's charge map, s1.f0.
         let charge_keys = |path: &str| -> Vec<u64> {
             use trove_content::binfab::{self, Value};
@@ -3673,7 +3776,8 @@ rings:
         let begun = vec![protocol::begin_interaction(ENTITY, 4_243)];
         assert_eq!(answer.others, [(begun, Delivery::Lossy)]);
         // ... and an Other for the engine, which interrupts what it runs.
-        assert_eq!(answer.inputs, [AbilityInput::Other { counter: 18 }]);
+        let path = "ability_dodge".into();
+        assert_eq!(answer.inputs, [AbilityInput::Other { counter: 18, path }]);
         // Its end keeps today's relay and goes nowhere else.
         let end = [Param::Int64(18), text("ability_dodge")];
         let answer = f.on(net_event::END_OR_QUEUE_INTERACTION, &end).unwrap();

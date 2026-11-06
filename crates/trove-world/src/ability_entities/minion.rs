@@ -4,9 +4,10 @@
 //! spawn's caster and gone as one goes (its 0x142, a 0x220, its owner's leave; never its owner's
 //! death or class switch, ours), with a creature's stores beside: vitals at its 0x02 f22 of the
 //! MaxHealth of the 0x0E its birth sends, which is its prefab's with its spawner's listed stats
-//! its caster's (OBSERVED: a plant starts at 1 of 100); those stats; its 0x0A's body, unscaled as a
-//! mob's; and the minion store's brain. It stands on the first block at or below where its spawn
-//! lands (a projectile's impact: where the projectile rests, off the face it met),
+//! its caster's (OBSERVED: a plant starts at 1 of 100), whole for a −1, which its birth tells
+//! (OBSERVED: chickens, and the neon ninja's decoys at 1); those stats; its 0x0A's body, unscaled
+//! as a mob's; and the minion store's brain. It stands on the first block at or below where its
+//! spawn lands (a projectile's impact: where the projectile rests, off the face it met),
 //! [`GROUND_LIFT`] above the block's top (OBSERVED; the snap of one that lands in the air is ours,
 //! the owner's D1: the official one fell). Slot 0 of its 0x16 holds its brain's first sequence's
 //! ability under an id of its own, drawn after its own two (as a mob's), and a walker's further
@@ -25,6 +26,12 @@
 //! (`walker`). Left out: a player
 //! who comes later, who is neither shown the minions present nor told of them.
 //!
+//! A lure ([`trove_content::tables::Prefab::lures`]) holds [`REDIRECT_AGGRO`] and its owner's
+//! body, a player's group and mask, from its birth (OBSERVED: the neon ninja's decoys' 0x0A;
+//! INFERRED that its inline sets it). At its birth each mob within [`PULL_RADIUS`] of its owner
+//! that chases the owner chases it instead, told in that frame (FACT `FUN_140732310`); while it
+//! lives the mobs take it as `crate::mobs` says.
+//!
 //! A played animation (0x2BA) plays its state on it ([`trove_content::tables::CreatureKeys`]). At
 //! the first tick at or past each 0x122 key the state reaches, the key's effect goes on it from
 //! its owner and its spare id, as its 0x140's do, and as a hit's f16 puts one on (map f0, OBSERVED
@@ -37,15 +44,16 @@ use std::time::{Duration, Instant};
 use tracing::debug;
 use trove_content::tables::{Behaviour, Prefab};
 
-use super::turret::Burst;
+use super::sweep::Body;
+use super::turret::{Burst, NO_AGGRO};
 use super::walker::{self, Walker};
 use super::{EntitySpawn, InheritedStats, distance};
 use crate::effects::Via;
 use crate::entities::Birth;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Sim, Vitals};
-use crate::mobs::TICK;
 use crate::mobs::sheet::SheetChange;
+use crate::mobs::{Act, TICK};
 use crate::motion::{Blocks, Terrain};
 use crate::stats::STAT_COUNT;
 
@@ -64,6 +72,14 @@ pub(crate) const DEATH_LINGER: Duration = TICK;
 /// How many keys one minion's state fires at one tick at most (ours, against a loop shorter than a
 /// tick).
 const MAX_KEYS: usize = 8;
+
+/// The tag a lure holds from its birth, which a mob's pick takes first (FACT `FUN_140732310`,
+/// `FUN_14077a140`).
+pub(crate) const REDIRECT_AGGRO: &str = "redirectaggro";
+
+/// How near its owner a mob chasing the owner must be for a lure's birth to pull it, in blocks
+/// (FACT `FUN_140732310`).
+const PULL_RADIUS: f32 = 20.0;
 
 /// A minion's brain (module docs).
 #[derive(Clone, Debug, PartialEq)]
@@ -148,8 +164,7 @@ pub struct MinionView {
     pub stats: Option<InheritedStats>,
     /// Its birth on the instance's clock, 0x162 f5, for a prefab that holds a 0x162.
     pub start: Option<Instant>,
-    /// Its health where its prefab leaves it to the birth, 0x02 f22 (a walker's, module docs of
-    /// `walker`).
+    /// Its health where its prefab leaves it to the birth, 0x02 f22 (module docs).
     pub health: Option<f64>,
 }
 
@@ -207,7 +222,7 @@ impl Sim {
         let sheet = walker::under_mods(sheet, &self.content, &spawn.mods);
         let max = f64::from(sheet[2]);
         let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
-        let whole = walks && prefab.health.is_some_and(|health| health < 0.0);
+        let whole = prefab.health.is_some_and(|health| health < 0.0);
         let health = if whole { Some(max) } else { prefab.health };
         let Some(vitals) = health.and_then(|health| Vitals::born(health, max)) else {
             debug!(prefab = %prefab.path, "a minion born dead or of no MaxHealth; not spawned");
@@ -264,6 +279,15 @@ impl Sim {
             born: now,
         };
         self.ents.spawn(id, birth);
+        let lures = prefab.lures();
+        if lures {
+            // A lure holds `redirectaggro` and its owner's body (module docs).
+            let tags = self.ents.tags.entry(id).or_default();
+            tags.push(REDIRECT_AGGRO.to_owned());
+            if let Some(body) = self.ents.body.get_mut(&id) {
+                (body.group, body.mask) = (Body::PLAYER.group, Body::PLAYER.mask);
+            }
+        }
         let view = MinionView {
             entity: id,
             prefab: prefab.path.clone(),
@@ -287,6 +311,9 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
+        if lures {
+            events.extend(self.pull(id, spawn.caster, now));
+        }
         if !mods.is_empty() {
             let change = SheetChange {
                 size: mods.len(),
@@ -301,6 +328,47 @@ impl Sim {
         events.extend(later);
         events.extend(self.run_spawns_at(blocks, spawns, now, depth + 1));
         events
+    }
+
+    /// The lure `id` of `owner` at its birth at `now` (module docs): each live mob within
+    /// [`PULL_RADIUS`] of `owner` that chases it chases the lure instead, told to every player.
+    fn pull(&mut self, id: EntityId, owner: EntityId, now: Instant) -> Vec<Outgoing> {
+        let Some(at) = self.at(owner, now) else {
+            return Vec::new();
+        };
+        let mut told = Vec::new();
+        for (&mob, mind) in &mut self.ents.brain {
+            let near = distance(mind.ai.position(now), at) <= PULL_RADIUS;
+            if mind.ai.dead() || mind.ai.target() != Some(owner) || !near {
+                continue;
+            }
+            let mut acts = Vec::new();
+            mind.ai.retarget(now, id, &mut acts);
+            for act in acts {
+                if let Act::State(state) = act {
+                    let mut event = WorldEvent::MobState { mob, state };
+                    mind.sheet.follow(&mut event);
+                    told.push(event);
+                }
+            }
+        }
+        told.iter().flat_map(|event| self.to_all(event)).collect()
+    }
+
+    /// The lures the mobs may take (module docs): the live minions holding [`REDIRECT_AGGRO`] and
+    /// no [`NO_AGGRO`] on no mob's side, with where they stand.
+    pub(crate) fn lures(&self) -> Vec<(EntityId, [f32; 3])> {
+        let ents = &self.ents;
+        let lure = |id: EntityId| {
+            !ents.dead(id)
+                && self.holds_tag(id, REDIRECT_AGGRO)
+                && !self.holds_tag(id, NO_AGGRO)
+                && !ents.brain.contains_key(&super::root_of(ents, id))
+        };
+        let lures = ents.minion.keys().filter(|&&id| lure(id));
+        lures
+            .filter_map(|&id| Some((id, ents.place.get(&id)?.at)))
+            .collect()
     }
 
     /// The 0x162 of the new entity `id` of `prefab` (module docs): the oldest others that match,

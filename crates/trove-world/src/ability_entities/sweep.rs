@@ -6,10 +6,12 @@
 //!   closed form: exact at every step's end, a short last step within 0.004 blocks (ours).
 //! - Bodies: a zero-radius segment from the step's start to its end against each body's capsule
 //!   core (`FUN_1408bd370` → `FUN_14090c260`), its entry the contact and its normal outward from
-//!   the core, or against its box, the normal the face's it enters by (ours); and a point probe
-//!   of `PROBE_RADIUS` at the step's start (`FUN_1408bd530`), its normal against the velocity
-//!   there. One contact a body, the probe's when both meet it; a body the projectile hit already
-//!   is met too (`super::contact` hits it once).
+//!   the core, or against its box, the normal the face's it enters by (ours); with 0xAE f22 set,
+//!   f23's sphere swept instead, the contact where its centre first comes within its radius
+//!   (`FUN_140784f80`; that point ours), blocks still met by the segment (INFERRED); and a point
+//!   probe of `PROBE_RADIUS` at the step's start (`FUN_1408bd530`), its normal against the
+//!   velocity there. One contact a body, the probe's when both meet it; a body the projectile hit
+//!   already is met too (`super::contact` hits it once).
 //! - A body is met when the pair test passes (`FUN_14090e690`): the projectile's mask but bit 0
 //!   holds the body's group, and the body's mask holds the projectile's group.
 //! - Blocks, with mask bit 0: every cell the segment crosses, its start cell included, at its
@@ -32,10 +34,9 @@
 //! (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at most what gravity drops
 //! in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's has none.
 //!
-//! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; the
-//! convex sweep of 0xAE f22 and f23 (off for the firefly's bullet); a 0xAE's bounce (f11 to f13, 0
-//! in every ability prefab); lag compensation (the owner's +0x230, unread, and troved measures no
-//! latency).
+//! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; a 0xAE's
+//! bounce (f11 to f13, 0 in every ability prefab); lag compensation (the owner's +0x230, unread,
+//! and troved measures no latency).
 
 use std::sync::Arc;
 
@@ -593,14 +594,14 @@ fn body_contact(step: &Step, flight: &Flight, target: &Target) -> Option<Contact
         // The first touch of each of its capsules and of its box, the earliest its contact.
         let at = |along: f32| lerp(step.from, step.to, along);
         let cores = target.cores().filter_map(|core| {
-            let along = first_touch(|along| core.gap(at(along)))?;
+            let along = first_touch(|along| core.gap(at(along)) - flight.radius)?;
             let point = at(along);
             let near = core.nearest(point);
             let out = unit([0, 1, 2].map(|axis| point[axis] - near[axis]));
             Some((along, out.unwrap_or([0.0; 3])))
         });
         let aabb = body.aabb().and_then(|aabb| {
-            let along = first_touch(|along| aabb.gap(target.feet, at(along)))?;
+            let along = first_touch(|along| aabb.gap(target.feet, at(along)) - flight.radius)?;
             Some((along, aabb.normal(target.feet, at(along))))
         });
         let (along, normal) = cores.chain(aabb).min_by(|x, y| x.0.total_cmp(&y.0))?;
@@ -643,6 +644,15 @@ pub(crate) fn first_block(
         .into_iter()
         .find(|(cell, ..)| blocks.bullet_block(*cell).is_some())?;
     Some((lerp(from, to, along), normal))
+}
+
+/// The cells of blocks bullets meet that the segment from `from` to `to` crosses, in order: a
+/// teleport's way (`super::dash`).
+pub(crate) fn crossed(from: [f32; 3], to: [f32; 3], blocks: &Blocks) -> Vec<BlockPos> {
+    let cells = cells(from, to).into_iter().map(|(cell, ..)| cell);
+    cells
+        .filter(|cell| blocks.bullet_block(*cell).is_some())
+        .collect()
 }
 
 /// The cells the segment from `from` to `to` crosses, in order, each with the share of the way

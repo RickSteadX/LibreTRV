@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -89,6 +89,15 @@ pub const HEAL_COMPONENT: u64 = 0x1D6;
 pub const SWAP_COMPONENT: u64 = 0x282;
 /// The slot swap (index 151; FACT, the install: it names slot types, [`EffectDetail::SlotSwap`]).
 pub const SLOT_SWAP_COMPONENT: u64 = 0x12E;
+/// The fuel change, a pool's add or spend at its start (index 262; FACT `FUN_1406de0e0`, the ninja
+/// design's section 2.1).
+pub const FUEL_CHANGE_COMPONENT: u64 = 0x20C;
+/// The renew, which restarts its holder's held effects of its list (index 228; FACT
+/// `FUN_140734f40`, [`Renew`]).
+pub const RENEW_COMPONENT: u64 = 0x1C8;
+/// The fuel tiers, effects its holder's pool of one fuel type puts on by tier (index 231; FACT
+/// `FUN_1406df160`, `FUN_1406dea80`; [`FuelTiers`]).
+pub const FUEL_TIERS_COMPONENT: u64 = 0x1CE;
 /// What a worn picker holds (index 274; FACT `FUN_1406cc050`, target/agents/notes/boom/map-exe.md
 /// section 1): an effect with no effect base, one section, so not one of [`EFFECT_COMPONENTS`].
 pub const EQUIPMENT_ABILITY_COMPONENT: u64 = 0x224;
@@ -1068,6 +1077,14 @@ impl Prefab {
         self.behaviour.is_some() && self.health.is_some()
     }
 
+    /// Whether a spawn of it is a lure: its 0x140 writes a [`super::REDIRECT_AGGRO_EFFECT`] inline
+    /// (the neon ninja's decoy, FACT `FUN_140732310`).
+    #[must_use]
+    pub fn lures(&self) -> bool {
+        let mut inline = self.at_spawn.iter().flat_map(|at_spawn| &at_spawn.inline);
+        inline.any(|inline| inline.class == super::REDIRECT_AGGRO_EFFECT)
+    }
+
     /// The details of the effects 0x140 writes inline as components ([`InlineEffect::prefab`]).
     pub fn inline_details(&self) -> impl Iterator<Item = &EffectDetail> + Clone {
         let inline = self.at_spawn.iter().flat_map(|at_spawn| &at_spawn.inline);
@@ -1091,6 +1108,24 @@ impl Prefab {
     pub fn thrown(&self) -> Option<&ThrowTarget> {
         match &self.effect.as_ref()?.detail {
             EffectDetail::Spawn(spawn) => spawn.throw.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Its 0x12E, when it is a slot swap.
+    #[must_use]
+    pub fn slot_swap(&self) -> Option<&SlotSwap> {
+        match &self.effect.as_ref()?.detail {
+            EffectDetail::SlotSwap(swap) => Some(swap),
+            _ => None,
+        }
+    }
+
+    /// Its 0x1CE, when it is fuel tiers.
+    #[must_use]
+    pub fn fuel_tiers(&self) -> Option<&FuelTiers> {
+        match &self.effect.as_ref()?.detail {
+            EffectDetail::FuelTiers(tiers) => Some(tiers),
             _ => None,
         }
     }
@@ -1441,6 +1476,7 @@ impl Effect {
                 field_7: paths(section(1), 7),
                 held: !boolean(section(1), 2, true),
                 ends_children: boolean(section(1), 3, false),
+                ends_at_begin: boolean(section(1), 6, false),
                 delay: float(section(1), 10).map_or(0.0, f64::from),
                 icon: text(section(0), 16),
             }),
@@ -1500,11 +1536,33 @@ impl Effect {
                 factor: float(section(1), 3).unwrap_or(1.0),
                 other_parts: boolean(section(1), 6, false),
             },
-            SLOT_SWAP_COMPONENT => EffectDetail::SlotSwap {
-                field_8: whole(section(1), 8).unwrap_or(0),
-                field_9: whole(section(1), 9).unwrap_or(0),
-                field_10: whole(section(1), 10).unwrap_or(-1),
+            SLOT_SWAP_COMPONENT => EffectDetail::SlotSwap(SlotSwap {
+                plays: whole(section(1), 8).unwrap_or(0),
+                picker: whole(section(1), 9).unwrap_or(0),
+                ends_at_begin: boolean(section(1), 2, false),
+                ends_mid_use: boolean(section(1), 16, true),
+            }),
+            FUEL_CHANGE_COMPONENT => EffectDetail::Fuel {
+                kind: whole(section(1), 0)
+                    .and_then(|kind| u32::try_from(kind).ok())
+                    .unwrap_or(0),
+                amount: float(section(1), 1).unwrap_or(0.0),
             },
+            RENEW_COMPONENT => EffectDetail::Renew(Renew {
+                effects: paths(section(1), 0),
+                by_source: boolean(section(1), 1, false),
+            }),
+            FUEL_TIERS_COMPONENT => EffectDetail::FuelTiers(FuelTiers {
+                kind: whole(section(1), 0)
+                    .and_then(|kind| u32::try_from(kind).ok())
+                    .unwrap_or(0),
+                tiers: objects(section(1), 1)
+                    .map(|tier| (float(tier, 0).unwrap_or(0.0), paths(tier, 1)))
+                    .collect(),
+                cumulative: boolean(section(1), 2, false),
+                holds_begins: boolean(section(1), 4, false),
+                ends_tiers: boolean(section(1), 5, true),
+            }),
             SWAP_COMPONENT => EffectDetail::Swap(
                 objects(section(1), 2)
                     .map(|pair| Swap {
@@ -1592,6 +1650,14 @@ impl Effect {
                 out.push(&shaped.hit.second_effect);
             }
             EffectDetail::Keys(keys) => out.extend(keys.iter().map(|key| key.effect.as_str())),
+            EffectDetail::FuelTiers(fuel) => {
+                out.extend(
+                    fuel.tiers
+                        .iter()
+                        .flat_map(|(_, paths)| paths)
+                        .map(String::as_str),
+                );
+            }
             EffectDetail::Drop(drop) => out.push(&drop.item),
             EffectDetail::Random(random) => {
                 out.extend(random.entries.iter().map(|(path, _)| path.as_str()));
@@ -1610,7 +1676,9 @@ impl Effect {
             | EffectDetail::CooldownChange(_)
             | EffectDetail::SlotHide(_)
             | EffectDetail::Swap(_)
-            | EffectDetail::SlotSwap { .. }
+            | EffectDetail::SlotSwap(_)
+            | EffectDetail::Fuel { .. }
+            | EffectDetail::Renew(_)
             | EffectDetail::EquipmentAbility(_)
             | EffectDetail::Convert(_)
             | EffectDetail::DamageModifier(_)
@@ -1738,21 +1806,19 @@ pub enum EffectDetail {
     },
     /// 0x282: the abilities it swaps.
     Swap(Vec<Swap>),
-    /// 0x12E: a swap of slot types, which names no prefab and so adds no ability. FACT,
-    /// the install: f8 and f9 are slot types; the four 0x12E the class abilities reach (the
-    /// dracolyte's `dragonman_effect_flamethrower`, the neon ninja's `mark_for_death_effect_swap`
-    /// and `shadow_flip_effect_swap`, the tombraiser's `ghost_form_effect_swap`) write f8 19
-    /// (AbilitySwap2) or 23 (AbilitySwap3) and f9 17 (BasicAbility). FACT, the exe
-    /// (`FUN_1407a1300`): it rebinds no binding but sets the f9 item's 0x144 picker to f8, its old
-    /// value kept in f10 (plan step 11).
-    SlotSwap {
-        /// s1 field 8 (an enum).
-        field_8: i64,
-        /// s1 field 9 (an enum).
-        field_9: i64,
-        /// s1 field 10 (an enum, default −1).
-        field_10: i64,
+    /// 0x12E: a swap of slot types, which names no prefab and so adds no ability.
+    SlotSwap(SlotSwap),
+    /// 0x20C: s1 f0 the fuel type and f1 the amount its start adds, or spends when below 0.
+    Fuel {
+        /// s1 f0.
+        kind: u32,
+        /// s1 f1.
+        amount: f32,
     },
+    /// 0x1CE.
+    FuelTiers(FuelTiers),
+    /// 0x1C8: what it restarts, which it puts on nothing new.
+    Renew(Renew),
     /// 0x224: which variant a picker plays by the weapon.
     EquipmentAbility(EquipmentAbility),
     /// 0x1F4 in its `TransformerPrefab` mode.
@@ -1845,6 +1911,54 @@ pub struct SlotHide {
     pub reason: i64,
     /// Field 4: what its start sets them to.
     pub hides: bool,
+}
+
+/// The 0x1C8 (s1; FACT `FUN_140734f40`, `FUN_1406c0560`): at its start, on the authority alone,
+/// each held effect of its holder whose path is one of `effects` (compared without case) is
+/// refreshed, restarting its clock; then it removes itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Renew {
+    /// Field 0: the effects it restarts ([`prefab_key`]).
+    pub effects: Vec<String>,
+    /// Field 1: the match also takes its source (the solarion's alone; refused by
+    /// [`super::Readiness`], the ninja design's D24).
+    pub by_source: bool,
+}
+
+/// The 0x12E (s1; FACT, target/agents/notes/step11/map-exe.md section 4): it rebinds nothing, but
+/// while held the 0x144 picker bound at its holder's slot type `picker` plays `plays`, the old value
+/// kept in its f10 (`FUN_1407a1300`). The install's 13 write f8 19 (AbilitySwap2) or 23
+/// (AbilitySwap3) and f9 17 (BasicAbility) or 1 (FACT, the install).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotSwap {
+    /// Field 8: the slot type the picker plays.
+    pub plays: i64,
+    /// Field 9: the picker's slot type.
+    pub picker: i64,
+    /// Field 2: a begin of the item it plays gives the picker back and ends it (`FUN_1407a1490`).
+    pub ends_at_begin: bool,
+    /// Field 16 (default true): its expiry ends it mid-use; without, it waits until that item is
+    /// not in use (`FUN_1407a15a0`).
+    pub ends_mid_use: bool,
+}
+
+/// The 0x1CE (s1; FACT `FUN_1406dea80`, `FUN_1406deda0`, `FUN_1406ded30`, the ninja design's
+/// section 2.4): at its start and at each change of its holder's pool of its type, the tiers whose
+/// level the change crosses go on. The client draws its s1.f3 effects itself (FACT
+/// `FUN_1402514c0`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FuelTiers {
+    /// Field 0: the fuel type.
+    pub kind: u32,
+    /// Field 1: each tier's level and its effects ([`prefab_key`]), in file order.
+    pub tiers: Vec<(f32, Vec<String>)>,
+    /// Field 2: each tier crossed goes on, and none comes off on a drop.
+    pub cumulative: bool,
+    /// Field 4: while one of its tiers is on, its holder begins nothing (the combat input's +0xF4
+    /// bit 2).
+    pub holds_begins: bool,
+    /// Field 5 (default true): its end takes off what its tiers put on.
+    pub ends_tiers: bool,
 }
 
 /// The slot types a 0x22C with no list reaches: the exe walks the items bound at 0 to 52 (FACT),
@@ -2099,6 +2213,9 @@ pub struct ApplyEffects {
     pub held: bool,
     /// Field 3: its end removes its children, the effects it applied.
     pub ends_children: bool,
+    /// Field 6: it ends once its holder begins an item without the tag `nointeractiondespawn`
+    /// (FACT `FUN_140793400`).
+    pub ends_at_begin: bool,
     /// Field 10: how many seconds after its add it applies its list (FACT `FUN_140792c10`).
     pub delay: f64,
     /// Its base's HUD icon, s0 f16: a held one with an icon is told (INFERRED: Empowered Growth's
@@ -2765,6 +2882,9 @@ pub struct Projectile {
     pub field_19: i64,
     /// Field 20: it spawns its impact when it flies its life out (FACT `FUN_140785d00`).
     pub impact_at_end: bool,
+    /// Field 23 when field 22 is set: the shape its flight sweeps for bodies, else a point (FACT
+    /// `FUN_140784f80`, `FUN_1408bde00`; the ninja's exe check X4). `None` without f22.
+    pub body: Option<MeleeShape>,
     /// Field 27 (default true): it spawns its impact at the contact with a body it stops on,
     /// when f16 does not put it at the body (FACT `FUN_1407851a0`).
     pub impact_at_contact: bool,
@@ -2833,6 +2953,9 @@ impl Projectile {
             shape: object.get(18).and_then(Value::as_object).and_then(shape),
             field_19: whole(object, 19).unwrap_or(-1),
             impact_at_end: boolean(object, 20, false),
+            body: boolean(object, 22, false)
+                .then(|| object.get(23).and_then(Value::as_object).and_then(shape))
+                .flatten(),
             impact_at_contact: boolean(object, 27, true),
             returner: None,
         }
@@ -3842,11 +3965,12 @@ pub(super) mod tests {
         )]);
         assert_eq!(
             slots.effect.unwrap().detail,
-            EffectDetail::SlotSwap {
-                field_8: 30,
-                field_9: 17,
-                field_10: -1,
-            }
+            EffectDetail::SlotSwap(SlotSwap {
+                plays: 30,
+                picker: 17,
+                ends_at_begin: false,
+                ends_mid_use: true,
+            })
         );
     }
 

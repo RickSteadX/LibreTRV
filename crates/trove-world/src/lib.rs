@@ -239,6 +239,7 @@ mod events;
 pub mod explored;
 pub mod finder;
 pub mod forge;
+pub mod fuel;
 pub mod gear;
 pub mod gems;
 mod geom;

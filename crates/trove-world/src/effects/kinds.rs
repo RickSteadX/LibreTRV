@@ -1,13 +1,17 @@
 //! Where the kinds' own rules meet the store (docs/abilities-plan.md step 5): the state each kind
 //! keeps on a held effect, and the start and end of a stun ([`super::stun`]) and of a damage over
-//! time ([`super::dot`]) at the store's add and end. A shield ([`super::shield`]) needs no start of
-//! its own beyond its state: it acts in the instance's hit application.
+//! time ([`super::dot`]) at the store's add and end, and of fuel tiers, which follow their pool's
+//! changes too. A shield ([`super::shield`]) needs no start of its own beyond its state: it acts in
+//! the instance's hit application.
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use trove_content::tables::{EffectDetail, SlotHide, TextKey};
+use trove_content::tables::{
+    EffectDetail, FuelTiers, Prefab, SLOT_SWAP_COMPONENT, SlotHide, TextKey, prefab_key,
+};
 
-use super::{Effect, KindState};
+use super::{Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Via};
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 
@@ -109,11 +113,178 @@ impl Sim {
         }
     }
 
+    /// A begin of `holder`'s item of `slot_type`: each slot swap it holds that plays that slot type
+    /// with its f2 gives the picker back (module docs).
+    pub(crate) fn give_back_swaps(&mut self, holder: EntityId, slot_type: i64) {
+        let gives_back = |prefab: &String| {
+            let swap = self.content.prefabs.get(prefab).and_then(Prefab::slot_swap);
+            swap.is_some_and(|swap| swap.ends_at_begin && swap.plays == slot_type)
+        };
+        let given: Vec<EntityId> = self
+            .effects
+            .on(holder)
+            .filter(|held| gives_back(&held.prefab))
+            .map(|held| held.id)
+            .collect();
+        for id in given {
+            if let Some(held) = self.effects.get_mut(id) {
+                held.state.given_back = true;
+            }
+        }
+    }
+
+    /// A begin of `holder`'s item `item`: unless the item catalog tags it
+    /// [`NO_INTERACTION_DESPAWN`], each held 0x5C with s1.f6 ends at the next tick (module docs;
+    /// an item the catalog lacks holds no tag).
+    pub(crate) fn despawn_at_begin(&mut self, holder: EntityId, item: &str) {
+        let item = self.content.items.get(&prefab_key(item));
+        let tags = item.map_or(&[][..], |def| &def.tags[..]);
+        if tags
+            .iter()
+            .any(|tag| tag.eq_ignore_ascii_case(NO_INTERACTION_DESPAWN))
+        {
+            return;
+        }
+        let ends = |prefab: &String| {
+            let found = self.content.prefabs.get(prefab);
+            matches!(found.and_then(|found| Some(&found.effect.as_ref()?.detail)),
+                Some(EffectDetail::Apply(list)) if list.ends_at_begin)
+        };
+        let ending: Vec<EntityId> = self
+            .effects
+            .on(holder)
+            .filter(|held| ends(&held.prefab))
+            .map(|held| held.id)
+            .collect();
+        for id in ending {
+            if let Some(held) = self.effects.get_mut(id) {
+                held.state.despawning = true;
+            }
+        }
+    }
+
+    /// A told `change`, old to new, of `holder`'s pool of `kind`: each fuel tiers of that type it
+    /// holds follows it (module docs).
+    pub(crate) fn follow_tiers(
+        &mut self,
+        (holder, kind): (EntityId, u32),
+        change: (f32, f32),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let following: Vec<(EntityId, &FuelTiers)> = (self.effects.on(holder))
+            .filter_map(|held| Some((held.id, content.prefabs.get(&held.prefab)?.fuel_tiers()?)))
+            .filter(|(_, tiers)| tiers.kind == kind)
+            .collect();
+        let mut events = Vec::new();
+        for (id, tiers) in following {
+            self.cross_tiers(id, tiers, change, now, &mut events);
+        }
+        events
+    }
+
+    /// The listener of the fuel tiers `id` at a change from `old` to `new` (FACT `FUN_1406dea80`): a
+    /// tier whose level the change crosses up, or one below `old` it falls to, goes on; with s1.f2
+    /// each such tier, else the last of them with every other off, and a drop takes off a tier
+    /// above `new`.
+    fn cross_tiers(
+        &mut self,
+        id: EntityId,
+        tiers: &FuelTiers,
+        (old, new): (f32, f32),
+        now: Instant,
+        events: &mut Vec<Outgoing>,
+    ) {
+        let mut last = None;
+        for (index, (level, effects)) in tiers.tiers.iter().enumerate() {
+            if new < *level {
+                if !tiers.cumulative && new < old {
+                    self.take_off_tier(id, index, events);
+                }
+            } else if (old < new && old < *level) || (new < old && *level < old) {
+                if tiers.cumulative {
+                    self.put_on_tier(id, index, effects, now, events);
+                } else {
+                    last = Some(index);
+                }
+            }
+        }
+        if let Some(last) = last {
+            self.put_on_tier(id, last, &tiers.tiers[last].1, now, events);
+            for index in (0..tiers.tiers.len()).filter(|index| *index != last) {
+                self.take_off_tier(id, index, events);
+            }
+        }
+    }
+
+    /// Puts on the tier `index`'s `effects` of the fuel tiers `id`, each as a hit's, cast by its
+    /// holder from `id` (FACT `FUN_1406deda0` → `FUN_1406c21c0`); their spawns wait for the tick
+    /// ([`crate::fuel`]).
+    fn put_on_tier(
+        &mut self,
+        id: EntityId,
+        index: usize,
+        effects: &[String],
+        now: Instant,
+        events: &mut Vec<Outgoing>,
+    ) {
+        let Some(holder) = self.effects.get(id).map(|tiers| tiers.holder) else {
+            return;
+        };
+        let mut put = Vec::new();
+        for path in effects {
+            // The id's eight bytes as they are.
+            let applied = self.apply((holder, holder, Some(id.0 as i64)), path, Via::Hit, now);
+            if let Some(Outcome::Added(effect) | Outcome::Refreshed(effect)) = applied.outcome() {
+                put.push(*effect);
+            }
+            events.extend(applied.events);
+            self.fuel.spawns.extend(applied.spawns);
+        }
+        if let Some(tiers) = self.effects.get_mut(id) {
+            tiers.state.tiers.entry(index).or_default().extend(put);
+        }
+    }
+
+    /// Takes off what the tier `index` of the fuel tiers `id` put on (FACT `FUN_1406debf0`).
+    fn take_off_tier(&mut self, id: EntityId, index: usize, events: &mut Vec<Outgoing>) {
+        let put = (self.effects.get_mut(id)).and_then(|tiers| tiers.state.tiers.remove(&index));
+        for effect in put.into_iter().flatten() {
+            self.end_effect(effect, true, events);
+        }
+    }
+
+    /// Whether `holder` holds fuel tiers with s1.f4 one of whose tiers is on, so that it begins
+    /// nothing (FACT `FUN_1406deda0`; until the tier comes off, INFERRED).
+    pub(crate) fn tiers_hold(&self, holder: EntityId) -> bool {
+        let holds = |prefab: &String| {
+            let tiers = (self.content.prefabs.get(prefab)).and_then(Prefab::fuel_tiers);
+            tiers.is_some_and(|tiers| tiers.holds_begins)
+        };
+        (self.effects.on(holder)).any(|held| !held.state.tiers.is_empty() && holds(&held.prefab))
+    }
+
     /// The kind's start of the effect `id` just added to its holder, at `now`.
     pub(super) fn kind_started(&mut self, id: EntityId, now: Instant, events: &mut Vec<Outgoing>) {
         let Some(effect) = self.effects.get(id).cloned() else {
             return;
         };
+        let content = Arc::clone(&self.content);
+        if let Some(tiers) = (content.prefabs.get(&effect.prefab)).and_then(Prefab::fuel_tiers) {
+            let amount = self.fuel.amount(effect.holder, tiers.kind);
+            self.cross_tiers(id, tiers, (-1.0, amount), now, events);
+        }
+        if effect.component == SLOT_SWAP_COMPONENT {
+            let others: Vec<EntityId> = self
+                .effects
+                .on(effect.holder)
+                .filter(|other| other.component == SLOT_SWAP_COMPONENT && other.id != id)
+                .map(|other| other.id)
+                .collect();
+            for other in others {
+                self.end_effect(other, true, events);
+            }
+        }
         if effect.state.stunned {
             self.start_stun(id, effect.holder, now, events);
         }
@@ -131,6 +302,12 @@ impl Sim {
         }
         if effect.component == super::dot::DAMAGE_OVER_TIME {
             self.end_damage(effect, told);
+        }
+        let tiers = (self.content.prefabs.get(&effect.prefab)).and_then(Prefab::fuel_tiers);
+        if tiers.is_some_and(|tiers| tiers.ends_tiers) {
+            for put in effect.state.tiers.values().flatten() {
+                self.end_effect(*put, told, events);
+            }
         }
         if told {
             self.tell_slot_hide(effect, events);

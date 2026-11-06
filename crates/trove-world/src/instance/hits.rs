@@ -41,7 +41,9 @@
 //! Its f16 is applied to the target after the hit (INFERRED: the order inside `FUN_1408bfb90` was
 //! not read), also when the hit took nothing, as a hit's ([`crate::effects::Via::Hit`], no
 //! source). What that leads to comes with the landing ([`Landed`]): its events, the damage over
-//! time's hits, landed after it, and the spawns for `Instance::run_spawns`.
+//! time's hits, landed after it, and the spawns for `Instance::run_spawns`. A landing on a mob or
+//! a player, a killing one too, fills its dealer's fuel by the hit's, after its events
+//! ([`crate::fuel`]).
 //!
 //! A heal ([`Sim::heal`]) raises anything with vitals that lives by its `HealingParameters`, up to
 //! its most (FACT `FUN_140765970`, role 0 only); its callers put its effects on first. The target's
@@ -619,6 +621,12 @@ impl Sim {
             }
         }
         landing.events.extend(self.end_spent_shields(spent));
+        if dealer.entity != NO_CASTER
+            && let Some((kind, amount)) = damage.fuel_gain()
+        {
+            let gained = self.change_fuel(dealer.entity, kind, amount, now);
+            landing.events.extend(gained);
+        }
         Some(landing)
     }
 

@@ -19,10 +19,10 @@ use trove_content::tables::{
     ITEM_EFFECTS_USE, InlineEffect, Intercept, InterceptEntry, ItemEffects, KeyTimes, LAUNCHER_USE,
     Launcher, MELEE_COMPONENT, Melee, MeleeShape, MeleeVolume, Modifier, PULL_COMPONENT,
     PaletteEntry, Periodic, PickupDrop, PlayAnimation, Prefab, Prefabs, Projectile, Pulse,
-    RandomEffect, Requirements, Returner, RigidBody, Ring, SELF_CAST_USE, SLOT_SWAP_COMPONENT,
-    SUMMON_USE, SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter, ShotEvent, ShotTimes,
-    SlotHide, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap, SwingPath, SwingSample,
-    THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
+    RandomEffect, Requirements, Returner, RigidBody, Ring, SELF_CAST_USE, SUMMON_USE,
+    SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter, ShotEvent, ShotTimes, SlotHide,
+    SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap, SwingPath, SwingSample, THROWER_USE,
+    TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -103,6 +103,8 @@ fn shooter(speed: f32, life: f32) -> AbilityUse {
             interruptible: true,
             cast_modifiers: Vec::new(),
             keep_shooting: true,
+            fuel_type: 0,
+            fuel_amount: 0.0,
             pierces_bodies: false,
             pierces_terrain: false,
             cooldown: 0.0,
@@ -2797,7 +2799,7 @@ fn a_damage_only_begin_flies_its_bullets_without_their_effect() {
     chilling.spawner = icicle().spawner;
     chilling.hits = vec![(0xAE, 3, hit(100, CHILL))];
     let mut chill = bare(CHILL, 2.0);
-    chill.components.push(SLOT_SWAP_COMPONENT);
+    chill.components.push(0x7E0);
     let uses = vec![shooter(30.0, 1.0), item_burst(CHILL)];
     let mut rig = Rig::new(uses, vec![chilling, chill, impact(1.0, None)]);
     let alice = rig.join(1);
@@ -3716,6 +3718,7 @@ fn garden(
         field_7: Vec::new(),
         held: false,
         ends_children: false,
+        ends_at_begin: false,
         delay: 0.0,
         icon: String::new(),
     });
@@ -4103,6 +4106,7 @@ fn turret_garden(more: Vec<Prefab>, uses: Vec<AbilityUse>) -> Rig {
         field_7: Vec::new(),
         held: true,
         ends_children: false,
+        ends_at_begin: false,
         delay: 0.0,
         icon: String::new(),
     });
@@ -4472,6 +4476,7 @@ fn empowered_growth_swaps_its_seed_until_its_end_at_20_s_and_a_big_seeds_plant_i
                 field_7: Vec::new(),
                 held: true,
                 ends_children: true,
+                ends_at_begin: false,
                 delay: 0.0,
                 icon: "ui/test/empower.png".into(),
             });
@@ -5856,6 +5861,7 @@ fn a_picked_melee_slows_from_begin_to_end_and_a_key_applies_what_is_worn() {
         picker: PickedBy {
             item: 55,
             path: "abilities/test/picker".into(),
+            fuel: None,
         },
     };
     let told = rig.input(1, 10, begin(1));
@@ -10491,4 +10497,424 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
     let fused = times("gone", Some(last.entity));
     let fuse = killed + 1_000..killed + 1_200;
     assert!(fused.len() == 1 && fuse.contains(&fused[0]), "{fused:?}");
+}
+
+// ----- stealth and a lure (the neon ninja's step NN7) -----
+
+const FLIP: &str = "abilities/test/flip";
+const CLOAK: &str = "abilities/test/cloak";
+const STEALTH: &str = "abilities/test/stealth";
+const DECOY_SPAWNER: &str = "abilities/test/decoy_spawner";
+const DECOY: &str = "abilities/test/decoy";
+
+/// A rig whose self-cast [`FLIP`] puts on a held 0x5C of 2.5 s {f3, f6} holding a `noaggro`
+/// 0x1D2, then a 0x11A spawning [`DECOY`], an immobile minion of health −1 and 1 s that lures,
+/// as the neon ninja's Shadow Flip; the flip is tagged `nointeractiondespawn`, as the install's.
+fn flip_rig() -> Rig {
+    use trove_content::tables::{ItemCatalog, ItemDef, REDIRECT_AGGRO_EFFECT};
+    let mut flip = item_burst(CLOAK);
+    flip.path = prefab_key(FLIP);
+    if let UseKind::SelfCast(cast) = &mut flip.kind {
+        cast.effects.push(prefab_key(DECOY_SPAWNER));
+    }
+    let cloak = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(STEALTH)],
+        held: true,
+        ends_children: true,
+        ends_at_begin: true,
+        ..ApplyEffects::default()
+    });
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 1.0;
+    let decoy = Prefab {
+        path: prefab_key(DECOY),
+        kind: 0x58,
+        components: vec![0x02, 0x0A, 0x0E, 0x2E, 0x56, 0x140, 0x142, 0xDE],
+        health: Some(-1.0),
+        stats: Some(stats),
+        bounds: Some([0.5, 1.5, 0.5]),
+        behaviour: Some(Behaviour {
+            class: "immobile".into(),
+            ..Behaviour::DEFAULT
+        }),
+        at_spawn: Some(AtSpawn {
+            inline: vec![InlineEffect {
+                class: REDIRECT_AGGRO_EFFECT.into(),
+                effects: Vec::new(),
+                prefab: None,
+            }],
+            effects: Vec::new(),
+        }),
+        lifetime: Some(1.0),
+        ..Prefab::default()
+    };
+    let prefabs = vec![
+        effect(CLOAK, 0x5C, 2.5, &[], cloak),
+        Prefab {
+            tags: vec![NO_AGGRO.into()],
+            ..bare(STEALTH, -1.0)
+        },
+        spawner(DECOY_SPAWNER, DECOY, &[]),
+        decoy,
+    ];
+    let tagged = ItemDef {
+        tags: vec!["nointeractiondespawn".into()],
+        ..ItemDef::new(FLIP)
+    };
+    let rig = Rig::with_content(vec![flip], prefabs, |content| {
+        content.with_items(ItemCatalog::from_items(vec![tagged]))
+    });
+    assert!(rig.view().content().abilities.engine_ready(FLIP));
+    rig
+}
+
+/// Neon ninja step NN7. A flip turns the mob chasing its caster 1 block away to the decoy in the
+/// flip's frame, born whole; once the decoy goes at 1 s the mob gives up and takes no one while
+/// the stealth holds, and aggroes again as it ends 2.5 s after the flip. A mob 25 away that chases
+/// her drops her and never turns.
+#[test]
+fn a_flip_turns_a_near_chaser_to_the_decoy_and_stealth_keeps_mobs_off_until_it_ends() {
+    let mut rig = flip_rig();
+    let alice = rig.join(1);
+    rig.join(2);
+    let near = rig.mob_at(testmob(), 1.5, 0.5);
+    let far = rig.mob_at(testmob(), 25.5, 0.5);
+    rig.place(2, 0.5, 200.5);
+    let states = |events: &[Outgoing], of: EntityId| -> Vec<MobState> {
+        let states = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::MobState { mob, state } if *mob == of => Some(*state),
+            _ => None,
+        });
+        states.collect()
+    };
+    let chase = |target| MobState::Chase { target };
+    // Awake, the near mob aggroes on Alice; the far one chases her as one she hit.
+    assert_eq!(states(&rig.tick(280), near), [chase(alice)]);
+    rig.outside(320, |instance, now| {
+        let far = instance.sim.ents.brain.get_mut(&far).unwrap();
+        far.ai.provoke(alice, now);
+    });
+    let begin = AbilityInput::Begin {
+        item: BURST_ITEM,
+        counter: 1,
+        path: FLIP.into(),
+        hit: ShotHit::Full,
+    };
+    let flipped = rig.input(1, 320, begin);
+    let [decoy] = sown(&flipped)[..] else {
+        panic!("one decoy");
+    };
+    assert_eq!(decoy.health, Some(1.0));
+    let decoy = decoy.entity;
+    assert_eq!(states(&flipped, near), [chase(decoy)]);
+    assert!(states(&flipped, far).is_empty());
+    let (mut seen_near, mut seen_far) = (Vec::new(), Vec::new());
+    for ms in (360..=3_400).step_by(40) {
+        let events = rig.tick(ms);
+        seen_near.extend(states(&events, near).into_iter().map(|state| (ms, state)));
+        seen_far.extend(states(&events, far).into_iter().map(|state| (ms, state)));
+    }
+    // The decoy goes at 1 s; the near mob gives up then and stands home, taking no one until the
+    // stealth ends 2.5 s after the flip.
+    let near_states: Vec<MobState> = seen_near.iter().map(|&(_, state)| state).collect();
+    let after = [MobState::GiveUp, MobState::Idle, chase(alice)];
+    assert_eq!(near_states, after);
+    assert!((1_320..=1_400).contains(&seen_near[0].0), "{seen_near:?}");
+    assert!((2_820..=2_880).contains(&seen_near[2].0), "{seen_near:?}");
+    // The far mob drops her at once and never turns to the decoy.
+    assert_eq!(seen_far.first(), Some(&(360, MobState::GiveUp)));
+    assert!(!seen_far.iter().any(|(_, state)| *state == chase(decoy)));
+}
+
+// ----- a teleport (the neon ninja's step NN10) -----
+
+const DASH: &str = "abilities/test/dash";
+const DASH_SPAWN: &str = "abilities/test/dash_spawn";
+const DASH_SNARE: &str = "abilities/test/dash_snare";
+const DASH_GUARD: &str = "abilities/test/dash_guard";
+const DASH_ITEM: u64 = 9_030;
+
+/// Neon ninja step NN10. A dash's client aims 20 blocks ahead, which the other player is told as
+/// it came; at its end the owner pays 45 and the dash hits each mob on its way once at 50 + 4.5 ×
+/// the stat, as far as its target clamped to 15. Its root and its guard hold the two plain mobs
+/// 2 s and not the `noroot` one, and the owner hears of no move. An end with no target pays and
+/// hits nothing.
+#[test]
+fn a_dash_clamped_to_15_hits_each_mob_on_its_way_once_roots_all_but_a_noroot_one_and_pays_45() {
+    use trove_content::tables::{DASH_COMPONENT, DamageModifier, Dash};
+    let mut hit = hit(50, DASH_SPAWN);
+    hit.hit.factor = 4.5;
+    let dash = AbilityUse {
+        path: prefab_key(DASH),
+        components: vec![DASH_COMPONENT],
+        kind: UseKind::Dash(Dash {
+            hit: hit.clone(),
+            slow: 0.5,
+            cost: 45,
+            cooldown: 0.0,
+        }),
+        hits: vec![(DASH_COMPONENT, 1, hit)],
+        ..AbilityUse::default()
+    };
+    let root = |stat| Modifier {
+        stat,
+        ..crate::mobs::sheet::slow(0.0, "stasisblade", Modifier::DEFAULT_FLAGS)
+    };
+    let snare = EffectDetail::Stats(StatEffect {
+        modifiers: vec![root(8), root(9)],
+        holder_is_source: false,
+    });
+    let guard = EffectDetail::DamageModifier(DamageModifier {
+        damage: 1.0,
+        push: 0.0,
+        push_floor: 0.0,
+        capacity: -1.0,
+        energy: 1.0,
+        shows: false,
+        types: Vec::new(),
+    });
+    let list = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(DASH_SNARE), prefab_key(DASH_GUARD)],
+        ..ApplyEffects::default()
+    });
+    let prefabs = vec![
+        effect(DASH_SPAWN, 0x5C, 0.0, &[], list),
+        effect(DASH_SNARE, 0x110, 2.0, &["noroot"], snare),
+        effect(DASH_GUARD, 0x20A, 2.0, &["noroot"], guard),
+    ];
+    let mut rig = Rig::new(vec![dash], prefabs);
+    assert!(rig.view().content().abilities.engine_ready(DASH));
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[PHYSICAL_DAMAGE] = 100.0;
+        seed.base_stats[MAX_ENERGY] = 100.0;
+        seed
+    });
+    rig.join(2);
+    let tagged = Prefab {
+        tags: vec!["noroot".into()],
+        ..Prefab::default()
+    };
+    let noroot = MobSeed {
+        prefab: Some(Arc::new(tagged)),
+        ..testmob()
+    };
+    let [first, second] = [3.5, 6.5].map(|x| rig.mob_at(testmob(), x, 0.5));
+    let immune = rig.mob_at(noroot, 9.5, 0.5);
+    rig.mob_at(testmob(), 17.5, 0.5);
+    let begin = |counter| AbilityInput::Begin {
+        item: DASH_ITEM,
+        counter,
+        path: DASH.into(),
+        hit: ShotHit::Full,
+    };
+    let end = |counter| AbilityInput::End {
+        counter,
+        path: DASH.into(),
+    };
+    rig.input(1, 10, begin(1));
+    let (target, position) = ([20.5, 32.5, 0.5], [0.5, 32.0, 0.5]);
+    let aim = AbilityInput::PositionTarget {
+        counter: 1,
+        target,
+        position,
+    };
+    let aimed = rig.input(1, 20, aim);
+    let relayed = WorldEvent::DashAimed {
+        player: alice,
+        item: DASH_ITEM,
+        target,
+        position,
+    };
+    assert_eq!((to(&aimed, 1), to(&aimed, 2)), (vec![], vec![&relayed]));
+    // Each hit, then what its effect puts on; nothing past 15, and no move told.
+    let ended = rig.input(1, 30, end(1));
+    let told: Vec<(EntityId, String)> = (to(&ended, 1).into_iter())
+        .filter_map(|event| match event {
+            WorldEvent::MobHit { mob, amount, .. } => Some((*mob, amount.to_string())),
+            WorldEvent::EffectAdded { holder, prefab, .. } => Some((*holder, prefab.clone())),
+            _ => None,
+        })
+        .collect();
+    let (hurt, snare, guard) = (
+        "500".to_owned(),
+        prefab_key(DASH_SNARE),
+        prefab_key(DASH_GUARD),
+    );
+    let held = |mob| {
+        [
+            (mob, hurt.clone()),
+            (mob, snare.clone()),
+            (mob, guard.clone()),
+        ]
+    };
+    let wanted = [held(first), held(second)].concat();
+    assert_eq!(told, [wanted, vec![(immune, hurt.clone())]].concat());
+    let paid = WorldEvent::EnergySet {
+        player: alice,
+        energy: 55,
+    };
+    assert!(to(&ended, 1).contains(&&paid));
+    let moved = |event: &&WorldEvent| matches!(event, WorldEvent::PlayerMoved { .. });
+    assert!(!to(&ended, 1).iter().any(moved));
+    // The root and the guard go 2 s on.
+    let removed = |events: &[Outgoing]| {
+        let gone = |event: &&WorldEvent| matches!(event, WorldEvent::EffectRemoved { .. });
+        to(events, 1).into_iter().filter(gone).count()
+    };
+    assert_eq!(
+        (removed(&rig.tick(1_960)), removed(&rig.tick(2_080))),
+        (0, 4)
+    );
+    // With no target, its end pays nothing and hits nothing.
+    rig.input(1, 2_100, begin(2));
+    let bare_end = rig.input(1, 2_110, end(2));
+    let acted = |event: &&WorldEvent| {
+        matches!(
+            event,
+            WorldEvent::EnergySet { .. } | WorldEvent::MobHit { .. }
+        )
+    };
+    assert!(!to(&bare_end, 1).iter().any(acted));
+}
+
+// ----- a renew and a swept sphere (the neon ninja's step NN11) -----
+
+const ROOTER: &str = "abilities/test/rooter";
+const ROOT_BULLET: &str = "abilities/test/root_bullet";
+const SWORD: &str = "abilities/test/sword";
+const SWORD_BULLET: &str = "abilities/test/sword_bullet";
+const RENEW: &str = "abilities/test/renew";
+const BIG: &str = "abilities/test/big";
+const BIG_BULLET: &str = "abilities/test/big_bullet";
+
+/// Neon ninja step NN11. A bullet roots mob A 2 s with Stasis Blade's snare and a second effect,
+/// the guard; a piercing sword through A and B 1.5 s on, whose hit's effect is a 0x1C8 of the
+/// snare, restarts A's snare to a full 2 s, the guard going at its own 2 s, and puts nothing on B,
+/// which holds none (the 0x1C8 told and gone, as a 0x20C). It passes C, 2 beside its way, which a
+/// bullet of 0xAE f22 sweeping f23's sphere of 2 meets.
+#[test]
+fn a_swords_renew_restarts_a_held_root_alone_and_a_swept_sphere_meets_a_mob_beside_its_way() {
+    use trove_content::tables::Renew;
+    let gun = |path: &str, bullet: &str, pierces| {
+        let mut gun = shooter(100.0, 1.0);
+        gun.path = prefab_key(path);
+        if let UseKind::Shooter(shooter) = &mut gun.kind {
+            (shooter.bullets, shooter.pierces_bodies) = (vec![prefab_key(bullet)], pierces);
+        }
+        gun
+    };
+    let mut big = projectile(BIG_BULLET, 0x40F, None, hit(100, ""), 0.0);
+    big.projectile.as_mut().unwrap().body = Some(MeleeShape::Sphere { radius: 2.0 });
+    let root = |stat| Modifier {
+        stat,
+        ..crate::mobs::sheet::slow(0.0, "stasisblade", Modifier::DEFAULT_FLAGS)
+    };
+    let snare = EffectDetail::Stats(StatEffect {
+        modifiers: vec![root(8), root(9)],
+        holder_is_source: false,
+    });
+    let list = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(DASH_SNARE), prefab_key(DASH_GUARD)],
+        ..ApplyEffects::default()
+    });
+    let renew = EffectDetail::Renew(Renew {
+        effects: vec![prefab_key(DASH_SNARE)],
+        by_source: false,
+    });
+    let prefabs = vec![
+        effect(DASH_SPAWN, 0x5C, 0.0, &[], list),
+        effect(DASH_SNARE, 0x110, 2.0, &[], snare),
+        bare(DASH_GUARD, 2.0),
+        projectile(ROOT_BULLET, 0x40F, None, hit(100, DASH_SPAWN), 0.0),
+        projectile(SWORD_BULLET, 0x40F, None, hit(100, RENEW), 0.0),
+        effect(RENEW, 0x1C8, -1.0, &[], renew),
+        big,
+    ];
+    let guns = vec![
+        gun(ROOTER, ROOT_BULLET, false),
+        gun(SWORD, SWORD_BULLET, true),
+        gun(BIG, BIG_BULLET, true),
+    ];
+    let mut rig = Rig::new(guns, prefabs);
+    assert!(rig.view().content().abilities.engine_ready(SWORD));
+    let alice = rig.join(1);
+    rig.join(2);
+    // Out of the mobs' sight, on Alice's line along x, C beside it.
+    let [a, b] = [40.5, 43.5].map(|x| rig.mob_at(testmob(), x, 0.5));
+    let c = rig.mob_at(testmob(), 46.5, 2.5);
+    rig.place(2, 0.5, 200.5);
+    let way = ([0.5, 33.2, 0.5], [1.0, 0.0, 0.0]);
+    let mut told: Vec<(u64, WorldEvent)> = Vec::new();
+    for ms in (40..=4_200).step_by(40) {
+        let fired = [(40, ROOTER), (1_560, SWORD), (2_520, BIG)];
+        let mut events = match fired.iter().find(|(at, _)| *at == ms) {
+            Some((_, gun)) => rig.outside(ms, |instance, now| {
+                instance.fire(shot(alice, gun, 1, way, now), now)
+            }),
+            None => Vec::new(),
+        };
+        events.extend(rig.tick(ms));
+        told.extend(to(&events, 1).into_iter().map(|event| (ms, event.clone())));
+    }
+    // A's root and guard, its renew and B's; nothing on C.
+    let added: Vec<(EntityId, &str, EntityId, Instant)> = (told.iter())
+        .filter_map(|(_, event)| match event {
+            WorldEvent::EffectAdded {
+                holder,
+                effect,
+                prefab,
+                start,
+                ..
+            } => Some((*holder, prefab.as_str(), *effect, *start)),
+            _ => None,
+        })
+        .collect();
+    let names: Vec<(EntityId, &str)> = added.iter().map(|&(holder, p, ..)| (holder, p)).collect();
+    let [rooting, guarding, renewing] = [DASH_SNARE, DASH_GUARD, RENEW].map(prefab_key);
+    let wanted = [
+        (a, &rooting),
+        (a, &guarding),
+        (a, &renewing),
+        (b, &renewing),
+    ];
+    assert_eq!(names, wanted.map(|(holder, p)| (holder, p.as_str())));
+    let ((snare, rooted), guard) = ((added[0].2, added[0].3), added[1].2);
+    // The snare alone restarts, 1.5 s on.
+    let refreshed: Vec<(EntityId, EntityId, Instant)> = (told.iter())
+        .filter_map(|(_, event)| match event {
+            WorldEvent::EffectRefreshed {
+                holder,
+                effect,
+                start,
+                ..
+            } => Some((*holder, *effect, *start)),
+            _ => None,
+        })
+        .collect();
+    let [(holder, effect, renewed)] = refreshed[..] else {
+        panic!("one refresh: {refreshed:?}");
+    };
+    assert_eq!((holder, effect), (a, snare));
+    let secs = |from: Instant, to: Instant| to.saturating_duration_since(from).as_secs_f32();
+    assert!((1.4..1.6).contains(&secs(rooted, renewed)));
+    // The guard goes 2 s after the root, the snare 2 s after its renew.
+    let removed = |effect: EntityId| {
+        let gone = told.iter().find(|(_, event)| {
+            matches!(event, WorldEvent::EffectRemoved { effect: gone, .. } if *gone == effect)
+        });
+        rig.at(gone.expect("removed").0)
+    };
+    assert!((2.0..2.08).contains(&secs(rooted, removed(guard))));
+    assert!((2.0..2.08).contains(&secs(renewed, removed(snare))));
+    // The sword, a point, hits A and B; the sphere meets C too.
+    let hit = |from: u64, until: u64| -> Vec<EntityId> {
+        let during = told.iter().filter(|(ms, _)| (from..until).contains(ms));
+        let hits = during.filter_map(|(_, event)| match event {
+            WorldEvent::MobHit { mob, .. } => Some(*mob),
+            _ => None,
+        });
+        hits.collect()
+    };
+    assert_eq!(hit(1_560, 2_520), [a, b]);
+    assert!(hit(2_520, 4_240).contains(&c));
 }

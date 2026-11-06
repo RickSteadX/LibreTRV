@@ -17,12 +17,13 @@
 //! The gem stats are [`crate::stats::Source::Gems`]: each socketed gem's 0x82 field 1 and one power
 //! rank modifier of the sum of their gem power ranks ([`gem_power_rank`]); their augments' ability
 //! swaps are [`crate::Registry::swaps`], and a class gem's augments go on as a worn item's
-//! effects ([`crate::Registry::class_gems`]).
+//! effects ([`crate::Registry::class_gems`]). The slot swaps a player holds are
+//! [`crate::Registry::slot_swaps`].
 
 use trove_content::tables::{EffectDetail, Gem, GemSlot, GemTier, Modifier, PowerRankTable, Swap};
 
 use crate::WorldContent;
-use crate::events::{Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::inventory::{
     ContainerKind, GEM_SLOTS, Inventory, InventoryRefusal, InventoryUpdate, Item, ItemData,
     gem_slot,
@@ -30,6 +31,21 @@ use crate::inventory::{
 use crate::moves::inventory_events;
 use crate::registry::Registry;
 use crate::stats::Restat;
+
+/// A slot swap a player holds ([`Registry::slot_swaps`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldSwap {
+    /// The effect.
+    pub effect: EntityId,
+    /// Its f9: the slot type of the picker it swaps.
+    pub picker: i64,
+    /// Its f8: the slot type that picker plays while it swaps.
+    pub plays: i64,
+    /// Its f2: a begin of what it plays gives the picker back.
+    pub ends_at_begin: bool,
+    /// Whether a begin of what it plays gave the picker back (its f2), so it swaps no more.
+    pub given_back: bool,
+}
 
 /// Why a gem was not socketed or removed. The client's own codes, which its window shows
 /// (FACT, `FUN_140691180`, `FUN_140312120`), come first.
@@ -351,6 +367,31 @@ impl Registry {
             }
         }
         swaps
+    }
+
+    /// The slot swaps (0x12E, [`trove_content::tables::SlotSwap`]) `session`'s player holds, in id
+    /// order, so the newest last (the neon ninja's step NN4); none for a player in no world.
+    #[must_use]
+    pub fn slot_swaps(&self, session: SessionId) -> Vec<HeldSwap> {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let Some(player) = instance.player_state(session) else {
+            return Vec::new();
+        };
+        let content = self.content();
+        let held = instance.effects().on(player.entity);
+        held.filter_map(|held| {
+            let swap = content.prefabs.get(&held.prefab)?.slot_swap()?;
+            Some(HeldSwap {
+                effect: held.id,
+                picker: swap.picker,
+                plays: swap.plays,
+                ends_at_begin: swap.ends_at_begin,
+                given_back: held.state.given_back,
+            })
+        })
+        .collect()
     }
 
     /// The class gems socketed in `session`'s player's active class's slots, those bound to it

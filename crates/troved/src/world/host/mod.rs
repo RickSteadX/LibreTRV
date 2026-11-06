@@ -131,7 +131,7 @@ use std::time::Instant;
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::{BlockConverter, EffectMappings, ItemDef, UseKind, prefab_key};
+use trove_content::tables::{BlockConverter, EffectMappings, ItemDef, Picker, UseKind, prefab_key};
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, Wallet, World, WorldId, WorldKind,
 };
@@ -144,6 +144,7 @@ use trove_world::dungeons::Kits;
 use trove_world::inventory::{ContainerKind, resolve_global};
 use trove_world::locks::{EARNED, Souls};
 use trove_world::loot::LootDrop;
+use trove_world::sockets::HeldSwap;
 use trove_world::tower::{Clears, Difficulty, Times, Tower, TowerData};
 use trove_world::wear::BlockTool;
 use trove_world::worlds::{TierWorld, ZoneLevel};
@@ -568,8 +569,14 @@ struct Member {
     /// The swaps its bar was last built with ([`WorldHost::swap_ins`]), against which an
     /// effect's swap is told ([`WorldHost::follow_swaps`]).
     swaps: BTreeMap<String, Equippable>,
-    /// What its pickers play ([`WorldHost::picks_now`]).
+    /// What its pickers play ([`WorldHost::picks_now`]), with no slot swap laid over.
     picks: BTreeMap<String, Pick>,
+    /// The slot swaps its player held when its bar was last told
+    /// ([`WorldHost::follow_slot_swaps`]).
+    slot_swaps: Vec<HeldSwap>,
+    /// What its fuel pickers were last told to play, by key, none when absent
+    /// ([`WorldHost::follow_fuel_picks`]).
+    fuel_picks: BTreeMap<String, String>,
     /// The use its last picker's begin started ([`WorldHost::picked_begin`]).
     picked: Option<PickedUse>,
     /// The name the others see instead of the display name ([`Join::shown_name`]).
@@ -746,8 +753,9 @@ struct PickedUse {
     item: u64,
     /// That item's slot type, which `VerifySlot` should name.
     slot: i64,
-    /// The slot type of the weapon that chose it (the 0x224's f1).
-    weapon_slot: i64,
+    /// The slot type of the weapon that chose it (the 0x224's f1); `None` for a bare picker's,
+    /// which no 0x224 follows.
+    weapon_slot: Option<i64>,
     /// Whether the game connection swings it ([`WorldHost::picked_swings`]), so the host tells
     /// the others of it, and the use lasts until its end.
     melee: bool,
@@ -856,6 +864,7 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         | WorldEvent::CooldownChanged { player, .. }
         | WorldEvent::CooldownCompleted { player, .. }
         | WorldEvent::EffectStatsChanged { player, .. } => Some(player.0),
+        WorldEvent::FuelChanged { entity, .. } => Some(entity.0),
         WorldEvent::BulletFired { owner, .. } => Some(owner.0),
         WorldEvent::EffectAdded { holder, .. }
         | WorldEvent::EffectRefreshed { holder, .. }
@@ -1317,6 +1326,8 @@ impl WorldHost {
                 level_up_ids: None,
                 swaps,
                 picks,
+                slot_swaps: Vec::new(),
+                fuel_picks: BTreeMap::new(),
                 picked: None,
                 shown_name: join.shown_name,
                 swing: None,
@@ -1501,12 +1512,8 @@ impl WorldHost {
                 .with_patron(self.patron_level(session))
                 .with_flash(self.flash)
                 .with_swaps(self.swap_ins(session))
-                .with_picks(
-                    self.members
-                        .get(&session)
-                        .map(|member| member.picks.clone())
-                        .unwrap_or_default(),
-                )
+                .with_tiers(self.engine_class(session))
+                .with_picks(self.shown_picks(session))
                 .with_cornerstones(self.held_cornerstones(store, view.account))
                 .with_launcher(
                     self.members
@@ -1914,6 +1921,7 @@ impl WorldHost {
             self.player_profile(store, session),
             self.members.get(&session).map(|member| member.entity),
         ) {
+            let kept = self.laid(session, kept, &self.held_swaps(session));
             let before = after.clone().with_picks(kept);
             self.send_changes(session, &before, &self.own_ids(entity), &after);
         }
@@ -1988,10 +1996,12 @@ impl WorldHost {
         }
     }
 
-    /// After the engine added or ended an effect on `session`'s player: when that changed its
-    /// swaps ([`Member::swaps`]; a held 0x282, Empowered Growth's, chloromancer step C9), its bar
-    /// changes as a gem's change does ([`WorldHost::follow_gems`]).
+    /// After the engine added or ended an effect on `session`'s player: its slot swaps follow
+    /// ([`WorldHost::follow_slot_swaps`]); when that changed its swaps ([`Member::swaps`]; a held
+    /// 0x282, Empowered Growth's, chloromancer step C9), its bar changes as a gem's change does
+    /// ([`WorldHost::follow_gems`]).
     fn follow_swaps(&mut self, store: &mut Store, session: SessionId) {
+        self.follow_slot_swaps(store, session);
         let Some(member) = self.members.get(&session) else {
             return;
         };
@@ -2030,6 +2040,135 @@ impl WorldHost {
         let effects = self.registry.wear(session, worn, tags, now);
         self.route(effects, None);
         self.follow_swaps(store, session);
+    }
+
+    /// After the engine added or ended an effect on `session`'s player, or a begin gave a picker
+    /// back: when that changed the slot swaps it holds ([`Member::slot_swaps`]), its pickers play
+    /// anew, the owner told by the bar's patch, the others by its touch. The picked use of what a
+    /// new swap's picker played before it then ends (FACT `FUN_1407a1880`, its start's end of the
+    /// f10 item's use), and so does that of what a swap that went played (FACT `FUN_1407a0e10`:
+    /// the picker back, then that interaction ended), both by troved's cancel (the ninja design's
+    /// K6), which tells nothing of a use a begin already interrupted, such as the cast that
+    /// applied the swap. A swap with f2 cancels nothing at its end: a begin of what it plays gave
+    /// the picker back, and the exe ends it only after that item's cancel.
+    fn follow_slot_swaps(&mut self, store: &mut Store, session: SessionId) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (entity, kept) = (member.entity, member.slot_swaps.clone());
+        let picks = member.picks.clone();
+        let held = self.held_swaps(session);
+        if held == kept {
+            return;
+        }
+        let gone = |was: &&HeldSwap| {
+            !was.ends_at_begin && !held.iter().any(|now| now.effect == was.effect)
+        };
+        let new = held.iter().filter(|now| {
+            self.lays(session, now) && !kept.iter().any(|was| was.effect == now.effect)
+        });
+        let took_over = new.filter_map(|swap| self.unswapped(session, swap.picker));
+        let cancels: Vec<i64> = kept
+            .iter()
+            .filter(gone)
+            .map(|was| was.plays)
+            .chain(took_over)
+            .collect();
+        if let Some(after) = self.player_profile(store, session) {
+            let before = after.clone().with_picks(self.laid(session, picks, &kept));
+            self.send_changes(session, &before, &self.own_ids(entity), &after);
+        }
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        member.slot_swaps = held;
+        // As `WorldHost::cancel_picked` does, inside the pass under way.
+        if let Some(use_) = member.picked.take_if(|use_| cancels.contains(&use_.slot)) {
+            if use_.melee {
+                member.inbox.stop_swings(use_.counter);
+            }
+            let cancel = AbilityInput::Cancel {
+                counter: use_.counter,
+            };
+            let events = self.registry.ability_input(session, cancel, Instant::now());
+            self.route(events, None);
+        }
+    }
+
+    /// The slot swaps `session`'s player holds ([`Registry::slot_swaps`]), for a class in
+    /// [`WorldHost::engine_classes`] alone.
+    fn held_swaps(&self, session: SessionId) -> Vec<HeldSwap> {
+        if !self.engine_class(session) {
+            return Vec::new();
+        }
+        self.registry.slot_swaps(session)
+    }
+
+    /// What `session`'s player's pickers show: its picks with its held slot swaps laid over them
+    /// ([`WorldHost::laid`]).
+    fn shown_picks(&self, session: SessionId) -> BTreeMap<String, Pick> {
+        let member = self.members.get(&session);
+        let picks = member
+            .map(|member| member.picks.clone())
+            .unwrap_or_default();
+        self.laid(session, picks, &self.held_swaps(session))
+    }
+
+    /// `picks` with the slot swaps `held` laid over them (the ninja design's D7): the picker of
+    /// each swap's slot type plays what the newest swap names, unless a begin gave it back, while
+    /// `session`'s player's bar holds an item of that slot type (FACT `FUN_1407a1300` needs it).
+    fn laid(
+        &self,
+        session: SessionId,
+        mut picks: BTreeMap<String, Pick>,
+        held: &[HeldSwap],
+    ) -> BTreeMap<String, Pick> {
+        let abilities = &self.registry.content().abilities;
+        let slot_of = |path: &str| abilities.get(path).and_then(|ability| ability.slot_type);
+        for swap in held.iter().filter(|swap| self.lays(session, swap)) {
+            for (path, pick) in &mut picks {
+                if slot_of(path) == Some(swap.picker) {
+                    pick.slot = swap.plays;
+                }
+            }
+        }
+        picks
+    }
+
+    /// Whether the slot swap `swap` lays its slot over `session`'s player's picker
+    /// ([`WorldHost::laid`]): no begin gave it back, and the bar holds an item of the slot type it
+    /// plays.
+    fn lays(&self, session: SessionId, swap: &HeldSwap) -> bool {
+        let abilities = &self.registry.content().abilities;
+        let plays = |path: &String| {
+            abilities.get(path).and_then(|ability| ability.slot_type) == Some(swap.plays)
+        };
+        let bar = self.usable_bar(session).unwrap_or_default();
+        !swap.given_back && bar.iter().any(|(path, _)| plays(path))
+    }
+
+    /// What the picker a slot swap `prefab` on `holder` takes over played before it, the swap's
+    /// s1.f10 ([`WorldHost::unswapped`]).
+    fn swapped_from(&self, holder: EntityId, prefab: &str) -> Option<i64> {
+        let swap = self.registry.content().prefabs.get(prefab)?.slot_swap()?;
+        self.unswapped(self.session_of_entity(holder)?, swap.picker)
+    }
+
+    /// What `session`'s player's picker of slot type `picker` plays with no slot swap laid over
+    /// (D7), which a swap saves as its f10 (FACT `FUN_1407a1300` saves the picker's f0); `None`
+    /// for no such picker, or for a class not in [`WorldHost::engine_classes`], whose pickers no
+    /// swap moves.
+    fn unswapped(&self, session: SessionId, picker: i64) -> Option<i64> {
+        if !self.engine_class(session) {
+            return None;
+        }
+        let content = self.registry.content();
+        let picks = &self.members.get(&session)?.picks;
+        let bar = self.usable_bar(session)?;
+        bar.iter().find_map(|(path, _)| {
+            let picks_it = content.abilities.get(path)?.slot_type == Some(picker);
+            picks.get(path).filter(|_| picks_it).map(|pick| pick.slot)
+        })
     }
 
     /// Keeps `swaps` as those `session`'s player's bar was built with ([`Member::swaps`]).
@@ -2402,10 +2541,10 @@ impl WorldHost {
         let view = self.registry.instance(world)?.player(session)?;
         let class = self.classes.wire(view.class)?;
         let level = self.level(session);
-        let swaps = self.swap_ins(session);
+        let (swaps, tiers) = (self.swap_ins(session), self.engine_class(session));
         Some(
             self.entry
-                .usable_bar_at(class, level, &swaps, &self.own_ids(view.entity)),
+                .usable_bar_at(class, level, &swaps, tiers, &self.own_ids(view.entity)),
         )
     }
 
@@ -2422,32 +2561,42 @@ impl WorldHost {
     /// What `session`'s player's pickers play with `kept` their last, as the worn 0x224s write it
     /// on the authority (FACT `FUN_1406cc050`), for a class the engine runs alone: each picker of
     /// its active class plays the variant its bound weapon lists; with no weapon or no match it
-    /// plays what it played, at first its prefab's. Another class's stay for its return.
+    /// plays what it played, at first its prefab's, as a bare picker of the class's list does
+    /// (neon ninja step NN3). Another class's stay for its return.
     fn picks_now(
         &self,
         session: SessionId,
         kept: BTreeMap<String, Pick>,
     ) -> BTreeMap<String, Pick> {
         let mut picks = kept;
-        let active = self
+        let content = self.registry.content();
+        let class = self
             .registry
             .world_of(session)
             .and_then(|world| self.registry.instance(world)?.player(session))
-            .and_then(|view| self.classes.wire(view.class));
-        let (Some(active), true) = (active, self.engine_class(session)) else {
+            .map(|view| view.class);
+        let active = class.and_then(|class| self.classes.wire(class));
+        let stem = class.and_then(|class| content.classes.get(class));
+        let (Some(active), Some(stem), true) = (active, stem, self.engine_class(session)) else {
             return picks;
         };
-        let pickers = self.registry.content().abilities.pickers();
-        for (path, picker) in pickers.filter(|(_, picker)| picker.rule.class == active) {
+        let listed: BTreeSet<&str> = content.abilities.class_abilities(&stem.key).collect();
+        for (path, picker) in content.abilities.pickers() {
+            let rule = match &picker.rule {
+                Some(rule) if rule.class == active => Some(rule),
+                None if listed.contains(path) => None,
+                _ => continue,
+            };
             let default = picker.default;
             let pick = picks.entry(path.to_owned()).or_insert(Pick {
                 slot: default,
                 default,
             });
-            let bound = self
-                .registry
-                .bound_item_type(session, picker.rule.weapon_slot);
-            if let Some(variant) = bound.and_then(|item_type| picker.rule.variant(item_type)) {
+            let Some(rule) = rule else {
+                continue;
+            };
+            let bound = self.registry.bound_item_type(session, rule.weapon_slot);
+            if let Some(variant) = bound.and_then(|item_type| rule.variant(item_type)) {
                 pick.slot = variant;
             }
         }
@@ -2466,7 +2615,7 @@ impl WorldHost {
 
     /// The weapon that chose `session`'s player's picked use: its slot and the entity there.
     fn picked_weapon(&self, session: SessionId) -> Option<(i64, EntityId)> {
-        let slot = self.members.get(&session)?.picked?.weapon_slot;
+        let slot = self.members.get(&session)?.picked?.weapon_slot?;
         Some((slot, self.registry.bound_item_id(session, slot)?))
     }
 
@@ -2486,24 +2635,47 @@ impl WorldHost {
     }
 
     /// The item on `session`'s player's bar that the picker `path` plays, by its slot type, so
-    /// that a swap fits: its path, id and slot type.
+    /// that a swap fits, or, a fuel picker there or begun itself, its tier
+    /// ([`WorldHost::fuel_reached`]): its path, id and the slot type played.
     pub(crate) fn picked_item(&self, session: SessionId, path: &str) -> Option<(String, u64, i64)> {
-        let slot = self
-            .members
-            .get(&session)?
-            .picks
-            .get(&prefab_key(path))?
-            .slot;
-        let content = self.registry.content();
-        let mut bar = self.usable_bar(session)?.into_iter();
-        let plays = |held: &(String, u64)| {
-            content
-                .abilities
-                .get(&held.0)
-                .and_then(|use_| use_.slot_type)
-                == Some(slot)
+        let abilities = &self.registry.content().abilities;
+        let slot_of = |path: &str| abilities.get(path).and_then(|use_| use_.slot_type);
+        let picks = self.shown_picks(session);
+        let shown = picks.get(&prefab_key(path)).map(|pick| pick.slot);
+        let slot = shown.or_else(|| slot_of(path).filter(|_| self.fuel_pick(path).is_some()))?;
+        let bar = self.usable_bar(session)?;
+        let (held, id) = bar.iter().find(|(held, _)| slot_of(held) == Some(slot))?;
+        if self.fuel_pick(held).is_none() {
+            return Some((held.clone(), *id, slot));
+        }
+        let tier = self.fuel_reached(session, held).pop()?;
+        let (_, id) = bar.into_iter().find(|(item, _)| *item == tier)?;
+        Some((tier, id, slot))
+    }
+
+    /// The fuel picker at `path`, when it is one.
+    fn fuel_pick(&self, path: &str) -> Option<&trove_content::tables::FuelPick> {
+        self.registry.content().abilities.get(path)?.fuel_pick()
+    }
+
+    /// The tiers of the fuel picker `path` that `session`'s player's stored pool reaches, the last
+    /// its pick ([`trove_content::tables::FuelPick::reached`]).
+    fn fuel_reached(&self, session: SessionId, path: &str) -> Vec<String> {
+        let Some(pick) = self.fuel_pick(path) else {
+            return Vec::new();
         };
-        bar.find(plays).map(|(held, id)| (held, id, slot))
+        let pools = self.registry.fuel(session);
+        let pool = pools.iter().find(|(kind, _)| *kind == pick.kind);
+        let amount = pool.map_or(0.0, |(_, pool)| pool.amount);
+        pick.reached(amount).map(str::to_owned).collect()
+    }
+
+    /// The fuel picker of slot type `slot` on `session`'s player's bar.
+    fn fuel_picker_at(&self, session: SessionId, slot: i64) -> Option<String> {
+        let abilities = &self.registry.content().abilities;
+        let at = |held: &String| abilities.get(held).and_then(|use_| use_.slot_type) == Some(slot);
+        let bar = self.usable_bar(session)?.into_iter().map(|(held, _)| held);
+        bar.filter(at).find(|held| self.fuel_pick(held).is_some())
     }
 
     /// Whether the begin of `item`, the picker `path`, plays an item the game connection swings:
@@ -2535,7 +2707,7 @@ impl WorldHost {
     /// connection ([`WorldHost::picked_swings`]). `None`, which
     /// cancels it, when the picker is not on the bar, it plays an item the engine cannot run, or a
     /// shooter with no weapon (FACT `FUN_14078d4f0`, for a picked one alone: the client refuses
-    /// first; a bomb or a swing runs on the last pick, INFERRED).
+    /// first; a bomb or a swing runs on the last pick, INFERRED), a bare picker's in 0x84 slot 0.
     fn picked_begin(
         &mut self,
         session: SessionId,
@@ -2547,13 +2719,12 @@ impl WorldHost {
             return None;
         }
         let content = Arc::clone(self.registry.content());
-        let weapon_slot = content.abilities.picker(path)?.rule.weapon_slot;
+        let picker = content.abilities.picker(path);
         let (picked, id, slot) = self.picked_item(session, path)?;
         let ability = content.abilities.get(&picked)?;
-        let armed = self
-            .registry
-            .bound_item_type(session, weapon_slot)
-            .is_some();
+        let weapon = picker.map_or(Picker::BARE_WEAPON_SLOT, Picker::weapon_slot);
+        let armed = self.registry.bound_item_type(session, weapon).is_some();
+        let fuel = self.fuel_picker_at(session, slot);
         let melee = matches!(ability.kind, UseKind::Melee(_));
         if !content.abilities.engine_ready(&picked)
             || !(melee || engine_begins(ability))
@@ -2566,7 +2737,7 @@ impl WorldHost {
             counter,
             item: id,
             slot,
-            weapon_slot,
+            weapon_slot: picker.and_then(|picker| Some(picker.rule.as_ref()?.weapon_slot)),
             melee,
         });
         Some(AbilityInput::Picked {
@@ -2577,6 +2748,7 @@ impl WorldHost {
             picker: PickedBy {
                 item,
                 path: prefab_key(path),
+                fuel,
             },
         })
     }
@@ -2911,6 +3083,15 @@ impl WorldHost {
         let before = self.player_profile(store, session);
         let before_ids = self.own_ids(entity);
         let events = self.registry.switch_class(store, session, class)?;
+        // Its fuel resets go before its update, as in the official switch frame, where both share
+        // one frame (OBSERVED; the ninja design's D5); the separate frame is ours.
+        let (fuel, events) = events
+            .into_iter()
+            .partition(|out| matches!(out.event, WorldEvent::FuelChanged { .. }));
+        self.end_pass();
+        self.pass = Some(BTreeMap::new());
+        self.route(fuel, None);
+        self.end_pass();
         let changed = had != Some(class);
         let mut own = Vec::new();
         self.repick(session);
@@ -2926,6 +3107,11 @@ impl WorldHost {
         }
         let after = self.player_profile(store, session);
         let swaps = after.as_ref().map(|after| after.swaps.clone());
+        // The switch's update tells its pickers whole; the swaps it ended cancel nothing more.
+        let held = self.held_swaps(session);
+        if let Some(member) = self.members.get_mut(&session) {
+            member.slot_swaps = held;
+        }
         let mut others = Vec::new();
         match (changed, before, after) {
             (true, Some(before), Some(after)) => {
@@ -3093,7 +3279,9 @@ impl WorldHost {
                     counter,
                     ref path,
                     ..
-                } if self.registry.content().abilities.picker(path).is_some() => {
+                } if self.registry.content().abilities.picker(path).is_some()
+                    || self.fuel_pick(path).is_some() =>
+                {
                     let Some(picked) = self.picked_begin(session, item, counter, path) else {
                         trace!(session = %session, "a picker's begin with nothing to play; cancelled");
                         let cancel = protocol::cancel_interaction(entity.0, counter);
@@ -3105,6 +3293,16 @@ impl WorldHost {
                 AbilityInput::End { counter, .. } => {
                     self.end_picked_swings(session, counter);
                     input
+                }
+                AbilityInput::Retier { counter, item, .. } => {
+                    let Some(path) = self.retiered(session, counter, item) else {
+                        continue;
+                    };
+                    AbilityInput::Retier {
+                        counter,
+                        item,
+                        path,
+                    }
                 }
                 input => input,
             };
@@ -3143,6 +3341,22 @@ impl WorldHost {
             let events = self.registry.ability_input(session, input, at);
             self.route_engine(store, events, at);
         }
+    }
+
+    /// The tier the item RPC of `session`'s player's picked use `counter` names, `item`, when the
+    /// client plays another than troved picked: a tier of the same fuel picker whose threshold its
+    /// stored pool reaches, which the use then plays from its first shot, its begin queued or not
+    /// (the ninja design's D13; "troved never refuses what the client allows on its own"); `None`
+    /// for any other, which keeps troved's pick. It comes with the use's counter alone
+    /// (`crate::world::actions`).
+    fn retiered(&self, session: SessionId, counter: i64, item: u64) -> Option<String> {
+        let picked = self.members.get(&session)?.picked;
+        let picked = picked.filter(|use_| use_.counter == counter && use_.item != item)?;
+        let fuel = self.fuel_picker_at(session, picked.slot)?;
+        let bar = self.usable_bar(session)?;
+        let (named, _) = bar.into_iter().find(|(_, id)| *id == item)?;
+        let reached = self.fuel_reached(session, &fuel);
+        reached.contains(&named).then_some(named)
     }
 
     /// The end of `session`'s player's interaction `counter`: of the swings of a picked use, the
@@ -3277,8 +3491,12 @@ impl WorldHost {
                 self.stop_cancelled_swings(outgoing.to, player, counter);
             }
         }
-        // The players told of a change of their own effects, whose swaps may have changed
-        // (`WorldHost::follow_swaps`).
+        // The players told of a change of their own effects, whose swaps may have changed, and
+        // those holding slot swaps, which a begin may give back (`WorldHost::follow_swaps`).
+        let swapping = self
+            .members
+            .iter()
+            .filter(|(_, own)| !own.slot_swaps.is_empty());
         let holders: BTreeSet<SessionId> = events
             .iter()
             .filter(|outgoing| match outgoing.event {
@@ -3290,6 +3508,7 @@ impl WorldHost {
                 _ => false,
             })
             .map(|outgoing| outgoing.to)
+            .chain(swapping.map(|(session, _)| *session))
             .collect();
         self.route_with_progress(store, events);
         for session in holders {
@@ -3367,8 +3586,9 @@ impl WorldHost {
     /// attacks give, [`crate::world::content::PlayerBuilder::attacks`]; one troved knows no
     /// damage of, or none, hits as `trove_world::combat::unknown_attack`; one that hurts nothing
     /// itself or through what it spawns, a heal or a shield, strikes nothing) and the stats of the
-    /// striker and its targets. A kill's experience is kept in the store, and the striker's own
-    /// client gets its class's progress after the kill ([`WorldHost::progress_made`]). Returns
+    /// striker and its targets; its fuel only for an engine-ready item of a class the engine runs
+    /// ([`WorldHost::engine_class`]). A kill's experience is kept in the store, and the striker's
+    /// own client gets its class's progress after the kill ([`WorldHost::progress_made`]). Returns
     /// how many mobs and players it hit.
     pub(crate) fn strike(
         &mut self,
@@ -3394,9 +3614,16 @@ impl WorldHost {
         if path.is_some_and(|path| self.entry.players().attacks().is_harmless(path)) {
             return 0;
         }
+        let engine = path.is_some_and(|path| {
+            self.engine_class(session) && self.registry.content().abilities.engine_ready(path)
+        });
         let damage = path
             .and_then(|path| self.entry.players().attacks().damage(path))
-            .filter(trove_content::tables::DamageInfo::deals_damage);
+            .filter(trove_content::tables::DamageInfo::deals_damage)
+            .map(|damage| trove_content::tables::DamageInfo {
+                fuel_type: if engine { damage.fuel_type } else { 0 },
+                ..damage
+            });
         let outcome =
             match self
                 .registry
@@ -4940,9 +5167,16 @@ impl WorldHost {
     /// each frame on the connection and with the delivery the table names, but the frames for the
     /// world connection of `newcomer`, which are returned for its join to send. An event about a
     /// player reaches only the players it is shown to ([`WorldHost::shown_to`]: the hidden-puppet
-    /// rule, a delivery policy).
+    /// rule, a delivery policy). After the events, each recipient gets one update per holder of the
+    /// fuel pools they changed, as the official frame ends with the holder's update (OBSERVED; the
+    /// ninja design's section 2.5), and then each holder's fuel pickers follow
+    /// ([`WorldHost::follow_fuel_picks`]).
     fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<RawMessage> {
         let mut direct = Vec::new();
+        let mut fuel: BTreeMap<(SessionId, u64), BTreeMap<u32, protocol::FuelEntry>> =
+            BTreeMap::new();
+        // When each holder's pools were last written, which its pickers follow at.
+        let mut written: BTreeMap<u64, Instant> = BTreeMap::new();
         // An equip's look, once for each player whose gear changed (`EquipmentChanged`).
         let mut looks = encode::Looks::new();
         for out in &events {
@@ -4962,6 +5196,22 @@ impl WorldHost {
             if let WorldEvent::PowerRankChanged { .. } = event {
                 self.log_stats(to);
             }
+            if let WorldEvent::FuelChanged {
+                entity,
+                kind,
+                old,
+                new,
+                at,
+            } = event
+            {
+                let held = fuel.entry((to, entity.0)).or_default();
+                let entry = held.entry(kind).or_insert_with(|| self.fuel_entry(kind));
+                #[allow(clippy::float_cmp)]
+                let changed = old != new;
+                entry.amount = changed.then_some(new).or(entry.amount);
+                entry.at = at.map(|at| self.world_time_at(to, at)).or(entry.at);
+                written.extend(at.map(|at| (entity.0, at)));
+            }
             let told_size = self.note_told(to, &event);
             let frames = self.encode(&event, to, &looks, told_size);
             if frames.is_empty() {
@@ -4975,7 +5225,76 @@ impl WorldHost {
                 }
             }
         }
+        let own = |(to, holder): &(SessionId, u64)| {
+            let member = self.members.get(to);
+            member.is_some_and(|member| member.entity.0 == *holder)
+        };
+        let holders: Vec<(SessionId, Option<Instant>)> = fuel
+            .keys()
+            .filter(|key| own(key))
+            .map(|&(session, holder)| (session, written.get(&holder).copied()))
+            .collect();
+        for ((to, holder), held) in fuel {
+            let entries: Vec<protocol::FuelEntry> = held.into_values().collect();
+            let update = protocol::fuel_update(holder, &entries);
+            let update = update.inspect_err(|error| error!(%error, "a fuel update failed"));
+            match update {
+                Ok(update) if Some(to) == newcomer => direct.push(update),
+                Ok(update) => self.deliver_frame(to, vec![update], Delivery::Reliable),
+                Err(_) => {}
+            }
+        }
+        for (session, at) in holders {
+            self.follow_fuel_picks(session, at.unwrap_or_else(Instant::now));
+        }
         direct
+    }
+
+    /// After `session`'s player's fuel changed at `at`: each fuel picker on its bar whose pick
+    /// changed tells its owner the tier it plays, or "" for none, after the event (FACT
+    /// `FUN_1406dd2c0`, mode 1; the ninja design's D4), and the picked use of what it played
+    /// before ends as its end would, with no `CancelInteractionRPC` (D27; FACT, the exe releases
+    /// that use), its client stopping at the event; a pick that does not swing outlives its use's
+    /// end here, and the engine drops a second end. For a class in [`WorldHost::engine_classes`]
+    /// alone.
+    fn follow_fuel_picks(&mut self, session: SessionId, at: Instant) {
+        let engine = self.engine_class(session);
+        let bar = self.usable_bar(session).filter(|_| engine);
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (entity, picked, was) = (member.entity, member.picked, member.fuel_picks.clone());
+        let (mut told, mut frame, mut ended) = (BTreeMap::new(), Vec::new(), None);
+        for (path, id) in bar.unwrap_or_default() {
+            let use_ = self.registry.content().abilities.get(&path);
+            let Some(fuel) = use_.filter(|use_| use_.fuel_pick().is_some()) else {
+                continue;
+            };
+            let now = self.fuel_reached(session, &path).pop();
+            if now.as_ref() != was.get(&path) {
+                let tier = now.as_deref().unwrap_or_default();
+                frame.push(protocol::active_interactable(entity.0, id, tier));
+                let played = |use_: &PickedUse| Some(use_.slot) == fuel.slot_type;
+                ended = picked.filter(played).or(ended);
+            }
+            told.extend(now.map(|now| (path, now)));
+        }
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        member.fuel_picks = told;
+        member.picked.take_if(|_| ended.is_some());
+        if !frame.is_empty() {
+            self.deliver_frame(session, frame, Delivery::Reliable);
+        }
+        if let Some(PickedUse { counter, .. }) = ended {
+            let end = AbilityInput::End {
+                counter,
+                path: String::new(),
+            };
+            let events = self.registry.ability_input(session, end, at);
+            self.route(events, None);
+        }
     }
 
     /// Logs `session`'s player's power rank and its stats as its client computes them, each as a

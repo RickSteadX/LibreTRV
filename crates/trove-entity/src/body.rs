@@ -9,7 +9,7 @@
 //! Encoding follows the writer rules of encoding.md section 3.1 for a full body: containers start
 //! with the reset (vectors) or clear (maps) and their entries are written whole.
 
-use trove_content::binfab::{self, Element, Field, Object, Pointer, Value};
+use trove_content::binfab::{self, DeltaEntry, Element, Field, Object, Pointer, Value};
 use trove_content::varint::{write_uleb, zigzag};
 
 use crate::schema::{
@@ -54,6 +54,11 @@ pub enum Val {
     },
     /// `map` fields (and `bigmap` written in the map form): int keys.
     Map(Vec<(u64, Val)>),
+    /// `map` fields inside a changed object: only the entries named, each read into the entry
+    /// the client holds, which it creates if missing (op 2), no clear of the others (FACT, the map
+    /// reader's ops, docs/research/protocol-map/encoding.md section 3.1). [`Val::Map`] there
+    /// clears the map first.
+    Entries(Vec<(u64, Val)>),
     /// `stringmap` fields.
     StrMap(Vec<(String, Val)>),
     /// `custom` fields: no entity.
@@ -455,7 +460,7 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
             }
             check_elements(field, items.iter().map(|(_, v)| v), at)
         }
-        (T::Map | T::Bigmap, Val::Map(entries)) => {
+        (T::Map | T::Bigmap, Val::Map(entries)) | (T::Map, Val::Entries(entries)) => {
             check_elements(field, entries.iter().map(|(_, v)| v), at)
         }
         (T::Stringmap, Val::StrMap(entries)) => {
@@ -593,6 +598,7 @@ fn kind_name(value: &Val) -> &'static str {
         Val::List(_) => "a list",
         Val::Elements { .. } => "elements",
         Val::Map(_) => "a map",
+        Val::Entries(_) => "map entries",
         Val::StrMap(_) => "a string map",
         Val::Null | Val::Entity(_) | Val::Prefab { .. } | Val::Patch { .. } => "a pointer",
     }
@@ -619,7 +625,9 @@ impl<'v> Payloads<'v> {
                 Val::Obj(obj) => stack.extend(obj.sections.iter().flatten().map(|(_, v)| v)),
                 Val::List(items) => stack.extend(items),
                 Val::Elements { items, .. } => stack.extend(items.iter().map(|(_, v)| v)),
-                Val::Map(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
+                Val::Map(entries) | Val::Entries(entries) => {
+                    stack.extend(entries.iter().map(|(_, v)| v));
+                }
                 Val::StrMap(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
                 _ => {}
             }
@@ -716,6 +724,14 @@ pub(crate) fn tree<'a>(
                 .collect(),
             element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
             header_extra: 0,
+        },
+        Val::Entries(entries) => Value::MapDelta {
+            count: entries.len() as u64,
+            entries: entries
+                .iter()
+                .map(|(key, item)| (*key, DeltaEntry::Update(tree(item, element, payloads))))
+                .collect(),
+            element: element_tag(entries.first().map(|(_, v)| v), expect, payloads),
         },
         Val::StrMap(entries) => Value::StringMap {
             entries: entries

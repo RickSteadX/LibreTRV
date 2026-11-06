@@ -1495,28 +1495,29 @@ fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
 
 /// Shadow Titans step DN5, made-up values: a mob's leap tells `SetPositionTarget (target, start)`
 /// and `SetLeapVelocity (velocity)` as item RPCs on its ability, on 0x78 in the ability slots'
-/// field 4, each payload in its event's sent kinds of the schema, then a zero.
+/// field 4, each payload in its event's sent kinds of the schema, then a zero. A player's dash
+/// (the neon ninja's step NN10) tells its `SetPositionTarget` the same, field 4 the bar's 202.
 #[test]
 fn a_mobs_leap_tells_its_aim_and_velocity_in_the_schemas_kinds() {
     use trove_codec::generated::exe_103_457::net_events::SIGNATURES;
     let ([target, start], velocity) = ([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [0.5, 10.0, -0.5]);
+    let mob_slots = net_event::MOB_SLOTS_COMPONENT_ID;
+    let aim_rpc = net_event::SET_POSITION_TARGET;
     let rpcs = [
+        (leap_aim(41, 9, target, start), aim_rpc, mob_slots),
         (
-            leap_aim(41, 9, target, start),
-            net_event::SET_POSITION_TARGET,
+            leap_velocity(41, 9, velocity),
+            net_event::SET_LEAP_VELOCITY,
+            mob_slots,
         ),
-        (leap_velocity(41, 9, velocity), net_event::SET_LEAP_VELOCITY),
+        (dash_aim(41, 9, target, start), aim_rpc, 202),
     ];
     let mut told = Vec::new();
-    for (message, rpc) in rpcs {
+    for (message, rpc, field_4) in rpcs {
         let (name, mob, slots, params) = event_parts(&message);
         assert_eq!(
             (name.as_str(), mob, slots),
-            (
-                "ReceiveItemRPC",
-                41,
-                Some(net_event::MOB_SLOTS_COMPONENT_ID)
-            )
+            ("ReceiveItemRPC", 41, Some(field_4))
         );
         let [
             Param::Int64(9),
@@ -1539,7 +1540,7 @@ fn a_mobs_leap_tells_its_aim_and_velocity_in_the_schemas_kinds() {
         told.push(params);
     }
     let aim = vec![Param::Vec3f(target), Param::Vec3f(start)];
-    assert_eq!(told, [aim, vec![Param::Vec3f(velocity)]]);
+    assert_eq!(told, [aim.clone(), vec![Param::Vec3f(velocity)], aim]);
 }
 
 #[test]

@@ -148,6 +148,7 @@ fn snare() -> EffectAdd<'static> {
         source: Some(SOURCE),
         start: 1234.5,
         next_tick: None,
+        swapped_from: None,
         transient: true,
         caster: Some(Allegiance {
             caster: OWN,

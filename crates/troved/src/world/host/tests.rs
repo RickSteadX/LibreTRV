@@ -7649,9 +7649,13 @@ fn deltas(messages: &[RawMessage], entity: u64, kind: u64) -> Vec<Vec<u8>> {
     bodies.map(|(_, body)| body).collect()
 }
 
-/// The changes of `messages` to `holder`'s effect map f1: its adds ([`Added`]) and the ids it
+/// Each add to an effect map by its id, with its prefab and the components over it, each with
+/// its bytes.
+type Overrides = Vec<(u64, String, Vec<(u64, Vec<u8>)>)>;
+
+/// The changes of `messages` to `holder`'s effect map f1: its adds ([`Overrides`]) and the ids it
 /// removes.
-fn f1_changes(messages: &[RawMessage], holder: u64) -> (Added, Vec<u64>) {
+fn f1_patches(messages: &[RawMessage], holder: u64) -> (Overrides, Vec<u64>) {
     use trove_entity::{Change, ComponentView, Val};
     let (mut added, mut removed) = (Vec::new(), Vec::new());
     for body in deltas(messages, holder, 0x102) {
@@ -7672,13 +7676,24 @@ fn f1_changes(messages: &[RawMessage], holder: u64) -> (Added, Vec<u64>) {
             else {
                 panic!("not a prefab reference");
             };
-            let (kind, body) = &overrides[0];
-            let section = ComponentView::parse_delta(*kind, body).unwrap().fields(0);
-            let wires = overrides.iter().map(|(wire, _)| *wire).collect();
-            added.push((id, path.clone(), wires, section));
+            added.push((id, path.clone(), overrides.clone()));
         }
     }
     (added, removed)
+}
+
+/// The changes of `messages` to `holder`'s effect map f1: its adds ([`Added`]) and the ids it
+/// removes.
+fn f1_changes(messages: &[RawMessage], holder: u64) -> (Added, Vec<u64>) {
+    use trove_entity::ComponentView;
+    let (patched, removed) = f1_patches(messages, holder);
+    let added = patched.into_iter().map(|(id, path, overrides)| {
+        let (kind, body) = &overrides[0];
+        let section = ComponentView::parse_delta(*kind, body).unwrap().fields(0);
+        let wires = overrides.iter().map(|(wire, _)| *wire).collect();
+        (id, path, wires, section)
+    });
+    (added.collect(), removed)
 }
 
 /// The cooldowns `messages` start on `own`'s 0x112 (op 1), each by path with its duration.
@@ -8111,6 +8126,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             field_7: Vec::new(),
             held: true,
             ends_children: true,
+            ends_at_begin: false,
             delay: 0.0,
             icon: "ui/zq/empower.png".into(),
         });
@@ -9806,7 +9822,7 @@ impl PickerClient {
                 &content.abilities,
                 &content.prefabs,
                 &content.items,
-                &["bard"],
+                f.host.engine_classes,
             ),
             clock: WorldClock::new(Instant::now()),
             objects: trove_world::ObjectCatalog::default(),
@@ -10345,6 +10361,595 @@ fn an_engine_cancel_of_a_picked_melee_stops_its_swings() {
     let cancel = protocol::cancel_interaction(41, 1);
     assert!(drain(&mut to_alice).contains(&cancel));
     assert_eq!(inbox.take_stopped(), [1]);
+}
+
+/// A bare picker and the sword it plays, named apart, so that only the data leads from one to the
+/// other.
+const BARE_PICKER: &str = "abilities/zq/left_hand";
+const BARE_SWORD: &str = "abilities/zq/sword";
+
+/// A host whose new players are the class `bard` (wire 16), listed when `listed`, with a bare
+/// picker (slot type 17, a 0x144 alone, its own strike 250 + 2 x the stat) that plays a sword (18,
+/// a 0x6C of 300 + 2 x): Alice (session 1, entity 41) and Bob in the hub, in PvP, their outboxes
+/// drained.
+fn bare_picker_fixture(listed: bool) -> (Fixture, OutboxReader, OutboxReader) {
+    bare_picker_kit(listed, Vec::new(), Vec::new())
+}
+
+/// [`bare_picker_fixture`] with the abilities `more` on the class's list and, but the tiers at 24,
+/// which the builder adds, on its bar too, each at its slot type, a melee one swung as the sword,
+/// `prefabs` in the content, a wearable starter weapon, so that a picked shooter is armed, and
+/// fuel type 2 the install's shuriken.
+fn bare_picker_kit(
+    listed: bool,
+    more: Vec<trove_content::tables::AbilityUse>,
+    prefabs: Vec<trove_content::tables::Prefab>,
+) -> (Fixture, OutboxReader, OutboxReader) {
+    use crate::world::content::PlayerBuilder;
+    use crate::world::content::testing::{built, entry};
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, BlockAttacks, ClassGear, DamageInfo, Equip, FuelDef, FuelDefs,
+        FuelMode, ItemCatalog, ItemDef, MELEE_COMPONENT, Prefabs, SwingPath, Swings, UseKind,
+        VARIANT_COMPONENT, prefab_key,
+    };
+    let mut class = built::knight();
+    let on_bar = |path: &str, slot| (1, built::item(path, Some(slot)));
+    class.abilities = vec![on_bar(BARE_PICKER, 17), on_bar(BARE_SWORD, 18)];
+    for ability in more.iter().filter(|ability| ability.slot_type != Some(24)) {
+        let slot = usize::try_from(ability.slot_type.unwrap()).unwrap();
+        class.abilities.push(on_bar(&ability.path, slot));
+    }
+    let strikes = |flat| DamageInfo {
+        flat,
+        damage_type: 0,
+        factor: 2.0,
+        critical: 1.0,
+        ..DamageInfo::DEFAULT
+    };
+    let swing = SwingPath {
+        ability: BARE_SWORD.to_owned(),
+        state: "melee_swing".to_owned(),
+        variant: "melee_swing".to_owned(),
+        animation: "models/zq@melee_swing.gr2".to_owned(),
+        bone: "AP_r_prop".to_owned(),
+        duration: 0.8,
+        at_attack_speed: true,
+        events: vec![(0.3, "hit".to_owned())],
+        samples: Vec::new(),
+    };
+    let melee = more
+        .iter()
+        .filter(|ability| matches!(ability.kind, UseKind::Melee(_)));
+    let mut swings: Vec<SwingPath> = melee
+        .map(|ability| SwingPath {
+            ability: ability.path.clone(),
+            ..swing.clone()
+        })
+        .collect();
+    swings.push(swing);
+    let base = BaseStats::of(Data::builtin());
+    let classes = [(0, built::knight()), (16, class)].into();
+    let players = PlayerBuilder::from_parts(classes, vec![], vec![], base)
+        .with_attacks(
+            BlockAttacks::default()
+                .with_damage([(BARE_PICKER, strikes(250)), (BARE_SWORD, strikes(300))]),
+        )
+        .with_swings(&Swings::from_paths(swings));
+    let mut uses = vec![
+        AbilityUse {
+            path: prefab_key(BARE_PICKER),
+            components: vec![VARIANT_COMPONENT],
+            slot_type: Some(17),
+            kind: UseKind::Other(VARIANT_COMPONENT),
+            plays: Some(18),
+            ..AbilityUse::default()
+        },
+        AbilityUse {
+            path: prefab_key(BARE_SWORD),
+            components: vec![MELEE_COMPONENT],
+            slot_type: Some(18),
+            kind: UseKind::Melee(Default::default()),
+            ..AbilityUse::default()
+        },
+    ];
+    uses.extend(more);
+    let kit: Vec<String> = uses.iter().map(|ability| ability.path.clone()).collect();
+    let mut content = (*tables::placeholder()).clone();
+    let held = content.prefabs.iter().cloned();
+    content.prefabs = Prefabs::from_prefabs(held.chain(prefabs));
+    content.abilities = AbilityUses::from_uses(uses)
+        .with_class("bard", kit.iter().map(String::as_str))
+        .with_readiness(&content.prefabs);
+    let (mode, flags) = (FuelMode::Reset, vec![1]);
+    let shuriken = (
+        2,
+        FuelDef {
+            max: 3.0,
+            mode,
+            rate: 10.0,
+            flags,
+        },
+    );
+    content.fuels = FuelDefs::from_defs([shuriken]);
+    let (modifiers, class) = (Vec::new(), -1);
+    let equip = Some(Equip {
+        slot_type: 0,
+        modifiers,
+        power_rank_key: 0,
+        class,
+    });
+    let weapon = ItemDef {
+        item_type: 14,
+        equip,
+        ..ItemDef::new("equipment/starterweapon_zq")
+    };
+    content.items = Arc::new(ItemCatalog::from_items(vec![weapon]));
+    let gear = ClassGear {
+        item_types: vec![14],
+        ..ClassGear::default()
+    };
+    content.class_gear = [("bard".to_owned(), gear)].into();
+    let players = players.with_tiers(&content.abilities);
+    let hub = Arc::new(entry::hub(players));
+    let mut f = Fixture::start_with_content(None, hub, Some(16), FIRST_ID, Arc::new(content));
+    f.host
+        .set_engine_classes(if listed { &["bard"] } else { &[] });
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.host.set_player_health(1000.0);
+    let hub = f.hub;
+    f.host
+        .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    (f, to_alice, to_bob)
+}
+
+/// The neon ninja's step NN3. A listed class's bare picker, a 0x144 with no 0x224, plays its
+/// prefab's slot type: its begin swings the 0x6C there with that item's own hit, until a
+/// `VerifySlot` of another slot cancels it for all. Unlisted, the same begin strikes once as the
+/// picker, as before.
+#[test]
+fn a_listed_bare_pickers_begin_swings_what_it_plays_and_an_unlisted_one_strikes_as_before() {
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_fixture(true);
+    let mut client = PickerClient::new(&f);
+    let (alice, picker) = (SessionId(1), bar_id(&f, BARE_PICKER));
+    let due = tokio::time::Instant::now() + Duration::from_secs(1);
+    client.begin(&mut f, picker, 1, BARE_PICKER);
+    client.verify(&mut f, picker, 1, 18);
+    assert!(drain(&mut to_bob).contains(&protocol::begin_interaction(41, picker as i64)));
+    assert!(drain(&mut to_alice).is_empty());
+    let attack = client.actions.attacks(due).remove(0);
+    assert!(matches!(attack.strike, Strike::Swing { .. }));
+    let path = attack.ability.clone().unwrap();
+    assert_eq!(&path[..], BARE_SWORD.as_bytes());
+    let hits = f.host.strike(
+        &mut f.store,
+        alice,
+        attack.strike,
+        Some(&path),
+        Instant::now(),
+    );
+    let health = drain_frames(&mut to_bob)
+        .iter()
+        .flatten()
+        .find_map(set_health);
+    assert_eq!((hits, health), (1, Some((42, 1000 - 500))));
+    drain(&mut to_alice);
+    let inbox = f.host.inbox(alice).unwrap();
+    client.verify(&mut f, picker, 1, 19);
+    let cancelled = protocol::cancel_interaction(41, 1);
+    assert!(drain(&mut to_alice).contains(&cancelled));
+    assert!(drain(&mut to_bob).contains(&cancelled));
+    assert_eq!(inbox.take_stopped(), [1]);
+    // Unlisted, the picker's own ability strike, today's route.
+    let (mut f, ..) = bare_picker_fixture(false);
+    let mut client = PickerClient::new(&f);
+    let picker = bar_id(&f, BARE_PICKER);
+    let due = tokio::time::Instant::now() + Duration::from_secs(1);
+    client.begin(&mut f, picker, 1, BARE_PICKER);
+    let attack = client.actions.attacks(due).remove(0);
+    assert!(matches!(attack.strike, Strike::Ability));
+    assert_eq!(attack.ability.as_deref(), Some(BARE_PICKER.as_bytes()));
+}
+
+/// The made-up kit of the neon ninja's step NN4 beside the bare picker: two items the picker may
+/// be swapped to, at 23 and 19, and self-casts that swap it to them.
+const SWAP_BLADES: &str = "abilities/zq/blades";
+const SWAP_THROW: &str = "abilities/zq/throw";
+const SWAP_MARK: &str = "abilities/zq/mark";
+const SWAP_FLIP: &str = "abilities/zq/flip";
+const SWAP_VANISH: &str = "abilities/zq/vanish";
+
+/// The s1.f10 of each slot swap the 0x102 updates of Alice in `messages` add.
+fn swapped_from(messages: &[RawMessage]) -> Vec<Option<trove_entity::Val>> {
+    use trove_content::tables::SLOT_SWAP_COMPONENT;
+    use trove_entity::ComponentView;
+    let (added, _) = f1_patches(messages, 41);
+    let swaps = added.iter().flat_map(|(_, _, overrides)| overrides);
+    let swaps = swaps.filter(|(wire, _)| *wire == SLOT_SWAP_COMPONENT);
+    let f10 =
+        |(wire, own): &(u64, Vec<u8>)| ComponentView::parse_delta(*wire, own).unwrap().get(1, 10);
+    swaps.map(f10).collect()
+}
+
+/// The neon ninja's step NN4. A held slot swap {f8 23, f9 17, 8 s, f16} sends the owner one patch
+/// of the picker to 23, its add's s1.f10 the 18 it played, and the others a touch; the picker's
+/// next begin swings the item at 23; at 8 s, mid-hold, the swap goes, with the patch back to 18 and
+/// `CancelInteractionRPC` to both. A second swap {f8 19, f2} ends the first at once; the begin of
+/// what it plays gives the picker back at once and cancels nothing, and the swap goes at the next
+/// tick. A swap's start ends the use of what its picker played before it. An ability whose swap
+/// plays a slot whose item the engine cannot run is not ready.
+#[test]
+fn a_slot_swap_lays_its_slot_over_the_picker_until_it_goes() {
+    use trove_content::tables::{
+        AbilityUse, Effect, EffectBase, EffectDetail, Prefab, SLOT_SWAP_COMPONENT, SlotSwap,
+        UseKind, prefab_key,
+    };
+    let swap = |path: &str, plays, duration, ends_at_begin| Prefab {
+        path: prefab_key(path),
+        components: vec![SLOT_SWAP_COMPONENT],
+        effect: Some(Effect {
+            component: SLOT_SWAP_COMPONENT,
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail: EffectDetail::SlotSwap(SlotSwap {
+                plays,
+                picker: 17,
+                ends_at_begin,
+                ends_mid_use: true,
+            }),
+        }),
+        ..Prefab::default()
+    };
+    let item = |path: &str, slot, kind: UseKind| AbilityUse {
+        path: prefab_key(path),
+        components: kind.component().into_iter().collect(),
+        slot_type: Some(slot),
+        kind,
+        ..AbilityUse::default()
+    };
+    let cast = |path: &str, slot, effect: &str| {
+        let mut ability = AbilityUse {
+            slot_type: Some(slot),
+            ..engine_cast(path)
+        };
+        if let UseKind::SelfCast(cast) = &mut ability.kind {
+            (cast.effects, cast.cost, cast.cooldown) = (vec![prefab_key(effect)], 0, 0.0);
+        }
+        ability
+    };
+    let more = vec![
+        item(SWAP_BLADES, 23, UseKind::Melee(Default::default())),
+        item(SWAP_THROW, 19, UseKind::Melee(Default::default())),
+        item("abilities/zq/broken", 30, UseKind::Other(0x7E0)),
+        cast(SWAP_MARK, 2, "abilities/zq/mark_swap"),
+        cast(SWAP_FLIP, 1, "abilities/zq/flip_swap"),
+        cast(SWAP_VANISH, 3, "abilities/zq/vanish_swap"),
+    ];
+    let prefabs = vec![
+        swap("abilities/zq/mark_swap", 23, 8.0, false),
+        swap("abilities/zq/flip_swap", 19, -1.0, true),
+        swap("abilities/zq/vanish_swap", 30, -1.0, false),
+    ];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, prefabs);
+    let content = Arc::clone(f.host.registry.content());
+    assert!(content.abilities.engine_ready(SWAP_MARK));
+    let vanish = content.abilities.readiness(SWAP_VANISH).unwrap();
+    assert_eq!(vanish.unread, [prefab_key("abilities/zq/vanish_swap")]);
+    let mut client = PickerClient::new(&f);
+    let (alice, picker) = (SessionId(1), bar_id(&f, BARE_PICKER));
+    let (mark, flip) = (bar_id(&f, SWAP_MARK), bar_id(&f, SWAP_FLIP));
+    let plays = |slot: u8| vec![vec![(0x144, vec![0x1e, 0x00, slot * 2, 0x1e])]];
+    let swung = |client: &mut PickerClient, path: &str| {
+        let due = tokio::time::Instant::now() + Duration::from_secs(1);
+        let attacks = client.actions.attacks(due);
+        attacks
+            .iter()
+            .any(|attack| attack.ability.as_deref() == Some(path.as_bytes()))
+    };
+    client.begin(&mut f, mark, 1, SWAP_MARK);
+    let told = drain(&mut to_alice);
+    assert_eq!(bar_patches(&told), plays(23));
+    assert_eq!(swapped_from(&told), [Some(trove_entity::Val::Int(18))]);
+    assert_eq!(bar_patches(&drain(&mut to_bob)), [vec![]]);
+    client.begin(&mut f, picker, 2, BARE_PICKER);
+    client.verify(&mut f, picker, 2, 23);
+    assert!(swung(&mut client, SWAP_BLADES));
+    let cancel = protocol::cancel_interaction(41, 2);
+    assert!(!drain(&mut to_alice).contains(&cancel));
+    drain(&mut to_bob);
+    // At 8 s, mid-hold.
+    let inbox = f.host.inbox(alice).unwrap();
+    f.host
+        .think(&mut f.store, Instant::now() + Duration::from_millis(8100));
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(bar_patches(&told), plays(18));
+    assert_eq!(bar_patches(&seen), [vec![]]);
+    assert!(told.contains(&cancel) && seen.contains(&cancel));
+    assert_eq!(inbox.take_stopped(), [2]);
+    // A second swap ends the first at once.
+    client.begin(&mut f, mark, 3, SWAP_MARK);
+    assert_eq!(bar_patches(&drain(&mut to_alice)), plays(23));
+    client.begin(&mut f, flip, 4, SWAP_FLIP);
+    let told = drain(&mut to_alice);
+    assert_eq!(f1_changes(&told, 41).1.len(), 1);
+    assert_eq!(bar_patches(&told), plays(19));
+    // Its f2: the begin of what it plays gives the picker back, the use holding.
+    client.begin(&mut f, picker, 5, BARE_PICKER);
+    client.verify(&mut f, picker, 5, 19);
+    assert!(swung(&mut client, SWAP_THROW));
+    let told = drain(&mut to_alice);
+    assert_eq!(bar_patches(&told), plays(18));
+    let cancel = protocol::cancel_interaction(41, 5);
+    assert!(!told.contains(&cancel));
+    f.host
+        .think(&mut f.store, Instant::now() + Duration::from_millis(8200));
+    let told = drain(&mut to_alice);
+    assert_eq!(f1_changes(&told, 41).1.len(), 1);
+    assert!(bar_patches(&told).is_empty() && !told.contains(&cancel));
+    // A swap's start ends the use of what its picker played before it: the cast that applied it
+    // interrupted that use, so its swings stop and nothing is cancelled.
+    client.begin(&mut f, picker, 6, BARE_PICKER);
+    client.verify(&mut f, picker, 6, 18);
+    client.begin(&mut f, mark, 7, SWAP_MARK);
+    let cancel = protocol::cancel_interaction(41, 6);
+    assert!(!drain(&mut to_alice).contains(&cancel) && !drain(&mut to_bob).contains(&cancel));
+    assert_eq!(inbox.take_stopped(), [6]);
+}
+
+/// The neon ninja's step NN6. A listed class's fuel picker {type 2, 1 → A, 2 → B} at 19, which a
+/// held swap {f8 19, f2} lays over the bare picker: at each change of its pick the owner gets
+/// `SetActiveInteractable` after the `OnFuelChanged`; at fuel 2 the picker's begin plays B, whose
+/// shot spawns its bullet and then empties the pool, the pick going to "" and the use ending
+/// with no `CancelInteractionRPC`; at fuel 2 the client may name A, which the use then plays. The
+/// bar holds A and B unbound, at roles after every other, so no other id moved.
+#[test]
+fn a_fuel_picker_plays_the_tier_its_fuel_reaches_and_tells_its_owner_after_the_event() {
+    use std::slice;
+    use trove_content::tables::{
+        AbilityUse, Effect, EffectBase, EffectDetail, FUEL_CHANGE_COMPONENT, FUEL_PICK_USE,
+        FuelPick, Prefab, SLOT_SWAP_COMPONENT, SlotSwap, UseKind, prefab_key,
+    };
+    use trove_entity::{ComponentView, Val};
+    const THROW: &str = "abilities/zq/throw";
+    const TIER_A: &str = "abilities/zq/throw_1";
+    const TIER_B: &str = "abilities/zq/throw_2";
+    const CHARGE: &str = "abilities/zq/charge";
+    const STAR: &str = "abilities/zq/star";
+    // A held swap {f8 19, f2} and a 0x20C {2, +1}, which self-casts apply.
+    let effect = |path: &str, component, duration, detail| {
+        let (immunity, world_check, unique) = (Vec::new(), true, false);
+        let (player_factor, factor) = (1.0, 1.0);
+        let base = EffectBase {
+            world_check,
+            duration,
+            player_factor,
+            unique,
+            immunity,
+            factor,
+        };
+        let effect = Some(Effect {
+            component,
+            base,
+            detail,
+        });
+        Prefab {
+            path: prefab_key(path),
+            components: vec![component],
+            effect,
+            ..Prefab::default()
+        }
+    };
+    let (plays, picker, ends_at_begin, ends_mid_use) = (19, 17, true, true);
+    let swap = EffectDetail::SlotSwap(SlotSwap {
+        plays,
+        picker,
+        ends_at_begin,
+        ends_mid_use,
+    });
+    let fuel = EffectDetail::Fuel {
+        kind: 2,
+        amount: 1.0,
+    };
+    let prefabs = vec![
+        effect("zq/flip_swap", SLOT_SWAP_COMPONENT, -1.0, swap),
+        effect("zq/charge", FUEL_CHANGE_COMPONENT, f32::MIN, fuel),
+        wearing_bullet(),
+        Prefab {
+            path: prefab_key(STAR),
+            ..wearing_bullet()
+        },
+    ];
+    let cast = |path: &str, slot, effect: &str| {
+        let mut ability = AbilityUse {
+            slot_type: Some(slot),
+            ..engine_cast(path)
+        };
+        if let UseKind::SelfCast(cast) = &mut ability.kind {
+            (cast.effects, cast.cost, cast.cooldown) = (vec![prefab_key(effect)], 0, 0.0);
+        }
+        ability
+    };
+    let tier = |path: &str, bullet: &str| {
+        let mut ability = AbilityUse {
+            slot_type: Some(24),
+            ..engine_shooter(path)
+        };
+        if let UseKind::Shooter(shooter) = &mut ability.kind {
+            shooter.bullets = vec![prefab_key(bullet)];
+            (shooter.fuel_type, shooter.fuel_amount) = (2, -1.0);
+        }
+        ability
+    };
+    let pick = FuelPick {
+        kind: 2,
+        tiers: vec![(1.0, prefab_key(TIER_A)), (2.0, prefab_key(TIER_B))],
+        ..FuelPick::default()
+    };
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(THROW),
+            components: vec![FUEL_PICK_USE],
+            slot_type: Some(19),
+            kind: UseKind::FuelPick(pick),
+            ..AbilityUse::default()
+        },
+        tier(TIER_A, "abilities/zq/wearing_bullet"),
+        tier(TIER_B, STAR),
+        cast(SWAP_FLIP, 1, "zq/flip_swap"),
+        cast(CHARGE, 2, "zq/charge"),
+    ];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more.clone(), prefabs.clone());
+    let mut client = PickerClient::new(&f);
+    let (picker, throw) = (bar_id(&f, BARE_PICKER), bar_id(&f, THROW));
+    let (flip, charge) = (bar_id(&f, SWAP_FLIP), bar_id(&f, CHARGE));
+    let (a, b) = (bar_id(&f, TIER_A), bar_id(&f, TIER_B));
+    let at = |messages: &[RawMessage], wanted: &RawMessage| {
+        messages.iter().position(|m| m == wanted).unwrap()
+    };
+    let fuel_at = |messages: &[RawMessage], change: (f32, f32)| {
+        let told = |m: &RawMessage| {
+            fuel_told(slice::from_ref(m))
+                .first()
+                .map(|t| (t.1.1, t.1.2))
+        };
+        messages
+            .iter()
+            .position(|m| told(m) == Some(change))
+            .unwrap()
+    };
+    let star = |messages: &[RawMessage], bullet: &str| {
+        let spawns = |m: &RawMessage| wire::WorldSpawnEntity::from_raw(m).ok();
+        let path = Some(prefab_key(bullet));
+        messages
+            .iter()
+            .position(|m| spawns(m).is_some_and(|s| s.asset_path == path))
+    };
+    let once = |f: &mut Fixture, client: &mut PickerClient, item, counter, path: &str| {
+        client.begin(f, item, counter, path);
+        client.end(f, counter);
+    };
+    let active = |tier: &str| protocol::active_interactable(41, throw, &prefab_key(tier));
+    // The pick follows each change, after its event.
+    once(&mut f, &mut client, charge, 1, CHARGE);
+    let told = drain(&mut to_alice);
+    assert!(fuel_at(&told, (0.0, 1.0)) < at(&told, &active(TIER_A)));
+    assert!(!drain(&mut to_bob).contains(&active(TIER_A)));
+    once(&mut f, &mut client, charge, 2, CHARGE);
+    assert!(drain(&mut to_alice).contains(&active(TIER_B)));
+    // At 2 the swapped picker plays B, under B's id; its shot empties the pool, silently.
+    once(&mut f, &mut client, flip, 3, SWAP_FLIP);
+    client.begin(&mut f, picker, 4, BARE_PICKER);
+    client.verify(&mut f, picker, 4, 19);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    client.shoot(&mut f, b, 4);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert!(star(&seen, STAR).unwrap() < fuel_at(&seen, (2.0, 0.0)));
+    assert!(fuel_at(&told, (2.0, 0.0)) < at(&told, &active("")));
+    assert!(fuel_at(&seen, (2.0, 0.0)) < at(&seen, &protocol::end_interaction(41)));
+    let cancel = protocol::cancel_interaction(41, 4);
+    assert!(!told.contains(&cancel) && !seen.contains(&cancel));
+    // At 2 again, the client names A, which plays.
+    f.host
+        .think(&mut f.store, Instant::now() + Duration::from_millis(100));
+    once(&mut f, &mut client, charge, 5, CHARGE);
+    once(&mut f, &mut client, charge, 6, CHARGE);
+    once(&mut f, &mut client, flip, 7, SWAP_FLIP);
+    client.begin(&mut f, picker, 8, BARE_PICKER);
+    client.verify(&mut f, picker, 8, 19);
+    drain(&mut to_bob);
+    client.shoot(&mut f, a, 8);
+    let seen = drain(&mut to_bob);
+    let bullet = star(&seen, "abilities/zq/wearing_bullet");
+    assert!(bullet.unwrap() < fuel_at(&seen, (2.0, 0.0)) && star(&seen, STAR).is_none());
+    // A and B unbound, at the last roles: a newcomer sees them last on Alice's bar, and every
+    // other item under the id it has when the class is not listed.
+    let body = f.host.equipment(&mut f.store, SessionId(1), None).unwrap();
+    let equipment = ComponentView::parse(0x84, &body).unwrap();
+    let Some(Val::List(bound)) = equipment.get(0, 0) else {
+        panic!("the bindings");
+    };
+    assert_eq!(bound[24], Val::Int(-1));
+    let unlisted = shown_bar(&mut bare_picker_kit(false, more, prefabs).0);
+    assert_eq!(shown_bar(&mut f), [unlisted, vec![a, b]].concat());
+}
+
+/// The neon ninja's step NN10, with no mob: a listed dash's `SetPositionTarget` on 60 under its
+/// begin's counter reaches the engine, which relays the first of the use to Bob as it came and
+/// tells Alice nothing of it; its end pays 45.
+#[test]
+fn a_dashs_aim_reaches_the_engine_and_the_others_and_its_end_pays_45() {
+    use trove_content::tables::{
+        AbilityUse, DASH_COMPONENT, DamageInfo, DamageParameters, Dash, UseKind, prefab_key,
+    };
+    const DASH: &str = "abilities/zq/dash";
+    let hit = DamageParameters {
+        hit: DamageInfo::DEFAULT,
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    let dash = AbilityUse {
+        path: prefab_key(DASH),
+        components: vec![DASH_COMPONENT],
+        slot_type: Some(1),
+        kind: UseKind::Dash(Dash {
+            hit: hit.clone(),
+            slow: 0.5,
+            cost: 45,
+            cooldown: 0.0,
+        }),
+        hits: vec![(DASH_COMPONENT, 1, hit)],
+        ..AbilityUse::default()
+    };
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, vec![dash], Vec::new());
+    let mut client = PickerClient::new(&f);
+    let item = bar_id(&f, DASH);
+    client.begin(&mut f, item, 1, DASH);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let (target, position) = ([40.5, 32.0, 0.5], [0.5, 32.0, 0.5]);
+    let aim = [Param::Vec3f(target), Param::Vec3f(position)];
+    let on = i64::from(net_event::LEAP_COMPONENT);
+    for _ in 0..2 {
+        client.rpc(&mut f, net_event::SET_POSITION_TARGET, on, item, 1, &aim);
+    }
+    let relay = protocol::dash_aim(41, item, target, position);
+    assert_eq!(drain(&mut to_bob), [relay]);
+    assert!(drain(&mut to_alice).is_empty());
+    client.end(&mut f, 1);
+    assert!(drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 55)));
+}
+
+/// The ids of the items on the bar of player 41, in slot order, as a newcomer sees them.
+fn shown_bar(f: &mut Fixture) -> Vec<u64> {
+    use trove_entity::{EntityView, Val};
+    let carol = f.account("Carol");
+    let (_, direct) = f.join(3, carol, 43);
+    let shown =
+        |m: &&RawMessage| reading::parse_player_full_data(m).is_some_and(|p| p.entity == 41);
+    let blob = shown_blob(direct.iter().find(shown).unwrap());
+    let entity = EntityView::parse(&blob).unwrap();
+    let Some(Val::List(slots)) = entity.component(0x194).unwrap().field(0) else {
+        panic!("the bar");
+    };
+    let id = |slot: &Val| match slot {
+        Val::Obj(slot) => match slot.get(0, 0) {
+            Some(Val::Prefab { id, .. }) => u64::try_from(*id).ok(),
+            _ => None,
+        },
+        _ => None,
+    };
+    slots.iter().filter_map(id).collect()
 }
 
 /// What `messages` tell the player of entity 41 of its Patron, in order: its own 0x00 f26, whether
@@ -11033,4 +11638,182 @@ fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
     f.host
         .think(&mut f.store, used_at + hour + Duration::from_secs(1));
     assert_eq!(f1_changes(&drain(&mut to_alice), 41).1, [*effect]);
+}
+
+/// An `OnFuelChanged`: its holder, (type, old, new) and field 4.
+type FuelTold = (u64, (u64, f32, f32), Option<u32>);
+
+/// Each `OnFuelChanged` of `frame`, in order.
+fn fuel_told(frame: &[RawMessage]) -> Vec<FuelTold> {
+    let mut told = Vec::new();
+    for event in frame.iter().flat_map(wire::WorldNetEvent::from_raw) {
+        let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+        if let ("OnFuelChanged", [Param::Uint(kind), Param::F32(old), Param::F32(new)]) =
+            (event.event_name.as_str(), &params[..])
+        {
+            told.push((event.entity_id, (*kind, *old, *new), event.event_constant));
+        }
+    }
+    told
+}
+
+/// The neon ninja's step NN1 (the design's section 2): every change of a pool goes to everyone as
+/// `OnFuelChanged`, then its 0x1CC entry in the same frame, in the goldens' form; the quiet clock
+/// empties it; a class switch tells each type a switch resets; a newcomer's spawn holds the pools.
+#[test]
+fn a_fuel_pool_tells_everyone_each_change_and_a_newcomer_its_pools() {
+    use std::slice;
+    use trove_content::tables::{
+        AbilityUses, Effect, EffectBase, EffectDetail, FUEL_CHANGE_COMPONENT, FuelDef, FuelDefs,
+        FuelMode, Prefab, Prefabs, UseKind, prefab_key,
+    };
+    use trove_entity::{EntityView, Val};
+    // A new player's first two bar items cast a 0x20C {2, +1} and one {2, −1}.
+    let mut probe = Fixture::new();
+    let alice = probe.account("Alice");
+    probe.join(1, alice, 41);
+    let bar = probe.host.ability_bar(SessionId(1)).unwrap();
+    let [(gain, gain_item), (loss, loss_item)] = [bar[0].clone(), bar[1].clone()];
+    let fuel = |path: &str, amount| Prefab {
+        path: prefab_key(path),
+        components: vec![FUEL_CHANGE_COMPONENT],
+        effect: Some(Effect {
+            component: FUEL_CHANGE_COMPONENT,
+            base: EffectBase {
+                world_check: true,
+                duration: f32::MIN,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail: EffectDetail::Fuel { kind: 2, amount },
+        }),
+        ..Prefab::default()
+    };
+    let cast = |path: &str, effect: &str| {
+        let mut cast = engine_cast(path);
+        if let UseKind::SelfCast(this) = &mut cast.kind {
+            (this.effects, this.cooldown, this.cost) = (vec![prefab_key(effect)], 0.0, 0);
+        }
+        cast
+    };
+    let mut content = (*tables::placeholder()).clone();
+    let added = [fuel("zq/gain", 1.0), fuel("zq/loss", -1.0)];
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(added));
+    let uses = [cast(&gain, "zq/gain"), cast(&loss, "zq/loss")];
+    content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+    // Made-up definitions as the install's dragonpower, shuriken and flask.
+    let def = |max, mode, rate, flag| FuelDef {
+        max,
+        mode,
+        rate,
+        flags: vec![flag],
+    };
+    let (keep, reset) = (FuelMode::Keep, FuelMode::Reset);
+    let defs = [
+        def(6.0, keep, 0.0, 1),
+        def(3.0, reset, 10.0, 1),
+        def(1e5, keep, 0.0, 2),
+    ];
+    content.fuels = FuelDefs::from_defs((1..).zip(defs));
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // The frame of `frames` that tells of fuel.
+    let fuel_frame = |frames: Vec<Vec<RawMessage>>| {
+        let mut told = frames
+            .into_iter()
+            .filter(|frame| !fuel_told(frame).is_empty());
+        told.next().expect("a frame tells of fuel")
+    };
+    // The 0x1CC delta after the one `OnFuelChanged` of that frame, which tells `change` of type 2.
+    let told = |reader: &mut OutboxReader, change: (f32, f32)| -> Vec<u8> {
+        let frame = fuel_frame(drain_frames(reader));
+        assert_eq!(
+            fuel_told(&frame),
+            [(41, (2, change.0, change.1), Some(230))]
+        );
+        let event = frame
+            .iter()
+            .position(|m| !fuel_told(slice::from_ref(m)).is_empty());
+        let [body] = &deltas(&frame[event.unwrap()..], 41, 0x1CC)[..] else {
+            panic!("no pool entry after the event");
+        };
+        body.clone()
+    };
+
+    // Four gains, the last at the maximum, then a spend of one, each to both. The entry opens
+    // with `ae01 ce01`, f1's second map, and is the goldens' 25 bytes with its amount or 20 with
+    // its time alone (OBSERVED, their shuriken entries).
+    let mut at = Instant::now();
+    let changes = [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0), (3.0, 3.0), (3.0, 2.0)];
+    for (counter, (old, new)) in (1..).zip(changes) {
+        let (item, path) = [(gain_item, &gain), (loss_item, &loss)][usize::from(counter > 4)];
+        at += Duration::from_millis(100);
+        push(&f, begin(item, counter, path), at);
+        let path = path.clone();
+        push(
+            &f,
+            trove_world::abilities::AbilityInput::End { counter, path },
+            at,
+        );
+        f.host.drain_inbox(&mut f.store, SessionId(1));
+        for reader in [&mut to_alice, &mut to_bob] {
+            let body = told(reader, (old, new));
+            assert_eq!(body[..4], [0xae, 0x01, 0xce, 0x01]);
+            assert_eq!(
+                body.len(),
+                [25, 20][usize::from(old == new)],
+                "{old} to {new}"
+            );
+        }
+    }
+
+    // Carol, who comes now, is shown Alice's pool at 2 in her spawn.
+    let (mut to_carol, direct) = f.join(3, carol, 43);
+    let shown = direct
+        .iter()
+        .filter(|m| m.type_id == wire::WorldPlayerFullData::TYPE_ID);
+    let blob = shown
+        .map(shown_blob)
+        .find(|blob| EntityView::parse(blob).unwrap().id() == 41);
+    let alice_shown = EntityView::parse(blob.as_deref().unwrap()).unwrap();
+    let Some(Val::Obj(pools)) = alice_shown.component(0x1CC).unwrap().field(1) else {
+        panic!("no pools");
+    };
+    let Some(Val::Map(held)) = pools.get(0, 1) else {
+        panic!("{pools:?}");
+    };
+    let [(2, Val::Obj(pool))] = &held[..] else {
+        panic!("{held:?}");
+    };
+    assert_eq!(pool.get(0, 0), Some(&Val::F32(2.0)));
+    assert!(matches!(pool.get(0, 1), Some(Val::F64(_))));
+    drain(&mut to_carol);
+
+    // Ten seconds after its last change it goes back to 0, for everyone.
+    f.host
+        .think(&mut f.store, at + Duration::from_millis(9_900));
+    assert!(fuel_told(&drain(&mut to_bob)).is_empty());
+    f.host
+        .think(&mut f.store, at + Duration::from_millis(10_050));
+    for reader in [&mut to_alice, &mut to_bob, &mut to_carol] {
+        told(reader, (2.0, 0.0));
+    }
+
+    // A class switch tells, at 0, each type whose definition's f4 holds 1, then their entries
+    // patched in place (op 2), each an empty object, in one frame (OBSERVED, the goldens' 63
+    // switch frames).
+    f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    let frame = fuel_frame(drain_frames(&mut to_bob));
+    let switch = [(1, 0.0, 0.0), (2, 0.0, 0.0)].map(|change| (41, change, Some(230)));
+    assert_eq!(fuel_told(&frame), switch);
+    let entries = [
+        0xae, 0x01, 0xce, 0x01, 0xae, 0x02, 0x14, 0x1e, 0x24, 0x1e, 0x08, 0x1e, 0x1e,
+    ];
+    assert_eq!(deltas(&frame, 41, 0x1CC), [entries.to_vec()]);
 }

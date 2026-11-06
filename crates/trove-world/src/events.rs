@@ -68,15 +68,16 @@
 //! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
 //! | an equip, an unequip ([`crate::gear`]) or an inventory change of the active class's gear slots | [`WorldEvent::EquipmentChanged`], in place of [`WorldEvent::InventoryChanged`] | every player present: the player every changed slot, the others the containers they are shown |
 //! | a player's power rank changes | [`WorldEvent::PowerRankChanged`], after the [`WorldEvent::StatsChanged`] that changed it | that player |
-//! | an ability input ([`crate::Registry::ability_input`]) or the tick's queue ([`crate::abilities`]): an ability starts or ends | [`WorldEvent::InteractionStarted`], [`WorldEvent::InteractionEnded`] | every other player present |
+//! | an ability input ([`crate::Registry::ability_input`]) or the tick's queue ([`crate::abilities`]): an ability starts or ends; a teleport's target | [`WorldEvent::InteractionStarted`], [`WorldEvent::InteractionEnded`]; [`WorldEvent::DashAimed`] | every other player present |
 //! | an ability input or the tick's interactions: a cancel, a refusal, or a queued begin cleared (an Other, the owner's death) | [`WorldEvent::InteractionCancelled`] | the owner alone, or every player present, as its `to` says |
 //! | an ability input or the tick's queue: a spend, a cooldown's start | [`WorldEvent::EnergySet`], [`WorldEvent::CooldownStarted`], or [`WorldEvent::CooldownChanged`] for a charge spent on a live entry | the owner |
 //! | an ability input or the tick's queue: a summon's cast modifiers added or removed | [`WorldEvent::StatsChanged`] | every player present, that player included |
 //! | the tick: cooldowns, after the queue | [`WorldEvent::CooldownCompleted`] per completion, [`WorldEvent::CooldownChanged`] per wrap of what a change left at 0 | the owner |
 //! | an effect's 0x22C ([`crate::effects`]) | [`WorldEvent::CooldownChanged`] per entry with time left | the owner |
+//! | a fuel pool's change ([`crate::fuel`]): a 0x20C's start, a hit's landing, a shot, the tick's, a class switch's resets | [`WorldEvent::FuelChanged`] | every player present |
 //! | a class switch's cooldowns ([`crate::Registry::switch_cooldowns`]) | [`WorldEvent::CooldownCompleted`] per pending one, then [`WorldEvent::CooldownStarted`] per slot | the owner |
 //! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it) |
-//! | an effect's end: its expiry or its holder's death at the tick, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
+//! | an effect's end: its expiry or its holder's death at the tick, a held 0x5C's with s1.f6 at the tick after its holder's begin, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
 //! | a player who comes later ([`crate::effects`], the join and [`crate::Registry::show_mobs`]) | per effect a player present holds, [`WorldEvent::EffectAdded`] then its mods' [`WorldEvent::EffectStatsChanged`], after the players present and the cornerstones; per live mob, after its activation, [`WorldEvent::EffectAdded`] per effect, then one [`WorldEvent::MobSheetChanged`] with every effect entry | that player |
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
 //! | a hit a damage modifier that shows scaled ([`crate::effects`]) | [`WorldEvent::DamageModified`], before the hit's events | every player present |
@@ -96,7 +97,7 @@
 //! | a ring box's use ([`crate::Registry::use_ring_box`]) | [`WorldEvent::BoxUsed`] with its cube and slots; [`WorldEvent::LootCollected`] of the cube | that player; every other player present, with the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] |
 //! | a Loot Collector's collect ([`crate::Registry::deconstruct`]) or Buy Back ([`crate::Registry::buy_back`]) | [`WorldEvent::Deconstructed`] with every slot it changed and the records it added or dropped, then [`WorldEvent::DeconstructFailed`] when an item failed, or [`WorldEvent::BuyBackFailed`] when a record failed | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
 //! | a heal that restores health, a 0x1D6's add or a projectile's friendly hit ([`crate::effects`], [`crate::ability_entities`]), its effects first; on a player its energy | [`WorldEvent::Healed`], then [`WorldEvent::Scaled`] when a 0x2BC its target holds moved far enough; [`WorldEvent::EnergySet`] | every player present; the player alone |
-//! | a minion's birth, a spawn of a creature prefab ([`crate::ability_entities`]); its first tick | [`WorldEvent::MinionSpawned`], then [`WorldEvent::AbilityEntityGone`] per minion its 0x162 took away, then what its birth's effects and spawns tell; [`WorldEvent::MinionActivated`] or a walker's [`WorldEvent::WalkerActivated`] | every player present; the players told of its birth who are still present |
+//! | a minion's birth, a spawn of a creature prefab ([`crate::ability_entities`]); its first tick | [`WorldEvent::MinionSpawned`], a lure's then the [`WorldEvent::MobState`] of each mob it pulls, then [`WorldEvent::AbilityEntityGone`] per minion its 0x162 took away, then what its birth's effects and spawns tell; [`WorldEvent::MinionActivated`] or a walker's [`WorldEvent::WalkerActivated`] | every player present; the players told of its birth who are still present |
 //! | a minion's tick: a text key of the state a 0x2BA plays on it ([`crate::ability_entities`]) | what the key's effect's apply tells (the rows on effects) | as there |
 //! | an ability entity's tick: its 0x158's pulse ([`crate::ability_entities`]) | per hostile in its shape what its effect's apply tells (the rows on effects); a trap's on a player hits of [`crate::HitKind::Trap`] in the effect form | as there |
 //! | a walking minion's tick after its first ([`crate::ability_entities`]) | what it does: [`WorldEvent::WalkerState`], [`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobVelocity`], [`WorldEvent::MobTurned`], [`WorldEvent::MinionCooled`], [`WorldEvent::MinionUsed`], its use's [`WorldEvent::MobCast`], then what its hits tell (as a projectile's sweep's) | the players told of its birth who are still present; its hits as there |
@@ -1086,6 +1087,18 @@ pub enum WorldEvent {
         /// The player entity.
         player: EntityId,
     },
+    /// A player's teleport 0x78 was aimed: the others' copies of its item go to `target` from
+    /// `position`, as its client sent them (`SetPositionTarget`; FACT `FUN_14075cb10`, mode 2).
+    DashAimed {
+        /// The player entity.
+        player: EntityId,
+        /// The dash's item's entity id.
+        item: u64,
+        /// Where it goes.
+        target: [f32; 3],
+        /// Where its client had it.
+        position: [f32; 3],
+    },
     /// A player's interaction of `counter` was cancelled or refused: `CancelInteractionRPC
     /// (counter)` to its owner alone or to every viewer, as `to` says (FACT, modes 1 and 3).
     InteractionCancelled {
@@ -1103,6 +1116,20 @@ pub enum WorldEvent {
         player: EntityId,
         /// Its energy now, the whole number.
         energy: i32,
+    },
+    /// A fuel pool's add, spend or reset ([`crate::fuel`]): `OnFuelChanged (type, old, new)` and
+    /// the pool's 0x1CC entry, to every player present (FACT `FUN_1406dc030`, mode 3).
+    FuelChanged {
+        /// The pool's holder.
+        entity: EntityId,
+        /// The fuel type.
+        kind: u32,
+        /// The amount before.
+        old: f32,
+        /// The amount after.
+        new: f32,
+        /// When the call wrote the pool's time, if it did.
+        at: Option<Instant>,
     },
     /// A cooldown of a player's made its entry ([`crate::cooldowns`]): the whole entry, a 0x112 op
     /// 1, to its owner.

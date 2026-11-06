@@ -644,6 +644,9 @@ pub struct MinionBirth<'a> {
     /// The parts its owner's skin hangs on its skeleton, 0x50 f1 and 0x178 f1
     /// (`super::PlayerBuilder::creature_parts`).
     pub parts: &'a [Part],
+    /// Its prefab: a rig (0x50) it holds gets its scale, and a lure ([`Prefab::lures`]) names its
+    /// owner in 0x0C f2 too and takes a player's body group and mask (0x0A f12, f11).
+    pub prefab: Option<&'a Prefab>,
 }
 
 /// The override list of a minion's form-A `WORLD_SPAWN_ENTITY`, in the order of the official
@@ -653,13 +656,19 @@ pub struct MinionBirth<'a> {
 /// and 0x02 f22 too, and its states on its brain's component (OBSERVED 24 of 24 of the new capture).
 /// A minion its owner's skin dresses gets those parts too, its only model, as inserted entries from
 /// key 0 of 0x50 f1 and as 0x178 f1 (OBSERVED: the gatling's 4, each {f0, f1}, 9 of 9). Left out: the
-/// 0x178 f1 of one the skin does not dress (the lasher's bulb, its prefab's own parts).
+/// 0x178 f1 of one the skin does not dress (the lasher's bulb, its prefab's own parts). One whose
+/// prefab holds no rig gets no 0x50, and a lure's has 0x0C f2 its owner and 0x0A {f11 0xF0, f12 2}
+/// after 0x02 (OBSERVED, G's neon ninja decoys: 0x2E, 0x56, 0x0C {f0, f2}, 0x02, 0x0A, 0xDE, 0x76).
 #[must_use]
 pub fn minion_birth(birth: &MinionBirth<'_>) -> Vec<u8> {
     build_minion_birth(birth).expect(FORMS)
 }
 
 fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
+    let lure = birth.prefab.is_some_and(Prefab::lures);
+    let rigged = birth
+        .prefab
+        .is_none_or(|prefab| prefab.has(super::look::RIG));
     let mut run = UpdateBuilder::new();
     let mut transform = Body::new(wires::TRANSFORM)?;
     transform.set(0, Val::Floats(birth.position.to_vec()))?;
@@ -688,6 +697,9 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
     // The id's eight bytes as they are.
     team.set(0, Val::I64(birth.owner as i64))?
         .set(1, Val::I64(birth.team))?;
+    if lure {
+        team.set(2, Val::I64(birth.owner as i64))?;
+    }
     run.push(&team);
     let mut stats = Delta::new(wires::STATS)?;
     for &(index, value) in birth.stats {
@@ -699,15 +711,24 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
         body.set(22, Val::F64(health))?;
         run.push(&body);
     }
-    let mut rig = Delta::new(super::look::RIG)?;
-    for (key, part) in (0..).zip(birth.parts) {
-        rig.insert_entry(1, key, part.inserted())?;
+    if lure {
+        let player = trove_world::ability_entities::sweep::Body::PLAYER;
+        let mut body = Body::new(wires::RIGID_BODY)?;
+        body.set(11, Val::Int(player.mask))?
+            .set(12, Val::Int(player.group))?;
+        run.push(&body);
     }
-    if !birth.parts.is_empty() {
-        rig.map_count(1, birth.parts.len() as u64)?;
+    if rigged {
+        let mut rig = Delta::new(super::look::RIG)?;
+        for (key, part) in (0..).zip(birth.parts) {
+            rig.insert_entry(1, key, part.inserted())?;
+        }
+        if !birth.parts.is_empty() {
+            rig.map_count(1, birth.parts.len() as u64)?;
+        }
+        rig.set(3, Val::F32(RIG_SCALE))?;
+        run.push_delta(&rig);
     }
-    rig.set(3, Val::F32(RIG_SCALE))?;
-    run.push_delta(&rig);
     if !birth.parts.is_empty() {
         let mut attached = Body::new(ATTACHMENTS)?;
         attached.set(

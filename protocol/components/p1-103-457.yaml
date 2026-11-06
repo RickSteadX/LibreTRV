@@ -2667,7 +2667,7 @@ components:
     registration: shared
     reading: "ability fuel (resource pools per fuel type)"
     sections:
-      - - {num: 1, type: "object", flags: 0x120, class: "class_1406db690", meaning: "the pools: an object of two maps; f0 maps a fuel type to FuelAbilityInfo {f0 float current amount, f1 string}; f1 a second map (UNKNOWN) (FACT `FUN_1406dc6c0`, `FUN_1406dc880`)"}
+      - - {num: 1, type: "object", flags: 0x120, class: "class_1406db690", meaning: "the pools: an object of two maps of a fuel type to its FuelPool, f0 the types whose definition's f4 holds 2, f1 the others (FACT `FUN_1406dc6c0`, `FUN_1406db690`, `FUN_1406dbf10`; OBSERVED both in the goldens)"}
   - wire: 0x1ce
     index: 231
     registration: client
@@ -8583,6 +8583,14 @@ classes:
     sections:
       - - {num: 0, type: "float", flags: 0x0, default: 0.0}
         - {num: 1, type: "array", flags: 0x0, element: {type: "string"}}
+  # Hand-written, not exported: the entry both maps of class_1406db690 hold, vtable 0x141124050, visitor
+  # FUN_14053ace0, written by FUN_1406db9a0 and its siblings (FACT; the ninja design's section 2.5).
+  # The 0x141123e30 that class_1406db690's elements keep is the maps' own vtable, which
+  # FUN_1406db690 sets at +0x40 and +0x120 (FACT).
+  "FuelPool":
+    sections:
+      - - {num: 0, type: "float", flags: 0x0, default: 0.0, meaning: "the amount"}
+        - {num: 1, type: "double", flags: 0x0, default: 0.0, meaning: "the world time of its last change, the clock of 0xAE f1 (FACT; OBSERVED)"}
   "FuelUpgradeComponent.Upgrade":
     sections:
       - - {num: 0, type: "float", flags: 0x0, default: 0.0}
@@ -9587,8 +9595,8 @@ classes:
         - {num: 1, type: "string", flags: 0x0}
   "class_1406db690":
     sections:
-      - - {num: 0, type: "map", flags: 0x120, element: {type: "object", vtable: "0x141123e30"}}
-        - {num: 1, type: "map", flags: 0xa0, element: {type: "object", vtable: "0x141123e30"}}
+      - - {num: 0, type: "map", flags: 0x120, element: {type: "object", class: "FuelPool", vtable: "0x141123e30"}}
+        - {num: 1, type: "map", flags: 0xa0, element: {type: "object", class: "FuelPool", vtable: "0x141123e30"}}
   "class_1406e78a0":
     sections:
       - - {num: 0, type: "int64", flags: 0x0, default: 0}

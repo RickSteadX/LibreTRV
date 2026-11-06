@@ -459,8 +459,9 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
             }
         }
     }
-    // The ice mage's two and the bow's five, among the class shooters' 31.
-    assert_eq!((unturned_bullets, bullets), (7, 31));
+    // The ice mage's two and the bow's five, among the class shooters' 37, the neon ninja's six
+    // shuriken tiers on its list since its step NN6.
+    assert_eq!((unturned_bullets, bullets), (7, 37));
 }
 
 /// Install-gated (`TROVE_INSTALL`), slots and times only (Shadow Titans step W2): the Spike

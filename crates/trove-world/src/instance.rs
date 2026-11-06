@@ -30,7 +30,7 @@ use crate::block::Block;
 use trove_content::tables::DamageInfo;
 
 use crate::abilities::{Interaction, Prediction};
-use crate::ability_entities::Target;
+use crate::ability_entities::{NO_AGGRO, Target};
 use crate::class::ClassId;
 use crate::columns::{
     COLUMN_CELLS, COLUMN_EDGE, ColumnTerrain, EncodedColumn, block_cell, column_origin,
@@ -3181,6 +3181,7 @@ impl Instance {
         let mut events = self.tick_dungeons(now);
         events.extend(self.tick_spawner(now));
         events.extend(self.sim.tick_effects(now));
+        events.extend(self.sim.tick_fuel(now));
         // The chloromancer's steps C3 and C2: the triggers' fires queued since the last tick, then
         // the periodic kinds due, after the ends.
         let fired = self.sim.tick_triggers(now);
@@ -3199,13 +3200,15 @@ impl Instance {
         let (told, fallen) = mobs_span.in_scope(|| sim.tick_mobs(&blocks, now));
         events.extend(told);
         // docs/abilities-plan.md step 6: after the mobs moved, so that a projectile meets them
-        // where they stand at this tick, the spawns the damage over time's f16 asked for, then the
-        // entities' part, which leaves those born at this tick for the next
-        // (crate::ability_entities).
+        // where they stand at this tick, the spawns the damage over time's f16 and the fuel tiers'
+        // effects asked for, then the entities' part, which leaves those born at this tick for the
+        // next (crate::ability_entities).
         events.extend(sim.run_spawns(&blocks, fired.spawns, now));
         events.extend(sim.run_spawns(&blocks, periodic.spawns, now));
         events.extend(sim.run_spawns(&blocks, picked.spawns, now));
         events.extend(sim.run_spawns(&blocks, damage.spawns, now));
+        let tiered = std::mem::take(&mut sim.fuel.spawns);
+        events.extend(sim.run_spawns(&blocks, tiered, now));
         // The traps' shots, swept at their births over where the mobs stand (crate::traps).
         events.extend(self.tick_traps(now));
         let (sim, blocks) = self.sim_and_blocks();
@@ -3334,14 +3337,18 @@ impl Sim {
         if self.ents.brain.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        // The dead are out of the fight, and so is a player whose client still loads the world:
-        // mobs neither aggro on them nor go on chasing them.
-        let players: Vec<(EntityId, [f32; 3])> = self
+        // The dead are out of the fight, and so is a player whose client still loads the world or
+        // who holds `noaggro`: mobs neither aggro on them nor go on chasing them. The lures stand
+        // among them (crate::mobs).
+        let mut players: Vec<(EntityId, [f32; 3])> = self
             .players
             .values()
-            .filter(|player| player.in_play())
+            .filter(|player| player.in_play() && !self.holds_tag(player.entity, NO_AGGRO))
             .map(|player| (player.entity, player.position.to_array()))
             .collect();
+        let lures = self.lures();
+        let lured: Vec<EntityId> = lures.iter().map(|&(id, _)| id).collect();
+        players.extend(lures);
         // Those that stand: slower than the allies' `speed_step` on the ground plane.
         let step = self.content.data.tuning().allies.speed_step;
         let standing: BTreeSet<EntityId> = self
@@ -3431,6 +3438,7 @@ impl Sim {
                 .target()
                 .is_some_and(|target| standing.contains(&target));
             mind.ai.target_stands(stands);
+            mind.ai.lure(&lured);
             for act in mind.ai.think(now, &players, blocks) {
                 // A `meleeBoss`'s today's move turns and paces as its state plays.
                 if let Act::Swing { slot, .. } = act

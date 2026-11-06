@@ -1162,17 +1162,18 @@ impl HubEntry {
         self.players.bar_at(class, level, ids)
     }
 
-    /// [`HubEntry::ability_bar_at`] with `swaps` in place, without its locked items
-    /// ([`PlayerBuilder::usable_bar_at`]).
+    /// [`HubEntry::ability_bar_at`] with `swaps` in place and with `tiers` its tier items,
+    /// without its locked items ([`PlayerBuilder::usable_bar_at`]).
     #[must_use]
     pub fn usable_bar_at(
         &self,
         class: i64,
         level: u64,
         swaps: &BTreeMap<String, Equippable>,
+        tiers: bool,
         ids: &OwnIds,
     ) -> Vec<(String, u64)> {
-        self.players.usable_bar_at(class, level, swaps, ids)
+        self.players.usable_bar_at(class, level, swaps, tiers, ids)
     }
 
     /// The items a switch to class `class` at `level` starts the cooldowns of

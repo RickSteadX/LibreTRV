@@ -79,6 +79,8 @@ pub(crate) struct Sim {
     /// The piñatas broken, where they fell, whose loot waits for the registry's dice
     /// ([`crate::lootbox`]).
     pub(crate) broken_pinatas: Vec<(crate::lootbox::Pinata, [f32; 3])>,
+    /// Its holders' fuel pools ([`crate::fuel`]).
+    pub(crate) fuel: crate::fuel::Fuel,
 }
 
 impl Sim {
@@ -112,6 +114,7 @@ impl Sim {
             converting: Vec::new(),
             zone_born: Vec::new(),
             broken_pinatas: Vec::new(),
+            fuel: crate::fuel::Fuel::default(),
         }
     }
 
@@ -341,6 +344,18 @@ impl Instance {
     pub(crate) fn summon(&mut self, release: Release, now: Instant) -> Vec<Outgoing> {
         let (sim, blocks) = self.sim_and_blocks();
         sim.summon(&blocks, release, now)
+    }
+
+    /// [`Sim::dash`] over the world's blocks.
+    pub(crate) fn dash(
+        &mut self,
+        owner: EntityId,
+        path: &str,
+        way: ([f32; 3], [f32; 3]),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let (sim, blocks) = self.sim_and_blocks();
+        sim.dash(&blocks, owner, path, way, now)
     }
 
     /// [`Sim::run_spawns`] over the world's blocks.

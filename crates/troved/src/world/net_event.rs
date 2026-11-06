@@ -220,6 +220,12 @@ pub const ADD_EXTERNAL_VELOCITY_LOCAL: &str = "AddExternalVelocityLocal";
 /// The authority's energy of a player, `(int energy)`, to its owner on the health component
 /// (FACT, the sender `FUN_1408c2030`; OBSERVED, docs/research/abilities-icemage.md section 3.4).
 pub const SET_COMBAT_ENERGY_LOCAL: &str = "SetCombatEnergyLocal";
+/// A fuel pool's change, `(uint type, f32 old, f32 new)`, to every client (FACT, the sender
+/// `FUN_1406dc030`; OBSERVED 758 of 758 in the goldens; ninja design section 2.5).
+pub const ON_FUEL_CHANGED: &str = "OnFuelChanged";
+/// Field 4 of `OnFuelChanged`: 230, the fuel component 0x1CC (OBSERVED 758 of 758; the set gives
+/// the event none).
+pub const FUEL_COMPONENT_ID: u32 = 230;
 /// The hit window after an effect's hit, `(uint 2)`, on the health component (FACT, the handler
 /// `FUN_1408c2380`; OBSERVED, abilities-icemage.md section 3.8).
 pub const SET_HIT_INVINCIBILITY: &str = "SetHitInvincibility";
@@ -366,6 +372,12 @@ pub const MOB_SLOTS_COMPONENT_ID: u32 = 11;
 pub const VERIFY_SLOT: &str = "VerifySlot";
 /// The picker 0x144's index, which `VerifySlot` carries (OBSERVED).
 pub const PICKER_COMPONENT: i64 = 162;
+/// The item RPC of a fuel picker's pick, `(string the tier item's path, "" for none)` in its
+/// payload, on 0x1D0, whose index [`FUEL_PICK_COMPONENT`] is, to its owner (FACT `FUN_1406dd2c0`,
+/// `FUN_1406dd730`).
+pub const SET_ACTIVE_INTERACTABLE: &str = "SetActiveInteractable";
+/// The fuel picker 0x1D0's index.
+pub const FUEL_PICK_COMPONENT: i64 = 232;
 /// The launcher 0x222's index, which its item RPCs carry (FACT, its slot table).
 pub const LAUNCHER_COMPONENT: i64 = 273;
 /// The fan 0x2FC's index, on which its `SetProjectileOrigin` comes (FACT `FUN_140697970`; OBSERVED

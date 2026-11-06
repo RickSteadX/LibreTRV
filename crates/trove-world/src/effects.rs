@@ -11,9 +11,11 @@
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
 //! carries one of its immunity tags, a running cooldown of its path, and requirements (0x1DE) its
 //! holder, or with f2 its owner, fails. A 0x5C applies its list, and is held when s1.f2 is false:
-//! its children are then its own, which its end removes with s1.f3; a mob's one-shot one (s1.f2
-//! true) that holds a shape the players see (`TOLD_SHAPE`) is held and told for a tick, the parent
-//! of none (ours, a player's twin OBSERVED; Shadow Titans step DN2), and a mob's with a delay,
+//! its children are then its own, which its end removes with s1.f3, and with s1.f6 it ends at the
+//! tick after its holder begins an item whose catalog tags lack `NO_INTERACTION_DESPAWN` (FACT
+//! `FUN_140793400`, which queues the removal; `kinds`); a mob's one-shot one (s1.f2 true) that
+//! holds a shape the players see (`TOLD_SHAPE`) is held and told for a tick, the parent of none
+//! (ours, a player's twin OBSERVED; Shadow Titans step DN2), and a mob's with a delay,
 //! s1.f10, is held, told so, to its delay's first tick, which applies its list and ends it
 //! (`periodic`; INFERRED, WIKI: the World Ender's bomb falls past its 1 s; step DN4). A 0x226
 //! applies one entry of its list, by weight on the dice, as a hit's effect goes on, with nothing
@@ -57,13 +59,25 @@
 //! first at its add), the trigger (0x12C), the shaped hit (0x2FE) and the scale by health (0x2BC)
 //! have their own files; a
 //! refresh leaves a kind's state as it was. A played animation (0x2BA) goes as a heal does (FACT
-//! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`). A cooldown change
-//! (0x22C) changes its player's entries as it goes on, each item found by its slot type, and is
-//! never refreshed (FACT `FUN_1406f7ca0`, [`crate::cooldowns`]). A held 0x278 names what the text
-//! keys of its player's animation apply (`Sim::worn_keys`), and a held 0x298 hides a slot type of
-//! its player (`Sim::hide_mask`), a familiar's with it (`crate::allies`), and a held block
-//! converter acts as `periodic` says. Any other kind is held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
-//! ([`crate::Registry::swaps`]).
+//! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`), and so do a fuel
+//! change (0x20C), its holder's pool changed first (FACT `FUN_1406de0e0`, [`crate::fuel`]), and a
+//! renew (0x1C8), its holder's held effects of its list refreshed first, each by its own base, from
+//! no source (FACT `FUN_140734f40`; the check `FUN_1406bd950` before each is unread). Fuel
+//! tiers (0x1CE) put on, as a hit's, cast by their holder from themselves, the tiers whose level a
+//! change of their holder's pool of their type crosses, their start a change from −1: with s1.f2
+//! each, else the last with the others off, a drop taking off those above it; with s1.f4 their
+//! holder begins nothing while one is on, and with s1.f5 their end takes off what they put on
+//! (FACT `FUN_1406df160`, `FUN_1406dea80`, `FUN_1406ded30`; neon ninja step NN8). A
+//! cooldown change (0x22C) changes its player's entries as it goes on, each item found by its
+//! slot type, and is never refreshed (FACT `FUN_1406f7ca0`, [`crate::cooldowns`]). A slot swap
+//! (0x12E) ends every other its holder holds as it goes on, and with its f2 a begin of the item it
+//! plays gives its picker back at once (FACT `FUN_1407a1880`, `FUN_1407a1490`;
+//! [`crate::Registry::slot_swaps`]) and ends it at the next tick (ours: the exe ends it after
+//! that item's cancel). A held 0x278 names what the text keys of its player's animation apply
+//! (`Sim::worn_keys`), and a held 0x298 hides a slot type of its player (`Sim::hide_mask`), a
+//! familiar's with it (`crate::allies`), and a held block converter acts as `periodic` says. Any
+//! other kind is held and does nothing more; a held ability swap (0x282) puts its pairs on its
+//! player's bar ([`crate::Registry::swaps`]).
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
 //! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
@@ -107,6 +121,10 @@ pub(crate) const NOT_INTERCEPTABLE: &str = "NotInterceptable";
 /// The tag an applier adds to the effects it builds, 0xD4 f1 (FACT `FUN_1406c2460`; OBSERVED on
 /// the iceshards stun and snare and on `freezeblast_effect_damage`, section 3.6).
 pub(crate) const TRANSIENT: &str = "transient";
+
+/// The tag of an item whose begin leaves its holder's 0x5C with s1.f6 held (FACT `FUN_140793400`;
+/// compared without case, ours).
+pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 
 /// The kinds the players are never told of: the intercept, the apply-effects and the
 /// spawn-prefabs effects (OBSERVED: none of their paths in hub-world, against 20 iceshards stuns
@@ -216,6 +234,15 @@ pub struct KindState {
     /// A damage over time's start, end and tick hits (s1.f1 to f3) as its refreshes grew them
     /// under its own rules; `None` until a refresh grew them.
     pub grown: Option<Box<[DamageInfo; 3]>>,
+    /// Whether a slot swap (0x12E) gave its picker back at a begin, so that it swaps no more and
+    /// ends at the next tick (`kinds`).
+    pub given_back: bool,
+    /// Whether a held 0x5C with s1.f6 saw its holder begin an item without
+    /// `nointeractiondespawn`, so that it ends at the next tick (`kinds`).
+    pub despawning: bool,
+    /// The tiers fuel tiers (0x1CE) put on, by index, each with the effects it added or refreshed
+    /// (`kinds`).
+    pub tiers: BTreeMap<usize, Vec<EntityId>>,
 }
 
 /// One held effect (module docs).
@@ -814,6 +841,27 @@ impl Sim {
                 }
                 return;
             }
+            EffectDetail::Fuel { kind, amount } => {
+                // The official event goes before the frame's update of the add (OBSERVED).
+                out.events
+                    .extend(self.change_fuel(ask.holder, *kind, *amount, now));
+                let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                if let Some(added) = self.effects.get_mut(id) {
+                    added.end = Some(now);
+                }
+                out.steps.push(step(Outcome::Added(id)));
+                return;
+            }
+            EffectDetail::Renew(renew) => {
+                out.events
+                    .extend(self.renew(ask.holder, &renew.effects, now));
+                let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                if let Some(added) = self.effects.get_mut(id) {
+                    added.end = Some(now);
+                }
+                out.steps.push(step(Outcome::Added(id)));
+                return;
+            }
             EffectDetail::CooldownChange(change) => {
                 let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                 out.steps.push(step(Outcome::Added(id)));
@@ -1006,6 +1054,24 @@ impl Sim {
             }
         }
         false
+    }
+
+    /// Refreshes `holder`'s held effects whose prefab is one of `paths` at `now`, a renew's (module
+    /// docs): what that tells.
+    fn renew(&mut self, holder: EntityId, paths: &[String], now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let held: Vec<(EntityId, String)> = (self.effects.on(holder))
+            .filter(|effect| paths.contains(&effect.prefab))
+            .map(|effect| (effect.id, effect.prefab.clone()))
+            .collect();
+        let mut events = Vec::new();
+        for (id, prefab) in held {
+            let base = content.prefabs.get(&prefab).and_then(|p| p.effect.as_ref());
+            if let Some(effect) = base {
+                self.refresh_effect(id, None, &effect.base, now, &mut events);
+            }
+        }
+        events
     }
 
     /// Refreshes the held effect `id` at `now` with `source` (module docs).
@@ -1330,7 +1396,10 @@ impl Sim {
                 told.push(id);
             } else if dead {
                 silent.push(id);
-            } else if effect.end.is_some_and(|end| now > end) {
+            } else if effect.state.given_back
+                || effect.state.despawning
+                || effect.end.is_some_and(|end| now > end)
+            {
                 due.push(id);
             }
         }

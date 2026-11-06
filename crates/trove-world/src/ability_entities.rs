@@ -146,6 +146,7 @@ pub(crate) use walker::{HOLD_SHARE, SEARCH_MARGIN};
 mod beam;
 pub(crate) mod cells;
 mod contact;
+mod dash;
 pub mod finder;
 mod minion;
 mod summon;
@@ -268,6 +269,9 @@ pub(crate) struct Flight {
     pub pierce: i64,
     /// The area hit about a contact with a body, 0xAE f18; `None` for none.
     pub area: Option<MeleeShape>,
+    /// The radius of the sphere it sweeps bodies with, 0xAE f23 when f22 is set (any other shape
+    /// as a sphere of its extent, ours), else 0 ([`trove_content::tables::Projectile::body`]).
+    pub radius: f32,
     /// What its hits do.
     pub hit: ShotHit,
     /// A mob's bullet's hit, its mob's swing over the prefab's 0xAE f3; `None` for any other.
@@ -338,6 +342,7 @@ impl Flight {
             group: projectile.group,
             pierce: spawn.pierce.unwrap_or(projectile.pierce),
             area: projectile.shape,
+            radius: projectile.body.map_or(0.0, |body| body.extent()),
             hit: spawn.hit,
             swing: spawn.swing,
             touched: Touched::default(),
@@ -417,9 +422,9 @@ pub enum ShotHit {
     /// All its prefab says: the damage, its f16 and that effect's spawns, its impact.
     #[default]
     Full,
-    /// Its damage and its block wear alone, no f16 (`contact::landed`), no impact (`Sim::fly`)
-    /// and no birth effects (`Sim::spawn_at`): every class's basic shot until its class step (the
-    /// owner, docs/abilities-plan.md step 8).
+    /// Its damage and its block wear alone, no f16 or fuel (`contact::landed`, `Sim::fire`), no
+    /// impact (`Sim::fly`) and no birth effects (`Sim::spawn_at`): every class's basic shot until
+    /// its class step (the owner, docs/abilities-plan.md step 8).
     DamageOnly,
 }
 
@@ -875,8 +880,9 @@ impl Sim {
 
     /// Fires at `now` the bullet of `fire`, a player's shot that the interaction let through
     /// (module docs), over `blocks`: its [`WorldEvent::BulletFired`] to every player present, then
-    /// what its first sweep hits; nothing when it does not fire. The interactions' hand-off calls
-    /// it for each shot ([`crate::abilities`]).
+    /// what its first sweep hits, then its shooter's fuel spend ([`crate::fuel`]; none for a
+    /// damage-only shot); nothing when it does not fire. The interactions' hand-off calls it for
+    /// each shot ([`crate::abilities`]).
     pub(crate) fn fire(&mut self, blocks: &Blocks, fire: Fire, now: Instant) -> Vec<Outgoing> {
         let Some(shot) = self.aim_shot(blocks, &fire) else {
             return Vec::new();
@@ -890,7 +896,7 @@ impl Sim {
                 player.last_fired.remove(0);
             }
         }
-        self.spawn_at(
+        let mut events = self.spawn_at(
             blocks,
             EntitySpawn {
                 draw: Some(fire.draw),
@@ -898,7 +904,14 @@ impl Sim {
             },
             now,
             0,
-        )
+        );
+        let content = Arc::clone(&self.content);
+        if let Some(UseKind::Shooter(shooter)) = content.abilities.get(&fire.path).map(|u| &u.kind)
+            && let Some(spend) = shooter.fuel_spend().filter(|_| fire.hit == ShotHit::Full)
+        {
+            events.extend(self.spend_fuel(fire.owner, spend, now));
+        }
+        events
     }
 
     /// Shoots at `now` over `blocks` the bullet of the mob `mob`, leaving `from` at `velocity`
@@ -1489,9 +1502,14 @@ impl Sim {
             debug!(entity = %entity, "a mob's ability entity whose mob is gone deals nothing");
             return Vec::new();
         }
-        // Through `entity`, a dealer always answers.
-        let Some(dealer) = self.dealer_of(caster, Some(entity), now) else {
-            debug_assert!(false, "a dealer through an entity always answers");
+        // Through `entity`, a dealer always answers; a player's own hit, its teleport's, is its
+        // ability's.
+        let own = entity == caster && self.player_of(caster).is_some();
+        let Some(dealer) = self.dealer_of(caster, (!own).then_some(entity), now) else {
+            debug_assert!(
+                false,
+                "a dealer through an entity or its own always answers"
+            );
             return Vec::new();
         };
         // A mob's bullet, and its own use (`uses`), hits as its mob's swing, on today's path,

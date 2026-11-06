@@ -1016,6 +1016,16 @@ impl Registry {
         instance.sim.health(session)
     }
 
+    /// The fuel pools of the player of `session`, by rising type ([`crate::fuel`]); empty when it
+    /// is in no world.
+    pub fn fuel(&self, session: SessionId) -> Vec<(u32, crate::fuel::Pool)> {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let entity = instance.player_state(session).map(|player| player.entity);
+        entity.map_or_else(Vec::new, |entity| instance.sim.fuel.of(entity).collect())
+    }
+
     /// The entity id the placed object `id` of `world` is shown with ([`ObjectView::entity`]): the
     /// one drawn from the registry's counter when a player was first shown it, else drawn now,
     /// then the same while the object stands; its removal carries it
@@ -2256,8 +2266,9 @@ impl Registry {
     /// stored first (`profile_meta.active_class_id`, keeping the row's other fields), then the
     /// others are told; if the store fails nothing changes. The switch drops the player's
     /// interaction and ends, with their removals, the effects that come from an item of a
-    /// self-cast the engine began on it ([`crate::abilities`]). The caller then calls
-    /// [`Registry::switch_cooldowns`] and [`Registry::wear`].
+    /// self-cast the engine began on it ([`crate::abilities`]), and resets the fuel pools a switch
+    /// resets ([`crate::fuel`]). The caller then calls [`Registry::switch_cooldowns`] and
+    /// [`Registry::wear`].
     pub fn switch_class(
         &mut self,
         store: &mut Store,
@@ -2281,7 +2292,13 @@ impl Registry {
             return Err(WorldError::ClassNotOwned(class));
         }
         persist_class(store, account, class)?;
-        let mut events = self.located_mut(session)?.set_class(session, class)?;
+        let instance = self.located_mut(session)?;
+        let mut events = instance.set_class(session, class)?;
+        // The ninja design's section 2.2: the pools its definitions name go back to 0, stamped by
+        // the wall clock, as the switch takes no `now` (ours; a pool at 0 waits on no clock).
+        let entity = instance.player_state(session).map(|player| player.entity);
+        let fuel = entity.map(|entity| instance.sim.switch_fuel(entity, Instant::now()));
+        events.extend(fuel.unwrap_or_default());
         // docs/abilities-plan.md steps 3 and 4: the switch drops the interaction and ends the
         // effects of the self-casts' items it began.
         events.extend(self.leave_class(session));

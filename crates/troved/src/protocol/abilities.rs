@@ -14,6 +14,7 @@
 //!
 //! | Form | Encoder | Fields | Basis |
 //! |---|---|---|---|
+//! | fuel | [`on_fuel_changed`], [`fuel_update`] | `OnFuelChanged (uint type, f32 old, f32 new)`, field 4 230; 0x1CC f1, the pool's map, its entry patched in place (op 2) with the fields the change wrote | FACT the authority's notify `FUN_1406dc030`, mode 3, and the pool entry (ninja design section 2.5); OBSERVED 758 of 758 events in the goldens, the schema's (uint, float) a mis-read, and `ae01 ce01` before every shuriken entry, a 3 to 3 with its time alone, a switch's 0 to 0 with neither |
 //! | energy set | [`set_combat_energy_local`] | `SetCombatEnergyLocal (int)`, field 4 1 | FACT the authority sends it at each change of the integer (`FUN_1408c2030`, note 3.4); OBSERVED 32 of 32 to the owner, field 4 1 |
 //! | cooldown end | [`super::cooldown_complete`] | `CooldownComplete (path, vfx, sound)`, field 4 137 | FACT 0x112's handler plays the two (`FUN_14065c810`, note 1.1); OBSERVED 40 for the ice mage's items, iceward's 2 with both strings, the other 38 with two empty |
 //! | cooldown entries | [`cooldowns_update`] | 0x112 f2, a string map by item path: op 1 a whole entry {f0 path, f2 duration, f3 vfx and f4 sound when not empty, f5 remaining, f6 charges left, f7 maximum, f8 when set}, op 2 {f5}, op 3; the count the map's size | FACT the entry's fields (`FUN_14065d3e0`, note 3.5); OBSERVED for the ice mage's items 19 op 1, f0 the key in all: after a use 14 {f0 f2 f5 f6 f7} and iceward's 2 with f3 and f4, the class switch's 3 {f0 f2 f4 f5 f6 f7} with f4 empty, which troved leaves out (an op 1 starts from the class's defaults, where f4 is empty; FACT, encoding.md section 3.1); 79 op 2 {f5}; 25 op 3 |
@@ -84,6 +85,84 @@ const IN_SCHEMA: &str = "the body's fields are in the component schema, of their
 fn signed(id: u64) -> i64 {
     // The id's eight bytes as they are.
     id as i64
+}
+
+/// The fuel component: f1 the pools by fuel type (FACT, registry index 230).
+pub(crate) const FUEL_COMPONENT: u64 = 0x1CC;
+
+/// A pool as 0x1CC holds it: in the map of field `map`, by fuel type, its amount and the world
+/// clock's seconds of its last change, each left out when `None`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FuelEntry {
+    /// 0 or 1 ([`trove_content::tables::FuelDef::map`]).
+    pub map: u64,
+    /// The fuel type.
+    pub kind: u32,
+    /// f0.
+    pub amount: Option<f32>,
+    /// f1.
+    pub at: Option<f64>,
+}
+
+/// 0x1CC f1's object of `entries`: a map whole, or patched in place.
+fn fuel_pools(entries: &[FuelEntry], whole: bool) -> Val {
+    let pool = |entry: &FuelEntry| {
+        let amount = entry.amount.map(|amount| (0, Val::F32(amount)));
+        let fields = amount
+            .into_iter()
+            .chain(entry.at.map(|at| (1, Val::F64(at))));
+        let pool = fields.fold(Obj::new(), |pool, (num, value)| pool.with(num, value));
+        (u64::from(entry.kind), Val::Obj(pool))
+    };
+    let form = if whole { Val::Map } else { Val::Entries };
+    let mut maps = Obj::new();
+    for map in [0, 1] {
+        let held: Vec<(u64, Val)> = entries.iter().filter(|e| e.map == map).map(pool).collect();
+        if !held.is_empty() {
+            maps = maps.with(map, form(held));
+        }
+    }
+    Val::Obj(maps)
+}
+
+/// `OnFuelChanged {0: entity, 1: (uint type, f32 old, f32 new), 4: 230}` (module docs).
+#[must_use]
+pub fn on_fuel_changed(entity: u64, kind: u32, old: f32, new: f32) -> RawMessage {
+    action_event(
+        entity,
+        net_event::ON_FUEL_CHANGED,
+        &[
+            Param::Uint(u64::from(kind)),
+            Param::F32(old),
+            Param::F32(new),
+        ],
+        net_event::FUEL_COMPONENT_ID,
+    )
+}
+
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x1CC>}` of `entries`, each patched in place (module
+/// docs).
+///
+/// # Errors
+///
+/// [`BuildError`] when the schema lacks the pool's fields, a bug here.
+pub fn fuel_update(entity: u64, entries: &[FuelEntry]) -> Result<RawMessage, BuildError> {
+    let mut delta = Delta::new(FUEL_COMPONENT)?;
+    delta.set(1, fuel_pools(entries, false))?;
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&delta);
+    Ok(entity_update(entity, &[run.bytes()]))
+}
+
+/// 0x1CC whole with `entries`, as an entity's spawn carries its pools (the ninja design's D26).
+///
+/// # Errors
+///
+/// As [`fuel_update`].
+pub fn fuel_body(entries: &[FuelEntry]) -> Result<Body, BuildError> {
+    let mut body = Body::new(FUEL_COMPONENT)?;
+    body.set(1, fuel_pools(entries, true))?;
+    Ok(body)
 }
 
 /// `SetCombatEnergyLocal {0: own, 1: (int energy), 4: 1}`: the owner's current energy, the
@@ -272,6 +351,10 @@ pub struct EffectAdd<'a> {
     /// The next tick's world clock of a damage over time (0x138 s1 f7: OBSERVED the start + 0.5,
     /// 6 of 6); `None` for any other kind.
     pub next_tick: Option<f64>,
+    /// A slot swap's s1.f10, the slot type its picker played before it (OBSERVED 18 on
+    /// `shadow_flip_effect_swap`, target/agents/notes/ninja/map-goldens.md section 3); `None`
+    /// leaves the prefab's.
+    pub swapped_from: Option<i64>,
     /// Whether 0xD4 f1 carries `transient` (OBSERVED for an applier's effects but iceward's).
     pub transient: bool,
     /// Whose it is, the 0x0C over it; `None` leaves 0x0C out.
@@ -330,6 +413,9 @@ fn effect_body(add: &EffectAdd<'_>) -> Result<Vec<u8>, BuildError> {
     effect.set_in(0, 5, Val::F64(add.start))?;
     if let Some(next) = add.next_tick {
         effect.set_in(1, 7, Val::F64(next))?;
+    }
+    if let Some(swapped_from) = add.swapped_from {
+        effect.set_in(1, 10, Val::Int(swapped_from))?;
     }
     Ok(effect.encode())
 }

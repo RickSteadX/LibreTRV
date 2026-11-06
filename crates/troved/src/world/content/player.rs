@@ -87,6 +87,9 @@ pub struct PlayerProfile {
     pub swaps: BTreeMap<String, super::Equippable>,
     /// What its pickers play, by prefab key ([`trove_content::tables::Picker`]): a slot's 0x144.
     pub picks: BTreeMap<String, super::Pick>,
+    /// Whether its bar holds its fuel pickers' tier items (`super::PlayerBuilder::with_tiers`): a
+    /// class the engine runs (the ninja design's D8).
+    pub tiers: bool,
     /// Its cornerstones as its 0x96 shows them: those standing in its world, and its slots.
     pub cornerstones: HeldCornerstones,
     /// The launcher its conveyance puts on its bar while it rides it, at the slot type the
@@ -112,6 +115,9 @@ pub struct PlayerProfile {
     /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation
     /// (FACT; shop design section 6.1).
     pub flash: bool,
+    /// Its fuel pools as its 0x1CC holds them (`trove_world::fuel`), which the others' view of it
+    /// shows (the ninja design's D26).
+    pub fuel: Vec<crate::protocol::FuelEntry>,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -160,6 +166,7 @@ impl PlayerProfile {
             patron: 0,
             swaps: BTreeMap::new(),
             picks: BTreeMap::new(),
+            tiers: false,
             cornerstones: HeldCornerstones::default(),
             launcher: None,
             boat: EffectMappings::default(),
@@ -169,6 +176,7 @@ impl PlayerProfile {
             wallet: Wallet::default(),
             entitlements: BTreeSet::new(),
             flash: false,
+            fuel: Vec::new(),
         }
     }
 
@@ -176,6 +184,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_swaps(mut self, swaps: BTreeMap<String, super::Equippable>) -> Self {
         self.swaps = swaps;
+        self
+    }
+
+    /// This profile with its tier items or not (see [`PlayerProfile::tiers`]).
+    #[must_use]
+    pub fn with_tiers(mut self, tiers: bool) -> Self {
+        self.tiers = tiers;
         self
     }
 
@@ -281,6 +296,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_patron(mut self, patron: i64) -> Self {
         self.patron = patron;
+        self
+    }
+
+    /// This profile with its fuel pools (see [`PlayerProfile::fuel`]).
+    #[must_use]
+    pub fn with_fuel(mut self, fuel: Vec<crate::protocol::FuelEntry>) -> Self {
+        self.fuel = fuel;
         self
     }
 

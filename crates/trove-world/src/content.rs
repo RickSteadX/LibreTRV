@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use trove_content::Install;
 
+use trove_content::tables::FuelDefs;
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots,
     CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
@@ -125,6 +126,9 @@ pub struct WorldContent {
     /// What the loot items' and the dungeon chests' tags hold ([`LootTags`]): the built-in file's
     /// unless given.
     pub loot_tags: LootTags,
+    /// The fuel definitions ([`FuelDefs`], [`crate::fuel`]); empty unless read or given, when no
+    /// pool changes.
+    pub fuels: FuelDefs,
 }
 
 impl WorldContent {
@@ -171,6 +175,7 @@ impl WorldContent {
             lootboxes: LootboxBook::default(),
             shown: Shown::default(),
             loot_tags: LootTags::builtin().clone(),
+            fuels: FuelDefs::default(),
         }
     }
 
@@ -304,6 +309,13 @@ impl WorldContent {
         self
     }
 
+    /// This content with `fuels` as its fuel definitions.
+    #[must_use]
+    pub fn with_fuels(mut self, fuels: FuelDefs) -> Self {
+        self.fuels = fuels;
+        self
+    }
+
     /// This content with `gem_tiers` as its gem tiers.
     #[must_use]
     pub fn with_gem_tiers(mut self, gem_tiers: GemTiers) -> Self {
@@ -358,8 +370,9 @@ impl WorldContent {
     /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
     /// [`FloorSets::load`]), the gear upgrade costs ([`ItemUpgrades::load`]), the Loot
     /// Collector's yields ([`DeconstructBook::load`]), the lockboxes' tables
-    /// ([`LootboxBook::load`]) and what a store product may show ([`Shown::load`]), from the
-    /// user's install. Only archive files are read, through trove-content.
+    /// ([`LootboxBook::load`]), what a store product may show ([`Shown::load`]) and the fuel
+    /// definitions ([`FuelDefs::load`]), from the user's install. Only archive files are read,
+    /// through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -493,6 +506,7 @@ impl WorldContent {
             lootboxes,
             shown,
             loot_tags: LootTags::builtin().clone(),
+            fuels: FuelDefs::load(install)?,
         };
         content.vault_keys = crate::locks::keys(&content);
         let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());

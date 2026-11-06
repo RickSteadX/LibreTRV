@@ -36,10 +36,10 @@ use crate::motion::Blocks;
 use crate::traps::lob;
 
 /// The label of a leap's slow from its begin to its jump (FACT `FUN_14075cd50`).
-const CHARGE_LABEL: &str = "charge";
+pub(crate) const CHARGE_LABEL: &str = "charge";
 
 /// A leap does not jump at a target this near, in blocks (FACT `FUN_14075a930`: `1.0 < d²`).
-const NO_JUMP: f32 = 1.0;
+pub(crate) const NO_JUMP: f32 = 1.0;
 
 /// The least seconds of flight a landing looks ahead (FACT `FUN_14075d820`).
 const SWEEP_LEAST: f32 = 0.01;

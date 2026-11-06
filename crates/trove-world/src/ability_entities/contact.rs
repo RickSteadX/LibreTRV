@@ -47,7 +47,9 @@
 
 use std::time::Instant;
 
-use trove_content::tables::{BlockAttack, DamageParameters, MeleeShape, Prefab, Projectile};
+use trove_content::tables::{
+    BlockAttack, DamageInfo, DamageParameters, MeleeShape, Prefab, Projectile,
+};
 
 use crate::block_kinds::PLANT_HARDNESS;
 use crate::effects::Via;
@@ -500,7 +502,10 @@ fn landed(projectile: &Projectile, flight: &Flight) -> DamageParameters {
             ..in_force.clone()
         },
         ShotHit::DamageOnly => DamageParameters {
-            hit,
+            hit: DamageInfo {
+                fuel_type: 0,
+                ..hit
+            },
             on_hit: String::new(),
             ..in_force.clone()
         },

@@ -705,8 +705,10 @@ fn product_books_are_loaded_and_reported_by_counts() {
         )),
         "{stdout}"
     );
+    // The fixture's random folder name may hold a marker.
+    let told = stdout.replace(&fixture.dir.path().display().to_string(), "");
     for marker in ["ZQ", support::store::CURRENCY] {
-        assert!(!stdout.contains(marker), "{marker}: {stdout}");
+        assert!(!told.contains(marker), "{marker}: {stdout}");
     }
 
     // A file trovecap did not finish is refused, at startup and by check-config, by its key.

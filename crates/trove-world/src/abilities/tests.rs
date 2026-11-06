@@ -7,10 +7,12 @@
 //! from a tick at 0, as troved's.
 
 use trove_content::tables::{
-    BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters, Effect as Component,
-    EffectBase, EffectDetail, FINDER_COMPONENT, Finder, ITEM_EFFECTS_USE, ItemEffects, MeleeShape,
-    NamedModifier, Prefab, Prefabs, Projectile, SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast,
-    Shooter, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Trigger, prefab_key,
+    ApplyEffects, BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters,
+    Effect as Component, EffectBase, EffectDetail, FINDER_COMPONENT, FUEL_CHANGE_COMPONENT,
+    FUEL_TIERS_COMPONENT, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers, ITEM_EFFECTS_USE,
+    ItemCatalog, ItemDef, ItemEffects, MeleeShape, NamedModifier, Prefab, Prefabs, Projectile,
+    SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, SpawnPrefabs, Spawner, StatEffect,
+    Stun, Summon, Trigger, prefab_key,
 };
 use trove_store::{AccountId, Actor, Store, WorldId};
 
@@ -50,6 +52,15 @@ const CHARM_EFFECT: &str = "abilities/test/charm_effect";
 const RALLY: &str = "abilities/test/rally";
 const RALLY_EFFECT: &str = "abilities/test/rally_effect";
 const HIT_RALLY: &str = "abilities/test/hit_rally";
+const CLOAK: &str = "abilities/test/cloak";
+const CLOAK_EFFECT: &str = "abilities/test/cloak_effect";
+/// The dodge, an Other, which the catalog tags `nointeractiondespawn` as the install does.
+const DODGE: &str = "ability_dodge";
+const FILL: &str = "abilities/test/fill";
+const FILL_EFFECT: &str = "abilities/test/fill_effect";
+const STARS: &str = "abilities/test/stars";
+/// The fuel tiers, `<TIERS>_<name>`, and their tiers' effects, `<TIERS>/<name>` ([`fuel_tiers`]).
+const TIERS: &str = "abilities/test/tiers";
 
 const CRASH_ITEM: u64 = 9_001;
 const SHARDS_ITEM: u64 = 9_002;
@@ -68,6 +79,9 @@ const VOLLEY_ITEM: u64 = 9_014;
 const CHARM_ITEM: u64 = 9_015;
 const CHILL_BRAND_ITEM: u64 = 9_016;
 const SECOND_CHARM_ITEM: u64 = 9_017;
+const CLOAK_ITEM: u64 = 9_018;
+const FILL_ITEM: u64 = 9_019;
+const STARS_ITEM: u64 = 9_020;
 
 const VOLLEY: &str = "abilities/test/volley";
 /// The volley's bullets, in turn; the second faces its flight (0xAE f14).
@@ -149,6 +163,8 @@ fn shards() -> AbilityUse {
             interruptible: true,
             cast_modifiers: Vec::new(),
             keep_shooting: true,
+            fuel_type: 0,
+            fuel_amount: 0.0,
             pierces_bodies: false,
             pierces_terrain: false,
             cooldown: 0.0,
@@ -240,6 +256,53 @@ fn guard() -> AbilityUse {
         slot_type: Some(3),
         ..self_cast(GUARD, 10, 5.0, vec![prefab_key(GUARD_EFFECT)])
     }
+}
+
+/// The neon ninja's step NN8: a fill of pool 2 by one, and three fuel tiers on it whose tiers put
+/// on bare effects: `last_1` at 1 and `last_2` at 2, the last crossed alone; `each_1` at 1 and
+/// `each_2` at 2, each crossed (s1.f2); `hold_2` at 2, holding begins (s1.f4).
+fn fuel_tiers() -> Vec<Prefab> {
+    let bare = |name: &str| {
+        let (path, detail) = (format!("{TIERS}/{name}"), EffectDetail::Bare);
+        effect(&path, BARE_EFFECT_COMPONENT, f32::MIN, false, detail)
+    };
+    let fill = EffectDetail::Fuel {
+        kind: 2,
+        amount: 1.0,
+    };
+    let mut prefabs = vec![
+        effect(FILL_EFFECT, FUEL_CHANGE_COMPONENT, 0.0, false, fill),
+        tiers("last", &[(1.0, "last_1"), (2.0, "last_2")], false, false),
+        tiers("each", &[(1.0, "each_1"), (2.0, "each_2")], true, false),
+        tiers("hold", &[(2.0, "hold_2")], false, true),
+    ];
+    prefabs.extend(["last_1", "last_2", "each_1", "each_2", "hold_2"].map(bare));
+    prefabs
+}
+
+/// Fuel tiers `<TIERS>_<name>` on pool 2, never ending, each tier putting on `<TIERS>/<tier>`.
+fn tiers(name: &str, tiers: &[(f32, &str)], cumulative: bool, holds_begins: bool) -> Prefab {
+    let tiers = (tiers.iter()).map(|(level, tier)| (*level, vec![format!("{TIERS}/{tier}")]));
+    let detail = EffectDetail::FuelTiers(FuelTiers {
+        kind: 2,
+        tiers: tiers.collect(),
+        cumulative,
+        holds_begins,
+        ends_tiers: true,
+    });
+    let path = format!("{TIERS}_{name}");
+    effect(&path, FUEL_TIERS_COMPONENT, f32::MIN, false, detail)
+}
+
+/// Pool 2, emptied ten seconds after its last change and not at a class switch.
+fn pools() -> FuelDefs {
+    let def = FuelDef {
+        max: 3.0,
+        mode: FuelMode::Reset,
+        rate: 10.0,
+        flags: Vec::new(),
+    };
+    FuelDefs::from_defs([(2, def)])
 }
 
 /// An effect prefab of `component` lasting `duration` seconds, `unique` or not.
@@ -364,7 +427,7 @@ fn effects() -> Prefabs {
         .iter()
         .enumerate()
         .map(|(k, path)| volley_bullet(path, k == 1));
-    Prefabs::from_prefabs(volley.chain([
+    Prefabs::from_prefabs(volley.chain(fuel_tiers()).chain([
         shards_bullet(),
         crash_icicle(),
         effect(
@@ -424,6 +487,22 @@ fn effects() -> Prefabs {
             f32::MIN,
             false,
             EffectDetail::Bare,
+        ),
+        // A held 0x5C, told by its icon, whose child (the haste) goes with it (s1.f3) and which a
+        // begin ends (s1.f6), as the neon ninja's stealth.
+        effect(
+            CLOAK_EFFECT,
+            0x5C,
+            2.5,
+            false,
+            EffectDetail::Apply(ApplyEffects {
+                effects: vec![prefab_key(HASTE_EFFECT)],
+                held: true,
+                ends_children: true,
+                ends_at_begin: true,
+                icon: "ui/test/cloak.png".into(),
+                ..ApplyEffects::default()
+            }),
         ),
         effect(
             DAZE,
@@ -509,6 +588,19 @@ fn content() -> (AbilityUses, Prefabs) {
         later,
         self_cast(BURST, 0, 0.0, vec![prefab_key(BURST_SPAWNER)]),
         self_cast(HASTE, 0, 0.0, vec![prefab_key(HASTE_EFFECT)]),
+        self_cast(CLOAK, 0, 0.0, vec![prefab_key(CLOAK_EFFECT)]),
+        self_cast(FILL, 0, 0.0, vec![prefab_key(FILL_EFFECT)]),
+        AbilityUse {
+            path: prefab_key(STARS),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: ["last", "each", "hold"]
+                    .map(|name| format!("{TIERS}_{name}"))
+                    .into(),
+                casts: false,
+            }),
+            ..AbilityUse::default()
+        },
         with_cast(
             self_cast(BURST_BRAND, 0, 0.0, vec![prefab_key(BURST_SPAWNER)]),
             |cast| {
@@ -564,7 +656,12 @@ impl Rig {
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&classes).unwrap())
                 .with_abilities(abilities)
-                .with_prefabs(effects),
+                .with_prefabs(effects)
+                .with_items(ItemCatalog::from_items(vec![ItemDef {
+                    tags: vec!["nointeractiondespawn".into()],
+                    ..ItemDef::new(DODGE)
+                }]))
+                .with_fuels(pools()),
         );
         let factory = FlatWorlds::new(&content.blocks).unwrap();
         let mut registry = Registry::new(
@@ -746,6 +843,12 @@ fn cancelled(counter: i64, to: CancelTo) -> WorldEvent {
     }
 }
 
+/// The begin of a dodge, an Other, of `counter`.
+fn dodge(counter: i64) -> AbilityInput {
+    let path = DODGE.into();
+    AbilityInput::Other { counter, path }
+}
+
 fn is_cancel(event: &WorldEvent) -> bool {
     matches!(event, WorldEvent::InteractionCancelled { .. })
 }
@@ -896,6 +999,35 @@ fn a_begin_that_passes_its_check_waits_behind_a_queued_begin() {
     assert_eq!(rig.interaction().queued_len(), 0);
 }
 
+/// troved's Retier of a use whose begin is queued waits with it, so the shot behind both fires the
+/// item it switched to (the neon ninja's D13).
+#[test]
+fn a_retier_behind_a_queued_begin_waits_with_it_and_its_shot_fires_the_new_item() {
+    let mut rig = Rig::new(100.0);
+    crash_once(&mut rig, 480);
+    assert!(rig.begin(500, CRASH_ITEM, 2, CRASH).is_empty());
+    rig.end(505, 2, CRASH);
+    rig.begin(510, SHARDS_ITEM, 3, SHARDS);
+    let retier = AbilityInput::Retier {
+        counter: 3,
+        item: VOLLEY_ITEM,
+        path: prefab_key(VOLLEY),
+    };
+    assert!(rig.input(512, retier).is_empty());
+    assert!(rig.shot(515, 3).is_empty());
+    // The shooter starts at the tick after the summon's completion, as the test above shows.
+    rig.ticks(520, 640);
+    let events = rig.tick(680);
+    let fired: Vec<&str> = to(&events, VIEWER)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::BulletFired { prefab, .. } => Some(prefab.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fired, [prefab_key(VOLLEY_BULLETS[0])]);
+}
+
 #[test]
 fn a_begin_spelled_otherwise_is_held_by_its_abilitys_cooldown() {
     let mut rig = Rig::new(100.0);
@@ -984,7 +1116,7 @@ fn an_other_interrupts_a_live_summon_without_its_release() {
         target: [4.0, 0.0, 1.0],
     };
     assert!(rig.input(15, aim).is_empty(), "the authority relays no aim");
-    let other = rig.input(20, AbilityInput::Other { counter: 2 });
+    let other = rig.input(20, dodge(2));
     // The interrupt sends nothing but the slow's removal.
     for session in [OWNER, VIEWER] {
         let events = to(&other, session);
@@ -1015,7 +1147,7 @@ fn an_other_clears_the_queue_with_a_cancel_to_the_owner_for_each_queued_begin() 
     assert!(rig.end(505, 2, CRASH).is_empty());
     assert!(rig.aim(506, 2, AIM).is_empty());
     assert_eq!(rig.interaction().queued_len(), 3);
-    let other = rig.input(510, AbilityInput::Other { counter: 3 });
+    let other = rig.input(510, dodge(3));
     assert_eq!(
         other,
         vec![Outgoing::new(OWNER, cancelled(2, CancelTo::Owner))]
@@ -1122,7 +1254,7 @@ fn shots_with_a_stale_counter_are_dropped_and_still_draw() {
         out.event,
         WorldEvent::BulletFired { owner, draw, .. } if owner == OWNER_ENTITY && draw == first
     )));
-    rig.input(30, AbilityInput::Other { counter: 2 });
+    rig.input(30, dodge(2));
     // To an empty queue with a stale counter: queued, then dropped at the next tick, its draw
     // taken as the client took one for it.
     rig.shot(35, 1);
@@ -1868,6 +2000,84 @@ fn a_self_cast_puts_its_effect_and_mods_on_the_caster_in_its_begins_events() {
             .iter()
             .all(|key| sheet.source_of(*key) == Some(Source::Effect(id)))
     );
+}
+
+#[test]
+fn a_held_apply_with_f6_and_its_child_end_at_the_tick_after_a_begin_of_an_untagged_item() {
+    let mut rig = Rig::new(100.0);
+    let effects = |events: &[Outgoing], removed: bool| -> Vec<EntityId> {
+        let effects = to(events, VIEWER).into_iter();
+        let effects = effects.filter_map(|event| match *event {
+            WorldEvent::EffectAdded { effect, .. } if !removed => Some(effect),
+            WorldEvent::EffectRemoved { effect, .. } if removed => Some(effect),
+            _ => None,
+        });
+        effects.collect()
+    };
+    // The cast puts the cloak and its child on, both told.
+    let cloak = effects(&rig.begin(10, CLOAK_ITEM, 1, CLOAK), false);
+    assert_eq!(cloak.len(), 2);
+    assert!(effects(&rig.tick(40), true).is_empty());
+    // A dodge, whose item holds `nointeractiondespawn`, leaves them on past its tick.
+    rig.input(50, dodge(2));
+    assert!(effects(&rig.tick(80), true).is_empty());
+    // An untagged begin: its own events first, the cloak still on ...
+    let begun = rig.begin(90, SHARDS_ITEM, 3, SHARDS);
+    assert_eq!(starts(&begun, VIEWER), [SHARDS_ITEM]);
+    assert!(effects(&begun, true).is_empty());
+    // ... then the tick ends the cloak and its child, the child's mods with it, for everyone.
+    let ended = rig.tick(120);
+    assert_eq!(effects(&ended, true), cloak);
+    for session in [OWNER, VIEWER] {
+        assert!(to(&ended, session).iter().any(|event| matches!(event,
+            WorldEvent::EffectStatsChanged { effect, change, .. }
+                if *effect == cloak[1] && change.added.is_empty() && !change.removed.is_empty())));
+    }
+    assert!(rig.tick(160).is_empty());
+}
+
+/// The neon ninja's step NN8 (the design's section 2.4): worn fuel tiers follow their pool, told
+/// after its change: the last tier crossed alone, or with s1.f2 each, and with s1.f4 their holder
+/// begins nothing while one of their tiers is on.
+#[test]
+fn fuel_tiers_follow_their_pool_and_hold_begins_with_f4_while_a_tier_is_on() {
+    let mut rig = Rig::new(100.0);
+    // Pool 2's changes and the tiers' effects the viewer is told of, in order.
+    let mut named = BTreeMap::new();
+    let mut told = |events: &[Outgoing]| -> Vec<String> {
+        let told = (to(events, VIEWER).into_iter()).filter_map(|event| match event {
+            WorldEvent::FuelChanged { old, new, .. } => Some(format!("{old} to {new}")),
+            WorldEvent::EffectAdded { effect, prefab, .. } => {
+                let name = prefab.strip_prefix(&format!("{TIERS}/"))?;
+                named.insert(*effect, name.to_owned());
+                Some(format!("+{name}"))
+            }
+            WorldEvent::EffectRemoved { effect, .. } => Some(format!("-{}", named.get(effect)?)),
+            _ => None,
+        });
+        told.collect()
+    };
+    let worn = vec![(STARS_ITEM, prefab_key(STARS))];
+    assert!(told(&rig.registry.wear(OWNER, worn, Vec::new(), rig.at(10))).is_empty());
+    let filled = told(&rig.begin(20, FILL_ITEM, 1, FILL));
+    assert_eq!(filled, ["0 to 1", "+last_1", "+each_1"]);
+    let filled = told(&rig.begin(60, FILL_ITEM, 2, FILL));
+    assert_eq!(
+        filled,
+        ["1 to 2", "+last_2", "-last_1", "+each_2", "+hold_2"]
+    );
+    // With `hold_2` on, a fill waits and is refused past its deadline.
+    assert!(rig.begin(100, FILL_ITEM, 3, FILL).is_empty());
+    let waited: Vec<Outgoing> = (rig.ticks(120, 400).into_iter())
+        .flat_map(|(_, events)| events)
+        .collect();
+    assert!(told(&waited).is_empty());
+    assert!(to(&waited, OWNER).contains(&&cancelled(3, CancelTo::Owner)));
+    // Ten seconds after its last change the pool empties: the cumulative tiers' effects stay.
+    assert_eq!(told(&rig.tick(10_080)), ["2 to 0", "-last_2", "-hold_2"]);
+    let filled = rig.begin(10_100, FILL_ITEM, 4, FILL);
+    assert_eq!(starts(&filled, VIEWER), [FILL_ITEM]);
+    assert_eq!(told(&filled), ["0 to 1", "+last_1"]);
 }
 
 #[test]

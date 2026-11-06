@@ -28,11 +28,14 @@
 //! | 0x72 thrower (s1) | 0 projectile, 1 speed, 2 gravity, 9 consume, 10 the thrower's slow, 11 cost, 12 predicted, 16 cooldown, 20 fuel, 22, 24 and 25 masks, 26 charges | [`Thrower`] |
 //! | 0x222 launcher (s1) | 1 projectile, 2 cost, 3 speed, 4 gravity, 6 cooldown, 8 bone, 11 lift, 13 repeat, 16 life, 18 mask | [`Launcher`] |
 //! | 0x6C melee | its slow; troved's swings run the rest | [`UseKind::Melee`] |
+//! | 0x1D0 fuel picker (s1) | 0 fuel type, 1 tiers, 2 cooldown, 3 | [`FuelPick`] |
+//! | 0x78 dash of movement 16 = 1, a teleport (s1) | 1 hit, 4 slow, 5 cost, 24 cooldown | [`Dash`] |
 //! | 0x9A familiar (s0) | 0 its NPC | [`AbilityUse::familiar`] |
 //! | any other | its number alone | [`UseKind::Other`] |
 //!
-//! A 0x144 (s1: 0 the slot type it plays) beside a 0x12A that wears a 0x224 makes the item a
-//! picker, whose variant the weapon sets ([`AbilityUses::picker`]).
+//! A 0x144 (s1: 0 the slot type it plays) makes the item a picker ([`AbilityUses::picker`]): beside
+//! a 0x12A that wears a 0x224, the weapon sets its variant; a bare one plays its prefab's. A 0x1D0
+//! plays one of its tier items by its holder's fuel, each on its class's list after it.
 //!
 //! Beside its use an ability may carry a prefab spawner 0x146 ([`super::Spawner`]), an entity
 //! finder 0x1B0 ([`super::Finder`]) and named modifiers 0x382 ([`NamedModifier`]). FACT, the
@@ -88,6 +91,8 @@ pub const ITEM_EFFECTS_USE: u64 = super::AUGMENT_COMPONENT;
 pub const THROWER_USE: u64 = 0x72;
 /// The familiar on a bar's slot (FACT `FUN_140753be0`, s0 f0 its NPC prefab).
 pub const FAMILIAR_USE: u64 = 0x9A;
+/// The fuel picker (index 232; FACT `FUN_1406dce90`, `FUN_1406dcce0`; [`FuelPick`]).
+pub const FUEL_PICK_USE: u64 = 0x1D0;
 /// The launcher of a conveyance's weapon (index 273; FACT `FUN_14065afd0`, `FUN_140659d10`).
 pub const LAUNCHER_USE: u64 = 0x222;
 /// The timed state, an NPC's use alone (FACT, the install: 87 prefabs; [`TimedUse`]).
@@ -122,8 +127,12 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// Boomeranger's step A2, on an item a picker plays, which troved's swings run; it is not in [`RUN`],
 /// since a 0x6C further down a chain is a minion's attack, which `walker_uses` reads apart. The fan joined
 /// at its step A5a, the familiar at A8b ([`AbilityUse::familiar`]), which stands by and is
-/// never begun. An ability whose use is none of them is not engine-ready, whatever its chain.
-pub const RUN_USES: [u64; 9] = [
+/// never begun, and a bare picker's 0x144 at the neon ninja's step NN3 ([`Picker`]), which troved
+/// plays as the item it picks, as it does a 0x1D0's tier from its step NN6 ([`FuelPick`]), and a
+/// teleport's 0x78 at its step NN10 ([`Dash`]), which is not in [`RUN`] either: a 0x78 of another
+/// movement is a kind its own chain does not run. An ability whose use is none of them is not
+/// engine-ready, whatever its chain.
+pub const RUN_USES: [u64; 12] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -133,6 +142,9 @@ pub const RUN_USES: [u64; 9] = [
     LAUNCHER_USE,
     super::MELEE_COMPONENT,
     FAMILIAR_USE,
+    super::VARIANT_COMPONENT,
+    FUEL_PICK_USE,
+    DASH_COMPONENT,
 ];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
@@ -140,24 +152,26 @@ pub const RUN_USES: [u64; 9] = [
 /// 0x1B0; the effects 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A and 0x1D2 (steps 4 and 5);
 /// the ability entities 0xAE, 0xB2, 0x142, 0x140, 0x146 and the transform 0x2E's gravity (step
 /// 6). Read but not listed: the named modifiers 0x382, which no class ability of the 103-455 and
-/// 103-459 installs has (the census), so one that has them waits until a step applies them; and
-/// the slot swap 0x12E, which no step runs when an effect applies one in combat (the gunslinger's
-/// `passive_instant_charge_shot_full_charge`). The chloromancer's step C8 adds what its steps C1
-/// to C7 run: the heal 0x1D6, the periodic self-apply 0x13C, a chain's requirements 0x1DE, the
-/// set removal 0x220, the trigger 0x12C, the periodic spawner 0x108, and a minion's health 0x02,
-/// brain 0x56, behaviour 0xDE, cap 0x162, growth 0x2BC, played animation 0x2BA and text keys
-/// 0x122; its step C9 the ability swap 0x282 an effect holds (Empowered Growth's;
-/// `Registry::swaps`), read before for the class gem's alone (step 11). The Boomeranger's step A1
-/// adds the picker's 0x144 and the 0x224 it wears; its step A3 the cooldown change 0x22C; its step
-/// A4 the returning projectile 0x22A; its step A5a the fan 0x2FC; its step A7 the beam 0x244; its
-/// step A8b the hides 0x298 and 0x216 and the familiar 0x9A; its step A12a the pick 0x226; its step
-/// A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156; the dungeon traps' step
-/// P5 the area 0x158; the Shadow Titans' step HK6 the pull 0x23E, held and told, a player's own
-/// client moving it (a mob's or a minion's the authority would, which troved does not), so off a
-/// player's chain ([`Readiness::of`]); their step DN1 the damage modifier 0x20A, off a player's
-/// chain too (players' shields stay as they are, the Dreadnought's design's backlog); their step
-/// DN2 the shaped hit 0x2FE.
-pub const RUN: [u64; 55] = [
+/// 103-459 installs has (the census), so one that has them waits until a step applies them. The
+/// chloromancer's step C8 adds what its steps C1 to C7 run: the heal 0x1D6, the periodic self-apply
+/// 0x13C, a chain's requirements 0x1DE, the set removal 0x220, the trigger 0x12C, the periodic
+/// spawner 0x108, and a minion's health 0x02, brain 0x56, behaviour 0xDE, cap 0x162, growth 0x2BC,
+/// played animation 0x2BA and text keys 0x122; its step C9 the ability swap 0x282 an effect holds
+/// (Empowered Growth's; `Registry::swaps`), read before for the class gem's alone (step 11). The
+/// Boomeranger's step A1 adds the picker's 0x144 and the 0x224 it wears; its step A3 the cooldown
+/// change 0x22C; its step A4 the returning projectile 0x22A; its step A5a the fan 0x2FC; its step
+/// A7 the beam 0x244; its step A8b the hides 0x298 and 0x216 and the familiar 0x9A; its step A12a
+/// the pick 0x226; its step A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156;
+/// the dungeon traps' step P5 the area 0x158; the Shadow Titans' step HK6 the pull 0x23E, held and
+/// told, a player's own client moving it (a mob's or a minion's the authority would, which troved
+/// does not), so off a player's chain ([`Readiness::of`]); their step DN1 the damage modifier
+/// 0x20A, off a player's chain too where it lands on players (players' shields stay as they are,
+/// the Dreadnought's design's backlog; the neon ninja's step NN10 lets a hit's on a foe run);
+/// their step DN2 the shaped hit 0x2FE; the neon ninja's step NN1 the fuel change 0x20C,
+/// its step NN4 the slot swap 0x12E ([`AbilityUses::with_readiness`] checks what it plays), its
+/// step NN6 the fuel picker 0x1D0 (as it checks its tiers), its step NN8 the fuel tiers 0x1CE, its
+/// step NN11 the renew 0x1C8.
+pub const RUN: [u64; 60] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -213,6 +227,11 @@ pub const RUN: [u64; 55] = [
     super::PULL_COMPONENT,
     super::DAMAGE_MODIFIER_COMPONENT,
     super::SHAPED_HIT_COMPONENT,
+    super::FUEL_CHANGE_COMPONENT,
+    super::SLOT_SWAP_COMPONENT,
+    FUEL_PICK_USE,
+    super::FUEL_TIERS_COMPONENT,
+    super::RENEW_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -451,16 +470,22 @@ pub const NEVER_HOLDING: [(&str, &str); 3] = [
 
 /// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, which applies its
 /// list as 0x5C does (INFERRED from its fields, the note's section 4.2), and a fuse's 0x12C and
-/// 0x13C (strike step B4), a melee boomerang's aura, the 0x108 inlined (Boomeranger step A5b), and
-/// the Hydrakken's pool's 0x236 and 0x226 (Shadow Titans step HK3).
-pub const INLINE_EFFECT_CLASSES: [&str; 6] = [
+/// 0x13C (strike step B4), a melee boomerang's aura, the 0x108 inlined (Boomeranger step A5b), the
+/// Hydrakken's pool's 0x236 and 0x226 (Shadow Titans step HK3), and a lure's
+/// [`REDIRECT_AGGRO_EFFECT`], which applies nothing (neon ninja step NN7).
+pub const INLINE_EFFECT_CLASSES: [&str; 7] = [
     "spawneffectseffect",
     "combateventeffectspawner",
     "periodiceffectspawner",
     "aoeeffectspawner",
     "onetimeeffectspawner",
     "spawnrandomeffect",
+    REDIRECT_AGGRO_EFFECT,
 ];
+
+/// The inline class of 0x140 that makes its creature a lure ([`super::Prefab::lures`]): at its
+/// start, mobs on the holder's owner take it as their target (FACT `FUN_140732310`).
+pub const REDIRECT_AGGRO_EFFECT: &str = "redirectaggroeffect";
 
 /// The inline class of 0x140 the engine runs on a creature a mob's ranked impact bears alone, at
 /// its birth: `spawnprefabeffect`, an inline 0x11A (INFERRED from its fields; Shadow Titans step
@@ -501,6 +526,41 @@ pub const BRAIN_USES: [&str; 5] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw", "
 /// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
 /// On any other prefab the engine does not run it.
 const AREA_PHYSICS: &str = "AreaPhysics";
+
+/// Whether one of `hits` fills fuel by an amount below 0, which spends its size from the dealer's
+/// pool as a 0x20C does (FACT, the fuel component's listener at `0x1406dc000`, the ninja design's
+/// X1). The engine does not run it, since no listed class has one (the knight's buffed swings).
+fn spends_by_hit(hits: &[(u64, u64, DamageParameters)]) -> bool {
+    let spends = |hit: &super::DamageInfo| hit.fuel_type != 0 && hit.fuel_amount < 0.0;
+    hits.iter().any(|(.., params)| spends(&params.hit))
+}
+
+/// Whether a damage modifier of `ability`'s chain lands on a player, a player's shield
+/// ([`Readiness::of`]; ours, the neon ninja's step NN10): one its self-cast's or worn effects
+/// reach, or what a finder that names no `Hostile` or `Hurtable` class, or a projectile that heals
+/// its friends, reaches. One that a hit alone puts on its foe does not.
+fn lands_shield(ability: &AbilityUse, effects: &Prefabs) -> bool {
+    let foes = |finder: &Finder| finder.filters().any(|c| c == "Hostile" || c == "Hurtable");
+    let own: Vec<&str> = match &ability.kind {
+        UseKind::SelfCast(cast) if !ability.finder.as_ref().is_some_and(foes) => {
+            cast.effects.iter().map(String::as_str).collect()
+        }
+        UseKind::ItemEffects(worn) => worn.effects.iter().map(String::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let reach = effects.reach(ability.reaches());
+    let friendly = reach.prefabs.iter().filter(|prefab| {
+        let heals = prefab.projectile.as_ref().is_some_and(|p| p.heal.heals());
+        heals || prefab.finder.as_ref().is_some_and(|finder| !foes(finder))
+    });
+    let roots = own
+        .into_iter()
+        .chain(friendly.map(|prefab| prefab.path.as_str()));
+    let landing = effects.reach(roots).prefabs;
+    landing
+        .iter()
+        .any(|prefab| prefab.has(super::DAMAGE_MODIFIER_COMPONENT))
+}
 
 /// Whether `prefab`'s `Throw` gate names no spawner whose `ThrowTarget` the engine runs.
 fn throws_unrun(prefab: &Prefab, effects: &Prefabs) -> bool {
@@ -640,7 +700,63 @@ impl AbilityUses {
             .iter()
             .filter_map(|(path, ability)| Some((path.clone(), Picker::of(ability, effects)?)))
             .collect();
+        self.check_fuel_picks();
+        self.check_slot_swaps(effects);
         self
+    }
+
+    /// A fuel picker plays its tiers, so it is ready only when each of them is (ours); one that is
+    /// not goes into its [`Readiness::unread`].
+    fn check_fuel_picks(&mut self) {
+        let mut unready: Vec<(String, String)> = Vec::new();
+        for ability in self.by_path.values() {
+            let tiers = ability.fuel_pick().into_iter().flat_map(|pick| &pick.tiers);
+            let unready_tiers = tiers.filter(|(_, item)| !self.engine_ready(item));
+            unready.extend(unready_tiers.map(|(_, item)| (ability.path.clone(), item.clone())));
+        }
+        for (path, tier) in unready {
+            if let Some(ready) = self.ready.get_mut(&path) {
+                ready.unread.push(tier);
+            }
+        }
+    }
+
+    /// A slot swap names a slot type, not an item, so an ability's chain cannot see what its swap
+    /// plays: the ability is ready only when a class list names it and, on each list naming it, an
+    /// item of that slot type is (the neon ninja's D21; FACT `FUN_1407a1300` needs that item), else
+    /// the swap goes into its [`Readiness::unread`], one at a time, since that may make another's
+    /// item unready.
+    fn check_slot_swaps(&mut self, effects: &Prefabs) {
+        let mut swaps: Vec<(String, String, i64)> = Vec::new();
+        for (path, ability) in &self.by_path {
+            let ready = self.ready.get(path);
+            if ready.is_some_and(|ready| ready.kinds.contains_key(&super::SLOT_SWAP_COMPONENT)) {
+                for prefab in effects.reach(ability.reaches()).prefabs {
+                    if let Some(swap) = prefab.slot_swap() {
+                        swaps.push((path.clone(), prefab.path.clone(), swap.plays));
+                    }
+                }
+            }
+        }
+        let unready = |table: &Self, (path, _, plays): &(String, String, i64)| {
+            let slot = |item: &String| table.by_path.get(item).and_then(|held| held.slot_type);
+            let ready = |list: &Vec<String>| {
+                list.iter()
+                    .any(|item| slot(item) == Some(*plays) && table.engine_ready(item))
+            };
+            let lists: Vec<&Vec<String>> = table
+                .classes
+                .values()
+                .filter(|list| list.contains(path))
+                .collect();
+            lists.is_empty() || lists.iter().any(|list| !ready(list))
+        };
+        while let Some(at) = swaps.iter().position(|swap| unready(self, swap)) {
+            let (path, swap, _) = swaps.swap_remove(at);
+            if let Some(ready) = self.ready.get_mut(&path) {
+                ready.unread.push(swap);
+            }
+        }
     }
 
     /// Reads the abilities of the class prefabs, the swaps and `catalog`'s use items and gems,
@@ -702,13 +818,23 @@ impl AbilityUses {
         let mut table = Self::default();
         for (stem, mut abilities) in classes {
             table.bar.extend(abilities.iter().cloned());
-            // What a swap puts on the bar, until nothing more comes (a swap of a swap).
+            // What a swap puts on the bar and a fuel picker's tiers, until nothing more comes (a
+            // swap of a swap).
             let mut at = 0;
             while at < abilities.len() {
                 let from = abilities[at].clone();
-                for swap in swaps.iter().filter(|swap| swap.from == from) {
-                    if !swap.to.is_empty() && !abilities.contains(&swap.to) {
-                        abilities.push(swap.to.clone());
+                let fuel = parsed.get(&from).and_then(Option::as_ref);
+                let fuel = fuel.filter(|prefab| prefab.has(FUEL_PICK_USE));
+                let fuel = fuel.and_then(|_| AbilityUse::read(&from, files.get(&from)?));
+                let tiers = fuel
+                    .iter()
+                    .flat_map(|fuel| fuel.fuel_pick())
+                    .flat_map(|p| &p.tiers);
+                let tiers = tiers.map(|(_, tier)| tier.clone());
+                let swapped = swaps.iter().filter(|swap| swap.from == from);
+                for to in swapped.map(|swap| swap.to.clone()).chain(tiers) {
+                    if !to.is_empty() && !abilities.contains(&to) {
+                        abilities.push(to);
                     }
                 }
                 at += 1;
@@ -851,35 +977,64 @@ impl AbilityUses {
     }
 }
 
-/// A bar item that plays another by the weapon: a 0x144 whose 0x12A wears a 0x224 for its own slot
-/// type (FACT `FUN_1406cc050`, `FUN_1406e57e0`).
+/// A bar item that plays another: a 0x144 whose use is itself or a 0x12A (FACT `FUN_1406cc050`,
+/// `FUN_1406e57e0`). A 0x224 that 0x12A wears for its own slot type is its rule, by which the
+/// weapon sets what it plays. A bare picker, with no 0x224 (nor a worn prefab not read, which
+/// may be one), plays its prefab's; its class is the one whose list names it, and the weapon its
+/// shooters want is 0x84 slot 0 (FACT `FUN_14078d4f0`; the neon ninja's step NN3: 15 of the
+/// install's 19 0x144 prefabs are bare, 11 of them on class bars).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picker {
     /// 0x144 s1.f0: the slot type it plays until a weapon says otherwise.
     pub default: i64,
-    /// The 0x224.
-    pub rule: EquipmentAbility,
+    /// The 0x224, `None` for a bare picker.
+    pub rule: Option<EquipmentAbility>,
 }
 
 impl Picker {
+    /// The weapon slot a bare picker's shooters want bound (FACT `FUN_14078d4f0`).
+    pub const BARE_WEAPON_SLOT: i64 = 0;
+
     fn of(ability: &AbilityUse, effects: &Prefabs) -> Option<Self> {
-        let UseKind::ItemEffects(worn) = &ability.kind else {
-            return None;
-        };
-        let rule = worn.effects.iter().find_map(|path| {
-            match &effects.get(path)?.effect.as_ref()?.detail {
-                EffectDetail::EquipmentAbility(rule)
-                    if Some(rule.picker_slot) == ability.slot_type =>
-                {
-                    Some(rule.clone())
-                }
-                _ => None,
+        let own_rule = |path: &String| match &effects.get(path)?.effect.as_ref()?.detail {
+            EffectDetail::EquipmentAbility(rule) if Some(rule.picker_slot) == ability.slot_type => {
+                Some(rule.clone())
             }
-        })?;
+            _ => None,
+        };
+        // A worn 0x224 for another slot type, or a worn prefab not read, may be a rule.
+        let any_rule = |path: &String| {
+            effects
+                .get(path)
+                .is_none_or(|worn| worn.has(super::EQUIPMENT_ABILITY_COMPONENT))
+        };
+        let rule = match &ability.kind {
+            UseKind::ItemEffects(worn) => match worn.effects.iter().find_map(own_rule) {
+                None if worn.effects.iter().any(any_rule) => return None,
+                rule => rule,
+            },
+            UseKind::Other(super::VARIANT_COMPONENT) => None,
+            _ => return None,
+        };
         Some(Self {
             default: ability.plays?,
             rule,
         })
+    }
+
+    /// The slot type of the weapon its shooters want bound: its rule's, else
+    /// [`Picker::BARE_WEAPON_SLOT`].
+    #[must_use]
+    pub fn weapon_slot(&self) -> i64 {
+        self.rule
+            .as_ref()
+            .map_or(Self::BARE_WEAPON_SLOT, |rule| rule.weapon_slot)
+    }
+
+    /// The slot types it may play: its prefab's, then its rule's variants'.
+    pub fn slots(&self) -> impl Iterator<Item = i64> + '_ {
+        let variants = self.rule.iter().flat_map(|rule| &rule.variants);
+        std::iter::once(self.default).chain(variants.map(|(_, slot)| *slot))
     }
 }
 
@@ -945,11 +1100,15 @@ pub struct Readiness {
     /// or with fuel or a mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a
     /// 0x11E whose class the table does not hold, or a launcher with a cost or a mask
     /// ([`Launcher::runs_all`]), or whose chain holds a pull ([`super::PULL_COMPONENT`]), a damage
-    /// modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]), a zone impact's creature, a 0x108 without a
-    /// finder whose shape sits aside ([`super::Pulse::sits_aside`]), an `Arc`, `Target` or
-    /// `RandomInRadius` place; or a damage modifier with a capacity
-    /// ([`super::DamageModifier::capacity`]) or a shaped hit that wears blocks (its f31,
-    /// [`super::ShapedHit`]) anywhere.
+    /// modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]) that lands on a player, a zone impact's
+    /// creature, a 0x108 without a finder whose shape sits aside ([`super::Pulse::sits_aside`]), an
+    /// `Arc`, `Target` or `RandomInRadius` place; or a damage modifier with a capacity
+    /// ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its f31,
+    /// [`super::ShapedHit`]), a hit whose fuel amount is below 0
+    /// ([`super::DamageInfo::fuel_gain`]), a slot swap whose expiry waits on its use or whose
+    /// item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`]) anywhere, or a
+    /// fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
+    /// ([`super::Renew::by_source`]).
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -963,15 +1122,16 @@ impl Readiness {
         let mut ready = Self::reaching(ability, ability.reaches(), effects, None, false);
         // A player's chain puts its pulls on mobs, which the authority moves, and its zone impacts
         // bear mobs a player would own (Shadow Titans steps HK6 and HK5): troved models neither.
-        // Its damage modifiers are players' shields, which stay as they are (step DN1); its pulses
-        // at a bone stand where troved poses no player, and its arcs are the gem novas' and the
-        // seekers', each its own check (step DN3), as are its tag finders and targets (step DN4)
-        // and its scatters, the lunar lancer's meteors and the flower gems' (step LU4).
+        // Its damage modifiers on players are players' shields, which stay as they are (step DN1),
+        // but one a hit puts on a foe runs (the neon ninja's step NN10, [`lands_shield`]); its
+        // pulses at a bone stand where troved poses no player, and its arcs are the gem novas' and
+        // the seekers', each its own check (step DN3), as are its tag finders and targets (step
+        // DN4) and its scatters, the lunar lancer's meteors and the flower gems' (step LU4).
         let reach = effects.reach(ability.reaches());
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
         let bears = impacts.any(|impact| impact.spawn_type == NPC_ZONE && creature(&impact.prefab));
-        let modifies = ready.kinds.contains_key(&super::DAMAGE_MODIFIER_COMPONENT);
+        let modifies = lands_shield(ability, effects);
         let mob_only = reach
             .prefabs
             .iter()
@@ -1059,8 +1219,11 @@ impl Readiness {
             .iter()
             .copied()
             .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
-            .filter(|kind| {
-                !matches!(ability.kind, UseKind::Melee(_)) || *kind != super::MELEE_COMPONENT
+            // A melee's or a teleport's own use is no kind of its chain.
+            .filter(|kind| match ability.kind {
+                UseKind::Melee(_) => *kind != super::MELEE_COMPONENT,
+                UseKind::Dash(_) => *kind != DASH_COMPONENT,
+                _ => true,
             })
             .collect();
         let mut classes: BTreeSet<&str> = BTreeSet::new();
@@ -1074,6 +1237,7 @@ impl Readiness {
             || matches!(&ability.kind, UseKind::Launcher(launcher) if !launcher.runs_all())
             || (matches!(ability.kind, UseKind::Melee(_)) && !ability.reaches().is_empty())
             || matches!(&ability.kind, UseKind::Fan(fan) if fan.unread)
+            || matches!(&ability.kind, UseKind::FuelPick(pick) if pick.field_3)
         {
             unread.push(ability.path.clone());
         }
@@ -1083,6 +1247,9 @@ impl Readiness {
             .is_some_and(|finder| finder.shape.is_none())
         {
             shapeless.push(ability.path.clone());
+        }
+        if spends_by_hit(&ability.hits) {
+            unread.push(ability.path.clone());
         }
         // An item's own 0x11E too (an NPC's, the install's throws), by its prefab's class.
         if ability.components.contains(&super::BRAIN_USE_COMPONENT) {
@@ -1180,6 +1347,10 @@ impl Readiness {
             });
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
                 Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
+                Some(EffectDetail::SlotSwap(swap)) => {
+                    let expires = prefab.effect.iter().any(|e| e.base.duration >= 0.0);
+                    expires && !swap.ends_mid_use
+                }
                 Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
                 Some(EffectDetail::Spawn(spawn)) => {
@@ -1195,6 +1366,7 @@ impl Readiness {
                 Some(EffectDetail::Random(random)) => !random.runs_all(),
                 Some(EffectDetail::DamageModifier(modifier)) => modifier.capacity > 0.0,
                 Some(EffectDetail::ShapedHit(hit)) => hit.hit.hit.block_damage > 0,
+                Some(EffectDetail::Renew(renew)) => renew.by_source,
                 Some(EffectDetail::Resize { other_parts, .. }) => {
                     *other_parts || !taken.contains(prefab.path.as_str())
                 }
@@ -1222,6 +1394,7 @@ impl Readiness {
             let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
                 || (swings(prefab) && !runs_swing);
             let others = unrun
+                || spends_by_hit(&prefab.hits)
                 || unrun_impact
                 || unrun_gate
                 || unrun_inline
@@ -1379,12 +1552,14 @@ impl AbilityUse {
                 .and_then(|doc| doc.sections.get(index).cloned())
                 .unwrap_or_default()
         };
-        // A melee use yields to any other the engine begins, wherever it stands in the file.
-        let melee = super::MELEE_COMPONENT;
+        // A melee use and a picker's 0x144 yield to any other use the engine begins, wherever they
+        // stand in the file, and a dash keeps its place among the rest.
+        let (melee, picks) = (super::MELEE_COMPONENT, super::VARIANT_COMPONENT);
+        let later = [melee, picks, DASH_COMPONENT];
         let use_kind = components
             .iter()
             .copied()
-            .find(|kind| RUN_USES.contains(kind) && *kind != melee)
+            .find(|kind| RUN_USES.contains(kind) && !later.contains(kind))
             .or_else(|| components.contains(&melee).then_some(melee))
             .or_else(|| {
                 components.iter().copied().find(|kind| {
@@ -1403,6 +1578,12 @@ impl AbilityUse {
             Some(LAUNCHER_USE) => UseKind::Launcher(Launcher::read(&section(LAUNCHER_USE, 1))),
             Some(super::MELEE_COMPONENT) => {
                 UseKind::Melee(Melee::read(&section(super::MELEE_COMPONENT, 1)))
+            }
+            Some(FUEL_PICK_USE) => UseKind::FuelPick(FuelPick::read(&section(FUEL_PICK_USE, 1))),
+            Some(DASH_COMPONENT)
+                if whole(&section(DASH_COMPONENT, 1), 16) == Some(TELEPORT_MOVEMENT) =>
+            {
+                UseKind::Dash(Dash::read(&section(DASH_COMPONENT, 1)))
             }
             Some(other) => UseKind::Other(other),
             None => UseKind::None,
@@ -1445,6 +1626,15 @@ impl AbilityUse {
         })
     }
 
+    /// Its fuel picker, when it is one.
+    #[must_use]
+    pub fn fuel_pick(&self) -> Option<&FuelPick> {
+        match &self.kind {
+            UseKind::FuelPick(pick) => Some(pick),
+            _ => None,
+        }
+    }
+
     /// The named modifier `name` ([`AbilityUse::USE_COST`], [`AbilityUse::COOLDOWN`]), if it
     /// has one.
     #[must_use]
@@ -1463,9 +1653,13 @@ impl AbilityUse {
             UseKind::ItemEffects(items) => items.effects.iter().map(String::as_str).collect(),
             UseKind::Thrower(throw) => vec![throw.bullet.as_str()],
             UseKind::Launcher(launcher) => vec![launcher.bullet.as_str()],
-            UseKind::Summon(_) | UseKind::Melee(_) | UseKind::Other(_) | UseKind::None => {
-                Vec::new()
-            }
+            // A dash's hit is among its hits.
+            UseKind::Summon(_)
+            | UseKind::Melee(_)
+            | UseKind::FuelPick(_)
+            | UseKind::Dash(_)
+            | UseKind::Other(_)
+            | UseKind::None => Vec::new(),
         };
         if let Some(spawner) = &self.spawner {
             out.push(&spawner.prefab);
@@ -1500,6 +1694,10 @@ pub enum UseKind {
     Launcher(Launcher),
     /// 0x6C.
     Melee(Melee),
+    /// 0x1D0.
+    FuelPick(FuelPick),
+    /// 0x78 of [`TELEPORT_MOVEMENT`]; another 0x78 is an [`UseKind::Other`].
+    Dash(Dash),
     /// A use not read in detail: its component.
     Other(u64),
     /// No use component.
@@ -1520,6 +1718,8 @@ impl UseKind {
             Self::Thrower(_) => Some(THROWER_USE),
             Self::Launcher(_) => Some(LAUNCHER_USE),
             Self::Melee(_) => Some(super::MELEE_COMPONENT),
+            Self::FuelPick(_) => Some(FUEL_PICK_USE),
+            Self::Dash(_) => Some(DASH_COMPONENT),
             Self::Other(kind) => Some(*kind),
             Self::None => None,
         }
@@ -1548,6 +1748,11 @@ pub struct Shooter {
     /// Field 13 (default true): it shoots for as long as the button is held (FACT
     /// `FUN_14078ecd0`).
     pub keep_shooting: bool,
+    /// Field 15: the fuel type each shot spends after its bullet, 0 for none
+    /// ([`Shooter::fuel_spend`]).
+    pub fuel_type: u32,
+    /// Field 16: what it spends, −1 all of it.
+    pub fuel_amount: f32,
     /// Field 17: its bullets pierce bodies, 0x40E in their 0xAE f7 (FACT `FUN_14078e3e0`;
     /// [`Shooter::pierce`]).
     pub pierces_bodies: bool,
@@ -1583,6 +1788,8 @@ impl Shooter {
             interruptible: boolean(object, 10, true),
             cast_modifiers: mod_group(object, 11),
             keep_shooting: boolean(object, 13, true),
+            fuel_type: (whole(object, 15).and_then(|kind| u32::try_from(kind).ok())).unwrap_or(0),
+            fuel_amount: float(object, 16).unwrap_or(0.0),
             pierces_bodies: boolean(object, 17, false),
             pierces_terrain: boolean(object, 18, false),
             cooldown: double(object, 19).unwrap_or(0.0),
@@ -1590,6 +1797,13 @@ impl Shooter {
             lead: float(object, 26).unwrap_or(0.0),
             charges: whole(object, 28).unwrap_or(1),
         }
+    }
+
+    /// The fuel each shot spends after its bullet, f15's type by f16 as it is, so −1 empties it
+    /// (FACT `FUN_14078d6f0`, `FUN_1406dbbc0`); `None` for type 0.
+    #[must_use]
+    pub fn fuel_spend(&self) -> Option<(u32, f32)> {
+        (self.fuel_type != 0).then_some((self.fuel_type, self.fuel_amount))
     }
 
     /// Its bullets' 0xAE f7, which the shot writes over their prefab's (FACT `FUN_14078e3e0`).
@@ -1626,6 +1840,45 @@ impl Melee {
         Self {
             cast_modifiers: mod_group(object, 19),
         }
+    }
+}
+
+/// The fuel picker 0x1D0 (s1): it plays the last of its tiers whose threshold its holder's stored
+/// pool of `kind` reaches (FACT `FUN_1406dce90`), and holds its own cooldown (FACT `FUN_1406dcce0`,
+/// `FUN_1406dd860`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FuelPick {
+    /// Field 0: the fuel type.
+    pub kind: u32,
+    /// Field 1: its tiers in list order, each {0 the threshold, 1 the item ([`prefab_key`])}.
+    pub tiers: Vec<(f32, String)>,
+    /// Field 2: its cooldown in seconds at its begin.
+    pub cooldown: f64,
+    /// Field 3: read by the server alone, its meaning UNKNOWN; an item with it is not ready (the
+    /// ninja design's D25).
+    pub field_3: bool,
+}
+
+impl FuelPick {
+    fn read(object: &Object<'_>) -> Self {
+        let items = object.items(1).unwrap_or_default();
+        let tiers = items
+            .iter()
+            .filter_map(|tier| tier.as_object().or_else(|| tier.as_sections()?.first()))
+            .map(|tier| (float(tier, 0).unwrap_or(0.0), prefab_key(&text(tier, 1))));
+        Self {
+            kind: (whole(object, 0).and_then(|kind| u32::try_from(kind).ok())).unwrap_or(0),
+            tiers: tiers.filter(|(_, item)| !item.is_empty()).collect(),
+            cooldown: double(object, 2).unwrap_or(0.0),
+            field_3: boolean(object, 3, false),
+        }
+    }
+
+    /// The tier items a pool of `amount` reaches, in list order, the last its pick (FACT
+    /// `FUN_1406dce90`).
+    pub fn reached(&self, amount: f32) -> impl Iterator<Item = &str> {
+        let reached = self.tiers.iter().filter(move |(at, _)| *at <= amount);
+        reached.map(|(_, item)| item.as_str())
     }
 }
 
@@ -2041,6 +2294,40 @@ impl LeapUse {
     }
 }
 
+/// The movement type (s1 f16) of a dash 0x78 that teleports (FACT, the exe's
+/// `MovementType_Teleport`; the neon ninja's Stasis Blade, the install's only one).
+pub const TELEPORT_MOVEMENT: i64 = 1;
+
+/// The dash 0x78 as a player's teleport (s1; FACT `FUN_14075b4d0`, `FUN_14075cd50`,
+/// `FUN_14075cb10`, `FUN_14075a930`, `FUN_14075cf80`; the neon ninja's step NN10): its begin slows
+/// its user by f4 until its end; its client picks the point, which the authority clamps; its end
+/// pays f5 and hits each hostile body on its way once with f1. Each field at the schema's default
+/// when left out; f0 (the client's distance), f3 and f12 are not a teleport's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dash {
+    /// f1: the hit on each hostile body on its way.
+    pub hit: DamageParameters,
+    /// f4 (default 1): its user's MovementSpeed factor from its begin to its end.
+    pub slow: f32,
+    /// f5: the energy its end pays, by the 0xBA rule (FACT `FUN_14075b6f0`).
+    pub cost: i64,
+    /// f24: its cooldown in seconds, from its begin.
+    pub cooldown: f64,
+}
+
+impl Dash {
+    fn read(object: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let hit = object.get(1).and_then(Value::as_object).unwrap_or(&empty);
+        Self {
+            hit: DamageParameters::read(hit),
+            slow: float(object, 4).unwrap_or(1.0),
+            cost: whole(object, 5).unwrap_or(0),
+            cooldown: double(object, 24).unwrap_or(0.0),
+        }
+    }
+}
+
 /// The item effects 0x12A of a passive (s0; FACT `FUN_1406cf9b0`, `FUN_1406cfa10`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemEffects {
@@ -2397,6 +2684,8 @@ mod tests {
                 interruptible: false,
                 cast_modifiers: Vec::new(),
                 keep_shooting: true,
+                fuel_type: 0,
+                fuel_amount: 0.0,
                 pierces_bodies: true,
                 pierces_terrain: false,
                 cooldown: 1.25,
@@ -2799,7 +3088,8 @@ mod tests {
         assert!(AbilityUse::read("abilities/zq/x", b"not a prefab").is_none());
     }
 
-    /// Install-gated: the Boomeranger's three keys, each with its bow's and its melee's slot.
+    /// Install-gated: the Boomeranger's three keys, each with its bow's and its melee's slot; the
+    /// other classes' pickers are bare (neon ninja step NN3).
     #[test]
     fn the_installs_pickers_are_the_boomerangers_three_keys() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -2808,8 +3098,11 @@ mod tests {
         let install = Install::open(root).unwrap();
         let catalog = tables::ItemCatalog::load(&install).unwrap();
         let (uses, _) = AbilityUses::load(&install, &catalog, Vec::new()).unwrap();
+        let (ruled, bare): (Vec<_>, Vec<_>) = uses
+            .pickers()
+            .partition(|(_, picker)| picker.rule.is_some());
         let row = |(path, picker): (&str, &Picker)| {
-            let rule = &picker.rule;
+            let rule = picker.rule.as_ref().unwrap();
             assert_eq!((rule.weapon_slot, rule.class), (0, 9));
             assert!(uses.engine_ready(path));
             let name = path
@@ -2823,7 +3116,7 @@ mod tests {
                 rule.variants.clone(),
             )
         };
-        let table: Vec<_> = uses.pickers().map(row).collect();
+        let table: Vec<_> = ruled.into_iter().map(row).collect();
         let blade = "abilities/adventurer/revamp/basic_attack_melee";
         assert!(matches!(uses.get(blade).unwrap().kind, UseKind::Melee(_)));
         assert!(uses.engine_ready(blade));
@@ -2838,6 +3131,13 @@ mod tests {
                 want("boomerang", 23, 1, 39),
             ]
         );
+        // All ready, the bard's since the 0x1CE its 0x12A wears runs (step NN8); the ninja's plays
+        // its sword.
+        let unready = bare.iter().filter(|(path, _)| !uses.engine_ready(path));
+        let unready: Vec<&str> = unready.map(|(path, _)| *path).collect();
+        assert_eq!((bare.len(), unready), (11, Vec::<&str>::new()));
+        let ninja = uses.picker("abilities/neonninja/basic_attack").unwrap();
+        assert_eq!((ninja.default, ninja.weapon_slot()), (18, 0));
     }
 
     #[test]
@@ -2897,16 +3197,19 @@ mod tests {
                 "{kind:#x}: {why}"
             );
         }
-        // The uses it runs are kinds it runs, but a melee's own (`RUN_USES`); the ability swap is,
-        // the slot swap not.
+        // The uses it runs are kinds it runs, but a melee's and a teleport's own (`RUN_USES`); so
+        // are both swaps.
+        let own = [tables::MELEE_COMPONENT, DASH_COMPONENT];
         assert!(
             RUN_USES
                 .iter()
-                .all(|kind| RUN.contains(kind) || *kind == tables::MELEE_COMPONENT)
+                .all(|kind| RUN.contains(kind) || own.contains(kind))
         );
+        // A 0x78 is no kind it runs, so a knight's charge, an `Other(0x78)`, stays unready.
+        assert!(!RUN.contains(&DASH_COMPONENT));
         assert_eq!(KindList::of(tables::MELEE_COMPONENT), KindList::Unknown);
         assert_eq!(KindList::of(tables::SWAP_COMPONENT), KindList::Run);
-        assert_eq!(KindList::of(tables::SLOT_SWAP_COMPONENT), KindList::Unknown);
+        assert_eq!(KindList::of(tables::SLOT_SWAP_COMPONENT), KindList::Run);
         assert_eq!(KindList::of(SUMMON_USE), KindList::Run);
         assert_eq!(KindList::of(0x1F4), KindList::Ignored);
         assert_eq!(KindList::of(0x4A), KindList::Passive);
@@ -2978,15 +3281,6 @@ mod tests {
         odd[1].components.push(0x7E0);
         let readiness = readiness_of(&uses, &Prefabs::from_prefabs(odd));
         assert_eq!(readiness.unknown().collect::<Vec<_>>(), [0x7E0]);
-        assert!(!readiness.is_ready());
-        // So does a slot swap the chain applies in combat.
-        let mut swapping = prefabs.clone();
-        swapping[1].components.push(tables::SLOT_SWAP_COMPONENT);
-        let readiness = readiness_of(&uses, &Prefabs::from_prefabs(swapping));
-        assert_eq!(
-            readiness.unknown().collect::<Vec<_>>(),
-            [tables::SLOT_SWAP_COMPONENT]
-        );
         assert!(!readiness.is_ready());
         // So does a pull, which would land on mobs; a mob's chain, landing it on players, runs it.
         let mut pulling = prefabs.clone();

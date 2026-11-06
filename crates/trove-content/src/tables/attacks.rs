@@ -19,9 +19,9 @@
 //! field 32 150, field 12 4.55 and field 11 0 (physical); the ice mage's shards field 32 350,
 //! field 12 2.25 and field 11 1 (spell) (FACT, the install). For the ability engine
 //! (docs/abilities-plan.md step 1) it also reads the power, the knockback's fields (a mob's hits
-//! use them), the hit form's f21, the shield pass f24, the block damage and the stability share;
-//! [`DamageParameters`] holds it with the object's two effect prefabs, f16 and f20. A heal's
-//! object is [`HealingParameters`].
+//! use them), the hit form's f21, the shield pass f24, the block damage, the stability share and
+//! the fuel its landing fills (f17, f15); [`DamageParameters`] holds it with the object's two
+//! effect prefabs, f16 and f20. A heal's object is [`HealingParameters`].
 //!
 //! An ability that shoots (component 0xBA) names its projectile's prefab inside that component
 //! (OBSERVED: `abilities/icemage/iceshards` names `abilities/icemage/iceshards_bullet`); its
@@ -181,6 +181,11 @@ pub struct DamageInfo {
     /// Field 33: the share of the target's stability the knockback ignores (FACT, its editor
     /// text), which no hit is given: `FUN_140765e60` never reads it (FACT). Not used.
     pub stability_ignored: f32,
+    /// Field 17: the fuel type a landing fills for its dealer, 0 for none (INFERRED, the order of
+    /// the exe's editor texts; the ninja design's section 1.1).
+    pub fuel_type: u32,
+    /// Field 15: the amount it fills ([`DamageInfo::fuel_gain`]).
+    pub fuel_amount: f32,
 }
 
 impl DamageInfo {
@@ -208,6 +213,8 @@ impl DamageInfo {
         knockback_from: 1,
         block_damage: 0,
         stability_ignored: 0.0,
+        fuel_type: 0,
+        fuel_amount: 0.0,
     };
 
     /// What one hit of it does to a block ([`BlockAttack`]); `None` without a power, or for one
@@ -215,6 +222,16 @@ impl DamageInfo {
     #[must_use]
     pub fn block_attack(&self) -> Option<BlockAttack> {
         block_attack(*self)
+    }
+
+    /// The fuel a landing on a mob or a player fills for its dealer, f17's type by f15 (OBSERVED,
+    /// the ninja's sword in the goldens, one gain a target); `None` without a type or for an
+    /// amount of 0 or less. One below 0 spends its size (FACT, the ninja design's X1), which the
+    /// engine does not run: a chain with one is not engine-ready ([`super::Readiness::unread`]).
+    #[must_use]
+    pub fn fuel_gain(&self) -> Option<(u32, f32)> {
+        (self.fuel_type != 0 && self.fuel_amount > 0.0)
+            .then_some((self.fuel_type, self.fuel_amount))
     }
 
     /// Whether a hit of it deals anything before the attacker's critical hit: a share, a flat
@@ -603,6 +620,10 @@ fn damage_info(object: &Object<'_>) -> DamageInfo {
             .and_then(integer)
             .unwrap_or(default.block_damage),
         stability_ignored: float(33).unwrap_or(default.stability_ignored),
+        fuel_type: (object.get(17).and_then(integer))
+            .and_then(|kind| u32::try_from(kind).ok())
+            .unwrap_or(default.fuel_type),
+        fuel_amount: float(15).unwrap_or(default.fuel_amount),
     }
 }
 

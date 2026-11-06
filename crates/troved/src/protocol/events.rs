@@ -212,6 +212,25 @@ pub fn aim_direction(shooter: u64, item: i64, aim: [f32; 3]) -> RawMessage {
     action_event(shooter, crate::world::shop::RECEIVE_ITEM_RPC, &params, bar)
 }
 
+/// `ReceiveItemRPC {0: own, 1: (i64 picker, "SetActiveInteractable", int 232, string (string
+/// path)·00), 4: 202}`: the tier item, by `path`, that the fuel picker `picker` on the bar 0x194
+/// plays, "" for none, to its owner (FACT `FUN_1406dd2c0` sends it in mode 1; ours the form, a
+/// launcher's ([`aim_direction`]); the neon ninja's step NN6).
+#[must_use]
+pub fn active_interactable(own: u64, picker: u64, path: &str) -> RawMessage {
+    let mut payload = net_event::encode_params(&[Param::text(path.as_bytes().to_vec())]);
+    payload.push(0x00);
+    let params = [
+        // The id's eight bytes as they are.
+        Param::Int64(picker as i64),
+        Param::text(net_event::SET_ACTIVE_INTERACTABLE),
+        Param::Int(net_event::FUEL_PICK_COMPONENT),
+        Param::text(payload),
+    ];
+    let bar = trove_world::inventory::ContainerKind::Bar.index();
+    action_event(own, crate::world::shop::RECEIVE_ITEM_RPC, &params, bar)
+}
+
 /// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetPositionTarget", int 60, string (vec3f target, vec3f
 /// start)·00), 4: 11}`: the item RPC of a mob's leap 0x78 on its ability `item`, which its ability
 /// slots 0x16 hold (FACT the RPC; ours the form, a launcher's ([`aim_direction`]) with the mob's
@@ -219,22 +238,34 @@ pub fn aim_direction(shooter: u64, item: i64, aim: [f32; 3]) -> RawMessage {
 #[must_use]
 pub fn leap_aim(mob: u64, item: u64, target: [f32; 3], start: [f32; 3]) -> RawMessage {
     let aim = [Param::Vec3f(target), Param::Vec3f(start)];
-    leap_rpc(mob, item, net_event::SET_POSITION_TARGET, &aim)
+    let slots = net_event::MOB_SLOTS_COMPONENT_ID;
+    leap_rpc((mob, slots), item, net_event::SET_POSITION_TARGET, &aim)
+}
+
+/// The same of a player's teleport 0x78 as the others see it, `(vec3f target, vec3f position)` as
+/// its client sent them, field 4 the bar 0x194 (FACT `FUN_14075cb10` relays them in mode 2;
+/// OBSERVED 10 in the goldens; ours the field 4, a launcher's ([`aim_direction`]); the neon
+/// ninja's step NN10).
+#[must_use]
+pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) -> RawMessage {
+    let aim = [Param::Vec3f(target), Param::Vec3f(position)];
+    let bar = trove_world::inventory::ContainerKind::Bar.index();
+    leap_rpc((player, bar), item, net_event::SET_POSITION_TARGET, &aim)
 }
 
 /// The same of `SetLeapVelocity (vec3f velocity)` ([`leap_aim`]).
 #[must_use]
 pub fn leap_velocity(mob: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     leap_rpc(
-        mob,
+        (mob, net_event::MOB_SLOTS_COMPONENT_ID),
         item,
         net_event::SET_LEAP_VELOCITY,
         &[Param::Vec3f(velocity)],
     )
 }
 
-/// The item RPC `rpc` with `params` of a mob's leap ([`leap_aim`]).
-fn leap_rpc(mob: u64, item: u64, rpc: &str, params: &[Param]) -> RawMessage {
+/// The item RPC `rpc` with `params` of a 0x78 ([`leap_aim`]) on `actor`, field 4 `container`.
+fn leap_rpc((actor, container): (u64, u32), item: u64, rpc: &str, params: &[Param]) -> RawMessage {
     let mut payload = net_event::encode_params(params);
     payload.push(0x00);
     let params = [
@@ -243,8 +274,12 @@ fn leap_rpc(mob: u64, item: u64, rpc: &str, params: &[Param]) -> RawMessage {
         Param::Int(i64::from(net_event::LEAP_COMPONENT)),
         Param::text(payload),
     ];
-    let slots = net_event::MOB_SLOTS_COMPONENT_ID;
-    action_event(mob, crate::world::shop::RECEIVE_ITEM_RPC, &params, slots)
+    action_event(
+        actor,
+        crate::world::shop::RECEIVE_ITEM_RPC,
+        &params,
+        container,
+    )
 }
 
 /// `CancelInteractionRPC {0: player, 1: (i64 counter)}`, no field 4, 46 B: the server ends the

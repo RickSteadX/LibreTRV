@@ -365,6 +365,7 @@ fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
             picker: PickedBy {
                 item: 55,
                 path: revamp("boomerang"),
+                fuel: None,
             },
         };
         t.registry.ability_input(me, picked, at(ms));
@@ -423,6 +424,7 @@ fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
         picker: PickedBy {
             item: 56,
             path: revamp("basic_attack"),
+            fuel: None,
         },
     };
     t.registry.ability_input(me, hold, at(1_200));

@@ -10,8 +10,9 @@ use trove_world::{BlockKey, ClassId, SessionId, WorldContent, WorldError, WorldE
 
 use crate::common::{CLASS_STEMS, Harness, install_root, joined_entity, to};
 
-/// Switches session 1 through every class of the registry's catalog with session 2 watching.
-fn switch_through_every_class(t: &mut Harness) {
+/// Switches session 1 through every class of the registry's catalog with session 2 watching;
+/// each switch resets the fuel types `fuels`, at 0.
+fn switch_through_every_class(t: &mut Harness, fuels: &[u32]) {
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let alice_entity = joined_entity(&t.join(1, alice), 1);
     t.join(2, bob);
@@ -34,8 +35,22 @@ fn switch_through_every_class(t: &mut Harness) {
             .switch_class(&mut t.store, SessionId(1), class)
             .unwrap();
         // Every player gets the switcher's new stats when the classes' records differ (the
-        // install's do; `stats.rs`), the others the switch itself first.
-        let restated = |event: &WorldEvent| matches!(event, WorldEvent::StatsChanged { player, .. } if *player == alice_entity);
+        // install's do; `stats.rs`) and its fuel resets (the ninja design's D5), the others the
+        // switch itself first.
+        let restated = |event: &WorldEvent| match event {
+            WorldEvent::StatsChanged { player, .. } => *player == alice_entity,
+            WorldEvent::FuelChanged { entity, .. } => *entity == alice_entity,
+            _ => false,
+        };
+        let resets: Vec<(u32, f32, f32)> = to(&events, 2)
+            .iter()
+            .filter_map(|event| match *event {
+                WorldEvent::FuelChanged { kind, old, new, .. } => Some((kind, old, new)),
+                _ => None,
+            })
+            .collect();
+        let at_zero: Vec<(u32, f32, f32)> = fuels.iter().map(|&kind| (kind, 0.0, 0.0)).collect();
+        assert_eq!(resets, at_zero, "class {class}");
         let seen: Vec<WorldEvent> = to(&events, 2)
             .into_iter()
             .filter(|event| !restated(event))
@@ -79,7 +94,7 @@ fn switch_through_every_class(t: &mut Harness) {
 fn every_class_of_the_fixture_table_is_switchable() {
     let mut t = Harness::new();
     assert_eq!(t.registry.content().classes.len(), CLASS_STEMS.len());
-    switch_through_every_class(&mut t);
+    switch_through_every_class(&mut t, &[]);
 }
 
 #[test]
@@ -202,7 +217,9 @@ fn every_class_of_the_install_is_switchable() {
         ground.key.path
     );
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(flat));
-    switch_through_every_class(&mut t);
+    // The types whose fuel definition holds 1 (the ninja design's section 1.1, FACT; the goldens'
+    // switch frames hold exactly these, OBSERVED).
+    switch_through_every_class(&mut t, &[1, 2, 6, 8, 10, 14, 15]);
 }
 
 #[test]

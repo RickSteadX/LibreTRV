@@ -2,7 +2,8 @@
 //! palette, the language strings, the items with what gear needs besides them (the power rank
 //! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
 //! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
-//! upgrade stations and costs, the Loot Collector's yields, and the Shadow Tower's floor sets.
+//! upgrade stations and costs, the Loot Collector's yields, the Shadow Tower's floor sets and the
+//! fuel definitions.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -19,6 +20,7 @@ mod converter;
 mod deconstruct;
 mod effects;
 mod enums;
+mod fuel;
 mod gems;
 mod items;
 mod keys;
@@ -47,9 +49,10 @@ pub use abilities::{
     SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse,
     UseKind,
 };
-pub use abilities::{BrainThrow, RANKED_INLINE_CLASS};
+pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
-pub use abilities::{LEAP_MOVEMENT, LeapUse};
+pub use abilities::{Dash, LEAP_MOVEMENT, LeapUse, TELEPORT_MOVEMENT};
+pub use abilities::{FUEL_PICK_USE, FuelPick};
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
 pub use attacks::{
@@ -94,9 +97,10 @@ pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
     PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect, SLOT_HIDE_COMPONENT,
-    SlotHide,
+    SlotHide, SlotSwap,
 };
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
+pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{HitClamp, OwnerCheck};
 pub use effects::{PhaseRule, PhaseWay};
 pub use enums::{
@@ -104,6 +108,7 @@ pub use enums::{
     gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule, profession,
     recipe_item_type, repeat_increase_type, slot_type, upgrade_station, upgrade_type,
 };
+pub use fuel::{FUEL_NAMES, FuelDef, FuelDefs, FuelMode};
 pub use gems::{
     GEM_DUSTS_PATH, GEM_INSURANCE_PATH, GEM_SLOTS_PATH, GEM_TIERS_PATH, GemDusts, GemInsurance,
     GemLevel, GemSlot, GemSlots, GemStatRange, GemTier, GemTiers,

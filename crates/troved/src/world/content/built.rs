@@ -25,7 +25,7 @@
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
 //! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots |
@@ -527,6 +527,17 @@ pub struct PlayerBuilder {
     /// The world content's item catalog, which the containers' item bodies read
     /// ([`PlayerBuilder::with_world`]).
     items: Arc<tables::ItemCatalog>,
+    /// The fuel pickers' tier items ([`PlayerBuilder::with_tiers`]).
+    tiers: Tiers,
+}
+
+/// The tier items of the fuel pickers ([`PlayerBuilder::with_tiers`]).
+#[derive(Debug, Clone, Default)]
+struct Tiers {
+    /// Each fuel picker's tier items, unbound, by its key.
+    items: BTreeMap<String, Vec<Equippable>>,
+    /// The most any class's bar holds at once, an id role each.
+    most: usize,
 }
 
 /// The swings of one melee ability ([`PlayerBuilder::swing_set`]): its variants, in
@@ -846,6 +857,7 @@ impl PlayerBuilder {
             scale: trove_world::data::Data::builtin().player_scale(),
             recipes: Vec::new(),
             items: Arc::default(),
+            tiers: Tiers::default(),
         })
     }
 
@@ -871,6 +883,7 @@ impl PlayerBuilder {
             scale: trove_world::data::Data::builtin().player_scale(),
             recipes: Vec::new(),
             items: Arc::default(),
+            tiers: Tiers::default(),
         }
     }
 
@@ -893,7 +906,7 @@ impl PlayerBuilder {
     /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]), player
     /// scale, so that a player is drawn at the scale its throws are worked out at, the recipes
     /// every player knows ([`PlayerBuilder::with_recipes`]) and the item catalog
-    /// ([`PlayerBuilder::with_items`]).
+    /// ([`PlayerBuilder::with_items`]) and its fuel pickers' tiers ([`PlayerBuilder::with_tiers`]).
     #[must_use]
     pub fn with_world(self, content: &trove_world::WorldContent) -> Self {
         Self {
@@ -902,7 +915,40 @@ impl PlayerBuilder {
                 .with_attacks(content.attacks.clone())
                 .with_recipes(content.recipes.defaults())
                 .with_items(Arc::clone(&content.items))
+                .with_tiers(&content.abilities)
         }
+    }
+
+    /// This builder with the tier items of the engine-ready fuel pickers on `abilities`' class
+    /// lists, each unbound in 0x84, as the authority adds them (FACT `FUN_1406dd0b0`), and an id
+    /// role for each a class's bar may hold at once, its pickers' most per slot type, appended
+    /// after every other role so that no id moves (the ninja design's D8).
+    #[must_use]
+    pub fn with_tiers(mut self, abilities: &tables::AbilityUses) -> Self {
+        let mut most = 0;
+        for class in abilities.classes() {
+            let mut by_slot: BTreeMap<Option<i64>, usize> = BTreeMap::new();
+            let ready = abilities
+                .class_abilities(class)
+                .filter(|p| abilities.engine_ready(p));
+            for ability in ready.filter_map(|p| abilities.get(p)) {
+                let tables::UseKind::FuelPick(pick) = &ability.kind else {
+                    continue;
+                };
+                let tiers = pick.tiers.iter().map(|(_, item)| Equippable {
+                    path: item.clone(),
+                    slot_type: None,
+                });
+                self.tiers
+                    .items
+                    .insert(ability.path.clone(), tiers.collect());
+                let held = by_slot.entry(ability.slot_type).or_default();
+                *held = (*held).max(pick.tiers.len());
+            }
+            most = most.max(by_slot.values().sum());
+        }
+        self.tiers.most = most;
+        self
     }
 
     /// This builder with `items` as the item catalog the containers' item bodies read.
@@ -1342,6 +1388,7 @@ impl PlayerBuilder {
             profile.level(),
             self.chosen(Some(profile)),
             &profile.swaps,
+            profile.tiers,
             &ids,
         );
         let face_hide = self.look(profile).as_ref().map_or(0, Look::face_hide);
@@ -1355,22 +1402,25 @@ impl PlayerBuilder {
     /// locked), or in its place, with its role and its lock, the item `swaps` gives it (FACT, the
     /// exe's swap keeps the lock, `FUN_1407a0390`); then, at slots no class changes (after as many
     /// as the largest class has), the generic abilities and the `chosen` collectables
-    /// ([`PlayerBuilder::chosen`]). An item keeps its slot and its id for as long as the player
-    /// holds it, across class switches and level ups too: the official switch left the generic
-    /// abilities where they were (OBSERVED, every switch of the goldens).
+    /// ([`PlayerBuilder::chosen`]), and with `tiers` the tier items of each unlocked fuel picker
+    /// in bar order, at the roles after all others ([`PlayerBuilder::with_tiers`]). An item keeps
+    /// its slot and its id for as long as the player holds it, across class switches and level ups
+    /// too: the official switch left the generic abilities where they were (OBSERVED, every switch
+    /// of the goldens).
     fn layout<'a>(
         &'a self,
         class: i64,
         level: u64,
         chosen: Vec<Option<&'a Equippable>>,
         swaps: &'a BTreeMap<String, Equippable>,
+        tiers: bool,
         ids: &OwnIds,
     ) -> Layout<'a> {
         let body = self.classes.get(&class);
         let abilities = body.map(|c| c.abilities.as_slice()).unwrap_or_default();
         let generic_at = self.ability_roles();
         let chosen_at = generic_at + self.generic.len();
-        let locked = abilities
+        let locked: BTreeSet<usize> = abilities
             .iter()
             .enumerate()
             .filter(|(_, (unlocked, _))| *unlocked > level)
@@ -1385,15 +1435,25 @@ impl PlayerBuilder {
             .iter()
             .enumerate()
             .map(|(g, item)| (generic_at + g, item, id_at(ids, self.ability_roles() + g)));
+        let tier_at = chosen_at + chosen.len();
         let chosen = chosen.into_iter().enumerate().filter_map(|(k, item)| {
             let role = self.ability_roles() + self.generic.len() + k;
             Some((chosen_at + k, item?, id_at(ids, role)))
         });
-        let bar = class_abilities
-            .chain(generic)
-            .chain(chosen)
-            .filter(|(slot, _, _)| *slot < BAR_SLOTS)
-            .collect();
+        let mut bar: Vec<_> = class_abilities.chain(generic).chain(chosen).collect();
+        let picks = bar
+            .iter()
+            .filter(|(slot, ..)| tiers && !locked.contains(slot));
+        let held = picks.filter_map(|(_, item, _)| {
+            let key = tables::prefab_key(&item.path);
+            self.tiers.items.get(&key)
+        });
+        let held: Vec<&Equippable> = held.flatten().take(self.tiers.most).collect();
+        let tier_role = self.max_embedded() - self.tiers.most;
+        for (k, item) in held.into_iter().enumerate() {
+            bar.push((tier_at + k, item, id_at(ids, tier_role + k)));
+        }
+        bar.retain(|(slot, _, _)| *slot < BAR_SLOTS);
         Layout { bar, locked }
     }
 
@@ -1417,6 +1477,7 @@ impl PlayerBuilder {
                 profile.level(),
                 self.chosen(Some(profile)),
                 &profile.swaps,
+                profile.tiers,
                 &roles,
             );
             layout
@@ -1472,11 +1533,12 @@ impl PlayerBuilder {
     }
 
     /// The most entities a built player's bar embeds, one per role (`PlayerBuilder::layout`): as
-    /// many abilities as the largest class has, the generic abilities, one collectable per kind
-    /// and a ridden conveyance's launcher. The items it holds have trove-world's ids.
+    /// many abilities as the largest class has, the generic abilities, one collectable per kind,
+    /// a ridden conveyance's launcher and the most tier items a bar holds. The items it holds have
+    /// trove-world's ids.
     #[must_use]
     pub fn max_embedded(&self) -> usize {
-        self.ability_roles() + self.generic.len() + self.collection_roles() + 1
+        self.ability_roles() + self.generic.len() + self.collection_roles() + 1 + self.tiers.most
     }
 
     /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order,
@@ -1493,24 +1555,28 @@ impl PlayerBuilder {
     /// ones too, without gem swaps ([`PlayerBuilder::usable_bar_at`] has them).
     #[must_use]
     pub fn bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
-        self.layout(class, level, self.chosen(None), &BTreeMap::new(), ids)
+        let none = BTreeMap::new();
+        self.layout(class, level, self.chosen(None), &none, false, ids)
             .bar
             .into_iter()
             .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
             .collect()
     }
 
-    /// [`PlayerBuilder::bar_at`] with `swaps` in place ([`PlayerProfile::swaps`]), without the
-    /// items `level` has not unlocked: what the player can begin and wear.
+    /// [`PlayerBuilder::bar_at`] with `swaps` in place ([`PlayerProfile::swaps`]) and with
+    /// `tiers` its tier items ([`PlayerProfile::tiers`]), without the items `level` has not
+    /// unlocked: what the player can begin and wear.
     #[must_use]
     pub fn usable_bar_at(
         &self,
         class: i64,
         level: u64,
         swaps: &BTreeMap<String, Equippable>,
+        tiers: bool,
         ids: &OwnIds,
     ) -> Vec<(String, u64)> {
-        let Layout { bar, locked } = self.layout(class, level, self.chosen(None), swaps, ids);
+        let chosen = self.chosen(None);
+        let Layout { bar, locked } = self.layout(class, level, chosen, swaps, tiers, ids);
         bar.into_iter()
             .filter(|(slot, _, _)| !locked.contains(slot))
             .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
@@ -1636,6 +1702,7 @@ impl PlayerBuilder {
             profile.level(),
             self.chosen(Some(profile)),
             &profile.swaps,
+            profile.tiers,
             ids,
         );
         let mut by_class: BTreeMap<u64, Body> = self
@@ -1696,6 +1763,9 @@ impl PlayerBuilder {
                 }
                 TOWER_COMPONENT if !profile.tower.is_empty() => {
                     entity.push(&tower_body(&profile.tower)?);
+                }
+                protocol::FUEL_COMPONENT if !profile.fuel.is_empty() => {
+                    entity.push(&protocol::fuel_body(&profile.fuel)?);
                 }
                 protocol::KARMA if !profile.karma.is_empty() => {
                     entity.push(&protocol::karma_body(&profile.karma)?);
@@ -1812,6 +1882,7 @@ impl PlayerBuilder {
             profile.level(),
             self.chosen(Some(profile)),
             &profile.swaps,
+            profile.tiers,
             ids,
         );
         Ok(self
@@ -1876,6 +1947,7 @@ impl PlayerBuilder {
             before.level(),
             self.chosen(Some(before)),
             &before.swaps,
+            before.tiers,
             before_ids,
         );
         let new = self.layout(
@@ -1883,6 +1955,7 @@ impl PlayerBuilder {
             after.level(),
             self.chosen(Some(after)),
             &after.swaps,
+            after.tiers,
             after_ids,
         );
         let mut changes = Changes::default();
@@ -4451,6 +4524,7 @@ mod tests {
                             u64::from(level),
                             players.chosen(None),
                             &BTreeMap::new(),
+                            false,
                             &ids,
                         )
                         .bar
@@ -4672,7 +4746,7 @@ mod tests {
             slots,
             [(0, ability("shards"), 900), (1, ability("chill"), 901)]
         );
-        let usable = players.usable_bar_at(0, swapped.level(), &swaps, &fresh);
+        let usable = players.usable_bar_at(0, swapped.level(), &swaps, false, &fresh);
         assert_eq!(
             usable[..2],
             [(ability("shards"), 900), (ability("chill"), 901)]
@@ -4688,11 +4762,73 @@ mod tests {
             slots,
             [(0, ability("basic"), 902), (1, ability("passive"), 903)]
         );
-        let usable = players.usable_bar_at(0, plain.level(), &BTreeMap::new(), &back);
+        let usable = players.usable_bar_at(0, plain.level(), &BTreeMap::new(), false, &back);
         assert_eq!(
             usable[..2],
             [(ability("basic"), 902), (ability("passive"), 903)]
         );
+    }
+
+    /// The neon ninja's step NN11 (its D20): a gem's swap of the class's fuel picker for another
+    /// of its slot type lays the other's tiers at the tier roles, in place of the picker's own.
+    #[test]
+    fn a_swapped_fuel_picker_lays_its_own_tiers_at_the_tier_roles() {
+        use tables::{AbilityUse, AbilityUses, FUEL_PICK_USE, FuelPick, MELEE_COMPONENT, UseKind};
+        let ability = |n: &str| format!("abilities/{SYNTHETIC_MARK}/knight/{n}");
+        let tier = |n: &&str| AbilityUse {
+            path: ability(n),
+            components: vec![MELEE_COMPONENT],
+            slot_type: Some(24),
+            kind: UseKind::Melee(Default::default()),
+            ..AbilityUse::default()
+        };
+        let picker = |n: &str, tiers: &[&str]| {
+            let at = (1u8..).map(f32::from).zip(tiers.iter().map(|n| ability(n)));
+            let pick = FuelPick {
+                kind: 2,
+                tiers: at.collect(),
+                ..FuelPick::default()
+            };
+            let picker = AbilityUse {
+                path: ability(n),
+                components: vec![FUEL_PICK_USE],
+                slot_type: Some(17),
+                kind: UseKind::FuelPick(pick),
+                ..AbilityUse::default()
+            };
+            [vec![picker], tiers.iter().map(tier).collect()].concat()
+        };
+        let uses = [
+            picker("basic", &["a1", "a2"]),
+            picker("big", &["b1", "b2", "b3"]),
+        ]
+        .concat();
+        let kit: Vec<String> = uses.iter().map(|ability| ability.path.clone()).collect();
+        let abilities = AbilityUses::from_uses(uses)
+            .with_class("knight", kit.iter().map(String::as_str))
+            .with_readiness(&tables::Prefabs::default());
+        let players = PlayerBuilder::synthetic().with_tiers(&abilities);
+        let ids = OwnIds {
+            entity: 5,
+            embedded: (300..300 + players.max_embedded() as u64).collect(),
+        };
+        let level = PlayerProfile::new("Zq", 0, [0.0; 3]).level();
+        let last = |swaps: &BTreeMap<String, Equippable>, n| {
+            let bar = players.usable_bar_at(0, level, swaps, true, &ids);
+            bar[bar.len() - n..].to_vec()
+        };
+        // The tier roles are the last three ids; the picker's two tiers take the first two.
+        let role = |k: u64| 300 + players.max_embedded() as u64 - 3 + k;
+        let own = [(ability("a1"), role(0)), (ability("a2"), role(1))];
+        assert_eq!(last(&BTreeMap::new(), 2), own);
+        let big = Equippable {
+            path: ability("big"),
+            slot_type: Some(17),
+        };
+        let swaps = BTreeMap::from([(ability("basic"), big)]);
+        let tiers = ["b1", "b2", "b3"].into_iter().zip(0..);
+        let swapped: Vec<(String, u64)> = tiers.map(|(n, k)| (ability(n), role(k))).collect();
+        assert_eq!(last(&swaps, 3), swapped);
     }
 
     #[test]

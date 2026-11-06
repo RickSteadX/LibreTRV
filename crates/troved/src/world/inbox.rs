@@ -82,11 +82,15 @@ mod tests {
     fn past_the_capacity_an_input_is_dropped_and_counted() {
         let inbox = Inbox::default();
         let now = Instant::now();
-        let inputs = (0..INBOX_CAPACITY as i64).map(|counter| AbilityInput::Other { counter });
+        let other = |counter| AbilityInput::Other {
+            counter,
+            path: String::new(),
+        };
+        let inputs = (0..INBOX_CAPACITY as i64).map(other);
         for input in inputs.clone() {
             assert!(inbox.push(input, now));
         }
-        assert!(!inbox.push(AbilityInput::Other { counter: -1 }, now));
+        assert!(!inbox.push(other(-1), now));
         assert_eq!(inbox.dropped(), 1);
         let taken: Vec<AbilityInput> = inbox.take().into_iter().map(|(input, _)| input).collect();
         assert_eq!(taken, inputs.collect::<Vec<_>>());

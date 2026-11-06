@@ -13,7 +13,11 @@
 //! `steer_angle`; the give-up also counts from the last swing, or comes past `leash_radius`;
 //! mobs after one player each take a place around it ([`surround_offset`]); and a swing lands
 //! [`HIT_DELAY`] later if the target is still within `hit_reach` (data/tuning.yaml's `ai`, which
-//! each mob's seed carries, [`MobSeed`]).
+//! each mob's seed carries, [`MobSeed`]). A player holding `noaggro` is out of the fight as a dead
+//! one is: none aggroes on it, and one chasing it gives up (FACT `FUN_14077a7c0`; at once,
+//! INFERRED). A lure, a player's minion holding `redirectaggro` (`crate::ability_entities`), stands
+//! among the players: a pick takes one within its search before the nearest, one whose lure goes
+//! picks anew before it gives up (FACT `FUN_14077a140`), and a swing at one lands nothing.
 //!
 //! A mob moves over the blocks by the client's motion rules ([`crate::motion`]), with its own box
 //! and gravity ([`MobSeed`]), as the official server simulated its mobs (INFERRED): it climbs and
@@ -101,7 +105,7 @@ use crate::events::EntityId;
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
 
-mod leap;
+pub(crate) mod leap;
 pub(crate) mod parts;
 mod played;
 pub mod sheet;
@@ -1588,6 +1592,10 @@ pub(crate) struct Brain {
     walks: bool,
     /// Whether a mob's chain's ranked impact bore it ([`MobSeed::ranked`]).
     ranked: bool,
+    /// The lures among those it may take at this tick ([`Brain::lure`]).
+    lures: Vec<EntityId>,
+    /// Whether its target was a lure at its last chase tick.
+    lured: bool,
 }
 
 impl Brain {
@@ -1672,6 +1680,8 @@ impl Brain {
             walled: false,
             walks: seed.walks,
             ranked: seed.ranked,
+            lures: Vec::new(),
+            lured: false,
         }
     }
 
@@ -1689,7 +1699,7 @@ impl Brain {
         self.grounded = false;
     }
 
-    /// Its chase takes the entity `target` from `now` (a walking minion's pick).
+    /// Its chase takes the entity `target` from `now` (a walking minion's pick, a lure's pull).
     pub(crate) fn retarget(&mut self, now: Instant, target: EntityId, acts: &mut Vec<Act>) {
         self.state = State::Chase { target };
         self.running = true;
@@ -1721,6 +1731,13 @@ impl Brain {
         if let Some(drawing) = &mut self.drawing {
             drawing.holds = holds;
         }
+    }
+
+    /// The lures among those it may take at this tick: bodies holding `redirectaggro`, which its
+    /// pick takes within its search before the nearest (FACT `FUN_14077a140`; module docs).
+    pub(crate) fn lure(&mut self, lures: &[EntityId]) {
+        self.lures.clear();
+        self.lures.extend_from_slice(lures);
     }
 
     /// Whether its target stands now, for a `meleeBoss`: it holds within its reach of one that
@@ -1896,7 +1913,7 @@ impl Brain {
         self.place = place.filter(|_| self.ai.surround_radius > 0.0);
     }
 
-    /// The player entity it is after, if any.
+    /// The player entity or lure it is after, if any.
     pub(crate) fn target(&self) -> Option<EntityId> {
         match self.state {
             State::Chase { target } => Some(target),
@@ -2176,17 +2193,19 @@ impl Brain {
         }
     }
 
-    /// The nearest player within its AI's `aggro_radius`, in [`Wander`] its sight (3D).
+    /// The nearest player within its AI's `aggro_radius`, in [`Wander`] its sight (3D), the
+    /// nearest lure within it first ([`Brain::lure`]).
     fn aggro(&self, here: [f32; 3], players: &[(EntityId, [f32; 3])]) -> Option<EntityId> {
         let search = match (self.state, self.plan().and_then(|plan| plan.wander)) {
             (State::Wander { .. }, Some(wander)) => wander.sight,
             _ => self.ai.aggro_radius,
         };
+        let plain = |entity: &EntityId| !self.lures.contains(entity);
         players
             .iter()
             .map(|(entity, at)| (*entity, distance_3d(here, *at)))
             .filter(|(_, away)| *away <= search)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| plain(&a.0).cmp(&plain(&b.0)).then(a.1.total_cmp(&b.1)))
             .map(|(entity, _)| entity)
     }
 
@@ -2461,6 +2480,13 @@ impl Brain {
             .iter()
             .find(|(entity, _)| *entity == target)
             .map(|(_, at)| *at);
+        // Its lure gone, it takes its pick anew before it gives up (FACT `FUN_14077a140`).
+        let lost_lure = found.is_none() && self.lured;
+        self.lured = found.is_some() && self.lures.contains(&target);
+        if let Some(next) = lost_lure.then(|| self.aggro(here, players)).flatten() {
+            self.retarget(now, next, acts);
+            return;
+        }
         let give_up = match &self.attack {
             MobAttack::Melee | MobAttack::Chase => self.ai.give_up,
             MobAttack::Ranged(ranged) => ranged.give_up,

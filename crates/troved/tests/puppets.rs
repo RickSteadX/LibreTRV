@@ -763,3 +763,275 @@ async fn a_puppet_boomeranger_deals_each_variants_own_damage_on_either_weapon() 
         tokio::time::sleep(Duration::from_secs(7)).await;
     }
 }
+
+/// A fae spawned beside `puppet`, once the nearest living mob has come within 3 blocks of it; the
+/// puppet faces that mob, which it returns.
+async fn mob_beside(harness: &Harness, puppet: u32) -> trove_admin::results::SeenMob {
+    let fae = trove_admin::MobName::new("fae").unwrap();
+    act(harness, puppet, PuppetAction::Spawn { mob: fae, count: 1 }).await;
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let now = status(harness, puppet).await;
+        if let Some(mob) = now
+            .mobs
+            .iter()
+            .find(|mob| !mob.dying && mob.distance <= 3.0)
+        {
+            let ([x, _, z], [mob_x, _, mob_z]) = (now.position, mob.position);
+            let yaw_degrees = (mob_x - x).atan2(mob_z - z).to_degrees();
+            act(harness, puppet, PuppetAction::Face { yaw_degrees }).await;
+            return mob.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "no mob came");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The damage of each hit of one use of `path` by `puppet`, aimed at `mob`'s middle, once it hit.
+async fn dealt_on(
+    harness: &Harness,
+    puppet: u32,
+    path: &str,
+    mob: &trove_admin::results::SeenMob,
+) -> f32 {
+    let before = status(harness, puppet).await;
+    let [x, y, z] = mob.position;
+    let path = Some(trove_admin::PrefabPath::new(path).unwrap());
+    let aim = Some([x, y + 1.0, z]);
+    act(harness, puppet, PuppetAction::Ability { path, aim }).await;
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let now = status(harness, puppet).await;
+        let hits = now.hits_dealt - before.hits_dealt;
+        if hits > 0 {
+            return (now.damage_dealt - before.damage_dealt) as f32 / hits as f32;
+        }
+        assert!(std::time::Instant::now() < deadline, "no hit");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The mob and the target of a chase `message` shows, as a client reads it: the mob's 0x76 state
+/// key 2 and the target in 0x56 f8.
+fn chase(message: &RawMessage) -> Option<(u64, u64)> {
+    use trove_entity::{UpdateView, Val};
+    let update = wire::WorldEntityUpdate::from_raw(message).ok()?;
+    let view = UpdateView::parse_lenient(&update.state).ok()?;
+    let Val::Int(2) = view.component(0x76)?.get(0, 0)? else {
+        return None;
+    };
+    let Val::I64(target) = view.component(0x56)?.field(8)? else {
+        return None;
+    };
+    Some((
+        update.entity_or_container_id as u64,
+        u64::try_from(target).ok()?,
+    ))
+}
+
+/// What `message` changes of `holder`'s effect map 1 (0x102 f1).
+fn effects_of(message: &RawMessage, holder: u64) -> Option<trove_entity::Patch> {
+    let update = wire::WorldEntityUpdate::from_raw(message).ok()?;
+    let view = trove_entity::UpdateView::parse(&update.state).ok()?;
+    (update.entity_or_container_id as u64 == holder).then_some(())?;
+    view.component(0x102)?.patch(0, 1)
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_neon_ninja`. A puppet of the install's neon ninja, listed since step NN9, away from
+/// the watcher so that the mobs take it, swings its sword at three faes spawned beside it, a star
+/// each. Its Shadow Flip, whose cost of 20 the route check pins, tells its owner its energy, adds a
+/// star at 3, hides it and leaves a decoy that a fae chasing it turns to. Its click then throws the
+/// third tier's shuriken, whose hit deals ×9.75 of the damage stat that the sword's ×2.85 + 250
+/// shows, or a critical hit of it; the stars go to 0 and the stealth ends with them, before it
+/// would run out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_third_tier() {
+    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath, StatGiven, StatName};
+    use trove_entity::{Change, Val};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const NINJA: &str = "abilities/neonninja";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base)
+        .expect("the classes load")
+        .with_world(&content);
+    let ninja = 4;
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(ninja)).unwrap(),
+        )),
+        mobs: Some(std::sync::Arc::new(MobCatalog::of(
+            &content.prefabs,
+            &content.data,
+        ))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 10,
+        class: None,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let class = ClassName::new("neonninja").unwrap();
+    act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    // A sword with every stat given, so that it rolls none; the shuriken wants a weapon.
+    let stats = [
+        StatName::PhysicalDamage,
+        StatName::MaximumHealth,
+        StatName::Stability,
+        StatName::Light,
+        StatName::Jump,
+    ]
+    .map(|stat| StatGiven {
+        stat,
+        amount: Some(2_000.0),
+    });
+    let prefab = PrefabPath::new("equipment/adventure/weapon_1h_sword_clubits_01").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(prefab.clone()),
+        item_type: None,
+        rarity: None,
+        level: None,
+        stats: stats.to_vec(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    let away = PuppetAction::Teleport { x: x + 24.0, y, z };
+    act(&harness, puppet.id, away).await;
+
+    let sword = format!("{NINJA}/basic_attack");
+    let mut swung = Vec::new();
+    for _ in 0..3 {
+        let mob = mob_beside(&harness, puppet.id).await;
+        swung.push(dealt_on(&harness, puppet.id, &sword, &mob).await);
+    }
+    let stars = |message: &RawMessage| {
+        let is_event = message.type_id == wire::WorldNetEvent::TYPE_ID;
+        let (who, event, params) = is_event.then(|| server_event(message))?;
+        match (event.as_str(), params.as_slice()) {
+            ("OnFuelChanged", [Param::Uint(2), Param::F32(old), Param::F32(new)]) => {
+                (who == puppet.entity).then_some((*old, *new))
+            }
+            _ => None,
+        }
+    };
+    until_found(&mut player.world, |message| {
+        stars(message).filter(|(_, new)| *new == 3.0)
+    })
+    .await;
+
+    let chaser = mob_beside(&harness, puppet.id).await;
+    let chasing = (chaser.entity, puppet.entity);
+    until_found(&mut player.world, |m| chase(m).filter(|it| *it == chasing)).await;
+    let energy = |status: &PuppetStatus| {
+        let told = status
+            .received
+            .iter()
+            .find(|m| m.name == "SetCombatEnergyLocal");
+        told.map_or(0, |told| told.count)
+    };
+    let before = energy(&status(&harness, puppet.id).await);
+    let flip = PrefabPath::new(format!("{NINJA}/shadow_flip")).unwrap();
+    let flip = PuppetAction::Ability {
+        path: Some(flip),
+        aim: None,
+    };
+    let flipped = std::time::Instant::now();
+    act(&harness, puppet.id, flip).await;
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while energy(&status(&harness, puppet.id).await) == before {
+        assert!(std::time::Instant::now() < deadline, "no energy told");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let thrown = dealt_on(&harness, puppet.id, &sword, &chaser).await;
+    // What the watcher was shown, up to the stars' end and the stealth's.
+    let shown = format!("{NINJA}/shadow_flip_effect_spawn");
+    let stealth = |log: &[RawMessage]| {
+        let changes = log.iter().filter_map(|m| effects_of(m, puppet.entity));
+        changes
+            .flat_map(|patch| patch.entries)
+            .find_map(|(id, change)| match change {
+                Change::Replace(Val::Obj(entry)) => match entry.get(0, 0)? {
+                    Val::Prefab { path, .. } if *path == shown => Some(id),
+                    _ => None,
+                },
+                _ => None,
+            })
+    };
+    let ended = |log: &[RawMessage], id: u64| {
+        let changes = log.iter().filter_map(|m| effects_of(m, puppet.entity));
+        changes.into_iter().any(|patch| patch.removed.contains(&id))
+    };
+    // When the watcher first sees the stars' end and the stealth's.
+    let (mut log, mut emptied, mut unhidden) = (Vec::new(), None, None);
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while emptied.is_none() || unhidden.is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the throw's end not shown"
+        );
+        log.push(player.world.next().await);
+        let now = Some(std::time::Instant::now());
+        if emptied.is_none() && log.iter().any(|m| stars(m) == Some((3.0, 0.0))) {
+            emptied = now;
+        }
+        if unhidden.is_none() && stealth(&log).is_some_and(|id| ended(&log, id)) {
+            unhidden = now;
+        }
+    }
+    // The throw ends the stealth: within 2 s of the flip it comes with the stars' end, where the
+    // stealth would run out on its own 2.5 s after the flip.
+    let (emptied, unhidden) = (emptied.unwrap(), unhidden.unwrap());
+    assert!(emptied.duration_since(flipped) < Duration::from_secs(2));
+    assert!(unhidden.saturating_duration_since(emptied) < Duration::from_millis(500));
+    let at = |found: &dyn Fn(&RawMessage) -> bool| log.iter().position(found).expect("shown");
+    let spawned = |name: &'static str| {
+        move |m: &RawMessage| {
+            let path = reading::parse_object_spawn(m).and_then(|shown| shown.asset_path);
+            path.is_some_and(|path| path.contains(name))
+        }
+    };
+    // The flip's star at 3, the decoy, and the fae that chased the puppet turning to it.
+    let decoy = at(&spawned("shadow_flip_effect_decoy"));
+    let decoy_id = reading::parse_object_spawn(&log[decoy]).unwrap().entity;
+    assert!(at(&|m| stars(m) == Some((3.0, 3.0))) < decoy);
+    assert!(decoy < at(&|m| chase(m) == Some((chaser.entity, decoy_id))));
+    // The third tier's bullet, then the stars' end.
+    let bullet = at(&spawned("shadow_flip_effect_bullet_3"));
+    assert!(bullet < at(&|m| stars(m) == Some((3.0, 0.0))));
+    // Its hit is ×9.75 of the damage stat each swing's ×2.85 + 250 shows, or a critical hit of it
+    // (the tier's f25 1.5; stat 22 the Boomeranger puppet's 84, the same sword, stats and level,
+    // since neither class's level stats add to it before level 30, FACT the install).
+    let stat = swung
+        .iter()
+        .map(|dealt| (dealt - 250.0) / 2.85)
+        .fold(f32::MAX, f32::min);
+    let want = stat * 9.75;
+    let near = |hit: f32| (thrown - hit).abs() <= 3.0;
+    assert!(
+        near(want) || near(want * (1.0 + 0.84 * 1.5)),
+        "{thrown}, not {want}"
+    );
+}

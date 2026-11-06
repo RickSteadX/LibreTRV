@@ -105,12 +105,13 @@ impl EnergyStats {
 /// its spend ([`Energy::spend`]), both on the whole number ([`Energy::integer`]; module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnergyRule {
-    /// The summon 0x16E's, the shooter 0xBA's and the thrower 0x72's, with their costs as they are
-    /// (0x16E's a float, 0xBA's a whole number) or through `useCost` (0x72's, a float). Begin: a cost of 0 or less, or a whole number above 0 (FACT,
-    /// `FUN_14079eb20`; `FUN_14078d640`, whose integer cost "below 1" is 0 or less). Spend: only
-    /// with a cost above 0 and a whole number above 0; with a cost of 0 or less nothing is spent
-    /// and the use goes on, otherwise nothing is spent and it fails (FACT, `FUN_14079ec80`,
-    /// `FUN_14078d640`).
+    /// The summon 0x16E's, the shooter 0xBA's, the thrower 0x72's and the teleport 0x78's (its f5,
+    /// `FUN_14075b6f0`), with their costs as they are (0x16E's a float, 0xBA's a whole number) or
+    /// through `useCost` (0x72's, a float). Begin: a cost of 0 or less, or a whole number above 0
+    /// (FACT, `FUN_14079eb20`; `FUN_14078d640`, whose integer cost "below 1" is 0 or less).
+    /// Spend: only with a cost above 0 and a whole number above 0; with a cost of 0 or less nothing
+    /// is spent and the use goes on, otherwise nothing is spent and it fails (FACT,
+    /// `FUN_14079ec80`, `FUN_14078d640`).
     AboveZero,
     /// The self-cast 0x10E's, whose cost is the item's `useCost` modifier truncated toward zero
     /// (FACT, `FUN_1407423e0` → `FUN_1407b7620`). Begin: refused only when that whole cost is

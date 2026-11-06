@@ -98,6 +98,7 @@ mod travel;
 mod world_data;
 mod world_login;
 
+pub(crate) use abilities::FUEL_COMPONENT;
 pub use abilities::{
     AbilityEntitySpawn, Allegiance, CooldownChange, CooldownEntry, DEFAULT_MODIFIER_FLAGS,
     EffectAdd, EffectChange, EffectMap, EffectMapChange, EffectRefresh, InheritedStats, Model,
@@ -106,6 +107,7 @@ pub use abilities::{
     modifier_entry, modifiers_delta, modifiers_update, nothing_dealt, on_damage_modified,
     set_combat_energy_local, set_hit_invincibility,
 };
+pub use abilities::{FuelEntry, fuel_body, fuel_update, on_fuel_changed};
 pub use auth::{
     AUTH_PING_STEP, CLUSTER_NAME, GLOBAL_CHANNEL, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL,
     LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND, REQUEST_NAME_VALUE, RESP2_TOKEN_MIN,
@@ -145,7 +147,6 @@ pub use entities::{
 };
 pub use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
 pub use events::add_external_velocity;
-pub use events::aim_direction;
 pub use events::{
     COMBAT_TEXT_COMPONENT_ID, CombatText, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
     HEALTH_COMPONENT_ID, HitKind, MASTERY_NO_SOURCE, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
@@ -161,6 +162,7 @@ pub use events::{
     COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, deconstruct_failed, leap_aim,
     leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
 };
+pub use events::{active_interactable, aim_direction, dash_aim};
 pub use inventory::{
     DECONSTRUCTED, KARMA, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,
     container_body, container_body_with, container_delta, container_delta_with, container_wire,

@@ -1116,3 +1116,141 @@ fn the_installs_class_swings_sweep_their_bones_paths() {
         );
     }
 }
+
+/// The neon ninja's step NN2 (the design's section 2.3): each mob a swing's hit lands on fills the
+/// swinger's pool by the hit's f17 type and f15 amount, told to everyone after that mob's hit, and
+/// no mob gets a pool; a shot spends its shooter's f15 type by f16 after its bullet, −1 emptying
+/// the pool.
+#[test]
+fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet() {
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, FuelDef, FuelDefs, FuelMode, MeleeShape, Prefab, Prefabs,
+        Projectile, Shooter, UseKind,
+    };
+    use trove_world::combat::MeleeReach;
+    use trove_world::{Outgoing, abilities::AbilityInput, ability_entities::ShotHit};
+    // A throw whose shot spends all of type 2, defined as the install's shuriken.
+    let star = Prefab {
+        path: "abilities/test/star".into(),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(Projectile::default()),
+        gravity: Some(0.0),
+        ..Prefab::default()
+    };
+    let throw = AbilityUse {
+        path: "abilities/test/throw".into(),
+        components: vec![0xBA],
+        kind: UseKind::Shooter(Shooter {
+            speed: 30.0,
+            life: 1.0,
+            bullets: vec![star.path.clone()],
+            fuel_type: 2,
+            fuel_amount: -1.0,
+            ..Shooter::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let mut content = (*crate::common::content()).clone();
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([star]));
+    content.abilities = AbilityUses::from_uses([throw]).with_readiness(&content.prefabs);
+    let shuriken = FuelDef {
+        max: 3.0,
+        mode: FuelMode::Reset,
+        rate: 10.0,
+        flags: vec![1],
+    };
+    content.fuels = FuelDefs::from_defs([(2, shuriken)]);
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::new(content), Box::new(factory));
+    let mut seed = PlayerSeed::new(t.account("Alice"));
+    seed.base_stats[27] = 1.0;
+    let joined = t.registry.join_hub(&mut t.store, SessionId(1), seed);
+    let alice = crate::common::joined_entity(&joined.unwrap(), 1);
+    let bob = t.account("Bob");
+    t.join(2, bob);
+    let now = Instant::now();
+    let spawned = t
+        .registry
+        .spawn_mobs(SessionId(1), mob("fae", HEALTH), 2, now)
+        .unwrap();
+    let [first, second] = [0, 1].map(|n| spawned.mobs[n].clone());
+    let between = [0, 1, 2].map(|k| (first.position[k] + second.position[k]) / 2.0);
+    step(&mut t, 1, between);
+    // What Bob is told of the mobs' hits, the bullets and the pools' changes, in order.
+    type Told = (&'static str, EntityId, Option<(u32, f32, f32)>);
+    let told = |events: &[Outgoing]| -> Vec<Told> {
+        let kept = to(events, 2).into_iter().filter_map(|event| match event {
+            WorldEvent::MobHit { mob, .. } => Some(("hit", mob, None)),
+            WorldEvent::BulletFired { bullet, .. } => Some(("bullet", bullet, None)),
+            WorldEvent::FuelChanged {
+                entity,
+                kind,
+                old,
+                new,
+                ..
+            } => Some(("fuel", entity, Some((kind, old, new)))),
+            _ => None,
+        });
+        kept.collect()
+    };
+
+    // A swing that reaches both: after each mob's hit, Alice's pool gains one.
+    let reach = MeleeReach {
+        shape: MeleeShape::Sphere { radius: 6.0 },
+        on_bone: false,
+        sweep: None,
+    };
+    let swing = Strike::Melee {
+        yaw: None,
+        reach,
+        ability: false,
+    };
+    let blow = DamageInfo {
+        flat: 1,
+        damage_type: 0,
+        fuel_type: 2,
+        fuel_amount: 1.0,
+        ..DamageInfo::DEFAULT
+    };
+    let struck = t
+        .registry
+        .strike(SessionId(1), swing, Some(&blow), now, &everyone)
+        .unwrap();
+    let wanted = vec![
+        ("hit", first.entity, None),
+        ("fuel", alice, Some((2, 0.0, 1.0))),
+        ("hit", second.entity, None),
+        ("fuel", alice, Some((2, 1.0, 2.0))),
+    ];
+    assert_eq!(told(&struck.events), wanted);
+    assert_eq!(recipients(&struck.events), [1, 2].into());
+    let fuel = |event: &&WorldEvent| matches!(event, WorldEvent::FuelChanged { .. });
+    assert_eq!(to(&struck.events, 1).iter().filter(fuel).count(), 2);
+
+    // At 2, a throw upwards fires its bullet, then empties the pool.
+    let begin = AbilityInput::Begin {
+        item: 7,
+        counter: 1,
+        path: "abilities/test/throw".into(),
+        hit: ShotHit::Full,
+    };
+    let shot = AbilityInput::Shot {
+        counter: 1,
+        origin: [between[0], between[1] + 1.5, between[2]],
+        direction: [0.0, 1.0, 0.0],
+    };
+    let mut events = Vec::new();
+    for (ms, input) in [(100, begin), (110, shot)] {
+        let at = now + Duration::from_millis(ms);
+        events.extend(t.registry.ability_input(SessionId(1), input, at));
+    }
+    for ms in (120..=200).step_by(40) {
+        events.extend(t.registry.tick(now + Duration::from_millis(ms)));
+    }
+    let thrown = told(&events);
+    let [("bullet", _, None), ("fuel", holder, Some(emptied))] = thrown[..] else {
+        panic!("a bullet, then the spend: {thrown:?}");
+    };
+    assert_eq!((holder, emptied), (alice, (2, 2.0, 0.0)));
+}
