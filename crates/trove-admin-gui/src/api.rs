@@ -113,6 +113,7 @@ pub fn meta() -> Value {
         "chat_channels": ["say", "world"],
         "item_search_kinds": ["any", "gear", "gem", "equipment", "holdable"],
         "privileges": ["staff", "player"],
+        "currencies": ["credits", "cubits"],
         "world_kinds": ["hub", "adventure"],
         "merge_modes": ["merge", "remote_wins"],
         "tower_difficulties": ["normal", "hard", "ultra"],
@@ -365,6 +366,9 @@ mod tests {
         }
         for name in meta["privileges"].as_array().unwrap() {
             serde_json::from_value::<trove_admin::PrivilegeName>(name.clone()).unwrap();
+        }
+        for name in meta["currencies"].as_array().unwrap() {
+            serde_json::from_value::<trove_admin::CurrencyName>(name.clone()).unwrap();
         }
         for name in meta["chat_channels"].as_array().unwrap() {
             serde_json::from_value::<trove_admin::ChatChannel>(name.clone()).unwrap();

@@ -539,9 +539,9 @@ impl Registry {
         }
         // An interrupt's clock may be behind the last tick's: nothing more is due then.
         let wanted = batch.due(now).saturating_sub(batch.done);
-        let steps = steps..steps + wanted;
+        let (steps, given) = (steps..steps + wanted, (&ids, wall));
         let (made, update) = match recipe {
-            Some(recipe) => make(&mut player.inventory, recipe, steps, &content.items, &ids),
+            Some(recipe) => make(&mut player.inventory, recipe, steps, &content.items, given),
             None => (0, InventoryUpdate::default()),
         };
         batch.done += made;
@@ -768,13 +768,13 @@ pub(crate) fn reaches(at: Position, stands: Position, content: &WorldContent) ->
 
 /// Makes the items of `recipe` that would be counted at `steps` in `inventory`, each its
 /// ingredients taken and its results given, all of it or nothing, and stops at the first it
-/// cannot make. Returns the items made and the slots they changed.
+/// cannot make, given at `now`. Returns the items made and the slots they changed.
 fn make(
     inventory: &mut Inventory,
     recipe: &Recipe,
     steps: Range<u32>,
     items: &ItemCatalog,
-    ids: &EntityIds,
+    (ids, now): (&EntityIds, i64),
 ) -> (u32, InventoryUpdate) {
     if steps.is_empty() {
         return (0, InventoryUpdate::default());
@@ -782,12 +782,12 @@ fn make(
     let mut tried = inventory.clone();
     let mut update = InventoryUpdate::default();
     for step in steps.clone() {
-        match make_one(&mut tried, recipe, step, items, ids) {
+        match make_one(&mut tried, recipe, step, items, (ids, now)) {
             Ok(change) => update.merge(change),
             // The item that failed may have changed part of the copy: the ones before it are
             // made again on a fresh one, where they cannot fail.
             Err(_) if step > steps.start => {
-                return make(inventory, recipe, steps.start..step, items, ids);
+                return make(inventory, recipe, steps.start..step, items, (ids, now));
             }
             Err(_) => return (0, InventoryUpdate::default()),
         }
@@ -803,7 +803,7 @@ fn make_one(
     recipe: &Recipe,
     steps: u32,
     items: &ItemCatalog,
-    ids: &EntityIds,
+    (ids, now): (&EntityIds, i64),
 ) -> Result<InventoryUpdate, InventoryRefusal> {
     let mut update = InventoryUpdate::default();
     for input in &recipe.inputs {
@@ -816,7 +816,7 @@ fn make_one(
         let count = row_count(result);
         if count > 0 && delivery(result, items) == Some(Delivery::Bag) {
             let stack = ItemStack::new(result.prefab.clone(), count);
-            update.merge(inventory.add(&stack, items, ids)?);
+            update.merge(inventory.add(&stack, items, ids, now)?);
         }
     }
     Ok(update)

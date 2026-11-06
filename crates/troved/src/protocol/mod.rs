@@ -49,7 +49,7 @@
 //! | `MovementUpdate` ([`crate::world::net_event::movement_update`]) goes through trove-world, which applies its interest radius; the mover gets [`confirm_event`], the others [`transform_update`] | `world::game`, `world::host` | OBSERVED forms (s1-gameplay-messages section 3) |
 //! | A player's outbox holds 512 frames and 1 MiB; past half, messages wait and go out joined, and only a client that stopped reading loses movement, then its connection | `world::host` | ours |
 //! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
-//! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store": the class page troved builds from its class table at 0 credits (`crate::world::content::ClassPage`), an empty book for other categories, the payment methods, a class purchase answered as the class coin's grant, anything else refused in S1's form; the own update after a class switch or purchase is a built player's class rebuilt by the builder | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the book's classes FACT; the purchase of a class INFERRED from the coin's grant |
+//! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store": the catalogue's books (`crate::world::content::Catalog`): the class page troved builds from its class table at 0 credits (`crate::world::content::ClassPage`), data/store.yaml's products on the Gems, Crystal, Dragons, More, Style, New and Unlocks tabs, an empty book for other categories; the payment methods, a class purchase answered as the class coin's grant, anything else refused in S1's form; the account's wallet in the own 0xA6 (fields 1 and 2) at the entry and in an own update at each change; the own update after a class switch or purchase is a built player's class rebuilt by the builder | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the book's classes FACT; the purchase of a class INFERRED from the coin's grant |
 //! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
 //! | Players arrive as [`player_full_data_of`] with the entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]: the player's own entity less what only its owner gets), and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components it builds for them ([`crate::HubEntry::class_change_components`]), never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
 //! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is relayed as a [`player_line`] to the players who hear its channel (its world's say or world channel, or a global channel of the same language) and echoed to the speaker | `auth`, `chat` | the system line's and the player line's forms OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
@@ -162,10 +162,11 @@ pub use events::{
     leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
 };
 pub use inventory::{
-    DECONSTRUCTED, KARMA, LookDelta, SlotOverrides, chest_spawn, chest_update, container_body,
-    container_body_with, container_delta, container_delta_with, container_wire, deconstructed_body,
-    deconstructed_update, empty_slot, equipment_change, inventory_update, karma_body,
-    lockbox_update, quick_slots_body, service_inventory, slot_value, stored_item_update,
+    DECONSTRUCTED, KARMA, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,
+    container_body, container_body_with, container_delta, container_delta_with, container_wire,
+    deconstructed_body, deconstructed_update, empty_slot, equipment_change, inventory_update,
+    karma_body, lockbox_update, quick_slots_body, service_inventory, slot_value,
+    stored_item_update,
 };
 pub use loot::{
     LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,
@@ -183,9 +184,11 @@ pub use stats::{
     stats_update, stats_update_sourced,
 };
 pub use store::{
-    ABILITY_BAR_COMPONENT, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID, STORE_COMPONENT_ID,
-    class_grant_reply, grant_complete, item_rpc_reply, payment_methods, product_book_response,
-    purchase_update, store_event,
+    ABILITY_BAR_COMPONENT, BONUS_COMPONENT_ID, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID,
+    STORE_COMPONENT, STORE_COMPONENT_ID, class_grant_reply, deal_update, deals_expirations,
+    entitlements_body, grant_complete, item_rpc_reply, patron_level_change, payment_methods,
+    product_book_response, product_loaded, purchase_update, scheduled_event, store_event,
+    wallet_body, wallet_update,
 };
 pub use travel::{
     TRANSFER_KIND, WORLD_ACCESS_DENIED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,

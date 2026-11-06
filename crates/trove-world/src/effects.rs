@@ -393,7 +393,7 @@ impl EffectStore {
     }
 
     /// The effect of id `id`, to change.
-    fn get_mut(&mut self, id: EntityId) -> Option<&mut Effect> {
+    pub(crate) fn get_mut(&mut self, id: EntityId) -> Option<&mut Effect> {
         self.effects.get_mut(&id)
     }
 
@@ -562,7 +562,7 @@ fn has_tag(tags: &[String], tag: &str) -> bool {
 
 /// When an effect of `base` started at `start` ends on a holder that is a player or not (module
 /// docs); `None` for never.
-fn end_of(base: &EffectBase, on_player: bool, start: Instant) -> Option<Instant> {
+pub(crate) fn end_of(base: &EffectBase, on_player: bool, start: Instant) -> Option<Instant> {
     let mut seconds = f64::from(base.duration) * f64::from(base.factor);
     if on_player {
         seconds *= f64::from(base.player_factor);

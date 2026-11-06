@@ -237,6 +237,7 @@ impl Registry {
             prefab: held.prefab.clone(),
             data,
             locked: held.locked,
+            decay: held.decay.clone(),
         };
         Some((made, held.id))
     }

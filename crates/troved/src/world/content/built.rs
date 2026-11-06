@@ -74,6 +74,7 @@ use trove_content::tables::{
     self, ClassLook, EffectMappings, ParticleMapping, Skin, SkinPart, slot_type,
 };
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val, wires};
+use trove_store::Wallet;
 use trove_world::combat::Sweep;
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
 pub use trove_world::motion::PLAYER_BOUNDS;
@@ -873,6 +874,14 @@ impl PlayerBuilder {
         }
     }
 
+    /// This builder with `stats` as its players' base stats.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_stats(mut self, stats: BaseStats) -> Self {
+        self.stats = stats;
+        self
+    }
+
     /// This builder with `attacks` as what the abilities' attacks do (the world content's,
     /// `trove_world::WorldContent::attacks`).
     #[must_use]
@@ -1657,6 +1666,7 @@ impl PlayerBuilder {
                             social_id.max(1),
                             profile.loot_all_rarity,
                             profile.privilege,
+                            profile.patron,
                         ),
                     );
                 }
@@ -1689,6 +1699,17 @@ impl PlayerBuilder {
                 }
                 protocol::KARMA if !profile.karma.is_empty() => {
                     entity.push(&protocol::karma_body(&profile.karma)?);
+                }
+                protocol::STORE_COMPONENT
+                    if profile.wallet != Wallet::default()
+                        || !profile.entitlements.is_empty()
+                        || profile.flash =>
+                {
+                    let mut store = protocol::wallet_body(&profile.wallet, &profile.entitlements)?;
+                    if profile.flash {
+                        store.set(14, Val::Bool(true))?;
+                    }
+                    entity.push(&store);
                 }
                 protocol::DECONSTRUCTED if !profile.deconstructed.is_empty() => {
                     let records = &profile.deconstructed;
@@ -1835,7 +1856,8 @@ impl PlayerBuilder {
     ///   did;
     /// - 0x14 whole when the class progression changed, for the own entity, and for the others
     ///   as their view of it (the active class alone) when the active class did; 0x1BC whole,
-    ///   owner-only, when the collections did, with the recipes (field 1) only when they did.
+    ///   owner-only, when the collections did, with the recipes (field 1) only when they did;
+    ///   0xA6 field 8 whole, owner-only, when what the account owns of the store did.
     ///
     /// # Errors
     ///
@@ -2000,6 +2022,15 @@ impl PlayerBuilder {
         let collections = self.collections(after, recipes)?.encode();
         if recipes || self.collections(before, false)?.encode() != collections {
             changes.own.push((0x1bc, collections));
+        }
+        if before.entitlements != after.entitlements {
+            let held = protocol::entitlements_body(&after.entitlements)?;
+            changes.own.push((protocol::STORE_COMPONENT, held.encode()));
+        }
+        if before.patron != after.patron {
+            let mut patron = Body::new(0x00)?;
+            patron.set_in(1, 26, Val::Int(after.patron))?;
+            changes.own.push((0x00, patron.encode()));
         }
         Ok(changes)
     }
@@ -2385,9 +2416,16 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
 /// name (field 2) and the social id (field 3, an int64 the client compares with friend lists, party
 /// members and owner ids), the loot-all rarity (field 28, an enum, when not the default 0; FACT,
 /// `SetMinLootAllRarity` writes it, `FUN_1408d0b30`), the privilege level (field 4, when not 0:
-/// an admin's `account.privilege`; FACT, player-build.md section 1, 400 or more is staff); every
-/// other field at the default.
-fn entity_section(name: &str, social_id: i64, loot_all_rarity: i64, privilege: i64) -> Vec<u8> {
+/// an admin's `account.privilege`; FACT, player-build.md section 1, 400 or more is staff), the
+/// Patron level (field 26, owner only, when not 0; FACT `FUN_1403112b0`, shop design section 4.2);
+/// every other field at the default.
+fn entity_section(
+    name: &str,
+    social_id: i64,
+    loot_all_rarity: i64,
+    privilege: i64,
+    patron: i64,
+) -> Vec<u8> {
     use trove_content::varint::{write_uleb, zigzag};
     let mut out = vec![0x1e];
     // Field 2, a string (binfab nibble 8): token (2 << 4) | 8.
@@ -2401,6 +2439,11 @@ fn entity_section(name: &str, social_id: i64, loot_all_rarity: i64, privilege: i
         // Field 4, the privilege level, a varint: token 4 << 4.
         write_uleb(4 << 4, &mut out);
         write_uleb(zigzag(privilege), &mut out);
+    }
+    if patron != 0 {
+        // Field 26, a varint: token 26 << 4.
+        write_uleb(26 << 4, &mut out);
+        write_uleb(zigzag(patron), &mut out);
     }
     if loot_all_rarity != 0 {
         // Field 28, a varint (nibble 0): token 28 << 4.
@@ -2889,7 +2932,7 @@ mod tests {
     #[test]
     fn the_own_section_carries_a_privilege_only_when_one_is_set() {
         let field_4 = |privilege| {
-            let body = entity_section("Zq", 7, 0, privilege);
+            let body = entity_section("Zq", 7, 0, privilege, 0);
             let doc = binfab::parse_sections(&body);
             doc.sections
                 .get(1)
@@ -3593,6 +3636,7 @@ mod tests {
                         prefab: (*prefab).into(),
                         data: trove_world::inventory::ItemData::Plain,
                         locked: None,
+                        decay: Vec::new(),
                     },
                     count: 1,
                 }),

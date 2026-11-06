@@ -133,7 +133,7 @@ use tracing::{debug, error, info, trace, warn};
 use trove_codec::RawMessage;
 use trove_content::tables::{BlockConverter, EffectMappings, ItemDef, UseKind, prefab_key};
 use trove_store::{
-    Aabb, AccountId, Actor, Character, Store, StoreError, World, WorldId, WorldKind,
+    Aabb, AccountId, Actor, Character, Store, StoreError, Wallet, World, WorldId, WorldKind,
 };
 use trove_world::abilities::{AbilityInput, PickedBy, engine_begins};
 use trove_world::ability_entities::ShotHit;
@@ -161,8 +161,8 @@ use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{
-    Equippable, HubEntry, Look, MobCatalog, OwnIds, Pick, PlayerProfile, boat_mappings,
-    tower_update,
+    self, Catalog, Equippable, HubEntry, Look, MobCatalog, OwnIds, Pick, PlayerProfile,
+    boat_mappings, tower_update,
 };
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
@@ -171,6 +171,7 @@ use crate::world::walker::Walker;
 mod admin;
 mod collections;
 mod crafting;
+mod deals;
 mod deconstruct;
 mod encode;
 mod forge;
@@ -180,6 +181,7 @@ mod outbox;
 mod plots;
 mod progress;
 mod unlocks;
+mod wallet;
 
 use admin::LastStamp;
 pub(crate) use admin::{
@@ -608,6 +610,13 @@ struct Member {
     loot_rarity: i64,
     /// Its privilege level, as the store keeps it (`progress::PRIVILEGE_KEY`); 0 a player's.
     privilege: i64,
+    /// When its account's Patron ends, Unix milliseconds by the registry's wall clock
+    /// ([`WorldHost::patron_at_join`]); `None` when it is no Patron.
+    patron: Option<i64>,
+    /// When the day of its last daily claim ends, as the store keeps it (`wallet::DAILY_CLAIM_KEY`),
+    /// kept with each claim paid; `None` when the stored value did not read, its chests then paying
+    /// none ([`WorldHost::daily_claims`]).
+    daily: Option<i64>,
     /// The community chest whose window it opened last ([`WorldHost::world_interaction`]): the
     /// one its moves on the world's `gmworldinventory` service go to.
     open_chest: Option<EntityId>,
@@ -710,6 +719,13 @@ pub(crate) struct WorldHost {
     pass: Option<BTreeMap<SessionId, Pass>>,
     /// The Shadow Tower, and where its stations' uses go ([`WorldHost::set_tower`]).
     tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
+    /// The store's catalogue, whose claims play pays ([`WorldHost::set_catalog`]).
+    catalog: Option<Arc<Catalog>>,
+    /// Whether the players were last told a flash deal is live ([`WorldHost::tell_flash`]).
+    flash: bool,
+    /// How many times the store's books had changed when the players were last told
+    /// ([`WorldHost::tell_store`]); `None` before the first tick.
+    store_changes: Option<usize>,
 }
 
 /// One player's messages of an engine pass: its world events, its block hits and regrowth, which
@@ -1014,8 +1030,9 @@ impl WorldHost {
             ..RegistryOptions::default()
         };
         let mut registry = Registry::new(world_content, factory, options, ids);
-        // The crafting histories reset by the system clock (trove_world::crafting).
-        registry.set_wall_clock(Instant::now(), crate::tower::now_ms());
+        // The wall clock, by which the crafting histories reset (trove_world::crafting) and the
+        // store's books change (`deals`), keeps to the system clock.
+        registry.set_system_clock(Instant::now(), crate::tower::now_ms());
         // The class inventory's blocks go by the client's class numbers, troved's wire numbers.
         registry.set_class_blocks(
             classes
@@ -1094,6 +1111,9 @@ impl WorldHost {
             stream_pacing: StreamPacing::OFFICIAL,
             pass: None,
             tower: None,
+            catalog: None,
+            flash: false,
+            store_changes: None,
         };
         for world in tier_worlds {
             host.warm_adventure(world);
@@ -1203,7 +1223,8 @@ impl WorldHost {
     // ----- players ---------------------------------------------------------------------------
 
     /// Puts a player into its world. Returns the messages for the newcomer (the players already
-    /// there, with their classes, its worn items' effects ([`WorldHost::worn`]), then the placed
+    /// there, with their classes, its worn items' effects ([`WorldHost::worn`]) and its boosts
+    /// with their time left (`lootbox::BOOSTS_KEY`), then the placed
     /// objects in the columns it holds and the world's spawned mobs), which its connection sends
     /// after `WORLD_LOCAL_PLAYER_LOADED`; the others are told through their outboxes.
     ///
@@ -1249,8 +1270,11 @@ impl WorldHost {
             .with_loading(join.map.is_some())
             .with_progress(self.stored_progress(store, join.account));
         let mastery = self.stored_mastery(store, join.account);
+        self.pay_mastery(store, join.account, mastery.level);
+        let patron = self.patron_at_join(store, join.account);
         let seed = seed
             .with_mastery(mastery.level)
+            .with_patron(self.patron_stats(patron.is_some()))
             .with_crafting(self.stored_crafting(store, join.account));
         let selected = self.stored_selections(store, join.account);
         let styles: Styles = self.stored_extra(store, join.account, STYLES_KEY);
@@ -1263,6 +1287,9 @@ impl WorldHost {
         if karma.is_none() {
             warn!("a player's lockbox karma did not read; its opens keep none");
         }
+        let daily = self.read_extra(store, join.account, wallet::DAILY_CLAIM_KEY);
+        let boosts: BTreeMap<String, u64> =
+            self.stored_extra(store, join.account, lootbox::BOOSTS_KEY);
         let events = self.registry.join(store, join.world, join.session, seed)?;
         let swaps = self.swap_ins(join.session);
         let picks = self.picks_now(join.session, BTreeMap::new());
@@ -1310,6 +1337,8 @@ impl WorldHost {
                 karma,
                 open_chest: None,
                 privilege,
+                patron,
+                daily,
                 inbox: Inbox::default(),
                 told: encode::Told::default(),
             },
@@ -1322,6 +1351,8 @@ impl WorldHost {
         let (worn, tags) = (self.worn(join.session), self.bar_tags(join.session));
         let effects = self.registry.wear(join.session, worn, tags, now);
         direct.extend(self.route(effects, Some(join.session)));
+        let boosted = self.registry.resume_boosts(join.session, &boosts, now);
+        direct.extend(self.route(boosted, Some(join.session)));
         direct.extend(self.velocities_for(join.session, join.world));
         // The placed objects in the columns it holds, after the players present.
         match self.registry.show_objects(join.session) {
@@ -1355,10 +1386,11 @@ impl WorldHost {
     /// The player of `session` as its own entity shows it, once [`WorldHost::join`] took it in:
     /// the name trove-world gave it (the account's display name, from the accounts table), its
     /// class (stored in `profile_meta`, or the starter) and position, the classes its account
-    /// owns, as wire numbers, its classes' progress, the collectables it chose, the recipes it
-    /// unlocked, what it holds (`Registry::inventory`), its swaps ([`WorldHost::swap_ins`]) and
-    /// its cornerstones ([`WorldHost::held_cornerstones`]). `None` when it is in no world or its
-    /// class has no wire number.
+    /// owns, as wire numbers, and what it owns of the store (their products and its buy-once
+    /// keys), its classes' progress, the collectables it chose, the recipes it unlocked, what it
+    /// holds (`Registry::inventory`), its swaps ([`WorldHost::swap_ins`]) and its cornerstones
+    /// ([`WorldHost::held_cornerstones`]). `None` when it is in no world or its class has no wire
+    /// number.
     pub(crate) fn player_profile(
         &self,
         store: &mut Store,
@@ -1368,25 +1400,35 @@ impl WorldHost {
         let view = self.registry.instance(world)?.player(session)?;
         let active = self.classes.wire(view.class)?;
         let catalog = &self.registry.content().classes;
-        let owned: Vec<i64> = match store.profile().owned_classes(view.account) {
-            Ok(keys) => keys
-                .iter()
-                .filter_map(|key| catalog.by_key(key))
-                .filter_map(|class| self.classes.wire(class.id))
-                .collect(),
-            Err(error) => {
+        let keys = store
+            .profile()
+            .owned_classes(view.account)
+            .unwrap_or_else(|error| {
                 warn!(
                     account = %view.account,
                     %error,
                     "the owned classes could not be read; the own entity shows the active one only"
                 );
                 Vec::new()
-            }
-        };
+            });
+        let owned: Vec<i64> = keys
+            .iter()
+            .filter_map(|key| catalog.by_key(key))
+            .filter_map(|class| self.classes.wire(class.id))
+            .collect();
+        let mut entitlements = store
+            .wallets()
+            .entitlements(view.account)
+            .unwrap_or_else(|error| {
+                warn!(account = %view.account, %error, "the store's entitlements could not be read");
+                BTreeSet::new()
+            });
+        entitlements.extend(keys.iter().filter_map(|key| content::class_product(key)));
         let at = view.position;
         Some(
             PlayerProfile::new(view.name.unwrap_or_default(), active, [at.x, at.y, at.z])
                 .with_owned(owned)
+                .with_entitlements(entitlements)
                 .with_progress(self.wire_progress(session))
                 .with_selected(
                     self.members
@@ -1456,6 +1498,8 @@ impl WorldHost {
                         .get(&session)
                         .map_or(0, |member| member.privilege),
                 )
+                .with_patron(self.patron_level(session))
+                .with_flash(self.flash)
                 .with_swaps(self.swap_ins(session))
                 .with_picks(
                     self.members
@@ -1479,7 +1523,8 @@ impl WorldHost {
     }
 
     /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]),
-    /// its Loot Collector records and its lockbox karma, which only its own entity's spawn carries.
+    /// its Loot Collector records, its lockbox karma and its wallet, which only its own entity's
+    /// spawn carries.
     pub(crate) fn own_profile(
         &mut self,
         store: &mut Store,
@@ -1493,6 +1538,11 @@ impl WorldHost {
         let profile = self.player_profile(store, session)?;
         let profile = profile.with_tower(self.tower_shown(store, account));
         let profile = profile.with_karma(karma);
+        let wallet = store.wallets().get(account).unwrap_or_else(|error| {
+            warn!(%error, "a player's wallet did not read; its entry shows none");
+            Wallet::default()
+        });
+        let profile = profile.with_wallet(wallet);
         Some(profile.with_deconstructed(records))
     }
 
@@ -1678,6 +1728,12 @@ impl WorldHost {
         if self.registry.end_key(session, counter, Instant::now()) {
             debug!(session = %session, "a vault's opening ended by its client");
         }
+    }
+
+    /// The store's catalogue, whose claims the players' mastery and dungeon chests pay (shop
+    /// design section 7).
+    pub(crate) fn set_catalog(&mut self, catalog: Arc<Catalog>) {
+        self.catalog = Some(catalog);
     }
 
     /// Sends the uses of the Shadow Tower's stations to `asks` ([`crate::tower`]).
@@ -2036,6 +2092,7 @@ impl WorldHost {
     /// Takes a player out of its world (its connection ended). Saves happen as trove-world does
     /// them on leave; a failed write stays pending for the next flush.
     pub(crate) fn leave(&mut self, store: &mut Store, session: SessionId) {
+        self.keep_boosts(store, session, Instant::now());
         let Some(member) = self.members.remove(&session) else {
             return;
         };
@@ -2962,19 +3019,26 @@ impl WorldHost {
 
     // ----- mobs alive, and combat ------------------------------------------------------------
 
-    /// The store thread's timer ([`trove_world::mobs::TICK`]): first every player's ability inbox
-    /// is drained, in session order ([`WorldHost::drain_inbox`]), then trove-world's tick
+    /// The store thread's timer ([`trove_world::mobs::TICK`]): first the wall clock keeps to the
+    /// system's ([`Registry::follow_system_clock`]) and every player's ability inbox is drained,
+    /// in session order ([`WorldHost::drain_inbox`]), then trove-world's tick
     /// ([`Registry::tick`]) moves the mobs, lands their swings, takes the dead away, heals hurt
     /// players, runs the abilities, effects and bullets of the engine, which never become
     /// [`Strike`]s, and regrows worn blocks; the run's rooms it cleared open their next portals
-    /// ([`Registry::open_next_portals`]). Its events go out as the encode table says
-    /// ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a lost stop
-    /// would leave it walking on in that client), the positions on the way may be. A block a
-    /// bullet or a blast wore out goes after them ([`WorldHost::route_engine`]). Last, what waits
-    /// for each player's outboxes goes as they drain ([`Lane::flush`]).
+    /// ([`Registry::open_next_portals`]), the Patrons that ended end
+    /// ([`WorldHost::expire_patrons`]), the items that decayed go ([`Registry::decay`]), and a
+    /// flash deal's start or end and a change of the store's books are told
+    /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]). Its events go out as the encode
+    /// table says ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a
+    /// lost stop would leave it walking on in that client), the positions on the way may be. A
+    /// block a bullet or a blast wore out goes after them ([`WorldHost::route_engine`]). Last,
+    /// what waits for each player's outboxes goes as they drain ([`Lane::flush`]).
     pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
         // A pass a panic left open goes out now, late rather than lost (`WorldHost::end_pass`).
         self.end_pass();
+        // At the real instant, not `now`: the two clocks are compared as they run.
+        let system = crate::tower::now_ms();
+        self.registry.follow_system_clock(Instant::now(), system);
         let mut sessions: Vec<SessionId> = self.members.keys().copied().collect();
         sessions.sort_unstable();
         for session in sessions {
@@ -2983,6 +3047,11 @@ impl WorldHost {
         let mut events = self.registry.tick(now);
         events.extend(self.registry.open_next_portals(store));
         self.route_engine(store, events, now);
+        self.expire_patrons(store, now);
+        let decayed = self.registry.decay(now);
+        self.route(decayed, None);
+        self.tell_flash(now);
+        self.tell_store(now);
         for member in self.members.values_mut() {
             let pushed = member.world.flush();
             member.note(WORLD, pushed);
@@ -3348,8 +3417,19 @@ impl WorldHost {
     /// experience told after the kill's frames to its killer's own client and kept
     /// ([`WorldHost::progress_made`]), and, after a level up, the restat after those: the unlocked
     /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
-    /// are kept first (`crafting`), then the floors cleared ([`WorldHost::keep_clears`]).
+    /// are kept first (`crafting`), then the floors cleared ([`WorldHost::keep_clears`]); the
+    /// daily claims of the dungeon chests broken come last ([`WorldHost::daily_claims`]).
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
+        let broke = events
+            .iter()
+            .filter(|out| matches!(out.event, WorldEvent::ChestBroken));
+        let broke: Vec<SessionId> = broke.map(|out| out.to).collect();
+        self.route_gains(store, events);
+        self.daily_claims(store, &broke);
+    }
+
+    /// [`WorldHost::route_with_progress`] but the daily claims.
+    fn route_gains(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         self.keep_crafts(store, &events);
         self.keep_clears(store, &events);
         let mut gains: BTreeMap<SessionId, Vec<Gain>> = BTreeMap::new();

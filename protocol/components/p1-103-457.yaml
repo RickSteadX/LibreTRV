@@ -8764,6 +8764,12 @@ classes:
       - - {num: 0, type: "string", flags: 0x0, meaning: "the book's category (OBSERVED: `PLAYERCLASS`, ...)"}
         - {num: 1, type: "objectarray", flags: 0x0, element: {type: "object", class: "MTXProduct"}, meaning: "the products (INFERRED from the exe's string \"List of product metadata.\" beside the class)"}
         - {num: 2, type: "objectarray", flags: 0x0, element: {type: "object", class: "MTXEntitlement"}, meaning: "the entitlements (INFERRED from the exe's string \"List of entitlements.\" beside the class)"}
+  # Hand-written, as the two above: HandleDealsExpirations' string parameter, which no component holds (FACT,
+  # constructor 0x140873990, read by FUN_140873ae0).
+  "StoreDealExpirations":
+    sections:
+      - - {num: 0, type: "array", flags: 0x0, element: {type: "string"}, meaning: "the deals' product ids, then the group keys (OBSERVED: dailyDeals, flashDeals, progressionDeals)"}
+        - {num: 1, type: "array", flags: 0x0, element: {type: "float"}, meaning: "the seconds left of each id, by index; FLT_MAX for no end (FACT; OBSERVED)"}
   "MTXPrice":
     sections:
       - - {num: 0, type: "string", flags: 0x0}

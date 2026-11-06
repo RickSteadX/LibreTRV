@@ -82,6 +82,51 @@ pub(crate) fn load(conn: &Connection, account: AccountId) -> Result<Vec<ItemRow>
     Ok(rows)
 }
 
+/// Writes `account`'s slots as [`Items::write`] says, in the caller's transaction, which an error
+/// must roll back.
+pub(crate) fn write(
+    conn: &Connection,
+    account: AccountId,
+    filled: &[ItemRow],
+    emptied: &[(u32, u32)],
+) -> Result<()> {
+    for row in filled {
+        check(row)?;
+    }
+    let mut upsert = conn.prepare_cached(
+        "INSERT INTO items (account_id, container, slot, prefab, count, data_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (account_id, container, slot) DO UPDATE SET
+             prefab = excluded.prefab, count = excluded.count,
+             data_json = excluded.data_json",
+    )?;
+    for row in filled {
+        upsert
+            .execute(params![
+                account,
+                row.container,
+                row.slot,
+                row.prefab,
+                row.count,
+                json_param(row.data.as_ref()),
+            ])
+            .map_err(|err| {
+                if encoding::is_foreign_key_violation(&err) {
+                    StoreError::AccountNotFound(account)
+                } else {
+                    err.into()
+                }
+            })?;
+    }
+    let mut delete = conn.prepare_cached(
+        "DELETE FROM items WHERE account_id = ?1 AND container = ?2 AND slot = ?3",
+    )?;
+    for (container, slot) in emptied {
+        delete.execute(params![account, container, slot])?;
+    }
+    Ok(())
+}
+
 /// Held-item operations; obtained from [`Store::items`].
 pub struct Items<'s> {
     pub(crate) store: &'s mut Store,
@@ -112,44 +157,9 @@ impl Items<'_> {
         filled: &[ItemRow],
         emptied: &[(u32, u32)],
     ) -> Result<()> {
-        for row in filled {
-            check(row)?;
-        }
         let tx = self.store.conn.transaction()?;
         accounts::ensure_exists(&tx, account)?;
-        {
-            let mut upsert = tx.prepare_cached(
-                "INSERT INTO items (account_id, container, slot, prefab, count, data_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (account_id, container, slot) DO UPDATE SET
-                     prefab = excluded.prefab, count = excluded.count,
-                     data_json = excluded.data_json",
-            )?;
-            for row in filled {
-                upsert
-                    .execute(params![
-                        account,
-                        row.container,
-                        row.slot,
-                        row.prefab,
-                        row.count,
-                        json_param(row.data.as_ref()),
-                    ])
-                    .map_err(|err| {
-                        if encoding::is_foreign_key_violation(&err) {
-                            StoreError::AccountNotFound(account)
-                        } else {
-                            err.into()
-                        }
-                    })?;
-            }
-            let mut delete = tx.prepare_cached(
-                "DELETE FROM items WHERE account_id = ?1 AND container = ?2 AND slot = ?3",
-            )?;
-            for (container, slot) in emptied {
-                delete.execute(params![account, container, slot])?;
-            }
-        }
+        write(&tx, account, filled, emptied)?;
         tx.commit()?;
         Ok(())
     }

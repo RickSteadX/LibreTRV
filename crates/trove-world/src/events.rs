@@ -54,6 +54,7 @@
 //! | loot given | [`WorldEvent::InventoryChanged`] with the slots of the containers others are shown, when there are any | every other player present |
 //! | loot given that waits (gear, gems, no room) | [`WorldEvent::LootSpawned`] per cube | every player present, the owner included |
 //! | a chest's, a wave's or a vault's loot whose rolls name a find ([`crate::loot_tags`]) | after its loot, [`WorldEvent::ItemFound`] per find | the owner |
+//! | a dungeon chest broken ([`crate::Registry::tick`] and the hits) | after its loot, [`WorldEvent::ChestBroken`] | the player whose chain broke it |
 //! | a player's ally chosen or taken away ([`crate::Registry::set_ally`]), its player's leaving | [`WorldEvent::AllyGone`] of the old one, [`WorldEvent::AllySpawned`] of the new | every player present |
 //! | an ally follows its player (the tick) | [`WorldEvent::AllyMoved`] at each start, turn, change of pace, stop and catch-up | every player present |
 //! | a player's `Loot` ([`crate::Registry::loot`]) | [`WorldEvent::LootPickedUp`] per cube looted, then [`WorldEvent::InventoryChanged`] as for loot given | every player present; the change as for loot given |
@@ -91,6 +92,7 @@
 //! | a forge window's preview ([`crate::Registry::preview_upgrade`]), and an upgrade of the item it shows ([`crate::Registry::upgrade_item`]) | [`WorldEvent::UpgradePreviewed`], after the upgrade's | that player |
 //! | a gem's upgrade ([`crate::Registry::upgrade_item`]) | [`WorldEvent::UpgradeFinished`], before the upgrade's | that player |
 //! | a lockbox's open ([`crate::Registry::open_box`]) | [`WorldEvent::LockboxRefused`], or [`WorldEvent::LockboxOpened`] with the open's slots | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
+//! | a boost's use ([`crate::Registry::use_boost`]) | [`WorldEvent::BoostUsed`] with its slots, then its effect's add (the rows on effects) | that player; every other player present, with the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] |
 //! | a ring box's use ([`crate::Registry::use_ring_box`]) | [`WorldEvent::BoxUsed`] with its cube and slots; [`WorldEvent::LootCollected`] of the cube | that player; every other player present, with the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] |
 //! | a Loot Collector's collect ([`crate::Registry::deconstruct`]) or Buy Back ([`crate::Registry::buy_back`]) | [`WorldEvent::Deconstructed`] with every slot it changed and the records it added or dropped, then [`WorldEvent::DeconstructFailed`] when an item failed, or [`WorldEvent::BuyBackFailed`] when a record failed | that player; the slots of the containers others are shown as [`WorldEvent::InventoryChanged`] to every other player present |
 //! | a heal that restores health, a 0x1D6's add or a projectile's friendly hit ([`crate::effects`], [`crate::ability_entities`]), its effects first; on a player its energy | [`WorldEvent::Healed`], then [`WorldEvent::Scaled`] when a 0x2BC its target holds moved far enough; [`WorldEvent::EnergySet`] | every player present; the player alone |
@@ -954,6 +956,8 @@ pub enum WorldEvent {
     /// The player found loot whose roll tells it so ([`crate::loot_tags::Found`]), such as a
     /// Chaos Chest.
     ItemFound(crate::loot_tags::Found),
+    /// The player broke a dungeon chest, whose loot fell for it (troved's daily claim).
+    ChestBroken,
     /// A player's active class's gear changed ([`crate::gear`]): an equip, an unequip, or a change
     /// of its class inventory's slots of the class. To the player, every slot that changed; to
     /// the others, the slots of the containers they are shown; to both, the slot types bound anew
@@ -1024,6 +1028,20 @@ pub enum WorldEvent {
         path: String,
         /// The ring's cube.
         cube: crate::loot::LootCube,
+        /// The slots it changed.
+        update: InventoryUpdate,
+    },
+    /// A player used up one of its boosts ([`crate::boosts`]): the registry index of the container
+    /// that held it, the boost, its path, and the slots the use changed.
+    BoostUsed {
+        /// The player entity.
+        player: EntityId,
+        /// The registry index of the boost's container.
+        container: u32,
+        /// The boost.
+        item: EntityId,
+        /// The boost's prefab path.
+        path: String,
         /// The slots it changed.
         update: InventoryUpdate,
     },

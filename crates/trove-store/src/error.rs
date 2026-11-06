@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::audit::Actor;
 use crate::ids::{AccountId, AreaId, ObjectId, WorldId};
 use crate::import::{ImportAction, ImportState};
+use crate::shop::Currency;
 
 /// Result alias used throughout the crate.
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
@@ -110,6 +111,24 @@ pub enum StoreError {
         actor: Actor,
     },
 
+    /// A debit the balance does not hold.
+    #[error("account {account}: its {currency} balance does not hold the debit")]
+    InsufficientFunds {
+        /// The account.
+        account: AccountId,
+        /// The balance.
+        currency: Currency,
+    },
+
+    /// A credit would take a balance past [`crate::BALANCE_MAX`].
+    #[error("account {account}: the credit would take its {currency} balance past its top")]
+    BalanceOutOfRange {
+        /// The account.
+        account: AccountId,
+        /// The balance.
+        currency: Currency,
+    },
+
     /// The rows handed to `stage` (or found in staging) are not a valid profile.
     #[error("invalid staging set: {0}")]
     InvalidStaging(String),
@@ -157,6 +176,8 @@ impl StoreError {
             | Self::ObjectHoldsItems(_)
             | Self::ObjectCellTaken { .. }
             | Self::InvalidTransition { .. }
+            | Self::InsufficientFunds { .. }
+            | Self::BalanceOutOfRange { .. }
             | Self::InvalidStaging(_) => ErrorClass::Refused,
             Self::AdminRequired { .. } => ErrorClass::AdminOnly,
             Self::Sqlite(_)

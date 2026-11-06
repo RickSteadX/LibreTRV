@@ -1154,6 +1154,7 @@ impl Routing {
             lootboxes: &trove_world::lootbox::LootboxBook::default(),
             engine: &self.engine,
             component: None,
+            catalog: None,
         };
         self.actions.on_event(&context, name, params)
     }

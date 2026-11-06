@@ -33,12 +33,13 @@ use trove_admin::{
     WorldProtectionParams, WorldPvpParams, WorldRegenParams, WorldResetParams, WorldTpParams,
     WorldUnprotectParams, WorldZoneParams, XpGrantParams,
 };
+use trove_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
 
 pub use cli::Cli;
 use cli::{
     AccountCommand, AuditCommand, CollectionCommand, Command, CornerstoneCommand, DungeonCommand,
     GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand,
-    OnOff, PuppetCommand, WorldCommand, XpCommand,
+    OnOff, PuppetCommand, StoreCommand, WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -583,6 +584,27 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Mastery(MasteryCommand::Set { account, level }) => {
             Request::MasterySet(MasterySetParams { account, level })
         }
+        Command::Wallet(WalletCommand::Grant {
+            account,
+            currency,
+            amount,
+        }) => Request::WalletGrant(WalletGrantParams {
+            account,
+            currency: match currency {
+                cli::Currency::Credits => CurrencyName::Credits,
+                cli::Currency::Cubits => CurrencyName::Cubits,
+            },
+            amount,
+        }),
+        Command::Store(StoreCommand::Grant {
+            account,
+            product,
+            entitlement,
+        }) => Request::StoreGrant(StoreGrantParams {
+            account,
+            product,
+            entitlement,
+        }),
         Command::Collection(CollectionCommand::Grant {
             account,
             prefab,
@@ -1104,6 +1126,8 @@ fn print_result(
         Request::XpGrant(_) | Request::LevelSet(_) => show(out, err, value, render::class_progress),
         Request::MasteryGrant(_) | Request::MasterySet(_) => show(out, err, value, render::mastery),
         Request::AccountPrivilege(_) => show(out, err, value, render::privilege),
+        Request::WalletGrant(_) => show(out, err, value, render::wallet),
+        Request::StoreGrant(_) => show(out, err, value, render::store_grant),
         Request::CollectionGrant(_) | Request::CollectionRemove(_) => {
             show(out, err, value, render::collections_changed)
         }

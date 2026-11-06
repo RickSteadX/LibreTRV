@@ -1,6 +1,6 @@
 //! SQLite persistence for troved: the account allow-list, imported profiles and their local
-//! progress, players' held items, cornerstones, worlds and protected areas, chunk edits, placed
-//! objects, and the append-only audit log
+//! progress, players' held items, the shop's wallets, cornerstones, worlds and protected areas,
+//! chunk edits, placed objects, and the append-only audit log
 //! (docs/03-investigation-answers.md §2.7, docs/05-recommended-architecture.md).
 //!
 //! # Ownership and concurrency
@@ -16,8 +16,8 @@
 //! edits) commit on their own.
 //!
 //! Operations are grouped behind short-lived handles: [`Store::accounts`], [`Store::profile`],
-//! [`Store::items`], [`Store::import`], [`Store::cornerstones`], [`Store::worlds`],
-//! [`Store::chunk_edits`], [`Store::objects`] and [`Store::audit`].
+//! [`Store::items`], [`Store::wallets`], [`Store::import`], [`Store::cornerstones`],
+//! [`Store::worlds`], [`Store::chunk_edits`], [`Store::objects`] and [`Store::audit`].
 //!
 //! # Import policy
 //!
@@ -151,6 +151,7 @@ pub mod items;
 mod migrate;
 pub mod objects;
 pub mod profile;
+pub mod shop;
 mod ts;
 pub mod worlds;
 
@@ -171,6 +172,10 @@ pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, Pl
 pub use profile::{
     CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile, ProfileMeta,
     ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport, Tracked,
+};
+pub use shop::{
+    BALANCE_MAX, CLAIM_REASON, Currency, ITEM_REASON, PURCHASE_REASON, Purchase,
+    STORE_GRANT_ACTION, Timed, WALLET_GRANT_ACTION, Wallet, Wallets,
 };
 pub use worlds::{
     Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, TowerArrival, World,
@@ -278,6 +283,11 @@ impl Store {
     /// Players' held items.
     pub fn items(&mut self) -> Items<'_> {
         Items { store: self }
+    }
+
+    /// The shop's wallets and their ledger.
+    pub fn wallets(&mut self) -> Wallets<'_> {
+        Wallets { store: self }
     }
 
     /// What placed objects hold in their own storage (community chests).

@@ -18,9 +18,9 @@
 //! steps 4 to 8 and 10). The gem boxes' tables come from their tags ([`GemTierRule`]), and a piece
 //! may be one the opener's class wears.
 //!
-//! A box with a served Karma rule counts the player's Free opens of it ([`Karma`]): one that fills
-//! the bar ([`LOCKBOX_KARMA_BAR`]) runs the Karma rule, a rare, and a rare empties it; a Key open
-//! leaves it (design section 6).
+//! A box with a served Karma rule counts the player's Free opens of it ([`Karma`]), a Patron's
+//! times the rule's Patron factor: one that fills the bar ([`LOCKBOX_KARMA_BAR`]) runs the Karma
+//! rule, a rare, and a rare empties it; a Key open leaves it (design section 6).
 //!
 //! A ring box (0x31C; design section 8) is used up by its use alone ([`Registry::use_ring_box`]):
 //! the entity its use spawns names its ring by a tag ([`RingRule`]), which a cube brings at once.
@@ -962,12 +962,13 @@ fn pick<'a, T>(dice: &mut Dice, of: &'a [T], percent: impl Fn(&T) -> f64) -> Opt
 /// An open of `lockbox`, held in slot `at` of `bag` of `inventory`, by its served `rule` (module
 /// docs): the box taken, the quick slots naming its slot cleared when it empties (OBSERVED 2 of
 /// 44), and the rule's costs taken, the room checked, the reward drawn with `seed` and given;
-/// `None`, to refuse, when a cost is not held or a container has no free slot.
+/// `None`, to refuse, when a cost is not held or a container has no free slot. The reward is given
+/// at `now` ([`Inventory::add`]).
 fn open(
     inventory: &mut Inventory,
     (bag, at): (ContainerKind, usize),
     (lockbox, rule): (&Lockbox, &UnlockRule),
-    (content, ids): (&WorldContent, &EntityIds),
+    (content, ids, now): (&WorldContent, &EntityIds, i64),
     opener: &Opener,
     seed: u64,
 ) -> Option<(InventoryUpdate, Reward)> {
@@ -986,8 +987,8 @@ fn open(
         return None;
     }
     let given = book.draw(content, lockbox, rule, opener, seed);
-    let given =
-        given.and_then(|(stack, reward)| Some((inventory.add(&stack, items, ids).ok()?, reward)));
+    let given = given
+        .and_then(|(stack, reward)| Some((inventory.add(&stack, items, ids, now).ok()?, reward)));
     let Some((added, reward)) = given else {
         warn!(tags = ?lockbox.tiers, "a lockbox open that drew nothing it could give, refused");
         return None;
@@ -999,8 +1000,8 @@ fn open(
 impl Registry {
     /// `session`'s player's open of its lockbox `item` in the container of registry index
     /// `container` with the box's rule of `kind` (module docs), its draws from `seed`, answered to
-    /// it alone with its `karma` as the open leaves it; the others present see its inventory
-    /// change.
+    /// it alone with its `karma` as the open leaves it, counted as a Patron's when `patron`; the
+    /// others present see its inventory change.
     ///
     /// # Errors
     ///
@@ -1012,10 +1013,11 @@ impl Registry {
         item: i64,
         container: u32,
         kind: i64,
-        karma: &mut Karma,
+        (karma, patron): (&mut Karma, bool),
         seed: u64,
     ) -> Result<Vec<Outgoing>, InventoryError> {
         let (content, ids) = (Arc::clone(self.content()), self.entity_ids().clone());
+        let wall = self.wall_ms(Instant::now());
         let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
         let held = u64::try_from(item).ok().map(EntityId);
         let held = held.and_then(|id| player.inventory.find(id));
@@ -1034,7 +1036,8 @@ impl Registry {
         let book = &content.lootboxes;
         let pity = pity.filter(|pity| kind == lockbox_rule::FREE && book.serves(lockbox, pity));
         let count = karma.get(&path).copied().unwrap_or(0);
-        let counted = pity.map(|pity| count.saturating_add(pity.step));
+        let factor = |pity: &UnlockRule| if patron { pity.patron.max(1) } else { 1 };
+        let counted = pity.map(|pity| count.saturating_add(pity.step * factor(pity)));
         let due = pity.filter(|_| counted.is_some_and(|counted| counted >= LOCKBOX_KARMA_BAR));
         let rule = lockbox.rules.iter().find(|rule| rule.kind == kind);
         let rule = due.or(rule.filter(|rule| rule.kind != lockbox_rule::KARMA));
@@ -1058,7 +1061,7 @@ impl Registry {
                 &mut tried,
                 (bag, at),
                 (lockbox, rule),
-                (&content, &ids),
+                (&content, &ids, wall),
                 &opener,
                 seed,
             )
@@ -1134,7 +1137,7 @@ impl Registry {
         let mut tried = player.inventory.clone();
         let mut update = tried.take(bag, at, 1)?;
         update.merge(tried.clear_quick_slots(bag, at));
-        update.merge(tried.add(&ring, &content.items, &ids)?);
+        update.merge(tried.add(&ring, &content.items, &ids, self.wall_ms(now))?);
         let (entity, account, standing) = (player.entity, player.account, player.position);
         let (used, path) = (slot.item.id, slot.item.prefab.clone());
         debug!(prefab = %path, "a ring box used");

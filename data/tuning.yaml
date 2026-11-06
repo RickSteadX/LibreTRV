@@ -101,6 +101,7 @@ player:
     9: 1.0                    # one air jump; ours
     14: 1000.0                # Lasermancy; ours: at 0 the block tool broke no block
     15: 100.0                 # AttackSpeed; ours
+    17: 100.0                 # CraftingSpeed; ours: crafts at their recipes' time, a Patron's +100 at twice the speed
     18: 100.0                 # CooldownSpeed; ours
     26: 100.0                 # Glide; ours
     27: 1.0                   # ShootProjectileSpeedMultiplier; ours

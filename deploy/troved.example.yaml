@@ -90,6 +90,14 @@ world:
   # step 4.1); leave it out. The file comes from a private capture: keep it 0600 as trovecap
   # writes it.
   # product_books: /var/lib/troved/s1.product-books.jsonl
+  # A store file of data/store.yaml's form, read at start: its boxes, products and named lists
+  # (entitlements, which `trovectl store grant ACCOUNT --entitlement ID` gives) replace those of
+  # the same id or are added, and its sales and New products are added. A sale changes with a
+  # restart, for example
+  #   sales: [{products: [ITEM_CONSUMABLE_DRAGONCOIN_DOUBLE_250], percent: 30,
+  #            from: "2026-12-01T11:00:00Z", until: "2026-12-08T11:00:00Z", src: ours}]
+  # Left out, the store sells data/store.yaml's rows.
+  # store: /var/lib/troved/store.yaml
   # Map streaming: as a player walks, troved sends the hub's map columns past the entry's 64, the
   # ground map_beyond names, and widens the hub to +-4096 blocks. Needs entry_content. Off by
   # default.

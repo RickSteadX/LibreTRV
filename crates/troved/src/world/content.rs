@@ -36,21 +36,25 @@
 //! have shown themselves on the real client.
 //!
 //! [`ClassPage`] is the store's class page (`crate::world::shop`), built from troved's class
-//! table with every class at 0 credits (docs/refactor.md step 4.1). [`ProductBooks`], from a file
-//! `trovecap product-books` wrote, is still read and checked when `world.product_books` names one
-//! ([`crate::ServerBuilder::product_books`]), but the store no longer answers from it; it goes once
-//! the built page has shown itself on the real client.
+//! table with every class at 0 credits (docs/refactor.md step 4.1), and [`Catalog`] the store
+//! it is part of, with data/store.yaml's products and each player's Deals tab ([`DealBook`]).
+//! [`ProductBooks`], from a file `trovecap product-books` wrote, is still read and checked when
+//! `world.product_books` names one ([`crate::ServerBuilder::product_books`]), but the store no
+//! longer answers from it; it goes once the built page has shown itself on the real client.
 
 mod atlas;
 mod built;
 mod captured;
+mod catalog;
 mod costume;
+mod deals;
 mod dungeon_map;
 mod entry;
 mod look;
 mod mobs;
 mod player;
 pub(crate) mod products;
+mod sales;
 pub(crate) mod spawns;
 mod store;
 
@@ -71,7 +75,10 @@ pub use self::built::{
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
+pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
+pub(crate) use self::catalog::{Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product};
 pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, with_secondary};
+pub use self::deals::{DEALS, DealBook, DealView, Deals};
 pub use self::dungeon_map::{
     DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, cell_key, dungeon_map_body, dungeon_map_body_with,
     map_type,
@@ -90,11 +97,12 @@ pub use self::mobs::{
 };
 pub use self::player::{MasteryShown, OwnIds, PlayerProfile};
 pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};
+pub use self::sales::Sales;
 pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 pub use self::store::{
-    CLASS_PAGE, ClassPage, ClassProduct, IMAGE_NAMES, PAYMENT_METHODS, PRICE_CURRENCY,
-    PRODUCT_NAMES, class_of_grant, empty_book, image_name, product_name, purchase_granted,
-    purchase_refused, transaction_id,
+    CLASS_PAGE, ClassPage, ClassProduct, GRANT_PLAYER_CLASS, IMAGE_NAMES, PAYMENT_METHODS,
+    PRICE_CURRENCY, PRODUCT_NAMES, PurchaseRefusal, class_of_grant, class_product, empty_book,
+    image_name, product_name, purchase_granted, purchase_refused, transaction_id,
 };
 use crate::protocol;
 

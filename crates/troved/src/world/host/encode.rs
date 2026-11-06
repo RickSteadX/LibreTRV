@@ -406,6 +406,7 @@ impl WorldHost {
     /// | `LockboxRefused` | `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 0, "", 0, 0, 0, 0))` on the box's container ([`protocol::lockbox_refused`]), to the owner | world, reliable | FACT form (`FUN_1406ef820`); the refusal's 0 INFERRED (lootbox design section 2) |
     /// | `LockboxOpened` | `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 2, prefab, count, tier, rarity, quality))` on the box's container ([`protocol::lockbox_opened`]), then the open's update, the own 0x2A4 f0 whole last when the karma changed ([`protocol::lockbox_update`]), in one frame, to the owner | world, reliable | OBSERVED (44 of 44); the tier's and quality's readings INFERRED, the karma whole ours (lootbox design section 2) |
     /// | `BoxUsed` | in one frame, the cube's spawn as for `LootCollected` but with no toss, `ReceiveItemRPC (box, "OnConsumed", 398, ())` on the box's container ([`protocol::box_consumed`]), `OnQueuedText` of the ring ([`protocol::queued_text`]), the use's update and the cube's collection; then `CooldownComplete (box path, "", "$SFX_COOLDOWN")`, to the owner | world, reliable | OBSERVED (S1, 5 of 5 ring box uses; the cooldown came 35 to 46 ms later, ours at once) |
+    /// | `BoostUsed` | `ReceiveItemRPC (boost, "OnConsumed", 398, ())` on the boost's container and the use's update in one frame, then `CooldownComplete (boost path, "", "$SFX_COOLDOWN")`, to the owner | world, reliable | INFERRED, the ring box's form (shop design section 6.4) |
     /// | `UpgradePreviewed` | `WORLD_ENTITY_UPDATE` of the player with its 0x126 whole: f0 the item made as an item pointer, or null, f1 the item's id (0 with a null f0), f2 0 ([`protocol::stored_item_update`]), to the owner | world, reliable | FACT what the window reads (`FUN_140336a90`, `FUN_1406ebe70`); the answer INFERRED (gear upgrade design section 3.6) |
     /// | `CraftStarted` | `WORLD_ENTITY_UPDATE` of the player with its crafting component 0x7A's delta {f3 the recipe, f6 true, f7 the items after the first, f8 0} ([`protocol::crafting_update`]), to the owner | world, reliable | OBSERVED (8 of 8 crafts, 93 to 129 ms after `BeginCrafting`; crafting design section 3.4), without f5 and f15 (the `crafting` module's docs) |
     /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
@@ -426,6 +427,7 @@ impl WorldHost {
     /// | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
     /// | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys, counts and build-bag flags ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
     /// | `ItemFound` | `ApplyEffects (particles, sound, text)` on the own 0x31E ([`protocol::apply_effects`]), to the owner | world, reliable | OBSERVED (c1 and hub-world, a Chaos Chest's drop) |
+    /// | `ChestBroken` | nothing: the host pays the player's daily claim ([`WorldHost::daily_claims`]) | | ours (shop step SH7) |
     /// | `InteractionStarted`, `InteractionEnded` | `BeginInteraction (item)`, `EndInteraction ()` on the player ([`protocol::begin_interaction`], [`protocol::end_interaction`]), to the others | world, reliable | FACT mode 2 (docs/research/abilities-icemage.md section 3.2) |
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
@@ -1195,6 +1197,29 @@ impl WorldHost {
                 let collected =
                     protocol::loot_cube_collected(cube.cube.0, cube.owner.0, cube.flight);
                 let frame = frame.into_iter().chain(update).chain([collected]).collect();
+                let path = bytes::Bytes::copy_from_slice(path.as_bytes());
+                let cooled =
+                    protocol::cooldown_complete(player.0, path, "", protocol::COOLDOWN_SOUND);
+                vec![(frame, world), (vec![cooled], world)]
+            }
+            WorldEvent::BoostUsed {
+                player,
+                container,
+                item,
+                path,
+                update,
+            } => {
+                let items = &self.registry.content().items;
+                let update = match protocol::inventory_update(player.0, update, items) {
+                    Ok(update) => update,
+                    Err(error) => {
+                        // The deltas are checked by the protocol's tests; this is a bug.
+                        error!(%error, "a boost's use could not be built");
+                        return Vec::new();
+                    }
+                };
+                let consumed = protocol::box_consumed(player.0, *container, item.0);
+                let frame = std::iter::once(consumed).chain(update).collect();
                 let path = bytes::Bytes::copy_from_slice(path.as_bytes());
                 let cooled =
                     protocol::cooldown_complete(player.0, path, "", protocol::COOLDOWN_SOUND);

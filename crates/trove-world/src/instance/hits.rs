@@ -990,17 +990,20 @@ impl Sim {
     }
 
     /// The kill experience of `kills` for the player of `session` (as a strike's, ours: × (1 +
-    /// the world's zone level)), told to every player present.
+    /// the world's zone level)) and its ExperienceBoost modifiers' factor
+    /// ([`crate::stats::StatSheet::experience_factor`]), told to every player present.
     pub(crate) fn kill_experience(&mut self, session: SessionId, kills: u32) -> Vec<Outgoing> {
         if kills == 0 {
             return Vec::new();
         }
         let level = self.level;
         let kill = self.content.data.tuning().xp.kill;
-        let Some(gained) = self.grant(
-            session,
-            kill.saturating_mul(kills).saturating_mul(1 + level),
-        ) else {
+        let amount = f64::from(kill.saturating_mul(kills).saturating_mul(1 + level));
+        let factor = self.players.get(&session);
+        let factor = factor.map_or(1.0, |p| p.stats.experience_factor());
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let amount = (amount * factor).round() as u32;
+        let Some(gained) = self.grant(session, amount) else {
             return Vec::new();
         };
         self.to_all(&gained)

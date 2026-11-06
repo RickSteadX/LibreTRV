@@ -366,6 +366,10 @@ const TABS = {
     card({ title: 'Set class level', method: 'level.set', fields: [account(), { name: 'level', type: 'int' }, { name: 'class', optional: true, placeholder: 'active class' }] }),
     card({ title: 'Grant mastery XP', method: 'mastery.grant', fields: [account(), { name: 'amount', type: 'int' }] }),
     card({ title: 'Set mastery level', method: 'mastery.set', fields: [account(), { name: 'level', type: 'int' }] }),
+    card({ title: 'Grant credits or cubits', method: 'wallet.grant', fields: [account(), { name: 'currency', type: 'select', options: 'currencies' }, { name: 'amount', type: 'int' }],
+      note: 'An amount below 0 takes them back, never past 0.' }),
+    card({ title: 'Grant a store product', method: 'store.grant', fields: [account(), { name: 'product', optional: true, placeholder: 'TROVE_SOLARION_FLARE_PACK' }, { name: 'entitlement', label: 'or named list', optional: true, placeholder: 'TROVE_PATRON' }],
+      note: 'As a purchase gives it: classes not switched to, items and credits, all or nothing. Name a product or a named list.' }),
   ],
 
   Items: () => {

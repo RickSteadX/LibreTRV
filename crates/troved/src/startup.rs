@@ -33,7 +33,9 @@
 //! 7. Read the product books `world.product_books` names, if any ([`ProductBooks`]), and refuse a
 //!    file that cannot be used. The store does not answer from them: it sells the class page troved
 //!    builds from its class table (`crate::world::content::ClassPage`, docs/refactor.md step 4.1),
-//!    and the key goes once that page has shown itself on the real client.
+//!    and the key goes once that page has shown itself on the real client. Read the store file
+//!    `world.store` names, if any, over data/store.yaml's rows ([`load_store`]), and refuse one
+//!    that does not read.
 //! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
 //!
@@ -75,7 +77,7 @@ use crate::world::columns::{
 use crate::world::content::{
     BaseStats, BaseStatsError, CapturedEntryContent, CapturedError, HubEntry, HubEntryError,
     MobCatalog, PlayerBuilder, ProductBooks, ProductBooksError, SpawnTemplates,
-    SpawnTemplatesError,
+    SpawnTemplatesError, StoreData,
 };
 use crate::world::tables;
 
@@ -126,6 +128,8 @@ pub struct Prepared {
     pub spawn_templates: Option<Arc<SpawnTemplates>>,
     /// The store's product books, when `world.product_books` names a file.
     pub product_books: Option<Arc<ProductBooks>>,
+    /// The store's rows with the file's over them, when `world.store` names one.
+    pub store: Option<Arc<StoreData>>,
     /// The captured map columns past the entry's, when `world.map_columns` names a file.
     pub map_columns: Option<Arc<CapturedColumns>>,
 }
@@ -263,6 +267,9 @@ pub enum StartupError {
         "world.product_books: {0}; write it again with trovecap product-books, or remove the key"
     )]
     ProductBooks(#[source] ProductBooksError),
+    /// The store file could not be used.
+    #[error("world.store: {0}")]
+    Store(String),
     /// The captured map-column file could not be used.
     #[error("world.map_columns: {0}; write it again with trovecap map-columns, or remove the key")]
     MapColumns(#[source] CapturedColumnsError),
@@ -762,6 +769,25 @@ pub fn load_product_books(config: &Config) -> Result<Option<Arc<ProductBooks>>, 
         .transpose()
 }
 
+/// Step 7: data/store.yaml's rows with those of the file `world.store` names over them, if it
+/// names one ([`StoreData::with_file`]).
+///
+/// # Errors
+///
+/// [`StartupError::Store`].
+pub fn load_store(config: &Config) -> Result<Option<Arc<StoreData>>, StartupError> {
+    let Some(path) = &config.world.store else {
+        return Ok(None);
+    };
+    let refused =
+        |error: &dyn std::fmt::Display| StartupError::Store(format!("{}: {error}", path.display()));
+    let text = std::fs::read_to_string(path).map_err(|error| refused(&error))?;
+    let data = StoreData::builtin()
+        .with_file(&text)
+        .map_err(|error| refused(&error))?;
+    Ok(Some(Arc::new(data)))
+}
+
 /// Step 8: the captured map columns `world.map_columns` names, if any.
 ///
 /// # Errors
@@ -960,6 +986,17 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             warn!("{warning}");
         }
     }
+    let store = load_store(config)?;
+    if let (Some(data), Some(path)) = (&store, &config.world.store) {
+        // The file's own rows, which it adds to the data's.
+        let builtin = StoreData::builtin();
+        let sales = data.sales.len().saturating_sub(builtin.sales.len());
+        let lists = data
+            .entitlements
+            .len()
+            .saturating_sub(builtin.entitlements.len());
+        info!(file = %path.display(), sales, lists, "the store file is read over data/store.yaml");
+    }
     if let (Some(columns), Some(path)) = (&map_columns, &config.world.map_columns) {
         info!(
             file = %path.display(),
@@ -984,6 +1021,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         tower,
         spawn_templates,
         product_books,
+        store,
         map_columns,
     })
 }
@@ -1288,6 +1326,17 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                     base_stats_source(&config),
                     config.world.starter_class
                 );
+                // Whether the file's CraftingSpeed is troved's 100 (shop design S3), not its value.
+                if config.world.base_stats.is_some() {
+                    let speed = hub_entry.players().stats().0[trove_world::stats::CRAFTING_SPEED];
+                    let normal = (speed - 100.0).abs() < f32::EPSILON;
+                    let normal = if normal { "yes" } else { "no" };
+                    let _ = writeln!(
+                        report,
+                        "base stats: crafts take their recipes' time, a Patron's half of it \
+                         (CraftingSpeed 100): {normal}"
+                    );
+                }
                 let _ = writeln!(report, "hub entry: {}", hub_entry.summary());
             }
             Err(error) => problem(&mut report, error.to_string()),
@@ -1357,6 +1406,15 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
             }
             Err(error) => problem(&mut report, StartupError::ProductBooks(error).to_string()),
         },
+    }
+
+    if let Some(path) = &config.world.store {
+        match load_store(&config) {
+            Ok(_) => {
+                let _ = writeln!(report, "store file {}: read", path.display());
+            }
+            Err(error) => problem(&mut report, error.to_string()),
+        }
     }
 
     match check_store_path(&config.store.db_path) {

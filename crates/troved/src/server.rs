@@ -46,7 +46,7 @@ use crate::world::columns::{
     STREAM_RADIUS_RANGE, StreamPacing,
 };
 use crate::world::content::{
-    CLASS_PAGE, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates,
+    CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates, StoreData,
 };
 use crate::world::host::{AdventureGrounds, MapStream, WorldHost};
 use crate::world::ops::WorldOps;
@@ -280,6 +280,7 @@ pub struct ServerBuilder {
     map_columns: Option<Arc<CapturedColumns>>,
     map_beyond: MapBeyond,
     product_books: Option<Arc<ProductBooks>>,
+    store_data: Option<Arc<StoreData>>,
     blueprints: Option<Arc<Blueprints>>,
     decorations: Option<Arc<Decorations>>,
     dungeons: Option<Kits>,
@@ -349,6 +350,7 @@ impl ServerBuilder {
             map_columns: None,
             map_beyond: MapBeyond::default(),
             product_books: None,
+            store_data: None,
             blueprints: None,
             decorations: None,
             dungeons: None,
@@ -531,6 +533,14 @@ impl ServerBuilder {
     #[must_use]
     pub fn product_books(mut self, books: Arc<ProductBooks>) -> Self {
         self.product_books = Some(books);
+        self
+    }
+
+    /// The store's rows in data/store.yaml's form, in place of the file built in
+    /// ([`StoreData::builtin`]).
+    #[must_use]
+    pub fn store_data(mut self, data: Arc<StoreData>) -> Self {
+        self.store_data = Some(data);
         self
     }
 
@@ -793,6 +803,11 @@ impl ServerBuilder {
             "the store sells the class page troved builds from its class table: every class at 0 \
              credits"
         );
+        let data = self.store_data.as_deref().unwrap_or(StoreData::builtin());
+        let catalog = Catalog::load(class_page, data, &content, entry.players())
+            .map_err(|error| StartError::Invalid(format!("the store's catalogue: {error}")))?;
+        let catalog = Arc::new(catalog);
+        let host_catalog = Arc::clone(&catalog);
         if let Some(books) = &self.product_books {
             info!(
                 summary = %books.summary(),
@@ -997,6 +1012,7 @@ impl ServerBuilder {
                     host.set_player_health(player_health);
                     host.set_player_death(player_death);
                     host.set_admins(admins);
+                    host.set_catalog(host_catalog);
                     if let Some(mobs) = host_mobs {
                         host.set_mobs(mobs);
                     }
@@ -1105,7 +1121,7 @@ impl ServerBuilder {
             timeouts: self.timeouts,
             chat_accounts,
             mobs: self.mobs.clone(),
-            class_page,
+            catalog,
             blueprints: self.blueprints.clone(),
             tower: self.tower.clone().map(crate::tower::Desk::new),
             puppets: crate::world::puppets::Puppets::default(),
@@ -1300,8 +1316,8 @@ pub(crate) struct Shared {
     pub(crate) chat_accounts: ChatAccounts,
     /// The mobs `!spawn` brings into being (`crate::chat`).
     pub(crate) mobs: Option<Arc<MobCatalog>>,
-    /// The store's class page (`crate::world::shop`).
-    pub(crate) class_page: ClassPage,
+    /// The store's catalogue, its class page among it (`crate::world::shop`).
+    pub(crate) catalog: Arc<Catalog>,
     /// The blueprints `!stamp` places (`crate::world::stamp`).
     pub(crate) blueprints: Option<Arc<Blueprints>>,
     /// The Shadow Tower troved serves (`crate::tower`).

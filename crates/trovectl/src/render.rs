@@ -821,6 +821,49 @@ pub(crate) fn items_changed(out: &mut dyn Write, report: &InventoryReport) -> io
     slots(out, &report.slots)
 }
 
+/// `wallet grant`: what was given or taken back, never a balance.
+pub(crate) fn wallet(
+    out: &mut dyn Write,
+    report: &trove_admin::results::WalletReport,
+) -> io::Result<()> {
+    let given = if report.amount < 0 {
+        "taken back"
+    } else {
+        "given"
+    };
+    let seen = if report.online {
+        "its player sees it now"
+    } else {
+        "stored for its next login"
+    };
+    let account = clean(&report.account.to_string());
+    let currency = match report.currency {
+        trove_admin::CurrencyName::Credits => "credits",
+        trove_admin::CurrencyName::Cubits => "cubits",
+    };
+    let amount = report.amount.unsigned_abs();
+    writeln!(
+        out,
+        "account {account}: {amount} {currency} {given}; {seen}"
+    )
+}
+
+/// `store grant`: the product or named list given, never a balance.
+pub(crate) fn store_grant(
+    out: &mut dyn Write,
+    report: &trove_admin::results::StoreGrantReport,
+) -> io::Result<()> {
+    let seen = if report.online {
+        "its player sees it now"
+    } else {
+        "stored for its next login"
+    };
+    let given = report.product.as_deref().or(report.entitlement.as_deref());
+    let account = clean(&report.account.to_string());
+    let given = clean(given.unwrap_or_default());
+    writeln!(out, "account {account}: {given} given; {seen}")
+}
+
 /// `xp grant`, `level set`: the class's level and experience before and after.
 pub(crate) fn class_progress(out: &mut dyn Write, report: &ClassProgressReport) -> io::Result<()> {
     let shown = |progress: &ClassProgress| match (progress.needed, progress.paragon_needed) {

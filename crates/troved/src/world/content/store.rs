@@ -45,7 +45,7 @@
 //! not change across the class coin's grant (OBSERVED, showcase-store.md section 4), and the
 //! client learns what it owns from its own entity (INFERRED, capture shot D14). Another category
 //! gets an empty book ([`empty_book`]). A purchase is answered with an `MTXPurchaseUpdate` in one
-//! of S1's two forms ([`purchase_granted`], [`purchase_refused`]).
+//! of S1's two forms ([`purchase_granted`], [`purchase_refused`] with its [`PurchaseRefusal`]).
 
 use std::fmt;
 
@@ -98,14 +98,38 @@ const PRODUCT_F42: &str = "-1";
 const PRODUCT_F44: i64 = -1;
 /// f28 of a class product: Active (INFERRED `KProductStatus`; OBSERVED 0 in 25 of S1's 28).
 const ACTIVE: i64 = 0;
+/// f28 of a grant-only product: Inactive (OBSERVED, 19 of S1's 20 class conveyances).
+const INACTIVE: i64 = 1;
+/// The currencies of a grant-only product's prices, each 0 (OBSERVED, every class conveyance of
+/// S1 and the mana unlocker's product).
+const CONVEYANCE_CURRENCIES: [&str; 3] = ["USD", "GBP", "EUR"];
 /// `KGrantType` PlayerClass (FACT, the enum table at `0x141352330`).
-const GRANT_PLAYER_CLASS: i64 = 6;
+pub const GRANT_PLAYER_CLASS: i64 = 6;
 /// f2 of a class's grant (OBSERVED: 1.0 in S1's class book, the field's default).
 const GRANT_AMOUNT: f32 = 1.0;
-/// f2 and f3 of S1's refusal form (OBSERVED: the varints 2 and 6, zigzag 1 and 3); what they mean
-/// is UNKNOWN (`KPurchaseStatus`, `KPurchaseFailureReason`).
+/// f2 of S1's refusal form (OBSERVED: the varint 2, zigzag 1), `KPurchaseStatus` failed: the client
+/// shows f3's text (FACT, `FUN_1402a2f60`).
 const REFUSED_STATUS: i64 = 1;
-const REFUSED_REASON: i64 = 3;
+
+/// Why a purchase is refused, f3 of the refusal (`KPurchaseFailureReason`): the number whose text
+/// the client shows (FACT, `FUN_1402a2f60`, `FUN_14040dc00`; the names INFERRED from the texts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PurchaseRefusal {
+    /// The balance does not hold the price; the text names f1's currency.
+    InsufficientFunds = 1,
+    /// Owned already: nothing is left to give.
+    AlreadyOwn = 3,
+    /// Not in the player's books.
+    ProductNotFound = 5,
+    /// Not priced in the currency named.
+    InvalidCurrency = 6,
+    /// What it gives does not fit, or the grant failed.
+    NotAllowed = 7,
+    /// A kind of purchase troved does not sell (BUY FOR TRADE).
+    ProductNotPurchasable = 11,
+    /// A boost of the kind it gives runs ("You already have an active boost of this type.").
+    CurrentlyActive = 12,
+}
 
 /// The store's forms fit the classes of the committed component schema (unit-tested).
 const FORMS: &str = "the store's forms fit the component schema";
@@ -118,6 +142,13 @@ pub fn product_name(stem: &str) -> String {
         .iter()
         .find(|(class, _)| *class == stem)
         .map_or_else(|| stem.to_ascii_uppercase(), |(_, name)| (*name).to_owned())
+}
+
+/// The id of the class product of the class of file stem `stem`, which 0xA6 f8 holds while its
+/// class is owned (shop design section 3.6); `None` for a stem the exe's class enum does not name.
+#[must_use]
+pub fn class_product(stem: &str) -> Option<String> {
+    classes::enum_name(stem).map(|_| format!("{PRODUCT_PREFIX}{}", product_name(stem)))
 }
 
 /// The class file stem of the class product `grant` names, as a claim's grants name it
@@ -183,37 +214,111 @@ impl ClassProduct {
 
     /// The product, an `MTXProduct`, on the page of `category`.
     fn product(&self, category: &str) -> Result<Val, BuildError> {
-        let mut product = ObjectBuilder::new("MTXProduct")?;
-        product
-            .set(0, text(&self.id))?
-            .set(1, text(&self.name_key))?
-            .set(2, text(&self.description_key))?
-            .set(3, Val::List(vec![text(&self.image)]))?
-            .set(8, Val::List(vec![text(&self.id)]))?
-            .set(9, Val::List(vec![price(PRICE_CURRENCY)?]))?
-            .set(20, text(category))?
-            .set(28, Val::Int(ACTIVE))?
-            .set(33, text(PRODUCT_CURRENCY))?
-            .set(42, text(PRODUCT_F42))?
-            .set(44, Val::Int(PRODUCT_F44))?;
-        Ok(product.into_val())
+        let keys = [self.id.as_str(), &self.name_key, &self.description_key];
+        let prices = vec![price(PRICE_CURRENCY, 0)?];
+        Ok(listed(keys, &self.image, prices, category, None, None)?.into_val())
     }
 
     /// The product's entitlement, an `MTXEntitlement` granting the class.
     fn entitlement(&self) -> Result<Val, BuildError> {
-        let mut grant = ObjectBuilder::new("MTXGrant")?;
-        grant
-            .set(0, Val::Int(GRANT_PLAYER_CLASS))?
-            .set(1, text(self.enum_name))?
-            .set(2, Val::F32(GRANT_AMOUNT))?
-            .set(3, text(""))?;
-        let mut entitlement = ObjectBuilder::new("MTXEntitlement")?;
-        entitlement
-            .set(0, text(&self.id))?
-            .set(1, Val::Bool(false))?
-            .set(2, Val::List(vec![grant.into_val()]))?;
-        Ok(entitlement.into_val())
+        let class = grant(GRANT_PLAYER_CLASS, self.enum_name, GRANT_AMOUNT)?;
+        entitlement(&self.id, false, vec![class])
     }
+}
+
+/// A listed product of `category`, an `MTXProduct` of the class products' fields (module docs):
+/// `keys` its id, name key and description key, its image (none when empty), `prices`, and f8 its
+/// own id, which its entitlement carries, or f11 its `grants`, if any; f14 its buy-once key `once`.
+pub(super) fn listed(
+    [id, name_key, description_key]: [&str; 3],
+    image: &str,
+    prices: Vec<Val>,
+    category: &str,
+    grants: Option<Vec<Val>>,
+    once: Option<&str>,
+) -> Result<ObjectBuilder, BuildError> {
+    let images = (!image.is_empty()).then(|| text(image));
+    let mut product = ObjectBuilder::new("MTXProduct")?;
+    product
+        .set(0, text(id))?
+        .set(1, text(name_key))?
+        .set(2, text(description_key))?
+        .set(3, Val::List(images.into_iter().collect()))?;
+    match grants {
+        None => product
+            .set(8, Val::List(vec![text(id)]))?
+            .set(9, Val::List(prices))?,
+        Some(grants) if grants.is_empty() => product.set(9, Val::List(prices))?,
+        Some(grants) => product
+            .set(9, Val::List(prices))?
+            .set(11, Val::List(grants))?,
+    };
+    if let Some(once) = once {
+        product.set(14, text(once))?;
+    }
+    product
+        .set(20, text(category))?
+        .set(28, Val::Int(ACTIVE))?
+        .set(33, text(PRODUCT_CURRENCY))?
+        .set(42, text(PRODUCT_F42))?
+        .set(44, Val::Int(PRODUCT_F44))?;
+    Ok(product)
+}
+
+/// A grant-only product of `category`, an `MTXProduct` in the form of S1's class conveyances and
+/// the mana unlocker's `OnProductLoaded` (OBSERVED): `keys` its id, name key and description key,
+/// each key only when not empty, f7 true, three prices of 0, f8 the class product `class` or f11
+/// its `grants`, Inactive.
+pub(super) fn conveyance(
+    [id, name_key, description_key]: [&str; 3],
+    category: &str,
+    class: Option<&str>,
+    grants: Vec<Val>,
+) -> Result<ObjectBuilder, BuildError> {
+    let prices = CONVEYANCE_CURRENCIES.map(|currency| price(currency, 0));
+    let mut product = ObjectBuilder::new("MTXProduct")?;
+    product.set(0, text(id))?;
+    for (field, key) in [(1, name_key), (2, description_key)] {
+        if !key.is_empty() {
+            product.set(field, text(key))?;
+        }
+    }
+    product.set(7, Val::Bool(true))?;
+    if let Some(class) = class {
+        product.set(8, Val::List(vec![text(class)]))?;
+    }
+    product.set(9, Val::List(prices.into_iter().collect::<Result<_, _>>()?))?;
+    if !grants.is_empty() {
+        product.set(11, Val::List(grants))?;
+    }
+    product
+        .set(20, text(category))?
+        .set(28, Val::Int(INACTIVE))?
+        .set(33, text(PRODUCT_CURRENCY))?
+        .set(42, text(PRODUCT_F42))?
+        .set(44, Val::Int(PRODUCT_F44))?;
+    Ok(product)
+}
+
+/// An `MTXEntitlement` `id` of `grants`, f1 `consumable`.
+pub(super) fn entitlement(id: &str, consumable: bool, grants: Vec<Val>) -> Result<Val, BuildError> {
+    let mut entitlement = ObjectBuilder::new("MTXEntitlement")?;
+    entitlement
+        .set(0, text(id))?
+        .set(1, Val::Bool(consumable))?
+        .set(2, Val::List(grants))?;
+    Ok(entitlement.into_val())
+}
+
+/// An `MTXGrant` of `KGrantType` `kind` naming `target`, `amount` times.
+pub(super) fn grant(kind: i64, target: &str, amount: f32) -> Result<Val, BuildError> {
+    let mut grant = ObjectBuilder::new("MTXGrant")?;
+    grant
+        .set(0, Val::Int(kind))?
+        .set(1, text(target))?
+        .set(2, Val::F32(amount))?
+        .set(3, text(""))?;
+    Ok(grant.into_val())
 }
 
 /// The store's class page (module docs): built once, the same for every player.
@@ -316,15 +421,15 @@ pub fn empty_book(category: &[u8]) -> Vec<u8> {
 }
 
 /// The `HandlePurchaseUpdate` of a purchase that went through, in S1's form: `MTXPurchaseUpdate
-/// {f0 product, f1 MTXPrice {f0 currency, f1 0 (the amount paid), f2 false}, f2 0, f3 0, f5 the
+/// {f0 product, f1 MTXPrice {f0 currency, f1 the amount `paid`, f2 false}, f2 0, f3 0, f5 the
 /// transaction id}` (OBSERVED for the three purchases of S1 that went through,
-/// docs/research/showcase-store.md section 5; the amount is troved's 0). Texts that are not
-/// UTF-8 are written with their invalid bytes replaced.
+/// docs/research/showcase-store.md section 5). Texts that are not UTF-8 are written with their
+/// invalid bytes replaced.
 #[must_use]
-pub fn purchase_granted(product: &[u8], currency: &[u8], transaction: &str) -> Vec<u8> {
+pub fn purchase_granted(product: &[u8], currency: &[u8], paid: u32, transaction: &str) -> Vec<u8> {
     purchase_update(
         &String::from_utf8_lossy(product),
-        &String::from_utf8_lossy(currency),
+        (&String::from_utf8_lossy(currency), paid),
         0,
         0,
         transaction,
@@ -332,18 +437,23 @@ pub fn purchase_granted(product: &[u8], currency: &[u8], transaction: &str) -> V
     .expect(FORMS)
 }
 
-/// The `HandlePurchaseUpdate` that refuses a purchase of `product`, in S1's refusal form:
-/// `MTXPurchaseUpdate {f0 product, f1 MTXPrice {f0 "", f1 0, f2 false}, f2 1, f3 3, f5 ""}`
-/// (OBSERVED form; that it refuses is INFERRED, and what 1 and 3 mean UNKNOWN,
-/// docs/research/showcase-store.md section 5). A product that is not UTF-8 is written with its
-/// invalid bytes replaced.
+/// The `HandlePurchaseUpdate` that refuses a purchase of `product` for `reason`, in S1's refusal
+/// form: `MTXPurchaseUpdate {f0 product, f1 MTXPrice {f0 "", f1 0, f2 false}, f2 1, f3 reason, f5
+/// ""}` (OBSERVED form, with reason 3, docs/research/showcase-store.md section 5), f1 naming
+/// `currency` for [`PurchaseRefusal::InsufficientFunds`], whose text names it (FACT). Texts that
+/// are not UTF-8 are written with their invalid bytes replaced.
 #[must_use]
-pub fn purchase_refused(product: &[u8]) -> Vec<u8> {
+pub fn purchase_refused(product: &[u8], currency: &[u8], reason: PurchaseRefusal) -> Vec<u8> {
+    let currency = if reason == PurchaseRefusal::InsufficientFunds {
+        String::from_utf8_lossy(currency)
+    } else {
+        "".into()
+    };
     purchase_update(
         &String::from_utf8_lossy(product),
-        "",
+        (&currency, 0),
         REFUSED_STATUS,
-        REFUSED_REASON,
+        reason as i64,
         "",
     )
     .expect(FORMS)
@@ -377,18 +487,18 @@ fn text(value: &str) -> Val {
     Val::Str(value.to_owned())
 }
 
-/// An `MTXPrice` of 0 in `currency`, with its flag false, as S1 writes every price.
-fn price(currency: &str) -> Result<Val, BuildError> {
+/// An `MTXPrice` of `amount` in `currency`, with its flag false, as S1 writes every price.
+pub(super) fn price(currency: &str, amount: u32) -> Result<Val, BuildError> {
     let mut price = ObjectBuilder::new("MTXPrice")?;
     price
         .set(0, text(currency))?
-        .set(1, Val::Int(0))?
+        .set(1, Val::Int(amount.into()))?
         .set(2, Val::Bool(false))?;
     Ok(price.into_val())
 }
 
 /// An `MTXMetadataBook` of `category` with these products and entitlements.
-fn book_of(
+pub(super) fn book_of(
     category: &str,
     products: Vec<Val>,
     entitlements: Vec<Val>,
@@ -400,10 +510,10 @@ fn book_of(
     Ok(book.encode())
 }
 
-/// An `MTXPurchaseUpdate` with a price of 0 in `currency`.
+/// An `MTXPurchaseUpdate` of a price of `amount` in `currency`.
 fn purchase_update(
     product: &str,
-    currency: &str,
+    (currency, amount): (&str, u32),
     status: i64,
     reason: i64,
     transaction: &str,
@@ -411,7 +521,7 @@ fn purchase_update(
     let mut update = ObjectBuilder::new("MTXPurchaseUpdate")?;
     update
         .set(0, text(product))?
-        .set(1, price(currency)?)?
+        .set(1, price(currency, amount)?)?
         .set(2, Val::Int(status))?
         .set(3, Val::Int(reason))?
         .set(5, text(transaction))?;
@@ -580,7 +690,7 @@ mod tests {
             0xbe, 0x01, 0x2e, 0x00, 0x08, 0xbe, 0x02, 0x2e, 0x00, 0x08, 0x1e,
         ]);
         assert_eq!(empty, expected);
-        // S1's other class page, of conveyances, is not built.
+        // S1's other class page, of conveyances, is the catalogue's.
         assert_eq!(
             page.book(b"PLAYERCLASS_CONVEYANCES"),
             empty_book(b"PLAYERCLASS_CONVEYANCES")
@@ -635,7 +745,7 @@ mod tests {
         assert_eq!(&transaction[14..15], "4");
         assert_ne!(transaction, transaction_id());
         // Gone through: the bytes of before.
-        let granted = purchase_granted(b"PLAYERCLASS_ICESAGE", b"ZQC", &transaction);
+        let granted = purchase_granted(b"PLAYERCLASS_ICESAGE", b"ZQC", 0, &transaction);
         assert_eq!(
             granted,
             update_before(
@@ -654,7 +764,7 @@ mod tests {
         assert_eq!(price.get(1), Some(&Value::Varint(0)));
         assert_eq!(root.str(5), Some(transaction.as_str()));
         // Refused: S1's refusal form, its varints 2 and 6, naming the product.
-        let refused = purchase_refused(b"ZQ_BUNDLE");
+        let refused = purchase_refused(b"ZQ_BUNDLE", b"ZQC", PurchaseRefusal::AlreadyOwn);
         assert_eq!(refused, update_before(b"ZQ_BUNDLE", b"", [2, 6], b""));
         let doc = parse(&refused);
         let root = doc.root().unwrap();
@@ -663,7 +773,7 @@ mod tests {
         assert_eq!(root.get(3).and_then(Value::as_zigzag), Some(3));
         assert_eq!(root.str(5), Some(""));
         // A product that is not UTF-8 is still answered.
-        let odd = purchase_refused(&[0xff, b'Z']);
+        let odd = purchase_refused(&[0xff, b'Z'], b"", PurchaseRefusal::ProductNotFound);
         assert!(parse(&odd).root().unwrap().str(0).is_some());
     }
 
@@ -689,8 +799,25 @@ mod tests {
         let page = page();
         let (mut keys, mut same_case, mut images) = (0, 0, 0);
         let (mut missing, mut no_image) = (Vec::new(), Vec::new());
-        for product in page.products() {
-            for key in [&product.name_key, &product.description_key] {
+        // And the store's products, data/store.yaml's every row with the collectables' images
+        // (shop design section 3.4).
+        let data = super::super::StoreData::builtin();
+        let store = data.products().into_iter().map(|product| {
+            let [name_key, description_key] = product.keys;
+            [name_key, description_key, product.image]
+        });
+        let tables = data.collectables.tables.values();
+        let tables = tables.map(|table| [String::new(), String::new(), table.image.clone()]);
+        let store = store.chain(tables);
+        let classes = page.products().iter().map(|product| {
+            [&product.name_key, &product.description_key, &product.image].map(String::clone)
+        });
+        let products: Vec<[String; 3]> = classes.chain(store).collect();
+        for [name_key, description_key, image] in &products {
+            for key in [name_key, description_key]
+                .into_iter()
+                .filter(|k| !k.is_empty())
+            {
                 if english.get(key).is_some() {
                     keys += 1;
                     same_case += usize::from(exact.contains(key.as_str()));
@@ -698,17 +825,17 @@ mod tests {
                     missing.push(key.clone());
                 }
             }
-            if install.entry(&product.image).is_some() {
+            if image.is_empty() || install.entry(image).is_some() {
                 images += 1;
             } else {
-                no_image.push(product.image.clone());
+                no_image.push(image.clone());
             }
         }
         eprintln!(
-            "class page: {keys} of {} name and description keys in the English table \
+            "store: {keys} of {} name and description keys in the English table \
              ({same_case} in the same case), {images} of {} images in the install",
-            2 * page.products().len(),
-            page.products().len()
+            keys + missing.len(),
+            products.len()
         );
         assert_eq!(page.products().len(), 18);
         assert!(

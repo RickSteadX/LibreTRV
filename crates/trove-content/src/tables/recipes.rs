@@ -303,6 +303,16 @@ pub(super) fn merged(data: &[u8]) -> Object<'_> {
     }
 }
 
+/// The groups of a collection table (`prefabs/collections/collection_<kind>`, the recipes' among
+/// them): each group's name and the keys of its entries, in file order (module docs).
+#[must_use]
+pub fn collection_groups(collection: &[u8]) -> Vec<(String, Vec<String>)> {
+    let doc = binfab::parse_sections(collection);
+    let groups = doc.root().into_iter().flat_map(|root| objects(root, 0));
+    let keys = |group| objects(group, 3).map(|entry| text(entry, 0)).collect();
+    groups.map(|group| (text(group, 0), keys(group))).collect()
+}
+
 /// The recipe registry (module docs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct RecipeBook {
@@ -338,16 +348,7 @@ impl RecipeBook {
     /// is left out, and so is a file no id names.
     #[must_use]
     pub fn parse(collection: &[u8], mut files: BTreeMap<String, Recipe>) -> Self {
-        let doc = binfab::parse_sections(collection);
-        let groups: Vec<(String, Vec<String>)> = doc
-            .root()
-            .into_iter()
-            .flat_map(|root| objects(root, 0))
-            .map(|group| {
-                let ids = objects(group, 3).map(|entry| text(entry, 0));
-                (text(group, 0), ids.collect())
-            })
-            .collect();
+        let groups = collection_groups(collection);
         let ids = groups.iter().flat_map(|(_, ids)| ids.iter().cloned());
         let book = Self::from_recipes(ids.filter_map(|id| {
             let mut recipe = files.remove(&id.to_ascii_lowercase())?;

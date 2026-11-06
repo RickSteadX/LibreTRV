@@ -548,9 +548,10 @@ async fn enter(
 }
 
 /// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
-/// its class, the inventory, crafting, forge and cornerstone requests, a recipe item learnt and a
-/// lockbox opened go to the world host ([`inventory_event`], [`crafting_event`], [`forge_event`],
-/// [`cornerstone_event`], [`consume_event`], [`open_event`]), the game actions to
+/// its class, the inventory, crafting, forge and cornerstone requests, a recipe item learnt, a
+/// lockbox opened and a coin's or unlocker's grant go to the world host ([`inventory_event`],
+/// [`crafting_event`], [`forge_event`], [`cornerstone_event`], [`consume_event`], [`open_event`],
+/// [`grant_event`]), the game actions to
 /// [`super::actions`], anything else is logged by name and parameter kinds and ignored.
 /// Parameter values are never logged: they can hold player names.
 async fn net_event(
@@ -586,6 +587,9 @@ async fn net_event(
     if let Some(open) = lockbox_open(&event) {
         open_event(player, entry, open).await;
         return Ok(());
+    }
+    if let Some(grant) = item_grant(&event) {
+        return grant_event(player, conn, entry, grant).await;
     }
     match event.event_name.as_str() {
         net_event::MOVEMENT_UPDATE => movement(player, conn, entry, &event, &name).await,
@@ -713,6 +717,7 @@ async fn game_action(
         Instant::now(),
     );
     context.component = event.event_constant;
+    context.catalog = Some(&player.shared.catalog);
     let Some(answer) = entry.actions.on_event(&context, &event.event_name, &params) else {
         note_event(entry, name, "game action in another layout; ignored");
         return Ok(());
@@ -1406,6 +1411,22 @@ fn lockbox_open(event: &wire::WorldNetEvent) -> Option<(i64, u32, i64)> {
     Some((item, event.event_constant?, kind.as_i64()?))
 }
 
+/// The item, its component and a coin's pick of a coin's `Grant (string product)` or an unlocker's
+/// `Grant ()` ([`net_event::GRANT`]).
+fn item_grant(event: &wire::WorldNetEvent) -> Option<(i64, u32, Option<String>)> {
+    let grant = |component| item_rpc(event, net_event::GRANT, component);
+    if let Some((item, values)) = grant(net_event::COIN_COMPONENT_ID) {
+        let [pick] = values.as_slice() else {
+            return None;
+        };
+        return Some((item, net_event::COIN_COMPONENT_ID, Some(text_param(pick)?)));
+    }
+    let (item, values) = grant(net_event::UNLOCKER_COMPONENT_ID)?;
+    values
+        .is_empty()
+        .then_some((item, net_event::UNLOCKER_COMPONENT_ID, None))
+}
+
 /// The item and the payload's values of the item RPC `rpc` on the component of index `component`,
 /// `ReceiveItemRPCFromClient (item, rpc, component, i64, payload·00)`.
 fn item_rpc(
@@ -1473,6 +1494,53 @@ async fn consume_event(player: &Player<'_>, entry: &Entry, item: i64, name: &str
     if let Err(gone) = done {
         debug!(%gone, "the world host is gone");
     }
+}
+
+/// A coin's or an unlocker's `Grant` ([`item_grant`]), given by the world host
+/// ([`host::WorldHost::grant_from_item`]) [`super::EQUIP_ANSWER_DELAY`] after it, as an answer that
+/// takes an item waits: in one frame the class events of a class it gave, `OnGrantComplete (2)`,
+/// the own update of the bag and wallet and the class's (OBSERVED, S1's class coin); else
+/// `OnGrantComplete (0)` alone, nothing changed.
+async fn grant_event(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    (item, component, pick): (i64, u32, Option<String>),
+) -> Result<(), ConnError> {
+    if !entry.joined {
+        trace!("a grant before the player entered its world; ignored");
+        return Ok(());
+    }
+    tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
+    let session = player.session;
+    let given = player.shared.store.call_world(move |store, world| {
+        world.grant_from_item(store, session, item, pick.as_deref())
+    });
+    let given = match given.await {
+        Ok(given) => given,
+        Err(gone) => {
+            debug!(%gone, "a grant not done");
+            return Ok(());
+        }
+    };
+    let own = player.entity.0;
+    let mut frame = Vec::new();
+    let switch = given.as_ref().and_then(|given| given.switch.as_ref());
+    if let Some(switch) = switch {
+        entry.class = Some(switch.wire);
+        frame.extend(protocol::class_grant_reply(own, switch.wire));
+    }
+    let done = protocol::grant_complete(own, item, component.into(), given.is_some());
+    frame.push(done);
+    match given {
+        Some(given) => {
+            info!(account = %player.account, "an item's grant given");
+            frame.extend(given.update);
+            frame.extend(given.switch.as_ref().and_then(own_class_update));
+        }
+        None => note_event(entry, net_event::GRANT, "an item's grant refused"),
+    }
+    conn.send_frame(&frame).await
 }
 
 /// An `Equip (int kind, string key)` from the collections window: the world host keeps the choice
@@ -1743,8 +1811,9 @@ fn own_class_update(switch: &ClassSwitch) -> Option<RawMessage> {
         .then(|| host::class_switch_update(switch.ids.entity, switch.own.clone()))
 }
 
-/// A store event ([`shop`]): lists and payment methods are answered at once, a purchase goes
-/// through the world host. Parameters are never logged: they name products.
+/// A store event ([`shop`]): payment methods are answered at once, a list and a purchase through
+/// the world host, by one clock ([`host::WorldHost::product_list`]). Parameters are never logged:
+/// they name products.
 async fn store_event(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -1766,7 +1835,26 @@ async fn store_event(
     if let shop::Request::Purchase { product, currency } = &request {
         return purchase(player, conn, entry, product, currency).await;
     }
-    let answer = shop::answer(&request, &player.shared.class_page, player.entity.0);
+    if let shop::Request::ProductList { category } = request {
+        let asker = (player.session, player.entity.0, player.account);
+        let list = player.shared.store.call_world(move |store, world| {
+            world.product_list(store, asker, category, std::time::Instant::now())
+        });
+        return match list.await {
+            Ok(Some(frame)) => {
+                debug!(event = %name, "store event answered");
+                conn.send_frame(&frame).await
+            }
+            Ok(None) => Ok(()),
+            Err(gone) => {
+                debug!(%gone, "a store list not answered");
+                Ok(())
+            }
+        };
+    }
+    // A list went to the world host above: no answer left reads the time.
+    let catalog = &player.shared.catalog;
+    let answer = shop::answer(&request, catalog, player.entity.0, player.account, 0);
     if answer.is_empty() {
         note_event(
             entry,
@@ -1782,7 +1870,7 @@ async fn store_event(
 /// `RequestPurchase` (module docs of [`shop`]): a class product of the class page grants and
 /// activates its class through the world host, and the buyer gets the grant's frames with the
 /// update of its own entity, its class rebuilt as after a switch ([`built_class_update`]).
-/// Anything else gets S1's refusal form ([`shop::refusal`]).
+/// Anything else is a store product ([`buy`]).
 async fn purchase(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -1791,13 +1879,8 @@ async fn purchase(
     currency: &bytes::Bytes,
 ) -> Result<(), ConnError> {
     let own = player.entity.0;
-    let Some(key) = player.shared.class_page.class_of(product) else {
-        note_event(
-            entry,
-            shop::REQUEST_PURCHASE,
-            "a purchase of something troved does not sell; refused",
-        );
-        return conn.send(&shop::refusal(own, product)).await;
+    let Some(key) = player.shared.catalog.class_of(product) else {
+        return buy(player, conn, entry, product, currency).await;
     };
     let key = key.to_owned();
     let session = player.session;
@@ -1843,6 +1926,44 @@ async fn purchase(
         conn.send_frame(&frame).await?;
     }
     Ok(())
+}
+
+/// A purchase of a store product (module docs of [`shop`]): one of the player's books priced in
+/// the currency named, given for its price by the world host ([`host::WorldHost::buy`]); the
+/// buyer gets the purchase update with the price paid and its own update in one frame, or S1's
+/// refusal form with the reason. One info line names the account and the product's tab, a
+/// catalogue constant.
+async fn buy(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    product: &bytes::Bytes,
+    currency: &bytes::Bytes,
+) -> Result<(), ConnError> {
+    let (account, session) = (player.account, player.session);
+    let (id, code) = (product.clone(), currency.clone());
+    let granted = player.shared.store.call_world(move |store, world| {
+        world.buy(store, session, (&id, &code), std::time::Instant::now())
+    });
+    let own = player.entity.0;
+    match granted.await {
+        Ok(Ok((tab, bought))) => {
+            info!(account = %account, %tab, "a store product bought");
+            for frame in shop::purchase_frames(own, product, currency, &bought) {
+                conn.send_frame(&frame).await?;
+            }
+            Ok(())
+        }
+        Ok(Err(reason)) => {
+            note_event(entry, shop::REQUEST_PURCHASE, "a store purchase refused");
+            let refusal = shop::refusal(own, product, currency, reason);
+            conn.send(&refusal).await
+        }
+        Err(gone) => {
+            debug!(%gone, "purchase not done");
+            Ok(())
+        }
+    }
 }
 
 /// Logs an ignored net event by name: at info level the first time this connection sees the

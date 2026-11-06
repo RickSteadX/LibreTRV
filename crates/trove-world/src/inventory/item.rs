@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use trove_content::tables::{Appearance, GemStatRange, GemTiers, Modifier, StatRoll};
 
+use super::DecayStatus;
 use crate::events::EntityId;
 use crate::gear::LEVEL_MAX;
 
@@ -21,6 +22,9 @@ pub struct Item {
     /// Its player's Loot Collector lock, 0x62 field 22, when it is not the item's default
     /// (`crate::deconstruct::lock_default`); `None` for that default.
     pub locked: Option<bool>,
+    /// The status of each of its prefab's decay rules, in their order (0x3B0 field 6,
+    /// [`super::Inventory::decay`]); empty for an item that does not decay.
+    pub decay: Vec<DecayStatus>,
 }
 
 impl Item {

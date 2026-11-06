@@ -6,16 +6,119 @@
 //! (`crate::world::content::ClassPage` and the store's other answers beside it). A built player's
 //! own update after a class switch or purchase is its class rebuilt by the builder
 //! (`crate::world::game`, framed by `crate::world::host::class_switch_update`); content whose
-//! players troved does not build gets none.
+//! players troved does not build gets none. The player's wallet is the same component's fields 1
+//! and 2, and what it owns of the store field 8 ([`wallet_body`]).
+
+use std::collections::BTreeSet;
 
 use trove_codec::RawMessage;
+use trove_content::trove_hash;
+use trove_entity::{Body, BuildError, Obj, UpdateBuilder, Val};
+use trove_store::Wallet;
 
+use super::entities::entity_update;
 use super::events::{class_switch_reply, net_event_message};
 use crate::world::net_event::{self, Param};
 
 /// Field 4 of the store's events: the account and store component 0xA6 (OBSERVED, every store
 /// event of S1).
 pub const STORE_COMPONENT_ID: u32 = 83;
+
+/// The account and store component (FACT, the component schema: index 83).
+pub const STORE_COMPONENT: u64 = 0xa6;
+
+/// 0xA6 holding `wallet`: field 1 its cubits, field 2 its credits, both owner only, which the
+/// store window reads for its balance and Buy buttons (FACT, `FUN_140382fe0`;
+/// docs/research/protocol-map/entities.md for the credits); and field 8 the store entitlements
+/// `held` when there are any ([`entitlements_body`]).
+///
+/// # Errors
+///
+/// [`BuildError`] when the body does not fit the client's class, a bug here.
+pub fn wallet_body(wallet: &Wallet, held: &BTreeSet<String>) -> Result<Body, BuildError> {
+    let mut body = if held.is_empty() {
+        Body::new(STORE_COMPONENT)?
+    } else {
+        entitlements_body(held)?
+    };
+    body.set(1, Val::Int(wallet.cubits))?
+        .set(2, Val::Int(wallet.credits))?;
+    Ok(body)
+}
+
+/// 0xA6 with field 8, the `CommerceEntitlementSet` the client finds an owned product's keys in,
+/// holding `held` whole: each by the hash of its id (FACT, `FUN_140533ae0`), with one instance of
+/// count 1 and no time window (OBSERVED form, shop design section 3.6).
+///
+/// # Errors
+///
+/// As [`wallet_body`].
+pub fn entitlements_body(held: &BTreeSet<String>) -> Result<Body, BuildError> {
+    let instance = Val::Map(vec![(
+        0,
+        Val::Obj(Obj::new().with(0, Val::Int(0)).with(1, Val::Int(1))),
+    )]);
+    let entry = |id: &String| {
+        let entry = Obj::new()
+            .with(0, Val::Str(id.clone()))
+            .with(3, instance.clone());
+        (
+            u64::from(trove_hash(id.as_bytes())),
+            Val::Obj(entry.with(5, Val::Bool(false))),
+        )
+    };
+    let mut body = Body::new(STORE_COMPONENT)?;
+    let set = Obj::new().with(0, Val::Map(held.iter().map(entry).collect()));
+    body.set(8, Val::Obj(set))?;
+    Ok(body)
+}
+
+/// The own entity `entity`'s update to its `wallet`, 0xA6 fields 1 and 2 (the form of S1's
+/// update after a spend and at a login whose entry lacked them, OBSERVED).
+///
+/// # Errors
+///
+/// As [`wallet_body`].
+pub fn wallet_update(entity: u64, wallet: &Wallet) -> Result<RawMessage, BuildError> {
+    let mut run = UpdateBuilder::new();
+    run.push(&wallet_body(wallet, &BTreeSet::new())?);
+    Ok(entity_update(entity, &[run.bytes()]))
+}
+
+/// The own entity `entity`'s update to whether a flash deal is `live`, 0xA6 field 14, which plays
+/// the store button's deal animation (FACT, `FUN_140351210`; shop design section 6.1).
+///
+/// # Errors
+///
+/// As [`wallet_body`].
+pub fn deal_update(entity: u64, live: bool) -> Result<RawMessage, BuildError> {
+    let mut body = Body::new(STORE_COMPONENT)?;
+    body.set(14, Val::Bool(live))?;
+    let mut run = UpdateBuilder::new();
+    run.push(&body);
+    Ok(entity_update(entity, &[run.bytes()]))
+}
+
+/// `HandleMTXScheduledEvent ()`, on which an open store asks for its page again (FACT,
+/// `LAB_1402a2e10`; shop design section 6.2).
+#[must_use]
+pub fn scheduled_event(own: u64) -> RawMessage {
+    let name = crate::world::shop::HANDLE_MTX_SCHEDULED_EVENT;
+    net_event_message(own, name, &[], STORE_COMPONENT_ID)
+}
+
+/// Field 4 of the events of the own entity's 0xDA, its account bonuses (FACT, the component schema:
+/// index 109).
+pub const BONUS_COMPONENT_ID: u32 = 109;
+
+/// `HandlePatronLevelChange (int level)` on the own entity's 0xDA (FACT, `FUN_14026e880`; that it
+/// goes on the own entity INFERRED, 0xDA being one of its components): the player's Patron level
+/// is now `level` (shop design section 4.2).
+#[must_use]
+pub fn patron_level_change(own: u64, level: i64) -> RawMessage {
+    let name = crate::world::shop::HANDLE_PATRON_LEVEL_CHANGE;
+    net_event_message(own, name, &[Param::Int(level)], BONUS_COMPONENT_ID)
+}
 
 /// The ability bar component (s1-gameplay-messages section 12.3).
 pub use trove_entity::wires::ABILITY_BAR as ABILITY_BAR_COMPONENT;
@@ -25,7 +128,8 @@ pub use trove_entity::wires::ABILITY_BAR as ABILITY_BAR_COMPONENT;
 pub const GRANT_CONTAINER_ID: u32 = 203;
 
 /// The one parameter of `OnGrantComplete`'s payload, a kind-1 value (OBSERVED: 2 for the class
-/// coin's grant; its meaning UNKNOWN, INFERRED success).
+/// coin's grant; its meaning UNKNOWN, INFERRED success). 0 shows `$UnlockFailed` (FACT,
+/// `FUN_14023ed00`, `FUN_14028df30`).
 pub const GRANT_COMPLETE_STATUS: u64 = 2;
 
 /// A store event of the server, `{0: own, 1: (string blob), 2: name, 4: 83}` (OBSERVED form of
@@ -40,6 +144,17 @@ pub fn store_event(own: u64, name: &str, blob: Vec<u8>) -> RawMessage {
 #[must_use]
 pub fn product_book_response(own: u64, book: Vec<u8>) -> RawMessage {
     store_event(own, crate::world::shop::HANDLE_PRODUCT_BOOK_RESPONSE, book)
+}
+
+/// `HandleDealsExpirations(expirations)`, which comes before the Deals tab's book in its frame
+/// (OBSERVED, 12 of 12; shop design section 6.1).
+#[must_use]
+pub fn deals_expirations(own: u64, expirations: Vec<u8>) -> RawMessage {
+    store_event(
+        own,
+        crate::world::shop::HANDLE_DEALS_EXPIRATIONS,
+        expirations,
+    )
 }
 
 /// `HandlePaymentMethods(3e 2e 00 08 1e)`, the answer to `RequestPaymentMethods` (OBSERVED: all
@@ -88,17 +203,31 @@ pub fn item_rpc_reply(
 }
 
 /// `OnGrantComplete (uint 2)` ([`item_rpc_reply`]): what the class coin's grant got (OBSERVED, S1
-/// 15:56:00). A store purchase has no item: troved names item 0 and component 0 (INFERRED,
-/// capture shot D14).
+/// 15:56:00), `(uint 0)` when not `done`. A store purchase has no item: troved names item 0 and
+/// component 0 (INFERRED, capture shot D14).
 #[must_use]
-pub fn grant_complete(own: u64, item: i64, component: i64) -> RawMessage {
+pub fn grant_complete(own: u64, item: i64, component: i64, done: bool) -> RawMessage {
     item_rpc_reply(
         own,
         GRANT_CONTAINER_ID,
         item,
         crate::world::shop::ON_GRANT_COMPLETE,
         component,
-        &[Param::Uint(GRANT_COMPLETE_STATUS)],
+        &[Param::Uint(if done { GRANT_COMPLETE_STATUS } else { 0 })],
+    )
+}
+
+/// `OnProductLoaded (product)` on the unlocker `item`'s component 310 ([`item_rpc_reply`]), the
+/// `MTXProduct` its window shows (OBSERVED, the mana unlocker's, 0.1 s after its use).
+#[must_use]
+pub fn product_loaded(own: u64, item: i64, product: Vec<u8>) -> RawMessage {
+    item_rpc_reply(
+        own,
+        GRANT_CONTAINER_ID,
+        item,
+        crate::world::shop::ON_PRODUCT_LOADED,
+        net_event::UNLOCKER_COMPONENT_ID.into(),
+        &[Param::text(product)],
     )
 }
 

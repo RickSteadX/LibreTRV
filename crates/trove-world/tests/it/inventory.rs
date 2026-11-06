@@ -625,10 +625,8 @@ fn the_installs_items_go_where_their_category_says() {
             .iter()
             .find(|item| item.category == category)
             .unwrap_or_else(|| panic!("no {category} item"));
-        let mut inventory = Inventory::new();
-        let update = inventory
-            .add(&ItemStack::new(item.path.clone(), 1), &content.items, &ids)
-            .unwrap();
+        let (mut inventory, stack) = (Inventory::new(), ItemStack::new(item.path.clone(), 1));
+        let update = inventory.add(&stack, &content.items, &ids, 0).unwrap();
         assert_eq!(
             update
                 .changes
@@ -646,6 +644,7 @@ fn the_installs_items_go_where_their_category_says() {
             &ItemStack::new("equipment/starterweapon_knight", 1),
             &content.items,
             &ids,
+            0,
         )
         .unwrap();
     assert_eq!(inventory.count_of("equipment/starterweapon_knight"), 1);

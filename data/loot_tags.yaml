@@ -18,6 +18,9 @@ chaoschestdrop:
     items: {item/lootbox/chaoschest_notrade: [1, 1]}
     found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
             text: $ChaosChestDrop}
+  # Shop Q2: and a Credit Pouch (250 credits on use, FACT), ours 5 %.
+  - chance: 5
+    items: {item/consumable/credits250_noauction: [1, 1]}
 # WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
 shadowtitan_spikewalker_rareloot: [{chance: 5, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
 shadowtitan_spikewalker_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]

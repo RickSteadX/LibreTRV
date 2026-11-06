@@ -277,6 +277,8 @@ pub(crate) struct Player {
     pub(crate) worn: Vec<crate::abilities::Worn>,
     /// The tags of its bar's items ([`crate::Registry::wear`]).
     pub(crate) bar_tags: Vec<String>,
+    /// When each boost it runs ends, by its effect's path ([`crate::boosts`]): none at its join.
+    pub(crate) boosts: BTreeMap<String, Instant>,
     /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
     pub(crate) crafting: Crafting,
     /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
@@ -1184,6 +1186,7 @@ impl Instance {
             familiar: crate::allies::Familiar::default(),
             worn: Vec::new(),
             bar_tags: Vec::new(),
+            boosts: BTreeMap::new(),
             crafting: arrival.crafting,
             liquid: Liquid::default(),
             touching: crate::traps::Touching::default(),
@@ -3264,9 +3267,9 @@ impl Instance {
 
     /// The respawn of `session`'s dead player (crate::combat): it lives again at the world's spawn,
     /// in a run's world at the start of the room it died in, with its most health, and every
-    /// player present is told; then the effects of the items it wears go on again at `now`
-    /// (`Instance::put_on_worn`), since its death ended them. Refused while it lives or before its
-    /// respawn is allowed.
+    /// player present is told; then the effects of the items it wears and its boosts go on again
+    /// at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`), since its death ended them.
+    /// Refused while it lives or before its respawn is allowed.
     pub(crate) fn respawn(
         &mut self,
         session: SessionId,
@@ -3312,6 +3315,7 @@ impl Instance {
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
         events.extend(self.put_on_worn(session, |_| true, now));
+        events.extend(self.put_on_boosts(session, now));
         Ok(events)
     }
 }

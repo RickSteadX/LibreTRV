@@ -58,10 +58,10 @@ pub use attacks::{
     PROJECTILE_COMPONENT, SHOOTER_COMPONENT,
 };
 pub use catalog::{
-    AUGMENT_COMPONENT, Appearance, Booster, COLLECTABLE_COMPONENT, CollectionBonus, Equip, Gear,
-    Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef, LOCKBOX_COMPONENT, Lockbox,
-    MOUNT_DATA_COMPONENT, Modifier, MountAccessory, RandomUnlock, StatRoll, UnlockRule,
-    WeightedStat, item_def,
+    AUGMENT_COMPONENT, Appearance, Booster, COIN_COMPONENT, COLLECTABLE_COMPONENT, CollectionBonus,
+    DECAY_COMPONENT, DecayRule, Equip, Gear, Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef,
+    LOCKBOX_COMPONENT, Lockbox, MOUNT_DATA_COMPONENT, Modifier, MountAccessory, RandomUnlock,
+    StatRoll, StoreItem, UNLOCKER_COMPONENT, UnlockRule, WeightedStat, item_def,
 };
 pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
@@ -132,7 +132,7 @@ pub use parts::{PartEntry, RigPiece};
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
 pub use recipes::{
     Collectable, Param, RECIPE_COLLECTION_PATH, RECIPE_DIR, Recipe, RecipeBook, RecipeItem,
-    Requirement,
+    Requirement, collection_groups,
 };
 pub use shots::{CreatureShots, SHOT_EVENT, SIDE_SHOT_EVENTS, ShotEvent, ShotTimes};
 pub use stations::{

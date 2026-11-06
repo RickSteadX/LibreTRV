@@ -169,6 +169,12 @@ pub struct WorldConfig {
     /// real client.
     #[serde(default)]
     pub product_books: Option<PathBuf>,
+    /// A store file of data/store.yaml's form (`crate::world::content::StoreData::with_file`),
+    /// read at start: its boxes and products replace those of their ids or are added, and its sales
+    /// and New products are added, so that a sale changes with a restart. Absent (the default), the
+    /// store sells data/store.yaml's rows.
+    #[serde(default)]
+    pub store: Option<PathBuf>,
     /// Streams the hub's map columns past the entry's as players walk, flat ground beyond them
     /// ([`crate::world::columns`]). Off by default.
     #[serde(default)]
@@ -895,6 +901,16 @@ impl Config {
             issues.push(
                 "world.product_books",
                 "must name a file written by trovecap product-books, or be left out",
+            );
+        }
+        if world
+            .store
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.store",
+                "must name a file of data/store.yaml's form, or be left out",
             );
         }
         let stem = &world.starter_class;

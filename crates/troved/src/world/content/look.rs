@@ -901,6 +901,7 @@ mod tests {
                         prefab: (*prefab).into(),
                         data: ItemData::Plain,
                         locked: None,
+                        decay: Vec::new(),
                     },
                     count: 1,
                 }),

@@ -100,6 +100,7 @@ fn put(
                 prefab: prefab.into(),
                 data: ItemData::Plain,
                 locked: None,
+                decay: Vec::new(),
             },
             count,
         }),
@@ -472,19 +473,19 @@ fn adding_puts_an_item_where_its_category_says_stacking_first() {
     let stack = put(&mut inventory, BAG, 2, POTION, 9_000, &ids);
     // 500 joins the stack with room.
     let update = inventory
-        .add(&ItemStack::new(POTION, 500), &items, &ids)
+        .add(&ItemStack::new(POTION, 500), &items, &ids, 0)
         .unwrap();
     assert_eq!(at(&inventory, BAG, 2), Some((stack, 9_500)));
     assert_eq!(named(&update, BAG), [2]);
     // 800 does not fit there whole, so it takes the first empty slot as a new entity.
     inventory
-        .add(&ItemStack::new(POTION, 800), &items, &ids)
+        .add(&ItemStack::new(POTION, 800), &items, &ids, 0)
         .unwrap();
     assert_eq!(at(&inventory, BAG, 1).map(|(_, n)| n), Some(800));
     assert_eq!(at(&inventory, BAG, 2), Some((stack, 9_500)));
     // Two stacks and a part: the part onto a stack with room, each whole stack a slot.
     let update = inventory
-        .add(&ItemStack::new(POTION, 2 * 9_999 + 100), &items, &ids)
+        .add(&ItemStack::new(POTION, 2 * 9_999 + 100), &items, &ids, 0)
         .unwrap();
     assert_eq!(at(&inventory, BAG, 1).map(|(_, n)| n), Some(900));
     assert_eq!(at(&inventory, BAG, 3).map(|(_, n)| n), Some(9_999));
@@ -496,14 +497,14 @@ fn adding_puts_an_item_where_its_category_says_stacking_first() {
     assert_eq!(named(&update, BAG), [1, 3, 4]);
     // Blocks to the build bag, materials to the currency bag.
     inventory
-        .add(&ItemStack::new(BLOCK, 7), &items, &ids)
+        .add(&ItemStack::new(BLOCK, 7), &items, &ids, 0)
         .unwrap();
     assert_eq!(
         at(&inventory, ContainerKind::Build, 0).map(|(_, n)| n),
         Some(7)
     );
     inventory
-        .add(&ItemStack::new(ORE, 7), &items, &ids)
+        .add(&ItemStack::new(ORE, 7), &items, &ids, 0)
         .unwrap();
     assert_eq!(
         at(&inventory, ContainerKind::Currency, 0).map(|(_, n)| n),
@@ -520,25 +521,25 @@ fn adding_is_all_or_nothing() {
     }
     let before = inventory.clone();
     assert_eq!(
-        inventory.add(&ItemStack::new(POTION, 2 * 9_999), &items, &ids),
+        inventory.add(&ItemStack::new(POTION, 2 * 9_999), &items, &ids, 0),
         Err(InventoryRefusal::NoRoom)
     );
     assert_eq!(
-        inventory.add(&ItemStack::new("item/zq_unknown", 1), &items, &ids),
+        inventory.add(&ItemStack::new("item/zq_unknown", 1), &items, &ids, 0),
         Err(InventoryRefusal::UnknownItem)
     );
     assert_eq!(
-        inventory.add(&ItemStack::new(ABILITY, 1), &items, &ids),
+        inventory.add(&ItemStack::new(ABILITY, 1), &items, &ids, 0),
         Err(InventoryRefusal::NoContainer),
         "an ability belongs on the bar"
     );
     assert_eq!(
-        inventory.add(&ItemStack::new(POTION, 0), &items, &ids),
+        inventory.add(&ItemStack::new(POTION, 0), &items, &ids, 0),
         Err(InventoryRefusal::BadCount)
     );
     assert_eq!(inventory, before);
     inventory
-        .add(&ItemStack::new(POTION, 9_999), &items, &ids)
+        .add(&ItemStack::new(POTION, 9_999), &items, &ids, 0)
         .unwrap();
     assert_eq!(at(&inventory, BAG, 5).map(|(_, n)| n), Some(9_999));
 }
@@ -630,6 +631,7 @@ fn a_full_deleted_list_gives_up_its_lowest_rarity_or_an_old_item() {
                     prefab: HAT.into(),
                     data: rolled(rarity),
                     locked: None,
+                    decay: Vec::new(),
                 },
                 count: 1,
             }),
@@ -809,15 +811,15 @@ fn a_change_says_which_slots_kept_their_entity() {
     assert!(update.changes[0].kept.is_empty());
     // Adding onto a stack keeps it; two adds merged: a slot the first filled is new.
     let mut first = inventory
-        .add(&ItemStack::new(POTION, 1), &items, &ids)
+        .add(&ItemStack::new(POTION, 1), &items, &ids, 0)
         .unwrap();
     assert_eq!(first.changes[0].kept, [3]);
     let second = inventory
-        .add(&ItemStack::new(BLOCK, 1), &items, &ids)
+        .add(&ItemStack::new(BLOCK, 1), &items, &ids, 0)
         .unwrap();
     assert!(second.changes[0].kept.is_empty());
     let third = inventory
-        .add(&ItemStack::new(BLOCK, 1), &items, &ids)
+        .add(&ItemStack::new(BLOCK, 1), &items, &ids, 0)
         .unwrap();
     assert_eq!(third.changes[0].kept, [0]);
     first.merge(second);
@@ -869,11 +871,11 @@ fn others_are_shown_the_public_containers_alone() {
     let (items, ids) = (catalog(), ids());
     let mut inventory = small();
     let mut update = inventory
-        .add(&ItemStack::new(POTION, 1), &items, &ids)
+        .add(&ItemStack::new(POTION, 1), &items, &ids, 0)
         .unwrap();
     update.merge(
         inventory
-            .add(&ItemStack::new(BLOCK, 1), &items, &ids)
+            .add(&ItemStack::new(BLOCK, 1), &items, &ids, 0)
             .unwrap(),
     );
     assert_eq!(named(&update, BAG), [0]);

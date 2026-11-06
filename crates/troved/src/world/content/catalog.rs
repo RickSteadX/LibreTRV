@@ -1,0 +1,1378 @@
+//! The store's catalogue (shop design section 2.1): the class page ([`ClassPage`]) and the products
+//! of data/store.yaml ([`StoreData`]), checked against the install's items at load, and the book
+//! that answers `RequestProductList` for each tab.
+//!
+//! A store product that gives only items goes in the form the client checks bag room for (FACT,
+//! `FUN_140380e40`; design section 2.4): f8 names its entitlement, its own id, which its book's f2
+//! holds with f1 true and one Item grant per prefab. Any other lists its grants in f11, where the
+//! client draws it Owned once every collectable or recipe it grants is in the player's 0x1BC
+//! (FACT, the ownership steps). Its other fields are the class products' ([`super::store`]); a
+//! row's name and description keys are `$StoreProduct_`, its id in small letters or its row's key,
+//! then `_name` or `_description` (OBSERVED). The collectables and recipes of the collection
+//! tables' Store groups are made from the install ([`StoreData::families`]). The New tab lists the
+//! products the data names beside their own tab. A purchase names a product of a book the player
+//! is served ([`Catalog::resolve`], design M1); a product of no tab is in no book, and only an
+//! admin grants it ([`Catalog::product`]). A product with a buy-once key carries it in f14, and is
+//! owned once the account holds the key (FACT, the ownership steps). A coin or an unlocker gives a
+//! class page's product or one of the data ([`Catalog::unlock`]), whose book of conveyances is
+//! built by the class rule ([`super::store::conveyance`]; design section 5.3). A product may give
+//! days of Patron ([`Catalog::patron`]), whose stats the Patron row names
+//! ([`Catalog::patron_stats`]); a row of months is drawn as a Patron tile. The Deals tab is each
+//! player's own ([`DealBook`]), and a purchase there names a deal its list holds. A product with
+//! a window (`from`, `until`) is listed only within it, a sale lowers its prices for its while
+//! ([`Sales`]), and the runtime file of `world.store` adds or replaces rows
+//! ([`StoreData::with_file`]). An admin grants a named list as a product ([`Catalog::list`]).
+//!
+//! The load check (design section 3.4) leaves out, with a warning naming it, a product of an item
+//! the install lacks or of one troved serves no use of, one of a collectable or a recipe its
+//! players cannot own, and a listed one whose name, description or image the install lacks
+//! ([`WorldContent::shown`], design S6). An item has a use when it opens as a lootbox, is a piñata,
+//! is taken by a box that opens, a recipe, an upgrade or the gem forge, is gear or a gem, or gives
+//! a class or a product of the store that passes the check and gives something ([`Uses`]). A
+//! grant's target goes on the wire as troved's players own it (design S7). A boost
+//! ([`trove_world::boosts`]) has a use, and a product of items with a boost among them lists them
+//! in f11, where the client's active-boost test reads them (FACT, design section 2.4).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+use serde::Deserialize;
+use tracing::{info, warn};
+use trove_content::tables::{Claims, Modifier, StoreItem};
+use trove_entity::{BuildError, Val};
+use trove_store::{AccountId, Actor, Currency};
+use trove_world::boosts::boost;
+use trove_world::lootbox::thrown_creature;
+use trove_world::{EntityId, SessionId, WorldContent, stats};
+
+use super::deals::{DEALS, DealBook, DealView, Deals, DealsRow, Group, open, unix_ms};
+use super::sales::{SaleRow, Sales};
+use super::store::{
+    CLASS_PAGE, GRANT_PLAYER_CLASS, PurchaseRefusal, book_of, class_of_grant, conveyance,
+    entitlement, grant, listed, price,
+};
+use super::{ClassPage, PlayerBuilder};
+use crate::world::classes::enum_name;
+
+/// The credits' currency code (FACT, `$Currency_TWC_Description`).
+pub const CREDITS: &str = "TWC";
+/// The cubits' currency code (FACT, `$Currency_TWP_Description`).
+pub const CUBITS: &str = "TWP";
+/// `KGrantType` Recipe (FACT, the enum table at `0x141352330`).
+pub const GRANT_RECIPE: i64 = 1;
+/// `KGrantType` Item (FACT, as [`GRANT_RECIPE`]).
+pub const GRANT_ITEM: i64 = 5;
+/// `KGrantType` InventoryExpansion (FACT, as [`GRANT_RECIPE`]).
+const GRANT_EXPANSION: i64 = 22;
+/// A product id's ending that names the product before it (FACT, the exe strips it).
+const DEAL_CONVEYANCE: &str = "_DEAL_CONVEYANCE";
+/// A product id's ending that buys the product before it for trade (FACT string; OBSERVED, both
+/// cubit purchases of the goldens).
+const TRADABLE: &str = "_TRADABLE";
+/// The tab of the products [`StoreData::new`] names (FACT, the tab list `FUN_14037f880`).
+const NEW: &str = "RECENTLY_ADDED";
+/// A product id's ending that names the product a coin or an unlocker gives (FACT, the exe strips
+/// it).
+const CONVEYANCE: &str = "_CONVEYANCE";
+/// What a category's grant-only book is named by: the category, then this (FACT, the client asks
+/// for it in a coin's claim mode; OBSERVED `PLAYERCLASS_CONVEYANCES`, `UNLOCKS_CONVEYANCES`).
+const CONVEYANCES: &str = "_CONVEYANCES";
+
+/// The collectables a grant names: the collection table, the `KGrantType`, and the
+/// `KCollectionType` the client's handler finds by the grant type's name (FACT: the two enums,
+/// `FUN_140652c00`).
+const COLLECTABLES: [(&str, i64, i64); 9] = [
+    ("recipe", GRANT_RECIPE, 1),
+    ("pet", 2, 3),
+    ("mount", 3, 2),
+    ("skin", 8, 4),
+    ("cart", 10, 5),
+    ("wings", 12, 7),
+    ("boat", 14, 9),
+    ("sail", 15, 10),
+    ("fishingpole", 16, 11),
+];
+
+const STORE_YAML: &str = include_str!("../../../../../data/store.yaml");
+
+/// data/store.yaml: the store's rows (the file's comments say what each makes).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreData {
+    /// The boxes, three products each.
+    pub(crate) boxes: Vec<BoxRow>,
+    /// The products, one each.
+    pub(crate) products: Vec<ProductRow>,
+    /// The collectables and recipes of a group of each collection table.
+    pub(crate) collectables: CollectablesRow,
+    /// The products the New tab lists beside their own tab.
+    pub(crate) new: Vec<String>,
+    /// The claims play pays.
+    #[serde(default)]
+    pub(crate) earn: EarnRow,
+    /// Patron.
+    #[serde(default)]
+    pub(crate) patron: PatronRow,
+    /// The deals' turns.
+    #[serde(default)]
+    pub(crate) deals: DealsRow,
+    /// The sales.
+    #[serde(default)]
+    pub(crate) sales: Vec<SaleRow>,
+    /// The named lists an admin grants.
+    #[serde(default)]
+    pub(crate) entitlements: Vec<ListRow>,
+}
+
+/// A runtime store file (`world.store`, design section 6.2): rows of data/store.yaml's form.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct StoreFile {
+    boxes: Vec<BoxRow>,
+    products: Vec<ProductRow>,
+    new: Vec<String>,
+    sales: Vec<SaleRow>,
+    entitlements: Vec<ListRow>,
+}
+
+/// The patron row of data/store.yaml (design section 4.2).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatronRow {
+    /// The account's entitlement a product's Patron days lengthen; no Patron when empty.
+    pub entitlement: String,
+    /// The level the own entity shows while it lasts.
+    pub level: i64,
+    /// What it adds and multiplies, by the stats' exe names ([`trove_world::stats::NAMES`]).
+    #[serde(default)]
+    pub stats: BTreeMap<String, BTreeMap<String, f32>>,
+    /// Its source.
+    #[expect(dead_code, reason = "the row's source is for the file's readers")]
+    pub src: String,
+}
+
+/// The earn row of data/store.yaml (design section 7).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EarnRow {
+    /// What a mastery reward's id follows in its claim's key; none paid when empty.
+    pub mastery: String,
+    /// The claim of a player's first dungeon chest of a day; none when empty.
+    pub daily: String,
+    /// A Patron's daily claim, when not `daily`.
+    #[serde(default)]
+    pub daily_patron: String,
+    /// Its source.
+    #[expect(dead_code, reason = "the row's source is for the file's readers")]
+    pub src: String,
+}
+
+/// A box row of data/store.yaml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoxRow {
+    /// The tab that lists it.
+    pub tab: String,
+    /// The products' id, before `single`, `_11` or `_33`.
+    pub id: String,
+    /// What the one box's id ends with.
+    #[serde(default)]
+    pub single: String,
+    /// The box.
+    pub item: String,
+    /// What the 33 come with.
+    pub bonus: String,
+    /// The one box's price in credits.
+    pub credits: u32,
+    /// The one box's price in cubits.
+    pub cubits: Option<u32>,
+    /// The three products' images.
+    pub images: [String; 3],
+    /// Its source.
+    #[expect(dead_code, reason = "the row's source is for the file's readers")]
+    pub src: String,
+}
+
+/// A product row of data/store.yaml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductRow {
+    /// The tab that lists it; none for a product only an admin grants.
+    pub tab: Option<String>,
+    /// Its home category, f20, when not its tab.
+    pub home: Option<String>,
+    /// Its id; an item stack's by the family rule when left out.
+    pub id: Option<String>,
+    /// Its keys' stem, when not its id in small letters.
+    pub key: Option<String>,
+    /// What it gives: each prefab and its count.
+    #[serde(default)]
+    pub items: BTreeMap<String, u32>,
+    /// What else it gives: each `KGrantType` and its target.
+    #[serde(default)]
+    pub grants: BTreeMap<i64, String>,
+    /// Its name key, when not by the rule.
+    pub name: Option<String>,
+    /// Its description key, when not by the rule; empty for none.
+    pub description: Option<String>,
+    /// Its price in credits.
+    pub credits: Option<u32>,
+    /// Its price in cubits.
+    pub cubits: Option<u32>,
+    /// The credits it gives, which no grant type names (FACT).
+    #[serde(default)]
+    pub gives_credits: u32,
+    /// The days of Patron it gives, which no grant type names (FACT).
+    #[serde(default)]
+    pub patron_days: u32,
+    /// Its Patron tile's months, f23.
+    pub months: Option<u32>,
+    /// Its buy-once key, f14.
+    pub once: Option<String>,
+    /// Its image; none when empty.
+    #[serde(default)]
+    pub image: String,
+    /// On the Deals tab, its group.
+    pub deal: Option<Group>,
+    /// When it is first listed, RFC 3339.
+    pub from: Option<String>,
+    /// When it is listed no more, RFC 3339.
+    pub until: Option<String>,
+    /// Its sticker's "[Nx] Value!", f24.
+    pub value: Option<u32>,
+    /// Its source.
+    #[expect(dead_code, reason = "the row's source is for the file's readers")]
+    pub src: String,
+}
+
+/// A named list of data/store.yaml (design section 5.2): what an admin's grant of its entitlement
+/// gives, as a product row gives it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListRow {
+    /// Its entitlement's id.
+    pub id: String,
+    /// What it gives: each prefab and its count.
+    #[serde(default)]
+    pub items: BTreeMap<String, u32>,
+    /// What else it gives: each `KGrantType` and its target.
+    #[serde(default)]
+    pub grants: BTreeMap<i64, String>,
+    /// The credits it gives.
+    #[serde(default)]
+    pub gives_credits: u32,
+    /// The days of Patron it gives.
+    #[serde(default)]
+    pub patron_days: u32,
+    /// Its source.
+    #[expect(dead_code, reason = "the row's source is for the file's readers")]
+    pub src: String,
+}
+
+/// The collectables row of data/store.yaml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectablesRow {
+    /// The tab that lists them.
+    pub tab: String,
+    /// The tables by kind (`mount`).
+    pub tables: BTreeMap<String, TableRow>,
+    /// The collectables, by key, of another price.
+    pub observed: BTreeMap<String, u32>,
+}
+
+/// A collection table's group sold, its price and image.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableRow {
+    /// The group whose members are sold.
+    pub group: String,
+    /// Their price in credits.
+    pub credits: u32,
+    /// Their image.
+    pub image: String,
+    /// Its source.
+    #[expect(dead_code, reason = "the row's source is for the file's readers")]
+    pub src: String,
+}
+
+impl StoreData {
+    /// The data file built into the binary.
+    ///
+    /// # Panics
+    ///
+    /// Never: the catalogue's tests read it.
+    pub fn builtin() -> &'static Self {
+        static BUILTIN: LazyLock<StoreData> =
+            LazyLock::new(|| StoreData::parse(STORE_YAML).expect("built-in store data"));
+        &BUILTIN
+    }
+
+    /// Store data of the file's form from `text`.
+    ///
+    /// # Errors
+    ///
+    /// The YAML's error, for text of another form.
+    pub fn parse(text: &str) -> Result<Self, serde_norway::Error> {
+        serde_norway::from_str(text)
+    }
+
+    /// These rows and those of the runtime file `text` (`world.store`) after them: its boxes,
+    /// products, New products, sales and named lists, one of an id these hold in its place.
+    ///
+    /// # Errors
+    ///
+    /// The YAML's error, for text of another form.
+    pub fn with_file(&self, text: &str) -> Result<Self, serde_norway::Error> {
+        let file: StoreFile = serde_norway::from_str(text)?;
+        let mut data = self.clone();
+        data.boxes.extend(file.boxes);
+        data.products.extend(file.products);
+        data.new.extend(file.new);
+        data.sales.extend(file.sales);
+        data.entitlements.extend(file.entitlements);
+        Ok(data)
+    }
+
+    /// Every product the rows make, in file order, boxes first, a later product of an id in the
+    /// place of the earlier. A row with neither an id nor one item under `item/` to name a stack
+    /// by, with neither a tab nor a home, or with a time that does not read, is left out with a
+    /// warning.
+    #[must_use]
+    pub(crate) fn products(&self) -> Vec<Product> {
+        let mut products = Vec::new();
+        for row in &self.boxes {
+            let sizes = [(&row.single[..], 1, 1), ("_11", 11, 10), ("_33", 33, 30)];
+            for ((suffix, count, times), image) in sizes.into_iter().zip(&row.images) {
+                let mut grants = vec![(GRANT_ITEM, row.item.clone(), count)];
+                grants.extend((count == 33).then(|| (GRANT_ITEM, row.bonus.clone(), 1)));
+                let id = format!("{}{suffix}", row.id);
+                products.push(Product {
+                    keys: store_keys(&id.to_ascii_lowercase()),
+                    id,
+                    tab: Some(row.tab.clone()),
+                    home: row.tab.clone(),
+                    grants,
+                    prices: [Some(row.credits * times), row.cubits.filter(|_| count == 1)],
+                    image: image.clone(),
+                    ..Product::default()
+                });
+            }
+        }
+        for row in &self.products {
+            let items = row.items.iter();
+            let items = items.map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
+            let others = row.grants.iter();
+            let others = others.map(|(kind, target)| (*kind, target.clone(), 1));
+            let grants: Vec<_> = items.chain(others).collect();
+            let home = row.home.clone().or_else(|| row.tab.clone());
+            let id = row.id.clone().or_else(|| stack_id(&grants));
+            let (Some(id), Some(home)) = (id, home) else {
+                warn!(items = ?row.items, "a store row with no id or no home, left out");
+                continue;
+            };
+            let window = [&row.from, &row.until].map(|at| at.as_deref().map(unix_ms));
+            if window.iter().any(|at| matches!(at, Some(None))) {
+                warn!(product = %id, "a store row of a time that does not read, left out");
+                continue;
+            }
+            let stem = row.key.clone().unwrap_or_else(|| id.to_ascii_lowercase());
+            let [name, description] = store_keys(&stem);
+            products.push(Product {
+                keys: [
+                    row.name.clone().unwrap_or(name),
+                    row.description.clone().unwrap_or(description),
+                ],
+                id,
+                tab: row.tab.clone(),
+                home,
+                grants,
+                prices: [row.credits, row.cubits],
+                image: row.image.clone(),
+                gives_credits: row.gives_credits,
+                patron_days: row.patron_days,
+                months: row.months,
+                once: row.once.clone(),
+                deal: row.deal,
+                window: window.map(Option::flatten),
+                value: row.value,
+                ..Product::default()
+            });
+        }
+        let (mut kept, mut places) = (Vec::<Product>::new(), BTreeMap::new());
+        for product in products {
+            match places.get(&product.id) {
+                Some(&place) => kept[place] = product,
+                None => {
+                    places.insert(product.id.clone(), kept.len());
+                    kept.push(product);
+                }
+            }
+        }
+        kept
+    }
+
+    /// The named lists, each a product of no tab, a later list of an id in the place of the
+    /// earlier.
+    #[must_use]
+    pub(crate) fn lists(&self) -> BTreeMap<String, Product> {
+        let lists = self.entitlements.iter().map(|row| {
+            let items = row.items.iter();
+            let items = items.map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
+            let others = row.grants.iter();
+            let others = others.map(|(kind, target)| (*kind, target.clone(), 1));
+            Product {
+                id: row.id.clone(),
+                grants: items.chain(others).collect(),
+                gives_credits: row.gives_credits,
+                patron_days: row.patron_days,
+                ..Product::default()
+            }
+        });
+        lists.map(|list| (list.id.clone(), list)).collect()
+    }
+
+    /// The products the collectables row makes from `content`'s collection tables, recipes and
+    /// items (the file's comments say how), each priced in credits alone. A member with no item
+    /// to name it by is left out with a warning, and so is a price of `observed` that names no
+    /// member.
+    #[must_use]
+    pub(crate) fn families(&self, content: &WorldContent) -> Vec<Product> {
+        let mut products = Vec::new();
+        let row = &self.collectables;
+        let mut unpriced: BTreeSet<&String> = row.observed.keys().collect();
+        for (name, grant, _) in COLLECTABLES {
+            let (Some(table), Some(groups)) = (row.tables.get(name), content.collections.get(name))
+            else {
+                continue;
+            };
+            let groups = groups.iter().filter(|(group, _)| *group == table.group);
+            for key in groups.flat_map(|(_, keys)| keys) {
+                // A recipe is named by the item it makes (OBSERVED, the framework products).
+                let named = if grant == GRANT_RECIPE {
+                    let made = content.recipes.get(key).and_then(|r| r.results.first());
+                    made.map_or("", |result| &result.prefab)
+                } else {
+                    key
+                };
+                let Some(item) = content.items.get(named) else {
+                    warn!(%key, "a store collectable of no item, left out");
+                    continue;
+                };
+                unpriced.remove(key);
+                let id = key.strip_prefix("collections/").unwrap_or(key);
+                products.push(Product {
+                    id: format!("STORE_{}", id.replace('/', "_").to_ascii_uppercase()),
+                    keys: [item.name_key.clone(), item.description_key.clone()],
+                    tab: Some(row.tab.clone()),
+                    home: row.tab.clone(),
+                    grants: vec![(grant, key.clone(), 1)],
+                    prices: [Some(*row.observed.get(key).unwrap_or(&table.credits)), None],
+                    image: table.image.clone(),
+                    ..Product::default()
+                });
+            }
+        }
+        for key in unpriced {
+            warn!(%key, "a store price of no collectable sold, left out");
+        }
+        products
+    }
+}
+
+/// The stat and the operation of a Patron row's `op` (`add` or `multiply`) of `stat`, by its exe
+/// name; `None` for either unknown.
+fn patron_stat(op: &str, stat: &str) -> Option<(i64, i64)> {
+    let op = match op {
+        "add" => stats::op::ADD,
+        "multiply" => stats::op::MULTIPLY,
+        _ => return None,
+    };
+    let stat = stats::NAMES.iter().position(|name| *name == stat)?;
+    Some((i64::try_from(stat).ok()?, op))
+}
+
+/// The name and description keys of the key stem `stem` (module docs).
+fn store_keys(stem: &str) -> [String; 2] {
+    ["name", "description"].map(|what| format!("$StoreProduct_{stem}_{what}"))
+}
+
+/// The id of a stack of one item under `item/`: `ITEM_`, its path after `item/` in capitals with
+/// `/` as `_`, then `_` and the count (OBSERVED, every store stack of that form).
+fn stack_id(grants: &[(i64, String, u32)]) -> Option<String> {
+    let [(GRANT_ITEM, item, count)] = grants else {
+        return None;
+    };
+    let path = item.strip_prefix("item/")?.replace('/', "_");
+    Some(format!("ITEM_{}_{count}", path.to_ascii_uppercase()))
+}
+
+/// One product of the store's rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Product {
+    /// Its id: `ITEM_LOOTBOX_GEMS_BOOSTER_11`.
+    pub id: String,
+    /// Its name and description keys: `$StoreProduct_item_lootbox_gems_booster_11_name`, ...
+    pub keys: [String; 2],
+    /// The tab that lists it; none for one only an admin grants.
+    pub tab: Option<String>,
+    /// Its home category, f20.
+    pub home: String,
+    /// What it gives: each `KGrantType`, target and count.
+    pub grants: Vec<(i64, String, u32)>,
+    /// Its prices in credits and in cubits.
+    pub prices: [Option<u32>; 2],
+    /// Its image; none when empty.
+    pub image: String,
+    /// The credits it gives, beside what it grants.
+    pub gives_credits: u32,
+    /// The cubits it gives.
+    pub gives_cubits: u32,
+    /// The days of Patron it gives.
+    pub patron_days: u32,
+    /// Its Patron tile's months.
+    pub months: Option<u32>,
+    /// Its buy-once key.
+    pub once: Option<String>,
+    /// On the Deals tab, its group.
+    pub deal: Option<Group>,
+    /// When it is listed from and until, Unix milliseconds.
+    pub window: [Option<i64>; 2],
+    /// Its sticker's "[Nx] Value!".
+    pub value: Option<u32>,
+}
+
+/// What [`Catalog::claimed`] gives of a claim's items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claiming {
+    /// Its items too: the daily claim's (design section 7.2).
+    Items,
+    /// None of them: a mastery reward's, of which troved pays the cubits and credits alone
+    /// (design section 7.1).
+    NoItems,
+}
+
+/// What a product is given for (shop design section 2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cost {
+    /// A purchase by the player of the session, its price in the currency it named.
+    Paid(SessionId, Currency, u32),
+    /// An admin's grant (`store.grant`), audited as the admin's.
+    Admin(Actor),
+    /// The use of the item of the player of the session, which goes with it.
+    Item(SessionId, EntityId),
+    /// A claim of play, marked paid by the profile `extra` key and value.
+    Claim(&'static str, i64),
+}
+
+impl Product {
+    /// Its price in the currency `code` names, credits or cubits; `None` without one in it.
+    #[must_use]
+    pub fn cost(&self, code: &[u8]) -> Option<(Currency, u32)> {
+        let currency = std::str::from_utf8(code).ok()?.parse().ok()?;
+        let amount = match currency {
+            Currency::Credits => self.prices[0],
+            Currency::Cubits => self.prices[1],
+        };
+        Some((currency, amount?))
+    }
+
+    /// Whether it gives anything a player may lack: an item, a recipe, a class, credits, cubits or
+    /// Patron days; not the collectables every player owns, nor a bag's expansion.
+    fn gives(&self) -> bool {
+        let kinds = [GRANT_ITEM, GRANT_RECIPE, GRANT_PLAYER_CLASS];
+        let granted = self.grants.iter().any(|(kind, ..)| kinds.contains(kind));
+        granted || self.gives_credits > 0 || self.gives_cubits > 0 || self.patron_days > 0
+    }
+
+    /// Its grants, `MTXGrant`s.
+    fn grants(&self) -> Result<Vec<Val>, BuildError> {
+        let grants = self.grants.iter().map(|(kind, target, count)| {
+            #[allow(clippy::cast_precision_loss)] // a stack's count
+            grant(*kind, target, *count as f32)
+        });
+        grants.collect()
+    }
+
+    /// The product as an unlocker of `category` shows it, `OnProductLoaded`'s `MTXProduct` of the
+    /// category's grant-only book (OBSERVED form, the mana unlocker's).
+    fn hidden(&self, category: &str) -> Result<Vec<u8>, BuildError> {
+        let [name, description] = &self.keys;
+        let keys = [self.id.as_str(), name, description];
+        let book = format!("{category}{CONVEYANCES}");
+        Ok(conveyance(keys, &book, None, self.grants()?)?.encode())
+    }
+
+    /// The product, an `MTXProduct`, and for one of items only its entitlement, an
+    /// `MTXEntitlement` (module docs); with months, a Patron tile's (OBSERVED, every Patron
+    /// product: f12 and f17 true, f23 its months; its f19 `PATRON` never travels by the schema
+    /// and has no reader, FACT); with a value, its sticker's in f24 (FACT). A `boost` among its
+    /// items puts them in f11.
+    fn objects(&self, boost: bool) -> Result<(Val, Option<Val>), BuildError> {
+        let [name, description] = &self.keys;
+        let prices = [CREDITS, CUBITS].into_iter().zip(self.prices);
+        let prices = prices.filter_map(|(currency, amount)| Some(price(currency, amount?)));
+        let prices = prices.collect::<Result<Vec<_>, _>>()?;
+        let keys = [self.id.as_str(), name, description];
+        let grants = self.grants()?;
+        let (home, once) = (&self.home, self.once.as_deref());
+        let items = self.grants.iter().all(|(kind, ..)| *kind == GRANT_ITEM);
+        let (mut product, granted) = if items && !boost && !grants.is_empty() {
+            let product = listed(keys, &self.image, prices, home, None, once)?;
+            (product, Some(entitlement(&self.id, true, grants)?))
+        } else {
+            let product = listed(keys, &self.image, prices, home, Some(grants), once)?;
+            (product, None)
+        };
+        if let Some(months) = self.months {
+            product
+                .set(12, Val::Bool(true))?
+                .set(17, Val::Bool(true))?
+                .set(23, Val::Int(months.into()))?;
+        }
+        if let Some(value) = self.value {
+            product.set(24, Val::Int(value.into()))?;
+        }
+        Ok((product.into_val(), granted))
+    }
+}
+
+/// The items troved serves a use of, and the collectables and recipes its players own (module
+/// docs).
+struct Uses<'a> {
+    content: &'a WorldContent,
+    players: &'a PlayerBuilder,
+    /// The prefabs, in small letters, that the boxes that open, the recipes, the upgrades and the
+    /// gem forge take.
+    taken: BTreeSet<String>,
+    /// The ids of the products an unlocker may give: those that pass the check with no unlocker's
+    /// use and give something.
+    unlockable: BTreeSet<String>,
+}
+
+impl<'a> Uses<'a> {
+    /// The uses of `content`, an unlocker's among them for `offered`, the products to check.
+    fn of(content: &'a WorldContent, players: &'a PlayerBuilder, offered: &[Product]) -> Self {
+        let (book, items) = (&content.lootboxes, &content.items.items);
+        let boxes = items.iter().filter_map(|item| item.lockbox.as_ref());
+        let served = boxes.flat_map(|l| l.rules.iter().filter(move |r| book.serves(l, r)));
+        let keys = served.flat_map(|rule| &rule.costs).map(|cost| &cost.prefab);
+        let recipes = content.recipes.iter().flat_map(|recipe| &recipe.inputs);
+        let upgrades = content.upgrades.costs.values().flat_map(BTreeMap::values);
+        let insurance = &content.gem_insurance.entries;
+        let boosters = insurance.iter().map(|(booster, _)| booster);
+        let taken = keys
+            .chain(recipes.map(|input| &input.prefab))
+            .chain(upgrades.flatten().map(|cost| &cost.prefab))
+            .chain(boosters)
+            .map(|prefab| prefab.to_ascii_lowercase())
+            .collect();
+        let mut uses = Self {
+            content,
+            players,
+            taken,
+            unlockable: BTreeSet::new(),
+        };
+        let unlockable = offered.iter().filter(|p| p.gives() && uses.passes(p));
+        uses.unlockable = unlockable.map(|product| product.id.clone()).collect();
+        uses
+    }
+
+    /// `product`, its grants' targets as troved serves them, if it passes the check
+    /// ([`Uses::served`], [`Uses::unshown`]); else `None`, with a warning naming it.
+    fn checked(&self, mut product: Product) -> Option<Product> {
+        for (kind, target, _) in &mut product.grants {
+            match self.served(*kind, target) {
+                Ok(owned) => *target = owned,
+                Err(why) => {
+                    warn!(product = %product.id, %target, "a store product of {why}, left out");
+                    return None;
+                }
+            }
+        }
+        if let Some(why) = self.unshown(&product) {
+            warn!(product = %product.id, "a store product of {why}, left out");
+            return None;
+        }
+        Some(product)
+    }
+
+    /// Whether `product` passes the check ([`Uses::served`], [`Uses::unshown`]), with no warning.
+    fn passes(&self, product: &Product) -> bool {
+        let mut grants = product.grants.iter();
+        grants.all(|(kind, target, _)| self.served(*kind, target).is_ok())
+            && self.unshown(product).is_none()
+    }
+
+    /// The target of the grant of `KGrantType` `kind` naming `target` as troved serves it: an
+    /// item's path, a collectable's or a recipe's key as its players own it, an exe class's enum
+    /// name, nothing for an inventory expansion (the bag is at the client's cap); or why troved
+    /// cannot sell it.
+    fn served(&self, kind: i64, target: &str) -> Result<String, &'static str> {
+        let recipes = &self.content.recipes;
+        let owned = match kind {
+            GRANT_ITEM => return self.refusal(target).map_or(Ok(target.to_owned()), Err),
+            GRANT_RECIPE => recipes.get(target).map(|recipe| recipe.id.as_str()),
+            GRANT_PLAYER_CLASS => enum_name(target),
+            GRANT_EXPANSION => Some(""),
+            _ => COLLECTABLES
+                .iter()
+                .find(|(_, grant, _)| *grant == kind)
+                .and_then(|(_, _, kind)| self.players.collectable_key(*kind, target)),
+        };
+        owned
+            .map(str::to_owned)
+            .ok_or("a grant its players cannot own")
+    }
+
+    /// Why the client cannot show the listed `product`: a name or description key the language
+    /// table lacks, or an image the install lacks; `None` when it can, for a product of no tab,
+    /// and for content that read neither.
+    fn unshown(&self, product: &Product) -> Option<&'static str> {
+        let shown = &self.content.shown;
+        if shown.is_empty() || product.tab.is_none() {
+            return None;
+        }
+        let unnamed = |key: &String| !key.is_empty() && !shown.text(key);
+        if product.keys.iter().any(unnamed) {
+            return Some("a name or description the install lacks");
+        }
+        let image = &product.image;
+        (!image.is_empty() && !shown.image(image)).then_some("an image the install lacks")
+    }
+
+    /// Why troved cannot sell the item at `path`; `None` when it can.
+    fn refusal(&self, path: &str) -> Option<&'static str> {
+        let (content, book) = (self.content, &self.content.lootboxes);
+        let Some(def) = content.items.get(path) else {
+            return Some("an item the install lacks");
+        };
+        let opens = def.lockbox.as_ref().is_some_and(|l| book.opens(l));
+        let creature = thrown_creature(&content.abilities, &content.prefabs, path);
+        let pinata = creature.is_some_and(|c| book.pinata_tag(&c.tags).is_some());
+        let taken = self.taken.contains(&path.to_ascii_lowercase());
+        let unlocks = match &def.store_item {
+            Some(StoreItem::Coin(page)) => page == CLASS_PAGE,
+            Some(StoreItem::Unlocker { product, .. }) => {
+                let bare = product.strip_suffix(CONVEYANCE);
+                let mut ids = std::iter::once(product.as_str()).chain(bare);
+                bare.and_then(class_of_grant).is_some()
+                    || ids.any(|id| self.unlockable.contains(id))
+            }
+            None => false,
+        };
+        let boost = boost(&content.prefabs, def).is_some();
+        let used = opens || pinata || taken || unlocks || boost;
+        let used = used || def.gear.is_some() || def.gem.is_some();
+        (!used).then_some("an item troved serves no use of")
+    }
+
+    /// Whether `product` gives a boost ([`trove_world::boosts`]).
+    fn boosts(&self, product: &Product) -> bool {
+        let items = product
+            .grants
+            .iter()
+            .filter(|(kind, ..)| *kind == GRANT_ITEM);
+        let mut defs = items.filter_map(|(_, target, _)| self.content.items.get(target));
+        defs.any(|def| boost(&self.content.prefabs, def).is_some())
+    }
+}
+
+/// A product of a tab's book, built: its offer and its entitlement, its own tab and when it is
+/// listed.
+#[derive(Clone)]
+struct Listing {
+    id: String,
+    tab: String,
+    window: [Option<i64>; 2],
+    offer: Val,
+    granted: Option<Val>,
+}
+
+/// The books built, each tab's with how many times the books had changed then
+/// ([`Catalog::changes`]); a clone starts with none.
+#[derive(Default)]
+struct Built(Mutex<BTreeMap<String, (usize, Vec<u8>)>>);
+
+impl Clone for Built {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The store's catalogue (module docs): built once, its books' products by tab.
+#[derive(Clone)]
+pub struct Catalog {
+    classes: ClassPage,
+    tabs: BTreeMap<String, Vec<Listing>>,
+    built: Built,
+    deals: DealBook,
+    products: BTreeMap<String, Product>,
+    lists: BTreeMap<String, Product>,
+    sales: Sales,
+    /// When a sale or a listed product's window begins or ends, Unix milliseconds, in order.
+    edges: Vec<i64>,
+    earn: EarnRow,
+    patron: PatronRow,
+}
+
+impl Catalog {
+    /// The catalogue of the class page `classes` and the products of `data` that pass the load
+    /// check against `content` and the collectables and recipes of `players` (module docs).
+    /// Content with no items, the placeholder's, sells the class page alone.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`] when the component schema refuses a product's field, which a unit test
+    /// rules out for the committed schema.
+    pub fn load(
+        classes: ClassPage,
+        data: &StoreData,
+        content: &WorldContent,
+        players: &PlayerBuilder,
+    ) -> Result<Self, BuildError> {
+        if content.items.is_empty() {
+            info!("the content has no items: the store sells the class page alone");
+            return Ok(Self {
+                classes,
+                tabs: BTreeMap::new(),
+                built: Built::default(),
+                deals: DealBook::default(),
+                products: BTreeMap::new(),
+                lists: BTreeMap::new(),
+                sales: Sales::default(),
+                edges: Vec::new(),
+                earn: data.earn.clone(),
+                patron: data.patron.clone(),
+            });
+        }
+        let ops = data.patron.stats.iter();
+        let named = ops.flat_map(|(op, stats)| stats.keys().map(move |stat| (op, stat)));
+        for (op, stat) in named.filter(|(op, stat)| patron_stat(op, stat).is_none()) {
+            warn!(%op, %stat, "a Patron stat troved does not know, left out");
+        }
+        let offered = data.products().into_iter().chain(data.families(content));
+        let offered: Vec<Product> = offered.collect();
+        let uses = Uses::of(content, players, &offered);
+        let (mut tabs, mut products) = (BTreeMap::<_, Vec<Listing>>::new(), BTreeMap::new());
+        let mut deals = Vec::new();
+        let offered = offered
+            .into_iter()
+            .filter_map(|product| uses.checked(product));
+        for product in offered {
+            if let Some(tab) = &product.tab {
+                let (offer, granted) = product.objects(uses.boosts(&product))?;
+                let new = data.new.contains(&product.id).then(|| NEW.to_owned());
+                for listed in std::iter::once(tab.clone()).chain(new) {
+                    if listed == DEALS {
+                        deals.push((product.id.clone(), offer.clone(), granted.clone()));
+                        continue;
+                    }
+                    tabs.entry(listed).or_default().push(Listing {
+                        id: product.id.clone(),
+                        tab: tab.clone(),
+                        window: product.window,
+                        offer: offer.clone(),
+                        granted: granted.clone(),
+                    });
+                }
+            }
+            products.insert(product.id.clone(), product);
+        }
+        let deals = deals
+            .into_iter()
+            .map(|(id, offer, granted)| (&products[&id], offer, granted));
+        let sales = Sales::of(&data.sales);
+        let deals = DealBook::new(&data.deals, deals.collect(), sales.clone());
+        for id in data.new.iter().filter(|id| !products.contains_key(*id)) {
+            warn!(product = %id, "a New tab product the store does not sell, left out");
+        }
+        let page = format!("{}{CONVEYANCES}", classes.category());
+        let conveyances = classes.products().iter().map(|class| {
+            let id = format!("{}{CONVEYANCE}", class.id);
+            let offer = conveyance([&id, "", ""], &page, Some(&class.id), Vec::new())?.into_val();
+            let (tab, window, granted) = (page.clone(), [None; 2], None);
+            Ok(Listing {
+                id,
+                tab,
+                window,
+                offer,
+                granted,
+            })
+        });
+        let conveyances = conveyances.collect::<Result<_, BuildError>>()?;
+        tabs.insert(page, conveyances);
+        let mut counts = vec![format!("{DEALS} {}", deals.len())];
+        for (tab, listed) in &tabs {
+            counts.push(format!("{tab} {}", listed.len()));
+        }
+        info!(tabs = %counts.join(", "), "the store's books beside the class page");
+        let tabbed = products.values().filter(|product| product.tab.is_some());
+        let windows = tabbed.flat_map(|p| p.window.into_iter().flatten());
+        let mut edges: Vec<i64> = sales.edges().chain(windows).collect();
+        edges.sort_unstable();
+        let lists = data.lists().into_iter();
+        let lists = lists.filter_map(|(id, list)| Some((id, uses.checked(list)?)));
+        Ok(Self {
+            classes,
+            tabs,
+            built: Built::default(),
+            deals,
+            products,
+            lists: lists.collect(),
+            sales,
+            edges,
+            earn: data.earn.clone(),
+            patron: data.patron.clone(),
+        })
+    }
+
+    /// The book that answers `RequestProductList(tab)` for `player` at `now_ms`, Unix
+    /// milliseconds: the class page for its category, the tab's products listed then at their
+    /// prices then, built again only once a sale or a listed product's window began or ended, an
+    /// empty book for any other tab; for the Deals tab, which the world host answers from each
+    /// player's deals (`crate::world::host::WorldHost::deals`), a new player's.
+    #[must_use]
+    pub fn book(&self, tab: &[u8], _player: AccountId, now_ms: i64) -> Vec<u8> {
+        if tab == DEALS.as_bytes() {
+            let view = self.deals.view(Some(&Deals::default()), now_ms);
+            let answer = self.deals.answer(&view);
+            return answer.map_or_else(|_| super::empty_book(tab), |(_, book)| book);
+        }
+        let tabs = std::str::from_utf8(tab).ok();
+        let Some((name, listed)) = tabs.and_then(|tab| self.tabs.get_key_value(tab)) else {
+            return self.classes.book(tab);
+        };
+        let changes = self.changes(now_ms);
+        let mut built = self.built.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, book)) = built.get(name).filter(|(at, _)| *at == changes) {
+            return book.clone();
+        }
+        let listed = listed.iter().filter(|listing| open(listing.window, now_ms));
+        let offers = listed.clone().map(|listing| {
+            let (id, tab) = (&listing.id, &listing.tab);
+            self.sales.priced(&listing.offer, id, tab, now_ms)
+        });
+        let entitlements = listed.filter_map(|listing| listing.granted.clone());
+        let book = book_of(name, offers.collect(), entitlements.collect());
+        let book = book.inspect_err(|error| warn!(%error, "a store book did not build"));
+        let book = book.unwrap_or_else(|_| super::empty_book(tab));
+        built.insert(name.clone(), (changes, book.clone()));
+        book
+    }
+
+    /// How many times a sale or a listed product's window began or ended by `now_ms`, Unix
+    /// milliseconds: the books change when it does (design section 6.2).
+    #[must_use]
+    pub(crate) fn changes(&self, now_ms: i64) -> usize {
+        self.edges.partition_point(|edge| *edge <= now_ms)
+    }
+
+    /// The price at `now`, Unix milliseconds, of the listed `product` in the currency `code`
+    /// names, credits or cubits, a sale's then ([`Sales`]); `None` without one in it.
+    #[must_use]
+    pub(crate) fn cost(&self, product: &Product, code: &[u8], now: i64) -> Option<(Currency, u32)> {
+        let (currency, amount) = product.cost(code)?;
+        let tab = product.tab.as_deref().unwrap_or_default();
+        let sale = self.sales.on(&product.id, tab, now);
+        let price = sale.and_then(|sale| sale.lower(currency, amount));
+        Some((currency, price.unwrap_or(amount)))
+    }
+
+    /// The Deals tab, each player's own ([`DealBook`]).
+    #[must_use]
+    pub fn deals(&self) -> &DealBook {
+        &self.deals
+    }
+
+    /// The product a purchase of `id` buys, `_DEAL_CONVEYANCE` stripped: one of the book of its tab
+    /// that the player is served then (design M1), within its window, a deal only while the
+    /// player's list `deals` holds it; or why it is refused,
+    /// [`PurchaseRefusal::ProductNotPurchasable`] for a `_TRADABLE` id (troved has no trading),
+    /// [`PurchaseRefusal::ProductNotFound`] for any other.
+    ///
+    /// # Errors
+    ///
+    /// The [`PurchaseRefusal`] the purchase gets.
+    pub(crate) fn resolve(&self, id: &[u8], deals: &DealView) -> Result<&Product, PurchaseRefusal> {
+        let id = std::str::from_utf8(id).map_err(|_| PurchaseRefusal::ProductNotFound)?;
+        let id = id.strip_suffix(DEAL_CONVEYANCE).unwrap_or(id);
+        if id.ends_with(TRADABLE) {
+            return Err(PurchaseRefusal::ProductNotPurchasable);
+        }
+        let served = |product: &&Product| match product.tab.as_deref() {
+            Some(DEALS) => self.deals.lists(deals, &product.id),
+            tab => tab.is_some() && open(product.window, deals.now),
+        };
+        self.product(id)
+            .filter(served)
+            .ok_or(PurchaseRefusal::ProductNotFound)
+    }
+
+    /// The product `id`, of a tab or of none, that passed the load check: what an admin may grant.
+    #[must_use]
+    pub(crate) fn product(&self, id: &str) -> Option<&Product> {
+        self.products.get(id)
+    }
+
+    /// The named list `id` (design section 5.2) that passed the load check, a product of no tab:
+    /// what an admin's grant of its entitlement gives.
+    #[must_use]
+    pub(crate) fn list(&self, id: &str) -> Option<&Product> {
+        self.lists.get(id)
+    }
+
+    /// What an item gives of the product `id` (design section 5.3): a class page's product,
+    /// `_CONVEYANCE` stripped, granting its class, or a product of the data, of the page `page`
+    /// alone for a coin's pick (design M2); `None` for any other.
+    #[must_use]
+    pub(crate) fn unlock(&self, id: &str, page: Option<&str>) -> Option<Product> {
+        let bare = id.strip_suffix(CONVEYANCE).unwrap_or(id);
+        let category = self.classes.category();
+        let classes = self.classes.products();
+        let class = classes.iter().find(|class| class.id == bare);
+        let product = class.map(|class| Product {
+            id: id.to_owned(),
+            keys: [class.name_key.clone(), class.description_key.clone()],
+            tab: Some(category.to_owned()),
+            home: category.to_owned(),
+            grants: vec![(GRANT_PLAYER_CLASS, class.enum_name.to_owned(), 1)],
+            image: class.image.clone(),
+            ..Product::default()
+        });
+        let sold = || [id, bare].into_iter().find_map(|id| self.product(id));
+        let product = product.or_else(|| sold().cloned())?;
+        page.is_none_or(|page| product.tab.as_deref() == Some(page))
+            .then_some(product)
+    }
+
+    /// The product `id` the unlocker of `category` gives ([`Catalog::unlock`]) as
+    /// `OnProductLoaded` shows it; `None` for one it does not give.
+    #[must_use]
+    pub(crate) fn loaded(&self, category: &str, id: &str) -> Option<Vec<u8>> {
+        let product = self.unlock(id, None)?;
+        let hidden = product.hidden(category);
+        hidden
+            .inspect_err(|error| warn!(%error, "an unlocker's product did not build"))
+            .ok()
+    }
+
+    /// What the claims `keys` of `claims` give (design section 7): one product of no tab, named by
+    /// the claims that give something, of each one's points in cubits, the products it conveys as
+    /// an unlocker's ([`Catalog::unlock`]), their Patron days among them, and its items as
+    /// `claiming` says.
+    #[must_use]
+    pub(crate) fn claimed(&self, claims: &Claims, keys: &[String], claiming: Claiming) -> Product {
+        let (mut named, mut grants) = (Vec::new(), Vec::new());
+        let (mut credits, mut cubits, mut days) = (0_u32, 0_u32, 0_u32);
+        for (key, claim) in keys.iter().filter_map(|key| Some((key, claims.get(key)?))) {
+            let conveyed = claim.products.iter().filter_map(|id| self.unlock(id, None));
+            let conveyed: Vec<Product> = conveyed.collect();
+            let stacks = claim.items.iter().filter(|_| claiming == Claiming::Items);
+            if claim.points == 0 && conveyed.is_empty() && stacks.clone().next().is_none() {
+                continue;
+            }
+            named.push(key.as_str());
+            cubits = cubits.saturating_add(claim.points);
+            grants.extend(stacks.map(|(item, count)| (GRANT_ITEM, item.clone(), *count)));
+            for product in conveyed {
+                grants.extend(product.grants);
+                credits = credits.saturating_add(product.gives_credits);
+                days = days.saturating_add(product.patron_days);
+            }
+        }
+        Product {
+            id: named.join(","),
+            grants,
+            gives_credits: credits,
+            gives_cubits: cubits,
+            patron_days: days,
+            ..Product::default()
+        }
+    }
+
+    /// What a mastery reward's id follows in its claim's key (design section 7.1); `None` when
+    /// the data names none.
+    #[must_use]
+    pub(crate) fn mastery_prefix(&self) -> Option<&str> {
+        let prefix = &self.earn.mastery;
+        (!prefix.is_empty()).then_some(prefix.as_str())
+    }
+
+    /// The claim of a player's first dungeon chest of a day (design section 7.2), a Patron's own
+    /// for a `patron` when the data names one; `None` when the data names none.
+    #[must_use]
+    pub(crate) fn daily_claim(&self, patron: bool) -> Option<&str> {
+        let EarnRow {
+            daily,
+            daily_patron,
+            ..
+        } = &self.earn;
+        let claim = if patron && !daily_patron.is_empty() {
+            daily_patron
+        } else {
+            daily
+        };
+        (!daily.is_empty()).then_some(claim.as_str())
+    }
+
+    /// The account's entitlement that Patron days lengthen and the level it shows while it lasts
+    /// (design section 4.2); `None` when the data names none.
+    #[must_use]
+    pub(crate) fn patron(&self) -> Option<(&str, i64)> {
+        let PatronRow { entitlement, .. } = &self.patron;
+        (!entitlement.is_empty()).then_some((entitlement.as_str(), self.patron.level))
+    }
+
+    /// What the account's Patron gives its stats while it lasts (design section 4.3): a modifier
+    /// per stat the data's row adds or multiplies, labelled with its entitlement.
+    #[must_use]
+    pub(crate) fn patron_stats(&self) -> Vec<Modifier> {
+        let PatronRow { entitlement, .. } = &self.patron;
+        let ops = self.patron.stats.iter();
+        let ops = ops.flat_map(|(op, stats)| stats.iter().map(move |stat| (op, stat)));
+        ops.filter_map(|(op, (stat, amount))| {
+            let (stat, op) = patron_stat(op, stat)?;
+            Some(Modifier {
+                stat,
+                op,
+                amount: *amount,
+                label: entitlement.clone(),
+                flags: Modifier::DEFAULT_FLAGS,
+                depth_factor: 0.0,
+                depth_mode: 0,
+                added: 0.0,
+            })
+        })
+        .collect()
+    }
+
+    /// The file stem of the class product `product` grants ([`ClassPage::class_of`]).
+    #[must_use]
+    pub fn class_of(&self, product: &[u8]) -> Option<&str> {
+        self.classes.class_of(product)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use trove_codec::typed::Message as _;
+    use trove_content::binfab::{self, Object, Value};
+
+    use super::*;
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{BaseStats, CLASS_PAGE, PlayerProfile};
+    use crate::world::net_event::{self, Param};
+    use crate::world::shop;
+
+    /// The content and players of the install `TROVE_INSTALL` names (a 103-457 one), its class
+    /// page and the catalogue of data/store.yaml on them, if it is set and there.
+    fn install_catalog() -> Option<(Arc<WorldContent>, PlayerBuilder, ClassPage, Catalog)> {
+        let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+            eprintln!("TROVE_INSTALL is not set: skipped");
+            return None;
+        };
+        let root = std::path::PathBuf::from(root);
+        if !root.join("manifest.txt").is_file() {
+            eprintln!("no Trove install at {}: skipped", root.display());
+            return None;
+        }
+        let content = crate::world::tables::from_install(&root).expect("the content loads");
+        let install = trove_content::Install::open(&root).expect("the install opens");
+        let stats = BaseStats::of(trove_world::data::Data::builtin());
+        let players = PlayerBuilder::load(&install, stats).expect("the players load");
+        let players = players.with_world(&content);
+        let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+        let data = StoreData::builtin();
+        let catalog = Catalog::load(classes.clone(), data, &content, &players).unwrap();
+        Some((content, players, classes, catalog))
+    }
+
+    /// The book `catalog` answers `RequestProductList(tab)` with, through the store's events.
+    fn book_of_tab(catalog: &Catalog, tab: &str) -> Vec<u8> {
+        let list = Param::text(tab.as_bytes().to_vec());
+        let list = shop::request(shop::REQUEST_PRODUCT_LIST, &[list]).unwrap();
+        let answer = shop::answer(&list, catalog, 77, AccountId(1), 0);
+        let event =
+            trove_codec::generated::exe_103_457::WorldNetEvent::from_raw(&answer[0]).unwrap();
+        assert_eq!(event.event_name, shop::HANDLE_PRODUCT_BOOK_RESPONSE);
+        let params = net_event::parse_params(&event.params.bytes).unwrap();
+        let [Param::Text(book)] = params.as_slice() else {
+            panic!("{params:?}");
+        };
+        book.expose().to_vec()
+    }
+
+    /// The objects of `list`, an object's f0 to it.
+    fn by_id<'a>(list: &'a [Value<'a>]) -> BTreeMap<&'a str, &'a Object<'a>> {
+        let objects = list.iter().filter_map(Value::as_object);
+        objects
+            .map(|object| (object.str(0).unwrap(), object))
+            .collect()
+    }
+
+    /// The objects of `object`'s field `field`.
+    fn objects<'a>(object: &'a Object<'a>, field: u64) -> impl Iterator<Item = &'a Object<'a>> {
+        let list = object.items(field).into_iter().flatten();
+        list.filter_map(Value::as_object)
+    }
+
+    /// The integer of `object`'s field `field`.
+    fn int(object: &Object<'_>, field: u64) -> i64 {
+        object.get(field).and_then(Value::as_zigzag).unwrap()
+    }
+
+    /// Shop step SH1, install-gated (`TROVE_INSTALL`, a 103-457 install), on the install's content
+    /// and data/store.yaml: the Gems tab sells the gem booster box at 50 credits or 500 cubits,
+    /// eleven at 500 credits and thirty-three with a gem key at 1,500, each naming its own
+    /// entitlement, which the book holds with its items; and the class page is unchanged.
+    #[test]
+    fn the_gems_book_sells_the_gem_booster_box_as_officially() {
+        let Some((_, _, classes, catalog)) = install_catalog() else {
+            return;
+        };
+
+        let book = book_of_tab(&catalog, "GEMS");
+        let doc = binfab::parse_sections(&book);
+        let root = doc.root().unwrap();
+        assert_eq!(root.str(0), Some("GEMS"));
+        let products = by_id(root.items(1).unwrap());
+        let entitlements = by_id(root.items(2).unwrap());
+        let boxes = |count| (5, "item/lootbox/gems/booster", count);
+        let gem_key = (5, "item/crafting/goldenkey_gem_notrade", 1.0);
+        for (id, prices, grants) in [
+            (
+                "ITEM_LOOTBOX_GEMS_BOOSTER_1",
+                vec![(CREDITS, 50), (CUBITS, 500)],
+                vec![boxes(1.0)],
+            ),
+            (
+                "ITEM_LOOTBOX_GEMS_BOOSTER_11",
+                vec![(CREDITS, 500)],
+                vec![boxes(11.0)],
+            ),
+            (
+                "ITEM_LOOTBOX_GEMS_BOOSTER_33",
+                vec![(CREDITS, 1500)],
+                vec![boxes(33.0), gem_key],
+            ),
+        ] {
+            let product = products[id];
+            assert_eq!(product.str(20), Some("GEMS"));
+            assert_eq!(product.items(8).unwrap(), [Value::Bytes(id.as_bytes())]);
+            let priced = objects(product, 9).map(|price| (price.str(0).unwrap(), int(price, 1)));
+            assert_eq!(priced.collect::<Vec<_>>(), prices, "{id}");
+            let entitlement = entitlements[id];
+            assert_eq!(int(entitlement, 1), 1, "consumable");
+            let granted = objects(entitlement, 2).map(|grant| {
+                let count = grant.get(2).and_then(Value::as_f32).unwrap();
+                (int(grant, 0), grant.str(1).unwrap(), count)
+            });
+            assert_eq!(granted.collect::<Vec<_>>(), grants, "{id}");
+        }
+        assert_eq!(
+            book_of_tab(&catalog, CLASS_PAGE),
+            classes.book(CLASS_PAGE.as_bytes())
+        );
+    }
+
+    /// Shop step SH2, install-gated as SH1's: every collectable, costume and recipe the Style tab
+    /// lists is one the player's collections (0x1BC) name, so that the client draws it Owned, but
+    /// the Store Framework recipes a new player has not unlocked, each listed at a price in
+    /// credits, and the book stays a small part of a player's outbox; the New tab lists a costume
+    /// beside its tab, and the bag's expansion is sold. And (SH5, SH10) a new player's Deals tab
+    /// lists every pack and free deal of the data, every deal sold but the weekly ones of items
+    /// troved serves no use of, and the products of no tab are kept for an admin's grant, (SH6)
+    /// the Credit Pouch's product among them, which the pouch's unlocker shows, (SH7) the mastery
+    /// rewards' credits and (SH8) the Patron coins' days; the Patron tab lists the four passes and
+    /// the coin.
+    #[test]
+    fn the_style_book_lists_what_players_own_and_the_frameworks_they_lack() {
+        let Some((content, players, _, catalog)) = install_catalog() else {
+            return;
+        };
+        let book = book_of_tab(&catalog, "STYLE");
+        let doc = binfab::parse_sections(&book);
+        let products = doc.root().unwrap().items(1).unwrap();
+        let body = players.collections_body(&PlayerProfile::new("zq", 0, [0.0; 3]));
+        let body = body.unwrap();
+        let body = binfab::parse_sections(&body);
+        let owned = |field| {
+            let kind = body.sections.iter().find_map(|s| s.get(field))?;
+            let keys = kind.as_object()?.items(0)?.iter().filter_map(Value::as_str);
+            Some(keys.collect::<BTreeSet<_>>())
+        };
+        // 0x1BC's field of each grant type's collection kind: the kind below 6, one more from 6
+        // on (FACT, the two enums and FUN_14064ee90).
+        let types = [1, 2, 3, 8, 10, 12, 14, 15, 16];
+        let fields = types.into_iter().zip([1, 3, 2, 4, 5, 8, 10, 11, 12]);
+        let fields: BTreeMap<i64, u64> = fields.collect();
+        let (mut by_type, mut lacking) = (BTreeMap::new(), BTreeSet::new());
+        for product in products.iter().filter_map(Value::as_object) {
+            for grant in objects(product, 11) {
+                let (kind, target) = (int(grant, 0), grant.str(1).unwrap());
+                *by_type.entry(kind).or_insert(0) += 1;
+                if owned(fields[&kind]).is_some_and(|keys| keys.contains(target)) {
+                    continue;
+                }
+                assert_eq!(kind, 1, "{target} is not owned");
+                let price = objects(product, 9).next().unwrap();
+                assert_eq!(price.str(0), Some(CREDITS));
+                assert!(int(price, 1) > 0, "{target}");
+                lacking.insert(target);
+            }
+        }
+        let frameworks = content.recipes.group("Store Frameworks");
+        let locked = frameworks.filter(|recipe| recipe.needs_unlock);
+        let locked: BTreeSet<&str> = locked.map(|recipe| recipe.id.as_str()).collect();
+        assert!(!locked.is_empty());
+        assert_eq!(lacking, locked);
+        assert!(by_type.keys().eq(fields.keys()), "{by_type:?}");
+        // One message on every click of Style: a quarter of a player's outbox at most.
+        let size = (products.len(), book.len());
+        assert!(size.1 < 256 * 1024, "STYLE: {size:?} products and bytes");
+        let new = book_of_tab(&catalog, NEW);
+        let new = binfab::parse_sections(&new);
+        let costume = by_id(new.root().unwrap().items(1).unwrap())["ITEM_SKIN_BARD_CYBER"];
+        assert_eq!(costume.str(20), Some("STYLE"));
+        let unlocks = book_of_tab(&catalog, "UNLOCKS");
+        let unlocks = binfab::parse_sections(&unlocks);
+        let expansion = by_id(unlocks.root().unwrap().items(1).unwrap())["INVENTORY_EXPANSION"];
+        let grant = objects(expansion, 11).next().unwrap();
+        assert_eq!((int(grant, 0), grant.str(1)), (22, Some("")));
+        let deals = book_of_tab(&catalog, "DAILY_DEALS");
+        let deals = binfab::parse_sections(&deals);
+        let deals = by_id(deals.root().unwrap().items(1).unwrap());
+        let (mut unsold, mut hidden) = (Vec::new(), 0);
+        for row in &StoreData::builtin().products {
+            let id = row.id.as_deref().unwrap_or_default();
+            let sold = catalog.product(id).is_some();
+            match (row.tab.as_deref(), row.deal) {
+                (Some(DEALS), None | Some(Group::Once | Group::Recurring)) => {
+                    assert!(deals.contains_key(id), "{id}");
+                }
+                (Some(DEALS), Some(_)) if !sold => unsold.push(id),
+                (None, _) => hidden += usize::from(sold),
+                _ => {}
+            }
+        }
+        assert_eq!(hidden, 28);
+        let unsold = unsold.iter().map(|id| id.strip_prefix("DEAL_WEEKLY_"));
+        let weekly = "DRAGON_7500 GEODIAN XP_750 BOOSTED";
+        assert!(unsold.eq(weekly.split(' ').map(Some)));
+        let patron = book_of_tab(&catalog, "PATRONPASS");
+        let patron = binfab::parse_sections(&patron);
+        let passes = by_id(patron.root().unwrap().items(1).unwrap());
+        let month = int(passes["TROVE_PATRON_30_V2"], 23);
+        assert_eq!((passes.len(), month), (5, 1));
+        let pouch = content.items.get("item/consumable/credits250_noauction");
+        let pouch = pouch.and_then(|item| item.store_item.clone());
+        let Some(StoreItem::Unlocker { category, product }) = pouch else {
+            panic!("{pouch:?}");
+        };
+        assert!(catalog.loaded(&category, &product).is_some());
+    }
+}

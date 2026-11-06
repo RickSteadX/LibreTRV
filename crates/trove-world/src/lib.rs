@@ -214,6 +214,7 @@ pub mod allies;
 pub mod attack;
 mod block;
 pub mod block_kinds;
+pub mod boosts;
 pub mod chests;
 mod class;
 mod columns;
@@ -288,7 +289,7 @@ pub use columns::{
     material_cell, open_cell,
 };
 pub use combat::{HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
-pub use content::WorldContent;
+pub use content::{Shown, WorldContent};
 pub use cornerstone::{
     BAND_ABOVE, BAND_BELOW, CornerstoneSettings, CornerstoneView, LOT_DIMS, LOT_EDGE, PlotSpec,
     PlotState, PlotView, SETTINGS_KEY, SLOTS,

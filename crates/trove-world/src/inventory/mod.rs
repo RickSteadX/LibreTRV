@@ -28,6 +28,7 @@
 //! show. The ability bar is troved's player builder's and is not among them.
 
 mod container;
+mod decay;
 mod item;
 mod rows;
 mod slots;
@@ -38,8 +39,10 @@ use std::time::{Duration, Instant};
 use trove_content::tables::{GemTiers, ItemCatalog, ItemDef, item_type};
 
 pub use container::{Container, ContainerKind, Trashed};
+pub use decay::{DecayStatus, Sweep};
 pub use item::{GearData, GemData, GemRoll, Item, ItemData, Slot};
 pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
+pub(crate) use rows::{row_data, row_item};
 pub use slots::{
     CLASS_COUNT, CLASS_SLOTS, GEM_SLOTS, QuickSlotChange, QuickSlotMode, QuickSlots, class_offset,
     class_slot, gem_slot, gem_slot_id, global_slot, resolve_global,
@@ -768,8 +771,9 @@ impl Inventory {
     /// Puts a stack into the container its category names (FACT, `FUN_1408d4bd0`), wherever it
     /// goes there (`Container::add_anywhere`, FACT, `FUN_140744150`), all of it or nothing (FACT,
     /// `FUN_140744710`): onto a stack of the same item with room, which keeps its entity, and into
-    /// empty slots as new entities under ids from `ids`. The server's way to give a player items
-    /// (loot until gear step 13, grants).
+    /// empty slots as new entities under ids from `ids`, a decaying item's statuses the stack's or
+    /// begun at `now`, Unix milliseconds ([`Inventory::decay`]). The server's way to give a player
+    /// items (loot until gear step 13, grants).
     ///
     /// # Errors
     ///
@@ -782,14 +786,17 @@ impl Inventory {
         stack: &ItemStack,
         items: &ItemCatalog,
         ids: &EntityIds,
+        now: i64,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
         let def = self.fitting(stack, items)?;
         let kind = ContainerKind::for_category(&def.category);
+        let kept = (!stack.decay.is_empty()).then(|| stack.decay.clone());
         let item = Item {
             id: ids.next(),
             prefab: def.path.clone(),
             data: stack.data.clone(),
             locked: None,
+            decay: kept.unwrap_or_else(|| decay::fresh(def, now)),
         };
         let mut touched = Touched::of(self);
         let container = self
@@ -1156,6 +1163,7 @@ impl Inventory {
             prefab: stack.prefab.clone(),
             data: stack.data.clone(),
             locked: None,
+            decay: Vec::new(),
         };
         if let Some(container) = self.containers.get_mut(&kind) {
             container.add_at(at, item, stack.count.min(kind.stack_limit()));

@@ -3,7 +3,8 @@
 //! and the quick slots under [`QUICK_SLOTS_KEY`] of the profile's `extra`. A row of the Deleted
 //! list keeps, besides its item's data, when the item came and why (`{"item": …, "trashed":
 //! {"at": …, "reason": …}}`), which decides what a full list gives up, as a row keeps its item's
-//! lock (`"locked"`, [`Item::locked`]). Entity ids are not kept: loaded items take new ones.
+//! lock (`"locked"`, [`Item::locked`]) and decay statuses (`"decay"`, [`Item::decay`]). Entity ids
+//! are not kept: loaded items take new ones.
 
 use serde_json::{Map, Value};
 use trove_store::ItemRow;
@@ -20,7 +21,7 @@ pub const QUICK_SLOTS_KEY: &str = "quick_slots";
 
 /// The keys of a row that keeps more than its item's data, any of them: the data then under
 /// `item`.
-const WRAPPED: [&str; 3] = ["item", "locked", "trashed"];
+const WRAPPED: [&str; 4] = ["item", "locked", "trashed", "decay"];
 
 /// Why a stored row was left out of an inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -67,13 +68,27 @@ pub fn row_of(
     slot: &Slot,
     trashed: Option<Trashed>,
 ) -> Option<ItemRow> {
-    let data = match &slot.item.data {
+    Some(ItemRow {
+        container: kind.index(),
+        slot: stored_slot(kind, at)?,
+        prefab: slot.item.prefab.clone(),
+        count: slot.count,
+        data: row_data(&slot.item, trashed)?,
+    })
+}
+
+/// What a row keeps of `item` beside its prefab, with `trashed`, the Deleted list's note of it
+/// (module docs): its data, none for a plain item, or the wrapped form when it keeps more; `None`
+/// when a note or a status does not become JSON.
+pub(crate) fn row_data(item: &Item, trashed: Option<Trashed>) -> Option<Option<Value>> {
+    let data = match &item.data {
         ItemData::Plain => None,
         // Item data holds no map with keys other than text, so it always becomes JSON.
         data => serde_json::to_value(data).ok(),
     };
-    let data = match (trashed, slot.item.locked) {
-        (None, None) => data,
+    let decay = &item.decay;
+    Some(match (trashed, item.locked) {
+        (None, None) if decay.is_empty() => data,
         (trashed, locked) => {
             let mut row = Map::new();
             if let Some(data) = data {
@@ -85,16 +100,44 @@ pub fn row_of(
             if let Some(note) = trashed {
                 row.insert("trashed".to_owned(), serde_json::to_value(note).ok()?);
             }
+            if !decay.is_empty() {
+                row.insert("decay".to_owned(), serde_json::to_value(decay).ok()?);
+            }
             Some(Value::Object(row))
         }
-    };
-    Some(ItemRow {
-        container: kind.index(),
-        slot: stored_slot(kind, at)?,
-        prefab: slot.item.prefab.clone(),
-        count: slot.count,
-        data,
     })
+}
+
+/// The item a row of `prefab` keeps in `data` ([`row_data`]), under a new id from `ids`, and the
+/// Deleted list's note of it; `None` when its data does not read.
+pub(crate) fn row_item(
+    prefab: &str,
+    data: Option<&Value>,
+    ids: &EntityIds,
+) -> Option<(Item, Option<Trashed>)> {
+    fn read<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
+        serde_json::from_value(value.clone()).ok()
+    }
+    let wrapped = |value: &Value| WRAPPED.iter().any(|key| value.get(key).is_some());
+    let (data, trashed, locked, decay) = match data {
+        None => (Some(ItemData::Plain), None, None, None),
+        Some(value) if wrapped(value) => (
+            value.get("item").map_or(Some(ItemData::Plain), read),
+            value.get("trashed").and_then(read),
+            value.get("locked").and_then(Value::as_bool),
+            value.get("decay").and_then(read),
+        ),
+        Some(value) => (read(value), None, None, None),
+    };
+    let data = data?;
+    let item = Item {
+        id: ids.next(),
+        prefab: prefab.to_owned(),
+        data,
+        locked,
+        decay: decay.unwrap_or_default(),
+    };
+    Some((item, trashed))
 }
 
 impl Inventory {
@@ -117,36 +160,12 @@ impl Inventory {
                 refused.push((row, RowRefusal::PastCapacity));
                 continue;
             };
-            let wrapped = |value: &Value| WRAPPED.iter().any(|key| value.get(key).is_some());
-            let (data, trashed, locked) = match &row.data {
-                None => (Some(ItemData::Plain), None, None),
-                Some(value) if wrapped(value) => (
-                    value.get("item").map_or(Some(ItemData::Plain), |data| {
-                        serde_json::from_value(data.clone()).ok()
-                    }),
-                    value
-                        .get("trashed")
-                        .and_then(|note| serde_json::from_value::<Trashed>(note.clone()).ok()),
-                    value.get("locked").and_then(Value::as_bool),
-                ),
-                Some(value) => (serde_json::from_value(value.clone()).ok(), None, None),
-            };
-            let Some(data) = data else {
+            let Some((item, trashed)) = row_item(&row.prefab, row.data.as_ref(), ids) else {
                 refused.push((row, RowRefusal::BadData));
                 continue;
             };
-            container.put(
-                at,
-                Some(Slot {
-                    item: Item {
-                        id: ids.next(),
-                        prefab: row.prefab,
-                        data,
-                        locked,
-                    },
-                    count: row.count,
-                }),
-            );
+            let count = row.count;
+            container.put(at, Some(Slot { item, count }));
             if let Some(note) = trashed {
                 container.note_trashed(at, note);
             }
@@ -281,6 +300,7 @@ mod tests {
                 prefab: prefab.into(),
                 data,
                 locked: None,
+                decay: Vec::new(),
             },
             count,
         };

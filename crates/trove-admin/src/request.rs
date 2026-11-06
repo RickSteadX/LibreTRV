@@ -77,8 +77,12 @@ pub const MASTERY_GRANT_MAX: u32 = 100_000_000;
 /// mastery track (FACT, `prefabs/meta/meta.binfab`); troved takes only up to its track's.
 pub const MASTERY_LEVEL_MAX: u32 = 1_000;
 
+/// Most of a currency one `wallet.grant` gives or takes: a balance's top, the client's int that
+/// holds it (FACT, the 0xA6 fields; trove-store's `BALANCE_MAX`).
+pub const WALLET_GRANT_MAX: i64 = 2_147_483_647;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 53] = [
+pub const METHODS: [&str; 55] = [
     "status",
     "account.list",
     "account.allow",
@@ -121,6 +125,8 @@ pub const METHODS: [&str; 53] = [
     "mastery.grant",
     "mastery.set",
     "account.privilege",
+    "wallet.grant",
+    "store.grant",
     "collection.grant",
     "collection.remove",
     "collection.list",
@@ -347,6 +353,18 @@ pub enum Request {
     /// player in a world. Returns a [`PrivilegeReport`](crate::results::PrivilegeReport).
     #[serde(rename = "account.privilege")]
     AccountPrivilege(AccountPrivilegeParams),
+    /// `wallet.grant`: give an account `amount` credits or cubits, or take them back with an
+    /// amount below 0, never past 0; kept in its wallet's ledger, audited, and shown at once to a
+    /// player in a world. Returns a [`WalletReport`](crate::results::WalletReport), which names no
+    /// balance.
+    #[serde(rename = "wallet.grant")]
+    WalletGrant(WalletGrantParams),
+    /// `store.grant`: give an account a store product, one no tab lists included, or a named list,
+    /// as a purchase gives it (the classes it lacks without switching, the items, the credits), all
+    /// or nothing, audited, and shown at once to a player in a world. Returns a
+    /// [`StoreGrantReport`](crate::results::StoreGrantReport).
+    #[serde(rename = "store.grant")]
+    StoreGrant(StoreGrantParams),
     /// `collection.grant`: give an account back collectables an admin took away: one by its
     /// prefab, or every one of a kind; a player in a world sees its collections, bar and power
     /// rank change at once, an account in no world finds it at its next login. Of kind recipe it
@@ -854,6 +872,42 @@ pub enum PrivilegeName {
     Player,
     /// Staff, 400 (FACT, the client's gates).
     Staff,
+}
+
+/// Parameters of `wallet.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalletGrantParams {
+    /// The account.
+    pub account: AccountRef,
+    /// Credits or cubits.
+    pub currency: CurrencyName,
+    /// How much, given above 0 and taken below it, at most [`WALLET_GRANT_MAX`] either way.
+    pub amount: i64,
+}
+
+/// Parameters of `store.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreGrantParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The product's id (`TROVE_SOLARION_FLARE_PACK`), when not `entitlement`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
+    /// The named list's id (`TROVE_PATRON`), when not `product`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entitlement: Option<String>,
+}
+
+/// A currency of the store (`wallet.grant`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurrencyName {
+    /// Credits, the store's `TWC` (OBSERVED).
+    Credits,
+    /// Cubits, the store's `TWP` (OBSERVED).
+    Cubits,
 }
 
 /// Parameters of `collection.grant` and `collection.remove`: a collectable by its prefab, or with
@@ -1408,6 +1462,8 @@ impl Request {
             Self::MasteryGrant(_) => "mastery.grant",
             Self::MasterySet(_) => "mastery.set",
             Self::AccountPrivilege(_) => "account.privilege",
+            Self::WalletGrant(_) => "wallet.grant",
+            Self::StoreGrant(_) => "store.grant",
             Self::CollectionGrant(_) => "collection.grant",
             Self::CollectionRemove(_) => "collection.remove",
             Self::CollectionList(_) => "collection.list",
@@ -1474,6 +1530,8 @@ impl Request {
             | Self::MasteryGrant(_)
             | Self::MasterySet(_)
             | Self::AccountPrivilege(_)
+            | Self::WalletGrant(_)
+            | Self::StoreGrant(_)
             | Self::CollectionGrant(_)
             | Self::CollectionRemove(_)
             | Self::MobSpawn(_)
@@ -1491,8 +1549,10 @@ impl Request {
     /// levels and tiers keep to theirs ([`GRANT_MAX`], [`RARITY_MAX`], [`GEAR_LEVEL_MAX`],
     /// [`GEM_TIER_MAX`], [`GEM_LEVEL_MAX`]), as do the experience and level of `xp.grant` and
     /// `level.set` ([`XP_GRANT_MAX`], [`CLASS_LEVEL_MAX`]) and of `mastery.grant` and
-    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]), `cornerstone.import` takes a
-    /// slot of 0 to 3 and a file name of short printable text, and `mob.titan` a floor from 1.
+    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]) and the amount of
+    /// `wallet.grant` ([`WALLET_GRANT_MAX`] either way, not 0), `store.grant` names a product or
+    /// an entitlement, `cornerstone.import` takes a slot of
+    /// 0 to 3 and a file name of short printable text, and `mob.titan` a floor from 1.
     ///
     /// # Errors
     ///
@@ -1593,6 +1653,21 @@ impl Request {
             Self::MasterySet(params) if params.level > MASTERY_LEVEL_MAX => Err(InvalidValue::new(
                 format!("level must be between 0 and {MASTERY_LEVEL_MAX}"),
             )),
+            Self::WalletGrant(params)
+                if params.amount == 0
+                    || params.amount.unsigned_abs() > WALLET_GRANT_MAX.unsigned_abs() =>
+            {
+                Err(InvalidValue::new(format!(
+                    "amount must be between 1 and {WALLET_GRANT_MAX} either way"
+                )))
+            }
+            Self::StoreGrant(params)
+                if params.product.is_some() == params.entitlement.is_some() =>
+            {
+                Err(InvalidValue::new(
+                    "name a product or an entitlement, one of them",
+                ))
+            }
             Self::CollectionGrant(params) | Self::CollectionRemove(params)
                 if params.prefab.is_none() && params.kind.is_none() =>
             {
@@ -1895,6 +1970,24 @@ mod tests {
                     level: PrivilegeName::Staff,
                 }),
                 json!({"method": "account.privilege", "params": {"account": 3, "level": "staff"}}),
+            ),
+            (
+                Request::WalletGrant(WalletGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    currency: CurrencyName::Credits,
+                    amount: -500,
+                }),
+                json!({"method": "wallet.grant",
+                    "params": {"account": 3, "currency": "credits", "amount": -500}}),
+            ),
+            (
+                Request::StoreGrant(StoreGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    product: Some("TROVE_BARD_PACK".into()),
+                    entitlement: None,
+                }),
+                json!({"method": "store.grant",
+                    "params": {"account": 3, "product": "TROVE_BARD_PACK"}}),
             ),
             (
                 Request::WorldPlaceObject(WorldPlaceObjectParams {
@@ -2350,6 +2443,8 @@ mod tests {
             "collection.remove",
             "world.place_object",
             "account.privilege",
+            "wallet.grant",
+            "store.grant",
             "mob.spawn",
             "mob.titan",
             "mob.despawn",
@@ -2493,6 +2588,19 @@ mod tests {
         for refused in [mastery(0), mastery_level(MASTERY_LEVEL_MAX + 1)] {
             assert_eq!(refused.unwrap_err().code, AdminError::INVALID_PARAMS);
         }
+        // A wallet change moves a balance by 1 up to a balance's top, either way.
+        let wallet = |amount| {
+            Request::WalletGrant(WalletGrantParams {
+                account: AccountRef::Id(AccountId(1)),
+                currency: CurrencyName::Credits,
+                amount,
+            })
+            .validate()
+        };
+        assert!(wallet(-WALLET_GRANT_MAX).is_ok() && wallet(WALLET_GRANT_MAX).is_ok());
+        for amount in [0, WALLET_GRANT_MAX + 1, i64::MIN] {
+            assert_eq!(wallet(amount).unwrap_err().code, AdminError::INVALID_PARAMS);
+        }
         // A collection change names a prefab or a kind.
         let collection = |prefab: Option<&str>, kind| {
             Request::CollectionRemove(CollectionParams {
@@ -2508,6 +2616,19 @@ mod tests {
             collection(None, None).unwrap_err().code,
             AdminError::INVALID_PARAMS
         );
+        // A store grant names a product or a named list.
+        let store = |product: Option<&str>, entitlement: Option<&str>| {
+            Request::StoreGrant(StoreGrantParams {
+                account: AccountRef::Id(AccountId(1)),
+                product: product.map(str::to_owned),
+                entitlement: entitlement.map(str::to_owned),
+            })
+            .validate()
+        };
+        assert!(store(Some("ZQ"), None).is_ok() && store(None, Some("ZQ")).is_ok());
+        for refused in [store(None, None), store(Some("ZQ"), Some("ZQ"))] {
+            assert_eq!(refused.unwrap_err().code, AdminError::INVALID_PARAMS);
+        }
         // A world takes a name, or else the tier of an adventure world, at most 15.
         let create = |name: Option<&str>, kind, tier| {
             Request::WorldCreate(WorldCreateParams {

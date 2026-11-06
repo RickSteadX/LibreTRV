@@ -28,7 +28,11 @@
 //! The progress methods (`xp.grant`, `level.set`, `mastery.grant`, `mastery.set`) go to the world
 //! host too ([`WorldHost::change_progress`], [`WorldHost::change_mastery`]): a player in a world
 //! sees its class's experience and level, or its Trove mastery, change as the official server
-//! shows them, an account in no world has them stored; each is audited after it.
+//! shows them, an account in no world has them stored; each is audited after it. `wallet.grant`
+//! changes the balance with its ledger and audit rows in one store transaction, and a player in a
+//! world sees its 0xA6 change at once ([`WorldHost::show_wallet`]); `store.grant` gives a store
+//! product or a named list as a purchase does ([`WorldHost::grant_product`]), audited in its
+//! transaction.
 //!
 //! `cornerstone.import` reads the text of a `troveps-cornerstone/1` file the caller sends and
 //! saves it as a new revision of an account's slot through trove-world's registry, which refuses
@@ -418,6 +422,18 @@ impl From<WorldError> for JobError {
             WorldError::Store(error) => Self::Store(error),
             other => Self::World(other),
         }
+    }
+}
+
+/// Why an admin's `store.grant` gave nothing, for its error.
+fn store_refusal(refusal: crate::world::content::PurchaseRefusal) -> String {
+    match refusal {
+        crate::world::content::PurchaseRefusal::AlreadyOwn => {
+            "the account owns all the product gives, or its buy-once key".into()
+        }
+        _ => "what the product gives does not fit the player's bags or the top of its credits, or \
+              the store failed"
+            .into(),
     }
 }
 
@@ -1508,6 +1524,57 @@ impl Backend {
                     .await?;
                 to_result(&report)
             }
+            Request::WalletGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                let currency = match params.currency {
+                    trove_admin::CurrencyName::Credits => trove_store::Currency::Credits,
+                    trove_admin::CurrencyName::Cubits => trove_store::Currency::Cubits,
+                };
+                let report = self
+                    .world(move |store, host| {
+                        let account = existing(store, id)?;
+                        let wallet = store.wallets().grant(actor, id, currency, params.amount)?;
+                        Ok(trove_admin::results::WalletReport {
+                            account: label(&account),
+                            online: host.show_wallet(id, &wallet),
+                            currency: params.currency,
+                            amount: params.amount,
+                        })
+                    })
+                    .await?;
+                info!(account = %id, "wallet changed by an admin");
+                to_result(&report)
+            }
+            Request::StoreGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                let shared = Arc::clone(&self.shared);
+                let report = self
+                    .world(move |store, host| {
+                        let account = existing(store, id)?;
+                        let catalog = &shared.catalog;
+                        let product = match (&params.product, &params.entitlement) {
+                            (Some(product), _) => catalog.product(product),
+                            (None, Some(list)) => catalog.list(list),
+                            (None, None) => None,
+                        };
+                        let product = product.ok_or_else(|| {
+                            JobError::Refused("no store product or named list of that id".into())
+                        })?;
+                        let admin = crate::world::content::Cost::Admin(actor);
+                        let given = host
+                            .grant_product(store, id, product, admin)
+                            .map_err(|refusal| JobError::Refused(store_refusal(refusal)))?;
+                        Ok(trove_admin::results::StoreGrantReport {
+                            account: label(&account),
+                            online: given.online,
+                            product: params.product,
+                            entitlement: params.entitlement,
+                        })
+                    })
+                    .await?;
+                info!(account = %id, "a store product granted by an admin");
+                to_result(&report)
+            }
             Request::CollectionGrant(params) => self.change_collections(actor, params, true).await,
             Request::CollectionRemove(params) => {
                 self.change_collections(actor, params, false).await
@@ -1914,6 +1981,8 @@ impl Backend {
                 ("collections", report.collections),
                 ("profile_meta", report.profile_meta),
                 ("items", report.items),
+                ("wallets", report.wallets),
+                ("account_entitlements", report.entitlements),
             ]
             .into_iter()
             .map(|(table, rows)| (table.to_owned(), rows))

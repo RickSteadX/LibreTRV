@@ -5,6 +5,7 @@
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
 //! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `trove_world::deconstruct::lock_default`), a rolled piece's rarity (0x62 field 9), troved's tag of an Uncommon or better piece (0xD4 field 1, `trove_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9) | FACT the pointer reader `FUN_140762660`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces, lc/design-lc-final.md section 5), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
+//! | a decaying item's statuses | 0x3B0 field 6 over the prefab's, one `ItemDecayStatus {f0: elapsed, f1: stamp in Unix ms, f2: kind}` per rule, from which the client's tooltip counts the time left | FACT (shop notes decay-r1.md) |
 //! | an item no install prefab holds ([`ItemDef::whole`], a generated ring) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint, 0x62 its names, category, stacking, rarity (fields 9 and 17), item type and lock, 0x82 its slot type and stats, 0x100 its secondaries, 6 at 5, level and rolls, 0x1BA empty, every other field at the client's default | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults) |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
 //! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash, 1 for a Loot Collector's collect) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
@@ -15,17 +16,20 @@
 
 use std::collections::BTreeMap;
 
-use trove_content::tables::{ItemCatalog, ItemDef};
+use trove_content::tables::{DECAY_COMPONENT, ItemCatalog, ItemDef};
 use trove_entity::{Body, BuildError, Delta, EmbeddedEntity, Obj, UpdateBuilder, Val};
+use trove_store::Wallet;
 use trove_world::EntityId;
 use trove_world::deconstruct::{DeconstructRecord, RecordChange};
 use trove_world::inventory::{
-    CLASS_COUNT, Container, ContainerKind, GEM_SLOTS, GearData, GemData, InventoryChange,
-    InventoryUpdate, Item, ItemData, QuickSlotChange, QuickSlotMode, QuickSlots, Slot, gem_slot,
+    CLASS_COUNT, Container, ContainerKind, DecayStatus, GEM_SLOTS, GearData, GemData,
+    InventoryChange, InventoryUpdate, Item, ItemData, QuickSlotChange, QuickSlotMode, QuickSlots,
+    Slot, gem_slot,
 };
 use trove_world::lootbox::Karma;
 
 use super::entities::entity_update;
+use super::store::wallet_body;
 use trove_codec::RawMessage;
 
 /// The component wire id of a container: twice its registry index (FACT, the component
@@ -89,6 +93,19 @@ fn item_pointer(
         return Ok(Val::Entity(whole_item(id, &item.data, item.locked, def)?));
     }
     let mut overrides = item_overrides(&item.data, item.locked, items.get(&item.prefab))?;
+    if !item.decay.is_empty() {
+        let status = |status: &DecayStatus| {
+            Val::Obj(
+                Obj::new()
+                    .with(0, Val::F32(status.elapsed))
+                    .with(1, Val::I64(status.stamp))
+                    .with(2, Val::Int(status.kind)),
+            )
+        };
+        let mut decay = Delta::new(DECAY_COMPONENT)?;
+        decay.set(6, Val::List(item.decay.iter().map(status).collect()))?;
+        overrides.push((DECAY_COMPONENT, decay.encode()));
+    }
     overrides.extend(extra.iter().cloned());
     Ok(Val::prefab_with(&item.prefab, id, overrides))
 }
@@ -567,6 +584,25 @@ pub fn inventory_update(
     Ok(any.then(|| entity_update(entity, &[run.bytes()])))
 }
 
+/// `WORLD_ENTITY_UPDATE` of the player `entity` after a store purchase: the deltas of `update` as
+/// [`inventory_update`] gives them, then 0xA6 holding its `wallet` after it ([`wallet_body`]; shop
+/// design section 8).
+///
+/// # Errors
+///
+/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+pub fn bought_update(
+    entity: u64,
+    update: &InventoryUpdate,
+    wallet: &Wallet,
+    items: &ItemCatalog,
+) -> Result<RawMessage, BuildError> {
+    let mut run = UpdateBuilder::new();
+    push_inventory(&mut run, update, items)?;
+    run.push(&wallet_body(wallet, &std::collections::BTreeSet::new())?);
+    Ok(entity_update(entity, &[run.bytes()]))
+}
+
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of `update` as
 /// [`inventory_update`] gives them, then its Loot Collector records' `changes`, `held` after them
 /// (module docs); `None` when nothing goes on the wire.
@@ -924,6 +960,7 @@ mod tests {
                 prefab: prefab.into(),
                 data: ItemData::Plain,
                 locked: None,
+                decay: Vec::new(),
             },
             count,
         }
@@ -1247,6 +1284,7 @@ mod tests {
                     prefab: "equipment/zq_hat".into(),
                     data,
                     locked: None,
+                    decay: Vec::new(),
                 },
                 count: 1,
             };
@@ -1284,7 +1322,7 @@ mod tests {
         let ids = EntityIds::new(100);
         let mut inventory = Inventory::new();
         inventory
-            .add(&ItemStack::new("equipment/zq_hat", 1), &catalog, &ids)
+            .add(&ItemStack::new("equipment/zq_hat", 1), &catalog, &ids, 0)
             .unwrap();
         let update = inventory
             .trash(ContainerKind::Adventure, 0, 1, &catalog, &ids, 7_000)
@@ -1318,7 +1356,7 @@ mod tests {
         let ids = EntityIds::new(100);
         let mut inventory = Inventory::new();
         inventory
-            .add(&ItemStack::new("item/zq_potion", 5), &catalog, &ids)
+            .add(&ItemStack::new("item/zq_potion", 5), &catalog, &ids, 0)
             .unwrap();
         inventory
             .set_quick_slot(QuickSlotMode::Adventure, 0, 0)

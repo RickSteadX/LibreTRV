@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use trove_content::tables::EffectMappings;
+use trove_store::Wallet;
 use trove_world::deconstruct::DeconstructRecord;
 use trove_world::inventory::Inventory;
 use trove_world::lootbox::Karma;
@@ -16,7 +17,7 @@ use crate::protocol::HeldCornerstones;
 
 /// A player as its own entity shows it ([`super::HubEntry::player_loaded_messages`]), and as the
 /// other players see it ([`super::HubEntry::others_entity`]). `Debug` leaves the name, the health,
-/// the items and the stats out.
+/// the items, the stats and the wallet out.
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PlayerProfile {
@@ -78,6 +79,9 @@ pub struct PlayerProfile {
     /// (docs/research/protocol-map/player-build.md section 1: 400 or more is staff); 0 leaves
     /// both as the entry has them, a player's (OBSERVED: 100).
     pub privilege: i64,
+    /// Its Patron level, the own section's field 26 (shop design section 4.2); 0 when it is no
+    /// Patron.
+    pub patron: i64,
     /// The class abilities its socketed gems swap, by prefab key, each to the item that takes its
     /// bar slot (`super::PlayerBuilder::layout`, docs/abilities-plan.md step 11).
     pub swaps: BTreeMap<String, super::Equippable>,
@@ -99,6 +103,15 @@ pub struct PlayerProfile {
     pub deconstructed: Vec<(u64, DeconstructRecord)>,
     /// Its lockbox karma, which its 0x2A4 holds for the LOOT BOX window (`trove_world::lootbox`).
     pub karma: Karma,
+    /// Its account's credits and cubits, which its 0xA6 holds for the store
+    /// ([`crate::protocol::wallet_body`]).
+    pub wallet: Wallet,
+    /// What its account owns of the store, 0xA6 f8: its classes' products, its buy-once keys and
+    /// its Patron while it lasts (shop design section 3.6).
+    pub entitlements: BTreeSet<String>,
+    /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation
+    /// (FACT; shop design section 6.1).
+    pub flash: bool,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -144,6 +157,7 @@ impl PlayerProfile {
             recipes: BTreeSet::new(),
             crafting: Crafting::default(),
             privilege: 0,
+            patron: 0,
             swaps: BTreeMap::new(),
             picks: BTreeMap::new(),
             cornerstones: HeldCornerstones::default(),
@@ -152,6 +166,9 @@ impl PlayerProfile {
             tower: Vec::new(),
             deconstructed: Vec::new(),
             karma: Karma::new(),
+            wallet: Wallet::default(),
+            entitlements: BTreeSet::new(),
+            flash: false,
         }
     }
 
@@ -197,6 +214,27 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with its account's `wallet` (see [`PlayerProfile::wallet`]).
+    #[must_use]
+    pub fn with_wallet(mut self, wallet: Wallet) -> Self {
+        self.wallet = wallet;
+        self
+    }
+
+    /// This profile with its account's `entitlements` (see [`PlayerProfile::entitlements`]).
+    #[must_use]
+    pub fn with_entitlements(mut self, entitlements: BTreeSet<String>) -> Self {
+        self.entitlements = entitlements;
+        self
+    }
+
+    /// This profile with a flash deal live or not (see [`PlayerProfile::flash`]).
+    #[must_use]
+    pub fn with_flash(mut self, flash: bool) -> Self {
+        self.flash = flash;
+        self
+    }
+
     /// This profile with its Loot Collector records (see [`PlayerProfile::deconstructed`]).
     #[must_use]
     pub fn with_deconstructed(mut self, records: Vec<(u64, DeconstructRecord)>) -> Self {
@@ -236,6 +274,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_privilege(mut self, privilege: i64) -> Self {
         self.privilege = privilege;
+        self
+    }
+
+    /// This profile with `patron` as its Patron level (see [`PlayerProfile::patron`]).
+    #[must_use]
+    pub fn with_patron(mut self, patron: i64) -> Self {
+        self.patron = patron;
         self
     }
 

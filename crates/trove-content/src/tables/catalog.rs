@@ -30,6 +30,8 @@
 //! | 0x2DE booster | 1 and 2 a level-up booster's factors, 5 a focus's augment | [`Booster`] |
 //! | 0x1E2 lockbox (s1) | 0 unlock rules, 1 to 3 the tiers' loot tags | [`Lockbox`] |
 //! | 0x31C consumable (s1) | 0 the entities its use spawns | `spawns` |
+//! | 0x1FC coin, 0x26C unlocker (s1) | 0 the store category, 1 an unlocker's product | [`StoreItem`] |
+//! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
 
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +59,18 @@ pub const LOCKBOX_COMPONENT: u64 = 0x1E2;
 /// The consumable component (index 398): an item its use alone uses up, spawning entities (FACT,
 /// the ring boxes').
 const CONSUMABLE_COMPONENT: u64 = 0x31C;
+
+/// The coin component (index 254): a store page whose products the item lets its player pick one
+/// of (FACT, on the class coins and the flask coin of 103-457).
+pub const COIN_COMPONENT: u64 = 0x1FC;
+
+/// The unlocker component (index 310): the store product the item grants (FACT, on 28 items of
+/// 103-457: the Patron passes, the Credit Pouches, the expanders).
+pub const UNLOCKER_COMPONENT: u64 = 0x26C;
+
+/// The item decay component (index 472): when the server takes an item away (FACT, on 841 items
+/// of 103-457).
+pub const DECAY_COMPONENT: u64 = 0x3B0;
 
 /// The channelled use of a key or a portal key (FACT, the 103-457 install: the Delve Shadowkey's and
 /// the Moon Key's).
@@ -331,6 +345,9 @@ pub struct UnlockRule {
     pub costs: Vec<Material>,
     /// Field 6: a Karma rule's step per open (INFERRED; 1, 2 or 7 in 103-457).
     pub step: i64,
+    /// Field 7: what a Patron's step is multiplied by, 0 for none (2 on the 58 gem boxes' "Karma
+    /// Unlock Double Patron" rules; the reading INFERRED from `$Store_Patron_GemKarmaDetails`).
+    pub patron: i64,
 }
 
 /// A stash's draw, 0x1BE's second section with field 5 set (75 items of 103-457): one collectable
@@ -352,6 +369,48 @@ impl Default for Booster {
             chance: 1.0,
             double: 1.0,
         }
+    }
+}
+
+/// What an item gives through the store (module docs; shop design section 5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum StoreItem {
+    /// 0x1FC: a coin, and the category of the store page it opens.
+    Coin(String),
+    /// 0x26C: an unlocker, its product's category and its product.
+    Unlocker {
+        /// Field 0.
+        category: String,
+        /// Field 1.
+        product: String,
+    },
+}
+
+/// One rule of 0x3B0 field 5, a `quantitydecay` held in a `polymorphicobject`, its fields in the
+/// held object's f1 (FACT: the serializers `FUN_1406ea3d0` and `FUN_1406ea670`, the 875 rules of
+/// 103-457; shop notes decay-r1.md).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DecayRule {
+    /// Field 3: the `KDecayableType`, the clock it runs on (`trove_world`'s decay).
+    pub kind: i64,
+    /// Field 1 (default 1): how long, in its kind's unit: seconds, or resets for the daily and
+    /// weekly kinds.
+    pub duration: f32,
+    /// Field 0 (default 1, which no rule of 103-457 changes): how many a firing takes, −1 the
+    /// whole stack.
+    pub quantity: i64,
+}
+
+impl DecayRule {
+    fn read(rule: &Value<'_>) -> Option<Self> {
+        let rule = rule.as_sections()?.first()?;
+        let held = rule.get(1)?.as_object()?;
+        let quantity = text(rule, 0).eq_ignore_ascii_case("quantitydecay");
+        quantity.then(|| Self {
+            kind: int(held, 3).unwrap_or(-1),
+            duration: float(held, 1).unwrap_or(1.0),
+            quantity: int(held, 0).unwrap_or(1),
+        })
     }
 }
 
@@ -430,6 +489,10 @@ pub struct ItemDef {
     /// 0x31C section 1 field 0, never sent: the entities its use spawns (a ring box's
     /// `<box>_loot_effect`, whose tag names its ring; INFERRED).
     pub spawns: Vec<String>,
+    /// 0x1FC or 0x26C section 1: what it gives through the store.
+    pub store_item: Option<StoreItem>,
+    /// 0x3B0 field 5: its decay rules, in file order.
+    pub decay: Vec<DecayRule>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
     pub whole: bool,
@@ -471,6 +534,8 @@ impl ItemDef {
             booster: None,
             lockbox: None,
             spawns: Vec::new(),
+            store_item: None,
+            decay: Vec::new(),
             whole: false,
         }
     }
@@ -653,6 +718,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                     tiers: (int(rule, 0).unwrap_or(0), int(rule, 1).unwrap_or(2)),
                     costs: materials(rule, 3),
                     step: int(rule, 6).unwrap_or_default(),
+                    patron: int(rule, 7).unwrap_or_default(),
                 })
                 .collect(),
             tiers: [1, 2, 3].map(|field| {
@@ -663,6 +729,19 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             }),
         }),
         spawns: second(CONSUMABLE_COMPONENT).map_or_else(Vec::new, |used| strings(&used, 0)),
+        store_item: second(COIN_COMPONENT)
+            .map(|coin| StoreItem::Coin(text(&coin, 0)))
+            .or_else(|| {
+                second(UNLOCKER_COMPONENT).map(|unlocker| StoreItem::Unlocker {
+                    category: text(&unlocker, 0),
+                    product: text(&unlocker, 1),
+                })
+            }),
+        decay: component(&entity, DECAY_COMPONENT, |o| {
+            let rules = o.items(5).unwrap_or_default();
+            rules.iter().filter_map(DecayRule::read).collect()
+        })
+        .unwrap_or_default(),
         ..identity
     })
 }

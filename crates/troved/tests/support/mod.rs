@@ -127,6 +127,8 @@ pub struct Options {
     pub map_beyond: Option<troved::MapBeyond>,
     /// The store's product books (`world.product_books`); none by default.
     pub product_books: Option<Arc<troved::world::content::ProductBooks>>,
+    /// The store's rows in place of data/store.yaml's; none by default.
+    pub store_data: Option<Arc<troved::world::content::StoreData>>,
     /// The blueprints `!stamp` places; none by default.
     pub blueprints: Option<Arc<troved::Blueprints>>,
     /// The world content (`world.content`): the placeholder tables, without an item catalog,
@@ -154,6 +156,7 @@ impl Default for Options {
             map_columns: None,
             map_beyond: None,
             product_books: None,
+            store_data: None,
             blueprints: None,
             world_content: None,
             tower: None,
@@ -177,6 +180,7 @@ struct Settings {
     map_columns: Option<Arc<troved::CapturedColumns>>,
     map_beyond: Option<troved::MapBeyond>,
     product_books: Option<Arc<troved::world::content::ProductBooks>>,
+    store_data: Option<Arc<troved::world::content::StoreData>>,
     blueprints: Option<Arc<troved::Blueprints>>,
     world_content: Option<Arc<trove_world::WorldContent>>,
     tower: Option<Arc<trove_world::tower::Tower>>,
@@ -240,6 +244,7 @@ impl Harness {
                 map_columns: options.map_columns,
                 map_beyond: options.map_beyond,
                 product_books: options.product_books,
+                store_data: options.store_data,
                 blueprints: options.blueprints,
                 world_content: options.world_content,
                 tower: options.tower,
@@ -294,6 +299,9 @@ impl Harness {
         }
         if let Some(books) = &settings.product_books {
             builder = builder.product_books(Arc::clone(books));
+        }
+        if let Some(data) = &settings.store_data {
+            builder = builder.store_data(Arc::clone(data));
         }
         if let Some(blueprints) = &settings.blueprints {
             builder = builder.blueprints(Arc::clone(blueprints));

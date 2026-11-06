@@ -23,6 +23,7 @@
 //! | [`Source::Chosen`] | the slot type's name (`Flask`, `Pet`, ...) | the collectables the player chose for its bar: their 0x82 field 1 and power rank key ([`chosen_modifiers`], the host's, [`Granted::Chosen`]) | gear-items.md section 6.1 |
 //! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level ([`mastery_modifiers`]; step 9c, the mastery's stat rewards not yet) | `FUN_1406f6200`, `FUN_1406f63c0` |
 //! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`], docs/abilities-plan.md step 3), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
+//! | [`Source::Patron`] | the host's (troved: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]; shop design section 4.3) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`], docs/abilities-plan.md step 4), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
 //! The context is the world's bits, 1 in every troved world (no combat mode, not a Discovery nor
@@ -84,6 +85,28 @@ pub const COOLDOWN_SPEED: usize = 18;
 /// The crafting rate stat, `CraftingSpeed`: an item takes its recipe's seconds over it × 0.01, at
 /// least 1 (FACT, the stat names of `FUN_140873600`, `FUN_1407578d0`; [`crate::crafting`]).
 pub const CRAFTING_SPEED: usize = 17;
+
+/// The experience boost stat, `ExperienceBoost`: a kill's experience is × its modifiers' factor
+/// ([`StatSheet::experience_factor`]) (FACT the name; the Patron's 50 for "+50% XP", OBSERVED and
+/// FACT; the formula ours, shop design sections 4.3 and 6.4, the base left out so that a base
+/// stats file's own value changes nobody's kills; [`crate::progress`]).
+pub const EXPERIENCE_BOOST: usize = 21;
+
+/// The stats by the exe's names, in stat order (FACT, the enum table at `0x141326b40`), as the
+/// store's stat grants name them.
+#[rustfmt::skip]
+pub const NAMES: [&str; STAT_COUNT] = [
+    "PhysicalDamage", "SpellDamage", "MaxHealth", "MaxEnergy", "HealthRegen", "EnergyRegen",
+    "Stability", "CriticalHitChance", "MovementSpeed", "Jump", "Superstition",
+    "IncomingDamageMod", "OutgoingDamageMod", "MagicFind", "Mining", "AttackSpeed", "MaxFlasks",
+    "CraftingSpeed", "CooldownSpeed", "Acceleration", "TurningRate", "ExperienceBoost",
+    "CriticalHitDamage", "BattleFactor", "ActionTimeMod", "PowerRank", "Glide",
+    "ShootProjectileSpeedMultiplier", "RedGemStatBoost", "BlueGemStatBoost", "YellowGemStatBoost",
+    "DoubleHitChance", "JackpotExperience", "GemEfficiency", "AdventurineGainBoost",
+    "ClubExperienceBoost", "MaxExploration", "JumpSpeedMultiplier", "GreenGemStatBoost", "Light",
+    "Dark", "OpalGemStatBoost", "MaxNCharge", "NChargeRegen", "MaxArmor", "HealDoneMultiplier",
+    "HealReceiveMultiplier",
+];
 
 /// The gem dust saving stat, `GemEfficiency`: a gem level's dust and amber cost less its percent
 /// (FACT, `FUN_140682c20`; [`crate::forge`]).
@@ -163,6 +186,8 @@ pub enum Source {
     Gems,
     /// The armor stat, which follows the others ([`armor_modifiers`]).
     Armor,
+    /// What the account's Patron adds while it lasts; the host gives it ([`Granted::Patron`]).
+    Patron,
     // docs/abilities-plan.md step 3, the interaction:
     /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
     /// authority adds them at the begin with the item as source and removes them at the end or
@@ -179,10 +204,10 @@ pub enum Source {
 impl Source {
     /// Whether the authority's adder merges this source's modifiers ([`merged`]): it merges only
     /// a modifier without a source entity (f4 −1; FACT `FUN_1408f17e0`), as every one of the
-    /// class, gear, gems, bonuses, chosen, mastery and armor sources is, and never an effect's,
-    /// whose f4 names the effect or its holder (FACT `FUN_1408f1fe0`; the note's section 3.6),
-    /// nor a summon's cast modifiers, whose source is the item (FACT `FUN_14079f120`). Every
-    /// variant is named, so a new one decides how it merges.
+    /// class, gear, gems, bonuses, chosen, mastery, armor and Patron sources is, and never an
+    /// effect's, whose f4 names the effect or its holder (FACT `FUN_1408f1fe0`; the note's
+    /// section 3.6), nor a summon's cast modifiers, whose source is the item (FACT
+    /// `FUN_14079f120`). Every variant is named, so a new one decides how it merges.
     #[must_use]
     pub fn merges(self) -> bool {
         match self {
@@ -192,7 +217,8 @@ impl Source {
             | Self::Chosen
             | Self::Mastery
             | Self::Gems
-            | Self::Armor => true,
+            | Self::Armor
+            | Self::Patron => true,
             Self::Cast(_) | Self::Effect(_) => false,
         }
     }
@@ -473,6 +499,23 @@ impl StatSheet {
         self.value(MAX_ENERGY)
     }
 
+    /// The factor of a kill's experience ([`EXPERIENCE_BOOST`]): 1 plus each ExperienceBoost
+    /// modifier that counts, read with its operation, an Add's amount ÷ 100 (the Patron's 50, "+50%
+    /// XP") and a MultiplySum's as it is (the Double Experience Potion's 1.0, "double XP"); the
+    /// base and the other operations left out (ours, shop design section 6.4).
+    #[must_use]
+    pub fn experience_factor(&self) -> f64 {
+        let stat = i64::try_from(EXPERIENCE_BOOST).unwrap_or_default();
+        let counted = self.modifiers.values();
+        let counted = counted.filter(|m| m.stat == stat && self.applies(EXPERIENCE_BOOST, m));
+        let added = counted.map(|m| match m.op {
+            op::ADD => f64::from(m.amount + m.added) / 100.0,
+            op::MULTIPLY_SUM => f64::from(m.amount + m.added),
+            _ => 0.0,
+        });
+        (1.0 + added.sum::<f64>()).max(1.0)
+    }
+
     /// The source whose modifier the sheet holds under `key`, if it holds one: a host writes a
     /// cast's modifiers with their item as source ([`Source::Cast`], docs/abilities-plan.md step
     /// 3).
@@ -709,6 +752,8 @@ pub enum Granted {
     Bonuses,
     /// The collectables the player chose ([`Source::Chosen`]).
     Chosen,
+    /// What its Patron adds ([`Source::Patron`]).
+    Patron,
 }
 
 impl Granted {
@@ -716,6 +761,7 @@ impl Granted {
         match self {
             Self::Bonuses => Source::Bonuses,
             Self::Chosen => Source::Chosen,
+            Self::Patron => Source::Patron,
         }
     }
 }

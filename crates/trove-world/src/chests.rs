@@ -15,9 +15,10 @@
 //! applies them as the player's own moves between containers are applied ([`Registry::chest_move`],
 //! FACT `FUN_14074b920`: the count leaves the source, a clone under a new id arrives), keeps each
 //! chest's slots per placed object ([`trove_store::ChestItems`], loaded at its first use and
-//! written at the next flush), and tells the player its own containers' change and every player
-//! of the world who is shown the chest the chest's ([`WorldEvent::ChestChanged`]). A chest that
-//! holds items is not taken away (the store refuses).
+//! written at the next flush, each item's lock and decay statuses as an inventory's row keeps
+//! them), and tells the player its own containers' change and every player of the world who is
+//! shown the chest the chest's ([`WorldEvent::ChestChanged`]). A chest that holds items is not
+//! taken away (the store refuses).
 //!
 //! Personal chests are the player's own containers (step 5); their placed object only opens the
 //! window (`crate::world::actions` in troved, an interaction with nothing to answer).
@@ -31,7 +32,7 @@ use trove_store::{ChestRow, ObjectId, Store};
 
 use crate::error::WorldError;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
-use crate::inventory::{Container, ContainerKind, InventoryRefusal, ItemData, Slot};
+use crate::inventory::{Container, ContainerKind, InventoryRefusal, Slot, row_data, row_item};
 use crate::registry::Registry;
 
 /// Why a chest move was not made ([`Registry::chest_move`]); nothing changed.
@@ -120,24 +121,18 @@ impl Chests {
                 let Ok(at) = usize::try_from(row.slot) else {
                     continue;
                 };
-                let data = match &row.data {
-                    None => Some(ItemData::Plain),
-                    Some(value) => serde_json::from_value(value.clone()).ok(),
-                };
-                match data {
-                    Some(data) if chest.valid(at) => chest.put(
+                let item = chest
+                    .valid(at)
+                    .then(|| row_item(&row.prefab, row.data.as_ref(), ids));
+                match item.flatten() {
+                    Some((item, _)) => chest.put(
                         at,
                         Some(Slot {
-                            item: crate::inventory::Item {
-                                id: ids.next(),
-                                prefab: row.prefab,
-                                data,
-                                locked: None,
-                            },
+                            item,
                             count: row.count,
                         }),
                     ),
-                    _ => {
+                    None => {
                         warn!(object = %object, slot = row.slot, "a chest's stored slot does not read; left in the store")
                     }
                 }
@@ -185,10 +180,7 @@ impl Chests {
                         slot,
                         prefab: held.item.prefab.clone(),
                         count: held.count,
-                        data: match &held.item.data {
-                            ItemData::Plain => None,
-                            data => serde_json::to_value(data).ok(),
-                        },
+                        data: row_data(&held.item, None).flatten(),
                     }),
                     None => emptied.push(slot),
                 }

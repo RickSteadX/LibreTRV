@@ -10,7 +10,8 @@
 //!
 //! A kill of a mob grants the killer's active class tuning.yaml's xp `kill` (OBSERVED:
 //! `GrantExperience (6)` on the killer in 6 of 34 of S1's kills, docs/research/s8-combat.md section
-//! 4; troved grants it for every kill).
+//! 4; troved grants it for every kill), × its ExperienceBoost factor, a Patron's +50 and a
+//! potion's double ([`crate::stats::StatSheet::experience_factor`]).
 //!
 //! At the cap a class gathers Paragon levels (0x14 field 9; the client's own words,
 //! `$PlayerCommand_GetXP_Prestige_Display`: "Level: {0} - Paragon: {1} -- {2} / {3}"): the

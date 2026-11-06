@@ -1,6 +1,7 @@
 //! Imported and locally played profile data: characters (one per class), inventory, collections,
 //! account-level profile metadata, and pre-import snapshots; the held items of
-//! [`crate::items`] belong to the profile too (its loads, snapshots, hashes and reset).
+//! [`crate::items`] belong to the profile too (its loads, snapshots, hashes and reset), as do the
+//! wallet and entitlements of [`crate::shop`] to its snapshots, hashes and reset.
 //!
 //! Every live profile row carries `modified_locally`. Gameplay writes go through the
 //! `upsert_*_local` functions, which set it; rows written by an import have it cleared. The
@@ -22,11 +23,13 @@ use crate::encoding::{self, json_column, json_param};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
 use crate::items::{self, ItemRow};
+use crate::shop;
 use crate::ts::{self, Ts};
 
 /// Version of the canonical profile JSON used for snapshots and profile hashes: 2 since it holds
-/// the held items, 3 since its cornerstone names its slot.
-const CANONICAL_FORMAT: u32 = 3;
+/// the held items, 3 since its cornerstone names its slot, 4 since it holds the wallet and the
+/// account's entitlements.
+const CANONICAL_FORMAT: u32 = 4;
 
 /// Progress of one class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -318,6 +321,31 @@ pub(crate) fn write_meta(
     Ok(())
 }
 
+/// Sets `key` of `account`'s profile `extra` to `value`, marked modified locally, in the caller's
+/// transaction.
+pub(crate) fn set_extra(
+    conn: &Connection,
+    account: AccountId,
+    key: &str,
+    value: Value,
+) -> Result<()> {
+    let meta = conn
+        .query_row(
+            "SELECT active_class_id, extra_json FROM profile_meta WHERE account_id = ?1",
+            [account],
+            |row| Ok((row.get(0)?, json_column(row, 1)?)),
+        )
+        .optional()?;
+    let (active_class_id, extra) = meta.unwrap_or_default();
+    let mut extra = extra.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    extra[key] = value;
+    let meta = ProfileMeta {
+        active_class_id,
+        extra: Some(extra),
+    };
+    Ok(write_meta(conn, account, &meta, true)?)
+}
+
 fn tracked_value<T: Serialize>(row: &Tracked<T>) -> Result<Value> {
     let mut value = serde_json::to_value(&row.value)
         .map_err(|err| StoreError::Corrupt(format!("profile row does not serialise: {err}")))?;
@@ -327,16 +355,24 @@ fn tracked_value<T: Serialize>(row: &Tracked<T>) -> Result<Value> {
     Ok(value)
 }
 
-/// Canonical JSON of the account's live profile rows plus a reference to its latest cornerstone
-/// revision in any slot (revision, slot, size, SHA-256 and fixtures; voxels are versioned in
-/// `cornerstones`).
+/// Canonical JSON of the account's live profile rows, its wallet and entitlements, plus a
+/// reference to its latest cornerstone revision in any slot (revision, slot, size, SHA-256 and
+/// fixtures; voxels are versioned in `cornerstones`).
 pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<String> {
     let profile = load(conn, account)?;
     let cornerstone = cornerstones::latest(conn, account, None)?;
-    canonical_json_of(&profile, cornerstone.as_ref())
+    let shop = (
+        shop::load(conn, account)?.unwrap_or_default(),
+        shop::entitlements_json(conn, account)?,
+    );
+    canonical_json_of(&profile, cornerstone.as_ref(), shop)
 }
 
-fn canonical_json_of(profile: &Profile, cornerstone: Option<&Cornerstone>) -> Result<String> {
+fn canonical_json_of(
+    profile: &Profile,
+    cornerstone: Option<&Cornerstone>,
+    (wallet, entitlements): (shop::Wallet, Value),
+) -> Result<String> {
     let rows = |values: Result<Vec<Value>>| values.map(Value::Array);
     let value = json!({
         "format": CANONICAL_FORMAT,
@@ -353,6 +389,8 @@ fn canonical_json_of(profile: &Profile, cornerstone: Option<&Cornerstone>) -> Re
             "voxel_sha256": encoding::sha256_hex(&c.voxel_blob),
             "fixtures": c.fixtures,
         })),
+        "wallet": wallet,
+        "entitlements": entitlements,
     });
     Ok(encoding::canonical_json(&value))
 }
@@ -416,6 +454,10 @@ pub struct ResetReport {
     pub profile_meta: u64,
     /// Rows removed from `items`.
     pub items: u64,
+    /// Rows removed from `wallets` (0 or 1), each balance closed in the ledger first.
+    pub wallets: u64,
+    /// Rows removed from `account_entitlements`.
+    pub entitlements: u64,
     /// Hex SHA-256 of the canonical profile before the reset (the snapshot's).
     pub before_hash: String,
     /// Hex SHA-256 of the canonical profile after it (the latest cornerstone revision only).
@@ -425,7 +467,13 @@ pub struct ResetReport {
 impl ResetReport {
     /// All rows removed.
     pub fn removed(&self) -> u64 {
-        self.characters + self.inventory + self.collections + self.profile_meta + self.items
+        self.characters
+            + self.inventory
+            + self.collections
+            + self.profile_meta
+            + self.items
+            + self.wallets
+            + self.entitlements
     }
 }
 
@@ -434,13 +482,15 @@ impl std::fmt::Display for ResetReport {
         write!(
             f,
             "snapshot {}; removed characters {}, inventory {}, collections {}, profile_meta {}, \
-             items {}",
+             items {}, wallets {}, account_entitlements {}",
             self.snapshot,
             self.characters,
             self.inventory,
             self.collections,
             self.profile_meta,
-            self.items
+            self.items,
+            self.wallets,
+            self.entitlements
         )
     }
 }
@@ -589,9 +639,9 @@ impl Profiles<'_> {
 
     /// Wipes the account's profile in one transaction: snapshots it into `profile_snapshots`
     /// (reason `before account.reset_profile`), deletes its characters, inventory, collections
-    /// (owned classes included), profile metadata and held items, and writes an
-    /// `account.reset_profile` audit row with the hashes before and after. Cornerstones and the
-    /// import state are kept.
+    /// (owned classes included), profile metadata, held items, wallet (each balance closed by a
+    /// ledger row) and entitlements, and writes an `account.reset_profile` audit row with the
+    /// hashes before and after. Cornerstones, the import state and the ledger are kept.
     ///
     /// The store cannot tell whether the account is playing; troved refuses the reset while it
     /// has a live session, so that no in-memory state is written back over it.
@@ -617,6 +667,7 @@ impl Profiles<'_> {
             *count = u64::try_from(deleted).unwrap_or(u64::MAX);
         }
         let [characters, inventory, collections, profile_meta, items] = removed;
+        let (wallets, entitlements) = shop::close(&tx, account, RESET_ACTION)?;
         let report = ResetReport {
             snapshot,
             characters,
@@ -624,6 +675,8 @@ impl Profiles<'_> {
             collections,
             profile_meta,
             items,
+            wallets,
+            entitlements,
             before_hash,
             after_hash: hash(&tx, account)?,
         };

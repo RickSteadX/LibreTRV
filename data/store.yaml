@@ -1,0 +1,295 @@
+# The store troved sells beside the class page (troved world::content::catalog; shop design section 3), each row with
+# its src, FACT | OBSERVED | WIKI-x <page> | WIKI-ts <page> | INFERRED | ours. OBSERVED: the official PC books (S1,
+# 2026-10-19), regular prices. A product of an item or a collectable troved does not serve is left out at load with a
+# warning.
+#
+# A product: its tab, its home category (f20) when not the tab, the items it gives (prefab: count) or its other grants
+# (KGrantType, FACT: target), the credits and Patron days it gives, its buy-once key (once, f14), its price in credits
+# and in cubits, its image (none when left out), the times between which it is listed (from, until, RFC 3339), on the
+# Deals tab its group (deal, below), and its "[Nx] Value!" sticker (value, f24, FACT). A product of no tab is in no
+# book: only an admin grants it (shop Q4). Without an id it is an item stack, ITEM_ and its one item's path after item/
+# in capitals, / as _, then _ and the count (OBSERVED). Its name and description keys are $StoreProduct_, its key (else
+# its id in small letters), then _name, _description; or the name or description key as given. A product of items only
+# names its entitlement, which holds them (f8); any other lists its grants (f11).
+
+# Boxes: <id><single> one box at the row's price (and its cubits), <id>_11 eleven at ten times, <id>_33 thirty-three
+# and the bonus at thirty times (OBSERVED, every store box); its images in that order.
+boxes:
+  - {tab: GEMS, id: ITEM_LOOTBOX_GEMS_BOOSTER, single: _1, item: item/lootbox/gems/booster, bonus: item/crafting/goldenkey_gem_notrade, credits: 50, cubits: 500, images: [ui/store/ui_store_gem_dust.dds, ui/store/ui_store_gem_dust_10.dds, ui/store/ui_store_gem_boosters_key.dds], src: OBSERVED}
+  - {tab: CRYSTAL, id: ITEM_LOOTBOX_GEODE_GEODEVUG_GREATER, item: item/lootbox/geode/geodevug_greater, bonus: item/lootbox/geode/geodevug_greater_gold, credits: 150, images: [ui/store/ui_store_pack_geocache_1.dds, ui/store/ui_store_pack_geocache_11.dds, ui/store/ui_store_pack_geocache_33.dds], src: OBSERVED}
+  - {tab: CRYSTAL, id: ITEM_LOOTBOX_CRYSTAL_GREATER, item: item/lootbox/geode/crystal_greater, bonus: item/lootbox/geode/crystal_greater_gold, credits: 150, images: [ui/store/ui_store_crystal_cache_01.dds, ui/store/ui_store_crystal_cache_11.dds, ui/store/ui_store_crystal_cache_33.dds], src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_LOOTBOX_DRAGON_GENERIC_GREATER, item: item/lootbox/dragon/generic_greater_notrade, bonus: item/lootbox/dragon/dragondiamondpouch, credits: 250, images: [ui/store/ui_store_box_dragon_generic_1.dds, ui/store/ui_store_box_dragon_generic_11.dds, ui/store/dragonite_pouch.dds], src: OBSERVED}
+  - {tab: MORE, id: ITEM_LOOTBOX_GIANTLANDS, item: item/lootbox/giantlands, bonus: item/lootbox/giantlands_gold, credits: 150, images: [ui/store/2022_store/ui_store_sunderedUplands_lootbox_x01.dds, ui/store/2022_store/ui_store_sunderedUplands_lootbox_x11.dds, ui/store/2022_store/ui_store_sunderedUplands_lootbox_x33.dds], src: OBSERVED}
+  - {tab: MORE, id: ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER, single: _1, item: item/lootbox/battleroyale/bomber_greater, bonus: item/lootbox/battleroyale/bomber_greater_gold, credits: 150, images: [ui/store/2022_store/ui_store_bomberBox_x01.dds, ui/store/2022_store/ui_store_bomberBox_x11.dds, ui/store/2022_store/ui_store_bomberBox_x33.dds], src: OBSERVED}
+
+products:
+  - {tab: GEMS, items: {item/gem/booster/booster7: 1}, credits: 1500, cubits: 15000, image: ui/store/2025_store/ui_store_crafting_mysticConverter.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster6: 1}, credits: 1000, cubits: 10000, image: ui/store/2022_store/ui_store_crafting_crystalConverter.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster5_mystic: 1}, credits: 950, image: ui/store/ui_store_booster_tenthlife.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster5_mystic: 6}, credits: 5000, image: ui/store/ui_store_tenth_life_06.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster5: 1}, credits: 950, image: ui/store/ui_store_booster_kitty.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster5: 6}, credits: 5000, image: ui/store/ui_store_ninth_life_06.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster4: 1}, credits: 75, image: ui/store/ui_store_booster_ladybug.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster4: 10}, credits: 750, image: ui/store/ui_store_booster_ladybug_10.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster4: 50}, credits: 3750, image: ui/store/ui_store_booster_ladybug_50.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster2: 1}, credits: 25, image: ui/store/ui_store_booster_horseshoe.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster2: 10}, credits: 250, image: ui/store/ui_store_booster_horseshoe_10.dds, src: OBSERVED}
+  - {tab: GEMS, items: {item/gem/booster/booster2: 50}, credits: 1250, image: ui/store/ui_store_booster_horseshoe_50.dds, src: OBSERVED}
+  - {tab: CRYSTAL, id: TROVE_PRESTIGING_PACK_SMALL, items: {item/lootbox/prestige_prime: 5, item/pinata_prestige: 25, item/crafting/prestige_collection: 1}, credits: 3750, image: ui/store/ui_store_pack_primal_paragon.dds, src: OBSERVED}
+  - {tab: CRYSTAL, id: TROVE_PRESTIGING_PACK_LARGE, items: {item/lootbox/prestige_prime: 25, item/pinata_prestige: 125, item/crafting/prestige_collection: 6}, credits: 18500, image: ui/store/ui_store_pack_powerful_paragon.dds, src: OBSERVED}
+  - {tab: CRYSTAL, items: {item/lootbox/prestige_prime: 5}, key: item_lootbox_prestige_prime_5pack, credits: 1600, image: ui/store/ui_store_prestige_prime_5.dds, src: OBSERVED}
+  - {tab: CRYSTAL, id: ITEM_PINATA_PRESTIGE, items: {item/pinata_prestige: 1}, credits: 200, image: ui/store/ui_store_pinata_prestige_01.dds, src: OBSERVED}
+  - {tab: CRYSTAL, items: {item/pinata_prestige: 5}, key: item_pinata_prestige_5pack, credits: 750, image: ui/store/ui_store_pinata_prestige_05.dds, src: OBSERVED}
+  - {tab: CRYSTAL, items: {item/pinata_prestige: 50}, key: item_pinata_prestige_50pack, credits: 6500, image: ui/store/ui_store_pinata_prestige_50.dds, src: OBSERVED}
+  - {tab: CRYSTAL, id: ITEM_PINATA_CRYSTAL, items: {item/pinata_crystal_notrade: 1}, credits: 200, image: ui/store/ui_store_pinata_crystal_01.dds, src: OBSERVED}
+  - {tab: CRYSTAL, id: ITEM_PINATA_CRYSTAL_5, items: {item/pinata_crystal_notrade: 5}, key: item_pinata_crystal_5pack, credits: 750, image: ui/store/ui_store_pinata_crystal_05.dds, src: OBSERVED}
+  - {tab: CRYSTAL, id: ITEM_PINATA_CRYSTAL_50, items: {item/pinata_crystal_notrade: 50}, key: item_pinata_crystal_50pack, credits: 6500, image: ui/store/ui_store_pinata_crystal_50.dds, src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_DRAGON_COIN_5, items: {item/crafting/dragoncoin: 5}, cubits: 750, image: ui/store/ui_store_dragoncoin_5.dds, src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_CONSUMABLE_DRAGONCOIN_DOUBLE_50, items: {item/consumable/dragoncoin_double_50: 1}, credits: 500, image: ui/store/ui_store_pack_dragoncoin_50.dds, src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_CONSUMABLE_DRAGONCOIN_DOUBLE_100, items: {item/consumable/dragoncoin_double_100: 1}, credits: 1000, image: ui/store/ui_store_pack_dragoncoin_100.dds, src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_CONSUMABLE_DRAGONCOIN_DOUBLE_250, items: {item/consumable/dragoncoin_double_250: 1}, credits: 2500, image: ui/store/ui_store_pack_dragoncoin_250.dds, src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_CHINESE_NEW_YEAR_DRAGON_EGG, items: {item/dragon/egg/newyear_notrade: 1}, cubits: 10000, image: ui/store/ui_store_cny_dragon_egg.dds, src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_DARKPURPLE_DRAGON_EGG, items: {item/dragon/egg/darkpurple_notrade: 1}, cubits: 10000, image: ui/store/ui_store_purple_dragon_egg.dds, src: OBSERVED}
+  - {tab: DRAGONS, id: ITEM_BLACKSILVER_DRAGON_EGG, items: {item/dragon/egg/blacksilver_notrade: 1}, cubits: 10000, image: ui/store/ui_store_blacksilver_dragon_egg.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_CONSUMABLE_GEARCRAFTING_ENHANCER, items: {item/consumable/gearcrafting_enhancer: 1}, key: item_consumable_gearcrafting_enhancer_1, credits: 200, image: ui/store/2024_store/ui_store_potion_gearcrafting_enhancer_x1.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/consumable/gearcrafting_enhancer: 5}, credits: 750, image: ui/store/2024_store/ui_store_potion_gearcrafting_enhancer_x5.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/consumable/gearcrafting_enhancer: 30}, credits: 3250, image: ui/store/2024_store/ui_store_potion_gearcrafting_enhancer_x30.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_CONSUMABLE_GEARCRAFTING_DROPBOOSTER, items: {item/consumable/gearcrafting_dropbooster: 1}, key: item_consumable_gearcrafting_dropbooster_1, credits: 150, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x1.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/consumable/gearcrafting_dropbooster: 5}, credits: 650, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x5.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/consumable/gearcrafting_dropbooster: 30}, credits: 3500, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x30.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_CURRENCY_PROGRESSION_PROGRESSION_BRANCH_UNLOCK, items: {item/currency/progression/progression_branch_unlock: 1}, credits: 130, cubits: 1300, image: ui/store/2022_store/ui_store_item_currency_progression_key.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_FISHING_NET, items: {item/fishing/nets/all_liquids_all_pools/net_notrade: 1}, credits: 50, image: ui/store/2022_store/ui_store_item_fishing_net.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/consumable/magicfind_1000: 1}, credits: 200, image: ui/store/2022_store/ui_store_magicFindPotion_x01.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/consumable/magicfind_1000: 5}, credits: 750, image: ui/store/2022_store/ui_store_magicFindPotion_x05.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/consumable/magicfind_1000: 30}, credits: 3250, image: ui/store/2022_store/ui_store_magicFindPotion_x30.dds, src: OBSERVED}
+  - {tab: MORE, id: TROVE_EXPERIENCE_POTION_5, items: {item/consumable/xp_double: 5}, credits: 750, image: ui/store/ui_store_pack_double_experience_5_small.dds, src: FACT keys and image; ours the id from its keys and the price as the magic find potions' five}
+  - {tab: MORE, id: TROVE_EXPERIENCE_POTION_30, items: {item/consumable/xp_double: 30}, credits: 3250, image: ui/store/ui_store_pack_double_experience_30_small.dds, src: FACT keys and image; ours the id from its keys and the price as the magic find potions' thirty}
+  - {tab: MORE, id: ITEM_LOOTBOX_CHAOSCHEST_1, items: {item/lootbox/chaoschest_notrade: 1}, credits: 50, image: ui/store/ui_store_chaos_box_01.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_LOOTBOX_CHAOSCHEST_10, items: {item/lootbox/chaoschest_notrade: 11}, credits: 500, image: ui/store/ui_store_chaos_box_10.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_LOOTBOX_CHAOSCHEST_100, items: {item/lootbox/chaoschest_notrade: 110, item/lootbox/chaoschest_gold_notrade: 1}, credits: 5000, image: ui/store/ui_store_chaos_box_100_golden_1.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_GOLDENKEY, items: {item/crafting/goldenkey_notrade: 1}, credits: 1500, image: ui/store/ui_store_key_gold.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_NAME_CHANGER, items: {item/namechanger_notrade: 1}, credits: 1200, image: ui/store/ui_store_nametag_01.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_CLUBRENAMER, items: {item/clubrenamer: 1}, credits: 3000, image: ui/store/ui_store_renametag_01.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_BROADCAST_FRIEND, items: {item/broadcast_friend_notrade: 1}, credits: 250, image: ui/store/ui_store_heartophone.dds, src: OBSERVED}
+  - {tab: MORE, id: ITEM_RANDOM_STYLE_10PACK, items: {item/unlocker/style_omni: 10}, credits: 500, cubits: 5000, image: ui/store/ui_store_omni_style_10.dds, src: OBSERVED}
+  - {tab: UNLOCKS, id: INVENTORY_EXPANSION, grants: {22: ""}, credits: 500, description: "", src: OBSERVED}
+# Deals (shop design section 6.1), each player its own list (deals, below): the free deals, the flash deal of a flash
+# turn, the daily deal of the player's day and the weekly deal of the week, each group's rows taking its turns in file
+# order. A deal claimed leaves the player's list until its group's next turn, a recurring one until the player's next
+# day, a once one for good. Names, texts and contents FACT ($StoreProduct_deal_*), each content's prefab by its item's
+# name; prices from the id unless given; images ours, by name. A row of an item troved serves no use of drops out.
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_CLASS_COIN, deal: once, items: {item/unlocker/class_notrade_nodecon: 1}, credits: 0, image: ui/store/deals/deal_store_non_trade_class_coin.dds, src: OBSERVED item and price 0}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_ONETIME, deal: once, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_BRONZE_ONETIME, deal: once, items: {item/lootbox/deal/bronze: 1}, credits: 0, image: ui/store/deals/deal_storebox_bronze.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_RECURRING, deal: recurring, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_BRONZE_RECURRING, deal: recurring, items: {item/lootbox/deal/bronze: 1}, credits: 0, image: ui/store/deals/deal_storebox_bronze.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_LOOTBOX_GEM_BOOSTER_RECURRING, deal: recurring, items: {item/lootbox/gems/booster: 1}, credits: 0, image: ui/store/deals/deal_store_gem_booster_box.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_CHAOS_01, deal: flash, items: {item/lootbox/chaoschest_notrade: 25}, value: 5, credits: 250, image: ui/store/ui_store_chaos_chest_25.dds, src: FACT; WIKI-x Deals 5x value; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_DRAGON_01, deal: flash, items: {item/crafting/dragoncoin: 85}, value: 5, credits: 250, image: ui/store/ui_store_dragoncoin_5.dds, src: FACT; WIKI-x Deals 5x value; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_GEM_01, deal: flash, items: {item/lootbox/gems/booster: 25}, value: 5, credits: 250, image: ui/store/ui_store_gem_booster_025.dds, src: FACT; WIKI-x Deals 5x value; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_EMPOWERED_BLUE_1, deal: daily, items: {item/lootbox/gems/empowered_blue: 1}, credits: 250, image: ui/store/ui_store_daily_deal_bluegembox.dds, src: FACT; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_EMPOWERED_RED_1, deal: daily, items: {item/lootbox/gems/empowered_red: 1}, credits: 250, image: ui/store/ui_store_daily_deal_redgembox.dds, src: FACT; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_EMPOWERED_YELLOW_1, deal: daily, items: {item/lootbox/gems/empowered_yellow: 1}, credits: 250, image: ui/store/ui_store_daily_deal_yellowgembox.dds, src: FACT; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_DAILY_EMPOWERED_COSMIC_1, deal: daily, items: {item/lootbox/gems/empowered_cosmic: 1}, credits: 250, image: ui/store/deals/deal_store_gem_empower_box_2.dds, src: FACT; ours price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_MASTERY_3000, deal: weekly, items: {item/lootbox/chaoschest_notrade: 75, item/lootbox/chaoschest_gold_notrade: 2, item/crafting/chaoscore: 10}, credits: 3000, image: ui/store/deals/deal_box_goldenchaos_01.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_POWERRANK_3000, deal: weekly, items: {item/lootbox/gems/booster: 20, item/lootbox/gems/empowered: 8, item/crafting/dragondiamond: 50}, credits: 3000, image: ui/store/deals/deal_store_gem_empower_box_10.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_DRAGON_7500, deal: weekly, items: {item/lootbox/dragon/generic_greater_notrade: 15, item/lootbox/dragon/dragondiamondpouch: 2, item/unlocker/dragon: 1}, credits: 7500, image: ui/store/ui_store_box_dragon_generic_11.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_GEODIAN, deal: weekly, items: {item/lootbox/geode/crystal_greater: 75, item/lootbox/geode/crystal_greater_gold: 2, item/egg/silver: 1}, credits: 7500, image: ui/store/ui_store_pack_geode_weekly.dds, src: FACT; WIKI-x Deals price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_PROGRESSION_01, deal: weekly, items: {item/consumable/xp_double: 5, item/crafting/goldenkey_gem_notrade: 25}, credits: 1500, image: ui/store/deal_advancement_weekly.dds, src: FACT; WIKI-x Deals price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_PROGRESSION_02, deal: weekly, items: {item/crafting/boundbrilliance: 20, item/consumable/xp_double: 10, item/crafting/goldenkey_gem_notrade: 25}, credits: 7500, image: ui/store/deal_advancement_weekly.dds, src: FACT; WIKI-x Deals price}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_XP_750, deal: weekly, items: {item/consumable/xp_level_10: 1, item/unlocker/patron_3_notrade: 3}, credits: 750, image: ui/store/ui_store_patron_30.dds, src: FACT}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_BOOSTED, deal: weekly, items: {item/unlocker/luxion_event: 1, item/unlocker/patron_15_notrade: 1, item/lootbox/prestige_prime: 5}, credits: 3000, image: ui/store/2023_store/ui_store_pack_pursuit_weekly.dds, src: OBSERVED price; FACT contents}
+# Packs (OBSERVED, hub's Deals book; shop design section 5.1): a row gives the class and items, the collectables in it
+# every player owns (shop Q1). Those of real money are in no tab, with the credits their f10 gave.
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_SPARK_PACK, grants: {6: Solarion}, once: TROVE_SOLARION_SPARK_PACK, credits: 1500, image: ui/store/2022_store/ui_store_pack_2022_solarion_01_sunspot.dds, src: OBSERVED}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_EMBER_PACK, grants: {6: Solarion}, items: {item/crafting/gl_sundercharge_crystal: 50}, once: TROVE_SOLARION_EMBER_PACK, credits: 3500, image: ui/store/2022_store/ui_store_pack_2022_solarion_02_sunbeam.dds, src: OBSERVED; the crystals INFERRED from their entitlement's id}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_FLARE_PACK, grants: {6: Solarion}, items: {item/crafting/gl_sundercharge_crystal: 50}, once: TROVE_SOLARION_FLARE_PACK, credits: 5000, image: ui/store/2022_store/ui_store_pack_2022_solarion_03_solarflare.dds, src: OBSERVED; the crystals as the Ember pack's}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_BARD_PACK, grants: {6: Bard}, once: TROVE_BARD_PACK, credits: 3500, image: ui/store/ui_store_pack_bard.dds, src: OBSERVED}
+  - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_LUSTROUS_DRAGON_DEAL, items: {item/lootbox/dragon/generic_greater_notrade: 10, item/crafting/dragondiamond: 24, item/lootbox/gems/foci: 2}, credits: 3000, image: ui/store/ui_store_pack_battle_pack.dds, src: OBSERVED; the items INFERRED from their entitlements' ids (FACT text counts them)}
+  - {home: STARTERPACK, id: TROVE_BARD_SUPER_PACK, grants: {6: Bard}, gives_credits: 13370, once: TROVE_BARD_PACK, src: OBSERVED (USD 74.99)}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK5_INGAME_WITHBONUS20, gives_credits: 900, once: TROVE_CREDITPACK5_INGAME_WITHBONUS20, src: OBSERVED (USD 4.99)}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK10_INGAME_WITHBONUS20, gives_credits: 1920, once: TROVE_CREDITPACK10_INGAME_WITHBONUS20, src: OBSERVED (USD 9.99); its Radiant coins left out (troved serves no use of them)}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK15_INGAME_WITHBONUS50, gives_credits: 3650, once: TROVE_CREDITPACK15_INGAME_WITHBONUS50, src: OBSERVED (USD 14.99); as above}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK20_INGAME_WITHBONUS20, gives_credits: 3900, once: TROVE_CREDITPACK20_INGAME_WITHBONUS20, src: OBSERVED (USD 19.99); as above}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK30_INGAME_WITHBONUS20, gives_credits: 6000, once: TROVE_CREDITPACK30_INGAME_WITHBONUS20, src: OBSERVED (USD 29.99); as above}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK50_INGAME_WITHBONUS20, gives_credits: 10200, once: TROVE_CREDITPACK50_INGAME_WITHBONUS20, src: OBSERVED (USD 49.99); as above}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK100_INGAME_WITHBONUS20, gives_credits: 22200, once: TROVE_CREDITPACK100_INGAME_WITHBONUS20, src: OBSERVED (USD 99.99); as above}
+# Unlockers' products (shop design section 5.3), in no tab: the item gives it. A class unlocker's is its class's.
+  - {home: PATRON, id: TRADABLE_CREDITS_250_CONVEYANCE, key: trove_creditpack_pouch, gives_credits: 250, src: FACT (the Credit Pouches' 0x26C; "A pouch with 250 Credits inside")}
+  - {home: PATRON, id: TROVE_PATRON_1, name: $StoreProduct_trove_patron_1_conveyance, description: "", patron_days: 1, src: FACT (0x26C; "1 Day Patron Pass")}
+  - {home: PATRON, id: TROVE_PATRON_3, name: $StoreProduct_trove_patron_3_conveyance, description: "", patron_days: 3, src: FACT (0x26C; "3 Day Patron Pass")}
+  - {home: PATRON, id: TROVE_PATRON_15, name: $StoreProduct_trove_patron_15_conveyance, description: "", patron_days: 15, src: FACT (0x26C; "15 Day Patron Pass")}
+  - {home: PATRON, id: TROVE_PATRON_30, name: $StoreProduct_trove_patron_30_conveyance, description: "", patron_days: 30, src: FACT (0x26C; "30 Day Patron Pass")}
+  - {home: PATRON, id: TROVE_PATRON_12_MONTH, name: $StoreProduct_trove_patron_12_month_conveyance, description: "", patron_days: 365, src: FACT (0x26C; "1 Year Patron Pass"); ours 365}
+# Patron passes (shop design section 4, owner Q4) at the console's prices in credits (OBSERVED), each adding its days to
+# the account's Patron (ours, by the tiles' "30 DAY" to "1 YEAR"); 15 days come through the coin. A row of months has
+# the Patron tile's look: f12, f17 and f23 its months (OBSERVED, every Patron product; its f19 PATRON never travels).
+  - {tab: PATRONPASS, id: TROVE_PATRON_30_V2, key: trove_patron_30, patron_days: 30, months: 1, credits: 1675, image: ui/store/ui_store_patron_30.dds, src: OBSERVED; ours days}
+  - {tab: PATRONPASS, id: TROVE_PATRON_3_MONTH_V2, key: trove_patron_3_month, patron_days: 90, months: 3, credits: 4500, image: ui/store/ui_store_patron_3_month.dds, src: OBSERVED; ours days}
+  - {tab: PATRONPASS, id: TROVE_PATRON_6_MONTH_V2, key: trove_patron_6_month, patron_days: 180, months: 6, credits: 8100, image: ui/store/ui_store_patron_6_month.dds, src: OBSERVED; ours days}
+  - {tab: PATRONPASS, id: TROVE_PATRON_12_MONTH_V2, key: trove_patron_12_month, patron_days: 365, months: 12, credits: 14400, image: ui/store/ui_store_patron_1_year.dds, src: OBSERVED; ours days}
+  - {tab: PATRONPASS, id: TROVE_PATRON_15_CREDITS_NOTRADE, key: item_trove_patron_15, items: {item/unlocker/patron_15_notrade: 1}, months: 0, credits: 850, image: ui/store/ui_store_patron_15.dds, src: OBSERVED}
+# Claims' products (shop design section 7.1), in no tab: the mastery reward claim of the same id conveys it (FACT,
+# prefabs/claim/meta.binfab), named by that claim's text ("100 Credits"). Their home is ours: no book shows them.
+  - {home: MASTERY, id: MASTERY_CREDITS_100_31, name: $meta_rewardId_31_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_36, name: $meta_rewardId_36_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_41, name: $meta_rewardId_41_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_46, name: $meta_rewardId_46_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_51, name: $meta_rewardId_51_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_56, name: $meta_rewardId_56_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_61, name: $meta_rewardId_61_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_66, name: $meta_rewardId_66_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_71, name: $meta_rewardId_71_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_76, name: $meta_rewardId_76_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_81, name: $meta_rewardId_81_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_86, name: $meta_rewardId_86_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_91, name: $meta_rewardId_91_description, description: "", gives_credits: 100, src: FACT}
+  - {home: MASTERY, id: MASTERY_CREDITS_100_96, name: $meta_rewardId_96_description, description: "", gives_credits: 100, src: FACT}
+# The costumes (8 Skin): those S1's Style and Costumes books sold, and three more the install names a product of.
+  - {tab: STYLE, id: ITEM_SKIN_BARD_CYBER, grants: {8: bard_cyber}, credits: 1000, image: ui/skins/ui_skin_bard_cyber.dds, src: OBSERVED 700 on a 30 % sale in S1 (1000 INFERRED)}
+  - {tab: STYLE, id: ITEM_SKIN_BARD_FROST, grants: {8: bard_frost}, credits: 1250, image: ui/skins/ui_skin_bard_frost.dds, src: OBSERVED 875 on a 30 % sale in S1 (1250 INFERRED)}
+  - {tab: STYLE, id: ITEM_SKIN_BARD_FUTURE, grants: {8: bard_future}, credits: 1000, image: ui/skins/ui_skin_bard_future.dds, src: OBSERVED 700 on a 30 % sale in S1 (1000 INFERRED)}
+  - {tab: STYLE, id: ITEM_SKIN_BARD_JESTER, grants: {8: bard_jester}, credits: 1250, image: ui/skins/ui_skin_bard_jester.dds, src: OBSERVED 875 on a 30 % sale in S1 (1250 INFERRED)}
+  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_BORKBARIAN, grants: {8: candybarbarian_borkbarian}, credits: 1250, image: ui/skins/ui_skin_candybarbarian_borkbarian.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_ICECREAM, grants: {8: candybarbarian_icecream}, credits: 750, image: ui/skins/ui_skin_candy_icecream.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_INFINEON, grants: {8: candybarbarian_infineon}, credits: 1250, image: ui/skins/ui_skin_candy_dark_infineon.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_LICORICE, grants: {8: candybarbarian_licorice}, credits: 750, image: ui/skins/ui_skin_candy_licorice.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_SKULL, grants: {8: candybarbarian_skull}, credits: 1000, image: ui/skins/ui_skin_candy_sugarskull.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_SNOWFEST, grants: {8: candybarbarian_snowfest}, credits: 1000, image: ui/skins/ui_skin_candy_snowfest.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CHLOROMANCER_DUBOMANCER, grants: {8: chloromancer_dubomancer}, credits: 2500, image: ui/skins/ui_skin_chloromancer_dubomancer.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CHLOROMANCER_REDSHROOM, grants: {8: chloromancer_redshroom}, credits: 750, image: ui/skins/ui_skin_chloromancer_medic.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CRIMEFIGHTER_PURPLEWHITE, grants: {8: crimefighter_purplewhite}, credits: 1250, image: ui/skins/ui_skin_crimefighter_purplewhite.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_DINOTAMER_BIKER, grants: {8: dinotamer_biker}, credits: 750, image: ui/skins/ui_skin_dinotamer_biker.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_DINOTAMER_CAMO, grants: {8: dinotamer_camo}, credits: 750, image: ui/skins/ui_skin_dinotamer_camo.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_DRACOLYTE_TURTLEBORN, grants: {8: dracolyte_turtleborn}, credits: 750, image: ui/skins/ui_skin_dracolyte_turtleborn.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_FAE_TRICKSTER_BEE, grants: {8: fae_trickster_bee}, credits: 750, image: ui/skins/ui_skin_fae_bee_trickster.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_FAE_TRICKSTER_DARK, grants: {8: fae_trickster_dark}, credits: 750, image: ui/skins/ui_skin_fae_dark.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_FAE_TRICKSTER_F43, grants: {8: fae_trickster_f43}, credits: 750, image: ui/skins/ui_skin_fae_f43.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_FAE_TRICKSTER_ICE, grants: {8: fae_trickster_ice}, credits: 750, image: ui/skins/ui_skin_fae_ice.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_GUNSLINGER_CHINA, grants: {8: gunslinger_china}, credits: 1250, image: ui/skins/ui_skin_gunslinger_marksman.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_GUNSLINGER_FIREFIGHTER, grants: {8: gunslinger_firefighter}, credits: 750, image: ui/skins/ui_skin_gunslinger_red.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_GUNSLINGER_HEART, grants: {8: gunslinger_heart}, credits: 1250, image: ui/skins/ui_skin_gunslinger_heartbreaker.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_GUNSLINGER_HOTDOG, grants: {8: gunslinger_hotdog}, credits: 750, image: ui/skins/ui_skin_gunslinger_hotdog.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_GUNSLINGER_RANGER, grants: {8: gunslinger_ranger}, credits: 750, image: ui/skins/ui_skin_gunslinger_ranger.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_GUNSLINGER_UBER, grants: {8: gunslinger_uber}, credits: 750, image: ui/skins/ui_skin_gunslinger_uber.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_ICEMAGE_TIME, grants: {8: icemage_time}, credits: 750, image: ui/skins/ui_skin_ice_sage_time.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_ICESAGE_BLACKICE, grants: {8: ice_mage_blackice}, credits: 750, image: ui/skins/ui_skin_icemage_blackice.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_ICESAGE_DISCIPLE, grants: {8: ice_mage_disciple}, credits: 750, image: ui/skins/ui_skin_icemage_shadows_disciple.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_ICESAGE_MOLTEN, grants: {8: ice_mage_molten}, credits: 750, image: ui/skins/ui_skin_icesage_molten.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_ICESAGE_PINK, grants: {8: ice_mage_pink}, credits: 750, image: ui/skins/ui_skin_icemage_pink.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_ICESAGE_SAKURA, grants: {8: icemage_sakura}, credits: 750, image: ui/skins/ui_skin_ice_sage_sakura.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_KNIGHT_BLOOD, grants: {8: knight_blood}, credits: 750, image: ui/skins/ui_skin_knight_bloodknight.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_KNIGHT_BONE, grants: {8: knight_bone}, credits: 1250, image: ui/skins/ui_skin_knight_bone.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_KNIGHT_DRAGON, grants: {8: knight_dragon}, credits: 750, image: ui/skins/ui_skin_knight_dragon.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_KNIGHT_ELYSIAN, grants: {8: knight_elysian}, credits: 750, image: ui/skins/ui_skin_knight_elysian.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_KNIGHT_TROVIAN_GUARD, grants: {8: knight_trovian_guard}, credits: 750, image: ui/skins/ui_skin_knight_trovianguard.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_LUNARLANCER_BRONZE, grants: {8: lunarlancer_bronze}, credits: 750, image: ui/skins/ui_skin_lunarlancer_bronze.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_LUNARLANCER_DARK, grants: {8: lunarlancer_dark}, credits: 750, image: ui/skins/ui_skin_lunarlancer_dark.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_LUNARLANCER_MONKEYKING, grants: {8: lunarlancer_monkeyking}, credits: 1250, image: ui/skins/ui_skin_lunar_lancer_monkeyking.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_LUNARLANCER_REDJACK, grants: {8: lunarlancer_redjack}, credits: 1250, image: ui/skins/ui_skin_lunarlancer_redjack.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_LUNARLANCER_REDSTORM, grants: {8: lunarlancer_redstorm}, credits: 1250, image: ui/skins/ui_skin_lunar_lancer_redstorm.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_NEON_NINJA_DEEPBLUE, grants: {8: neon_ninja_deepblue}, credits: 1000, image: ui/skins/ui_skin_neon_ninja_deepblue.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_NINJA_HEART, grants: {8: neon_ninja_heart}, credits: 750, image: ui/skins/ui_skin_ninja_heartbleed.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_NINJA_LIGHTRED, grants: {8: neon_ninja_lightred}, credits: 750, image: ui/skins/ui_skin_ninja_purple.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_NINJA_LUNAR, grants: {8: neon_ninja_lunar}, credits: 1250, image: ui/skins/ui_skin_ninja_lunarronin.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_NINJA_NEONSTROKE, grants: {8: neon_ninja_neonstroke}, credits: 1250, image: ui/skins/ui_skin_ninja_neon_stroke.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_NINJA_REBOOT, grants: {8: neon_ninja_reboot}, credits: 750, image: ui/skins/ui_skin_ninja_neon_reboot.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_NINJA_SNEAK, grants: {8: neon_ninja_sneak}, credits: 750, image: ui/skins/ui_skin_ninja_sneak.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_PIRATE_COMMANDER, grants: {8: pirate_lord_master}, credits: 750, image: ui/skins/ui_skin_pirate_commander.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_PIRATE_GHOST, grants: {8: pirate_lord_ghost}, credits: 750, image: ui/skins/ui_skin_pirate_ghost.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_PIRATE_SCAVENGER, grants: {8: pirate_scavenger}, credits: 750, image: ui/skins/ui_skin_pirate_scavenger.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_PIRATE_SCIENTIST, grants: {8: pirate_scientist}, credits: 750, image: ui/skins/ui_skin_pirate_mad_scientist.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_SHADOWHUNTER_BONE, grants: {8: shadow_hunter_bone}, credits: 1000, image: ui/skins/ui_skin_shadowhunter_bone.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_SHADOWHUNTER_SHARP, grants: {8: shadow_hunter_sharp}, credits: 750, image: ui/skins/ui_skin_shadowhunter_sharpnote.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_SHADOWHUNTER_STONE, grants: {8: shadow_hunter_stone}, credits: 750, image: ui/skins/ui_skin_shadowhunter_stone.png, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_SPIRITTANK_CYGNUS, grants: {8: spirittank_cygnus}, credits: 1000, image: ui/skins/ui_skin_revenant_cignus.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_SPIRITTANK_ICECREAM, grants: {8: spirittank_icecream}, credits: 750, image: ui/skins/ui_skin_revenant_icecream.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_ACID, grants: {8: tomb_raiser_acid}, credits: 750, image: ui/skins/ui_skin_tombraiser_acid.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_PHARAOH, grants: {8: tombraiser_pharaoh}, credits: 750, image: ui/skins/ui_skin_ice_tombraiser_pharaoh.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_SOULKEEPER, grants: {8: tomb_raiser_soulkeeper}, credits: 750, image: ui/skins/ui_skin_tombraiser_soulkeeper.dds, src: OBSERVED}
+  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_DRAGONICE, grants: {8: candybarbarian_dragonice}, credits: 1250, image: ui/store/ui_store_box_costume_random_01.dds, src: FACT key and skin; ours price and image}
+  - {tab: STYLE, id: ITEM_SKIN_ICESAGE_DRAGONFIRE, grants: {8: ice_mage_dragonfire}, credits: 1250, image: ui/store/ui_store_box_costume_random_01.dds, src: FACT key and skin; ours price and image}
+  - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_JOYFULDEAD, grants: {8: tomb_raiser_joyfuldead}, credits: 1250, image: ui/store/ui_store_box_costume_random_01.dds, src: FACT key and skin; ours price and image}
+
+# Collectables: each member of the group `group` of each collection table (prefabs/collections/collection_<table>,
+# FACT: the install's Store and Store Frameworks groups), as the NPC Cranny's book and S1's Style book sold them
+# (OBSERVED): STORE_ and the key after collections/, / as _, in capitals; the prefab's own name and description keys, a
+# recipe's those of the item it makes; one image per table; the table's price in credits, or the regular price of the
+# collectable's own product in S1's Style book. Every player owns every collectable (owner decision 3, shop Q1), and a
+# player who knows a recipe sees it Owned.
+collectables:
+  tab: STYLE
+  tables:
+    mount: {group: Store, credits: 1625, image: ui/store/ui_store_mount_loveseat.dds, src: WIKI-x Store; ours image}
+    pet: {group: Store, credits: 1625, image: ui/store/ui_store_pack_companion1.dds, src: ours}
+    cart: {group: Store, credits: 1625, image: ui/store/ui_store_magrider_coffin.dds, src: ours}
+    wings: {group: Store, credits: 1500, image: ui/store/ui_store_wings_phoenix.dds, src: OBSERVED 1500 on the five S1 sold; ours the rest and image}
+    boat: {group: Store, credits: 1625, image: ui/store/ui_store_boat_dragon.dds, src: WIKI-x Store; ours image}
+    sail: {group: Store, credits: 1625, image: ui/store/ui_store_boat_steam.dds, src: ours}
+    fishingpole: {group: Store, credits: 500, image: ui/store/2022_store/ui_store_item_fishing_bird_pole.dds, src: OBSERVED}
+    recipe: {group: Store Frameworks, credits: 750, image: ui/store/ui_store_framework_radianttower.dds, src: OBSERVED the two towers; ours the rest}
+  observed:                                       # OBSERVED; the two on sale in S1 at their regular prices, INFERRED
+    collections/mount/raptor_holiday: 750
+    collections/mount/horse_snowfest_reindeer: 750
+    collections/mount/recliner_heart: 1500
+    collections/mount/log_watermelon: 750         # 600 on a 20 % sale
+    collections/mount/griffon_mech: 3000          # 2100 on a 30 % sale
+    collections/mount/warhorse_bullbuildozer: 3000
+    collections/mount/rocket_drill: 3000
+    collections/mount/bulldozer_basic: 3000
+    collections/mount/cycle_neon: 1500
+    collections/mount/warhorse: 1500
+    collections/mount/cat_domogato: 1500
+    collections/mount/cycle_unicycle: 1500
+    collections/pet/hermitcrab_cabbage: 500
+    collections/magrider/board_dance: 1500
+
+# What play earns (shop design section 7, owner Q2): a mastery level reached for the first time pays its rewards'
+# claims, each this prefix and the reward's id, in cubits and in their products' credits (above); a player's first
+# dungeon chest of a day, from 11:00 UTC, pays the daily claim, the Star Bar's cubits and items, a Patron's its own.
+# The chests' Credit Pouches are data/loot_tags.yaml's.
+earn: {mastery: meta_rewardId_, daily: quest_star_bar, daily_patron: quest_star_bar_patron, src: FACT the claims; ours that a chest pays the Star Bar's}
+
+# Patron (shop design sections 4.2 and 4.3): the account's entitlement a product's Patron days lengthen, held in 0xA6
+# f8 while it lasts (OBSERVED, the Patron book's), the level the own 0x00 f26 then shows (ours: the levels are the
+# server's patronvalues.yaml, which the install lacks), and what it adds to and multiplies the player's stats, by their
+# exe names (OBSERVED, the entitlement's StatAdd and StatMultiply grants; its ChaosFactor 4 left out: troved has no Chaos
+# Factor). troved applies ExperienceBoost to kills and CraftingSpeed to crafts; the client shows the rest.
+patron:
+  entitlement: TROVE_PATRON
+  level: 1
+  stats:
+    add: {Jump: 5, ExperienceBoost: 50, Mining: 50, MaxFlasks: 2, CraftingSpeed: 100, AdventurineGainBoost: 33}
+    multiply: {MagicFind: 2, BattleFactor: 2}
+  src: OBSERVED entitlement and stats; ours level
+
+# Named lists (shop design section 5.2): what an admin's store.grant of an entitlement gives, with a product row's items,
+# grants, gives_credits and patron_days; the file of world.store adds the owner's. TROVE_PATRON gives days of Patron,
+# whose stats are the patron row's.
+entitlements:
+  - {id: TROVE_PATRON, patron_days: 30, src: OBSERVED id (the Patron book's); ours 30 days (the 30-day pass's)}
+
+# The deals' turns (shop design section 6.1): when one began, its hours and the hours from its start that its deal is
+# listed (the whole turn when not given), a day's from each player's first look at the Deals tab after its last ended;
+# and the keys the deals' expirations list after the products, in this order, the power-rank deals' never ending (no
+# power-rank deal is sold).
+deals:
+  weekly: {from: "2026-10-26T11:00:00Z", every: 168, src: OBSERVED (DEAL_WEEKLY_BOOSTED's end in S1 and hub)}
+  flash: {key: flashDeals, from: "2026-10-22T14:40:18Z", every: 96, live: 4, src: OBSERVED key and end (S1 and hub); WIKI-x Deals (4 hours every 4 days)}
+  daily: {key: dailyDeals, every: 24, live: 4, src: OBSERVED key; INFERRED 24 hours from a login and the daily deal's 4 hours}
+  progression: progressionDeals
+  src: OBSERVED keys and their order (12 of 12)
+
+# New (RECENTLY_ADDED) lists these products beside their own tab: those troved lists of the newest release dates (f42,
+# OBSERVED): the Bomber Royale boxes (2022-04-20) and the costumes of 2021-06-04.
+new: [ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER_1, ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER_11,
+      ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER_33, ITEM_SKIN_BARD_CYBER, ITEM_SKIN_BARD_FROST, ITEM_SKIN_BARD_FUTURE,
+      ITEM_SKIN_BARD_JESTER, ITEM_SKIN_CANDYBARBARIAN_BORKBARIAN, ITEM_SKIN_CRIMEFIGHTER_PURPLEWHITE,
+      ITEM_SKIN_LUNARLANCER_REDJACK, ITEM_SKIN_NEON_NINJA_DEEPBLUE]
+
+# Sales (shop design section 6.2): none here, as troved has no event calendar; the file of world.store adds them. Each
+# is {products: [ids], tabs: [tabs], percent: 1 to 99, currencies: [TWC, TWP] (TWC when left out), from, until (RFC
+# 3339), src}: between its times each price of its products, or of its tabs' products, in its currencies is lowered by
+# its percent, rounded down, and flagged on sale (f2, FACT), and a purchase pays it (OBSERVED: 20 % and 30 % sales, no
+# regular price kept).
+sales: []

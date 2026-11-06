@@ -43,7 +43,7 @@ use trove_world::{EntityId, Outgoing, SessionId, WorldContent, WorldEvent};
 use super::collections::UNOWNED_KEY;
 use super::{Delivery, Member, WorldHost};
 use crate::protocol;
-use crate::world::content::{PlayerBuilder, class_of_grant};
+use crate::world::content::{OwnIds, PlayerBuilder, PlayerProfile, class_of_grant};
 
 /// The source of a recipe's Trove mastery in the track's field 0 (INFERRED, module docs).
 const MASTERY_SOURCE_RECIPE: i64 = 2;
@@ -304,22 +304,47 @@ impl WorldHost {
                     false
                 }
             };
+        let unowned = given_back.then_some(unowned);
+        self.show_unlocked(store, session, (&before, &ids), learnt, unowned);
+    }
+
+    /// Shows `session`'s player what the store keeps of it now, its own entity having been the
+    /// player of `before` with its ids: its recipes and classes, the collectables it owns but
+    /// `unowned` when some were given back, with their stats and ally, and the mastery of the
+    /// `learnt` recipes new to it (module docs).
+    pub(super) fn show_unlocked(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (before, ids): (&PlayerProfile, &OwnIds),
+        learnt: u32,
+        unowned: Option<BTreeSet<String>>,
+    ) {
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return;
+        };
+        let given_back = unowned.is_some();
         let known = self.stored_recipes(store, account);
         if let Some(member) = self.members.get_mut(&session) {
             member.recipes = known;
-            if given_back {
+            if let Some(unowned) = unowned {
                 member.unowned = unowned;
             }
         }
         if let Some(after) = self.player_profile(store, session) {
-            self.send_changes(session, &before, &ids, &after);
+            self.send_changes(session, before, ids, &after);
         }
         if given_back {
             self.regrant(store, session);
             self.sync_ally(store, session);
         }
-        let points = content.mastery.points.get(&MASTERY_SOURCE_RECIPE).copied();
-        if let Some(points) = points.filter(|points| learnt > 0 && *points > 0) {
+        let points = self
+            .registry
+            .content()
+            .mastery
+            .points
+            .get(&MASTERY_SOURCE_RECIPE);
+        if let Some(points) = points.copied().filter(|points| learnt > 0 && *points > 0) {
             self.earn_mastery(store, session, learnt.saturating_mul(points));
         }
     }

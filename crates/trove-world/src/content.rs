@@ -4,7 +4,7 @@
 //! them (the attacks, the mobs' kinds and the props' health), and the recipes, stations,
 //! professions and claims crafting reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use trove_content::Install;
 
@@ -96,6 +96,10 @@ pub struct WorldContent {
     pub data: Arc<crate::data::Data>,
     /// Every recipe the client loads ([`RecipeBook`]); empty unless read or given.
     pub recipes: RecipeBook,
+    /// The groups of each collection table, by the table's kind (`mount` for
+    /// `prefabs/collections/collection_mount`; [`tables::collection_groups`]), which the store
+    /// lists from; empty unless read.
+    pub collections: BTreeMap<String, Vec<(String, Vec<String>)>>,
     /// The crafting stations by prefab path ([`StationBook`]); empty unless read or given.
     pub stations: StationBook,
     /// The gear upgrade costs ([`ItemUpgrades`]); empty unless read or given.
@@ -116,6 +120,8 @@ pub struct WorldContent {
     pub vault_keys: Vec<String>,
     /// The tables behind the lockboxes' loot tags ([`LootboxBook`]); empty unless read or given.
     pub lootboxes: LootboxBook,
+    /// The texts and images a store product may show ([`Shown`]); empty unless read.
+    pub shown: Shown,
     /// What the loot items' and the dungeon chests' tags hold ([`LootTags`]): the built-in file's
     /// unless given.
     pub loot_tags: LootTags,
@@ -153,6 +159,7 @@ impl WorldContent {
             shot_keys: ShotKeys::default(),
             data: Arc::clone(crate::data::Data::builtin()),
             recipes: RecipeBook::default(),
+            collections: BTreeMap::new(),
             stations: StationBook::default(),
             upgrades: ItemUpgrades::default(),
             deconstruct: DeconstructBook::default(),
@@ -162,6 +169,7 @@ impl WorldContent {
             floor_sets: FloorSets::default(),
             vault_keys: Vec::new(),
             lootboxes: LootboxBook::default(),
+            shown: Shown::default(),
             loot_tags: LootTags::builtin().clone(),
         }
     }
@@ -349,9 +357,9 @@ impl WorldContent {
     /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims and floor sets
     /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
     /// [`FloorSets::load`]), the gear upgrade costs ([`ItemUpgrades::load`]), the Loot
-    /// Collector's yields ([`DeconstructBook::load`]) and the lockboxes' tables
-    /// ([`LootboxBook::load`]), from the user's install. Only archive files are read, through
-    /// trove-content.
+    /// Collector's yields ([`DeconstructBook::load`]), the lockboxes' tables
+    /// ([`LootboxBook::load`]) and what a store product may show ([`Shown::load`]), from the
+    /// user's install. Only archive files are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -384,6 +392,7 @@ impl WorldContent {
             .chain(&tower)
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
             .collect();
+        let shown = Shown::load(install, &language, &catalog)?;
         let gem_tiers = GemTiers::load(install)?;
         let (gem_dusts, gem_insurance) = (GemDusts::load(install)?, GemInsurance::load(install)?);
         let gem_slots = GemSlots::load(install)?;
@@ -408,6 +417,13 @@ impl WorldContent {
             crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);
         let throw_points = ThrowPoints::load(install)?;
         let recipes = RecipeBook::load(install)?;
+        let tables = install.entries("prefabs/collections/collection_*.binfab")?;
+        let collections = install.scan(tables).map(|(entry, data)| {
+            let kind = entry.name().trim_start_matches("collection_");
+            let kind = kind.trim_end_matches(".binfab").to_owned();
+            Ok((kind, tables::collection_groups(&data?)))
+        });
+        let collections = collections.collect::<Result<_, WorldError>>()?;
         let stations = StationBook::load(install)?;
         let upgrades = ItemUpgrades::load(install)?;
         let deconstruct = DeconstructBook::load(install)?;
@@ -465,6 +481,7 @@ impl WorldContent {
             shot_keys,
             data,
             recipes,
+            collections,
             stations,
             upgrades,
             deconstruct,
@@ -474,6 +491,7 @@ impl WorldContent {
             floor_sets,
             vault_keys: Vec::new(),
             lootboxes,
+            shown,
             loot_tags: LootTags::builtin().clone(),
         };
         content.vault_keys = crate::locks::keys(&content);
@@ -487,6 +505,61 @@ impl WorldContent {
             );
         }
         Ok(content)
+    }
+}
+
+/// The texts and images a store product may show (troved's store, shop design section 3.4): the
+/// language table's keys of the store's products (`$StoreProduct_`) and of the items, and the
+/// install's paths under `ui/`, each in small letters, as both are looked up with case ignored.
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    texts: BTreeSet<String>,
+    images: BTreeSet<String>,
+}
+
+impl Shown {
+    /// Reads them from `install`, its language table `language` and the items of `catalog`.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError`] when the install's listing fails.
+    pub fn load(
+        install: &Install,
+        language: &LanguageTable,
+        catalog: &ItemCatalog,
+    ) -> Result<Self, WorldError> {
+        let products = language.iter().map(|(key, _)| key.to_ascii_lowercase());
+        let products = products.filter(|key| key.starts_with("$storeproduct_"));
+        let items = catalog.items.iter();
+        let items = items.flat_map(|item| [&item.name_key, &item.description_key]);
+        let items = items.filter(|key| language.get(key).is_some());
+        let images = install.entries("ui/**")?;
+        Ok(Self {
+            texts: products
+                .chain(items.map(|key| key.to_ascii_lowercase()))
+                .collect(),
+            images: images
+                .map(|entry| entry.path().to_ascii_lowercase())
+                .collect(),
+        })
+    }
+
+    /// Whether none were read, when the store checks no text or image.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.texts.is_empty() && self.images.is_empty()
+    }
+
+    /// Whether the language table holds `key`.
+    #[must_use]
+    pub fn text(&self, key: &str) -> bool {
+        self.texts.contains(&key.to_ascii_lowercase())
+    }
+
+    /// Whether the install holds the image `path`.
+    #[must_use]
+    pub fn image(&self, path: &str) -> bool {
+        self.images.contains(&path.to_ascii_lowercase())
     }
 }
 

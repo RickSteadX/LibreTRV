@@ -207,17 +207,19 @@ impl MasteryTable {
     /// The reward ids of every level from 1 to `level`, in order (0x1C4 field 0, OBSERVED).
     #[must_use]
     pub fn rewards_to(&self, level: u32) -> Vec<u64> {
-        self.level_rewards
-            .iter()
-            .take(
-                usize::try_from(level)
-                    .unwrap_or(usize::MAX)
-                    .saturating_add(1),
-            )
-            .skip(1)
-            .flatten()
-            .copied()
-            .collect()
+        self.rewards_above(0, level)
+    }
+
+    /// The reward ids of the levels above `from` up to `level`, level by level.
+    #[must_use]
+    pub fn rewards_above(&self, from: u32, level: u32) -> Vec<u64> {
+        let at = |level: u32| {
+            usize::try_from(level)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1)
+        };
+        let levels = self.level_rewards.iter().take(at(level)).skip(at(from));
+        levels.flatten().copied().collect()
     }
 
     /// The power rank mastery `level` gives (module docs): every power rank reward of the levels

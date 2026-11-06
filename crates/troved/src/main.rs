@@ -101,6 +101,9 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(books) = prepared.product_books {
             builder = builder.product_books(books);
         }
+        if let Some(data) = prepared.store {
+            builder = builder.store_data(data);
+        }
         if let Some(columns) = prepared.map_columns {
             builder = builder.map_columns(columns);
         }

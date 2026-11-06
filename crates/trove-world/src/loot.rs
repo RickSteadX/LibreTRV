@@ -38,7 +38,7 @@ use crate::data::Loot;
 use crate::error::WorldError;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
-use crate::inventory::{ContainerKind, InventoryRefusal, InventoryUpdate, ItemData};
+use crate::inventory::{ContainerKind, DecayStatus, InventoryRefusal, InventoryUpdate, ItemData};
 use crate::registry::Registry;
 
 /// Items of one kind that are not yet anyone's: what a drop, a grant or a chest gives. It becomes
@@ -53,6 +53,9 @@ pub struct ItemStack {
     /// What the item holds beyond its prefab: [`ItemData::Plain`] for everything but rolled gear
     /// and gems.
     pub data: ItemData,
+    /// The decay statuses it keeps ([`crate::inventory::Inventory::decay`]); empty for an item
+    /// whose clocks begin as it comes.
+    pub decay: Vec<DecayStatus>,
 }
 
 impl ItemStack {
@@ -62,6 +65,7 @@ impl ItemStack {
             prefab: prefab.into(),
             count,
             data: ItemData::Plain,
+            decay: Vec::new(),
         }
     }
 
@@ -69,6 +73,13 @@ impl ItemStack {
     #[must_use]
     pub fn with_data(mut self, data: ItemData) -> Self {
         self.data = data;
+        self
+    }
+
+    /// This stack keeping the decay statuses `decay` (an item bought back as it went).
+    #[must_use]
+    pub fn with_decay(mut self, decay: Vec<DecayStatus>) -> Self {
+        self.decay = decay;
         self
     }
 }
@@ -459,6 +470,7 @@ impl Registry {
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
         let mut outcome = LootOutcome::empty();
+        let wall = self.wall_ms(now);
         let (account, update) = {
             let instance = self
                 .instance_mut(world)
@@ -484,7 +496,7 @@ impl Registry {
                     continue;
                 };
                 let Some(at) = at else {
-                    match player.inventory.add(&stack, &content.items, &ids) {
+                    match player.inventory.add(&stack, &content.items, &ids, wall) {
                         Ok(change) => {
                             update.merge(change);
                             outcome.given.push(stack);
@@ -517,7 +529,7 @@ impl Registry {
                     sound: String::new(),
                 };
                 if !waits(def) {
-                    match player.inventory.add(&stack, &content.items, &ids) {
+                    match player.inventory.add(&stack, &content.items, &ids, wall) {
                         Ok(change) => {
                             update.merge(change);
                             made.collects_itself = true;
@@ -593,6 +605,7 @@ impl Registry {
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
         let mut outcome = LootOutcome::empty();
+        let wall = self.wall_ms(now);
         let (account, update) = {
             let instance = self.located_mut(session)?;
             let content = Arc::clone(instance.content());
@@ -624,7 +637,7 @@ impl Registry {
                     .player_mut(session)
                     .ok_or(WorldError::UnknownSession(session))?;
                 for (mut cube, stack) in taken {
-                    match player.inventory.add(&stack, &content.items, &ids) {
+                    match player.inventory.add(&stack, &content.items, &ids, wall) {
                         Ok(change) => {
                             update.merge(change);
                             cube.flight = flight(standing, cube.at);

@@ -14,7 +14,8 @@ use trove_admin::{
     GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType, GlyphAccountId,
     ITEM_SEARCH_MAX, InvalidValue, ItemQuery, ItemSearchKind, MASTERY_GRANT_MAX, MASTERY_LEVEL_MAX,
     MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PrefabPath, PuppetAction, StatGiven,
-    StyleName, TowerDifficulty, WorldKind, WorldName, WorldRef, XP_GRANT_MAX, parse_rarity,
+    StyleName, TowerDifficulty, WALLET_GRANT_MAX, WorldKind, WorldName, WorldRef, XP_GRANT_MAX,
+    parse_rarity,
 };
 
 /// The help's word on ITEM, for the top level and each command that takes an item.
@@ -136,6 +137,14 @@ pub enum Command {
     /// it at once, its power rank with it).
     #[command(subcommand)]
     Mastery(MasteryCommand),
+    /// Give a player credits or cubits, or take them back (a player in a world sees the store's
+    /// balance change at once).
+    #[command(subcommand)]
+    Wallet(WalletCommand),
+    /// Give a player a store product, packs and products no tab lists included (a player in a
+    /// world sees it at once).
+    #[command(subcommand)]
+    Store(StoreCommand),
     /// Give back or take away a player's collectables (mounts, wings, flasks, ...; every player
     /// owns all of them until taken away) or unlock and lock its recipes, or list what it owns; a
     /// player in a world sees its collections, bar and power rank change at once.
@@ -348,6 +357,42 @@ pub enum MasteryCommand {
         /// The level, 0 to 1000.
         #[arg(value_parser = clap::value_parser!(u32).range(0..=i64::from(MASTERY_LEVEL_MAX)))]
         level: u32,
+    },
+}
+
+/// `wallet` verbs.
+#[derive(Debug, Subcommand)]
+pub enum WalletCommand {
+    /// Give credits or cubits, or take them back with an amount below 0, never past 0.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The currency.
+        currency: Currency,
+        /// How much; below 0 takes it back.
+        #[arg(
+            allow_negative_numbers = true,
+            value_parser = clap::value_parser!(i64).range(-WALLET_GRANT_MAX..=WALLET_GRANT_MAX)
+        )]
+        amount: i64,
+    },
+}
+
+/// `store` verbs.
+#[derive(Debug, Subcommand)]
+pub enum StoreCommand {
+    /// Give a product, or with --entitlement a named list, as a purchase gives it: the classes it
+    /// lacks (not switched to), the items and the credits, all or nothing.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The product's id (TROVE_SOLARION_FLARE_PACK).
+        product: Option<String>,
+        /// A named list of the store's data or file instead (TROVE_PATRON).
+        #[arg(long, value_name = "ID")]
+        entitlement: Option<String>,
     },
 }
 
@@ -787,6 +832,15 @@ pub enum Privilege {
     Player,
     /// Staff (400).
     Staff,
+}
+
+/// A currency of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Currency {
+    /// Credits.
+    Credits,
+    /// Cubits.
+    Cubits,
 }
 
 /// A switch's state.

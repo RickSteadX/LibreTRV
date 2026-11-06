@@ -292,8 +292,9 @@ impl Registry {
                     && i64::from(record.count) == count
             });
             let mut tried = inventory.clone();
-            let Some(Ok(change)) = record.map(|record| restore(&mut tried, record, &content, &ids))
-            else {
+            let at = i64::try_from(now).unwrap_or(0);
+            let restored = record.map(|record| restore(&mut tried, record, &content, (&ids, at)));
+            let Some(Ok(change)) = restored else {
                 continue;
             };
             inventory = tried;
@@ -442,7 +443,8 @@ fn collect(
             .ok()
             .and_then(|n| n.checked_mul(count));
         let stack = ItemStack::new(material.prefab, total.ok_or(Failure::Full)?);
-        let added = inventory.add(&stack, items, ids).map_err(|refusal| {
+        let at = i64::try_from(now).unwrap_or(0);
+        let added = inventory.add(&stack, items, ids, at).map_err(|refusal| {
             if refusal == InventoryRefusal::UnknownItem {
                 lacking(&stack.prefab);
             }
@@ -465,12 +467,12 @@ fn lacking(prefab: &str) {
 }
 
 /// Buys `record` back into `inventory` (module docs): its yield × its count goes ([`take`]) and
-/// its item comes ([`Inventory::add`]).
+/// its item comes ([`Inventory::add`] at `now`), its decay statuses as they were.
 fn restore(
     inventory: &mut Inventory,
     record: &DeconstructRecord,
     content: &WorldContent,
-    ids: &EntityIds,
+    (ids, now): (&EntityIds, i64),
 ) -> Result<InventoryUpdate, ()> {
     let count = i64::from(record.count);
     let cost: Vec<Material> = record
@@ -484,6 +486,8 @@ fn restore(
     let mut update = take(inventory, &cost, content).map_err(|_| ())?;
     let item = &record.item;
     let stack = ItemStack::new(item.prefab.clone(), record.count).with_data(item.data.clone());
-    update.merge(inventory.add(&stack, &content.items, ids).map_err(|_| ())?);
+    let stack = stack.with_decay(item.decay.clone());
+    let added = inventory.add(&stack, &content.items, ids, now);
+    update.merge(added.map_err(|_| ())?);
     Ok(update)
 }

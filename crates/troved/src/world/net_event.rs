@@ -24,7 +24,7 @@
 //! parameter kinds ([`describe_kinds`]) and ignored.
 
 use trove_codec::generated::exe_103_457::net_events;
-use trove_content::tables::LOCKBOX_COMPONENT;
+use trove_content::tables::{COIN_COMPONENT, LOCKBOX_COMPONENT, UNLOCKER_COMPONENT};
 
 pub use trove_codec::netevent::{
     Kind, MAX_LIST_DEPTH, MAX_PARAMS, MAX_PARAMS_IN_ALL, Param, ParamsError, describe_kinds,
@@ -611,6 +611,15 @@ pub const COLLECTABLE_COMPONENT_ID: u32 = 223;
 /// The consumable component 0x31C's index, field 4 of a ring box's [`ON_CONSUMED`] (OBSERVED 5 of
 /// 5, S1).
 pub const CONSUMABLE_COMPONENT_ID: u32 = 398;
+/// A coin's pick of its store page, `(string product)`, or an unlocker's grant, `()`, in
+/// `ReceiveItemRPCFromClient`'s wrapping on the item's coin or unlocker component (FACT,
+/// `FUN_14023eea0`, `FUN_14028deb0`; OBSERVED S1's class coin), answered with `OnGrantComplete`
+/// (shop design section 5.3).
+pub const GRANT: &str = "Grant";
+/// The coin component's index, 254, half its id ([`COIN_COMPONENT`]).
+pub const COIN_COMPONENT_ID: u32 = (COIN_COMPONENT / 2) as u32;
+/// The unlocker component's index, 310, half its id ([`UNLOCKER_COMPONENT`]).
+pub const UNLOCKER_COMPONENT_ID: u32 = (UNLOCKER_COMPONENT / 2) as u32;
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
 pub const ACTION_EVENTS: [&str; 17] = [

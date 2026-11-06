@@ -18,7 +18,7 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's goes to the world host, which ends the vault's opening it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`) | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
@@ -51,17 +51,19 @@ use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
 use trove_content::tables::{
-    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, UseKind, prefab_key,
-    slot_type,
+    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, StoreItem, UseKind,
+    prefab_key, slot_type,
 };
 use trove_store::WorldKind;
 use trove_world::abilities::{AbilityInput, engine_begins};
 use trove_world::ability_entities::ShotHit;
+use trove_world::boosts;
 use trove_world::lootbox::{LootboxBook, thrown_creature};
 use trove_world::{ObjectCatalog, SessionId, WorldContent};
 
 use super::Instance;
 use super::build::{self, BuildRequest};
+use super::content::Catalog;
 use super::host::{Delivery, Strike};
 use super::inbox::Inbox;
 use super::net_event::{self, Param};
@@ -606,7 +608,7 @@ pub(super) struct Answer {
     /// The end of a key's use (its counter), for the world host to end the vault's opening it
     /// began ([`super::host::WorldHost::end_key`]).
     pub(super) key_end: Option<i64>,
-    /// A ring box's use (its item and counter), for the world host to carry out or cancel
+    /// A consumable's use (its item and counter), for the world host to carry out or cancel
     /// ([`super::host::WorldHost::use_box`]).
     pub(super) used: Option<(i64, i64)>,
     /// A held basic attack began (its counter and ability): the game connection asks the world
@@ -688,6 +690,8 @@ pub(super) struct Context<'a> {
     /// The event's field 4, the component that handles it: an item RPC's container (s7-net-events
     /// section 3.2).
     pub(super) component: Option<u32>,
+    /// The store's catalogue, which names an unlocker's product.
+    pub(super) catalog: Option<&'a Catalog>,
 }
 
 impl<'a> Context<'a> {
@@ -716,6 +720,7 @@ impl<'a> Context<'a> {
             lootboxes: &content.lootboxes,
             engine,
             component: None,
+            catalog: None,
         }
     }
 }
@@ -1437,11 +1442,34 @@ impl Actions {
             true
         } else if std::str::from_utf8(path).is_ok_and(|item| {
             let def = context.items.get(item);
-            def.is_some_and(|def| context.lootboxes.ring_box(context.prefabs, def))
+            def.is_some_and(|def| {
+                context.lootboxes.ring_box(context.prefabs, def)
+                    || boosts::boost(context.prefabs, def).is_some()
+            })
         }) {
-            // A ring box: its use alone uses it up (OBSERVED, lootbox design section 8).
+            // A ring box or a boost: its use alone uses it up (lootbox and shop designs).
             answer.used = Some((subject, counter));
             true
+        } else if let Some(store) = std::str::from_utf8(path)
+            .ok()
+            .and_then(|item| context.items.get(item)?.store_item.as_ref())
+        {
+            // A coin: the client opens its store page (OBSERVED, S1's class coin). An unlocker:
+            // its product, which opens its window (OBSERVED, the mana unlocker's); the world host
+            // answers its Grant (shop design section 5.3).
+            match store {
+                StoreItem::Coin(_) => true,
+                StoreItem::Unlocker { category, product } => {
+                    match context.catalog.and_then(|c| c.loaded(category, product)) {
+                        Some(product) => {
+                            let loaded = protocol::product_loaded(entity, subject, product);
+                            answer.own.push(vec![loaded]);
+                            true
+                        }
+                        None => false,
+                    }
+                }
+            }
         } else if path.len() <= MAX_PATH
             && std::str::from_utf8(path).is_ok_and(|item| context.objects.item(item).is_some())
         {
@@ -2153,9 +2181,9 @@ impl Actions {
             tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
             let used = shared
                 .store
-                .call_world(move |_, world| world.use_box(session, item, counter));
+                .call_world(move |store, world| world.use_box(store, session, item, counter));
             if let Err(gone) = used.await {
-                debug!(%gone, "the world host is gone; a ring box's use dropped");
+                debug!(%gone, "the world host is gone; a consumable's use dropped");
             }
         }
         if let Some(mask) = weapon_hidden {
@@ -2766,6 +2794,7 @@ mod tests {
                 lootboxes: &LootboxBook::default(),
                 engine: &self.engine,
                 component: None,
+                catalog: None,
             };
             self.actions.on_event(&context, name, params)
         }
@@ -2788,6 +2817,7 @@ mod tests {
                 lootboxes: &LootboxBook::default(),
                 engine: &self.engine,
                 component: None,
+                catalog: None,
             };
             self.actions.due(&context)
         }
@@ -3290,6 +3320,7 @@ rings:
             lootboxes: &lootboxes,
             engine: &f.engine,
             component: None,
+            catalog: None,
         };
         let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
         let mut on = |counter, path| {

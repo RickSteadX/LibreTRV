@@ -27,20 +27,29 @@
 //! after a level up ([`protocol::mastery_level_up`], to the others too), then 0x1C4 whole (the
 //! others its level when it changed), then the new stats and power rank. Level 0 is a player
 //! without mastery: 0x1C4 at the client's defaults, no power rank (the owner's decision 6).
+//!
+//! A level reached for the first time pays its rewards' claims of credits and cubits (shop design
+//! section 7.1, [`WorldHost::pay_mastery`]); a player's levels before are paid at its next entry.
+
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use trove_store::{AccountId, Actor, AuditRecord, Store, StoreError};
 use trove_world::progress::{Mastery, Progress, ProgressChange};
 use trove_world::{ClassId, SessionId, WorldError};
 
 use super::{Delivery, WorldHost, class_switch_update};
 use crate::protocol;
-use crate::world::content::{MASTERY, MasteryShown};
+use crate::world::content::{Claiming, Cost, MASTERY, MasteryShown};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's Trove mastery:
 /// `{level, xp, total}` ([`Mastery`]).
 pub(crate) const MASTERY_KEY: &str = "mastery";
+
+/// The key of `profile_meta`'s `extra` under which troved keeps the highest mastery level whose
+/// rewards it paid ([`WorldHost::pay_mastery`]).
+pub(crate) const MASTERY_PAID_KEY: &str = "mastery_paid";
 
 /// The key under which `profile_meta`'s `extra` keeps an account's privilege level, which an
 /// admin sets (`account.privilege`); absent or 0, a player's (the entry's 100, OBSERVED).
@@ -334,6 +343,9 @@ impl WorldHost {
         if let Some(session) = session {
             self.mastery_told(session, before, after, gained);
         }
+        if after.level > before.level {
+            self.pay_mastery(store, account, after.level);
+        }
         let note = format!(
             "mastery: level {} xp {} to level {} xp {}",
             before.level, before.xp, after.level, after.xp
@@ -363,6 +375,37 @@ impl WorldHost {
         match self.store_extra(store, account, MASTERY_KEY, &StoredMastery::of(after)) {
             Ok(()) => self.mastery_told(session, before, after, gained),
             Err(error) => warn!(account = %account, %error, "earned mastery not stored"),
+        }
+        if after.level > before.level {
+            self.pay_mastery(store, account, after.level);
+        }
+    }
+
+    /// Pays `account` the rewards of the mastery levels above the highest paid
+    /// ([`MASTERY_PAID_KEY`]) up to `level` (shop design section 7.1): each reward id's claim, its
+    /// key the data's prefix and the id, gives its cubits and its products' credits, told at once
+    /// to a player in a world, and `level` is marked paid with them. Its callers call it for a
+    /// level gained, and at the join.
+    pub(super) fn pay_mastery(&mut self, store: &mut Store, account: AccountId, level: u32) {
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
+        // A mark that does not read pays nothing.
+        let paid: Option<u32> = self.read_extra(store, account, MASTERY_PAID_KEY);
+        let (Some(prefix), Some(paid)) = (catalog.mastery_prefix(), paid.filter(|p| level > *p))
+        else {
+            return;
+        };
+        let content = Arc::clone(self.registry.content());
+        let ids = content.mastery.rewards_above(paid, level);
+        let keys: Vec<String> = ids.iter().map(|id| format!("{prefix}{id}")).collect();
+        let product = catalog.claimed(&content.claims, &keys, Claiming::NoItems);
+        if product.id.is_empty() {
+            return;
+        }
+        let cost = Cost::Claim(MASTERY_PAID_KEY, i64::from(level));
+        if let Err(reason) = self.grant_product(store, account, &product, cost) {
+            debug!(?reason, "no mastery reward paid");
         }
     }
 

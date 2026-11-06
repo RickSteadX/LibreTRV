@@ -40,6 +40,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(12, "0012_run_worlds.sql"),
     migration!(13, "0013_world_lifetimes.sql"),
     migration!(14, "0014_tower_arrivals.sql"),
+    migration!(15, "0015_shop.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -134,6 +135,7 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "account_entitlements",
                 "accounts",
                 "audit_log",
                 "characters",
@@ -151,6 +153,8 @@ mod tests {
                 "profile_snapshots",
                 "protected_areas",
                 "tower_arrivals",
+                "wallet_ledger",
+                "wallets",
                 "world_dungeons",
                 "worlds",
             ]

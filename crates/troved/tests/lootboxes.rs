@@ -61,6 +61,7 @@ fn chest() -> ItemDef {
         tiers: (0, 2),
         costs: Vec::new(),
         step: 0,
+        patron: 0,
     };
     let lockbox = Lockbox {
         rules: vec![free],
@@ -443,6 +444,7 @@ async fn a_free_open_that_fills_the_karma_bar_gives_a_rare_and_empties_the_bar()
         tiers: (2, 2),
         costs: Vec::new(),
         step: 1,
+        patron: 0,
     };
     pity.lockbox.as_mut().unwrap().rules.push(karma);
     let rows = vec![row(ContainerKind::Adventure, 0, CHEST, 1)];
@@ -583,6 +585,7 @@ gem_tiers:
         tiers: (2, 2),
         costs: vec![Material { prefab, count }],
         step: 0,
+        patron: 0,
     };
     let mut gem_box = chest();
     let lockbox = gem_box.lockbox.as_mut().unwrap();

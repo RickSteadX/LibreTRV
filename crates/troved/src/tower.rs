@@ -454,7 +454,8 @@ async fn stored_clears(shared: &Shared, account: AccountId) -> Clears {
     read.await.unwrap_or_default()
 }
 
-/// The wall clock, Unix milliseconds, which the tower's weeks and crafting's resets go by.
+/// The wall clock, Unix milliseconds, which the tower's weeks go by, and the registry's (crafting's
+/// resets, the store's books) keeps to ([`trove_world::Registry::follow_system_clock`]).
 pub(crate) fn now_ms() -> i64 {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     i64::try_from(since.map_or(0, |since| since.as_millis())).unwrap_or(i64::MAX)

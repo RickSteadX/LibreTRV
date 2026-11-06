@@ -47,7 +47,7 @@ use crate::instance::{
     Arrival, EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, Player,
     StampedCell,
 };
-use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KEY};
+use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KEY, Sweep};
 use crate::loot::{ItemStack, LootDrop};
 use crate::loot_tags::Drawn;
 use crate::mobs::{MobSeed, MobView};
@@ -233,6 +233,9 @@ pub struct PlayerSeed {
     /// Modifiers of the collectables the player chose for its bar ([`crate::stats::Source::Chosen`];
     /// troved: [`crate::stats::chosen_modifiers`] of each). None by [`PlayerSeed::new`].
     pub chosen: Vec<Modifier>,
+    /// Modifiers of the account's Patron while it lasts ([`crate::stats::Source::Patron`]). None
+    /// by [`PlayerSeed::new`].
+    pub patron: Vec<Modifier>,
     /// The player's Trove mastery level ([`crate::progress::Mastery`]), whose power rank its stats
     /// hold ([`crate::stats::Source::Mastery`]); 0, none, by [`PlayerSeed::new`].
     pub mastery: u32,
@@ -288,6 +291,7 @@ impl PlayerSeed {
             max_health: None,
             bonuses: Vec::new(),
             chosen: Vec::new(),
+            patron: Vec::new(),
             mastery: 0,
             columns: true,
             progress: BTreeMap::new(),
@@ -360,6 +364,13 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_bonuses(mut self, bonuses: Vec<Modifier>) -> Self {
         self.bonuses = bonuses;
+        self
+    }
+
+    /// This seed with `patron` (see [`PlayerSeed::patron`]).
+    #[must_use]
+    pub fn with_patron(mut self, patron: Vec<Modifier>) -> Self {
+        self.patron = patron;
         self
     }
 
@@ -715,6 +726,10 @@ pub struct Registry {
     class_blocks: BTreeMap<ClassId, usize>,
     /// The wall clock: an instant and its Unix milliseconds ([`Registry::set_wall_clock`]).
     wall: Option<(Instant, i64)>,
+    /// Whether the wall clock keeps to the system clock ([`Registry::set_system_clock`]).
+    wall_system: bool,
+    /// The wall clock's second of the tick's last decay sweep ([`Registry::decay`]).
+    pub(crate) decayed: Option<i64>,
     /// When the last tick ran ([`Registry::tick`]).
     last_tick: Option<Instant>,
     /// Since when each run's world has had no player ([`Registry::end_idle_runs`]).
@@ -964,6 +979,8 @@ impl Registry {
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
             wall: None,
+            wall_system: false,
+            decayed: None,
             last_tick: None,
             vacant: BTreeMap::new(),
             initial_objects: BTreeMap::new(),
@@ -1062,10 +1079,27 @@ impl Registry {
     /// set the registry's time stands at the Unix epoch, and no history resets.
     pub fn set_wall_clock(&mut self, at: Instant, unix_ms: i64) {
         self.wall = Some((at, unix_ms));
+        self.wall_system = false;
+    }
+
+    /// Sets the wall clock to the system clock, `unix_ms` at `at`, which it then keeps to
+    /// ([`Registry::follow_system_clock`]).
+    pub fn set_system_clock(&mut self, at: Instant, unix_ms: i64) {
+        self.set_wall_clock(at, unix_ms);
+        self.wall_system = true;
+    }
+
+    /// Moves a wall clock set to the system clock ([`Registry::set_system_clock`]) to it again,
+    /// `unix_ms` at `now`, once the two are more than a second apart: an [`Instant`] stands still
+    /// while the machine sleeps, and the system clock runs on.
+    pub fn follow_system_clock(&mut self, now: Instant, unix_ms: i64) {
+        if self.wall_system && (self.wall_ms(now) - unix_ms).abs() > 1000 {
+            self.wall = Some((now, unix_ms));
+        }
     }
 
     /// The wall clock's Unix milliseconds at `now`; 0 without one.
-    pub(crate) fn wall_ms(&self, now: Instant) -> i64 {
+    pub fn wall_ms(&self, now: Instant) -> i64 {
         let Some((at, unix_ms)) = self.wall else {
             return 0;
         };
@@ -1976,8 +2010,12 @@ impl Registry {
         }
         let class = self.stored_class(store, seed.account)?;
         let class = self.owned_class(store, seed.account, class)?;
-        let inventory =
+        let mut inventory =
             self.stored_inventory(store, seed.account, seed.inventory, &seed.starter_items)?;
+        let now = self.wall_ms(Instant::now());
+        let swept = inventory.decay(&self.content.items, &self.ids, now, Sweep::Join);
+        let quick_slots = (!swept.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
+        self.note_inventory(seed.account, &swept, quick_slots);
         let mut base = seed.base_stats;
         let health = &mut base[crate::stats::MAX_HEALTH];
         #[allow(clippy::cast_possible_truncation)]
@@ -2003,6 +2041,7 @@ impl Registry {
             crate::stats::Source::Mastery,
             self.mastery_source(seed.mastery),
         );
+        stats.set(crate::stats::Source::Patron, seed.patron);
         let max_health = stats.max_health();
         if !(base_health.is_finite() && base_health > 0.0 && max_health > 0.0) {
             return Err(WorldError::InvalidMaxHealth);
@@ -2103,11 +2142,16 @@ impl Registry {
         let world = self
             .world_of(session)
             .ok_or(WorldError::UnknownSession(session))?;
-        let (player, mut events) = self
+        let (mut player, mut events) = self
             .instances
             .get_mut(&world)
             .and_then(|instance| instance.remove_player(session))
             .ok_or(WorldError::UnknownSession(session))?;
+        let now = self.wall_ms(Instant::now());
+        let swept = player
+            .inventory
+            .decay(&self.content.items, &self.ids, now, Sweep::Leave);
+        self.note_inventory(player.account, &swept, None);
         self.sessions.remove(&session);
         self.vacant.remove(&world);
         let picked = self.pick_up(store, world, player.account, false);
@@ -2711,7 +2755,7 @@ impl Registry {
     /// ([`Instance::take_broken`]): one roll of the registry's dice each, its loot falling where
     /// the chest stood for the player whose chain broke it ([`crate::drops::of_chest`], at the
     /// world's zone level), then what its prefab's tags give, at its run's difficulty or Normal's
-    /// ([`crate::loot_tags`]).
+    /// ([`crate::loot_tags`]); then the player is told it broke one.
     pub(crate) fn drop_broken_chests(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
@@ -2742,6 +2786,7 @@ impl Registry {
                 ..tagged
             };
             events.extend(self.drop_drawn(world, by, at, drawn, now, "a dungeon chest's"));
+            events.push(Outgoing::new(by, crate::WorldEvent::ChestBroken));
         }
         events
     }

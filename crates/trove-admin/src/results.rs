@@ -111,7 +111,7 @@ pub struct ProfileResetReport {
     /// Id of the snapshot that holds the profile as it was (`profile_snapshots`).
     pub snapshot: i64,
     /// Rows removed, per table (`characters`, `inventory`, `collections`, `profile_meta`,
-    /// `items`).
+    /// `items`, `wallets`, `account_entitlements`).
     #[serde(default)]
     pub removed: BTreeMap<String, u64>,
 }
@@ -533,6 +533,34 @@ pub struct PrivilegeReport {
     pub online: bool,
     /// The privilege level now.
     pub privilege: i64,
+}
+
+/// Result of `wallet.grant`: what was given or taken, never a balance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalletReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it was shown at once; else at its next entry.
+    pub online: bool,
+    /// The currency.
+    pub currency: crate::CurrencyName,
+    /// How much was given, below 0 taken.
+    pub amount: i64,
+}
+
+/// Result of `store.grant`: the product or named list given, never a balance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreGrantReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it was shown at once; else at its next entry.
+    pub online: bool,
+    /// The product's id, when it was a product.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
+    /// The named list's id, when it was a named list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entitlement: Option<String>,
 }
 
 /// Result of `cornerstone.import`: the revision the file became and what it holds.
