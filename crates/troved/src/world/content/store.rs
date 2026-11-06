@@ -799,16 +799,16 @@ mod tests {
         let page = page();
         let (mut keys, mut same_case, mut images) = (0, 0, 0);
         let (mut missing, mut no_image) = (Vec::new(), Vec::new());
-        // And the store's products, data/store.yaml's every row with the collectables' images
+        // And the store's products, data/store.yaml's every row with the collectables' pictures
         // (shop design section 3.4).
         let data = super::super::StoreData::builtin();
         let store = data.products().into_iter().map(|product| {
             let [name_key, description_key] = product.keys;
             [name_key, description_key, product.image]
         });
-        let tables = data.collectables.tables.values();
-        let tables = tables.map(|table| [String::new(), String::new(), table.image.clone()]);
-        let store = store.chain(tables);
+        let pictures = data.collectables.pictures.values();
+        let pictures = pictures.map(|image| [String::new(), String::new(), image.clone()]);
+        let store = store.chain(pictures);
         let classes = page.products().iter().map(|product| {
             [&product.name_key, &product.description_key, &product.image].map(String::clone)
         });

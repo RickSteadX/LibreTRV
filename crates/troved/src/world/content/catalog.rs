@@ -77,6 +77,11 @@ const CONVEYANCE: &str = "_CONVEYANCE";
 /// What a category's grant-only book is named by: the category, then this (FACT, the client asks
 /// for it in a coin's claim mode; OBSERVED `PLAYERCLASS_CONVEYANCES`, `UNLOCKS_CONVEYANCES`).
 const CONVEYANCES: &str = "_CONVEYANCES";
+/// The most products a tab's book lists: the official server's longest book, the Style tab's 157
+/// (OBSERVED, S1). The client draws every tile of a tab in one frame (FACT `FUN_140383690`), and
+/// its watchdog ends the game once a frame has run 20 s (FACT `FUN_1401f7210`, `FUN_1408ade20`):
+/// 670 Style tiles did (OBSERVED, the owner's three crashes of 2026-11-06).
+const MOST_LISTED: usize = 157;
 
 /// The collectables a grant names: the collection table, the `KGrantType`, and the
 /// `KCollectionType` the client's handler finds by the grant type's name (FACT: the two enums,
@@ -277,11 +282,14 @@ pub struct CollectablesRow {
     pub tab: String,
     /// The tables by kind (`mount`).
     pub tables: BTreeMap<String, TableRow>,
+    /// The collectables' own pictures, by key: only these are sold.
+    #[serde(default)]
+    pub pictures: BTreeMap<String, String>,
     /// The collectables, by key, of another price.
     pub observed: BTreeMap<String, u32>,
 }
 
-/// A collection table's group sold, its price and image.
+/// A collection table's group sold and its price.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableRow {
@@ -289,8 +297,6 @@ pub struct TableRow {
     pub group: String,
     /// Their price in credits.
     pub credits: u32,
-    /// Their image.
-    pub image: String,
     /// Its source.
     #[expect(dead_code, reason = "the row's source is for the file's readers")]
     pub src: String,
@@ -441,6 +447,7 @@ impl StoreData {
         let mut products = Vec::new();
         let row = &self.collectables;
         let mut unpriced: BTreeSet<&String> = row.observed.keys().collect();
+        let mut unpictured: BTreeSet<&String> = row.pictures.keys().collect();
         for (name, grant, _) in COLLECTABLES {
             let (Some(table), Some(groups)) = (row.tables.get(name), content.collections.get(name))
             else {
@@ -448,6 +455,10 @@ impl StoreData {
             };
             let groups = groups.iter().filter(|(group, _)| *group == table.group);
             for key in groups.flat_map(|(_, keys)| keys) {
+                let Some(image) = row.pictures.get(key) else {
+                    continue;
+                };
+                unpictured.remove(key);
                 // A recipe is named by the item it makes (OBSERVED, the framework products).
                 let named = if grant == GRANT_RECIPE {
                     let made = content.recipes.get(key).and_then(|r| r.results.first());
@@ -468,13 +479,16 @@ impl StoreData {
                     home: row.tab.clone(),
                     grants: vec![(grant, key.clone(), 1)],
                     prices: [Some(*row.observed.get(key).unwrap_or(&table.credits)), None],
-                    image: table.image.clone(),
+                    image: image.clone(),
                     ..Product::default()
                 });
             }
         }
         for key in unpriced {
             warn!(%key, "a store price of no collectable sold, left out");
+        }
+        for key in unpictured {
+            warn!(%key, "a store picture of no collectable of a group sold, left out");
         }
         products
     }
@@ -788,6 +802,50 @@ struct Listing {
     window: [Option<i64>; 2],
     offer: Val,
     granted: Option<Val>,
+    /// Its first grant's type when every player owns all it grants ([`everyone_owns`]).
+    owned: Option<i64>,
+}
+
+/// The type of `product`'s first grant when every player owns all it grants: collectables but
+/// recipes, which every player starts with (decision Q1); `None` for any other product.
+fn everyone_owns(product: &Product) -> Option<i64> {
+    let collectable = |kind: &i64| {
+        *kind != GRANT_RECIPE && COLLECTABLES.iter().any(|(_, grant, _)| grant == kind)
+    };
+    let mut kinds = product.grants.iter().map(|(kind, ..)| kind);
+    let first = *kinds.clone().next()?;
+    kinds.all(collectable).then_some(first)
+}
+
+/// Cuts each tab of `tabs` to [`MOST_LISTED`] products, keeping first, each in its order, what a
+/// player may buy, then what every player owns, a turn of each grant type at a time; the ids
+/// still listed.
+fn cut(tabs: &mut BTreeMap<String, Vec<Listing>>) -> BTreeSet<String> {
+    for (tab, listed) in tabs.iter_mut() {
+        let mut turns = BTreeMap::<i64, usize>::new();
+        let mut keyed: Vec<_> = listed
+            .drain(..)
+            .map(|listing| {
+                let turn = listing.owned.map(|kind| {
+                    let turn = turns.entry(kind).or_default();
+                    *turn += 1;
+                    *turn
+                });
+                (turn, listing)
+            })
+            .collect();
+        keyed.sort_by_key(|(turn, _)| *turn);
+        if keyed.len() > MOST_LISTED {
+            let products = keyed.len();
+            info!(%tab, products, kept = MOST_LISTED, "a store tab cut to the longest the client draws");
+            keyed.truncate(MOST_LISTED);
+        }
+        listed.extend(keyed.into_iter().map(|(_, listing)| listing));
+    }
+    tabs.values()
+        .flatten()
+        .map(|listing| listing.id.clone())
+        .collect()
 }
 
 /// The books built, each tab's with how many times the books had changed then
@@ -875,10 +933,19 @@ impl Catalog {
                         window: product.window,
                         offer: offer.clone(),
                         granted: granted.clone(),
+                        owned: everyone_owns(&product),
                     });
                 }
             }
             products.insert(product.id.clone(), product);
+        }
+        // A product cut from every book is no longer sold (M1); an admin may still grant it.
+        let still = cut(&mut tabs);
+        for product in products.values_mut() {
+            let tab = product.tab.as_deref();
+            if !tab.is_none_or(|tab| tab == DEALS || still.contains(&product.id)) {
+                product.tab = None;
+            }
         }
         let deals = deals
             .into_iter()
@@ -899,6 +966,7 @@ impl Catalog {
                 window,
                 offer,
                 granted,
+                owned: None,
             })
         });
         let conveyances = conveyances.collect::<Result<_, BuildError>>()?;
@@ -1282,8 +1350,10 @@ mod tests {
     /// Shop step SH2, install-gated as SH1's: every collectable, costume and recipe the Style tab
     /// lists is one the player's collections (0x1BC) name, so that the client draws it Owned, but
     /// the Store Framework recipes a new player has not unlocked, each listed at a price in
-    /// credits, and the book stays a small part of a player's outbox; the New tab lists a costume
-    /// beside its tab, and the bag's expansion is sold. And (SH5, SH10) a new player's Deals tab
+    /// credits, each tile with a picture of its own, and the book lists no more products than the
+    /// client draws in time, the rest no longer sold; the New tab lists a costume beside its tab,
+    /// and the bag's expansion is sold.
+    /// And (SH5, SH10) a new player's Deals tab
     /// lists every pack and free deal of the data, every deal sold but the weekly ones of items
     /// troved serves no use of, and the products of no tab are kept for an admin's grant, (SH6)
     /// the Credit Pouch's product among them, which the pouch's unlocker shows, (SH7) the mastery
@@ -1326,17 +1396,28 @@ mod tests {
             }
         }
         let frameworks = content.recipes.group("Store Frameworks");
-        let locked = frameworks.filter(|recipe| recipe.needs_unlock);
+        let pictured = &StoreData::builtin().collectables.pictures;
+        let pictured = |id: &str| pictured.keys().any(|key| key.eq_ignore_ascii_case(id));
+        let locked = frameworks.filter(|recipe| recipe.needs_unlock && pictured(&recipe.id));
         let locked: BTreeSet<&str> = locked.map(|recipe| recipe.id.as_str()).collect();
         assert!(!locked.is_empty());
         assert_eq!(lacking, locked);
         assert!(by_type.keys().eq(fields.keys()), "{by_type:?}");
-        // One message on every click of Style: a quarter of a player's outbox at most.
-        let size = (products.len(), book.len());
-        assert!(size.1 < 256 * 1024, "STYLE: {size:?} products and bytes");
+        // The client draws a tab's tiles in one frame: the official server's longest book at
+        // most, and what is cut is not sold; each tile shows its own picture, no other's.
+        assert!(products.len() <= MOST_LISTED, "{}", products.len());
+        let pictures = products.iter().filter_map(Value::as_object);
+        let mut pictures = pictures.filter_map(|product| product.items(3)?.first()?.as_str());
+        let mut seen = BTreeSet::new();
+        assert!(pictures.all(|picture| seen.insert(picture)), "{seen:?}");
         let new = book_of_tab(&catalog, NEW);
         let new = binfab::parse_sections(&new);
-        let costume = by_id(new.root().unwrap().items(1).unwrap())["ITEM_SKIN_BARD_CYBER"];
+        let new = by_id(new.root().unwrap().items(1).unwrap());
+        let style = by_id(products);
+        let sold = catalog.products.values();
+        let mut sold = sold.filter(|product| product.tab.as_deref() == Some("STYLE"));
+        assert!(sold.all(|p| style.contains_key(p.id.as_str()) || new.contains_key(p.id.as_str())));
+        let costume = new["ITEM_SKIN_BARD_CYBER"];
         assert_eq!(costume.str(20), Some("STYLE"));
         let unlocks = book_of_tab(&catalog, "UNLOCKS");
         let unlocks = binfab::parse_sections(&unlocks);
@@ -1374,5 +1455,33 @@ mod tests {
             panic!("{pouch:?}");
         };
         assert!(catalog.loaded(&category, &product).is_some());
+    }
+
+    /// A tab longer than the client draws keeps [`MOST_LISTED`] products: first what a player may
+    /// buy, then what every player owns, a turn of each grant type at a time.
+    #[test]
+    fn a_long_tab_keeps_what_can_be_bought_then_a_turn_of_each_owned_kind() {
+        let listing = |id: String, owned| Listing {
+            id,
+            tab: "STYLE".to_owned(),
+            window: [None; 2],
+            offer: Val::Int(0),
+            granted: None,
+            owned,
+        };
+        let mounts = (0..200).map(|n| listing(format!("MOUNT_{n}"), Some(3)));
+        let wings = (0..2).map(|n| listing(format!("WINGS_{n}"), Some(12)));
+        let listed = mounts
+            .chain(wings)
+            .chain([listing("FRAMEWORK".to_owned(), None)]);
+        let mut tabs = BTreeMap::from([("STYLE".to_owned(), listed.collect())]);
+        let still = cut(&mut tabs);
+        let ids: Vec<&str> = tabs["STYLE"].iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids.len(), MOST_LISTED);
+        assert_eq!(
+            ids[..5],
+            ["FRAMEWORK", "MOUNT_0", "WINGS_0", "MOUNT_1", "WINGS_1"]
+        );
+        assert!(still.contains("MOUNT_153") && !still.contains("MOUNT_154"));
     }
 }

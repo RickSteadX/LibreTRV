@@ -207,27 +207,50 @@ products:
   - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_ACID, grants: {8: tomb_raiser_acid}, credits: 750, image: ui/skins/ui_skin_tombraiser_acid.dds, src: OBSERVED}
   - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_PHARAOH, grants: {8: tombraiser_pharaoh}, credits: 750, image: ui/skins/ui_skin_ice_tombraiser_pharaoh.dds, src: OBSERVED}
   - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_SOULKEEPER, grants: {8: tomb_raiser_soulkeeper}, credits: 750, image: ui/skins/ui_skin_tombraiser_soulkeeper.dds, src: OBSERVED}
-  - {tab: STYLE, id: ITEM_SKIN_CANDYBARBARIAN_DRAGONICE, grants: {8: candybarbarian_dragonice}, credits: 1250, image: ui/store/ui_store_box_costume_random_01.dds, src: FACT key and skin; ours price and image}
-  - {tab: STYLE, id: ITEM_SKIN_ICESAGE_DRAGONFIRE, grants: {8: ice_mage_dragonfire}, credits: 1250, image: ui/store/ui_store_box_costume_random_01.dds, src: FACT key and skin; ours price and image}
-  - {tab: STYLE, id: ITEM_SKIN_TOMBRAISER_JOYFULDEAD, grants: {8: tomb_raiser_joyfuldead}, credits: 1250, image: ui/store/ui_store_box_costume_random_01.dds, src: FACT key and skin; ours price and image}
+  - {tab: STYLE, id: BOAT_GALLEON_DRAGON, grants: {14: collections/boat/galleon_dragon, 15: collections/sail/dragon}, credits: 1500, image: ui/store/ui_store_boat_dragon.dds, src: OBSERVED}
+  - {tab: STYLE, id: BOAT_GALLEON_GHOST, grants: {14: collections/boat/galleon_ghost, 15: collections/sail/ghost}, credits: 1500, image: ui/store/ui_store_boat_ghost.dds, src: OBSERVED}
 
 # Collectables: each member of the group `group` of each collection table (prefabs/collections/collection_<table>,
-# FACT: the install's Store and Store Frameworks groups), as the NPC Cranny's book and S1's Style book sold them
+# FACT: the install's Store and Store Frameworks groups) that has a picture of its own, as S1's Style book sold them
 # (OBSERVED): STORE_ and the key after collections/, / as _, in capitals; the prefab's own name and description keys, a
-# recipe's those of the item it makes; one image per table; the table's price in credits, or the regular price of the
-# collectable's own product in S1's Style book. Every player owns every collectable (owner decision 3, shop Q1), and a
-# player who knows a recipe sees it Owned.
+# recipe's those of the item it makes; its picture; the table's price in credits, or the regular price of the
+# collectable's own product in S1's Style book. The install holds a store picture for few collectables, and a tile of
+# another's picture shows the wrong item (the owner, 2026-11-06), so a member without one is not sold. Every player owns
+# every collectable (owner decision 3, shop Q1), and a player who knows a recipe sees it Owned.
 collectables:
   tab: STYLE
   tables:
-    mount: {group: Store, credits: 1625, image: ui/store/ui_store_mount_loveseat.dds, src: WIKI-x Store; ours image}
-    pet: {group: Store, credits: 1625, image: ui/store/ui_store_pack_companion1.dds, src: ours}
-    cart: {group: Store, credits: 1625, image: ui/store/ui_store_magrider_coffin.dds, src: ours}
-    wings: {group: Store, credits: 1500, image: ui/store/ui_store_wings_phoenix.dds, src: OBSERVED 1500 on the five S1 sold; ours the rest and image}
-    boat: {group: Store, credits: 1625, image: ui/store/ui_store_boat_dragon.dds, src: WIKI-x Store; ours image}
-    sail: {group: Store, credits: 1625, image: ui/store/ui_store_boat_steam.dds, src: ours}
-    fishingpole: {group: Store, credits: 500, image: ui/store/2022_store/ui_store_item_fishing_bird_pole.dds, src: OBSERVED}
-    recipe: {group: Store Frameworks, credits: 750, image: ui/store/ui_store_framework_radianttower.dds, src: OBSERVED the two towers; ours the rest}
+    mount: {group: Store, credits: 1625, src: WIKI-x Store}
+    pet: {group: Store, credits: 1625, src: ours}
+    cart: {group: Store, credits: 1625, src: ours}
+    wings: {group: Store, credits: 1500, src: OBSERVED 1500 on the five S1 sold}
+    boat: {group: Store, credits: 1625, src: WIKI-x Store}
+    sail: {group: Store, credits: 1625, src: ours}
+    fishingpole: {group: Store, credits: 500, src: OBSERVED}
+    recipe: {group: Store Frameworks, credits: 750, src: OBSERVED the two towers}
+  pictures:                                       # OBSERVED, each collectable's own product in S1's Style book
+    collections/mount/raptor_holiday: ui/store/ui_store_mount_holidayraptor.dds
+    collections/mount/horse_snowfest_reindeer: ui/store/ui_store_mount_reindeer.dds
+    collections/mount/recliner_heart: ui/store/ui_store_mount_loveseat.dds
+    collections/mount/log_watermelon: ui/store/ui_store_mount_mobile_melon.dds
+    collections/mount/griffon_mech: ui/store/ui_store_mount_gryph3000.dds
+    collections/mount/warhorse_bullbuildozer: ui/store/ui_store_mount_buildozer.dds
+    collections/mount/rocket_drill: ui/store/ui_store_mount_drill.dds
+    collections/mount/bulldozer_basic: ui/store/ui_store_mount_landscraper8000.dds
+    collections/mount/cycle_neon: ui/store/ui_store_neon_cycle.dds
+    collections/mount/warhorse: ui/store/ui_store_warhorse.dds
+    collections/mount/cat_domogato: ui/store/ui_store_mount_domo.dds
+    collections/mount/cycle_unicycle: ui/store/ui_store_mount_unicycle.dds
+    collections/wings/flame: ui/store/ui_store_wings_phoenix.dds
+    collections/wings/vampire: ui/store/ui_store_wings_bloodseeker.dds
+    collections/wings/mecha: ui/store/ui_store_wings_xero.dds
+    collections/wings/thunderhead: ui/store/ui_store_wings_stormcaller.dds
+    collections/wings/energy: ui/store/ui_store_lightning_wings.dds
+    collections/pet/hermitcrab_cabbage: ui/store/ui_store_little_hermet.dds
+    collections/magrider/board_dance: ui/store/ui_store_dance_mag.dds
+    collections/fishing/bird_pole: ui/store/2022_store/ui_store_item_fishing_bird_pole.dds
+    recipe_fw_cornerstone_tower_radiant: ui/store/ui_store_framework_radianttower.dds
+    recipe_fw_cornerstone_tower_shadow: ui/store/ui_store_framework_shadowtower.dds
   observed:                                       # OBSERVED; the two on sale in S1 at their regular prices, INFERRED
     collections/mount/raptor_holiday: 750
     collections/mount/horse_snowfest_reindeer: 750
