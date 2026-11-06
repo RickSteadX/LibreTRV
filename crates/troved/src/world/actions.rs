@@ -18,7 +18,7 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's goes to the world host, which ends the vault's opening it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`) | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle; `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
@@ -57,6 +57,7 @@ use trove_content::tables::{
 use trove_store::WorldKind;
 use trove_world::abilities::{AbilityInput, engine_begins};
 use trove_world::ability_entities::ShotHit;
+use trove_world::lootbox::{LootboxBook, thrown_creature};
 use trove_world::{ObjectCatalog, SessionId, WorldContent};
 
 use super::Instance;
@@ -198,7 +199,8 @@ pub(crate) const ENGINE_CLASSES: [&str; 3] = ["icemage", "chloromancer", "advent
 /// shots hit, the begins trove-world takes as its own rather than as an `Other`:
 /// - [`ShotHit::Full`]: those of the listed classes the engine can run in full
 ///   (`AbilityUses::engine_ready`) and begins ([`engine_begins`]), every engine-ready thrower
-///   that never equips, a bag item (strike step B2), and every engine-ready launcher a conveyance
+///   that never equips, a bag item (strike step B2), or that throws a creature, a piñata, which
+///   the engine bears or cancels (lootbox step LB10), and every engine-ready launcher a conveyance
 ///   attaches (0xA0 f4), whose begin the world host lets through on that conveyance alone
 ///   (`WorldHost::rides`, strike step B3);
 /// - [`ShotHit::DamageOnly`]: every other class's basic shot ([`damage_only`]; the owner,
@@ -260,9 +262,11 @@ impl EngineAbilities {
         for ability in abilities.iter() {
             if matches!(&ability.kind, UseKind::Thrower(throw) if throw.predicted) {
                 // A bag item never equips (0x82 f0 none, 0 or −1, `Equip::slot_type`); a class's
-                // throw, named or picked, equips to its bar's slot and keeps its route.
+                // throw, named or picked, equips to its bar's slot and keeps its route. A thrown
+                // creature, a piñata, the engine bears or cancels (lootbox step LB10).
                 let bag = ability.slot_type.is_none_or(|slot| slot <= 0);
-                if bag && abilities.engine_ready(&ability.path) {
+                let creature = thrown_creature(abilities, prefabs, &ability.path).is_some();
+                if bag && (abilities.engine_ready(&ability.path) || creature) {
                     runs.entry(ability.path.clone()).or_insert(ShotHit::Full);
                 }
                 predicted.insert(ability.path.clone());
@@ -602,6 +606,9 @@ pub(super) struct Answer {
     /// The end of a key's use (its counter), for the world host to end the vault's opening it
     /// began ([`super::host::WorldHost::end_key`]).
     pub(super) key_end: Option<i64>,
+    /// A ring box's use (its item and counter), for the world host to carry out or cancel
+    /// ([`super::host::WorldHost::use_box`]).
+    pub(super) used: Option<(i64, i64)>,
     /// A held basic attack began (its counter and ability): the game connection asks the world
     /// host how its swings fall ([`Actions::set_plan`]).
     pub(super) swing_begin: Option<(i64, Bytes)>,
@@ -641,6 +648,7 @@ impl Answer {
         self.riding = other.riding.or(self.riding);
         self.interactive = other.interactive.or(self.interactive);
         self.key_end = other.key_end.or(self.key_end);
+        self.used = other.used.or(self.used);
         self.swing_begin = other.swing_begin.or(self.swing_begin.take());
         self.picker_begin = other.picker_begin.or(self.picker_begin.take());
         self.inputs.extend(other.inputs);
@@ -670,6 +678,11 @@ pub(super) struct Context<'a> {
     pub(super) objects: &'a ObjectCatalog,
     /// The items a vault's lock takes (`trove_world::WorldContent::vault_keys`).
     pub(super) keys: &'a [String],
+    /// The item catalog, which names the lockboxes.
+    pub(super) items: &'a ItemCatalog,
+    /// The prefabs and the lootbox rules, which name the ring boxes.
+    pub(super) prefabs: &'a Prefabs,
+    pub(super) lootboxes: &'a LootboxBook,
     /// The abilities the engine runs.
     pub(super) engine: &'a EngineAbilities,
     /// The event's field 4, the component that handles it: an item RPC's container (s7-net-events
@@ -698,6 +711,9 @@ impl<'a> Context<'a> {
             now,
             objects: &content.objects,
             keys: &content.vault_keys,
+            items: &content.items,
+            prefabs: &content.prefabs,
+            lootboxes: &content.lootboxes,
             engine,
             component: None,
         }
@@ -1412,6 +1428,20 @@ impl Actions {
             self.hold(counter, Held::Key);
             answer.interactive = Some((subject, counter));
             true
+        } else if std::str::from_utf8(path).is_ok_and(|item| {
+            let def = context.items.get(item);
+            def.is_some_and(|def| def.lockbox.is_some())
+        }) {
+            // A lockbox: the client opens its window and sends an `Upgrade` per open
+            // (crate::world::game); the official server sent nothing for the begin (OBSERVED).
+            true
+        } else if std::str::from_utf8(path).is_ok_and(|item| {
+            let def = context.items.get(item);
+            def.is_some_and(|def| context.lootboxes.ring_box(context.prefabs, def))
+        }) {
+            // A ring box: its use alone uses it up (OBSERVED, lootbox design section 8).
+            answer.used = Some((subject, counter));
+            true
         } else if path.len() <= MAX_PATH
             && std::str::from_utf8(path).is_ok_and(|item| context.objects.item(item).is_some())
         {
@@ -2031,7 +2061,8 @@ impl Actions {
     /// Carries out `answer`, to an event of `session`'s player arrived at `at`: asks the world
     /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the draws and inputs
     /// in its `inbox` and posts the relays, strikes, builds, respawn, world interaction, key's end,
-    /// weapon's hide mask, after the ride's change of the bar. The player's own frames come back.
+    /// weapon's hide mask, after the ride's change of the bar, then a ring box's use. The player's
+    /// own frames come back.
     pub(super) async fn carry_out(
         &mut self,
         shared: &Shared,
@@ -2051,6 +2082,7 @@ impl Actions {
             riding,
             interactive,
             key_end,
+            used,
             swing_begin,
             picker_begin,
             inputs,
@@ -2114,6 +2146,17 @@ impl Actions {
         }
         if let Some(counter) = key_end {
             self.post_key_end(shared, session, counter);
+        }
+        if let Some((item, counter)) = used {
+            // An answer that takes the item the client's tooltip shows waits, as the game
+            // connection's do (docs/research/client-crashes.md section 8).
+            tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
+            let used = shared
+                .store
+                .call_world(move |_, world| world.use_box(session, item, counter));
+            if let Err(gone) = used.await {
+                debug!(%gone, "the world host is gone; a ring box's use dropped");
+            }
         }
         if let Some(mask) = weapon_hidden {
             self.post_weapon_hidden(shared, session, mask);
@@ -2718,6 +2761,9 @@ mod tests {
                 now: self.now,
                 objects: &self.objects,
                 keys: &self.keys,
+                items: &ItemCatalog::default(),
+                prefabs: &Prefabs::default(),
+                lootboxes: &LootboxBook::default(),
                 engine: &self.engine,
                 component: None,
             };
@@ -2737,6 +2783,9 @@ mod tests {
                 now: self.now,
                 objects: &self.objects,
                 keys: &self.keys,
+                items: &ItemCatalog::default(),
+                prefabs: &Prefabs::default(),
+                lootboxes: &LootboxBook::default(),
                 engine: &self.engine,
                 component: None,
             };
@@ -3190,6 +3239,68 @@ mod tests {
         ]
     }
 
+    /// Lootbox step LB8's review: of two items with 0x31C, the one whose use spawns an entity of
+    /// a ring tag the rings rule names waits for the world host; the other, a booster, is
+    /// cancelled at once, as before. Made-up items, tags and rule.
+    #[test]
+    fn only_a_ring_box_waits_and_another_consumable_is_cancelled_at_once() {
+        use trove_content::tables::{GemTiers, ItemDef, Prefab};
+        use trove_world::lootbox::LootboxData;
+        const RINGS: &str = "
+split: {common: 100, uncommon: 0, rare: 0}
+amounts: {src: ours, material: {common: [1, 1], uncommon: [1, 1], rare: [1, 1]}, other: [1, 1]}
+tables: {}
+rings:
+  src: ours
+  level: 5
+  qualities: [default]
+  stats: {Magic: 18}
+  rarities: {Zq: {src: ours, name: 0, blueprint: zq}}
+";
+        let used = |path: &str, tag: &str| {
+            let effect = format!("{path}_effect");
+            let def = ItemDef {
+                spawns: vec![effect.clone()],
+                ..ItemDef::new(path)
+            };
+            let tags = vec![tag.to_owned()];
+            let prefab = Prefab {
+                path: effect,
+                tags,
+                ..Prefab::default()
+            };
+            (def, prefab)
+        };
+        let (ring_box, ring) = used("item/zq_ringbox", "ringZqMagic");
+        let (booster, boost) = used("item/zq_booster", "zq_boost");
+        let items = ItemCatalog::from_items(vec![ring_box, booster]);
+        let prefabs = Prefabs::from_prefabs([ring, boost]);
+        let data = LootboxData::parse(RINGS).unwrap();
+        let lootboxes = LootboxBook::load(&items, &GemTiers::default(), &data);
+        let mut f = Fixture::new();
+        let context = Context {
+            entity: ENTITY,
+            clock: &f.clock,
+            home: Some(HOME),
+            now: f.now,
+            objects: &f.objects,
+            keys: &f.keys,
+            items: &items,
+            prefabs: &prefabs,
+            lootboxes: &lootboxes,
+            engine: &f.engine,
+            component: None,
+        };
+        let begin = net_event::BEGIN_OR_QUEUE_INTERACTION;
+        let mut on = |counter, path| {
+            let params = [Param::Int64(500), Param::Int64(counter), text(path)];
+            f.actions.on_event(&context, begin, &params).unwrap()
+        };
+        let boosted = on(1, "item/zq_booster");
+        assert_eq!(boosted.own, own(protocol::cancel_interaction(ENTITY, 1)));
+        assert!(on(2, "item/zq_ringbox").own.is_empty(), "a ring box waits");
+    }
+
     #[test]
     fn an_engine_run_begin_goes_to_the_inbox_with_no_swings_and_no_relay() {
         let mut f = Fixture::new();
@@ -3339,7 +3450,8 @@ mod tests {
             assert!(thrower && bag(ability), "{path}");
         }
         let held = |path: &str| thrown.contains(&&path.to_owned());
-        assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == 21);
+        // And the 32 that throw a creature, 24 piñatas among them (lootbox step LB10).
+        assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == 21 + 32);
         let mut why: BTreeMap<String, usize> = BTreeMap::new();
         for ability in abilities
             .iter()

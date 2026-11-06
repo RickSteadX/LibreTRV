@@ -1397,9 +1397,11 @@ mod tests {
             let ai = root(wires::AI);
             assert!(ai.str(4).is_some(), "{}: a name", mob.name);
             let attacks = ai.items(19).map_or(0, <[_]>::len);
-            // The Sawblade's is empty: it never draws (FACT).
+            // The Sawblade's is empty: it never draws (FACT), nor does a piñata (lootbox LB10).
+            let own = content.prefabs.get(&mob.prefab);
+            let pinata = own.is_some_and(|own| content.lootboxes.pinata_tag(&own.tags).is_some());
             assert!(
-                attacks >= 1 || mob.name == "moon_disk",
+                attacks >= 1 || mob.name == "moon_disk" || pinata,
                 "{}: an attack list",
                 mob.name
             );

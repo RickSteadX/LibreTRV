@@ -112,3 +112,12 @@ roster:
   # The Daughter of the Moon's, born of a ranked impact (0x146 f1 1) as mobs: WIKI names, FACT prefabs.
   - {name: moon_pistol, prefab: npc/shadowtitan/luna_pistol}
   - {name: moon_disk, prefab: abilities/npc/shadowtitan/luna_hands_fling_sawblade}
+  # The piñatas a throw bears (lootboxes.yaml's pinatas): the items' names, FACT prefabs and health (0x0E MaxHealth).
+  - {name: spring_pinata, prefab: npc/pinata_spring, health: 20}
+  - {name: summer_pinata, prefab: npc/pinata_summer, health: 20}
+  - {name: autumn_pinata, prefab: npc/pinata_shadowseve, health: 20}
+  - {name: winter_pinata, prefab: npc/pinata_winter, health: 20}
+  - {name: party_animal, prefab: npc/pinata_basic, health: 20}
+  - {name: crystal_pinata, prefab: npc/pinata_crystal, health: 20}
+  - {name: romancing_pinata, prefab: npc/pinata_valentines, health: 20}
+  - {name: shamrockin_pinata, prefab: npc/pinata_stqubeslick, health: 20}

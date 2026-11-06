@@ -37,6 +37,8 @@ use super::entities::{
     ally_pace, entity_update, mob_locomotion, mob_motion_component, mob_position, yaw_quaternion,
 };
 use trove_entity::{Delta, Obj, UpdateBuilder, Val};
+use trove_world::loot_tags::Found;
+use trove_world::lootbox::Reward;
 
 use crate::world::net_event::{self, Param};
 
@@ -301,6 +303,65 @@ pub fn upgrade_finished(own: u64, container: u32, item: u64, result: i64) -> Raw
         &[Param::Int(result)],
     )
 }
+
+/// `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 0, "", 0, 0, 0, 0))` on the container
+/// holding the box ([`super::store::item_rpc_reply`]): a LOOT BOX window's open refused. The six
+/// parameters are ok, the reward's prefab, its count, the tier, its rarity and quality (FACT,
+/// `FUN_1406ef820`); ok false shows "There was a problem unlocking this lockbox." and stops the
+/// auto-open (FACT), its 0 INFERRED against the 2 of every open OBSERVED (lootbox design section
+/// 2).
+#[must_use]
+pub fn lockbox_refused(own: u64, container: u32, item: u64) -> RawMessage {
+    let zeros = [0; 4].map(Param::Int);
+    let refused = [Param::Uint(0), Param::text("")].into_iter().chain(zeros);
+    lockbox_finished(own, container, item, &refused.collect::<Vec<_>>())
+}
+
+/// `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 2, prefab, count, tier, rarity,
+/// quality))` on the container that held the box ([`lockbox_refused`]): what a LOOT BOX window's
+/// open gave, which the window shows, its words by the tier (OBSERVED 44 of 44 with
+/// [`super::GRANT_COMPLETE_STATUS`]).
+#[must_use]
+pub fn lockbox_opened(own: u64, container: u32, item: u64, reward: &Reward) -> RawMessage {
+    let opened = [
+        Param::Uint(super::GRANT_COMPLETE_STATUS),
+        Param::text(reward.prefab.as_str()),
+        Param::Int(reward.count.into()),
+        Param::Int(reward.tier),
+        Param::Int(reward.rarity),
+        Param::Int(reward.quality),
+    ];
+    lockbox_finished(own, container, item, &opened)
+}
+
+fn lockbox_finished(own: u64, container: u32, item: u64, values: &[Param]) -> RawMessage {
+    super::store::item_rpc_reply(
+        own,
+        container,
+        i64::try_from(item).unwrap_or(i64::MAX),
+        net_event::ON_UPGRADE_FINISHED,
+        net_event::LOCKBOX_COMPONENT_ID.into(),
+        values,
+    )
+}
+
+/// `ReceiveItemRPC (box, "OnConsumed", 398, ()·00)` on the container that held the box
+/// ([`super::store::item_rpc_reply`]): a ring box used up (OBSERVED 5 of 5, S1).
+#[must_use]
+pub fn box_consumed(own: u64, container: u32, item: u64) -> RawMessage {
+    super::store::item_rpc_reply(
+        own,
+        container,
+        i64::try_from(item).unwrap_or(i64::MAX),
+        net_event::ON_CONSUMED,
+        net_event::CONSUMABLE_COMPONENT_ID.into(),
+        &[],
+    )
+}
+
+/// The sound of a ring box's `CooldownComplete`, the one the exe's cooldown start gives an item
+/// without the tag `silentcooldown` (FACT, `FUN_14065ccf0`; OBSERVED 5 of 5, S1).
+pub const COOLDOWN_SOUND: &str = "$SFX_COOLDOWN";
 
 /// `BeginInteraction {0: player, 1: (i64 subject)}`, no field 4, 42 B: how the others see a
 /// `BeginOrQueueInteraction`, without its counter and path (OBSERVED, s7-net-events section 7.4).
@@ -648,6 +709,29 @@ pub fn grant_experience(own: u64, amount: u32) -> RawMessage {
         net_event::GRANT_EXPERIENCE,
         &[Param::Int(i64::from(amount))],
         net_event::CLASS_PROGRESS_COMPONENT,
+    )
+}
+
+/// `ApplyEffects {0: own, 1: (string particles, string sound, string text), 4: 399}`: the player
+/// found loot whose roll tells it so, to its own client, which plays the particles and the sound
+/// and shows the text (OBSERVED: c1's and hub-world's Chaos Chest drops, in the frame of the
+/// chest's death after its cubes; FACT the handler, `FUN_140145540`).
+#[must_use]
+pub fn apply_effects(own: u64, found: &Found) -> RawMessage {
+    let Found {
+        particles,
+        sound,
+        text,
+    } = found;
+    action_event(
+        own,
+        net_event::APPLY_EFFECTS,
+        &[
+            Param::text(particles.as_str()),
+            Param::text(sound.as_str()),
+            Param::text(text.as_str()),
+        ],
+        net_event::APPLY_EFFECTS_COMPONENT_ID,
     )
 }
 

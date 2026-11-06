@@ -19,6 +19,8 @@ use crate::block::BlockCatalog;
 use crate::class::ClassCatalog;
 use crate::error::WorldError;
 use crate::forge::AuraBook;
+use crate::loot_tags::LootTags;
+use crate::lootbox::{LootboxBook, LootboxData};
 use crate::objects::ObjectCatalog;
 
 /// Block palette, object items, class table and levels, item catalog, power rank table and gem
@@ -112,6 +114,11 @@ pub struct WorldContent {
     /// The items a Shadow Tower vault's lock takes at any difficulty ([`crate::locks`]); empty
     /// unless read.
     pub vault_keys: Vec<String>,
+    /// The tables behind the lockboxes' loot tags ([`LootboxBook`]); empty unless read or given.
+    pub lootboxes: LootboxBook,
+    /// What the loot items' and the dungeon chests' tags hold ([`LootTags`]): the built-in file's
+    /// unless given.
+    pub loot_tags: LootTags,
 }
 
 impl WorldContent {
@@ -154,6 +161,8 @@ impl WorldContent {
             claims: Claims::default(),
             floor_sets: FloorSets::default(),
             vault_keys: Vec::new(),
+            lootboxes: LootboxBook::default(),
+            loot_tags: LootTags::builtin().clone(),
         }
     }
 
@@ -246,6 +255,20 @@ impl WorldContent {
         Some((kind, seed))
     }
 
+    /// This content with `lootboxes` as its lockboxes' tables.
+    #[must_use]
+    pub fn with_lootboxes(mut self, lootboxes: LootboxBook) -> Self {
+        self.lootboxes = lootboxes;
+        self
+    }
+
+    /// This content with `loot_tags` as what the loot tags hold.
+    #[must_use]
+    pub fn with_loot_tags(mut self, loot_tags: LootTags) -> Self {
+        self.loot_tags = loot_tags;
+        self
+    }
+
     /// This content with `names` as its display names, by name key.
     #[must_use]
     pub fn with_names(mut self, names: BTreeMap<String, String>) -> Self {
@@ -325,9 +348,10 @@ impl WorldContent {
     /// ([`CreatureShots::load`], [`CreatureKeys::load`]) with the swings and keys of
     /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims and floor sets
     /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
-    /// [`FloorSets::load`]), the gear upgrade costs ([`ItemUpgrades::load`]) and the Loot
-    /// Collector's yields ([`DeconstructBook::load`]), from the user's install. Only archive files
-    /// are read, through trove-content.
+    /// [`FloorSets::load`]), the gear upgrade costs ([`ItemUpgrades::load`]), the Loot
+    /// Collector's yields ([`DeconstructBook::load`]) and the lockboxes' tables
+    /// ([`LootboxBook::load`]), from the user's install. Only archive files are read, through
+    /// trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -337,7 +361,9 @@ impl WorldContent {
         let objects = ObjectCatalog::from_items(&items, &blocks, |path| {
             install.entry(&format!("prefabs/{path}.binfab")).is_some()
         });
-        let catalog = ItemCatalog::load(install)?;
+        let catalog = ItemCatalog::load(install)?.items.into_iter();
+        let catalog =
+            ItemCatalog::from_items(catalog.chain(crate::gear::generated_rings()).collect());
         let pools = tables::AppearancePools::load(install)?;
         let looks = pools
             .pools
@@ -385,6 +411,7 @@ impl WorldContent {
         let stations = StationBook::load(install)?;
         let upgrades = ItemUpgrades::load(install)?;
         let deconstruct = DeconstructBook::load(install)?;
+        let lootboxes = LootboxBook::load(&catalog, &gem_tiers, LootboxData::builtin());
         let auras = AuraBook::load(install);
         let professions = Professions::load(install)?;
         let claims = Claims::load(install)?;
@@ -446,6 +473,8 @@ impl WorldContent {
             claims,
             floor_sets,
             vault_keys: Vec::new(),
+            lootboxes,
+            loot_tags: LootTags::builtin().clone(),
         };
         content.vault_keys = crate::locks::keys(&content);
         let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());
@@ -474,7 +503,8 @@ const CHEST: crate::dungeon_runs::Prop =
     crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea);
 
 /// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
-/// Shadow Tower vaults' loot items, the community chests and the allies of the item catalog.
+/// Shadow Tower vaults' loot items, the community chests, and the allies of the item catalog and
+/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]).
 fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String> {
     use crate::dungeon_runs::Prop;
     let props = [
@@ -498,5 +528,6 @@ fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String>
                 .iter()
                 .filter_map(|item| item.ally_npc.clone()),
         )
+        .chain(catalog.items.iter().flat_map(|item| item.spawns.clone()))
         .collect()
 }

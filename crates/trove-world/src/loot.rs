@@ -309,7 +309,7 @@ impl LootClock {
 
 /// The toss of [`LootCube::toss`] for the cube `cube`: a horizontal direction of the cube's id,
 /// `(dx, 1, dz)` scaled to 11 blocks a second.
-fn toss(cube: EntityId) -> [f32; 3] {
+pub(crate) fn toss(cube: EntityId) -> [f32; 3] {
     // A golden-ratio turn per id spreads the directions of cubes that fall together.
     #[allow(clippy::cast_precision_loss)]
     let turn = (cube.0 % 1024) as f32 * 2.399_963;

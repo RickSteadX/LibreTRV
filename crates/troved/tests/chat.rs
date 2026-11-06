@@ -165,7 +165,9 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
          shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, pinata_god, \
          shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, prophet_eye, \
          primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, shadow_pinman, \
-         winter_pinman, hydrasnek, moon_pistol, moon_disk."
+         winter_pinman, hydrasnek, moon_pistol, moon_disk, spring_pinata, summer_pinata, \
+         autumn_pinata, winter_pinata, party_animal, crystal_pinata, romancing_pinata, \
+         shamrockin_pinata."
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -274,7 +276,9 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
              shadow_slugger, shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, \
              pinata_god, shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, \
              prophet_eye, primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, \
-             shadow_pinman, winter_pinman, hydrasnek, moon_pistol, moon_disk.",
+             shadow_pinman, winter_pinman, hydrasnek, moon_pistol, moon_disk, spring_pinata, \
+             summer_pinata, autumn_pinata, winter_pinata, party_animal, crystal_pinata, \
+             romancing_pinata, shamrockin_pinata.",
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),

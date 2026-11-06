@@ -22,8 +22,9 @@ use crate::gear::stat_kind::{MAGIC_DAMAGE, PHYSICAL_DAMAGE};
 use crate::gear::{Dice, GivenStat, StatKind};
 use crate::inventory::{GemData, GemRoll};
 
-/// A gem's element, by the colour its prefabs are named by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// A gem's element, by the colour its prefabs are named by; read by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum GemElement {
     /// Fire, the red gems.
     Fire,
@@ -238,28 +239,30 @@ impl WorldContent {
             }
             gems.retain(|(_, name)| name.ability.as_ref() == Some(ability));
         }
-        let element = pick(&mut dice, choice.element, &gems, |(_, name)| name.element)
-            .ok_or_else(|| GemRefusal::NoGem(asked.clone()))?;
-        gems.retain(|(_, name)| name.element == element);
-        let empowered = pick(&mut dice, choice.empowered, &gems, |(_, name)| {
-            name.ability.is_some()
-        })
-        .ok_or_else(|| GemRefusal::NoGem(asked.clone()))?;
-        gems.retain(|(_, name)| name.ability.is_some() == empowered);
-        if empowered {
-            let ability = pick(&mut dice, None, &gems, |(_, name)| name.ability.clone())
-                .flatten()
-                .ok_or_else(|| GemRefusal::NoGem(asked.clone()))?;
-            gems.retain(|(_, name)| name.ability.as_deref() == Some(ability.as_str()));
-        }
-        gems.sort_by(|a, b| a.0.path.cmp(&b.0.path));
-        let at = dice.below(i64::try_from(gems.len()).unwrap_or_default());
-        usize::try_from(at)
-            .ok()
-            .and_then(|at| gems.get(at))
-            .map(|(def, _)| *def)
-            .ok_or(GemRefusal::NoGem(asked))
+        draw(&mut dice, gems, choice).ok_or(GemRefusal::NoGem(asked))
     }
+}
+
+/// One of `gems` drawn as [`WorldContent::pick_gem`] draws it: an element, then plain or
+/// empowered, then an empowered gem's ability, each alike among those of the gems left and
+/// `choice`'s when it gives one, then the gem; `None` when none is left.
+pub(crate) fn draw<'a>(
+    dice: &mut Dice,
+    mut gems: Vec<(&'a ItemDef, GemName)>,
+    choice: &GemChoice,
+) -> Option<&'a ItemDef> {
+    let element = pick(dice, choice.element, &gems, |(_, name)| name.element)?;
+    gems.retain(|(_, name)| name.element == element);
+    let empowered = pick(dice, choice.empowered, &gems, |(_, name)| {
+        name.ability.is_some()
+    })?;
+    gems.retain(|(_, name)| name.ability.is_some() == empowered);
+    if empowered {
+        let ability = pick(dice, None, &gems, |(_, name)| name.ability.clone()).flatten()?;
+        gems.retain(|(_, name)| name.ability.as_deref() == Some(ability.as_str()));
+    }
+    gems.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    dice.pick(&gems).map(|(def, _)| *def)
 }
 
 /// `given`, or one of the values `of` gives `gems`, drawn alike; `None` when no gem has it.

@@ -1149,6 +1149,9 @@ impl Routing {
             now,
             objects,
             keys: &[],
+            items: &trove_content::tables::ItemCatalog::default(),
+            prefabs: &trove_content::tables::Prefabs::default(),
+            lootboxes: &trove_world::lootbox::LootboxBook::default(),
             engine: &self.engine,
             component: None,
         };

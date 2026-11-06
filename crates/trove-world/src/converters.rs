@@ -52,8 +52,9 @@ pub(crate) struct Revert {
 
 /// The world type of `kind`'s worlds in the exe's table (FACT, `0x1413455C0`: 10 Hub, 11 Home,
 /// 12 Adventure): a run and the tower's lobby are served as adventure worlds (`WORLD_DATA` mode
-/// 12), and a cornerstone world is a player's own (INFERRED; never an instance).
-fn world_type(kind: WorldKind) -> i64 {
+/// 12), and a cornerstone world is a player's own (INFERRED; never an instance), so a piñata, of
+/// "Hub and Club worlds" and Home in its 0x1DE, may be thrown there.
+pub(crate) fn world_type(kind: WorldKind) -> i64 {
     match kind {
         WorldKind::Hub => 10,
         WorldKind::Cornerstone => 11,

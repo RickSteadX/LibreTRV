@@ -926,6 +926,26 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
+    /// Clears every quick slot that names slot `at` of `kind` when that slot holds nothing: what an
+    /// open that empties a lockbox's slot does (OBSERVED, lootbox design section 2).
+    pub fn clear_quick_slots(&mut self, kind: ContainerKind, at: usize) -> InventoryUpdate {
+        let mut touched = Touched::of(self);
+        let empty = self
+            .container(kind)
+            .is_some_and(|held| held.get(at).is_none());
+        if let Some(global) = global_slot(kind, at).filter(|_| empty) {
+            for mode in QuickSlotMode::ALL {
+                for (index, named) in self.quick_slots.of_mut(mode).iter_mut().enumerate() {
+                    if *named == global {
+                        *named = -1;
+                        touched.quick.insert((mode, index));
+                    }
+                }
+            }
+        }
+        touched.finish(self)
+    }
+
     /// Moves the item in slot `from` into slot `to` of another container, and what `to` held, if
     /// anything, back into `from`: an equip's move (FACT, the PlayerInventory's vtable +0x138 from
     /// `FUN_1407c2400`, docs/research/gear-items.md section 2.4). Each item moved becomes a new

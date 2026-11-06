@@ -1,0 +1,1190 @@
+# The tables behind the install's lockbox loot tags (trove_world::lootbox; lootbox design section 4). The install gives
+# each box its rules and one loot tag per tier (0x1E2 s1 f1 to f3); the contents and odds were the server's and no file
+# holds them (FACT). A box whose rule reaches a tier with no table here is refused: "There was a problem unlocking this
+# lockbox."
+#
+# A table: its src, FACT | OBSERVED | DOC-OFFICIAL | DOC-COMMUNITY | DOC-ESTIMATE | WIKI | INFERRED | ours, which a row
+# may override, and its rows. A row: p, a percent as its source writes it, the row's weight within its table; item, the
+# prefab it gives a stack of; gem {element, empowered, rarity, tier}, a gem it makes, level 1, of the install's of that
+# element, size, rarity word (the first of the rarity's tag) and 0x2D2 tier, each but the size any when left out; gear
+# {item}, a piece it rolls at the prefab's rarity, or gear {class_piece: true}, a loot piece the opener's class wears,
+# rolled at its world's chest rarity; or table, a table it draws from in turn; n, a stack's amount [lo, hi], its source
+# in the row's comment, left out the owner's defaults (amounts).
+
+# The tiers' shares where a rule reaches more than one: the odds string's, on 9 of 9 tiered boxes.
+split: {src: FACT, common: 86, uncommon: 13, rare: 1}
+
+# The owner's defaults by kind and tier (Q3). A material is a stackable item, neither a lockbox nor a collectable's
+# unlock (0x1BE), of the category Crafting, Currency or Geode.
+amounts:
+  src: ours
+  material: {common: [2, 10], uncommon: [6, 25], rare: [25, 50]}
+  items:
+    # Flux: the common WIKI Chaos Chest, the uncommon and rare ours.
+    item/crafting/flux: {src: ours, common: [150, 550], uncommon: [550, 1000], rare: [1000, 2500]}
+  other: [1, 1]
+
+# The gem boxes' tags, lockbox_gems_<colour>_tier<N>[_<M>_Mix][_nodust], read at load: a plain gem of 0x2D2 tier N, or N
+# or M alike (INFERRED), of each of the colour's elements; without _nodust each element's dust too, and its sparks from
+# the colour's `sparks` tier on (FACT, the boxes' text); the gems, the dust and the sparks alike (ours, as DOC-ESTIMATE
+# does). A tier with no plain gem closes its tag: the cosmic tiers 49 to 52 have only concentrated gems (FACT).
+gem_tiers:
+  src: OBSERVED  # the rows: tier2_generic gave red_t2, tier9_generic yellow_t9_concat3, _t8_concat4; their shares ours
+  elements:
+    fire: {dust: item/crafting/gemdust_red, sparks: item/crafting/gemamber_red}
+    water: {dust: item/crafting/gemdust_blue, sparks: item/crafting/gemamber_blue}
+    air: {dust: item/crafting/gemdust_yellow, sparks: item/crafting/gemamber_yellow}
+    cosmic: {dust: item/crafting/gemdust_opal, sparks: item/crafting/gemamber_opal}
+  colours:
+    red: {elements: [fire], sparks: 10}
+    blue: {elements: [water], sparks: 10}
+    yellow: {elements: [air], sparks: 10}
+    generic: {elements: [fire, water, air], sparks: 10}   # "Can not contain Cosmic Gems."
+    opal: {elements: [cosmic], sparks: 52}
+
+# The ring boxes (0x31C; lootbox design section 8): the entity a box's use spawns carries the tag ring<Rarity><Stat>
+# (FACT), and the box gives a generated ring, sent whole as every official ring came (OBSERVED, S1: 12 of 12), of the
+# stat's KItemType, at the box's own rarity (INFERRED, its 0x62 field 9) unless the word's row names one, and at `level`.
+# Its look is the word's blueprint (FACT, the install's blueprints/equipment/ring files); its names
+# $prefabs_loot_<item type>_<n>_<quality>_name and _desc (FACT, the language), n the word's `name` plus its rarity's
+# level less one, following the names' tiers (Stone ... Signet, Spiral, Seal, Solitaire), the quality drawn alike (ours).
+rings:
+  src: OBSERVED                 # S1: level 5 on 12 of 12; Stellar2 n 17 (5 of 5), Shadow1 6, Uncommon 0
+  level: 5
+  qualities: [default, good, great]
+  stats: {Health: 15, Laser: 16, Physical: 17, Magic: 18}   # FACT, KItemType Ring_MaxHealth, _Lasermancy, ...
+  rarities:
+    Uncommon: {src: OBSERVED, name: 0, blueprint: "equipment/ring/uncommon_{stat}_01.blueprint"}
+    Rare: {src: INFERRED, name: 1, blueprint: "equipment/ring/rare_{stat}_01.blueprint"}
+    Epic: {src: INFERRED, name: 2, blueprint: "equipment/ring/epic_{stat}_01.blueprint"}
+    Legendary: {src: INFERRED, name: 3, blueprint: "equipment/ring/legendary_{stat}_01.blueprint"}
+    Relic: {src: INFERRED, name: 4, blueprint: "equipment/ring/relic_{stat}_01.blueprint"}
+    Resplendent: {src: INFERRED, name: 5, blueprint: "equipment/ring/resplendent_{stat}_01.blueprint"}
+    Shadow: {src: OBSERVED, name: 6, blueprint: "equipment/ring/shadow_{stat}_01.blueprint"}
+    Radiant: {src: INFERRED, name: 11, blueprint: "equipment/ring/ring_radiant{level}_{stat}.blueprint"}
+    # S1: 5 of 5 stellar_magic rings were Stellar2 (15), the box Stellar1; the other stats INFERRED alike.
+    Stellar: {src: OBSERVED, name: 16, rarity: 15, blueprint: "equipment/ring/ring_stellar{level}_{stat}.blueprint"}
+
+# The piñatas (lootbox design section 8), by their creature's first tag the rule names (FACT, npc/pinata_<x> 0xD4): a
+# throw of one of the tag's items bears it where the item's own world types allow (FACT, 0x1DE WorldType: Home, Storage,
+# Hub; troved serves the hub and the cornerstone worlds, as Home); it breaks after 20 hits of 1 (FACT, 0x0E MaxHealth 20
+# and 0x02 f24 1; OBSERVED 29 of 29) and drops for "the person who throws it and 7 other random people nearby" (FACT,
+# the items' text). Each rolls the anyone rows, the thrower its thrower rows too, "extra rolls for the thrower" (FACT,
+# the odds string; OBSERVED on Starglint and Clubit piñatas, S1: the thrower's commons came x10 and x100, 21 each in 21
+# throws, the others' x10; INFERRED for these). Each row, one of the string's groups, is its own roll (INFERRED, "will
+# not add up to 100%"): p its percent chance, then its item, piece or one row of its table; n the amount of what it
+# draws, else one. Items: the install's whose throw bears the creature (FACT), but item/ringbox, a ring box (design
+# section 8, out). Rows: the odds string's (FACT); its "2 Mount: X" read as the mount item named "Mount: X", its "2"
+# UNKNOWN; the Crystal styles, unnamed, left out.
+pinatas:
+  src: FACT
+  nearby: 30   # ours: blocks from the piñata
+  others: 7    # FACT, the items' text
+  tags:
+    springpinata:   # Spring Pinatas
+      src: FACT
+      items: [item/pinata_spring, item/pinata_spring_notrade]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade}
+        - {p: 10, item: item/unlocker/recipe_springpinata}
+        - {p: 0.03, item: item/mount/pinata_spring}
+        - {p: 1, gear: {item: equipment/spring_helm_pinata}}
+        - {p: 10, item: item/unlocker/style_spring}
+        - {p: 100, table: pinata_spring_common, n: [10, 10]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade}
+        - {p: 25, item: item/unlocker/recipe_springpinata}
+        - {p: 2, item: item/mount/pinata_spring}
+        - {p: 4, gear: {item: equipment/spring_helm_pinata}}
+        - {p: 25, item: item/unlocker/style_spring}
+        - {p: 100, table: pinata_spring_common, n: [100, 100]}
+    summerpinata:   # Summer Pinatas
+      src: FACT
+      items: [item/pinata_summer, item/pinata_summer_notrade]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade}
+        - {p: 10, item: item/unlocker/recipe_summerpinata}
+        - {p: 0.03, item: item/mount/pinata_summer}
+        - {p: 1, gear: {item: equipment/summer_helm_pinata}}
+        - {p: 10, item: item/unlocker/style_summer}
+        - {p: 100, table: pinata_summer_common, n: [10, 10]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade}
+        - {p: 25, item: item/unlocker/recipe_summerpinata}
+        - {p: 2, item: item/mount/pinata_summer}
+        - {p: 4, gear: {item: equipment/summer_helm_pinata}}
+        - {p: 25, item: item/unlocker/style_summer}
+        - {p: 100, table: pinata_summer_common, n: [100, 100]}
+    shadowsevepinata:   # Autumn Pinatas: no recipe, no anyone stash
+      src: FACT
+      items: [item/pinata_shadowseve, item/pinata_shadowseve_notrade]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade}
+        - {p: 0.03, item: item/mount/pinata_halloween}
+        - {p: 1, gear: {item: equipment/shadowseve_helm_pinata}}
+        - {p: 100, table: pinata_summer_common, n: [10, 10]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade}
+        - {p: 2, item: item/mount/pinata_halloween}
+        - {p: 4, gear: {item: equipment/shadowseve_helm_pinata}}
+        - {p: 25, item: item/unlocker/style_autumn}
+        - {p: 100, table: pinata_summer_common, n: [100, 100]}
+    winterpinata:   # Winter Pinatas
+      src: FACT
+      items: [item/pinata_winter, item/pinata_winter_notrade]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade}
+        - {p: 5, item: item/unlocker/recipe_winterpinata}
+        - {p: 0.03, item: item/mount/pinata_winter}
+        - {p: 5, table: pinata_winter_styles}
+        - {p: 100, table: pinata_winter_common, n: [10, 10]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade}
+        - {p: 30, item: item/unlocker/recipe_winterpinata}
+        - {p: 2, item: item/mount/pinata_winter}
+        - {p: 25, table: pinata_winter_styles}
+        - {p: 100, table: pinata_winter_common, n: [100, 100]}
+    pinata:   # Party Animals
+      src: FACT
+      items: [item/pinata_version1, item/pinata_version1_notrade]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade}
+        - {p: 0.03, item: item/mount/pinata}
+        - {p: 3, table: pinata_block_recipes}
+        - {p: 5, table: pinata_biome_recipes}
+        - {p: 100, table: pinata_party_common, n: [10, 10]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade}
+        - {p: 2, item: item/mount/pinata}
+        - {p: 1, item: item/crafting/pearl}
+        - {p: 5, gear: {item: equipment/helm_pinata}}
+        - {p: 30, table: pinata_biome_recipes}
+        - {p: 100, table: pinata_party_common, n: [100, 100]}
+    crystalpinata:   # Crystal Pinatas
+      src: FACT
+      items: [item/pinata_crystal_notrade]
+      anyone:
+        - {p: 0.01, item: item/dragon/egg/pinata_notrade}
+        - {p: 0.06, table: pinata_crystal_rares}
+        - {p: 100, table: pinata_crystal_common, n: [10, 10]}
+      thrower:
+        - {p: 0.2, item: item/dragon/egg/pinata_notrade}
+        - {p: 6, table: pinata_crystal_rares}
+        - {p: 100, table: pinata_crystal_common, n: [100, 100]}
+    valentinespinata:   # Romancing Pinatas
+      src: FACT
+      items: [item/pinata_valentines_notrade]
+      anyone:
+        - {p: 0.03, item: item/mount/pinata_valentines}
+        - {p: 0.03, item: item/pet/fae_cupid}
+        - {p: 0.008, item: item/wings/heart}
+        - {p: 5, table: pinata_romancing_styles}
+        - {p: 100, table: pinata_summer_common, n: [10, 10]}
+      thrower:
+        - {p: 10, table: pinata_romancing_rares}
+        - {p: 25, table: pinata_romancing_styles}
+        - {p: 100, table: pinata_summer_common, n: [100, 100]}
+    stqubeslickpinata:   # Shamrockin' Pinatas
+      src: FACT
+      items: [item/pinata_stqubeslick_notrade]
+      anyone:
+        - {p: 0.03, item: item/mount/pinata_stqubeslick}
+        - {p: 0.03, item: item/pet/wheel_springflower}
+        - {p: 5, table: pinata_shamrockin_styles}
+        - {p: 100, table: pinata_summer_common, n: [10, 10]}
+      thrower:
+        - {p: 10, table: pinata_shamrockin_rares}
+        - {p: 25, table: pinata_shamrockin_styles}
+        - {p: 100, table: pinata_summer_common, n: [100, 100]}
+
+tables:
+  # Chaos Chest, its Common 86 % (the odds string, $Store_Lootbox_Probabilities_Desc).
+  chaoschest_commonitems:
+    src: FACT
+    rows:
+      - {p: 1.69, item: item/crafting/bones}
+      - {p: 1.69, item: item/crafting/bottle}
+      - {p: 1.69, item: item/crafting/buggoo}               # Sticky Ichor
+      - {p: 1.69, item: item/crafting/bulb_sun}
+      - {p: 1.69, item: item/crafting/cupcake}
+      - {p: 1.69, item: item/crafting/enchwood}
+      - {p: 1.69, item: item/crafting/faeriedust}
+      - {p: 1.69, item: item/crafting/diamond}
+      - {p: 1.69, item: item/crafting/plasmium}             # the string's "Pasmium"
+      - {p: 1.69, item: item/crafting/mushroomparts}
+      - {p: 1.69, item: item/crafting/ore_common}           # Shapestone Ore
+      - {p: 1.69, item: item/crafting/ore_uncommon}         # Formicite Ore
+      - {p: 1.69, item: item/crafting/ore_rare}             # Infinium Ore
+      - {p: 1.69, item: item/crafting/ore_cinnabar}
+      - {p: 1.69, item: item/crafting/robotparts}
+      - {p: 1.69, item: item/crafting/blankscroll}
+      - {p: 1.69, item: item/crafting/radiantshard}
+      - {p: 1.69, item: item/crafting/seashell}
+      - {p: 1.69, item: item/crafting/meteor_fragment}
+      - {p: 1.69, item: item/crafting/darksoul}             # Somber Souls
+      - {p: 1.69, item: item/crafting/goldensoul}
+      - {p: 50.59, item: item/crafting/flux, n: [150, 550]} # n: WIKI Chaos Chest; OBSERVED 167 and 254
+  # Its Uncommon 13 %.
+  chaoschest_uncommonitems:
+    src: FACT
+    rows:
+      - {p: 0.07, item: item/crafting/bones}
+      - {p: 0.07, item: item/crafting/bottle}
+      - {p: 0.07, item: item/crafting/buggoo}
+      - {p: 0.07, item: item/crafting/bulb_sun}
+      - {p: 0.07, item: item/crafting/cupcake}
+      - {p: 0.07, item: item/crafting/enchwood}
+      - {p: 0.07, item: item/crafting/faeriedust}
+      - {p: 0.07, item: item/crafting/plasmium}
+      - {p: 0.07, item: item/crafting/diamond}
+      - {p: 0.07, item: item/crafting/mushroomparts}
+      - {p: 0.07, item: item/crafting/ore_common}
+      - {p: 0.07, item: item/crafting/ore_uncommon}
+      - {p: 0.07, item: item/crafting/ore_rare}
+      - {p: 0.07, item: item/crafting/robotparts}
+      - {p: 0.07, item: item/crafting/blankscroll}
+      - {p: 0.07, item: item/crafting/radiantshard}
+      - {p: 0.07, item: item/crafting/seashell}
+      - {p: 0.07, item: item/crafting/meteor_fragment}
+      - {p: 0.07, item: item/crafting/darksoul}
+      - {p: 0.07, item: item/crafting/goldensoul}
+      - {p: 1.72, item: item/crafting/flux}
+      - {p: 2.15, item: item/crafting/pearl}                # Pearl of Wisdom
+      - {p: 0.72, item: item/unlocker/style_omni}           # Super Style Stash
+      - {p: 1.44, item: item/gem/booster/booster2}          # Glittering Horseshoe
+      - {p: 0.5, item: item/lootbox/chaoschest, n: [5, 5]}  # n: DOC-COMMUNITY
+      - {p: 5.03, item: item/crafting/chaoscore}
+  # Its Rare 1 %, and the whole Golden Chaos Chest: prefabs/meta/chaoschest's f3, f4 and f6 (FACT 0.25, 0.65, 0.1) read
+  # as this split; the Golden Chaos Chest's string sums to it, 25 / 65 / 10.03.
+  chaoschest_rareitems:
+    src: INFERRED
+    rows:
+      - {p: 25, table: chaos_featured_current}              # "Current Item of the Week"
+      - {p: 65, table: chaos_featured_previous}             # "A Previous Item of the Week"
+      - {p: 10, table: chaos_chaotic}
+  # The weekly item, fixed (Q1): the Chaos Mega-Core, featured for weeks in 2026.
+  chaos_featured_current:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 100, item: item/lootbox/chaos_megacore}
+  # Previous weekly items (Q1), the document's named five, uniform.
+  chaos_featured_previous:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 20, item: item/mount/board_fae}                 # Fae Boughskimmer
+      - {p: 20, item: item/wings/flame_geo_red_notrade}     # Red Hot Wings
+      - {p: 20, item: item/pet/wheel_coin_notrade}          # Bankroller
+      - {p: 20, item: item/mount/butterfly_chaos_notrade}   # Fluttering Chaos
+      - {p: 20, item: item/mount/cat_tiger}                 # Trevor the Tiger
+  # The fixed chaotic list, at the Golden Chaos Chest's string.
+  chaos_chaotic:
+    src: FACT
+    rows:
+      - {p: 0.21, item: item/wings/chaoseyes}               # Wings: Skeye Stalkers
+      - {p: 0.21, item: item/wings/chaosbutterfly}
+      - {p: 0.63, item: item/aura/tentacle_01}              # Aura: Whispers of Chaos
+      - {p: 0.63, item: item/mount/raptor_birdchaos}        # Mount: Koroki, the Sower of Chaos
+      - {p: 0.63, item: item/pet/floateye}                  # Ally: Contorting Contemplator
+      - {p: 0.63, item: item/pet/mimic_eye}                 # Ally: Winking Tentabox
+      - {p: 0.63, item: item/pet/mimic_chaos}
+      - {p: 0.63, item: item/boat/clipper_chaos}
+      - {p: 0.63, item: item/boat/galleon_chaos}
+      - {p: 2.6, item: item/lootbox/chaoschest, n: [50, 50]} # n: DOC-COMMUNITY
+      - {p: 2.6, item: item/pinata_shadow}
+
+  # Chaos Mega-Core: Chaos Cores ×4 or 6-10 / 11-13 / 21 or 33 (DOC-COMMUNITY), each choice even (DOC-ESTIMATE).
+  lockbox_chaosmegacore_common:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 50, item: item/crafting/chaoscore, n: [4, 4]}
+      - {p: 50, item: item/crafting/chaoscore, n: [6, 10]}
+  lockbox_chaosmegacore_uncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 100, item: item/crafting/chaoscore, n: [11, 13]}
+  lockbox_chaosmegacore_rare:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 50, item: item/crafting/chaoscore, n: [21, 21]}
+      - {p: 50, item: item/crafting/chaoscore, n: [33, 33]}
+
+  # The game's own odds (the odds string, FACT) for 15 boxes; where a Golden box rolls its parent's rare tag, its
+  # string, the finer print, is that table. A string's tier that sums past its share keeps its rows as weights.
+  # Titan's Treasure (tower/forge_big, _notrade): Flux, Flux, 1 Megaflux Tank.
+  lockbox_tower_forge_big_common: {src: FACT, rows: [{p: 86, item: item/crafting/flux, n: [1500, 3500]}]}  # n: WIKI
+  lockbox_tower_forge_big_uncommon: {src: FACT, rows: [{p: 13, item: item/crafting/flux, n: [5000, 7500]}]}  # n: WIKI
+  lockbox_tower_forge_big_rare: {src: FACT, rows: [{p: 1, item: item/crafting/fluxcanister, n: [1, 1]}]}
+  # Gem Booster Box (gems/booster).
+  lockbox_gems_booster_common:
+    src: FACT
+    rows:
+      - {p: 16.39, item: item/crafting/gemdust_blue}        # the string's Blue Gem Dust, now Water
+      - {p: 16.39, item: item/crafting/gemdust_red}         # Red, now Fire
+      - {p: 16.39, item: item/crafting/gemdust_yellow}      # Yellow, now Air
+      - {p: 16.39, item: item/crafting/gemdust_opal}
+      - {p: 16.38, item: item/gem/booster/booster2}         # Glittering Horseshoes
+      - {p: 6.14, item: item/crafting/bindingdarkness}
+  lockbox_gems_booster_uncommon:
+    src: FACT
+    rows:
+      - {p: 2.6, item: item/crafting/bindingdarkness}
+      - {p: 7.8, item: item/gem/booster/booster4}           # Lapis Luckbugs
+      - {p: 2.6, item: item/crafting/goldenkey_gem_notrade}
+  lockbox_gems_booster_rare:
+    src: FACT
+    rows:
+      - {p: 0.95, item: item/lootbox/gems/empowered}
+      - {p: 0.05, item: item/gem/booster/booster5, n: [1, 1]}  # n: FACT text "a Ninth Life booster"
+  # Empowered Gem Box (gems/empowered); its Rare also the one-element boxes'.
+  lockbox_gems_empowered_common:
+    src: FACT
+    rows:
+      - {p: 18.88, item: item/crafting/classgemkey_shard}   # Class Gem Key Fragment
+      - {p: 16.8, gem: {element: fire, empowered: true, rarity: Radiant}}
+      - {p: 16.8, gem: {element: air, empowered: true, rarity: Radiant}}
+      - {p: 16.8, gem: {element: water, empowered: true, rarity: Radiant}}
+      - {p: 16.8, gem: {element: cosmic, empowered: true, rarity: Radiant}}
+  lockbox_gems_empowered_uncommon:
+    src: FACT
+    rows:
+      - {p: 2.6, item: item/key/classgemkey_01}             # Class Gem Key
+      - {p: 2.64, gem: {element: fire, empowered: true, rarity: Stellar}}
+      - {p: 2.64, gem: {element: air, empowered: true, rarity: Stellar}}
+      - {p: 2.64, gem: {element: water, empowered: true, rarity: Stellar}}
+      - {p: 2.6, gem: {element: cosmic, empowered: true, rarity: Stellar}}
+  lockbox_gems_empowered_rare:
+    src: FACT
+    rows:
+      - {p: 0.75, item: item/unlocker/gem_empowered}        # Prism of Light
+      - {p: 0.25, item: item/dragon/egg/primordial_notrade} # Diamond Dragon Egg
+  # Lustrous Gem Box (gems/foci, Rare only): "Open for a Builder's Focus or a Contained Chaos Spark!", one (FACT text).
+  lockbox_gems_foci_rare:
+    src: FACT
+    rows:
+      - {p: 54, item: item/gem/booster/augment1, n: [1, 1]} # Builder's Rough Focus
+      - {p: 16, item: item/gem/booster/augment2, n: [1, 1]} # Precise
+      - {p: 7, item: item/gem/booster/augment3, n: [1, 1]}  # Superior
+      - {p: 16, item: item/gem/booster/chaosspark, n: [1, 1]}
+      - {p: 7, item: item/gem/booster/chaosflare, n: [1, 1]}
+  # Greater Crystal Cache (geode/crystal_greater); its Common and Uncommon also the starter's.
+  lockbox_crystal_greater_common:
+    src: FACT
+    rows:
+      - {p: 12.29, item: item/crafting/gleamstone}
+      - {p: 12.29, item: item/crafting/builderite}
+      - {p: 12.29, item: item/crafting/ancientgears}
+      - {p: 12.29, item: item/crafting/daydrop}
+      - {p: 12.29, item: item/crafting/moonlitmoss}
+      - {p: 12.29, item: item/crafting/wallflowers}
+      - {p: 12.29, item: item/crafting/crystal}
+  lockbox_crystal_greater_uncommon:
+    src: FACT
+    rows:
+      - {p: 1.7, item: item/crafting/moonstone}
+      - {p: 1.7, item: item/crafting/blazine}
+      - {p: 1.7, item: item/crafting/geminite}
+      - {p: 1.7, item: item/crafting/dreamdew}
+      - {p: 1.7, item: item/crafting/sunsap}
+      - {p: 1.7, item: item/crafting/cavekelp_green}
+      - {p: 1.7, item: item/crafting/crystal}
+      - {p: 0.34, item: item/hastener/geode}                # Accelerite
+      - {p: 0.34, item: item/influencer/geode}              # Lodestar
+      - {p: 0.34, item: item/reliquary/superior_uncommon}   # Luckier Reliquary
+  # Its Rare 1 %, and the whole Glowing Crystal Cache (geode/crystal_greater_gold), at the Glowing string. An egg and an
+  # expander are one each, as the string writes them (INFERRED).
+  lockbox_crystal_greater_rare:
+    src: FACT
+    rows:
+      - {p: 17.65, item: item/crafting/metamatter, n: [20, 20]}
+      - {p: 2.94, item: item/unlocker/geode_slot_unlocker, n: [1, 1]}  # Space Expander
+      - {p: 14.71, item: item/hastener/geode}               # Accelerite
+      - {p: 14.71, item: item/influencer/geode}             # Lodestars
+      - {p: 14.71, item: item/egg/silver, n: [1, 1]}        # Silver Companion Egg
+      - {p: 35.29, table: crystal_tradable_mounts}          # "A Tradable mount"
+  # The Starter Greater Crystal Cache's Rare: the three its text names, at the Glowing string's weights (INFERRED).
+  lockbox_crystal_greater_rare_starter:
+    src: INFERRED
+    rows:
+      - {p: 14.71, item: item/egg/silver, n: [1, 1]}
+      - {p: 35.29, table: crystal_tradable_mounts}
+      - {p: 2.94, item: item/unlocker/geode_slot_unlocker, n: [1, 1]}
+  # Their "A Tradable mount": the six the document names, even (DOC-ESTIMATE).
+  crystal_tradable_mounts:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/mount/log_geodecrystal}           # Geodian Gyroller
+      - {p: 1, item: item/mount/platypus_geocaveorange}     # Sunstone Beetle
+      - {p: 1, item: item/mount/llama_geocavepurple}        # Proud Plumerant
+      - {p: 1, item: item/mount/raptor_geocavegreen}        # Intrepid Igneleon
+      - {p: 1, item: item/mount/raptor_geocavepurple}       # Indigo Igneleon
+      - {p: 1, item: item/mount/raptor_geocavered, src: INFERRED}  # "Igneleon Inferno", the document's Inferno Igneleon
+  # Greater Geodian Topside Cache (geode/geodevug_greater).
+  lockbox_geodevug_greater_common: {src: FACT, rows: [{p: 86, item: item/crafting/crystalline_core}]}
+  lockbox_geodevug_greater_uncommon:
+    src: FACT
+    rows:
+      - {p: 6.13, item: item/crafting/crystalline_core}
+      - {p: 1.23, item: item/crafting/pearl}                # Pearl of Wisdom
+      - {p: 1.23, item: item/currency/coin_radiant}         # Radiant Sovereigns
+      - {p: 2.45, item: item/gem/booster/augment1}          # Builder's Rough Focus
+      - {p: 1.23, item: item/gem/booster/augment2}
+      - {p: 0.61, item: item/gem/booster/augment3}
+      - {p: 0.12, item: item/gem/booster/chaosspark}
+  # Its Rare 1 %, and the whole Glowing Geodian Topside Cache (geode/geodevug_greater_gold), whose string repeats it.
+  lockbox_geodevug_greater_rare:
+    src: FACT
+    rows:
+      - {p: 0.11, item: item/mount/carpet_sunseeker}        # Sunseeker's Glider
+      - {p: 0.11, item: item/mount/iguana_geodered}         # Surface Stalker
+      - {p: 0.11, item: item/mount/iguana_geodeblue}        # Twilight Stalker
+      - {p: 0.03, item: item/mount/rocket_leafblower}       # No-Leaf Rover, the string's "Rovre"
+      - {p: 0.55, table: geode_costumes}
+      - {p: 0.03, item: item/tome/gemdust_opal_legendary}   # the string's Cosmic Gem Dust Omnibus
+      - {p: 0.03, item: item/tome/crystallinecore_legendary}
+      - {p: 0.03, item: item/pet/octopus_squid_geoorange}   # Ochre Sand Squid
+      - {p: 0.03, item: item/pet/rooster_fire}              # Burning Bantam
+  # Its "Tradable Geode Costume for Boomeranger, Candy Barbarian, Vanguardian, Knight, or Revenant", even; which costume
+  # is which class's is INFERRED.
+  geode_costumes:
+    src: FACT
+    rows:
+      - {p: 1, item: item/skin/adventurer_geode}
+      - {p: 1, item: item/skin/candybarbarian_geode}
+      - {p: 1, item: item/skin/spirittank_geode}
+      - {p: 1, item: item/skin/knight_geode}
+      - {p: 1, item: item/skin/crimefighter_geode}
+  # Greater Sundered Uplands Cache (giantlands).
+  lockbox_giantlands_common:
+    src: FACT
+    rows:
+      - {p: 25.8, item: item/crafting/gl_ashen_fern}        # Ashfern Sporeling
+      - {p: 17.2, item: item/crafting/ore_gl_upper}         # Irradium Ore
+      - {p: 17.2, item: item/crafting/ore_gl_lower}         # Emberslag Ore
+      - {p: 17.2, item: item/crafting/gl_irradiant_powercell}
+      - {p: 8.6, item: item/crafting/gl_ashen_device}       # Unnatural Device
+  lockbox_giantlands_uncommon:
+    src: FACT
+    rows:
+      - {p: 3.36, item: item/crafting/gl_ashen_fern}
+      - {p: 2.35, item: item/crafting/ore_gl_upper}
+      - {p: 2.35, item: item/crafting/ore_gl_lower}
+      - {p: 2.35, item: item/crafting/gl_irradiant_powercell}
+      - {p: 1.23, item: item/crafting/gl_ashen_device}
+      - {p: 0.57, item: item/crafting/gl_ashensoul}
+      - {p: 0.57, item: item/crafting/gl_irradiantsoul}
+      - {p: 0.22, item: item/key/giantlands_01}             # Key: Sunder-Ark Cache
+  # Its Rare 1 %, and the whole Golden Sundered Uplands Cache (giantlands_gold), at the Golden string.
+  lockbox_giantlands_rare:
+    src: FACT
+    rows:
+      - {p: 49.88, item: item/key/giantlands_01}
+      - {p: 37.08, item: item/crafting/gl_sundercharge_crystal}
+      - {p: 12.13, item: item/crafting/solarion_phoenixmote}
+      - {p: 0.12, item: item/consumable/giantlands/scroll_flightrestritions_gold}  # Freedom of Flight
+      - {p: 0.12, item: item/consumable/giantlands/scroll_mod_incdmg_gold}         # Defense++
+      - {p: 0.12, item: item/consumable/giantlands/scroll_mod_jump_gold}
+      - {p: 0.12, item: item/consumable/giantlands/scroll_mod_pdmg_gold}
+      - {p: 0.12, item: item/consumable/giantlands/scroll_mod_sdmg_gold}
+      - {p: 0.12, item: item/consumable/giantlands/scroll_resources_gold}
+      - {p: 0.024, item: item/boat/ball_fishbomb}           # Squishy Fishy
+      - {p: 0.024, item: item/mount/dragon_irradiantduck}   # Doc Duckster
+      - {p: 0.024, item: item/pet/flytoaster_gearbox}       # Irradiant Gearbox
+      - {p: 0.024, item: item/pet/hermitcrab_ashen}         # Ashyen Lobber
+      - {p: 0.024, item: item/wings/giantlands_workbench}   # Skyhook Gliders
+      - {p: 0.012, item: item/mount/sugarglider_ashen}      # Ashen Wanderer
+      - {p: 0.012, item: item/mount/griffon_ashensteed}     # Shinkira, the Cinderwing
+      - {p: 0.012, item: item/wings/giantlands_upper}       # Irradiantly Unbound
+      - {p: 0.012, item: item/wings/giantlands_lower}       # Ashen Pappus
+  # Greater Dragon Cache (dragon/generic_greater, _notrade): "Contains 10 or more Dragon Coins, and rarely a complete
+  # dragon!" (FACT text: 10 the lowest amount, the defaults the highest).
+  lockbox_generic_dragon_greater_common: {src: FACT, rows: [{p: 86, item: item/crafting/dragoncoin, n: [10, 10]}]}
+  lockbox_generic_dragon_greater_uncommon: {src: FACT, rows: [{p: 13, item: item/crafting/dragoncoin, n: [10, 25]}]}
+  # Its Rare 1 %: each Golden Dragon Egg is its dragon's mount item.
+  lockbox_generic_dragon_greater_rare:
+    src: FACT
+    rows:
+      - {p: 0.18, table: dragon_souls_100}                  # 100 Ancient, Moonwing, Bone, Winter or Starlight souls
+      - {p: 0.03, item: item/dragon/soul_oldblue, n: [40, 40]}  # 40 Azulian Dragon Souls
+      - {p: 0.03, item: item/mount/dragon_newyear}          # Lunar New Year
+      - {p: 0.03, item: item/mount/dragon_darkpurple}       # Dusk
+      - {p: 0.03, item: item/mount/dragon_blacksilver}      # Siege
+      - {p: 0.03, item: item/mount/dragon_toyblock}         # Block
+      - {p: 0.03, item: item/mount/dragon_pinata}
+      - {p: 0.03, item: item/mount/dragon_infineon}
+      - {p: 0.03, item: item/mount/dragon_choko}            # Candorian
+      - {p: 0.03, item: item/mount/dragon_deepsea}          # Tidal
+      - {p: 0.03, item: item/mount/dragon_pirate}
+      - {p: 0.03, item: item/mount/dragon_pumpkin}
+      - {p: 0.03, item: item/mount/dragon_goldblue}         # Wisdom
+      - {p: 0.03, item: item/mount/dragon_pinatatrove}      # Worldspring
+      - {p: 0.03, item: item/mount/dragon_christmas_2016}   # Joyous
+      - {p: 0.03, item: item/mount/dragon_artdeco}          # Lorekeeper
+      - {p: 0.03, item: item/mount/dragon_bismuth}          # Iridescent
+      - {p: 0.03, item: item/mount/dragon_mechshadow}       # Dragon Kami
+      - {p: 0.03, item: item/mount/dragon_spider}           # Spinner
+      - {p: 0.03, item: item/mount/dragon_flora}            # Floral
+      - {p: 0.03, item: item/mount/dog_dracorgired}         # Valiant
+      - {p: 0.03, item: item/mount/dragon_boltblade}        # Lightning
+      - {p: 0.03, item: item/mount/dragon_ice}
+      - {p: 0.03, item: item/mount/dragon_green}            # Preserver
+      - {p: 0.03, item: item/mount/dragon_qbthulhu}         # Voidwatcher
+      - {p: 0.03, item: item/mount/dragon_bubble}           # Sarsaponia, The Pristine
+      - {p: 0.03, item: item/mount/dragon_constellations}   # Almakhestia, Host of Starfire
+      - {p: 0.03, item: item/mount/dragon_shpurple}         # Sandseasower
+      - {p: 0.03, item: item/mount/dragon_garden}           # Blossoming
+      - {p: 0.03, item: item/mount/dragon_data}             # Amatrix, the Hexed
+      - {p: 0.03, item: item/mount/dragon_steampunk}        # Vaentaera, the Perpetual
+      - {p: 0.03, item: item/mount/dragon_atmos}            # A.T.M.O.S. - D-R4C
+  dragon_souls_100:
+    src: FACT
+    rows:
+      - {p: 1, item: item/dragon/soul_beard, n: [100, 100]} # Ancient
+      - {p: 1, item: item/dragon/soul_lunar, n: [100, 100]} # Moonwing
+      - {p: 1, item: item/dragon/soul_bone, n: [100, 100]}
+      - {p: 1, item: item/dragon/soul_winter_2015, n: [100, 100]}
+      - {p: 1, item: item/dragon/soul_starlight, n: [100, 100]}
+  # Bomber Box (battleroyale/bomber_greater).
+  lockbox_bomber_greater_common: {src: FACT, rows: [{p: 86, item: item/currency/coin_bomb_current}]}  # Blast Coins
+  lockbox_bomber_greater_uncommon:
+    src: FACT
+    rows:
+      - {p: 6.5, item: item/currency/coin_bomb_current}
+      - {p: 0.49, item: item/aura/water_01}                 # Sorrow of Defeat
+      - {p: 0.49, item: item/aura/sky_01}                   # Glory of Victory
+      - {p: 0.49, item: item/aura/aura_stellar_stormy_01}   # Broken Thunder
+      - {p: 0.49, item: item/aura/aura_stellar_bomb_01}     # Short Fuse
+      - {p: 0.49, item: item/aura/aura_stellar_bomb_explosion_01}  # Booming Brainstorm
+      - {p: 0.49, item: item/mount/cat_pvp_blue}            # Blue Battle Tiger
+      - {p: 0.49, item: item/mount/dog_pvp_grey}            # Grey War Wolf
+      - {p: 0.49, item: item/mount/tortoise_pvp_blue}       # Blue Terror Turtle
+      - {p: 0.49, item: item/mount/rhino_boar}              # Warpainted Javelina
+      - {p: 0.33, item: item/aura/aura_stellar_sticky_bomb_explosion_01}  # Cherry Bomb Burst
+      - {p: 0.33, item: item/aura/aura_stellar_crybaby_01}  # Tears of Joy
+      - {p: 0.33, item: item/aura/aura_stellar_confetti_01} # Confetti Cannon
+      - {p: 0.33, item: item/wings/crystal_red}             # Victorious Paragon Wings
+      - {p: 0.16, item: item/aura/aura_stellar_shadow_01}   # Shadow Self
+      - {p: 0.16, item: item/aura/aura_stellar_floating_bombs_01}  # Mental Minefield
+      - {p: 0.16, item: item/pet/dragon_baby_bomberroyale_rubber}  # Kyrithite
+      - {p: 0.16, item: item/pet/duodrak_twoheads_battle}   # San and Cynguine
+      - {p: 0.16, item: item/mount/rocket_pvp_plane}        # War Plane
+  # Its Rare 1 %, and the whole Sticky Bomber Box (battleroyale/bomber_greater_gold), at the Sticky string.
+  lockbox_bomber_greater_rare:
+    src: FACT
+    rows:
+      - {p: 10, item: item/skin/secondary/bomberroyale_rubberbomb_patchwork}
+      - {p: 10, item: item/skin/secondary/bomberroyale_stickybomb_patchwork}
+      - {p: 10, item: item/skin/secondary/bomberroyale_stickybomb_s3_dragon}  # Zyntryn's Sticky Bomb
+      - {p: 7, item: item/mount/caterpillar_pvp_bombs}      # Bomb Worm
+      - {p: 7, item: item/pet/turtle_pvp_beetle_blue}
+      - {p: 7, item: item/pet/turtle_pvp_beetle_red}
+      - {p: 7, item: item/aura/aura_dour_weapon}            # The Reaper's Malice
+      - {p: 7, item: item/aura/aura_dour_head}              # The Reaper's Collection
+      - {p: 6, item: item/pet/dragon_baby_bomberroyale_sticky}  # Zynny
+      - {p: 6, item: item/aura/aura_berserker_weapon}
+      - {p: 6, item: item/aura/aura_berserker_head}
+      - {p: 5, item: item/mount/ball_bouncebomb}            # Volatile Bounder
+      - {p: 5, item: item/wings/bomberroyale_s3}            # Smoking Skulls of Battle
+      - {p: 3, item: item/mount/dragon_bomberroyale}        # Golden War Head Dragon Egg
+      - {p: 3, item: item/mount/dragon_twoheads_battle}     # Golden Twin Plague Dragon Egg
+      - {p: 1, item: item/mount/dragon_bomberroyale_sticky} # Golden Furious Dragon Egg
+
+  # The boxes their own text decides (FACT text). Perfect Prism (item/crafting/prism): "Open it to obtain 1000 flux."
+  lockbox_resource_prism: {src: FACT, rows: [{p: 100, item: item/crafting/flux, n: [1000, 1000]}]}
+  # Diamond Dragonite Pouch (dragon/dragondiamondpouch): "containing 10 Diamond Dragonite".
+  lockbox_dragon_dragondiamondpouch_rare: {src: FACT, rows: [{p: 100, item: item/crafting/dragondiamond, n: [10, 10]}]}
+  # The one-element Empowered Gem Boxes (gems/empowered_red, _blue, _yellow, _cosmic): their text names the parent's
+  # rows of their element, which keep the parent's weights (INFERRED); their Rare is the parent's.
+  lockbox_gems_empowered_red_common:
+    src: INFERRED
+    rows:
+      - {p: 18.88, item: item/crafting/classgemkey_shard}
+      - {p: 16.8, gem: {element: fire, empowered: true, rarity: Radiant}}
+  lockbox_gems_empowered_red_uncommon:
+    src: INFERRED
+    rows:
+      - {p: 2.6, item: item/key/classgemkey_01}
+      - {p: 2.64, gem: {element: fire, empowered: true, rarity: Stellar}}
+  lockbox_gems_empowered_blue_common:
+    src: INFERRED
+    rows:
+      - {p: 18.88, item: item/crafting/classgemkey_shard}
+      - {p: 16.8, gem: {element: water, empowered: true, rarity: Radiant}}
+  lockbox_gems_empowered_blue_uncommon:
+    src: INFERRED
+    rows:
+      - {p: 2.6, item: item/key/classgemkey_01}
+      - {p: 2.64, gem: {element: water, empowered: true, rarity: Stellar}}
+  lockbox_gems_empowered_yellow_common:
+    src: INFERRED
+    rows:
+      - {p: 18.88, item: item/crafting/classgemkey_shard}
+      - {p: 16.8, gem: {element: air, empowered: true, rarity: Radiant}}
+  lockbox_gems_empowered_yellow_uncommon:
+    src: INFERRED
+    rows:
+      - {p: 2.6, item: item/key/classgemkey_01}
+      - {p: 2.64, gem: {element: air, empowered: true, rarity: Stellar}}
+  lockbox_gems_empowered_opal_common:
+    src: INFERRED
+    rows:
+      - {p: 18.88, item: item/crafting/classgemkey_shard}
+      - {p: 16.8, gem: {element: cosmic, empowered: true, rarity: Radiant}}
+  lockbox_gems_empowered_opal_uncommon:
+    src: INFERRED
+    rows:
+      - {p: 2.6, item: item/key/classgemkey_01}
+      - {p: 2.6, gem: {element: cosmic, empowered: true, rarity: Stellar}}
+  # The boxes of one guaranteed Empowered Gem ("Open for a guaranteed Crystal Empowered Water Gem."); one that names no
+  # element gives any (INFERRED).
+  lockbox_gems_empowered_stellar: {src: FACT, rows: [{p: 100, gem: {empowered: true, rarity: Stellar}}]}
+  lockbox_gems_empowered_crystal: {src: FACT, rows: [{p: 100, gem: {empowered: true, rarity: Crystal}}]}
+  lockbox_gems_empowered_mystic: {src: FACT, rows: [{p: 100, gem: {empowered: true, rarity: Mystic}}]}
+  lockbox_gems_empowered_club_common: {src: FACT, rows: [{p: 100, gem: {empowered: true, rarity: Radiant}}]}
+  lockbox_gems_empowered_red_rare:
+    {src: FACT, rows: [{p: 100, gem: {element: fire, empowered: true, rarity: Crystal}}]}
+  lockbox_gems_empowered_blue_rare:
+    {src: FACT, rows: [{p: 100, gem: {element: water, empowered: true, rarity: Crystal}}]}
+  lockbox_gems_empowered_yellow_rare:
+    {src: FACT, rows: [{p: 100, gem: {element: air, empowered: true, rarity: Crystal}}]}
+  lockbox_gems_empowered_opal_rare:
+    {src: FACT, rows: [{p: 100, gem: {element: cosmic, empowered: true, rarity: Crystal}}]}
+  lockbox_gems_empowered_red_mystic:
+    {src: FACT, rows: [{p: 100, gem: {element: fire, empowered: true, rarity: Mystic}}]}
+  lockbox_gems_empowered_blue_mystic:
+    {src: FACT, rows: [{p: 100, gem: {element: water, empowered: true, rarity: Mystic}}]}
+  lockbox_gems_empowered_yellow_mystic:
+    {src: FACT, rows: [{p: 100, gem: {element: air, empowered: true, rarity: Mystic}}]}
+  lockbox_gems_empowered_opal_mystic:
+    {src: FACT, rows: [{p: 100, gem: {element: cosmic, empowered: true, rarity: Mystic}}]}
+  # The Titan caches (tower/<mount>): "Open this to collect your rare mount!", the mount of the cache's own name
+  # (INFERRED pairing).
+  lockbox_tower_spider_spikewalker: {src: INFERRED, rows: [{p: 100, item: item/mount/spider_spikewalker}]}
+  lockbox_tower_caterpillar_tentacle: {src: INFERRED, rows: [{p: 100, item: item/mount/caterpillar_tentacle}]}
+  lockbox_tower_pwny_vengeance: {src: INFERRED, rows: [{p: 100, item: item/mount/pwny_vengeance}]}
+  lockbox_tower_caterpillar_hydrasnek: {src: INFERRED, rows: [{p: 100, item: item/mount/caterpillar_hydrasnek}]}
+  lockbox_tower_caterpillar_hydrakken: {src: INFERRED, rows: [{p: 100, item: item/mount/caterpillar_hydrakken}]}
+  lockbox_tower_log_worldender: {src: INFERRED, rows: [{p: 100, item: item/mount/log_worldender}]}
+  lockbox_tower_mechquad_dreadnought: {src: INFERRED, rows: [{p: 100, item: item/mount/mechquad_dreadnought}]}
+
+  # The gem dust and spark boxes (gems/dust_<colour>, gems/amber_<colour>): "Open for a random amount of Water Gem
+  # Dust." (FACT text). Dust 300 / 1,000 / 9,999 by tier (DOC-COMMUNITY); sparks the defaults. amber_red has no text;
+  # its family's (INFERRED).
+  lockbox_gems_dust_red_common: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_red, n: [300, 300]}]}
+  lockbox_gems_dust_red_uncommon: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_red, n: [1000, 1000]}]}
+  lockbox_gems_dust_red_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_red, n: [9999, 9999]}]}
+  lockbox_gems_dust_blue_common: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_blue, n: [300, 300]}]}
+  lockbox_gems_dust_blue_uncommon:
+    {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_blue, n: [1000, 1000]}]}
+  lockbox_gems_dust_blue_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_blue, n: [9999, 9999]}]}
+  lockbox_gems_dust_yellow_common:
+    {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_yellow, n: [300, 300]}]}
+  lockbox_gems_dust_yellow_uncommon:
+    {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_yellow, n: [1000, 1000]}]}
+  lockbox_gems_dust_yellow_rare:
+    {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_yellow, n: [9999, 9999]}]}
+  lockbox_gems_dust_opal_common: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_opal, n: [300, 300]}]}
+  lockbox_gems_dust_opal_uncommon:
+    {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_opal, n: [1000, 1000]}]}
+  lockbox_gems_dust_opal_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/gemdust_opal, n: [9999, 9999]}]}
+  lockbox_gems_amber_red_common: {src: INFERRED, rows: [{p: 1, item: item/crafting/gemamber_red}]}
+  lockbox_gems_amber_red_uncommon: {src: INFERRED, rows: [{p: 1, item: item/crafting/gemamber_red}]}
+  lockbox_gems_amber_red_rare: {src: INFERRED, rows: [{p: 1, item: item/crafting/gemamber_red}]}
+  lockbox_gems_amber_blue_common: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_blue}]}
+  lockbox_gems_amber_blue_uncommon: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_blue}]}
+  lockbox_gems_amber_blue_rare: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_blue}]}
+  lockbox_gems_amber_yellow_common: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_yellow}]}
+  lockbox_gems_amber_yellow_uncommon: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_yellow}]}
+  lockbox_gems_amber_yellow_rare: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_yellow}]}
+  lockbox_gems_amber_opal_common: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_opal}]}
+  lockbox_gems_amber_opal_uncommon: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_opal}]}
+  lockbox_gems_amber_opal_rare: {src: FACT, rows: [{p: 1, item: item/crafting/gemamber_opal}]}
+
+  # The boxes the captures opened, what they gave (OBSERVED) even (DOC-ESTIMATE). Lesser Crystal Cache
+  # (geode/crystal_lesser): "Open for Crystals or rarely Drillbits, Crystal Pinatas or Bronze Companion Eggs!" (FACT
+  # text); 2, 4 and 5 crystals seen, then 6, 8 and 10.
+  lockbox_crystal_lesser_common: {src: OBSERVED, rows: [{p: 1, item: item/crafting/crystal, n: [2, 5]}]}
+  lockbox_crystal_lesser_uncommon: {src: OBSERVED, rows: [{p: 1, item: item/crafting/crystal, n: [6, 10]}]}
+  lockbox_crystal_lesser_rare:
+    src: FACT
+    rows:
+      - {p: 1, item: item/crafting/drillbit}
+      - {p: 1, item: item/pinata_crystal_notrade}
+      - {p: 1, item: item/egg/bronze, n: [1, 1]}           # one, as the Silver Companion Egg (INFERRED)
+  # Gearcrafter's Vault (gearcrafting); its Rare "Equipment based on your CURRENT CLASS, POWER RANK, and GEARCRAFTING
+  # SKILL" (FACT text): a loot piece the class wears at the world's chest rarity (ours).
+  lockbox_gearcrafting_common:
+    src: OBSERVED
+    rows:
+      - {p: 1, item: item/crafting/ore_rare}               # ×2 seen
+      - {p: 1, item: item/crafting/gearcrafting/block_element}  # ×4 seen
+  lockbox_gearcrafting_uncommon:
+    src: OBSERVED
+    rows:
+      - {p: 1, item: item/crafting/ore_uncommon}           # ×6 seen
+      - {p: 1, item: item/lootbox/mining}
+  lockbox_gearcrafting_rare: {src: FACT, rows: [{p: 1, gear: {class_piece: true}}]}
+  # Miner's Trove (mining): Shapestone, Formicite, Infinium / Diamond, Shadow Diamond ("block recipes" is no list) /
+  # Diggsly (DOC-COMMUNITY).
+  lockbox_mining_common:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/ore_common, n: [15, 15], src: OBSERVED}  # 15 seen, one open
+      - {p: 1, item: item/crafting/ore_uncommon}
+      - {p: 1, item: item/crafting/ore_rare}
+  lockbox_mining_uncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/diamond}
+      - {p: 1, item: item/crafting/diamondshadow}
+  lockbox_mining_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/pet/qubesly_diggsly}]}
+
+  # The document's world boxes and the boxes whose text names their prizes: DOC-COMMUNITY contents, each tier's rows
+  # even (DOC-ESTIMATE), a Very Rare row in the rare table at a tenth of it (INFERRED). Adventure boxes (adventure/*):
+  # Glim, Flux / Eye of Q'bthulhu, Style Surprise / the two mounts the box's text names (FACT text); the Candorian and
+  # Treasure Isles boxes roll the Cookiephant's rare tag (FACT); the Very Rare "Dormant Block Dragon Egg" is no install
+  # item.
+  lockbox_adventure_common:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/warpseed}                # Glim
+      - {p: 1, item: item/crafting/flux}
+  lockbox_adventure_uncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/eye}                     # Eye of Q'bthulhu
+      - {p: 1, item: item/random_style}                     # Style Surprise
+  lockbox_adventure_cookiephant:
+    src: FACT
+    rows: [{p: 1, item: item/mount/horse_cookiephant_pink}, {p: 1, item: item/mount/horse_cookiephant_blue}]
+  lockbox_adventure_budgie:  # Blue and Pink Budgie Buddy (INFERRED, the text says "Budgie Buddy mounts")
+    {src: INFERRED, rows: [{p: 1, item: item/mount/raptor_budgie_blue}, {p: 1, item: item/mount/raptor_budgie_pink}]}
+  lockbox_adventure_dragonkami:  # Kami of Scorched Skies, Kami of Sheltered Shores
+    {src: FACT, rows: [{p: 1, item: item/mount/pwny_reddragon}, {p: 1, item: item/mount/pwny_greendragon}]}
+  lockbox_adventure_earthdragon:  # Paunchy Dragon Pup, Prodigal Peridoter
+    {src: FACT, rows: [{p: 1, item: item/mount/ball_dragonchub}, {p: 1, item: item/mount/raptor_dragon_greenlong}]}
+  lockbox_adventure_eggster:  # Chocolate Chicanery, Eggster Bouncer
+    {src: FACT, rows: [{p: 1, item: item/mount/ball_eggster_choc}, {p: 1, item: item/mount/ball_eggster_ribbon}]}
+  lockbox_adventure_iguana: {src: FACT, rows: [{p: 1, item: item/mount/iguana}, {p: 1, item: item/mount/iguana_gila}]}
+  lockbox_adventure_manta:
+    {src: FACT, rows: [{p: 1, item: item/mount/carpet_rayblue}, {p: 1, item: item/mount/carpet_raygreen}]}
+  lockbox_adventure_panda:
+    {src: FACT, rows: [{p: 1, item: item/mount/cat_pandared}, {p: 1, item: item/mount/cat_pandafae}]}
+  lockbox_adventure_phoenix:  # Truefire Phoenix, Balefire Phoenix
+    {src: FACT, rows: [{p: 1, item: item/mount/raptor_phoenixfire}, {p: 1, item: item/mount/raptor_phoenixbale}]}
+  lockbox_adventure_spider:  # Fae Wildweaver, Orbed Weaver
+    {src: FACT, rows: [{p: 1, item: item/mount/spider_fae}, {p: 1, item: item/mount/ball_faespider}]}
+  lockbox_adventure_spires_01:  # "Frolicking" Fox Spirit (Frolicksome, INFERRED), Crimson-Crested Crane
+    src: FACT
+    rows: [{p: 1, item: item/mount/foxspirit_basic, src: INFERRED}, {p: 1, item: item/mount/raptor_cranewhite}]
+  lockbox_adventure_sushi:
+    src: FACT
+    rows: [{p: 1, item: item/mount/caterpillar_sushishrimp}, {p: 1, item: item/mount/caterpillar_sushidragon}]
+  # Shadow's Eve Adventurer Chest (adventure/shadowseve_2015): Pumpkins, Flux, Glim, Eyes / a Tentacle, 20 Eyes, 100
+  # Pumpkins, 2 Style Surprises / four mounts.
+  lockbox_adventure_shadowseve_common:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/pumpkin}
+      - {p: 1, item: item/crafting/flux}
+      - {p: 1, item: item/crafting/warpseed}
+      - {p: 1, item: item/crafting/eye}
+  lockbox_adventure_shadowseve_uncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/tentacle, n: [1, 1]}
+      - {p: 1, item: item/crafting/eye, n: [20, 20]}
+      - {p: 1, item: item/crafting/pumpkin, n: [100, 100]}
+      - {p: 1, item: item/random_style, n: [2, 2]}
+  lockbox_adventure_shadowseve_rare:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/mount/warhorse_bullphantom}       # Baleful Bulltergeist
+      - {p: 1, item: item/mount/ball_skull}                 # Sproingy Skull
+      - {p: 1, item: item/mount/board_sarcophagus}          # Skyjacked Sarcophagus
+      - {p: 1, item: item/mount/spider_pumpkin}             # Pumpkin Patch Poltergeist
+  # Giant's Winter Chest (adventure/icegiant): a Super Style Stash, the Rudolph Raptor ("winter styles" is no list) /
+  # the five penguins but Prefect (INFERRED, the six the install has) / Prefect Penguin.
+  lockbox_adventure_icegiant_common:
+    {src: DOC-COMMUNITY, rows: [{p: 1, item: item/unlocker/style_omni}, {p: 1, item: item/mount/raptor_holiday}]}
+  lockbox_adventure_icegiant_uncommon:
+    src: INFERRED
+    rows:
+      - {p: 1, item: item/pet/qubesly_penguin_base}
+      - {p: 1, item: item/pet/qubesly_penguin_blackbelt}
+      - {p: 1, item: item/pet/qubesly_penguin_cybertronic}
+      - {p: 1, item: item/pet/qubesly_penguin_piratelord}
+      - {p: 1, item: item/pet/qubesly_penguin_spectral}
+  lockbox_adventure_icegiant_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/pet/qubesly_penguin_gentleman}]}
+  # Qubesly Soultrap (pet_qubesly_01): Graduate, Chef, Patrolman, Fireman, Builder / Gunslinger, Neon Ninja /
+  # Chronomancer (WIKI; the rare also FACT text).
+  petbox_qubesly01_common:
+    src: WIKI
+    rows:
+      - {p: 1, item: item/pet/qubesly_graduate}
+      - {p: 1, item: item/pet/qubesly_chef}
+      - {p: 1, item: item/pet/qubesly_gendarme}
+      - {p: 1, item: item/pet/qubesly_fireman}
+      - {p: 1, item: item/pet/qubesly_builder}
+  petbox_qubesly01_uncommon:
+    {src: WIKI, rows: [{p: 1, item: item/pet/qubesly_gunslinger}, {p: 1, item: item/pet/qubesly_ninja}]}
+  petbox_qubesly01_rare: {src: FACT, rows: [{p: 1, item: item/pet/qubesly_chronomancer}]}
+  # Radiant Cache (radiant): 100 Radiant Shards / 5 Blank Scrolls or a Radiant Corona, rolled / the Radiant Steed.
+  lockbox_radiant_common: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/radiantshard, n: [100, 100]}]}
+  lockbox_radiant_uncommon:
+    src: DOC-COMMUNITY
+    rows: [{p: 1, item: item/crafting/blankscroll, n: [5, 5]}, {p: 1, gear: {item: equipment/radiant_helm_001}}]
+  lockbox_radiant_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/mount/warhorse_radiant}]}
+  # Shadow Cache (shadow): 2 to 10 Eyes or a Tentacle / 50 Eyes or 3 Tentacles / Heart of Darkness (one, its text's "the
+  # rare material"), Wings of Darkest Night, a Voidwatcher Dragon Egg Fragment and, Very Rare, a Dormant Infineon Dragon
+  # Egg (WIKI).
+  lockbox_shadow_common:
+    src: DOC-COMMUNITY
+    rows: [{p: 1, item: item/crafting/eye, n: [2, 10]}, {p: 1, item: item/crafting/tentacle, n: [1, 1]}]
+  lockbox_shadow_uncommon:
+    src: DOC-COMMUNITY
+    rows: [{p: 1, item: item/crafting/eye, n: [50, 50]}, {p: 1, item: item/crafting/tentacle, n: [3, 3]}]
+  lockbox_shadow_rare:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 30, item: item/crafting/shadowsoul, n: [1, 1]}  # Heart of Darkness
+      - {p: 30, item: item/wings/dark}
+      - {p: 30, item: item/dragon/egg/qbthulhu_notrade_fragment, src: WIKI}
+      - {p: 10, item: item/dragon/egg/infineon_notrade, src: WIKI}
+  # Light and Dark Chaos Vaults (chaosvault_light, _dark): a Chaos Chest's common / a past weekly item (Q1) / the (dark)
+  # pegasus wings or a Lightspear (Darkshield) egg fragment, and, very rarely, the pegasus (FACT text).
+  lockbox_chaosvault_light_common: {src: DOC-COMMUNITY, rows: [{p: 1, table: chaoschest_commonitems}]}
+  lockbox_chaosvault_light_uncommon: {src: FACT, rows: [{p: 1, table: chaos_featured_previous}]}
+  lockbox_chaosvault_light_rare:
+    src: FACT
+    rows:
+      - {p: 45, item: item/wings/pegasus}
+      - {p: 45, item: item/dragon/egg/lightspear_notrade_fragment}
+      - {p: 10, item: item/mount/pegasus_notrade}           # Princess Prancy Prance
+  lockbox_chaosvault_dark_common: {src: DOC-COMMUNITY, rows: [{p: 1, table: chaoschest_commonitems}]}
+  lockbox_chaosvault_dark_uncommon: {src: FACT, rows: [{p: 1, table: chaos_featured_previous}]}
+  lockbox_chaosvault_dark_rare:
+    src: FACT
+    rows:
+      - {p: 45, item: item/wings/pegasus_shadow}
+      - {p: 45, item: item/dragon/egg/darkshield_notrade_fragment}
+      - {p: 10, item: item/mount/pegasus_shadow_notrade}    # Princey McEvilface
+  # Leaderboard Reward Chest (dailychest): the document's lists at its figures, the 3-day Patron left out (troved has
+  # none); the Very Rare megas are the Loot Collector's items.
+  lockbox_daily_leaderboard_chest_common:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/unlocker/style_omni}              # Super Style Stash
+      - {p: 1, item: item/unlocker/recipe_omni}             # Super Recipe Stash
+      - {p: 1, item: item/lootbox/gems/dust_blue}
+      - {p: 1, item: item/lootbox/gems/dust_red}
+      - {p: 1, item: item/lootbox/gems/dust_yellow}
+      - {p: 1, item: item/gem/booster/booster1}             # Jade Clover
+      - {p: 1, item: item/gem/booster/booster2}             # Glittering Horseshoe
+  lockbox_dailychest_uncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/dragoncoin}
+      - {p: 1, item: item/gem/booster/booster4}             # Lapis Luckbug
+      - {p: 1, item: item/consumable/xp_level_10}           # Minor Experience Coin
+  lockbox_dailychest_rare:
+    src: DOC-ESTIMATE
+    rows:
+      - {p: 0.18, item: item/unlocker/mount_omni}           # Super Mount Stash
+      - {p: 0.18, item: item/unlocker/class}                # Class Coin
+      - {p: 0.18, item: item/unlocker/inventory}            # Inventory Expander
+      - {p: 0.18, item: item/gem/booster/booster5, n: [1, 1]} # Ninth Life
+      - {p: 0.025, item: item/crafting/decon_megapinata}
+      - {p: 0.025, item: item/crafting/decon_megadragoncoin}
+      - {p: 0.025, item: item/crafting/decon_megachaoschest}
+      - {p: 0.025, item: item/crafting/decon_megaflux}
+  # Wooden and Bronze Treasure Troves (deal/wood, deal/bronze, common only): the small stacks the document names, Flux
+  # "5/10" read as 5 from the Wooden and 10 from the Bronze (INFERRED).
+  lockbox_resource_01_common:
+    {src: DOC-COMMUNITY, rows: [{p: 11, table: treasure_trove_materials}, {p: 1, item: item/crafting/flux, n: [5, 5]}]}
+  lockbox_resource_02_common:
+    src: DOC-COMMUNITY
+    rows: [{p: 11, table: treasure_trove_materials}, {p: 1, item: item/crafting/flux, n: [10, 10]}]
+  treasure_trove_materials:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/buggoo}                  # Sticky Ichor
+      - {p: 1, item: item/crafting/blankscroll}
+      - {p: 1, item: item/crafting/bones}
+      - {p: 1, item: item/crafting/diamond}
+      - {p: 1, item: item/crafting/ore_common}
+      - {p: 1, item: item/crafting/ore_uncommon}
+      - {p: 1, item: item/crafting/ore_rare}
+      - {p: 1, item: item/crafting/warpseed}                # Glim
+      - {p: 1, item: item/crafting/seashell}
+      - {p: 1, item: item/crafting/radiantshard}
+      - {p: 1, item: item/crafting/mountfood}               # Steed Feed
+  # Lesser Dragon Caches (dragon/generic_lesser; generic_lesser2 the same, INFERRED by name): 1 or 2 Dragon Coins /
+  # 2,500 Flux / 25 Dragon Coins.
+  lockbox_generic_dragon_lesser_common: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/dragoncoin, n: [1, 2]}]}
+  lockbox_generic_dragon_lesser_uncommon:
+    {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/flux, n: [2500, 2500]}]}
+  lockbox_generic_dragon_lesser_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/dragoncoin, n: [25, 25]}]}
+  lockbox_generic_dragon_lesser2_common: {src: INFERRED, rows: [{p: 1, table: lockbox_generic_dragon_lesser_common}]}
+  lockbox_generic_dragon_lesser2_rare: {src: INFERRED, rows: [{p: 1, table: lockbox_generic_dragon_lesser_rare}]}
+  # Lesser Sundered Uplands, Ashen and Cloudy Caches (giantlands_lesser, giantlands_resource_ashen, _irradiant):
+  # "essentially 100% materials" (DOC-ESTIMATE) in every tier, at the Greater cache's common weights: the lesser all
+  # five, the Ashen its three of the Ashen Wastes and the Cloudy its two of the Cloud Layer (FACT, the items' text).
+  lockbox_giantlands_lesser_common: {src: DOC-ESTIMATE, rows: [{p: 1, table: lockbox_giantlands_common}]}
+  lockbox_giantlands_lesser_uncommon: {src: DOC-ESTIMATE, rows: [{p: 1, table: lockbox_giantlands_common}]}
+  lockbox_giantlands_lesser_rare: {src: DOC-ESTIMATE, rows: [{p: 1, table: lockbox_giantlands_common}]}
+  lockbox_giantlands_ashen_common: {src: DOC-ESTIMATE, rows: [{p: 1, table: giantlands_ashen}]}
+  lockbox_giantlands_ashen_uncommon: {src: DOC-ESTIMATE, rows: [{p: 1, table: giantlands_ashen}]}
+  lockbox_giantlands_ashen_rare: {src: DOC-ESTIMATE, rows: [{p: 1, table: giantlands_ashen}]}
+  lockbox_giantlands_irradiant_common: {src: DOC-ESTIMATE, rows: [{p: 1, table: giantlands_irradiant}]}
+  lockbox_giantlands_irradiant_uncommon: {src: DOC-ESTIMATE, rows: [{p: 1, table: giantlands_irradiant}]}
+  lockbox_giantlands_irradiant_rare: {src: DOC-ESTIMATE, rows: [{p: 1, table: giantlands_irradiant}]}
+  giantlands_ashen:
+    src: FACT
+    rows:
+      - {p: 25.8, item: item/crafting/gl_ashen_fern}
+      - {p: 17.2, item: item/crafting/ore_gl_lower}
+      - {p: 8.6, item: item/crafting/gl_ashen_device}
+  giantlands_irradiant:
+    src: FACT
+    rows: [{p: 17.2, item: item/crafting/ore_gl_upper}, {p: 17.2, item: item/crafting/gl_irradiant_powercell}]
+  # Snowfest Mystery Box (holiday/snowfest): Chestnut, Snowball, Snowfest Surprise / Winter Warden, Resolute Redsnout,
+  # Frigid Fiend, rolled / Snug Snowman, Laden Sleigh.
+  lockbox_snowfestcommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/crafting/chestnut}
+      - {p: 1, item: item/holiday/snowball}
+      - {p: 1, item: item/unlocker/recipe_snowfest}
+  lockbox_snowfestuncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, gear: {item: equipment/winter_helm_003}}
+      - {p: 1, gear: {item: equipment/winter_helm_005}}
+      - {p: 1, gear: {item: equipment/winter_helm_002}}
+  lockbox_snowfestrare:
+    src: DOC-COMMUNITY
+    rows: [{p: 1, item: item/mount/ball_snowman_playful}, {p: 1, item: item/magrider/snowfest_santasleigh}]
+  # The Nightmare and Haunted Mystery Boxes (shadowseve, shadowseve2017) share the Haunted's lists: a Shadow's Eve
+  # Recipe or a Shadow's Eve Adventurer Chest / 5 chests, a Pumpkin Head or a Zombie Mask, rolled; their rares their
+  # text's (FACT): Samantha, Sameowntha; Colossal Chiropteran, Uncanny Coffin.
+  lockbox_shadowseve_common:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/unlocker/recipe_shadowseve}
+      - {p: 1, item: item/lootbox/adventure/shadowseve_2015, n: [1, 1]}
+  lockbox_shadowseve_uncommon:
+    src: DOC-COMMUNITY
+    rows:
+      - {p: 1, item: item/lootbox/adventure/shadowseve_2015, n: [5, 5]}
+      - {p: 1, gear: {item: equipment/shadowseve_pumpkin}}
+      - {p: 1, gear: {item: equipment/shadowseve_zombiehelm}}
+  lockbox_shadowseve_rare:
+    {src: FACT, rows: [{p: 1, item: item/pet/shadowseve_blackcat}, {p: 1, item: item/mount/cat_black}]}
+  lockbox_shadowseve2017_rare:
+    {src: FACT, rows: [{p: 1, item: item/mount/dragon_batbrown}, {p: 1, item: item/mount/rocket_coffin}]}
+  # The boxes that always give one of the collectables their text names (FACT text), even (DOC-ESTIMATE), a "rarely" one
+  # 1 against 99 for the rest.
+  lockbox_bunfest2024_rare:
+    src: FACT
+    rows:
+      - {p: 1, item: item/pet/hermitcrab_eggman}            # Egg-ric
+      - {p: 1, item: item/pet/flytoaster_bat_eggman}        # Puzzling Egg-Fly
+      - {p: 1, item: item/pet/wheel_eggman}                 # Eggland Egg
+      - {p: 1, item: item/pet/biped_bunnywarrior}           # Squire Hopeh
+      - {p: 1, item: item/mount/butterfly_eggman}           # Butterflegg
+      - {p: 1, item: item/mount/cycle_quad_eggcarton}       # The Carton Car
+      - {p: 1, item: item/magrider/magrail_dance_eggland}
+      - {p: 1, item: item/fishing/pole_eggman}              # King Egon's Royal Angler
+      - {p: 1, item: item/wings/glider_bunfest}             # Bunfest Kitesail
+  lockbox_snowfest2022_rare_premium:
+    src: FACT
+    rows:
+      - {p: 1, item: item/skin/spirittank_xmasdandee}       # Tubular Animant
+      - {p: 1, item: item/mount/rhino_buffalo}              # Angryak
+      - {p: 1, item: item/boat/board_surf_palmtree}         # Snowfest Surfer
+      - {p: 1, item: item/fishing/pole_upsidedown}          # Kiwi Katcher
+  lockbox_snowfest2023_rare_premium:
+    src: FACT
+    rows:
+      - {p: 1, item: item/pet/snake_ornament}               # Snight Light
+      - {p: 1, item: item/mount/board_ornament}             # Jingle Jammin
+      - {p: 1, item: item/mount/bulldozer_ornament}         # Rockin' Rollin' Rider
+      - {p: 1, item: item/unlocker/events/dec2023_rubberbomb_ornament} # Jingle Bomb
+      - {p: 1, item: item/tome/dragonite_legendary}         # Diamond Dragon's Digest
+  lockbox_event_july2021_pet:
+    src: FACT
+    rows:
+      - {p: 1, item: item/pet/griffon_sunfest_carys}        # Whitehorn the Wellknown
+      - {p: 1, item: item/pet/griffon_sunfest_panatea}      # Pingry
+      - {p: 1, item: item/pet/griffon_sunfest_tysorion}     # Tygrif
+  lockbox_event_july2022_carys:
+    src: FACT
+    rows:
+      - {p: 33, item: item/mount/platypus_sunfest_carys}    # Carysian Wader
+      - {p: 33, item: item/pet/griffon_sunfest_carys}
+      - {p: 33, item: item/pet/dragon_bird_tradeable}       # Golden Vale Dragon Pup
+      - {p: 1, item: item/mount/ball_carys}                 # Carysquish, "rarely"
+  lockbox_event_july2022_chuckp:
+    src: FACT
+    rows:
+      - {p: 49.5, item: item/pet/floateye_inflatable_chuckp} # Pinzo Popup
+      - {p: 49.5, item: item/pet/dog_labrador}              # Pinzo's Puppy
+      - {p: 0.5, item: item/pet/monkey_chuckp}              # Pinzo's Patsy, "rarely"
+      - {p: 0.5, item: item/mount/mammoth_chuckp}           # Pinzo's Pachyderm, "rarely"
+  lockbox_event_july2022_panatea:
+    src: FACT
+    rows:
+      - {p: 33, item: item/mount/rocket_sunfest_panatea}    # P.i.G.-15
+      - {p: 33, item: item/pet/griffon_sunfest_panatea}
+      - {p: 33, item: item/pet/goat_pinata_basic}           # Party Pup
+      - {p: 1, item: item/mount/ball_panatea}               # Plumpatea, "rarely"
+  lockbox_event_july2022_tysorion:
+    src: FACT
+    rows:
+      - {p: 33, item: item/mount/recliner_sunfest_tysorion} # Tysorion's Throne
+      - {p: 33, item: item/pet/griffon_sunfest_tysorion}
+      - {p: 33, item: item/pet/dog_puptrove}                # Tysorion Pup
+      - {p: 1, item: item/mount/ball_tysorion}              # Tysplation, "rarely"
+  # The Samplebooks (delve_carpet_001 to _006): "two sample segments of X flooring" (FACT text), read as two of one of
+  # its center, corner and edge sections, the first form of each (INFERRED).
+  lockbox_delve_carpet_001:
+    src: INFERRED
+    rows:
+      - {p: 1, item: placeable/deco/autumnal_rug_center_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/autumnal_rug_corner_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/autumnal_rug_edge_0, n: [2, 2]}
+  lockbox_delve_carpet_002:
+    src: INFERRED
+    rows:
+      - {p: 1, item: placeable/deco/betta_rug_center_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/betta_rug_corner_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/betta_rug_edge_0, n: [2, 2]}
+  lockbox_delve_carpet_003:
+    src: INFERRED
+    rows:
+      - {p: 1, item: placeable/deco/bwr_rug_center_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/bwr_rug_corner_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/bwr_rug_edge_0, n: [2, 2]}
+  lockbox_delve_carpet_004:
+    src: INFERRED
+    rows:
+      - {p: 1, item: placeable/deco/library_rug_center_1, n: [2, 2]}
+      - {p: 1, item: placeable/deco/library_rug_corner, n: [2, 2]}
+      - {p: 1, item: placeable/deco/library_rug_edge, n: [2, 2]}
+  lockbox_delve_carpet_005:
+    src: INFERRED
+    rows:
+      - {p: 1, item: placeable/deco/firelines_rug_center_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/firelines_rug_corner_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/firelines_rug_edge_0, n: [2, 2]}
+  lockbox_delve_carpet_006:
+    src: INFERRED
+    rows:
+      - {p: 1, item: placeable/deco/oranda_rug_center_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/oranda_rug_corner_0, n: [2, 2]}
+      - {p: 1, item: placeable/deco/oranda_rug_edge_0, n: [2, 2]}
+  # The piñatas' groups (the odds string, FACT): their commons, shared where equal, their rare items and their styles.
+  pinata_spring_common:
+    src: FACT
+    rows:
+      - {p: 50, item: item/crafting/ore_common}   # Shapestone Ore
+      - {p: 25, item: item/crafting/flux}
+      - {p: 25, item: item/crafting/warpseed}     # Glim
+  pinata_summer_common:   # Summer, Autumn, Romancing and Shamrockin'
+    src: FACT
+    rows:
+      - {p: 20, item: item/crafting/ore_common}
+      - {p: 10, item: item/crafting/ore_uncommon} # Formicite Ore
+      - {p: 10, item: item/crafting/ore_rare}     # Infinium Ore
+      - {p: 30, item: item/crafting/warpseed}
+      - {p: 30, item: item/crafting/flux}
+  pinata_winter_common:
+    src: FACT
+    rows:
+      - {p: 44.44, item: item/crafting/ore_common}
+      - {p: 11.11, item: item/crafting/ore_uncommon}
+      - {p: 11.11, item: item/crafting/ore_rare}
+      - {p: 22.22, item: item/crafting/warpseed}
+      - {p: 11.11, item: item/crafting/flux}
+  pinata_party_common:
+    src: FACT
+    rows:
+      - {p: 33.33, item: item/crafting/flux}
+      - {p: 33.33, item: item/crafting/warpseed}
+      - {p: 33.33, item: item/crafting/ore_common}
+  pinata_crystal_common:
+    src: FACT
+    rows:
+      - {p: 33.33, item: item/crafting/crystal}
+      - {p: 33.33, item: item/crafting/gleamstone}
+      - {p: 33.33, item: item/crafting/daydrop}
+  pinata_crystal_rares:   # Rare Items for Anyone 0.06 and for Owner 6
+    src: FACT
+    rows:
+      - {p: 3, item: item/mount/pinata_crystal}
+      - {p: 3, item: item/aura/aura_stellar_crystal_01}
+  pinata_romancing_rares:   # Rare Items for Thrower 10
+    src: FACT
+    rows:
+      - {p: 4.5, item: item/mount/pinata_valentines}
+      - {p: 4.5, item: item/pet/fae_cupid}
+      - {p: 1, item: item/wings/heart}
+  pinata_shamrockin_rares:   # Rare Items for Thrower 10
+    src: FACT
+    rows:
+      - {p: 5, item: item/mount/pinata_stqubeslick}
+      - {p: 5, item: item/pet/wheel_springflower}
+  pinata_block_recipes:
+    src: FACT
+    rows:
+      - {p: 0.6, item: item/unlocker/recipe_block_plain}
+      - {p: 0.6, item: item/unlocker/recipe_block_glass}
+      - {p: 0.6, item: item/unlocker/recipe_block_metal}
+      - {p: 0.6, item: item/unlocker/recipe_block_glow}
+      - {p: 0.6, item: item/unlocker/recipe_block_texture}
+  pinata_biome_recipes:
+    src: FACT
+    rows:
+      - {p: 1, item: item/unlocker/recipe_highlands}
+      - {p: 1, item: item/unlocker/recipe_frontier}
+      - {p: 1, item: item/unlocker/recipe_tundra}   # Permafrost
+      - {p: 1, item: item/unlocker/recipe_undead}   # Cursed
+      - {p: 1, item: item/unlocker/recipe_fae}
+      - {p: 1, item: item/unlocker/recipe_dragon}   # Dragonfire
+      - {p: 1, item: item/unlocker/recipe_neoncity}
+      - {p: 1, item: item/unlocker/recipe_candy}    # Candoria
+      - {p: 1, item: item/unlocker/recipe_dino}     # Jurassic
+  pinata_winter_styles:
+    src: FACT
+    rows:
+      - {p: 1, gear: {item: equipment/winter_helm_pinata}}   # Chilly Pin Head
+      - {p: 1, item: item/skin/candybarbarian_yeti}          # Shaggy Yeti
+      - {p: 1, gear: {item: equipment/winter_helm_004}}
+      - {p: 1, gear: {item: equipment/winter_helm_007}}
+      - {p: 1, gear: {item: equipment/winter_blunt_003}}
+      - {p: 1, gear: {item: equipment/winter_axe_002}}
+      - {p: 1, gear: {item: equipment/winter_pistol_004}}
+      - {p: 1, gear: {item: equipment/winter_pistol_006}}
+      - {p: 1, gear: {item: equipment/winter_pistol_007}}
+      - {p: 1, gear: {item: equipment/winter_staff_006}}
+      - {p: 1, gear: {item: equipment/winter_staff_007}}
+  pinata_romancing_styles:
+    src: FACT
+    rows:
+      - {p: 1, gear: {item: equipment/helm_pinata_valentines}}
+      - {p: 1, gear: {item: equipment/valentines_sword_001}}
+      - {p: 1, gear: {item: equipment/valentines_bow_001}}
+      - {p: 1, gear: {item: equipment/valentines_pistol_001}}
+      - {p: 1, gear: {item: equipment/valentines_staff_001}}
+      - {p: 1, gear: {item: equipment/valentines_spear_001}}
+      - {p: 1, gear: {item: equipment/valentines_spear_002}}
+  pinata_shamrockin_styles:
+    src: FACT
+    rows:
+      - {p: 1, gear: {item: equipment/helm_pinata_stqubeslick}}
+      - {p: 1, gear: {item: equipment/stqubeslick_sword_001}}
+      - {p: 1, gear: {item: equipment/stqubeslick_bow_001}}
+      - {p: 1, gear: {item: equipment/stqubeslick_pistol_001}}
+      - {p: 1, gear: {item: equipment/stqubeslick_staff_001}}
+      - {p: 1, gear: {item: equipment/stqubeslick_spear_001}}
+      - {p: 1, gear: {item: equipment/stqubeslick_spear_002}}

@@ -3129,6 +3129,8 @@ pub(crate) struct Mind {
     pub(crate) parts: Option<parts::Parts>,
     /// The effect paths whose apply cooldown runs on it, until when ([`crate::effects`]).
     pub(crate) cooling: BTreeMap<String, Instant>,
+    /// Who threw it, a piñata ([`crate::lootbox`]).
+    pub(crate) pinata: Option<crate::lootbox::Pinata>,
 }
 
 impl Mind {
@@ -3151,6 +3153,7 @@ impl Mind {
             unhurt_until: None,
             clamp: seed.clamp,
             cooling: BTreeMap::new(),
+            pinata: None,
             summoned: false,
             ranked: seed.ranked,
             world_health: seed

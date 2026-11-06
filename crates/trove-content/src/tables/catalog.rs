@@ -23,18 +23,21 @@
 //! | 0xD4 tags | 0 and 1 | `tags` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
-//! | 0x1BE collectable | 8 the collectables it unlocks, in its second section | `teaches`: the recipes among them; `collection` |
+//! | 0x1BE collectable | 5 to 7 a random unlock's groups and kinds, 8 the collectables it unlocks, in its second section | [`RandomUnlock`]; `teaches`: the recipes among them; `collection` |
 //! | 0x370 | 1 its slots | `slot_count` |
 //! | 0x1DE interaction requirements | 0 and 1 the requirements | `requirements` |
 //! | 0x170 channelled use (s1) | 0 its seconds | `channel` |
 //! | 0x2DE booster | 1 and 2 a level-up booster's factors, 5 a focus's augment | [`Booster`] |
+//! | 0x1E2 lockbox (s1) | 0 unlock rules, 1 to 3 the tiers' loot tags | [`Lockbox`] |
+//! | 0x31C consumable (s1) | 0 the entities its use spawns | `spawns` |
 
 use serde::{Deserialize, Serialize};
 
-use super::effects::TAGS_COMPONENT;
+use super::effects::{TAGS_COMPONENT, boolean};
 use super::enums::collection_type;
 use super::recipes::{Collectable, Requirement, merged};
 use super::stations::INTERACTION_REQUIREMENT_COMPONENT;
+use super::upgrades::{Material, materials};
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
@@ -46,6 +49,14 @@ pub const COLLECTABLE_COMPONENT: u64 = 0x1BE;
 
 /// A conveyance's mount data (index 80): every mount, magrider, wings and boat holds it (OBSERVED).
 pub const MOUNT_DATA_COMPONENT: u64 = 0xA0;
+
+/// The lockbox component, `LockboxComponent` (index 241): what opens a lootbox and the loot tag
+/// of each tier (FACT, on 299 items of 103-457).
+pub const LOCKBOX_COMPONENT: u64 = 0x1E2;
+
+/// The consumable component (index 398): an item its use alone uses up, spawning entities (FACT,
+/// the ring boxes').
+const CONSUMABLE_COMPONENT: u64 = 0x31C;
 
 /// The channelled use of a key or a portal key (FACT, the 103-457 install: the Delve Shadowkey's and
 /// the Moon Key's).
@@ -297,6 +308,43 @@ pub struct Booster {
     pub double: f32,
 }
 
+/// A lockbox, 0x1E2's second section (FACT, the exe's class `FUN_140224d00`): its rules and the
+/// loot tags whose tables the server holds (`trove_world::lootbox`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Lockbox {
+    /// Field 0: the ways it opens, in file order; the client finds one by its kind.
+    pub rules: Vec<UnlockRule>,
+    /// Fields 1 to 3: the loot tag of the common, uncommon and rare tier, each list's first (one
+    /// each on every box of 103-457).
+    pub tiers: [String; 3],
+}
+
+/// One way a lockbox opens, 0x1E2's `UnlockRule` (FACT, `FUN_1406efcb0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnlockRule {
+    /// Field 5: how ([`super::lockbox_rule`]).
+    pub kind: i64,
+    /// Fields 0 and 1: the lowest and the highest tier it rolls, 0 common to 2 rare (the class's
+    /// defaults 0 and 2 when unset).
+    pub tiers: (i64, i64),
+    /// Field 3: what an open takes, its `UnlockCost`s.
+    pub costs: Vec<Material>,
+    /// Field 6: a Karma rule's step per open (INFERRED; 1, 2 or 7 in 103-457).
+    pub step: i64,
+}
+
+/// A stash's draw, 0x1BE's second section with field 5 set (75 items of 103-457): one collectable
+/// its player lacks, of the groups of field 6 in the collections of the kinds of field 7 (FACT
+/// the fields; their reading INFERRED from the items' texts, "Unlock a random ... you don't
+/// already have unlocked").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RandomUnlock {
+    /// Field 6: the groups, by their collection names.
+    pub groups: Vec<String>,
+    /// Field 7: the kinds ([`super::collection_type`]).
+    pub kinds: Vec<i64>,
+}
+
 impl Default for Booster {
     fn default() -> Self {
         Self {
@@ -359,6 +407,8 @@ pub struct ItemDef {
     /// 0x1BE field 8: the recipes the item teaches, the keys of its collectables of kind Recipe
     /// (OBSERVED: 602 items of 103-457, 827 keys, 794 of them distinct).
     pub teaches: Vec<String>,
+    /// 0x1BE fields 5 to 7: a stash's draw.
+    pub random_unlock: Option<RandomUnlock>,
     /// 0x1DE: what its player must meet to use it (OBSERVED: the gardening tomes' profession).
     pub requirements: Vec<Requirement>,
     /// 0x170 section 1 field 0: how long its use channels, in seconds (a key's, FACT 2.0).
@@ -375,6 +425,14 @@ pub struct ItemDef {
     pub lock_rarity: i64,
     /// 0x2DE: a booster's data.
     pub booster: Option<Booster>,
+    /// 0x1E2: a lockbox's rules and tags.
+    pub lockbox: Option<Lockbox>,
+    /// 0x31C section 1 field 0, never sent: the entities its use spawns (a ring box's
+    /// `<box>_loot_effect`, whose tag names its ring; INFERRED).
+    pub spawns: Vec<String>,
+    /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
+    /// (OBSERVED: every official ring came so). False for every prefab of the install.
+    pub whole: bool,
 }
 
 impl ItemDef {
@@ -404,12 +462,16 @@ impl ItemDef {
             collection_bonus: None,
             gem: None,
             teaches: Vec::new(),
+            random_unlock: None,
             requirements: Vec::new(),
             channel: None,
             collection: None,
             slot_count: None,
             lock_rarity: -1,
             booster: None,
+            lockbox: None,
+            spawns: Vec::new(),
+            whole: false,
         }
     }
 
@@ -554,6 +616,17 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                     .collect()
             })
             .unwrap_or_default(),
+        random_unlock: second(COLLECTABLE_COMPONENT)
+            .filter(|unlock| boolean(unlock, 5, false))
+            .map(|unlock| RandomUnlock {
+                groups: strings(&unlock, 6),
+                kinds: unlock
+                    .items(7)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(Value::as_zigzag)
+                    .collect(),
+            }),
         requirements: entity
             .component(INTERACTION_REQUIREMENT_COMPONENT)
             .map(Requirement::list)
@@ -573,6 +646,23 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             chance: float(o, 2).unwrap_or(1.0),
             double: float(o, 1).unwrap_or(1.0),
         }),
+        lockbox: second(LOCKBOX_COMPONENT).map(|lockbox| Lockbox {
+            rules: objects(&lockbox, 0)
+                .map(|rule| UnlockRule {
+                    kind: int(rule, 5).unwrap_or_default(),
+                    tiers: (int(rule, 0).unwrap_or(0), int(rule, 1).unwrap_or(2)),
+                    costs: materials(rule, 3),
+                    step: int(rule, 6).unwrap_or_default(),
+                })
+                .collect(),
+            tiers: [1, 2, 3].map(|field| {
+                strings(&lockbox, field)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default()
+            }),
+        }),
+        spawns: second(CONSUMABLE_COMPONENT).map_or_else(Vec::new, |used| strings(&used, 0)),
         ..identity
     })
 }

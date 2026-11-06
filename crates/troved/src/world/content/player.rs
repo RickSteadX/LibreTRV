@@ -7,6 +7,7 @@ use std::fmt;
 use trove_content::tables::EffectMappings;
 use trove_world::deconstruct::DeconstructRecord;
 use trove_world::inventory::Inventory;
+use trove_world::lootbox::Karma;
 use trove_world::stats::StatSheet;
 use trove_world::tower::Difficulty;
 use trove_world::{Crafting, Progress};
@@ -96,6 +97,8 @@ pub struct PlayerProfile {
     /// Its Loot Collector records by key, which its 0x214 holds for Buy Back
     /// (`trove_world::Registry::deconstruct_log`).
     pub deconstructed: Vec<(u64, DeconstructRecord)>,
+    /// Its lockbox karma, which its 0x2A4 holds for the LOOT BOX window (`trove_world::lootbox`).
+    pub karma: Karma,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -148,6 +151,7 @@ impl PlayerProfile {
             boat: EffectMappings::default(),
             tower: Vec::new(),
             deconstructed: Vec::new(),
+            karma: Karma::new(),
         }
     }
 
@@ -183,6 +187,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_tower(mut self, tower: Vec<(usize, Difficulty, f32)>) -> Self {
         self.tower = tower;
+        self
+    }
+
+    /// This profile with its lockbox `karma` (see [`PlayerProfile::karma`]).
+    #[must_use]
+    pub fn with_karma(mut self, karma: Karma) -> Self {
+        self.karma = karma;
         self
     }
 

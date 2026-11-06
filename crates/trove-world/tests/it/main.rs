@@ -23,6 +23,7 @@ mod mobs;
 mod model;
 mod objects;
 mod persistence;
+mod pinatas;
 mod presence;
 mod props;
 mod sockets;

@@ -51,12 +51,14 @@
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
-use trove_content::tables::{AbilityUse, AbilityUses, Fan, Modifier, TextKey, Thrower, UseKind};
+use trove_content::tables::{
+    AbilityUse, AbilityUses, Fan, Modifier, TextKey, Thrower, UseKind, prefab_key,
+};
 
 use crate::ability_entities::ShotHit;
 use crate::cooldowns::SwitchItem;
@@ -600,6 +602,9 @@ struct Asked {
     cannot_apply: BTreeSet<String>,
     /// Whether the owner holds a stun ([`crate::effects::EffectStore::holds_stun`]).
     stunned: bool,
+    /// The arriving begins of thrown creatures, by path, each with whether the world bears it as a
+    /// piñata ([`Instance::bears_pinata`]).
+    pinatas: BTreeMap<String, bool>,
 }
 
 /// What one input or one player's tick works with and makes.
@@ -825,16 +830,24 @@ impl Player {
     /// Other (module docs).
     fn begin_input(&mut self, scene: &mut Scene<'_>, mut begin: Begin) {
         let abilities = scene.abilities;
-        let engine = abilities
-            .get(&begin.path)
-            .filter(|ability| match begin.hit {
-                ShotHit::Full => {
-                    abilities.engine_ready(&ability.path)
-                        && (engine_begins(ability) || swings_picked(ability, begin.picker.as_ref()))
-                }
-                // Its bullets alone fly, so its chain is not read (module docs).
-                ShotHit::DamageOnly => matches!(ability.kind, UseKind::Shooter(_)),
-            });
+        // A thrown creature the engine cannot run runs as a piñata, its chain unread, or is
+        // cancelled (lootbox step LB10).
+        let ability = abilities.get(&begin.path);
+        let ready = ability.is_some_and(|ability| abilities.engine_ready(&ability.path));
+        let pinata = ability.and_then(|a| scene.asked.pinatas.get(&a.path).filter(|_| !ready));
+        if pinata == Some(&false) {
+            debug!(session = %scene.owner, "a throw of a creature the world does not bear; cancelled");
+            scene.cancel(self.entity, begin.counter, CancelTo::Owner);
+            return;
+        }
+        let engine = ability.filter(|ability| match begin.hit {
+            ShotHit::Full => {
+                (ready || pinata.is_some())
+                    && (engine_begins(ability) || swings_picked(ability, begin.picker.as_ref()))
+            }
+            // Its bullets alone fly, so its chain is not read (module docs).
+            ShotHit::DamageOnly => matches!(ability.kind, UseKind::Shooter(_)),
+        });
         match engine {
             Some(ability) => {
                 begin.path.clone_from(&ability.path);
@@ -1525,9 +1538,12 @@ impl Instance {
         begins: impl IntoIterator<Item = &'p str>,
         now: Instant,
     ) -> Asked {
+        let begins: Vec<&str> = begins.into_iter().collect();
+        let bears = |path: &&str| Some((prefab_key(path), self.bears_pinata(path)?));
         Asked {
-            cannot_apply: self.cannot_apply(holder, begins, now),
+            cannot_apply: self.cannot_apply(holder, begins.iter().copied(), now),
             stunned: self.sim.effects.holds_stun(holder),
+            pinatas: begins.iter().filter_map(bears).collect(),
         }
     }
 
@@ -1937,6 +1953,7 @@ impl Registry {
         events.extend(restat);
         if let Some(world) = self.world_of(session) {
             events.extend(self.drop_broken_chests(world, now));
+            events.extend(self.drop_broken_pinatas(world, now));
         }
         events
     }

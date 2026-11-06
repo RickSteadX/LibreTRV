@@ -31,7 +31,7 @@
 //!   which troved does not, and fails closed.
 //!
 //! Any other type, or a mode not listed, fails closed and is logged once; 103-457 has no other
-//! type.
+//! type. A piñata's throw tests its item's `worldtype` nodes alone ([`world_allows`]).
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -135,6 +135,20 @@ impl Subject<'_> {
         };
         (self.lacks)(&result) == Some(false)
     }
+}
+
+/// Whether `requirements`' `worldtype` nodes allow a world of the type `world`
+/// ([`crate::converters`]' table): those its field 0 lists, any when it lists none, but those its
+/// field 1 lists (INFERRED from the install: the piñatas list Home, Storage and Hub in field 0,
+/// "Pinatas can be used in Hub and Club worlds", and the bomb Discovery and Delve in field 1). An
+/// item's other requirements are its client's to test.
+pub(crate) fn world_allows(requirements: &[Requirement], world: i64) -> bool {
+    let lists = |node: &Requirement, at| match node.param(at) {
+        Some(Param::Ints(types)) if !types.is_empty() => Some(types.contains(&world)),
+        _ => None,
+    };
+    let mut nodes = requirements.iter().filter(|node| node.kind == "worldtype");
+    nodes.all(|node| lists(node, 0) != Some(false) && lists(node, 1) != Some(true))
 }
 
 /// Field `at` of `node` as a whole number.

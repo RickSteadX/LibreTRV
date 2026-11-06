@@ -210,6 +210,22 @@ pub fn recipe_learnt(own: u64, container: u32, item: i64) -> RawMessage {
     )
 }
 
+/// `SetRandomCollectableName (key, int kind)` on the collectable component of `item`, a stash in
+/// `container`: the collectable it drew, which the prompt of the [`recipe_learnt`] after it shows
+/// (FACT the RPC and its types, lootbox map-exe section 7; the values a `Collectable`'s name and
+/// type, and the order, INFERRED).
+#[must_use]
+pub fn random_collectable(own: u64, container: u32, item: i64, key: &str, kind: i64) -> RawMessage {
+    item_rpc_reply(
+        own,
+        container,
+        item,
+        net_event::SET_RANDOM_COLLECTABLE_NAME,
+        net_event::COLLECTABLE_COMPONENT_ID.into(),
+        &[Param::text(key), Param::Int(kind)],
+    )
+}
+
 /// `RECIPE_UNLOCK_FAIL {0: false, 1: recipe}`: a recipe item whose recipes the player knows (the
 /// client reads field 0 alone and shows `$RecipeUnlockFail`, FACT `FUN_14031e910`; field 1 the
 /// recipe, INFERRED).

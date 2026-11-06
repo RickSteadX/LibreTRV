@@ -286,6 +286,7 @@ impl TowerData {
                 chance,
                 gear: Vec::new(),
                 items: items.collect(),
+                found: None,
             })
         });
         self.drops = drops.collect();

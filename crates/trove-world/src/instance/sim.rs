@@ -76,6 +76,9 @@ pub(crate) struct Sim {
     pub(crate) converting: Vec<crate::converters::Conversion>,
     /// The mobs zone spawns bore since the last tick, whose activations the instance queues.
     pub(crate) zone_born: Vec<EntityId>,
+    /// The piñatas broken, where they fell, whose loot waits for the registry's dice
+    /// ([`crate::lootbox`]).
+    pub(crate) broken_pinatas: Vec<(crate::lootbox::Pinata, [f32; 3])>,
 }
 
 impl Sim {
@@ -108,6 +111,7 @@ impl Sim {
             pickups: Vec::new(),
             converting: Vec::new(),
             zone_born: Vec::new(),
+            broken_pinatas: Vec::new(),
         }
     }
 

@@ -1609,6 +1609,70 @@ fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of
     assert_eq!(landed(to(&struck.events, 1)), ["mob", "player", "chest 1"]);
 }
 
+/// A chest whose prefab carries a loot tag (lootboxes step LB7: the install's dungeon chests carry
+/// `chaoschestdrop`), made up here with a roll that hits under any seed: Alice's third swing breaks
+/// it, a cube of the roll's item flies into her bag, and then she is told the roll's find.
+#[test]
+fn a_chest_whose_loot_tag_rolls_a_find_gives_its_item_to_the_finder_and_tells_her() {
+    use trove_content::tables::{ItemCatalog, ItemDef, Prefab, Prefabs, prefab_key};
+    use trove_world::loot_tags::{Found, LootTags};
+    const BOX: &str = "item/lootbox/zq_box";
+    /// What Alice is told: a cube collected, a find.
+    #[derive(Debug, PartialEq)]
+    enum Told {
+        Cube(String, u32, EntityId),
+        Found(Found),
+    }
+    let path = trove_world::data::Data::builtin().prop_prefab(Prop::Chest(Biome::Sea));
+    let chest = Prefab {
+        path: prefab_key(path),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        tags: vec!["zq_drop".into()],
+        ..Default::default()
+    };
+    let tags = LootTags::parse(
+        "zq_drop: [{chance: 100, items: {item/lootbox/zq_box: [1, 1]},
+                    found: {particles: zq.pkfx, sound: zq_sound, text: $ZqFound}}]",
+    );
+    let zq_box = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(BOX)
+    };
+    let (prefabs, items) = (Prefabs::from_prefabs([chest]), vec![zq_box]);
+    let content = (*content()).clone().with_prefabs(prefabs);
+    let content = content.with_items(ItemCatalog::from_items(items));
+    let content = Arc::new(content.with_loot_tags(tags.unwrap()));
+    let (mut t, _, alice, (_, at), now) = chest_world(content);
+    step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+    let mut told = Vec::new();
+    for hit in 1..=3 {
+        let at = now + Duration::from_millis(500 * hit);
+        let swing = Strike::Swing { yaw: None };
+        let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
+        told.extend(to(&struck.unwrap().events, 1));
+    }
+    let found = Found {
+        particles: "zq.pkfx".into(),
+        sound: "zq_sound".into(),
+        text: "$ZqFound".into(),
+    };
+    let given: Vec<_> = told
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::LootCollected(cube) => {
+                Some(Told::Cube(cube.prefab, cube.count, cube.owner))
+            }
+            WorldEvent::ItemFound(found) => Some(Told::Found(found)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        given,
+        [Told::Cube(BOX.into(), 1, alice), Told::Found(found)]
+    );
+}
+
 #[test]
 fn an_adventure_world_tells_its_player_what_it_has_seen() {
     let mut t = harness();

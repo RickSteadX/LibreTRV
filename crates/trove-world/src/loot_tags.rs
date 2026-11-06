@@ -4,7 +4,9 @@
 //! rarity between its two ([`crate::gear::roll`] at level 0, as a dungeon chest's) and its items,
 //! each a count between its two. A roll may hold at one Shadow Tower difficulty alone, the loot
 //! item's, since the vault's three items share their `shadowchest` tag (FACT). A Shadow Tower
-//! wave's loot rolls the same way ([`LootTags::roll_each`], [`crate::tower::TowerData::drops`]).
+//! wave's loot rolls the same way ([`LootTags::roll_each`], [`crate::tower::TowerData::drops`]),
+//! and a dungeon chest's prefab's tags too. A roll that names its find's effect tells its finder
+//! when it hits ([`Found`]).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -33,6 +35,31 @@ pub struct Roll {
     /// Its items, each with the counts it lies between.
     #[serde(default)]
     pub items: BTreeMap<String, [u32; 2]>,
+    /// What its finder is told when it hits; nothing when left out.
+    #[serde(default)]
+    pub found: Option<Found>,
+}
+
+/// What a find tells its finder's own client, which plays the particles and the sound and shows
+/// the text ([`crate::WorldEvent::ItemFound`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Found {
+    /// The particles' file.
+    pub particles: String,
+    /// The sound's event.
+    pub sound: String,
+    /// The text's key.
+    pub text: String,
+}
+
+/// What rolls gave: the stacks, and what the rolls that hit tell their finder, in turn.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Drawn {
+    /// The stacks.
+    pub items: Vec<ItemStack>,
+    /// The finds' effects.
+    pub found: Vec<Found>,
 }
 
 fn always() -> f32 {
@@ -81,7 +108,7 @@ impl LootTags {
         difficulty: usize,
         seed: u64,
         content: &WorldContent,
-    ) -> Vec<ItemStack> {
+    ) -> Drawn {
         let rolls = tags.iter().filter_map(|tag| self.0.get(tag)).flatten();
         Self::roll_each(rolls, difficulty, seed, content)
     }
@@ -93,7 +120,7 @@ impl LootTags {
         difficulty: usize,
         seed: u64,
         content: &WorldContent,
-    ) -> Vec<ItemStack> {
+    ) -> Drawn {
         let mut state = mix(seed);
         let mut draw = |span: u64| {
             state = mix(state.wrapping_add(0x9E37_79B9_7F4A_7C15));
@@ -101,12 +128,13 @@ impl LootTags {
         };
         let rolls = rolls.into_iter();
         let rolls = rolls.filter(|roll| roll.difficulty.is_none_or(|only| only == difficulty));
-        let mut stacks = Vec::new();
+        let mut drawn = Drawn::default();
         for roll in rolls {
             #[allow(clippy::cast_precision_loss)] // below 10,000
             if draw(10_000) as f32 >= roll.chance * 100.0 {
                 continue;
             }
+            drawn.found.extend(roll.found.clone());
             if let [low, high] = roll.gear[..] {
                 let span = u64::try_from(high - low + 1).unwrap_or(1);
                 let rarity = low + i64::try_from(draw(span)).unwrap_or(0);
@@ -117,14 +145,14 @@ impl LootTags {
                 let gear = rolled.map(|(def, gear)| {
                     ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(gear))
                 });
-                stacks.extend(gear);
+                drawn.items.extend(gear);
             }
             for (item, &[low, high]) in &roll.items {
                 let count =
                     low + u32::try_from(draw(u64::from(high.saturating_sub(low)) + 1)).unwrap_or(0);
-                stacks.push(ItemStack::new(item.clone(), count));
+                drawn.items.push(ItemStack::new(item.clone(), count));
             }
         }
-        stacks
+        drawn
     }
 }

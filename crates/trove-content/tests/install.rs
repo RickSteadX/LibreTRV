@@ -1251,6 +1251,20 @@ fn the_item_catalog_reads_every_item_prefab() {
             .filter(|i| i.item_type == tables::item_type::PVP_BANNER)
             .all(|i| i.equip.as_ref().map(|e| e.slot_type) == Some(tables::slot_type::PVP_BANNER))
     );
+    // The 299 lockboxes (0x1E2; lootbox design section 3): a Chaos Chest opens free over every
+    // tier or by karma at Rare, the Cookiephant chest also for a Golden Key.
+    use tables::lockbox_rule::{FREE, KARMA, KEY};
+    let boxes = catalog.items.iter().filter(|i| i.lockbox.is_some());
+    assert_eq!(boxes.count(), 299);
+    let lockbox = |path| catalog.get(path).and_then(|i| i.lockbox.clone()).unwrap();
+    let rule = |r: &tables::UnlockRule| (r.kind, r.tiers, r.costs.len(), r.step);
+    let chest = lockbox("item/lootbox/chaoschest_notrade");
+    let rules: Vec<_> = chest.rules.iter().map(rule).collect();
+    assert_eq!(rules, [(FREE, (0, 2), 0, 0), (KARMA, (2, 2), 0, 1)]);
+    assert_eq!(chest.tiers[2], "chaoschest_rareitems");
+    let key = &lockbox("item/lootbox/adventure/cookiephant").rules[1];
+    assert_eq!(rule(key), (KEY, (2, 2), 1, 0));
+    assert_eq!(key.costs[0].prefab, "item/crafting/goldenkey_notrade");
 }
 
 /// Every ally names an NPC prefab the install has; the dragons' collection bonus carries the Dragon

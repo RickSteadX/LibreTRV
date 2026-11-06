@@ -83,7 +83,9 @@
 //! `FUN_14086bbc0`; step DN3); a `Target` place stands entry i at what its finder found i-th about
 //! its holder plus f2, at rest, heading 0 (FACT `FUN_14086ca40`; step DN4), and a
 //! `RandomInRadius` place each entry on a cell's floor about its holder (`Sim::scattered`; step
-//! LU4). A Titan's zone spawns' mobs count apart, within the world's `titan_summons` (PG6).
+//! LU4). A Titan's zone spawns' mobs count apart, within the world's `titan_summons` (PG6). A
+//! player's throw's creature whose tags name a piñata's rolls is born so too, of no owner
+//! ([`crate::lootbox`]).
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
@@ -125,6 +127,7 @@ use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::{Dealer, Hit, HitPath, Player, Rolls, Sim, Vitals};
+use crate::lootbox::Pinata;
 use crate::mobs::sheet::MOVEMENT_SPEED;
 use crate::mobs::{CREATURE_KIND, MobAttack, MobRank, MobSeed, MobView};
 use crate::motion::{Blocks, Terrain, body_box, overlaps};
@@ -1336,6 +1339,18 @@ impl Sim {
             Some(rest) if zone || content.prefabs.get(&impact.prefab).is_some_and(stands) => rest,
             _ => at,
         };
+        // A player's throw's piñata, which the world bears (lootbox step LB10).
+        let tags = content
+            .prefabs
+            .get(&impact.prefab)
+            .map(|own| own.tags.as_slice());
+        let tag = tags.and_then(|tags| content.lootboxes.pinata_tag(tags));
+        if let (Some(&thrower), Some(tag)) = (self.ents.session.get(&walk.caster), tag) {
+            let tag = tag.to_owned();
+            let born_at = (at, yaw.unwrap_or(0.0));
+            let pinata = (impact.prefab.as_str(), Pinata { thrower, tag });
+            return self.pinata_born(walk.blocks, pinata, walk.caster, born_at, walk.now);
+        }
         if zone {
             // A zone mob owned by the projectile's caster, as its f3 says (Shadow Titans step HK5),
             // or a mob's ranked one, which takes its f7 (step LU1).
@@ -1761,6 +1776,31 @@ impl Sim {
         }
         self.zone_born.push(view.entity);
         self.birth_told(blocks, &view, (&spawn.field_14, caster), now)
+    }
+
+    /// The piñata `pinata` of the creature `prefab` thrown by `caster`, born at `at` facing `yaw`
+    /// at `now` over `blocks` as a mob's ranked impact bears one ([`Sim::zone_born`]), of no owner,
+    /// so that every player's hits take it (lootbox step LB10).
+    fn pinata_born(
+        &mut self,
+        blocks: &Blocks,
+        (prefab, pinata): (&str, Pinata),
+        caster: EntityId,
+        (at, yaw): ([f32; 3], f32),
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let born = SpawnPrefabs {
+            spawn_type: NPC_RANKED,
+            ..SpawnPrefabs::default()
+        };
+        let before = self.zone_born.len();
+        let events = self.zone_born(blocks, (&born, prefab), caster, (at, yaw, [0.0; 3]), now);
+        let mob = self.zone_born.get(before).copied();
+        if let Some(mind) = mob.and_then(|mob| self.ents.brain.get_mut(&mob)) {
+            debug!(prefab, "a piñata born");
+            mind.pinata = Some(pinata);
+        }
+        events
     }
 
     /// `seed` of a creature a mob's ranked impact bears (module docs; Shadow Titans step LU1,

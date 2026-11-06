@@ -1,6 +1,7 @@
 //! The exe's enums that items, equipment and recipes hold, as named constants: `KItemType`,
 //! `KItemRarity`, the appearance types, `KCollectionType`, the equipment slot types, the recipes'
-//! item types and count increases, the professions, and the forges' upgrade enums.
+//! item types and count increases, the professions, the forges' upgrade enums and the lockboxes'
+//! rule types.
 //!
 //! FACT: each is a reflected table of the 103-457 exe, entries of `{name pointer, value, 0}` ending
 //! in `None` = −1 (docs/research/gear-items.md section 2.2; docs/research/s7-action-content.md
@@ -326,6 +327,16 @@ exe_enum! {
         CANNOT_UPGRADE = 0 "CannotUpgrade",
         MAX_TIER = 1 "MaxTier",
         INCREMENT_TIER = 2 "IncrementTier",
+    }
+}
+
+exe_enum! {
+    /// `KLockboxRuleType`, how a lockbox's unlock rule opens it (FACT, the table at `0x141358bd0`,
+    /// names paired by string order; `super::UnlockRule`). The LOOT BOX window sends Free and Key.
+    lockbox_rule {
+        FREE = 0 "Free",
+        KEY = 1 "Key",
+        KARMA = 2 "Karma",
     }
 }
 

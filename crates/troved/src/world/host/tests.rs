@@ -8605,6 +8605,9 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
                 now,
                 objects,
                 keys: &[],
+                items: &trove_content::tables::ItemCatalog::default(),
+                prefabs: &trove_content::tables::Prefabs::default(),
+                lootboxes: &trove_world::lootbox::LootboxBook::default(),
                 engine,
                 component,
             };
@@ -8901,6 +8904,9 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
             now,
             objects,
             keys: &[],
+            items: &trove_content::tables::ItemCatalog::default(),
+            prefabs: &trove_content::tables::Prefabs::default(),
+            lootboxes: &trove_world::lootbox::LootboxBook::default(),
             engine,
             component: None,
         };
@@ -9174,6 +9180,9 @@ fn a_galleon_tramples_nothing_and_its_particle_mappings_ride_with_it() {
             now: tokio::time::Instant::now(),
             objects,
             keys: &[],
+            items: &trove_content::tables::ItemCatalog::default(),
+            prefabs: &trove_content::tables::Prefabs::default(),
+            lootboxes: &trove_world::lootbox::LootboxBook::default(),
             engine,
             component: None,
         };
@@ -9806,6 +9815,9 @@ impl PickerClient {
             now,
             objects: &self.objects,
             keys: &[],
+            items: &trove_content::tables::ItemCatalog::default(),
+            prefabs: &trove_content::tables::Prefabs::default(),
+            lootboxes: &trove_world::lootbox::LootboxBook::default(),
             engine: &self.engine,
             component: None,
         };

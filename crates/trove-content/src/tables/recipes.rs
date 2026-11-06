@@ -312,6 +312,8 @@ pub struct RecipeBook {
     defaults: Vec<String>,
     /// The reset kinds their limits count over, field 13's values other than 0, in order.
     resets: Vec<i64>,
+    /// The collection's groups by name (field 0), each the lower-cased ids of its recipes.
+    groups: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl RecipeBook {
@@ -332,22 +334,42 @@ impl RecipeBook {
     }
 
     /// The registry of a recipe collection: each id it names, the first spelling kept, with the
-    /// recipe of `files` (by lower-cased file name) it names. An id with no file is left out, and
-    /// so is a file no id names.
+    /// recipe of `files` (by lower-cased file name) it names, and its groups. An id with no file
+    /// is left out, and so is a file no id names.
     #[must_use]
     pub fn parse(collection: &[u8], mut files: BTreeMap<String, Recipe>) -> Self {
         let doc = binfab::parse_sections(collection);
-        let ids = doc
+        let groups: Vec<(String, Vec<String>)> = doc
             .root()
             .into_iter()
             .flat_map(|root| objects(root, 0))
-            .flat_map(|group| objects(group, 3))
-            .map(|entry| text(entry, 0));
-        Self::from_recipes(ids.filter_map(|id| {
+            .map(|group| {
+                let ids = objects(group, 3).map(|entry| text(entry, 0));
+                (text(group, 0), ids.collect())
+            })
+            .collect();
+        let ids = groups.iter().flat_map(|(_, ids)| ids.iter().cloned());
+        let book = Self::from_recipes(ids.filter_map(|id| {
             let mut recipe = files.remove(&id.to_ascii_lowercase())?;
             recipe.id = id;
             Some(recipe)
-        }))
+        }));
+        groups
+            .into_iter()
+            .fold(book, |book, (name, ids)| book.with_group(&name, ids))
+    }
+
+    /// It with the recipes of `ids` it holds (ASCII case ignored) in the group `name`, which a
+    /// stash draws from ([`RecipeBook::group`]).
+    #[must_use]
+    pub fn with_group(mut self, name: &str, ids: impl IntoIterator<Item = String>) -> Self {
+        let group = self.groups.entry(name.to_owned()).or_default();
+        let held = ids
+            .into_iter()
+            .map(|id| id.to_ascii_lowercase())
+            .filter(|id| self.recipes.contains_key(id));
+        group.extend(held);
+        self
     }
 
     /// A registry of these recipes, each named by its id; of two with one lower-cased id, the
@@ -368,6 +390,7 @@ impl RecipeBook {
             recipes: book,
             defaults,
             resets: resets.into_iter().filter(|&kind| kind != 0).collect(),
+            groups: BTreeMap::new(),
         }
     }
 
@@ -382,6 +405,13 @@ impl RecipeBook {
     #[must_use]
     pub fn defaults(&self) -> &[String] {
         &self.defaults
+    }
+
+    /// The recipes of the group `name`, in lower-cased id order; none for a group the
+    /// collection does not name.
+    pub fn group(&self, name: &str) -> impl Iterator<Item = &Recipe> {
+        let ids = self.groups.get(name).into_iter().flatten();
+        ids.filter_map(|id| self.recipes.get(id))
     }
 
     /// The reset kinds of the recipes' limits (field 13), each once, in order.
@@ -520,18 +550,16 @@ mod tests {
 
     #[test]
     fn the_registry_holds_the_collections_recipes_that_have_a_file() {
-        let group = |ids: [&'static str; 2]| {
-            obj(vec![list(
-                3,
-                ids.map(|id| obj(vec![string(0, id)])).to_vec(),
-            )])
+        let group = |name, ids: [&'static str; 2]| {
+            let ids = ids.map(|id| obj(vec![string(0, id)])).to_vec();
+            obj(vec![string(0, name), list(3, ids)])
         };
         let collection = encode_sections(&[Object {
             fields: vec![list(
                 0,
                 vec![
-                    group(["recipe_Zq_Mixed", "recipe_locked"]),
-                    group(["recipe_no_file", "RECIPE_LOCKED"]),
+                    group("Zq One", ["recipe_Zq_Mixed", "recipe_locked"]),
+                    group("Zq Two", ["recipe_no_file", "RECIPE_LOCKED"]),
                 ],
             )],
         }]);
@@ -553,5 +581,7 @@ mod tests {
         );
         assert!(book.get("recipe_no_file").is_none() && book.get("recipe_unnamed").is_none());
         assert_eq!(book.defaults(), ["recipe_Zq_Mixed"]);
+        let two: Vec<_> = book.group("Zq Two").map(|r| r.id.as_str()).collect();
+        assert_eq!(two, ["recipe_locked"]);
     }
 }

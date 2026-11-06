@@ -174,6 +174,7 @@ mod crafting;
 mod deconstruct;
 mod encode;
 mod forge;
+mod lootbox;
 mod mapdata;
 mod outbox;
 mod plots;
@@ -614,6 +615,9 @@ struct Member {
     unowned: std::collections::BTreeSet<String>,
     /// The recipes its account unlocked ([`WorldHost::stored_recipes`]).
     recipes: std::collections::BTreeSet<String>,
+    /// Its lockbox karma, as the store keeps it (`lootbox::KARMA_KEY`), kept with each open that
+    /// changes it; `None` when the stored value did not read, its opens then storing nothing.
+    karma: Option<trove_world::lootbox::Karma>,
     /// Its ability inputs, which its game connection fills ([`WorldHost::drain_inbox`]).
     inbox: Inbox,
     /// What its client was told of the maps whose deltas carry their size (`encode::Told`).
@@ -1255,6 +1259,10 @@ impl WorldHost {
         let loot_rarity = self.stored_extra(store, join.account, LOOT_RARITY_KEY);
         let privilege: i64 = self.stored_extra(store, join.account, progress::PRIVILEGE_KEY);
         let recipes = self.stored_recipes(store, join.account);
+        let karma = self.read_extra(store, join.account, lootbox::KARMA_KEY);
+        if karma.is_none() {
+            warn!("a player's lockbox karma did not read; its opens keep none");
+        }
         let events = self.registry.join(store, join.world, join.session, seed)?;
         let swaps = self.swap_ins(join.session);
         let picks = self.picks_now(join.session, BTreeMap::new());
@@ -1299,6 +1307,7 @@ impl WorldHost {
                 loot_rarity,
                 unowned,
                 recipes,
+                karma,
                 open_chest: None,
                 privilege,
                 inbox: Inbox::default(),
@@ -1469,19 +1478,21 @@ impl WorldHost {
         )
     }
 
-    /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]) and
-    /// its Loot Collector records, which only its own entity's spawn carries.
+    /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]),
+    /// its Loot Collector records and its lockbox karma, which only its own entity's spawn carries.
     pub(crate) fn own_profile(
         &mut self,
         store: &mut Store,
         session: SessionId,
     ) -> Option<PlayerProfile> {
-        let account = self.members.get(&session)?.account;
+        let member = self.members.get(&session)?;
+        let (account, karma) = (member.account, member.karma.clone().unwrap_or_default());
         let records = self
             .registry
             .deconstruct_log(account, deconstruct::unix_ms());
         let profile = self.player_profile(store, session)?;
         let profile = profile.with_tower(self.tower_shown(store, account));
+        let profile = profile.with_karma(karma);
         Some(profile.with_deconstructed(records))
     }
 
@@ -3993,15 +4004,23 @@ impl WorldHost {
         account: AccountId,
         key: &str,
     ) -> T {
-        store
-            .profile()
-            .load(account)
-            .ok()
-            .and_then(|profile| profile.meta)
-            .and_then(|row| row.value.extra)
-            .and_then(|extra| extra.get(key).cloned())
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default()
+        self.read_extra(store, account, key).unwrap_or_default()
+    }
+
+    /// [`WorldHost::stored_extra`], but `None` when the store cannot be read or the value is no
+    /// `T`.
+    fn read_extra<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        key: &str,
+    ) -> Option<T> {
+        let profile = store.profile().load(account).ok()?;
+        let extra = profile.meta.and_then(|row| row.value.extra);
+        match extra.as_ref().and_then(|extra| extra.get(key)) {
+            Some(value) => serde_json::from_value(value.clone()).ok(),
+            None => Some(T::default()),
+        }
     }
 
     /// The Shadow Tower floors `account` cleared, as the store keeps them ([`CLEARS_KEY`]).

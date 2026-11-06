@@ -215,12 +215,12 @@ pub fn check(
     Ok(())
 }
 
-/// What the player's active class wears, for the equip requests: its number (its class inventory
-/// block), its level, its gear table, and the slot types it unbound.
-struct Wearer {
-    class: i64,
+/// What the player's active class wears, for the equip requests and a lockbox's class piece: its
+/// number (its class inventory block), its level, its gear table, and the slot types it unbound.
+pub(crate) struct Wearer {
+    pub(crate) class: i64,
     level: u32,
-    gear: Option<ClassGear>,
+    pub(crate) gear: Option<ClassGear>,
     unbound: BTreeSet<i64>,
 }
 
@@ -233,7 +233,7 @@ impl Registry {
         self.player(session).map(|player| &player.unbound)
     }
 
-    fn wearer(&self, session: SessionId) -> Result<Wearer, EquipRefusal> {
+    pub(crate) fn wearer(&self, session: SessionId) -> Result<Wearer, EquipRefusal> {
         let player = self.player(session).ok_or(EquipRefusal::NotInWorld)?;
         let content = self.content();
         let gear = content
@@ -576,8 +576,9 @@ mod rolls;
 pub(crate) use rolls::{Dice, draw};
 pub use rolls::{
     GearKind, GivenStat, LEVEL_MAX, PieceRefusal, PieceSpec, RARITY_MAX, SECONDARIES_MAX,
-    STAT_NAMES, StatKind, amount, dropped_secondaries, has_light, is_loot, make, primary, range,
-    roll, secondary_groups, stat_kind, top_of,
+    STAT_NAMES, StatKind, amount, dropped_secondaries, generated_ring, generated_ring_path,
+    generated_rings, has_light, is_loot, loot_pieces, make, primary, range, roll, secondary_groups,
+    stat_kind, top_of,
 };
 
 #[cfg(test)]

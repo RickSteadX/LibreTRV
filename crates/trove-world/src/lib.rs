@@ -249,6 +249,7 @@ pub mod liquids;
 pub mod locks;
 pub mod loot;
 pub mod loot_tags;
+pub mod lootbox;
 pub mod mobs;
 pub mod motion;
 mod moves;

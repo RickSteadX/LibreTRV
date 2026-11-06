@@ -20,6 +20,7 @@
 //! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes; the recipes (f1): 0 those every player knows, then those it unlocked | the install's collectables (their 0x82 slot type) and recipe registry, and troved's records of the choices and unlocks |
 //! | 0x7A crafting | 13 the skill in each profession, 18 the histories of the limited crafts, then the empty second section the official one had | troved's records (`trove_world::crafting`, [`crate::protocol::crafting_body`]) |
 //! | 0x272 Shadow Tower | 0 the floors cleared this week, each {0 floor set, 1 difficulty, 3 best seconds} | troved's records ([`PlayerProfile::tower`]) |
+//! | 0x2A4 karma | 0 each lockbox's count, {0 its path, 1 the count} | troved's records ([`PlayerProfile::karma`]) |
 //! | 0x96 cornerstones | 0 those standing in its world, 1 to 5 its slots (names, the selected one, all enabled, damage setting) | trove-world's plots and troved's records ([`crate::protocol::cornerstones_body`]) |
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
@@ -1685,6 +1686,9 @@ impl PlayerBuilder {
                 }
                 TOWER_COMPONENT if !profile.tower.is_empty() => {
                     entity.push(&tower_body(&profile.tower)?);
+                }
+                protocol::KARMA if !profile.karma.is_empty() => {
+                    entity.push(&protocol::karma_body(&profile.karma)?);
                 }
                 protocol::DECONSTRUCTED if !profile.deconstructed.is_empty() => {
                     let records = &profile.deconstructed;

@@ -25,7 +25,9 @@
 
 use std::fmt;
 
-use trove_content::tables::{Appearance, ItemDef, Modifier, StatRoll, item_rarity, item_type};
+use trove_content::tables::{
+    Appearance, Equip, ItemCatalog, ItemDef, Modifier, StatRoll, item_rarity, item_type, slot_type,
+};
 
 use crate::WorldContent;
 use crate::data::Gear;
@@ -319,19 +321,75 @@ pub fn is_loot(def: &ItemDef) -> bool {
     def.name_key.starts_with("$prefabs_loot_")
 }
 
+/// The loot pieces ([`is_loot`]) of `items` of an item type the rules cover ([`primary`]).
+pub fn loot_pieces(items: &ItemCatalog) -> impl Iterator<Item = &ItemDef> {
+    items
+        .under("equipment/")
+        .filter(|def| def.gear.is_some() && is_loot(def) && primary(def.item_type).is_some())
+}
+
+/// The generated rings of every ring item type ([`generated_ring`]).
+pub fn generated_rings() -> impl Iterator<Item = ItemDef> {
+    (item_type::RING_MAX_HEALTH..=item_type::RING_MAGIC_DAMAGE).filter_map(generated_ring)
+}
+
+/// The item of `item_type`'s generated rings, `None` for no ring type. No install prefab holds a
+/// ring (FACT, the 103-457 install), and every official ring came whole, its look and names its
+/// own, of the category Equipment, the ring slot type and class −1 (OBSERVED, S1: 12 of 12): an
+/// item sent whole ([`ItemDef::whole`]) at its ring pool's path (FACT, `prefabs/loot/<type>`), a
+/// loot piece, its name key its type's first.
+#[must_use]
+pub fn generated_ring(item_type: i64) -> Option<ItemDef> {
+    let path = generated_ring_path(item_type)?;
+    let name = item_type::name(item_type)?;
+    let equip = Equip {
+        slot_type: slot_type::RING,
+        modifiers: Vec::new(),
+        power_rank_key: 0,
+        class: -1,
+    };
+    let gear = trove_content::tables::Gear {
+        level_requirement: 0,
+        upgrades: 0,
+        level: 0,
+        rolls: Vec::new(),
+        effects: String::new(),
+    };
+    Some(ItemDef {
+        components: vec![0x00, 0x4a, 0x62, 0x82, 0x100, 0x1ba],
+        name_key: format!("$prefabs_loot_{name}_0_default_name"),
+        category: "Equipment".to_owned(),
+        item_type,
+        equip: Some(equip),
+        gear: Some(gear),
+        whole: true,
+        ..ItemDef::new(&path)
+    })
+}
+
+/// The path of `item_type`'s generated rings ([`generated_ring`]), `None` for no ring type.
+#[must_use]
+pub fn generated_ring_path(item_type: i64) -> Option<String> {
+    let name =
+        item_type::name(item_type).filter(|_| GearKind::of(item_type) == Some(GearKind::Ring))?;
+    Some(format!("loot/{}", name.to_ascii_lowercase()))
+}
+
 impl WorldContent {
-    /// A loot piece ([`is_loot`]) of `item_type`, or of any item type the rules cover
-    /// ([`primary`]), drawn from `seed`: an item type first, then a piece of it; `None` when the
-    /// install has none.
+    /// A loot piece ([`loot_pieces`]) of `item_type`, or of any, drawn from `seed`
+    /// ([`WorldContent::pick_piece_of`]).
     #[must_use]
     pub fn pick_piece(&self, item_type: Option<i64>, seed: u64) -> Option<&ItemDef> {
+        let fits = |def: &ItemDef| item_type.is_none_or(|wanted| def.item_type == wanted);
+        self.pick_piece_of(fits, seed)
+    }
+
+    /// A loot piece ([`loot_pieces`]) that `fits`, drawn from `seed`: an item type first, then a
+    /// piece of it; `None` when the install has none.
+    #[must_use]
+    pub fn pick_piece_of(&self, fits: impl Fn(&ItemDef) -> bool, seed: u64) -> Option<&ItemDef> {
         let mut dice = Dice(seed);
-        let loot: Vec<&ItemDef> = self
-            .items
-            .under("equipment/")
-            .filter(|def| def.gear.is_some() && is_loot(def) && primary(def.item_type).is_some())
-            .filter(|def| item_type.is_none_or(|wanted| def.item_type == wanted))
-            .collect();
+        let loot: Vec<&ItemDef> = loot_pieces(&self.items).filter(|def| fits(def)).collect();
         let mut types: Vec<i64> = loot.iter().map(|def| def.item_type).collect();
         types.sort_unstable();
         types.dedup();

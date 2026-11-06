@@ -356,10 +356,12 @@ pub(crate) struct Landing {
     pub(crate) kills: u32,
 }
 
-/// A dungeon chest a hit broke ([`Sim::prop_hit`]): whose chain broke it, when and where it stood.
+/// A dungeon chest a hit broke ([`Sim::prop_hit`]): which, whose chain broke it, when and where
+/// it stood.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Broken {
     pub(crate) entity: EntityId,
+    pub(crate) prop: crate::dungeon_runs::Prop,
     /// The player whose chain broke it, whose loot falls.
     pub(crate) by: SessionId,
     pub(crate) broke: Instant,
@@ -660,14 +662,18 @@ impl Sim {
             return Vec::new();
         };
         let ents = &mut self.ents;
-        let (Some(vitals), Some(place)) = (ents.vitals.get_mut(&target), ents.place.get(&target))
-        else {
+        let (Some(vitals), Some(place), Some(run)) = (
+            ents.vitals.get_mut(&target),
+            ents.place.get(&target),
+            ents.prop.get(&target),
+        ) else {
             return Vec::new();
         };
         if vitals.lower(loss, MOB_LEAST).is_none() {
             vitals.now = 0.0;
             self.broken.push(Broken {
                 entity: target,
+                prop: run.prop,
                 by,
                 broke: now,
                 at: place.at,
@@ -805,7 +811,8 @@ impl Sim {
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
     /// vitals and its dead state: it stops where it fell, its body goes after tuning.yaml's
     /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`; none
-    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT).
+    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT); a
+    /// piñata's loot waits on [`Sim::broken_pinatas`].
     fn mob_dies(&mut self, id: EntityId, now: Instant) -> u32 {
         let tuning = self.content.data.tuning();
         let tags = self.ents.tags.get(&id).map(Vec::as_slice);
@@ -818,6 +825,9 @@ impl Sim {
         vitals.now = 0.0;
         mind.ai.die(now);
         mind.remove_at = Some(now + tuning.combat.remove_after_death);
+        if let Some(pinata) = mind.pinata.take() {
+            self.broken_pinatas.push((pinata, mind.ai.position(now)));
+        }
         if !credit {
             0
         } else if mind.ai.is_boss() {

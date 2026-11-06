@@ -10,7 +10,11 @@
 //! gets `RECIPE_UNLOCK_FAIL`, which shows `$RecipeUnlockFail` (FACT). The forms are the dragon
 //! souls' (OBSERVED) and the exe's (FACT); the official answer to a recipe item is U2. An item's
 //! own requirement (component 0x1DE: the gardening tomes' profession) is tested first, and one
-//! not met answers nothing, as the client tests it before it sends (FACT).
+//! not met answers nothing, as the client tests it before it sends (FACT). A recipe stash (0x1BE
+//! fields 5 to 7, `trove_content::tables::RandomUnlock`: the Super Recipe Stash, the Spring Recipe
+//! and the biome recipe unlockers) teaches one recipe of its groups the player lacks, drawn
+//! evenly, named first in `SetRandomCollectableName` ([`protocol::random_collectable`]; lootbox
+//! design section 8).
 //!
 //! A craft's result that is no item may be granted here ([`granted`]): a recipe to unlock
 //! (collectable kind Recipe), a claim whose grants are all classes, by their store product (the
@@ -31,8 +35,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tracing::{debug, warn};
-use trove_content::tables::{RecipeBook, RecipeItem, collection_type, recipe_item_type};
+use trove_content::tables::{ItemDef, RecipeBook, RecipeItem, collection_type, recipe_item_type};
 use trove_store::{RECIPE_COLLECTION, Store};
+use trove_world::lootbox::draw_evenly;
 use trove_world::{EntityId, Outgoing, SessionId, WorldContent, WorldEvent};
 
 use super::collections::UNOWNED_KEY;
@@ -137,6 +142,18 @@ fn granted(
     }
 }
 
+/// The recipes a stash draws from, as the registry spells them, each once: those of its groups
+/// when it draws recipes, the one kind of collectable troved's players lack (module docs).
+fn drawn_from(book: &RecipeBook, def: &ItemDef) -> Vec<String> {
+    let draws = def.random_unlock.as_ref();
+    let Some(draw) = draws.filter(|draw| draw.kinds.contains(&collection_type::RECIPE)) else {
+        return Vec::new();
+    };
+    let recipes = draw.groups.iter().flat_map(|name| book.group(name));
+    let ids: BTreeSet<&str> = recipes.map(|recipe| recipe.id.as_str()).collect();
+    ids.into_iter().map(str::to_owned).collect()
+}
+
 /// The recipes of `keys` that need unlocking and are not in `unlocked`, as the registry spells
 /// them.
 fn lacking(book: &RecipeBook, unlocked: &BTreeSet<String>, keys: &[String]) -> Vec<String> {
@@ -148,8 +165,8 @@ fn lacking(book: &RecipeBook, unlocked: &BTreeSet<String>, keys: &[String]) -> V
 }
 
 impl WorldHost {
-    /// `session`'s player learns `item`, a recipe item it holds (module docs); nothing for an
-    /// item it does not hold or one that teaches no recipe.
+    /// `session`'s player learns `item`, a recipe item or a stash it holds (module docs); nothing
+    /// for an item it does not hold or one that teaches no recipe.
     pub(crate) fn consume_item(&mut self, store: &mut Store, session: SessionId, item: i64) {
         let content = Arc::clone(self.registry.content());
         let Some(member) = self.members.get(&session) else {
@@ -164,18 +181,14 @@ impl WorldHost {
             debug!(session = %session, "a consume of an item the player does not hold");
             return;
         };
-        let teaches = content
-            .items
-            .get(&prefab)
-            .map_or(&[][..], |def| def.teaches.as_slice());
-        let Some(first) = teaches.first() else {
+        let def = content.items.get(&prefab);
+        let teaches = def.map_or(&[][..], |def| def.teaches.as_slice());
+        let drawn = def.map_or_else(Vec::new, |def| drawn_from(&content.recipes, def));
+        if teaches.is_empty() && drawn.is_empty() {
             debug!(session = %session, prefab = %prefab, "a consume of an item that teaches no recipe");
             return;
-        };
-        let requirements = content
-            .items
-            .get(&prefab)
-            .map_or(&[][..], |def| def.requirements.as_slice());
+        }
+        let requirements = def.map_or(&[][..], |def| def.requirements.as_slice());
         let owned = store.profile().owned_classes(account).unwrap_or_default();
         let players = self.entry.players();
         let lacked = |result: &RecipeItem| lacks(&content, players, member, &owned, result);
@@ -186,8 +199,15 @@ impl WorldHost {
             debug!(session = %session, prefab = %prefab, "a recipe item's requirement not met");
             return;
         }
-        let new = lacking(&content.recipes, &member.recipes, teaches);
+        let (new, picked) = if teaches.is_empty() {
+            let lacked = lacking(&content.recipes, &member.recipes, &drawn);
+            let picked = draw_evenly(&lacked, crate::admin::roll_seed()).cloned();
+            (picked.iter().cloned().collect(), picked)
+        } else {
+            (lacking(&content.recipes, &member.recipes, teaches), None)
+        };
         if new.is_empty() {
+            let first = teaches.first().map_or("", String::as_str);
             let known = protocol::recipe_unlock_fail(first);
             self.deliver_frame(session, vec![known], Delivery::Reliable);
             return;
@@ -198,8 +218,14 @@ impl WorldHost {
             .take_items(store, account, kind, at, 1, &starter)
         {
             Ok(change) => {
-                let learnt = protocol::recipe_learnt(entity.0, kind.index(), item);
-                self.deliver_frame(session, vec![learnt], Delivery::Reliable);
+                let (own, container) = (entity.0, kind.index());
+                let picked = picked.map(|key| {
+                    let recipe = collection_type::RECIPE;
+                    protocol::random_collectable(own, container, item, &key, recipe)
+                });
+                let learnt = protocol::recipe_learnt(own, container, item);
+                let frame = picked.into_iter().chain([learnt]).collect();
+                self.deliver_frame(session, frame, Delivery::Reliable);
                 self.route(change.events, None);
                 let new = Granted {
                     recipes: new,

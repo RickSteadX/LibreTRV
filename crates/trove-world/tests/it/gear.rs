@@ -527,6 +527,10 @@ fn the_loot_collector_gives_what_the_install_says() {
             vec![("item/crafting/gemdust_yellow", 35)],
         ),
         (plain("item/fluxrock_01"), vec![(flux, 100)]),
+        (
+            plain("item/crafting/decon_megachaoschest"),
+            vec![("item/lootbox/chaoschest_notrade", 1500)],
+        ),
         (plain(banner), vec![("item/food/delve/tier_01", 10)]),
         (
             piece(WEAPON_BOW, UNCOMMON, 3),
@@ -570,4 +574,131 @@ fn the_loot_collector_gives_what_the_install_says() {
             .unwrap_or_default();
         assert!(added.is_empty(), "{}", def.path);
     }
+}
+
+/// On 103-457: every row of data/lootboxes.yaml resolves, and the boxes that open are the Chaos
+/// Chests and the Chaos Mega-Core (step LB2), the 41 boxes of the game's odds and of their own text
+/// (step LB4), the 58 gem, dust and spark boxes and boxes the captures opened (step LB5) and the 46
+/// world boxes and boxes whose text names their prizes (step LB6; lootbox design sections 4.5 and
+/// 5.1).
+#[test]
+fn the_built_in_lootbox_tables_resolve_in_the_install() {
+    use trove_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
+    use trove_world::lootbox::{LootboxBook, LootboxData};
+
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let version = read_manifest_version(&root.join(MANIFEST_FILE_NAME)).unwrap();
+    if version != "STABLE-103-457-A-339204" {
+        return;
+    }
+    let install = trove_content::Install::open(&root).unwrap();
+    let items = ItemCatalog::load(&install).unwrap();
+    let records = trove_content::tables::GemTiers::load(&install).unwrap();
+    let data = LootboxData::builtin();
+    let book = LootboxBook::load(&items, &records, data);
+    for (name, table) in &data.tables {
+        assert_eq!(
+            book.tables().get(name),
+            Some(table),
+            "a row of {name} left out"
+        );
+    }
+    // A gem tier tag's gems, dust and sparks each of its colour's elements.
+    let rows = |tag: &str| book.tables().get(tag).map(|table| table.rows.len());
+    assert_eq!(rows("lockbox_gems_generic_tier10_11_Mix"), Some(6 + 3 + 3));
+    assert_eq!(rows("lockbox_gems_opal_tier53"), Some(3));
+    let opens = |def: &&ItemDef| def.lockbox.as_ref().is_some_and(|l| book.opens(l));
+    let mut open: Vec<_> = items.items.iter().filter(opens).map(|d| &d.path).collect();
+    open.sort();
+    let boxes = [
+        "chaos_megacore",
+        "chaoschest",
+        "chaoschest_gold",
+        "chaoschest_gold_notrade",
+        "chaoschest_notrade",
+        "battleroyale/bomber_greater",
+        "battleroyale/bomber_greater_gold",
+        "dragon/dragondiamondpouch",
+        "dragon/generic_greater",
+        "dragon/generic_greater_notrade",
+        "gems/booster",
+        "gems/foci",
+        "geode/crystal_greater",
+        "geode/crystal_greater_gold",
+        "geode/crystal_greater_starter",
+        "geode/geodevug_greater",
+        "geode/geodevug_greater_gold",
+        "giantlands",
+        "giantlands_gold",
+        "tower/forge_big",
+        "tower/forge_big_notrade",
+    ];
+    let empowered = [
+        "",
+        "_stellar",
+        "_crystal",
+        "_mystic",
+        "_club",
+        "_red",
+        "_red_crystal",
+        "_red_mystic",
+        "_blue",
+        "_blue_crystal",
+        "_blue_mystic",
+        "_yellow",
+        "_yellow_crystal",
+        "_yellow_mystic",
+        "_cosmic",
+        "_cosmic_crystal",
+        "_opal_mystic",
+    ];
+    let titans = [
+        "spider_spikewalker",
+        "caterpillar_tentacle",
+        "pwny_vengeance",
+        "caterpillar_hydrasnek",
+        "caterpillar_hydrakken",
+        "log_worldender",
+        "mechquad_dreadnought",
+    ];
+    let colours = ["red", "blue", "yellow"];
+    let tiers = (2..=12).flat_map(|tier| {
+        let colours = colours.into_iter().chain(["generic"]);
+        colours.map(move |colour| format!("gems/tier{tier}_{colour}"))
+    });
+    let dusts = ["dust", "amber"].into_iter().flat_map(|kind| {
+        let colours = colours.into_iter().chain(["opal"]);
+        colours.map(move |colour| format!("gems/{kind}_{colour}"))
+    });
+    let mut boxes: Vec<String> = boxes.map(|b| format!("item/lootbox/{b}")).to_vec();
+    // LB5's locked and cosmic gem boxes, then the boxes the captures opened.
+    let others = [
+        "gems/tier9_blue_key",
+        "gems/tier11_opal",
+        "gems/tier12_opal",
+        "geode/crystal_lesser",
+        "gearcrafting",
+        "mining",
+    ];
+    let gem_boxes = tiers.chain(dusts).chain(others.map(str::to_owned));
+    boxes.extend(gem_boxes.map(|b| format!("item/lootbox/{b}")));
+    boxes.extend(empowered.map(|suffix| format!("item/lootbox/gems/empowered{suffix}")));
+    boxes.extend(titans.map(|titan| format!("item/lootbox/tower/{titan}")));
+    boxes.push("item/crafting/prism".to_owned());
+    let world = "adventure/cookiephant adventure/candy adventure/isles adventure/dragonkami \
+        adventure/earthdragon adventure/eggster adventure/iguana adventure/manta adventure/panda \
+        adventure/phoenix adventure/spider adventure/spires_01 adventure/sushi adventure/budgie \
+        adventure/shadowseve_2015 adventure/icegiant pet_qubesly_01 radiant shadow chaosvault_light \
+        chaosvault_dark dailychest deal/wood deal/bronze dragon/generic_lesser dragon/generic_lesser2 \
+        giantlands_lesser giantlands_resource_ashen giantlands_resource_irradiant holiday/snowfest \
+        shadowseve shadowseve2017 holiday/bunfest2024 holiday/snowfest2022_rare holiday/snowfest2023_rare \
+        event/july2021_random_pet event/july2022_carys_100_ucc event/july2022_chuckp_100_ucc \
+        event/july2022_panatea_100_ucc event/july2022_tysorion_100_ucc";
+    let carpets = (1..=6).map(|n| format!("delve_carpet_00{n}"));
+    let world = world.split_whitespace().map(str::to_owned).chain(carpets);
+    boxes.extend(world.map(|b| format!("item/lootbox/{b}")));
+    boxes.sort();
+    assert_eq!(open, boxes.iter().collect::<Vec<_>>());
 }

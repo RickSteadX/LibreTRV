@@ -548,9 +548,9 @@ async fn enter(
 }
 
 /// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
-/// its class, the inventory, crafting, forge and cornerstone requests and a recipe item learnt go
-/// to the world host ([`inventory_event`], [`crafting_event`], [`forge_event`],
-/// [`cornerstone_event`], [`consume_event`]), the game actions to
+/// its class, the inventory, crafting, forge and cornerstone requests, a recipe item learnt and a
+/// lockbox opened go to the world host ([`inventory_event`], [`crafting_event`], [`forge_event`],
+/// [`cornerstone_event`], [`consume_event`], [`open_event`]), the game actions to
 /// [`super::actions`], anything else is logged by name and parameter kinds and ignored.
 /// Parameter values are never logged: they can hold player names.
 async fn net_event(
@@ -581,6 +581,10 @@ async fn net_event(
     }
     if let Some((item, locked)) = deconstruct_lock(&event) {
         lock_event(player, entry, item, locked).await;
+        return Ok(());
+    }
+    if let Some(open) = lockbox_open(&event) {
+        open_event(player, entry, open).await;
         return Ok(());
     }
     match event.event_name.as_str() {
@@ -1384,21 +1388,42 @@ fn consumed_item(event: &wire::WorldNetEvent) -> Option<i64> {
 /// `ReceiveItemRPCFromClient`'s wrapping on the identity component (lc/design-lc-final.md section
 /// 6): locked for any value but 0.
 fn deconstruct_lock(event: &wire::WorldNetEvent) -> Option<(i64, bool)> {
+    let lock = net_event::SET_DECONSTRUCT_LOCKED;
+    let (item, values) = item_rpc(event, lock, net_event::IDENTITY_COMPONENT_ID)?;
+    let [value] = values.as_slice() else {
+        return None;
+    };
+    Some((item, value.as_i64()? != 0))
+}
+
+/// The box, its container (field 4) and the rule kind of a LOOT BOX window's `Upgrade (int kind)`
+/// ([`net_event::UPGRADE`]).
+fn lockbox_open(event: &wire::WorldNetEvent) -> Option<(i64, u32, i64)> {
+    let (item, values) = item_rpc(event, net_event::UPGRADE, net_event::LOCKBOX_COMPONENT_ID)?;
+    let [kind] = values.as_slice() else {
+        return None;
+    };
+    Some((item, event.event_constant?, kind.as_i64()?))
+}
+
+/// The item and the payload's values of the item RPC `rpc` on the component of index `component`,
+/// `ReceiveItemRPCFromClient (item, rpc, component, i64, payload·00)`.
+fn item_rpc(
+    event: &wire::WorldNetEvent,
+    rpc: &str,
+    component: u32,
+) -> Option<(i64, Vec<net_event::Param>)> {
     if event.event_name != net_event::RECEIVE_ITEM_RPC_FROM_CLIENT {
         return None;
     }
     let params = net_event::parse_params(&event.params.bytes).ok()?;
-    let [item, rpc, component, _, payload, ..] = params.as_slice() else {
+    let [item, named, on, _, payload, ..] = params.as_slice() else {
         return None;
     };
-    let lock = rpc.as_text()? == net_event::SET_DECONSTRUCT_LOCKED.as_bytes();
-    let identity = component.as_i64() == Some(net_event::IDENTITY_COMPONENT_ID.into());
-    let payload = payload.as_text().filter(|_| lock && identity)?;
+    let asked = named.as_text()? == rpc.as_bytes() && on.as_i64() == Some(component.into());
+    let payload = payload.as_text().filter(|_| asked)?;
     let values = net_event::parse_params(payload.strip_suffix(&[0x00]).unwrap_or(payload)).ok()?;
-    let [value] = values.as_slice() else {
-        return None;
-    };
-    Some((item.as_i64()?, value.as_i64()? != 0))
+    Some((item.as_i64()?, values))
 }
 
 /// A Loot Collector row's lock ([`deconstruct_lock`]), kept by the world host and the item patched
@@ -1412,6 +1437,22 @@ async fn lock_event(player: &Player<'_>, entry: &Entry, item: i64, locked: bool)
     let session = player.session;
     answer_later(player, name, move |_, world| {
         world.set_lock(session, item, locked)
+    })
+    .await;
+}
+
+/// A LOOT BOX window's open ([`lockbox_open`]), done by the world host
+/// ([`host::WorldHost::open_box`]) as [`answer_later`] answers, as an open takes the box the
+/// tooltip may show (OBSERVED 0.074 to 0.193 s officially, lootbox design section 2).
+async fn open_event(player: &Player<'_>, entry: &Entry, (item, container, kind): (i64, u32, i64)) {
+    let name = net_event::UPGRADE;
+    if !entry.joined {
+        trace!(event = %name, "a lockbox open before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    answer_later(player, name, move |store, world| {
+        world.open_box(store, session, item, container, kind)
     })
     .await;
 }

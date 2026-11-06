@@ -49,6 +49,7 @@ use crate::instance::{
 };
 use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KEY};
 use crate::loot::{ItemStack, LootDrop};
+use crate::loot_tags::Drawn;
 use crate::mobs::{MobSeed, MobView};
 use crate::objects::{ObjectItem, ObjectSpec, ObjectView};
 use crate::pads::Pads;
@@ -2671,7 +2672,8 @@ impl Registry {
     /// registry's dice for a critical and a double hit, the mobs' first, in spawn order, then the
     /// players', in session order. Last the dungeons' chests it reaches lose a hit each, rolling
     /// nothing, and a broken one's loot falls for the attacker after the restat
-    /// (`Registry::drop_broken_chests`). Every player of the world is told
+    /// (`Registry::drop_broken_chests`), then a broken piñata's (`Registry::drop_broken_pinatas`).
+    /// Every player of the world is told
     /// ([`StrikeOutcome::events`]).
     ///
     /// # Errors
@@ -2701,13 +2703,15 @@ impl Registry {
         outcome.events.extend(restat);
         let dropped = self.drop_broken_chests(world, now);
         outcome.events.extend(dropped);
+        outcome.events.extend(self.drop_broken_pinatas(world, now));
         Ok(outcome)
     }
 
     /// The loot of the dungeon chests broken in `world` since the last call
     /// ([`Instance::take_broken`]): one roll of the registry's dice each, its loot falling where
     /// the chest stood for the player whose chain broke it ([`crate::drops::of_chest`], at the
-    /// world's zone level).
+    /// world's zone level), then what its prefab's tags give, at its run's difficulty or Normal's
+    /// ([`crate::loot_tags`]).
     pub(crate) fn drop_broken_chests(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
@@ -2719,26 +2723,100 @@ impl Registry {
         let ground = instance.adventure_ground();
         let level = ground.map_or(1, |ground| ground.world().tier.get());
         let pads = instance.pads().cloned();
+        let difficulty = pads.as_ref().and_then(|pads| pads.difficulty());
+        let difficulty = difficulty.map_or(0, |difficulty| difficulty as usize);
         let mut events = Vec::new();
-        for crate::instance::Broken { by, at, .. } in broken {
+        for crate::instance::Broken { by, at, prop, .. } in broken {
             // A run's room's chest, at its floor's level.
             let room = pads.as_ref().and_then(|pads| pads.run_at(at[0]));
             let level = room.map_or(level, |room| room.level);
             let seed = self.dice.roll();
-            let items = crate::drops::of_chest(&self.content, level, seed);
-            if items.is_empty() {
-                continue;
-            }
-            let drop = crate::loot::LootDrop {
-                owner: by,
-                at: Position::new(at[0], at[1] + 0.5, at[2]),
-                items,
+            let content = &self.content;
+            let items = crate::drops::of_chest(content, level, seed);
+            let prefab = content.prefabs.get(content.data.prop_prefab(prop));
+            let tags = prefab.map_or(&[][..], |prefab| &prefab.tags);
+            let tables = &content.loot_tags;
+            let tagged = tables.roll(tags, difficulty, seed.rotate_left(31), content);
+            let drawn = Drawn {
+                items: [items, tagged.items].concat(),
+                ..tagged
             };
-            match self.drop_loot(world, drop, now) {
-                Ok(dropped) => events.extend(dropped.events),
-                Err(error) => warn!(session = %by, %error, "a dungeon chest's loot failed"),
+            events.extend(self.drop_drawn(world, by, at, drawn, now, "a dungeon chest's"));
+        }
+        events
+    }
+
+    /// The loot of the piñatas broken in `world` since the last call ([`crate::lootbox`]): one
+    /// roll of the registry's dice each, falling where the piñata fell, for its thrower while it is
+    /// in the world and for those of the other players near it that the rule takes, drawn alike.
+    pub(crate) fn drop_broken_pinatas(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let broken = std::mem::take(&mut instance.sim.broken_pinatas);
+        let players = instance.sim.players.iter();
+        let players: Vec<(SessionId, [f32; 3])> = players
+            .map(|(&s, player)| (s, player.position.to_array()))
+            .collect();
+        let content = Arc::clone(self.content());
+        let (others, nearby) = content.lootboxes.pinata_reach();
+        let mut events = Vec::new();
+        for (pinata, at) in broken {
+            let seed = self.dice.roll();
+            let mut dice = crate::gear::Dice(seed);
+            let near = players.iter().filter(|(s, there)| {
+                *s != pinata.thrower && crate::mobs::distance_3d(*there, at) <= nearby
+            });
+            let mut near: Vec<SessionId> = near.map(|(session, _)| *session).collect();
+            // The first `others` of them shuffled.
+            for i in 0..near.len().min(others) {
+                let left = i64::try_from(near.len() - i).unwrap_or(1);
+                near.swap(i, i + usize::try_from(dice.below(left)).unwrap_or(0));
+            }
+            near.truncate(others);
+            let thrower = players.iter().find(|(s, _)| *s == pinata.thrower);
+            let thrower = thrower.map(|&(session, _)| (session, true));
+            let near = near.into_iter().map(|session| (session, false));
+            let rolling = thrower.into_iter().chain(near);
+            for (turn, (session, own)) in (1..).zip(rolling) {
+                let book = &content.lootboxes;
+                let drawn = book.roll_pinata(&content, &pinata.tag, own, seed ^ turn);
+                events.extend(self.drop_drawn(world, session, at, drawn, now, "a piñata's"));
             }
         }
+        events
+    }
+
+    /// `drawn`'s items dropped for the player of `owner` half a block above `at` in `world`
+    /// ([`Registry::drop_loot`]), then its finds told to it ([`crate::WorldEvent::ItemFound`]); a
+    /// failure is logged as `source`'s.
+    fn drop_drawn(
+        &mut self,
+        world: WorldId,
+        owner: SessionId,
+        at: [f32; 3],
+        drawn: Drawn,
+        now: Instant,
+        source: &str,
+    ) -> Vec<Outgoing> {
+        if drawn.items.is_empty() {
+            return Vec::new();
+        }
+        let at = Position::new(at[0], at[1] + 0.5, at[2]);
+        let drop = crate::loot::LootDrop {
+            owner,
+            at,
+            items: drawn.items,
+        };
+        let mut events = match self.drop_loot(world, drop, now) {
+            Ok(dropped) => dropped.events,
+            Err(error) => {
+                warn!(session = %owner, %error, "{source} loot failed");
+                return Vec::new();
+            }
+        };
+        let found = drawn.found.into_iter().map(crate::WorldEvent::ItemFound);
+        events.extend(found.map(|event| Outgoing { to: owner, event }));
         events
     }
 
@@ -2750,16 +2828,8 @@ impl Registry {
         for loot in due.unwrap_or_default() {
             let (seed, difficulty) = (self.dice.roll(), loot.difficulty as usize);
             let roll = crate::loot_tags::LootTags::roll_each;
-            let items = roll(&loot.rolls, difficulty, seed, &self.content);
-            if items.is_empty() {
-                continue;
-            }
-            let ([x, y, z], owner) = (loot.at, loot.owner);
-            let at = Position::new(x, y + 0.5, z);
-            match self.drop_loot(world, crate::loot::LootDrop { owner, at, items }, now) {
-                Ok(dropped) => events.extend(dropped.events),
-                Err(error) => warn!(session = %owner, %error, "a wave's loot failed"),
-            }
+            let drawn = roll(&loot.rolls, difficulty, seed, &self.content);
+            events.extend(self.drop_drawn(world, loot.owner, loot.at, drawn, now, "a wave's"));
         }
         events
     }
@@ -2811,17 +2881,9 @@ impl Registry {
                 .map(|prefab| prefab.tags.as_slice())
                 .unwrap_or_default();
             let seed = self.dice.roll();
-            let tables = crate::loot_tags::LootTags::builtin();
-            let items = tables.roll(tags, opened.difficulty as usize, seed, &self.content);
-            let drop = crate::loot::LootDrop {
-                owner: session,
-                at: Position::new(at[0], at[1] + 0.5, at[2]),
-                items,
-            };
-            match self.drop_loot(world, drop, now) {
-                Ok(dropped) => events.extend(dropped.events),
-                Err(error) => warn!(session = %session, %error, "a vault's loot failed"),
-            }
+            let (tables, difficulty) = (&self.content.loot_tags, opened.difficulty as usize);
+            let drawn = tables.roll(tags, difficulty, seed, &self.content);
+            events.extend(self.drop_drawn(world, session, at, drawn, now, "a vault's"));
             events.push(souls);
         }
         events
@@ -3070,8 +3132,8 @@ impl Registry {
     /// `events.rs` gives the events and their order). A level up of a kill at the tick, an
     /// effect's, a bullet's or an explosion's, is restatted after them, as a strike's is
     /// (`Registry::restat_level_ups`); then the chests broken since the last drain drop their
-    /// loot, world by world (`Registry::drop_broken_chests`), with a run's waves' loot and vaults'
-    /// openings ([`crate::skulls`], [`crate::locks`]), and last the players' crafting
+    /// loot, world by world (`Registry::drop_broken_chests`), with the piñatas', a run's waves'
+    /// loot and vaults' openings ([`crate::skulls`], [`crate::locks`]), and last the players' crafting
     /// histories reset when due and their crafts make the items due ([`crate::crafting`]).
     pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         self.last_tick = Some(now);
@@ -3085,6 +3147,7 @@ impl Registry {
         let worlds: Vec<WorldId> = self.instances.keys().copied().collect();
         for world in worlds {
             events.extend(self.drop_broken_chests(world, now));
+            events.extend(self.drop_broken_pinatas(world, now));
             events.extend(self.drop_wave_loot(world, now));
             events.extend(self.open_vaults(world, now));
         }

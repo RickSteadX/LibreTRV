@@ -16,6 +16,7 @@ use trove_world::LootCube;
 
 use super::entities::{cell_fields, entity_update, transform};
 use super::events::net_event_message;
+use super::inventory::whole_item;
 use crate::world::net_event::Param;
 
 /// The kind byte of a loot cube, entity kind 46 (OBSERVED: `5c` on every cube spawn of S1 and of
@@ -38,6 +39,14 @@ const CUBE_F1: f32 = 1.1;
 /// Section 0 field 2 of an entity: 2, as on every stranger and every official cube (OBSERVED;
 /// meaning UNKNOWN, docs/research/protocol-map/player-build.md section 1).
 const ENTITY_S0_F2: i64 = 2;
+
+/// An entity's 0x00 as an item no install prefab holds carries it, section 0 alone: an empty path
+/// and field 2 (OBSERVED: every official ring, S1).
+pub(super) fn pathless_core() -> Vec<u8> {
+    encode_sections(&[Object {
+        fields: vec![field(0, Value::Bytes(b"")), field(2, int(ENTITY_S0_F2))],
+    }])
+}
 
 fn int(value: i64) -> Value<'static> {
     Value::Varint(zigzag(value))
@@ -69,8 +78,17 @@ pub fn loot_cube_spawn(
     cube: &LootCube,
     items: &trove_content::tables::ItemCatalog,
 ) -> Result<RawMessage, BuildError> {
-    let overrides = super::inventory::item_overrides(&cube.data, None, items.get(&cube.prefab))?;
+    let def = items.get(&cube.prefab);
+    let overrides = super::inventory::item_overrides(&cube.data, None, def)?;
     let item_pointer = prefab_payload(&cube.prefab, cube.item.0 as i64, &overrides);
+    // An item no install prefab holds rides whole, its path empty (OBSERVED, the ring boxes').
+    let whole = def.filter(|def| def.whole);
+    let whole = whole.map(|def| whole_item(cube.item.0 as i64, &cube.data, None, def));
+    let whole = whole.transpose()?;
+    let (path, item) = match &whole {
+        Some(whole) => (&b""[..], Pointer::Entity(embedded(whole))),
+        None => (cube.prefab.as_bytes(), Pointer::Other(&item_pointer)),
+    };
     let own = encode_sections(&[
         Object {
             fields: vec![field(0, Value::Bytes(b"")), field(2, int(ENTITY_S0_F2))],
@@ -81,8 +99,8 @@ pub fn loot_cube_spawn(
                 field(1, Value::Fixed32(CUBE_F1.to_bits())),
                 field(2, Value::Fixed64(cube.owner.0)),
                 field(4, int(i64::from(cube.count))),
-                field(5, Value::Bytes(cube.prefab.as_bytes())),
-                field(6, Value::Pointer(Pointer::Other(&item_pointer))),
+                field(5, Value::Bytes(path)),
+                field(6, Value::Pointer(item)),
                 field(7, int(i64::from(cube.collects_itself))),
                 field(8, Value::Fixed64(0.0f64.to_bits())),
                 field(9, Value::Bytes(b"")),
@@ -106,6 +124,18 @@ pub fn loot_cube_spawn(
         type_id: wire::WorldSpawnEntity::TYPE_ID,
         fields,
     })
+}
+
+/// `entity` as the binfab writer takes it.
+fn embedded(entity: &trove_entity::EmbeddedEntity) -> trove_content::binfab::Entity<&[u8]> {
+    let components = entity.components.iter();
+    trove_content::binfab::Entity {
+        kind: entity.kind,
+        id: entity.id,
+        components: components
+            .map(|(wire, body)| (*wire, body.as_slice()))
+            .collect(),
+    }
 }
 
 /// `WORLD_ENTITY_UPDATE {0: cube, 1: 0x00 delta}`: the cube flies to `collector` over `flight`

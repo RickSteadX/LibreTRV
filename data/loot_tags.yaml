@@ -1,8 +1,9 @@
 # What a loot item's tags hold (trove_world::loot_tags): by tag, its rolls, each drawn on its own. The official
 # tables were the server's (UNKNOWN). A roll's difficulty (0 Normal, 1 Hard, 2 Ultra) is the Shadow Tower vault item's,
 # its chance a percent (100 when left out), its gear one loot piece of a rarity between the two, its items each a count
-# between the two. Tags the file lacks give nothing: raredrop, chaoschestdrop(long), astralechoesdrop(long), later
-# eras' tables, and the Daughter's rareloot, her page naming no mount (WIKI).
+# between the two, its found what its finder is told when it hits. A dungeon chest's prefab's tags roll too. Tags the
+# file lacks give nothing: raredrop, chaoschestdroplong, astralechoesdrop(long), later eras' tables, and the
+# Daughter's rareloot, her page naming no mount (WIKI).
 #
 # WIKI ST: the vault holds gear of any rarity above Legendary and Shadow Shards (Shadow Caches for higher
 # difficulties); ours: the rarities and counts.
@@ -10,6 +11,13 @@ shadowchest:
   - {difficulty: 0, gear: [Relic, Relic], items: {item/crafting/shadowshard: [3, 5]}}
   - {difficulty: 1, gear: [Shadow1, Shadow2], items: {item/lootbox/shadow: [1, 1]}}
   - {difficulty: 2, gear: [Shadow3, Shadow5], items: {item/lootbox/shadow: [1, 1]}}
+# Owner Q2 (lootbox design): dungeon and lair chests, and the vaults' loot items, drop a Chaos Chest, its found
+# OBSERVED (c1, hub-world: a lair chest's death gave the tradeless chest and this ApplyEffects); ours: 10 %.
+chaoschestdrop:
+  - chance: 10
+    items: {item/lootbox/chaoschest_notrade: [1, 1]}
+    found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
+            text: $ChaosChestDrop}
 # WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
 shadowtitan_spikewalker_rareloot: [{chance: 5, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
 shadowtitan_spikewalker_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]

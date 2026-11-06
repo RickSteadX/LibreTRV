@@ -59,8 +59,9 @@ pub use attacks::{
 };
 pub use catalog::{
     AUGMENT_COMPONENT, Appearance, Booster, COLLECTABLE_COMPONENT, CollectionBonus, Equip, Gear,
-    Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef, MOUNT_DATA_COMPONENT, Modifier, MountAccessory,
-    StatRoll, WeightedStat, item_def,
+    Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef, LOCKBOX_COMPONENT, Lockbox,
+    MOUNT_DATA_COMPONENT, Modifier, MountAccessory, RandomUnlock, StatRoll, UnlockRule,
+    WeightedStat, item_def,
 };
 pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
@@ -100,8 +101,8 @@ pub use effects::{HitClamp, OwnerCheck};
 pub use effects::{PhaseRule, PhaseWay};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,
-    gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, profession, recipe_item_type,
-    repeat_increase_type, slot_type, upgrade_station, upgrade_type,
+    gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule, profession,
+    recipe_item_type, repeat_increase_type, slot_type, upgrade_station, upgrade_type,
 };
 pub use gems::{
     GEM_DUSTS_PATH, GEM_INSURANCE_PATH, GEM_SLOTS_PATH, GEM_TIERS_PATH, GemDusts, GemInsurance,

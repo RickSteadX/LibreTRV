@@ -122,7 +122,7 @@ pub use cornerstones::{
 };
 pub use crafting::{
     CRAFTING_COMPLETE, CRAFTING_COMPONENT, CraftingChange, crafting_body, crafting_complete,
-    crafting_update, recipe_learnt, recipe_unlock_fail, station_spawn,
+    crafting_update, random_collectable, recipe_learnt, recipe_unlock_fail, station_spawn,
 };
 pub use entities::BOAT_KIND;
 pub use entities::bullet_turned;
@@ -157,12 +157,15 @@ pub use events::{
     privilege_event, queue_combat_text, rotation_local, set_health_local, set_velocity,
     show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
-pub use events::{buy_back_failed, deconstruct_failed, leap_aim, leap_velocity, upgrade_finished};
+pub use events::{
+    COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, deconstruct_failed, leap_aim,
+    leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
+};
 pub use inventory::{
-    DECONSTRUCTED, LookDelta, SlotOverrides, chest_spawn, chest_update, container_body,
+    DECONSTRUCTED, KARMA, LookDelta, SlotOverrides, chest_spawn, chest_update, container_body,
     container_body_with, container_delta, container_delta_with, container_wire, deconstructed_body,
-    deconstructed_update, empty_slot, equipment_change, inventory_update, quick_slots_body,
-    service_inventory, slot_value, stored_item_update,
+    deconstructed_update, empty_slot, equipment_change, inventory_update, karma_body,
+    lockbox_update, quick_slots_body, service_inventory, slot_value, stored_item_update,
 };
 pub use loot::{
     LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,

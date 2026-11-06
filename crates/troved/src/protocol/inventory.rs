@@ -5,6 +5,7 @@
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
 //! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `trove_world::deconstruct::lock_default`), a rolled piece's rarity (0x62 field 9), troved's tag of an Uncommon or better piece (0xD4 field 1, `trove_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9) | FACT the pointer reader `FUN_140762660`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces, lc/design-lc-final.md section 5), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
+//! | an item no install prefab holds ([`ItemDef::whole`], a generated ring) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint, 0x62 its names, category, stacking, rarity (fields 9 and 17), item type and lock, 0x82 its slot type and stats, 0x100 its secondaries, 6 at 5, level and rolls, 0x1BA empty, every other field at the client's default | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults) |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
 //! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash, 1 for a Loot Collector's collect) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
 //! | a gem slot's change | a delta of field 0's map: each changed class's entry patched in place (op 2), its `{f0}` the 12 slots' sparse form with the changed slots alone (`Val::Elements`), the map's count 18 | OBSERVED that an upgrade patched one class's entry in place (gear-items.md section 5.3); FACT the sparse form, which keeps the other slots' entities (encoding.md section 3.1) |
@@ -15,13 +16,14 @@
 use std::collections::BTreeMap;
 
 use trove_content::tables::{ItemCatalog, ItemDef};
-use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val};
+use trove_entity::{Body, BuildError, Delta, EmbeddedEntity, Obj, UpdateBuilder, Val};
 use trove_world::EntityId;
 use trove_world::deconstruct::{DeconstructRecord, RecordChange};
 use trove_world::inventory::{
     CLASS_COUNT, Container, ContainerKind, GEM_SLOTS, GearData, GemData, InventoryChange,
     InventoryUpdate, Item, ItemData, QuickSlotChange, QuickSlotMode, QuickSlots, Slot, gem_slot,
 };
+use trove_world::lootbox::Karma;
 
 use super::entities::entity_update;
 use trove_codec::RawMessage;
@@ -83,6 +85,9 @@ fn item_pointer(
     items: &ItemCatalog,
 ) -> Result<Val, BuildError> {
     let id = i64::try_from(item.id.0).unwrap_or(i64::MAX);
+    if let Some(def) = items.get(&item.prefab).filter(|def| def.whole) {
+        return Ok(Val::Entity(whole_item(id, &item.data, item.locked, def)?));
+    }
     let mut overrides = item_overrides(&item.data, item.locked, items.get(&item.prefab))?;
     overrides.extend(extra.iter().cloned());
     Ok(Val::prefab_with(&item.prefab, id, overrides))
@@ -120,6 +125,67 @@ pub(crate) fn item_overrides(
     }
 }
 
+/// The item of `def` no install prefab holds, whole under `id` with `data` and its player's lock
+/// `locked`, else its default (module docs).
+///
+/// # Errors
+///
+/// [`BuildError`] when a value does not fit its component, a bug here.
+pub(crate) fn whole_item(
+    id: i64,
+    data: &ItemData,
+    locked: Option<bool>,
+    def: &ItemDef,
+) -> Result<EmbeddedEntity, BuildError> {
+    let gear = match data {
+        ItemData::Gear(gear) => Some(gear),
+        _ => None,
+    };
+    let look = gear.and_then(|gear| gear.look.as_ref());
+    let (name, description, blueprint) = look.map_or((&def.name_key[..], "", ""), |look| {
+        (&look.name_key, &look.description_key, &look.blueprint)
+    });
+    let rarity = data.rarity().unwrap_or(def.rarity);
+    let locked = locked.unwrap_or_else(|| trove_world::deconstruct::lock_default(Some(def), data));
+    let text = |text: &str| Val::Str(text.to_owned());
+    let mut model = Body::new(0x4a)?;
+    model.set(0, text(blueprint))?;
+    let mut identity = Body::new(0x62)?;
+    let fields = [
+        (1, text(name)),
+        (2, text(&def.category)),
+        (5, text(description)),
+        (8, Val::Bool(def.stackable)),
+        (9, Val::Int(rarity)),
+        (10, Val::Int(def.item_type)),
+        (17, Val::Int(rarity)),
+        (DECONSTRUCT_LOCK, Val::Int(i64::from(locked))),
+    ];
+    for (field, value) in fields {
+        identity.set(field, value)?;
+    }
+    let mut equip = Body::new(0x82)?;
+    let slot_type = def.equip.as_ref().map_or(-1, |equip| equip.slot_type);
+    equip.set(0, Val::Int(slot_type))?;
+    let mut rolls = Body::new(0x100)?;
+    rolls.set(6, Val::Int(5))?;
+    if let Some(gear) = gear {
+        equip.set(1, Val::List(gear.stats.iter().map(modifier).collect()))?;
+        rolls.set(3, Val::Int(gear.secondaries))?;
+        rolls
+            .set(7, Val::Int(gear.level))?
+            .set(8, rolls_list(gear))?;
+    }
+    let bodies = [model, identity, equip, rolls, Body::new(0x1ba)?];
+    let bodies = bodies.iter().map(|body| (body.wire(), body.encode()));
+    let components = std::iter::once((0x00, super::loot::pathless_core())).chain(bodies);
+    Ok(EmbeddedEntity {
+        kind: def.kind,
+        id,
+        components: components.collect(),
+    })
+}
+
 /// The item's Loot Collector lock, 0x62 field 22 (FACT: the getter `FUN_140768f60`; a value the
 /// client resolves itself it sends back as `SetDeconstructLocked`, `FUN_140769280`).
 const DECONSTRUCT_LOCK: u64 = 22;
@@ -140,6 +206,26 @@ fn stats_override(stats: &[trove_content::tables::Modifier]) -> Result<Delta, Bu
     Ok(equip)
 }
 
+/// A rolled piece's rolls, 0x100 field 8: each roll's stat, operation, boosts, 0-star and 5-star
+/// values, and field 4 on the leading ones (module docs).
+fn rolls_list(gear: &GearData) -> Val {
+    let leading = gear.leading();
+    let roll = |(at, roll): (usize, &trove_content::tables::StatRoll)| {
+        let info = Obj::new()
+            .with(0, Val::Int(roll.stat))
+            .with(3, Val::Int(roll.op))
+            .with(7, Val::Int(roll.boosts))
+            .with(8, Val::F32(roll.value))
+            .with(9, Val::F32(roll.top));
+        Val::Obj(if at < leading {
+            info.with(4, Val::Bool(true))
+        } else {
+            info
+        })
+    };
+    Val::List(gear.rolls.iter().enumerate().map(roll).collect())
+}
+
 /// A rolled piece's overrides over `identity` (module docs), with `tag` in 0xD4 field 1. Its
 /// look's tags are left as the prefab has them: `EquipmentAppearance` field 4 is an array of an
 /// element type the schema does not yet name.
@@ -157,28 +243,7 @@ fn gear_overrides(
     // OBSERVED 5 on 775 of 775 official pieces; what it means is UNKNOWN.
     rolls.set(6, Val::Int(5))?;
     rolls.set(7, Val::Int(gear.level))?;
-    let leading = gear.leading();
-    rolls.set(
-        8,
-        Val::List(
-            gear.rolls
-                .iter()
-                .enumerate()
-                .map(|(at, roll)| {
-                    let mut info = Obj::new()
-                        .with(0, Val::Int(roll.stat))
-                        .with(3, Val::Int(roll.op))
-                        .with(7, Val::Int(roll.boosts))
-                        .with(8, Val::F32(roll.value))
-                        .with(9, Val::F32(roll.top));
-                    if at < leading {
-                        info = info.with(4, Val::Bool(true));
-                    }
-                    Val::Obj(info)
-                })
-                .collect(),
-        ),
-    )?;
+    rolls.set(8, rolls_list(gear))?;
     for (field, text) in [(9, &gear.effects), (10, &gear.aura)] {
         if let Some(text) = text {
             rolls.set(field, Val::Str(text.clone()))?;
@@ -260,9 +325,9 @@ fn gem_overrides(gem: &GemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
         let entry = Obj::new()
             .with(0, Val::Str("success".into()))
             .with(1, Val::Int(karma));
-        let mut bar = Delta::new(0x2a4)?;
+        let mut bar = Delta::new(KARMA)?;
         bar.set(0, Val::List(vec![Val::Obj(entry); usize::from(karma > 0)]))?;
-        out.push((0x2a4, bar.encode()));
+        out.push((KARMA, bar.encode()));
     }
     Ok(out)
 }
@@ -551,6 +616,54 @@ pub fn deconstructed_body(
 
 /// The own entity's Loot Collector records (FACT, component 0x214).
 pub const DECONSTRUCTED: u64 = 0x214;
+
+/// The own entity's karma (FACT, component 0x2A4): f0 `[{0: key, 1: count}]`, a lockbox's key its
+/// path, whose count the LOOT BOX window draws (`FUN_1406ec090`; OBSERVED at every login).
+pub const KARMA: u64 = 0x2a4;
+
+/// The own entity's 0x2A4 of its lockbox `karma` ([`KARMA`]).
+///
+/// # Errors
+///
+/// [`BuildError`] when the body does not fit the client's class, a bug here.
+pub fn karma_body(karma: &Karma) -> Result<Body, BuildError> {
+    let mut body = Body::new(KARMA)?;
+    body.set(0, karma_entries(karma))?;
+    Ok(body)
+}
+
+/// `WORLD_ENTITY_UPDATE` of the player `entity` with the deltas of a lockbox open's `update` as
+/// [`inventory_update`] gives them, then, when the open changed it, its `karma`, 0x2A4 f0 whole
+/// (lootbox design section 2; the official one patched the entry, OBSERVED); `None` when nothing
+/// goes on the wire.
+///
+/// # Errors
+///
+/// [`BuildError`] when a delta does not fit the client's class, a bug here.
+pub fn lockbox_update(
+    entity: u64,
+    update: &InventoryUpdate,
+    karma: Option<&Karma>,
+    items: &ItemCatalog,
+) -> Result<Option<RawMessage>, BuildError> {
+    let mut run = UpdateBuilder::new();
+    let any = push_inventory(&mut run, update, items)?;
+    if let Some(karma) = karma {
+        let mut bar = Delta::new(KARMA)?;
+        bar.set(0, karma_entries(karma))?;
+        run.push_delta(&bar);
+    }
+    Ok((any || karma.is_some()).then(|| entity_update(entity, &[run.bytes()])))
+}
+
+/// 0x2A4 f0 of `karma`: an entry `{0: path, 1: count}` per box.
+fn karma_entries(karma: &Karma) -> Val {
+    let entry = |(path, count): (&String, &i64)| {
+        let entry = Obj::new().with(0, Val::Str(path.clone()));
+        Val::Obj(entry.with(1, Val::Int(*count)))
+    };
+    Val::List(karma.iter().map(entry).collect())
+}
 
 /// A `DeconstructRecord` (module docs), `whole` in the entity's body.
 fn record_value(

@@ -24,6 +24,7 @@
 //! parameter kinds ([`describe_kinds`]) and ignored.
 
 use trove_codec::generated::exe_103_457::net_events;
+use trove_content::tables::LOCKBOX_COMPONENT;
 
 pub use trove_codec::netevent::{
     Kind, MAX_LIST_DEPTH, MAX_PARAMS, MAX_PARAMS_IN_ALL, Param, ParamsError, describe_kinds,
@@ -424,6 +425,13 @@ pub const COOLDOWN_COMPONENT_ID: u32 = 137;
 /// event no component, so this is the value the official server sent (OBSERVED: every
 /// `ReceiveEffectRPC` on the ice mage's hub-world connection; abilities-icemage.md section 3.6).
 pub const EFFECTS_COMPONENT_ID: u32 = 129;
+/// A find told to the finder's own client, `(string particles, string sound, string text)`
+/// (OBSERVED: c1's and hub-world's Chaos Chest and Astral Echoes drops).
+pub const APPLY_EFFECTS: &str = "ApplyEffects";
+/// Field 4 of `ApplyEffects`: the effect application component 0x31E's index, 399, whose
+/// handler it is (FACT, `FUN_140145540`); the set has no such event, so this is the value the
+/// official server sent (OBSERVED).
+pub const APPLY_EFFECTS_COMPONENT_ID: u32 = 399;
 
 /// The client begins an interaction, `(i64 subject, i64 counter, string path)`, no field 4
 /// (OBSERVED, s7-net-events section 7).
@@ -553,6 +561,13 @@ pub const FORGE_EVENTS: [&str; 3] = [UPGRADE_ITEM, PREVIEW_UPGRADE_ITEM, CLEAR_S
 pub const ON_UPGRADE_FINISHED: &str = "OnUpgradeFinished";
 /// The gem component 0x2D2's index, 361, the set's component of [`ON_UPGRADE_FINISHED`].
 pub const GEM_COMPONENT_ID: u32 = component(ON_UPGRADE_FINISHED);
+/// A LOOT BOX window's open, `(int rule kind)` in `ReceiveItemRPCFromClient`'s wrapping on the
+/// box's 0x1E2, field 4 the box's container (FACT, `FUN_14025cdb0`; OBSERVED 44 of 44), answered
+/// with [`ON_UPGRADE_FINISHED`] on the same component (lootbox design section 2).
+pub const UPGRADE: &str = "Upgrade";
+/// The lockbox component's index, 241, half its id ([`LOCKBOX_COMPONENT`]), the component of
+/// [`UPGRADE`] (FACT; the set's `Upgrade` is another component's).
+pub const LOCKBOX_COMPONENT_ID: u32 = (LOCKBOX_COMPONENT / 2) as u32;
 
 /// The Loot Collector window's request, `(list<int> global slot, list<int> count, i64 station)`
 /// on the own 0x214 (FACT, `FUN_140326870`; OBSERVED 22 of 22 with field 4 266).
@@ -586,9 +601,16 @@ pub const CONSUME: &str = "Consume";
 /// The answer to [`CONSUME`], `(i64, uint)`: the client plays its effect and sound and, for a
 /// second value of 0, shows its collection prompt (FACT, `FUN_140237640`).
 pub const ON_CONSUMED: &str = "OnConsumed";
+/// What a stash drew, `(string, int)` on its collectable component, which the prompt of the
+/// [`ON_CONSUMED`] after it shows (FACT the handler, lootbox map-exe section 7; the order
+/// INFERRED).
+pub const SET_RANDOM_COLLECTABLE_NAME: &str = "SetRandomCollectableName";
 /// The collectable component 0x1BE's index, field 4 of [`CONSUME`] (FACT, `FUN_140249cd0`). The
 /// set's `Consume` is another component's.
 pub const COLLECTABLE_COMPONENT_ID: u32 = 223;
+/// The consumable component 0x31C's index, field 4 of a ring box's [`ON_CONSUMED`] (OBSERVED 5 of
+/// 5, S1).
+pub const CONSUMABLE_COMPONENT_ID: u32 = 398;
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
 pub const ACTION_EVENTS: [&str; 17] = [
@@ -705,13 +727,14 @@ mod tests {
             Some(QUICK_SLOT_COMPONENT_ID)
         );
         // The events the set gives no component, which keep the values S7 or a golden showed.
-        for name in [PING, COOLDOWN_COMPLETE, RECEIVE_EFFECT_RPC] {
+        for name in [PING, COOLDOWN_COMPLETE, RECEIVE_EFFECT_RPC, APPLY_EFFECTS] {
             assert_eq!(net_events::component(name), None, "{name}");
         }
         assert_eq!(
             (PING_COMPONENT, COOLDOWN_COMPONENT_ID, EFFECTS_COMPONENT_ID),
             (84, 137, 129)
         );
+        assert_eq!(APPLY_EFFECTS_COMPONENT_ID, 399);
         // crate::protocol names more, and those the set gives a component agree with it.
         for (name, constant) in [
             (SET_HEALTH_LOCAL, crate::protocol::HEALTH_COMPONENT_ID),

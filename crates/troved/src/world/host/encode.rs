@@ -403,6 +403,9 @@ impl WorldHost {
     /// | `BuyBackFailed` | `OnBuyBackFailed (int bought)` on the player's 0x214 ([`protocol::buy_back_failed`]), after the Buy Back's update, to the owner | world, reliable | FACT form (`FUN_1402494b0`); the exchange INFERRED (section 7) |
     /// | `DeconstructFailed` | `OnDeconstructFailed (int collected, bool unknown, bool full)` on the player's 0x214 ([`protocol::deconstruct_failed`]), after the collect's update, to the owner | world, reliable | FACT form (`FUN_140249380`); no refusal OBSERVED (lc/design-lc-final.md section 2.4) |
     /// | `UpgradeFinished` | `ReceiveItemRPC (gem, "OnUpgradeFinished", 361, (int result))` on the gem's container ([`protocol::upgrade_finished`]), before the upgrade's update, to the owner | world, reliable | OBSERVED (S1's gem upgrade, `(int 2)` with field 4 364); for the Gem Forge's types INFERRED (gear upgrade design section 3.4) |
+    /// | `LockboxRefused` | `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 0, "", 0, 0, 0, 0))` on the box's container ([`protocol::lockbox_refused`]), to the owner | world, reliable | FACT form (`FUN_1406ef820`); the refusal's 0 INFERRED (lootbox design section 2) |
+    /// | `LockboxOpened` | `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 2, prefab, count, tier, rarity, quality))` on the box's container ([`protocol::lockbox_opened`]), then the open's update, the own 0x2A4 f0 whole last when the karma changed ([`protocol::lockbox_update`]), in one frame, to the owner | world, reliable | OBSERVED (44 of 44); the tier's and quality's readings INFERRED, the karma whole ours (lootbox design section 2) |
+    /// | `BoxUsed` | in one frame, the cube's spawn as for `LootCollected` but with no toss, `ReceiveItemRPC (box, "OnConsumed", 398, ())` on the box's container ([`protocol::box_consumed`]), `OnQueuedText` of the ring ([`protocol::queued_text`]), the use's update and the cube's collection; then `CooldownComplete (box path, "", "$SFX_COOLDOWN")`, to the owner | world, reliable | OBSERVED (S1, 5 of 5 ring box uses; the cooldown came 35 to 46 ms later, ours at once) |
     /// | `UpgradePreviewed` | `WORLD_ENTITY_UPDATE` of the player with its 0x126 whole: f0 the item made as an item pointer, or null, f1 the item's id (0 with a null f0), f2 0 ([`protocol::stored_item_update`]), to the owner | world, reliable | FACT what the window reads (`FUN_140336a90`, `FUN_1406ebe70`); the answer INFERRED (gear upgrade design section 3.6) |
     /// | `CraftStarted` | `WORLD_ENTITY_UPDATE` of the player with its crafting component 0x7A's delta {f3 the recipe, f6 true, f7 the items after the first, f8 0} ([`protocol::crafting_update`]), to the owner | world, reliable | OBSERVED (8 of 8 crafts, 93 to 129 ms after `BeginCrafting`; crafting design section 3.4), without f5 and f15 (the `crafting` module's docs) |
     /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
@@ -422,6 +425,7 @@ impl WorldHost {
     /// | `LootPickedUp` | the cube's collection by its looter, as for `LootCollected` ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED (S1: 1.75 to 11.75 s after the spawn, once the player looted) |
     /// | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
     /// | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys, counts and build-bag flags ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
+    /// | `ItemFound` | `ApplyEffects (particles, sound, text)` on the own 0x31E ([`protocol::apply_effects`]), to the owner | world, reliable | OBSERVED (c1 and hub-world, a Chaos Chest's drop) |
     /// | `InteractionStarted`, `InteractionEnded` | `BeginInteraction (item)`, `EndInteraction ()` on the player ([`protocol::begin_interaction`], [`protocol::end_interaction`]), to the others | world, reliable | FACT mode 2 (docs/research/abilities-icemage.md section 3.2) |
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
@@ -1034,6 +1038,9 @@ impl WorldHost {
                     one(protocol::queued_text(member.entity.0, items), world)
                 })
             }
+            WorldEvent::ItemFound(found) => self.members.get(&to).map_or_else(Vec::new, |member| {
+                one(protocol::apply_effects(member.entity.0, found), world)
+            }),
             WorldEvent::InventoryChanged { player, update } => {
                 match protocol::inventory_update(player.0, update, &self.registry.content().items) {
                     Ok(Some(update)) => one(update, world),
@@ -1126,6 +1133,73 @@ impl WorldHost {
                 protocol::upgrade_finished(player.0, *container, item.0, *result),
                 world,
             ),
+            WorldEvent::LockboxRefused {
+                player,
+                container,
+                item,
+            } => one(
+                protocol::lockbox_refused(player.0, *container, item.0),
+                world,
+            ),
+            WorldEvent::LockboxOpened {
+                player,
+                container,
+                item,
+                reward,
+                update,
+                karma,
+            } => {
+                let opened = protocol::lockbox_opened(player.0, *container, item.0, reward);
+                let items = &self.registry.content().items;
+                match protocol::lockbox_update(player.0, update, karma.as_ref(), items) {
+                    Ok(update) => vec![(std::iter::once(opened).chain(update).collect(), world)],
+                    Err(error) => {
+                        // The deltas are checked by the protocol's tests; this is a bug.
+                        error!(%error, "a lockbox's open could not be built");
+                        one(opened, world)
+                    }
+                }
+            }
+            WorldEvent::BoxUsed {
+                player,
+                container,
+                item,
+                path,
+                cube,
+                update,
+            } => {
+                let items = &self.registry.content().items;
+                let built = protocol::loot_cube_spawn(cube, items).and_then(|spawn| {
+                    Ok((spawn, protocol::inventory_update(player.0, update, items)?))
+                });
+                let (spawn, update) = match built {
+                    Ok(built) => built,
+                    Err(error) => {
+                        // The cube and the deltas are checked by the protocol's tests; a bug.
+                        error!(%error, "a ring box's use could not be built");
+                        return Vec::new();
+                    }
+                };
+                // The ring's own name, its look's (OBSERVED, S1).
+                let look = match &cube.data {
+                    trove_world::ItemData::Gear(gear) => gear.look.as_ref(),
+                    _ => None,
+                };
+                let name = look.map_or(&cube.prefab, |look| &look.name_key);
+                // No toss: S1's frame held none.
+                let frame = [
+                    spawn,
+                    protocol::box_consumed(player.0, *container, item.0),
+                    protocol::queued_text(player.0, &[(name.clone(), cube.count, false)]),
+                ];
+                let collected =
+                    protocol::loot_cube_collected(cube.cube.0, cube.owner.0, cube.flight);
+                let frame = frame.into_iter().chain(update).chain([collected]).collect();
+                let path = bytes::Bytes::copy_from_slice(path.as_bytes());
+                let cooled =
+                    protocol::cooldown_complete(player.0, path, "", protocol::COOLDOWN_SOUND);
+                vec![(frame, world), (vec![cooled], world)]
+            }
             WorldEvent::UpgradePreviewed { player, preview } => {
                 let items = &self.registry.content().items;
                 match protocol::stored_item_update(player.0, preview.as_ref(), items) {
