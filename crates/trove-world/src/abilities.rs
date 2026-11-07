@@ -5,11 +5,12 @@
 //!
 //! troved hands over the client's events as [`AbilityInput`]s in arrival order
 //! ([`crate::Registry::ability_input`]). A begin the engine does not run (below) is an
-//! [`AbilityInput::Other`]: it interrupts the running ability and takes the counter, and is never
-//! queued nor refused, since troved serves it on today's path. Begins are keyed by their ability's
+//! [`AbilityInput::Other`]: it interrupts the running ability and takes the counter, its owner's
+//! triggers hear it at the slot type its bar binds it at, and it is never queued nor refused,
+//! since troved serves it on today's path. Begins are keyed by their ability's
 //! path ([`trove_content::tables::prefab_key`]). Each Shot draws the owner's next [`Prediction`]
 //! value as it arrives, before anything queues or drops it: the client draws one per shot (FACT),
-//! and a fan's FanShot one per transform of its data.
+//! a fan's FanShot one per transform of its data, and a charged shooter's once per counter.
 //!
 //! The queue is the authority's (FACT). A begin starts at once when the queue is empty and its
 //! check passes, is refused past `QUEUE_HELD_LIMIT` entries, and otherwise waits for its check
@@ -30,7 +31,19 @@
 //! state's next text key on its owner (`Handed::Shot`). A launcher
 //! runs a shooter's loop, since its authority fires each owed shot a `SetProjectileOrigin` meets
 //! as a 0xBA does (FACT `FUN_14065a7b0` → `FUN_140819d80`; f13 owes one each f6 while held,
-//! `FUN_14065af60`), and starts its f6 cooldown at each shot (FACT `FUN_140659d10`).
+//! `FUN_14065af60`), and starts its f6 cooldown at each shot (FACT `FUN_140659d10`). A charged
+//! shooter (0xBE) carries its f10 from its begin and fires once, at its counter's first Shot before
+//! its end, the tier its hold reached on troved's clock
+//! ([`trove_content::tables::Charged::tier_at`]), spending that tier's f3 and starting its f14;
+//! its end runs there, so the others are told it ended whether or not an End follows, as its
+//! client often ends it alone (the gunslinger design's D4, D5 and D26). Its Shot draws once per
+//! counter ([`AbilityInput::ChargedShot`]). A blast leap (0xC8) spends its f8, starts its f16 and
+//! puts its f13 on its user at its begin, its f12 until its end, and blasts once, ended or not:
+//! at the top of its player's first input or tick past its start + f6, or at once before any
+//! later begin, as its client begins nothing before its own blast (FACT; the gunslinger design's
+//! D11). The blast draws and spawns its f4 on the first solid top at most `LEAP_RAY` blocks below
+//! the player, nothing and no draw over no ground (FACT `FUN_14061f7b0`); death, a class switch,
+//! a world change, its item leaving the bar or troved's take-back of its counter drops it.
 //!
 //! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
@@ -42,8 +55,8 @@
 //! (`Instance::hand_off`), in the order the inputs and the queue made it. The stun and CanApply
 //! read the whole instance, so they are asked before the player is borrowed. A world change or a
 //! class switch drops the interaction and its cast modifiers, and a class switch ends the effects
-//! of its self-casts' items ([`Interaction::items`]). An item a gem's swap takes off the bar
-//! cancels its live ability, sending nothing, and its queued begins to the owner
+//! of its self-casts' and leaps' items ([`Interaction::items`]). An item a gem's swap takes off
+//! the bar cancels its live ability, sending nothing, and its queued begins to the owner
 //! ([`Registry::cancel_gone`]). A picked begin ([`AbilityInput::Picked`]) runs the item a picker
 //! plays, shown under the picker's id and waiting on the picker's cooldown too; a melee pick only
 //! holds the interaction and its slow ([`RunningKind::Swings`]), since troved swings it. A pick
@@ -66,7 +79,7 @@ use trove_content::tables::{
     AbilityUse, AbilityUses, Fan, Modifier, TextKey, Thrower, UseKind, prefab_key,
 };
 
-use crate::ability_entities::ShotHit;
+use crate::ability_entities::{EntitySpawn, ShotHit};
 use crate::cooldowns::SwitchItem;
 use crate::effects::{Heard, Outcome, SpawnRequest, Via};
 use crate::energy::{EnergyRule, Spend};
@@ -74,6 +87,7 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::instance::{Instance, Player};
 use crate::mobs::leap::{CHARGE_LABEL, NO_JUMP};
+use crate::motion::Terrain;
 use crate::registry::Registry;
 use crate::stats::{COOLDOWN_SPEED, Source, StatChange};
 
@@ -134,6 +148,10 @@ const DASH_REACH: f32 = 15.0;
 /// `FUN_14075a930`).
 const DASH_SHORT: f32 = 0.5;
 
+/// How far below its player a blast leap's ray looks for ground, in blocks (FACT
+/// `FUN_14061f7b0`).
+const LEAP_RAY: f32 = 50.0;
+
 /// Whether a cooldown the interaction starts ignores stat 18: the item's tag
 /// `nocooldownreduction` decides (FACT, `FUN_14065ca10`), which the use tables do not read, so
 /// none does (ours).
@@ -193,6 +211,18 @@ pub enum AbilityInput {
     /// The item RPC `SetProjectileOrigin` of a shooter: it draws the owner's next [`Prediction`]
     /// u64 as it arrives, whatever becomes of it (module docs).
     Shot {
+        /// The RPC's counter.
+        counter: i64,
+        /// Where the shot leaves.
+        origin: [f32; 3],
+        /// Its direction.
+        direction: [f32; 3],
+    },
+    /// The item RPC `SetProjectileOrigin` of a charged shooter (95): a Shot, but a repeat of the
+    /// last one's counter draws and fires nothing, as its client fires a use once (FACT
+    /// `FUN_1406422e0`; the gunslinger design's D27). A counter of 0, sent while the client's
+    /// combat input is off the item, always draws.
+    ChargedShot {
         /// The RPC's counter.
         counter: i64,
         /// Where the shot leaves.
@@ -270,6 +300,9 @@ pub enum AbilityInput {
         counter: i64,
         /// The item's prefab path, as the client names it (empty for a world interactive).
         path: String,
+        /// The slot type at which its player's bar binds it, which troved fills in; `None` off the
+        /// bar or at 0 or below (FACT `FUN_140654f20`; the gunslinger design's D24).
+        slot_type: Option<i64>,
     },
 }
 
@@ -367,6 +400,16 @@ pub enum RunningKind {
     Dash {
         /// Its latest target, clamped, from `SetPositionTarget`.
         target: Option<[f32; 3]>,
+    },
+    /// A 0xBE's charge.
+    Charge {
+        /// Whether it fired, which it does once.
+        fired: bool,
+    },
+    /// A 0xC8's leap (module docs).
+    BlastLeap {
+        /// Whether it blasted, which it does once, ended or not.
+        blasted: bool,
     },
 }
 
@@ -469,6 +512,8 @@ pub struct Interaction {
     /// The items of the self-casts the engine began on the owner since its class was set that an
     /// effect the owner holds comes from, whose effects a class switch ends (module docs).
     items: BTreeSet<u64>,
+    /// The counter of the last [`AbilityInput::ChargedShot`] that drew.
+    charged: Option<i64>,
 }
 
 impl Interaction {
@@ -588,7 +633,8 @@ pub(crate) struct Fire {
     /// The client's index advances per bullet fired (FACT `FUN_14078d6f0`, `FUN_14078e3e0`), a
     /// fan's per shot (FACT `FUN_140697cf0`);
     /// troved counts every Shot it receives, fired here or not, to keep step with the client's
-    /// predicted bullets (INFERRED); each Begin starts again at 0 (ours).
+    /// predicted bullets (INFERRED); each Begin starts again at 0 (ours). A charged shooter's is
+    /// the key of the tier it fires.
     pub(crate) shot: u32,
     /// What its bullet's hits do.
     pub(crate) hit: ShotHit,
@@ -643,15 +689,17 @@ pub(crate) enum Handed {
         /// Where it lands.
         to: [f32; 3],
     },
-    /// A begin of an item, which the owner's held 0x5C with s1.f6 follow, and of an engine's item
-    /// of a bar slot type, its triggers hear ([`crate::effects::Heard::Began`]) and its slot swaps
-    /// follow ([`crate::effects`]).
+    /// A blast leap's blast over ground: its explosion's spawn, carrying its draw (module docs).
+    Blast(Box<EntitySpawn>),
+    /// A begin of an item, which the owner's held 0x5C with s1.f6 follow, and of an item of a bar
+    /// slot type above 0, an engine's or an Other's, its triggers hear
+    /// ([`crate::effects::Heard::Began`]) and its slot swaps follow ([`crate::effects`]).
     Began {
         /// The player's entity.
         owner: EntityId,
         /// The item the client began, a picker rather than what it plays.
         item: String,
-        /// The engine's item's slot type, 0x82 f0.
+        /// The engine's item's slot type, 0x82 f0, or an Other's on the bar.
         slot_type: Option<i64>,
     },
 }
@@ -681,6 +729,9 @@ struct Asked {
     /// The arriving begins of thrown creatures, by path, each with whether the world bears it as a
     /// piñata ([`Instance::bears_pinata`]).
     pinatas: BTreeMap<String, bool>,
+    /// Where the owner's leap would spawn its explosion if it blasted now
+    /// ([`Instance::leap_ground`]).
+    ground: Option<[f32; 3]>,
 }
 
 /// What one input or one player's tick works with and makes.
@@ -754,14 +805,17 @@ impl<'a> Scene<'a> {
 }
 
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
-/// shooter, a 0x2FC fan, a 0x72 thrower, a 0x222 launcher, a 0x78 teleport, a 0x16E summon with
-/// f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and, with a finder, f20 true. Not
-/// a self-cast with f9 true, since when its effects apply is UNKNOWN (note section 4.3), nor one
-/// with a finder and f20 false, whose refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
+/// shooter, a 0x2FC fan, a 0xBE charged shooter, a 0x72 thrower, a 0x222 launcher, a 0x78
+/// teleport, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and,
+/// with a finder, f20 true. Not a self-cast with f9 true, since when its effects apply is UNKNOWN
+/// (note section 4.3), nor one with a finder and f20 false, whose refresh key is unread
+/// (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
         UseKind::Shooter(_)
         | UseKind::Fan(_)
+        | UseKind::Charged(_)
+        | UseKind::BlastLeap(_)
         | UseKind::Thrower(_)
         | UseKind::Launcher(_)
         | UseKind::Dash(_) => true,
@@ -817,8 +871,13 @@ fn can_apply(instance: &Instance, holder: EntityId, effect: &str, now: Instant) 
 }
 
 impl Player {
-    /// One input (module docs).
+    /// One input (module docs), a leap's due blast first, or any blast before a begin.
     fn ability_input(&mut self, scene: &mut Scene<'_>, input: AbilityInput) {
+        let begins = matches!(
+            input,
+            AbilityInput::Begin { .. } | AbilityInput::Picked { .. } | AbilityInput::Other { .. }
+        );
+        self.blast(scene, begins);
         match input {
             AbilityInput::Begin {
                 item,
@@ -868,6 +927,23 @@ impl Player {
                     arrived: scene.now,
                 };
                 self.rpc_arrived(scene, counter, shot);
+            }
+            AbilityInput::ChargedShot {
+                counter,
+                origin,
+                direction,
+            } => {
+                if counter > 0 && self.interaction().charged == Some(counter) {
+                    trace!(session = %scene.owner, "a charged shot's repeat; no draw");
+                    return;
+                }
+                self.interaction_mut().charged = Some(counter);
+                let shot = AbilityInput::Shot {
+                    counter,
+                    origin,
+                    direction,
+                };
+                self.ability_input(scene, shot);
             }
             AbilityInput::FanShot {
                 path,
@@ -926,7 +1002,11 @@ impl Player {
                 item,
                 path,
             } => self.rpc_arrived(scene, counter, ItemRpc::Retier { item, path }),
-            AbilityInput::Other { counter, path } => self.other(scene, counter, path),
+            AbilityInput::Other {
+                counter,
+                path,
+                slot_type,
+            } => self.other(scene, counter, path, slot_type),
         }
     }
 
@@ -982,8 +1062,9 @@ impl Player {
                 self.begin_arrived(scene, begin);
             }
             None => {
+                let slot_type = ability.and_then(|a| a.slot_type);
                 let item = begin.picker.map_or(begin.path, |picker| picker.path);
-                self.other(scene, begin.counter, item);
+                self.other(scene, begin.counter, item, slot_type);
             }
         }
     }
@@ -1030,9 +1111,9 @@ impl Player {
         }
     }
 
-    /// An Other of the item `item`: the queue cleared (ours), the live ability interrupted, and its
-    /// counter the current one (module docs).
-    fn other(&mut self, scene: &mut Scene<'_>, counter: i64, item: String) {
+    /// An Other of the item `item`, bound on the bar at `slot_type`: the queue cleared (ours), the
+    /// live ability interrupted, and its counter the current one (module docs).
+    fn other(&mut self, scene: &mut Scene<'_>, counter: i64, item: String, slot_type: Option<i64>) {
         self.clear_queue(scene);
         if self.cancel_live(scene).is_some() {
             trace!(session = %scene.owner, "another begin interrupted the live ability");
@@ -1040,7 +1121,7 @@ impl Player {
         let interaction = self.interaction_mut();
         interaction.running = None;
         interaction.current = counter;
-        let (owner, slot_type) = (self.entity, None);
+        let owner = self.entity;
         scene.handed.push(Handed::Began {
             owner,
             item,
@@ -1075,6 +1156,13 @@ impl Player {
             UseKind::Summon(summon) => self
                 .energy(now)
                 .may_begin(summon.cost, EnergyRule::AboveZero),
+            UseKind::Charged(charged) => self
+                .energy(now)
+                .may_begin(charged.cost(), EnergyRule::AboveZero),
+            #[allow(clippy::cast_precision_loss)]
+            UseKind::BlastLeap(leap) => self
+                .energy(now)
+                .may_begin(leap.cost as f32, EnergyRule::AboveZero),
             UseKind::SelfCast(cast) => {
                 #[allow(clippy::cast_possible_truncation)]
                 let cost = cast.cost_with(&ability.modifiers) as f32;
@@ -1221,6 +1309,29 @@ impl Player {
                 self.set_cast(scene, begin.item, melee.cast_modifiers.clone());
                 RunningKind::Swings
             }
+            // Its energy and cooldown wait for its shot (FACT `FUN_140642460`).
+            UseKind::Charged(charged) => {
+                self.set_cast(scene, begin.item, charged.cast_modifiers.clone());
+                RunningKind::Charge { fired: false }
+            }
+            // Its blast waits for f6 (FACT `FUN_14061fea0`; module docs).
+            UseKind::BlastLeap(leap) => {
+                #[allow(clippy::cast_precision_loss)]
+                self.spend(scene, leap.cost as f32, EnergyRule::AboveZero);
+                self.start_cooldown(scene, path, f64::from(leap.cooldown), ("", ""), 1);
+                self.set_cast(scene, begin.item, leap.cast_modifiers.clone());
+                if !leap.effects.is_empty() {
+                    scene.applies.push(SelfApply {
+                        owner: self.entity,
+                        item: begin.item,
+                        effects: leap.effects.clone(),
+                        caster_casts: true,
+                    });
+                    // A class switch ends them, as a self-cast's (module docs).
+                    self.interaction_mut().items.insert(begin.item);
+                }
+                RunningKind::BlastLeap { blasted: false }
+            }
             // Its slow until its end, and a cooldown of f24 (FACT `FUN_14075cd50`).
             UseKind::Dash(dash) => {
                 let slow = crate::mobs::sheet::slow(dash.slow, CHARGE_LABEL, CHARGE_FLAGS);
@@ -1302,9 +1413,9 @@ impl Player {
 
     /// What of the interaction names an item not in `kept` goes (module docs): the live ability
     /// through [`Player::cancel_live`], sending nothing, as the clients cancel theirs at the
-    /// item's removal (FACT `FUN_140766b40`), and each queued begin of such an item cancelled to
-    /// the owner, as [`Player::clear_queue`] does (ours), the queued RPCs and ends of their
-    /// counters going with them.
+    /// item's removal (FACT `FUN_140766b40`), an ended leap's pending blast, and each queued begin
+    /// of such an item cancelled to the owner, as [`Player::clear_queue`] does (ours), the queued
+    /// RPCs and ends of their counters going with them.
     fn cancel_gone(&mut self, scene: &mut Scene<'_>, kept: &[u64]) {
         let live = self.interaction().live().map(|running| running.item);
         let cancelled = live
@@ -1313,6 +1424,7 @@ impl Player {
         if cancelled.is_some() {
             trace!(session = %scene.owner, "the live ability's item left the bar; cancelled");
         }
+        self.drop_blast(|running| !kept.contains(&running.item));
         let mut gone = Vec::new();
         self.interaction_mut().queue.retain(|queued| match queued {
             Queued::Begin { item, counter, .. } if !kept.contains(item) => {
@@ -1329,19 +1441,31 @@ impl Player {
         }
     }
 
-    /// troved takes back the begin `counter` ([`AbilityInput::Cancel`]); nothing when it ended or
-    /// is gone.
+    /// troved takes back the begin `counter` ([`AbilityInput::Cancel`]); when it ended, only its
+    /// leap's pending blast goes, and nothing when it is gone.
     fn cancel_counter(&mut self, scene: &mut Scene<'_>, counter: i64) {
         let live = self.interaction().live().map(|running| running.counter);
         if live == Some(counter) {
             self.cancel_live(scene);
             scene.cancel(self.entity, counter, CancelTo::Viewers);
         }
+        self.drop_blast(|running| running.counter == counter);
         if self.interaction().begin_queued(counter) {
             scene.cancel(self.entity, counter, CancelTo::Owner);
         }
         let queue = &mut self.interaction_mut().queue;
         queue.retain(|queued| queued.counter() != counter);
+    }
+
+    /// Drops the pending blast of the running leap, ended or not, when `drops` says so (module
+    /// docs): it never blasts, and draws nothing.
+    fn drop_blast(&mut self, drops: impl FnOnce(&Running) -> bool) {
+        let running = self.interaction_mut().running.as_mut();
+        if let Some(running) = running.filter(|running| drops(running))
+            && let RunningKind::BlastLeap { blasted } = &mut running.kind
+        {
+            *blasted = true;
+        }
     }
 
     /// The end of the live ability of `counter` (module docs); nothing when none is.
@@ -1362,6 +1486,8 @@ impl Player {
             RunningKind::ShotLoop { .. }
             | RunningKind::SelfCast
             | RunningKind::Throw { .. }
+            | RunningKind::Charge { .. }
+            | RunningKind::BlastLeap { .. }
             | RunningKind::Swings => (None, None),
         };
         trace!(session = %scene.owner, "an ability ended");
@@ -1380,6 +1506,37 @@ impl Player {
         // Its cast modifiers go, and a throw's slow its throw left (ours: the exe's end throws,
         // `FUN_1407a9b20`).
         self.set_cast(scene, item, Vec::new());
+    }
+
+    /// The running leap's blast, once, past its start + f6 or before a later begin, `begins`
+    /// (module docs): with ground below, the owner's next draw and its explosion handed off.
+    fn blast(&mut self, scene: &mut Scene<'_>, begins: bool) {
+        let (abilities, now) = (scene.abilities, scene.now);
+        let alive = self.death.is_none();
+        let Some(running) = self.interaction_mut().running.as_mut().filter(|_| alive) else {
+            return;
+        };
+        let RunningKind::BlastLeap { blasted } = &mut running.kind else {
+            return;
+        };
+        let Some(UseKind::BlastLeap(leap)) = abilities.get(&running.path).map(|use_| &use_.kind)
+        else {
+            return;
+        };
+        let delay = Duration::try_from_secs_f32(leap.delay).unwrap_or_default();
+        if *blasted || (!begins && now <= running.start + delay) {
+            return;
+        }
+        *blasted = true;
+        let Some(at) = scene.asked.ground else {
+            trace!(session = %scene.owner, "a leap blasted over no ground");
+            return;
+        };
+        let spawn = EntitySpawn::new(&leap.explosion, at, self.entity);
+        let draw = Some(self.prediction().next_u64());
+        scene
+            .handed
+            .push(Handed::Blast(Box::new(EntitySpawn { draw, ..spawn })));
     }
 
     /// A teleport's move at its end to `target`, its last `SetPositionTarget`'s (FACT
@@ -1562,18 +1719,62 @@ impl Player {
                 };
                 scene.handed.push(Handed::Fire(fire));
             }
+            // Its one shot, at the tier its hold reached, then its end (module docs).
+            (
+                ItemRpc::Shot {
+                    origin,
+                    direction,
+                    draw,
+                    arrived,
+                },
+                RunningKind::Charge { fired },
+            ) if !running.ended && !*fired => {
+                *fired = true;
+                let (path, item) = (running.path.clone(), running.item);
+                let held = arrived.saturating_duration_since(running.start);
+                let abilities = scene.abilities;
+                let Some(UseKind::Charged(charged)) = abilities.get(&path).map(|use_| &use_.kind)
+                else {
+                    return;
+                };
+                let Some((key, tier)) = charged.tier_at(held.as_secs_f32()) else {
+                    return;
+                };
+                // Its f3 cut to a whole number, and it fires whatever the spend gave (FACT
+                // `FUN_140642460`).
+                self.spend(scene, tier.energy.trunc(), EnergyRule::AboveZero);
+                let strings = (
+                    charged.cooldown_vfx.as_str(),
+                    charged.cooldown_sound.as_str(),
+                );
+                self.start_cooldown(scene, &path, charged.cooldown, strings, 1);
+                let fire = Fire {
+                    owner: self.entity,
+                    item,
+                    path,
+                    draw,
+                    origin,
+                    direction,
+                    arrived,
+                    shot: u32::try_from(key).unwrap_or(u32::MAX),
+                    hit: ShotHit::Full,
+                };
+                scene.handed.push(Handed::Fire(fire));
+                self.end_now(scene, counter);
+            }
             _ => trace!(session = %scene.owner, "an item RPC of another kind; dropped"),
         }
     }
 
-    /// The interaction's part of the tick: the owner's death, the queue, then the cooldowns (module
-    /// docs). Whether the queue stopped after a self-cast whose effects go on its caster first
-    /// (module docs): the instance puts them on and runs the part again, which goes on with the
-    /// queue and ticks the cooldowns once it runs to its end.
+    /// The interaction's part of the tick: the owner's death, a leap's due blast, the queue, then
+    /// the cooldowns (module docs). Whether the queue stopped after a self-cast whose effects go on
+    /// its caster first, or a leap (module docs): the instance puts them on and runs the part
+    /// again, which goes on with the queue and ticks the cooldowns once it runs to its end.
     fn tick_interaction(&mut self, scene: &mut Scene<'_>) -> bool {
         if self.death.is_some() {
             self.end_by_death(scene);
         }
+        self.blast(scene, false);
         if self.run_queue(scene) {
             return true;
         }
@@ -1594,8 +1795,9 @@ impl Player {
         }
     }
 
-    /// The queue, from its head (FACT `FUN_1408cdfe0`, module docs): whether it stopped after a
-    /// self-cast's start whose effects go on its caster before the entries behind it.
+    /// The queue, from its head (FACT `FUN_1408cdfe0`, module docs), a pending blast set off before
+    /// each begin: whether it stopped after a self-cast's start whose effects go on its caster
+    /// before the entries behind it, or a leap's, whose ground is asked again.
     fn run_queue(&mut self, scene: &mut Scene<'_>) -> bool {
         while let Some(head) = self.interaction().queue.front().cloned() {
             match head {
@@ -1607,6 +1809,8 @@ impl Player {
                     picker,
                     deadline,
                 } => {
+                    // Its client blasted before it sent this begin (module docs).
+                    self.blast(scene, true);
                     if let Some(old) = self.cancel_live(scene) {
                         debug!(session = %scene.owner, "a retried begin cancelled the live ability");
                         scene.cancel(self.entity, old, CancelTo::Viewers);
@@ -1620,7 +1824,9 @@ impl Player {
                     };
                     if self.try_start(scene, &begin) {
                         self.interaction_mut().queue.pop_front();
-                        if !scene.applies.is_empty() {
+                        let running = self.interaction().running.as_ref().map(|r| &r.kind);
+                        let leaps = matches!(running, Some(RunningKind::BlastLeap { .. }));
+                        if leaps || !scene.applies.is_empty() {
                             return true;
                         }
                         continue;
@@ -1765,7 +1971,32 @@ impl Instance {
             cannot_apply: self.cannot_apply(holder, begins.iter().copied(), now),
             held: self.sim.effects.holds_stun(holder) || self.sim.tiers_hold(holder),
             pinatas: begins.iter().filter_map(bears).collect(),
+            ground: self.leap_ground(holder),
         }
+    }
+
+    /// Where the leap `holder` runs, not yet blasted, would spawn its explosion now (module docs):
+    /// on the first solid top below its feet, at most [`LEAP_RAY`] down, or at them with f17.
+    fn leap_ground(&self, holder: EntityId) -> Option<[f32; 3]> {
+        let (_, player) = self.sim.player_of(holder)?;
+        let running = player.interaction().running()?;
+        let RunningKind::BlastLeap { blasted: false } = running.kind else {
+            return None;
+        };
+        let kind = self.content().abilities.get(&running.path).map(|u| &u.kind);
+        let Some(UseKind::BlastLeap(leap)) = kind else {
+            return None;
+        };
+        let [x, y, z] = player.position.to_array();
+        if leap.skips_ray {
+            return Some([x, y, z]);
+        }
+        let (blocks, column) = (self.blocks(), (x.floor() as i32, z.floor() as i32));
+        let cells = (y - LEAP_RAY).floor() as i32..=y.floor() as i32;
+        let top = cells
+            .rev()
+            .find(|&cell| blocks.solid([column.0, cell, column.1]))?;
+        Some([x, (top + 1) as f32, z])
     }
 
     /// Puts the effects of the self-casts `applies` of `session`'s player on their casters at `now`
@@ -1871,8 +2102,9 @@ impl Instance {
     /// Hands off what one player's part recorded at `now`, in the order it recorded it (module
     /// docs): each shot it let through fires its bullet ([`Instance::fire`], which may fire none),
     /// each release summons ([`Instance::summon`]), each cast puts its effects on its finder's
-    /// targets ([`Instance::cast`]), and each begin's item goes to the owner's held 0x5C with s1.f6
-    /// and its slot type to the owner's triggers and slot swaps. What they tell, in order.
+    /// targets ([`Instance::cast`]), each blast spawns its explosion, and each begin's item goes to
+    /// the owner's held 0x5C with s1.f6 and its slot type to the owner's triggers and slot swaps.
+    /// What they tell, in order.
     fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for handed in handed {
@@ -1904,13 +2136,18 @@ impl Instance {
                     events.extend(self.dash(owner, &path, (from, to), now));
                 }
                 Handed::Cast { owner, path } => events.extend(self.cast(owner, &path, now)),
+                Handed::Blast(spawn) => {
+                    let (sim, blocks) = self.sim_and_blocks();
+                    events.extend(sim.spawn_at(&blocks, *spawn, now, 0));
+                }
                 Handed::Began {
                     owner,
                     item,
                     slot_type,
                 } => {
                     self.sim.despawn_at_begin(owner, &item);
-                    if let Some(slot_type) = slot_type {
+                    // None is heard at 0 or below (the gunslinger design's D24).
+                    if let Some(slot_type) = slot_type.filter(|&t| t > 0) {
                         self.sim.hear(owner, Heard::Began(slot_type));
                         self.sim.give_back_swaps(owner, slot_type);
                     }
@@ -1964,8 +2201,8 @@ impl Instance {
     /// player's death, queue and cooldowns, what its queue run recorded handed off after it
     /// ([`Instance::hand_off`]: a queued shot's bullet, a queued end's summons, a queued cast's
     /// effects), then its self-casts' effects (module docs). A player's queue stops after each
-    /// self-cast whose effects go on its caster, and goes on once they are on, its check asked
-    /// again (module docs).
+    /// self-cast whose effects go on its caster and each leap, and goes on once they are on, its
+    /// check and a leap's ground asked again (module docs).
     pub(crate) fn tick_abilities(&mut self, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let sessions: Vec<SessionId> = self.sessions().collect();
@@ -2313,8 +2550,9 @@ impl Registry {
 /// An ability's own cooldown as a class switch starts it: a 0xBA's or a 0x2FC's f19, a 0x16E's
 /// f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24
 /// (INFERRED for the 0x72 and the 0x222 from what their uses start, `FUN_1407a9b70`,
-/// `FUN_140659d10`); 0, so 4 s, for another use, whose own is not read (ours); none without a
-/// use, which the switch skips (FACT, `FUN_1406479d0`).
+/// `FUN_140659d10`); 0, so 4 s, for another use, whose own the switch does not read, a 0xBE's f14
+/// and a 0xC8's f16 among them (ours); none without a use, which the switch skips (FACT,
+/// `FUN_1406479d0`).
 fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
     match &ability.kind {
         UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. }) => Some(shooter.cooldown),
@@ -2324,7 +2562,11 @@ fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
         UseKind::Launcher(launcher) => Some(f64::from(launcher.cooldown)),
         UseKind::FuelPick(pick) => Some(pick.cooldown),
         UseKind::Dash(dash) => Some(dash.cooldown),
-        UseKind::ItemEffects(_) | UseKind::Melee(_) | UseKind::Other(_) => Some(0.0),
+        UseKind::ItemEffects(_)
+        | UseKind::Melee(_)
+        | UseKind::Charged(_)
+        | UseKind::BlastLeap(_)
+        | UseKind::Other(_) => Some(0.0),
         UseKind::None => None,
     }
 }

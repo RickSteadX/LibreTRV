@@ -380,6 +380,9 @@ pub const SET_ACTIVE_INTERACTABLE: &str = "SetActiveInteractable";
 pub const FUEL_PICK_COMPONENT: i64 = 232;
 /// The launcher 0x222's index, which its item RPCs carry (FACT, its slot table).
 pub const LAUNCHER_COMPONENT: i64 = 273;
+/// The charged shooter 0xBE's index, on which its `SetProjectileOrigin` comes (FACT, its slot 8
+/// returns 0x5F).
+pub const CHARGED_COMPONENT: i64 = 95;
 /// The fan 0x2FC's index, on which its `SetProjectileOrigin` comes (FACT `FUN_140697970`; OBSERVED
 /// 21 of 21).
 pub const FAN_COMPONENT: i64 = 382;

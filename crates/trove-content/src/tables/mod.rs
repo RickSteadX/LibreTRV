@@ -49,6 +49,7 @@ pub use abilities::{
     SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse,
     UseKind,
 };
+pub use abilities::{BLAST_LEAP_USE, BlastLeap, CHARGED_USE, ChargeTier, Charged};
 pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
 pub use abilities::{Dash, LEAP_MOVEMENT, LeapUse, TELEPORT_MOVEMENT};
@@ -75,6 +76,7 @@ pub use deconstruct::{
 };
 pub use effects::BodyPart;
 pub use effects::Returner;
+pub use effects::SLOW_FALL_COMPONENT;
 pub use effects::{
     ANIMATION_COMPONENT, APPLY_EFFECTS_COMPONENT, AREA_CAP_COMPONENT, AT_SPAWN_COMPONENT, Applies,
     ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, BRAIN_USE_COMPONENT, Behaviour,
@@ -103,6 +105,7 @@ pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONEN
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{HitClamp, OwnerCheck};
 pub use effects::{PhaseRule, PhaseWay};
+pub use effects::{REMOVE_COMPONENT, Remove};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,
     gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule, profession,

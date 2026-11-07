@@ -85,6 +85,7 @@ mod tests {
         let other = |counter| AbilityInput::Other {
             counter,
             path: String::new(),
+            slot_type: None,
         };
         let inputs = (0..INBOX_CAPACITY as i64).map(other);
         for input in inputs.clone() {

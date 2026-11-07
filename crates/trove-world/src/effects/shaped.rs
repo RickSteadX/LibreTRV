@@ -1,9 +1,10 @@
 //! The shaped hit (0x2FE; Shadow Titans step DN2): at its add, which only the server makes (FACT
 //! `FUN_140668e50`: its caster of role 0 or 1), each entity its finder picks about its caster takes
 //! its hit once (FACT `FUN_140668ac0`), pushed away from the caster (FACT: no direction), then its
-//! f16. A mob's lands as its swing does, in the direct form, rolling nothing (INFERRED:
-//! `FUN_140765e60` through its 0x6A); one of damage type −1 lands nothing but its f16, and one the
-//! landing refuses, or a classless caster's type 4, nothing at all (ours, as a blast's).
+//! f16, then its f20 once on its caster's chain's root (INFERRED, as a bullet's). A mob's lands as its
+//! swing does, in the direct form, rolling nothing (INFERRED: `FUN_140765e60` through its 0x6A);
+//! one of damage type −1 lands nothing but its f16 and f20, and one the landing refuses, or a
+//! classless caster's type 4, nothing at all (ours, as a blast's).
 //! The engine runs only those whose block part wears nothing (f31 0). Held for a tick (base f4 0).
 
 use std::time::Instant;
@@ -45,8 +46,9 @@ impl Sim {
             form: HitForm::Direct,
             tags: &[],
         };
-        let mut kills = 0u32;
+        let (mut kills, mut second) = (0u32, None);
         for target in finder::find(self, caster, &shaped.finder, now) {
+            let owner = self.second_holder(&shaped.hit, target, caster);
             if dealt.damage_type != NEVER_APPLIED {
                 let Some(landing) = self.land(target, &blow, now, Rolls::Never) else {
                     continue;
@@ -64,6 +66,17 @@ impl Sim {
                 };
                 self.apply_step(ask, &shaped.hit.on_hit, Via::Hit, now, depth, out);
             }
+            second = second.or(owner);
+        }
+        if let Some(owner) = second {
+            let ask = Ask {
+                holder: owner,
+                caster: owner,
+                source: None,
+                refresh: Refresh::Caster,
+                parent: None,
+            };
+            self.apply_step(ask, &shaped.hit.second_effect, Via::Hit, now, depth, out);
         }
         if let Some(session) = dealer.session {
             out.events.extend(self.kill_experience(session, kills));

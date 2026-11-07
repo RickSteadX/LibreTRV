@@ -40,13 +40,15 @@
 //! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
 //! × stat 27 for f1 seconds, its mask 0x40F and its pierce from f17 and f18, facing the shooter's
 //! yaw or, with 0xAE f14, its flight (FACT `FUN_14078e3e0`), from the client's origin unless that
-//! is far from the owner (`ORIGIN_REACH`). A throw's (0x72) is f0 from the class's throw bone as
-//! its client throws it (`Sim::throw_origin`) at f1 along the aim lifted by `THROW_LIFT`, under
-//! f2's gravity, with its projectile's own life and pierce and f24's mask or its own (FACT
-//! `FUN_1407a9b70`, `FUN_1407aa350`). A launcher's (0x222) is f1 from the client's origin
-//! unless that is far from the stand-in (`LAUNCH_REACH`), at f3 along the aim lifted by f11, under
-//! f4's gravity, for f16 when above 0, its mask 0x40F (FACT `FUN_140659d10`, `FUN_14065a440`; no
-//! stat 27). `FIRE_SPACING` caps a player at three bullets per 0.1 s of arrivals. A
+//! is far from the owner (`ORIGIN_REACH`). A charged shooter's (0xBE) is its tier's bullet at the
+//! tier's f2 × stat 27 for that bullet's own life, its mask 0x40F with f13 else 1 and its pierce
+//! from f11 and f12, as a shot's (FACT `FUN_140642460`). A throw's (0x72) is f0 from the class's
+//! throw bone as its client throws it (`Sim::throw_origin`) at f1 along the aim lifted by
+//! `THROW_LIFT`, under f2's gravity, with its projectile's own life and pierce and f24's mask or
+//! its own (FACT `FUN_1407a9b70`, `FUN_1407aa350`). A launcher's (0x222) is f1 from the client's
+//! origin unless that is far from the stand-in (`LAUNCH_REACH`), at f3 along the aim lifted by f11,
+//! under f4's gravity, for f16 when above 0, its mask 0x40F (FACT `FUN_140659d10`, `FUN_14065a440`;
+//! no stat 27). `FIRE_SPACING` caps a player at three bullets per 0.1 s of arrivals. A
 //! `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8), a mob's its swing
 //! (`Sim::mob_shot`); a trap's ([`crate::traps`]) hits as a trap, rolling nothing, in the effect
 //! form of no source, a blast of it in the direct form in its own name, and its stop on a block is
@@ -91,13 +93,15 @@
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
 //! dealt by the caster or the stats the entity inherited ([`InheritedStats`]). Its f16 goes on the
 //! target with a projectile's id + 1 as source (OBSERVED), even for type −1, which lands nothing
-//! (`NEVER_APPLIED`). A kill gives the caster's player a strike's experience. Not run: a player's knockback, hit invincibility, the f14
-//! bullets' pitch, lag compensation; explosions and the finder still reach an upright column
-//! (`MeleeReach`), their contact tests unread. What a mob's chain casts, but its bullet, hits in
-//! the mob's form, a blast pushing from where it stands (FACT `FUN_1407d9ac0`) and a beam along
-//! its forward (FACT `FUN_140610a90`), wears blocks as the mob's use does, is told its last
-//! velocity where it stops, as a mob's bullet (OBSERVED, the thrown bombs), and once the mob is
-//! gone deals nothing (FACT for a 0x244; INFERRED for the rest; WP4 and WP5).
+//! (`NEVER_APPLIED`), and its f20 on the chain's root with that source, once however many it
+//! lands on (ours; `Sim::second_holder`). A kill gives the caster's player a strike's experience. Not run: a
+//! player's knockback, hit invincibility, the f14 bullets' pitch, lag compensation; explosions
+//! and the finder still reach an upright column (`MeleeReach`), their contact tests unread. What a
+//! mob's chain casts, but its bullet, hits in the mob's form, a blast pushing from where it stands
+//! (FACT `FUN_1407d9ac0`) and a beam along its forward (FACT `FUN_140610a90`), wears blocks as the
+//! mob's use does, is told its last velocity where it stops, as a mob's bullet (OBSERVED, the
+//! thrown bombs), and once the mob is gone deals nothing (FACT for a 0x244; INFERRED for the rest;
+//! WP4 and WP5).
 //!
 //! The entities' part of the tick comes after the mobs'. Each entity, in id order, is gone when it
 //! stopped, ran out its time, or would never go and its caster has; else it flies or explodes. A
@@ -422,9 +426,10 @@ pub enum ShotHit {
     /// All its prefab says: the damage, its f16 and that effect's spawns, its impact.
     #[default]
     Full,
-    /// Its damage and its block wear alone, no f16 or fuel (`contact::landed`, `Sim::fire`), no
-    /// impact (`Sim::fly`) and no birth effects (`Sim::spawn_at`): every class's basic shot until
-    /// its class step (the owner, docs/abilities-plan.md step 8).
+    /// Its damage and its block wear alone, no f16, f20 or fuel (`contact::landed`, `Sim::fire`),
+    /// no impact (`Sim::fly`) and no birth effects (`Sim::spawn_at`): every class's basic shot
+    /// until its class step (the owner, docs/abilities-plan.md step 8), and a mob's bullet on
+    /// today's path (`Sim::mob_shot`).
     DamageOnly,
 }
 
@@ -1021,6 +1026,25 @@ impl Sim {
                     pierce: Some(shooter.pierce()),
                 }
             }
+            // The tier the shot names, with its bullet's own life (module docs).
+            Some(UseKind::Charged(charged)) => {
+                let tier = charged.tiers.get(&u64::from(*shot));
+                Launch {
+                    bullet: tier.map(|tier| tier.bullet.as_str()),
+                    speed: tier.map_or(0.0, |tier| tier.speed)
+                        * player.stats.value(PROJECTILE_SPEED),
+                    way: unit(direction),
+                    origin: origin_within(ORIGIN_REACH + ORIGIN_ALLOWANCE),
+                    gravity: None,
+                    life: None,
+                    mask: Some(if charged.meets_bodies {
+                        SHOT_MASK
+                    } else {
+                        TERRAIN_MASK
+                    }),
+                    pierce: Some(charged.pierce()),
+                }
+            }
             Some(UseKind::Launcher(launcher)) => Launch {
                 bullet: Some(launcher.bullet.as_str()),
                 speed: launcher.speed,
@@ -1487,7 +1511,8 @@ impl Sim {
 
     /// The hits of the entity `entity` of `caster`, born `depth` spawns deep (0 at the tick), on
     /// `targets` with `hit` at `now` over `blocks` (module docs), its effect's source `source`:
-    /// each target's hit, its effect and that effect's spawns, then the kills' experience.
+    /// each target's hit, its effect and that effect's spawns, then its f20 once and the kills'
+    /// experience.
     pub(crate) fn hit_targets(
         &mut self,
         blocks: &Blocks,
@@ -1562,9 +1587,9 @@ impl Sim {
             form,
             tags: &[],
         };
-        let mut events = Vec::new();
-        let mut kills = 0u32;
+        let (mut events, mut kills, mut second) = (Vec::new(), 0u32, None);
         for target in targets {
+            let owner = self.second_holder(hit, target.entity, caster);
             // A hit of damage type −1 is never applied; its f16 still goes on (module docs).
             if dealt.damage_type != NEVER_APPLIED {
                 let rolls = if swing || cast || trap {
@@ -1584,6 +1609,13 @@ impl Sim {
                 events.extend(applied.events);
                 events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
             }
+            second = second.or(owner);
+        }
+        // Its f20 once, on the chain's root, however many it landed on (module docs).
+        if let Some(owner) = second {
+            let applied = self.apply((owner, owner, source), &hit.second_effect, Via::Hit, now);
+            events.extend(applied.events);
+            events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
         }
         if let Some(session) = dealer.session {
             events.extend(self.kill_experience(session, kills));
@@ -2046,6 +2078,7 @@ impl Sim {
                 start: now,
                 aim: spawn.aim,
                 returner: self.ents.projectile.get(&id).and_then(ReturnerSpawn::of),
+                flies,
             },
             None => WorldEvent::AbilityEntitySpawned(AbilityEntityView {
                 entity: id,

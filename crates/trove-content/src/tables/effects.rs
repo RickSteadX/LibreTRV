@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -95,9 +95,16 @@ pub const FUEL_CHANGE_COMPONENT: u64 = 0x20C;
 /// The renew, which restarts its holder's held effects of its list (index 228; FACT
 /// `FUN_140734f40`, [`Renew`]).
 pub const RENEW_COMPONENT: u64 = 0x1C8;
+/// The removal, which ends some of its holder's held effects and is not held itself (index 379;
+/// FACT `FUN_14069b650`, census exe section 21; [`Remove`]).
+pub const REMOVE_COMPONENT: u64 = 0x2F6;
 /// The fuel tiers, effects its holder's pool of one fuel type puts on by tier (index 231; FACT
 /// `FUN_1406df160`, `FUN_1406dea80`; [`FuelTiers`]).
 pub const FUEL_TIERS_COMPONENT: u64 = 0x1CE;
+/// The slow fall: while it is held, its holder's own client lets it fall no faster than |s1.f0|
+/// blocks a second (index 252; FACT `FUN_140740b20`, `FUN_140775ce0`; the gunslinger design's
+/// section 2.1).
+pub const SLOW_FALL_COMPONENT: u64 = 0x1F8;
 /// What a worn picker holds (index 274; FACT `FUN_1406cc050`, target/agents/notes/boom/map-exe.md
 /// section 1): an effect with no effect base, one section, so not one of [`EFFECT_COMPONENTS`].
 pub const EQUIPMENT_ABILITY_COMPONENT: u64 = 0x224;
@@ -1552,6 +1559,10 @@ impl Effect {
                 effects: paths(section(1), 0),
                 by_source: boolean(section(1), 1, false),
             }),
+            REMOVE_COMPONENT => EffectDetail::Remove(Remove {
+                paths: paths(section(1), 0),
+                tags: strings(section(1), 1),
+            }),
             FUEL_TIERS_COMPONENT => EffectDetail::FuelTiers(FuelTiers {
                 kind: whole(section(1), 0)
                     .and_then(|kind| u32::try_from(kind).ok())
@@ -1679,6 +1690,7 @@ impl Effect {
             | EffectDetail::SlotSwap(_)
             | EffectDetail::Fuel { .. }
             | EffectDetail::Renew(_)
+            | EffectDetail::Remove(_)
             | EffectDetail::EquipmentAbility(_)
             | EffectDetail::Convert(_)
             | EffectDetail::DamageModifier(_)
@@ -1819,6 +1831,8 @@ pub enum EffectDetail {
     FuelTiers(FuelTiers),
     /// 0x1C8: what it restarts, which it puts on nothing new.
     Renew(Renew),
+    /// 0x2F6: what it ends on its holder.
+    Remove(Remove),
     /// 0x224: which variant a picker plays by the weapon.
     EquipmentAbility(EquipmentAbility),
     /// 0x1F4 in its `TransformerPrefab` mode.
@@ -1925,6 +1939,17 @@ pub struct Renew {
     pub by_source: bool,
 }
 
+/// The 0x2F6 (s1; FACT `FUN_14069b650`, census exe section 21): at its start, on the authority
+/// alone, its holder's first held effect of each of `paths` and every one it holds carrying one of
+/// `tags` end; then it removes itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Remove {
+    /// Field 0: the effects it ends the first of ([`prefab_key`]).
+    pub paths: Vec<String>,
+    /// Field 1: the tags whose holders it ends.
+    pub tags: Vec<String>,
+}
+
 /// The 0x12E (s1; FACT, target/agents/notes/step11/map-exe.md section 4): it rebinds nothing, but
 /// while held the 0x144 picker bound at its holder's slot type `picker` plays `plays`, the old value
 /// kept in its f10 (`FUN_1407a1300`). The install's 13 write f8 19 (AbilitySwap2) or 23
@@ -1938,7 +1963,7 @@ pub struct SlotSwap {
     /// Field 2: a begin of the item it plays gives the picker back and ends it (`FUN_1407a1490`).
     pub ends_at_begin: bool,
     /// Field 16 (default true): its expiry ends it mid-use; without, it waits until that item is
-    /// not in use (`FUN_1407a15a0`).
+    /// not in use (`FUN_1407a15a0`), which troved runs only beside f2.
     pub ends_mid_use: bool,
 }
 
@@ -2310,9 +2335,9 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f1, f2, f10, f14 and f15, and f14's removals f20 and f21.
-const UNRUN_EVENTS: [u64; 19] = [
-    0, 3, 8, 9, 11, 12, 13, 17, 18, 20, 21, 26, 28, 32, 35, 36, 37, 38, 39,
+/// f1, f2, f10, f14, f15 and f28, and f14's removals f20 and f21.
+const UNRUN_EVENTS: [u64; 18] = [
+    0, 3, 8, 9, 11, 12, 13, 17, 18, 20, 21, 26, 32, 35, 36, 37, 38, 39,
 ];
 
 /// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
@@ -2332,8 +2357,15 @@ pub struct Trigger {
     pub fell_unheard_effects: bool,
     /// Field 10: a lethal hit leaves its holder at 1, by the death save (FACT `FUN_1408c2750`).
     pub on_saved: bool,
-    /// Field 16: the tag such a hit must carry; empty for any.
+    /// Field 28: a hit it deals leaves its victim's health, as an int64, above 0 and at or below
+    /// f7 × its most, as an int64 (FACT `FUN_140655720`; the health after the hit, FACT
+    /// `FUN_1408bfb90`: the gunslinger's xchecks X3). No install trigger holds f1 and f28 both.
+    pub on_low_victim: bool,
+    /// Field 16: the tag a hit of f1 or f28 must carry; empty for any.
     pub dealt_tag: String,
+    /// Field 30: the tags none of which such a hit may carry, read where f16 is (FACT
+    /// `FUN_140654fe0`, `FUN_1406551e0`).
+    pub blocked_tags: Vec<String>,
     /// Field 15: a heal takes its holder's health from below f7 × its most to at least that.
     pub on_healed: bool,
     /// Field 7 (default 0): that share.
@@ -2348,7 +2380,7 @@ pub struct Trigger {
     /// the victim of a hit, the healer of a heal.
     pub on_holder: bool,
     /// Its fields set away from their defaults that the engine does not run: every other event,
-    /// f14's removals f20 and f21, the every-Nth f23 and the tag gates f22 and f30.
+    /// f14's removals f20 and f21, the every-Nth f23 and the tag gate f22.
     pub unread: Vec<u64>,
 }
 
@@ -2364,7 +2396,6 @@ impl Trigger {
             (34, float(s2, 34).unwrap_or(-1.0) >= 0.0),
             (23, whole(s2, 23).unwrap_or(1) != 1),
             (22, !text(s2, 22).is_empty()),
-            (30, !strings(s2, 30).is_empty()),
         ];
         unread.extend(
             set.into_iter()
@@ -2377,7 +2408,9 @@ impl Trigger {
             on_fell: boolean(s2, 3, false),
             fell_unheard_effects: boolean(s2, 25, false),
             on_saved: boolean(s2, 10, false),
+            on_low_victim: boolean(s2, 28, false),
             dealt_tag: text(s2, 16),
+            blocked_tags: strings(s2, 30),
             on_healed: boolean(s2, 15, false),
             health_share: double(s2, 7).unwrap_or(0.0),
             on_begin: whole(s2, 14).unwrap_or(-1),
@@ -3757,6 +3790,8 @@ pub(super) mod tests {
                     int(13, 1),
                     string(16, "zqshot"),
                     int(23, 2),
+                    int(28, 1),
+                    strings_of(30, &["zqblocked"]),
                 ],
             ]),
         )]);
@@ -3766,6 +3801,7 @@ pub(super) mod tests {
         let flags = (on_hit.on_dealt, on_hit.on_holder, on_hit.applies.by_holder);
         assert_eq!(flags, (true, false, false));
         assert_eq!((on_hit.dealt_tag.as_str(), on_hit.chance), ("zqshot", 0.25));
+        assert!(on_hit.on_low_victim && on_hit.blocked_tags == ["zqblocked"]);
         // Left out: no heal, no begin, no cooldown; its crit event and every-Nth are not run.
         let rest = (on_hit.on_healed, on_hit.on_begin, on_hit.cooldown);
         assert_eq!(rest, (false, -1, 0.0));

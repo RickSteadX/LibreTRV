@@ -19,7 +19,7 @@ use trove_content::tables::{
     ITEM_EFFECTS_USE, InlineEffect, Intercept, InterceptEntry, ItemEffects, KeyTimes, LAUNCHER_USE,
     Launcher, MELEE_COMPONENT, Melee, MeleeShape, MeleeVolume, Modifier, PULL_COMPONENT,
     PaletteEntry, Periodic, PickupDrop, PlayAnimation, Prefab, Prefabs, Projectile, Pulse,
-    RandomEffect, Requirements, Returner, RigidBody, Ring, SELF_CAST_USE, SUMMON_USE,
+    RandomEffect, Remove, Requirements, Returner, RigidBody, Ring, SELF_CAST_USE, SUMMON_USE,
     SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter, ShotEvent, ShotTimes, SlotHide,
     SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap, SwingPath, SwingSample, THROWER_USE,
     TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
@@ -1266,6 +1266,27 @@ fn an_explosions_effect_lands_on_each_mob_it_hits_in_map_f0_with_no_source() {
         assert_eq!((held[0].map, held[0].source), (EffectMap::F0, None));
     }
     assert!(rig.view().effects().on(mobs[3]).next().is_none());
+}
+
+/// Gunslinger review fix: an explosion that hits 3 mobs puts its f20 on its caster once, not once
+/// for each (ours, beside the design's D1).
+#[test]
+fn an_explosions_f20_goes_on_its_caster_once_however_many_it_hits() {
+    let mut boom = blast(BLAST, 3.2, 100);
+    if let Some(explosion) = boom.explosion.as_mut() {
+        explosion.hit.second_effect = prefab_key(CHILL);
+    }
+    let mut rig = Rig::new(vec![], vec![boom, bare(CHILL, 2.0)]);
+    let alice = rig.join(1);
+    let mobs = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.0), 4);
+    rig.spawn(EntitySpawn::new(BLAST, [1.5, GROUND, 0.5], alice), 0);
+    let hit = rig.tick(40);
+    assert_eq!(mobs_hit(&hit), mobs[..3]);
+    let on_alice = to(&hit, 1).into_iter().filter(|event| {
+        matches!(event, WorldEvent::EffectAdded { holder, .. }
+            | WorldEvent::EffectRefreshed { holder, .. } if *holder == alice)
+    });
+    assert_eq!(on_alice.count(), 1);
 }
 
 #[test]
@@ -3146,7 +3167,9 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
+        on_low_victim: false,
         dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
         on_healed: false,
         health_share: 0.0,
         on_begin: -1,
@@ -4174,7 +4197,9 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
+        on_low_victim: false,
         dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
         on_healed: true,
         health_share: 1.0,
         on_begin: -1,
@@ -4591,7 +4616,9 @@ fn bloom_rig() -> Rig {
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
+        on_low_victim: false,
         dealt_tag: BASIC_TAG.into(),
+        blocked_tags: Vec::new(),
         on_healed: false,
         health_share: 0.0,
         on_begin: -1,
@@ -10917,4 +10944,301 @@ fn a_swords_renew_restarts_a_held_root_alone_and_a_swept_sphere_meets_a_mob_besi
     };
     assert_eq!(hit(1_560, 2_520), [a, b]);
     assert!(hit(2_520, 4_240).contains(&c));
+}
+
+/// Gunslinger step GS1: a bullet that deals nothing and whose hit holds an f20 alone, a hidden
+/// one-shot 0x5C of a 3.25 s slow fall (0x1F8) and a 3.25 s Stability +100 (0x110 stat 6). A
+/// stop on a block gives nothing; each hit on a mob puts both on the shooter in map f1, told to
+/// every player, the mob holding neither, and a later hit refreshes them in place; they go 3.25 s
+/// after the last hit.
+#[test]
+fn a_hits_f20_goes_on_its_shooter_refreshed_by_each_hit_and_none_from_a_block() {
+    const SPAWNER: &str = "abilities/test/slowfall_spawner";
+    const FALL: &str = "abilities/test/slowfall";
+    const STEADY: &str = "abilities/test/stability";
+    let mut bullet = bullet(0.25, "");
+    if let Some(projectile) = bullet.projectile.as_mut() {
+        projectile.hit = DamageParameters {
+            second_effect: prefab_key(SPAWNER),
+            ..hit(0, "")
+        };
+    }
+    let list = ApplyEffects {
+        effects: vec![prefab_key(FALL), prefab_key(STEADY)],
+        ..ApplyEffects::default()
+    };
+    let stability = StatEffect {
+        modifiers: vec![Modifier {
+            stat: 6,
+            op: 1,
+            amount: 100.0,
+            label: String::new(),
+            flags: Modifier::DEFAULT_FLAGS,
+            depth_factor: 0.0,
+            depth_mode: 0,
+            added: 0.0,
+        }],
+        holder_is_source: false,
+    };
+    let prefabs = vec![
+        bullet,
+        effect(SPAWNER, 0x5C, 0.0, &[], EffectDetail::Apply(list)),
+        effect(FALL, 0x1F8, 3.25, &[], EffectDetail::Other),
+        effect(STEADY, 0x110, 3.25, &[], EffectDetail::Stats(stability)),
+    ];
+    let mut rig = Rig::new(vec![shooter(30.0, 1.0)], prefabs);
+    let (alice, _bob) = (rig.join(1), rig.join(2));
+    let mob = rig.mob(1);
+    rig.wall(&[[-2, 33, 0]]);
+    let from = [0.5, 33.2, 0.5];
+    // The effect events on Alice told to `session`: (prefab, id, refreshed).
+    let on_alice = |events: &[Outgoing], session| -> Vec<(String, EntityId, bool)> {
+        to(events, session)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::EffectAdded {
+                    holder,
+                    effect,
+                    map: EffectMap::F1,
+                    prefab,
+                    caster,
+                    ..
+                } if *holder == alice && *caster == alice => Some((prefab.clone(), *effect, false)),
+                WorldEvent::EffectRefreshed { holder, effect, .. } if *holder == alice => {
+                    Some((String::new(), *effect, true))
+                }
+                WorldEvent::EffectAdded { holder, .. } if *holder == alice => {
+                    panic!("{event:?}")
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // What Alice's hits, which deal nothing, struck.
+    let struck = |events: &[Outgoing]| -> Vec<EntityId> {
+        to(events, 1)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::NothingDealt { target, .. } => Some(*target),
+                _ => None,
+            })
+            .collect()
+    };
+    // A bullet that stops on the block gives nothing.
+    fired(&rig.fire(alice, from, [-1.0, 0.0, 0.0], 1, 0));
+    let blocked = ticks(&mut rig, 40, 80);
+    assert!(gone(&blocked).len() == 1 && on_alice(&blocked, 1).is_empty());
+    // The first hit on the mob: both on Alice, told to both players, none on the mob.
+    fired(&rig.fire(alice, from, [1.0, 0.0, 0.0], 2, 80));
+    let first = ticks(&mut rig, 120, 160);
+    assert_eq!(struck(&first), [mob]);
+    let added = on_alice(&first, 1);
+    assert_eq!(on_alice(&first, 2), added);
+    let names: Vec<&str> = added.iter().map(|(name, ..)| name.as_str()).collect();
+    assert_eq!(names, [prefab_key(FALL), prefab_key(STEADY)]);
+    let ids: Vec<EntityId> = added.iter().map(|(_, id, _)| *id).collect();
+    // Whether either player is told of an effect added to the mob.
+    let on_mob = |events: &[Outgoing]| {
+        [1, 2].into_iter().any(|session| {
+            to(events, session).into_iter().any(
+                |event| matches!(event, WorldEvent::EffectAdded { holder, .. } if *holder == mob),
+            )
+        })
+    };
+    assert!(!on_mob(&first));
+    // The second, 120 ms later and while the mob still sleeps, refreshes both in place.
+    fired(&rig.fire(alice, from, [1.0, 0.0, 0.0], 3, 200));
+    let second = ticks(&mut rig, 240, 240);
+    assert!(struck(&second) == [mob] && !on_mob(&second));
+    let refreshed: Vec<(EntityId, bool)> = (on_alice(&second, 2).into_iter())
+        .map(|(_, id, refreshed)| (id, refreshed))
+        .collect();
+    assert_eq!(refreshed, [(ids[0], true), (ids[1], true)]);
+    // Both go 3.25 s after the second hit, not the first.
+    rig.registry
+        .despawn_mobs(SessionId(1), rig.at(280))
+        .unwrap();
+    let removed = |events: &[Outgoing]| -> Vec<EntityId> {
+        to(events, 2)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::EffectRemoved { holder, effect, .. } if *holder == alice => {
+                    Some(*effect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(removed(&ticks(&mut rig, 320, 3_440)).is_empty());
+    assert_eq!(removed(&ticks(&mut rig, 3_480, 3_520)), ids);
+}
+
+/// Gunslinger step GS4: Alice wears three triggers and a bare effect tagged `glide`. One puts a
+/// buff on her at a hit she deals unless it is tagged `blocked` (f30); one puts a 0.1 s 0x138 of a
+/// hit of 1 on a victim a `snipe` hit leaves above 0 and at or below 35 % of its most, both
+/// truncated (f28), its own `snipe` hit only refreshing it; one, at a begin of slot type 20, removes
+/// the buff by path and the glide by tag (0x2F6), told to all and telling nothing of itself. The
+/// dodge is an Other at 20, as troved fills it in, and a block from the bag one at none.
+#[test]
+fn lucky_shots_triggers_skip_a_blocked_hit_execute_a_low_victim_once_and_a_dodge_removes_by_path_and_tag()
+ {
+    const PROC: &str = "abilities/test/proc";
+    const EXECUTE: &str = "abilities/test/execute";
+    const ON_DODGE: &str = "abilities/test/on_dodge";
+    const LUCKY: &str = "abilities/test/lucky";
+    const GLIDE: &str = "abilities/test/glide";
+    const SNIPE: &str = "abilities/test/snipe";
+    const REMOVE: &str = "abilities/test/remove";
+    const PLAIN: &str = "abilities/test/plain";
+    const PLAIN_SHOOTER: &str = "abilities/test/plain_shooter";
+    let mut bullet = bullet(0.25, "");
+    bullet.tags = vec!["blocked".to_owned(), "snipe".to_owned()];
+    if let Some(projectile) = bullet.projectile.as_mut() {
+        projectile.hit = hit(300, "");
+    }
+    let sphere = Some(MeleeShape::Sphere { radius: 0.25 });
+    let plain = projectile(PLAIN, 0x40F, sphere, hit(50, ""), 0.0);
+    let mut plain_shooter = shooter(30.0, 1.0);
+    plain_shooter.path = prefab_key(PLAIN_SHOOTER);
+    if let UseKind::Shooter(shooter) = &mut plain_shooter.kind {
+        shooter.bullets = vec![prefab_key(PLAIN)];
+    }
+    let (_, proc) = worn_trigger(PROC, LUCKY, |heard| {
+        (heard.on_dealt, heard.cooldown) = (true, 5.0);
+        heard.blocked_tags = vec!["blocked".to_owned()];
+    });
+    let (_, execute) = worn_trigger(EXECUTE, SNIPE, |heard| {
+        (heard.on_low_victim, heard.health_share, heard.on_holder) = (true, 0.35, false);
+        heard.dealt_tag = "snipe".to_owned();
+    });
+    let (_, on_dodge) = worn_trigger(ON_DODGE, REMOVE, |heard| heard.on_begin = 20);
+    let mut none = hit(0, "");
+    none.hit.damage_type = NEVER_APPLIED;
+    let snipe = EffectDetail::Damage(Box::new(DamageOverTime {
+        start: hit(1, ""),
+        end: none.clone(),
+        tick: none,
+        interval: 1.0,
+        modifiers: Vec::new(),
+        growth: 0.0,
+    }));
+    let mut snipe = effect(SNIPE, 0x138, 0.1, &[], snipe);
+    snipe.tags = vec!["snipe".to_owned()];
+    let mut glide = bare(GLIDE, -1.0);
+    glide.tags = vec!["glide".to_owned()];
+    let remove = EffectDetail::Remove(Remove {
+        paths: vec![prefab_key(LUCKY)],
+        tags: vec!["glide".to_owned()],
+    });
+    let charm = AbilityUse {
+        path: prefab_key(CHARM),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: [PROC, EXECUTE, ON_DODGE, GLIDE].map(prefab_key).to_vec(),
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let prefabs = vec![
+        bullet,
+        plain,
+        proc,
+        execute,
+        on_dodge,
+        snipe,
+        glide,
+        bare(LUCKY, 10.0),
+        effect(REMOVE, 0x2F6, -1.0, &[], remove),
+    ];
+    let mut rig = Rig::new(vec![shooter(30.0, 1.0), plain_shooter, charm], prefabs);
+    let (alice, _bob) = (rig.join(1), rig.join(2));
+    let mob = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1000.7), 1)[0];
+    let worn = rig.registry.wear(
+        SessionId(1),
+        vec![(1, prefab_key(CHARM))],
+        Vec::new(),
+        rig.at(0),
+    );
+    // What Bob is told of effects on `holder`: (prefab, id) of each add, and each removal's id.
+    let told = |events: &[Outgoing], holder: EntityId| {
+        let (mut added, mut removed) = (Vec::new(), Vec::new());
+        for event in to(events, 2) {
+            match event {
+                WorldEvent::EffectAdded {
+                    holder: on,
+                    prefab,
+                    effect,
+                    ..
+                } if *on == holder => added.push((prefab.clone(), *effect)),
+                WorldEvent::EffectRemoved {
+                    holder: on, effect, ..
+                } if *on == holder => removed.push(*effect),
+                _ => {}
+            }
+        }
+        (added, removed)
+    };
+    let mut worn = told(&worn, alice).0.into_iter();
+    let (_, glide) = worn
+        .find(|(name, _)| *name == prefab_key(GLIDE))
+        .expect("told");
+    // The mob's health after each hit Alice lands, as she is told, to a tenth.
+    let health = |events: &[Outgoing]| -> Vec<f64> {
+        let hits = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::MobHit {
+                mob: on,
+                health_after,
+                ..
+            } if *on == mob => Some((health_after * 10.0).round() / 10.0),
+            _ => None,
+        });
+        hits.collect()
+    };
+    let mut shoot = |path: &str, draw: u64, ms: u64| {
+        let aim = ([0.5, 33.2, 0.5], [1.0, 0.0, 0.0]);
+        let mut events = rig.outside(ms, |instance, now| {
+            instance.fire(shot(alice, path, draw, aim, now), now)
+        });
+        events.extend(ticks(&mut rig, ms + 40, ms + 160));
+        events
+    };
+    // A blocked hit to 700.7 gives no buff, nor an execute; a plain one to 650.7 gives the buff.
+    let blocked = shoot(SHOOTER, 1, 0);
+    assert_eq!(
+        (health(&blocked), told(&blocked, alice)),
+        (vec![700.7], (vec![], vec![]))
+    );
+    let plain = shoot(PLAIN_SHOOTER, 2, 160);
+    let (buff, _) = told(&plain, alice);
+    let [(ref name, lucky)] = buff[..] else {
+        panic!("{buff:?}")
+    };
+    assert!(health(&plain) == [650.7] && *name == prefab_key(LUCKY));
+    // A snipe hit to 350.7, truncated to the 350 of 1000.7 × 0.35, executes once; one to 49.7 too.
+    for (draw, ms, left) in [(3, 320, 350.7), (4, 480, 49.7)] {
+        let sniped = shoot(SHOOTER, draw, ms);
+        assert_eq!(health(&sniped), [left, left - 1.0], "{ms}");
+        assert_eq!(told(&sniped, mob).0.len(), 1, "{ms}");
+    }
+    // A block from the bag removes nothing; the dodge removes the buff and the glide, a second
+    // nothing.
+    let mut other = |counter, path: &str, slot_type, ms| {
+        let path = path.to_owned();
+        let input = AbilityInput::Other {
+            counter,
+            path,
+            slot_type,
+        };
+        rig.input(1, ms, input);
+        told(&ticks(&mut rig, ms + 40, ms + 80), alice)
+    };
+    assert_eq!(
+        other(5, "placeable/block/test/stone", None, 640),
+        (vec![], vec![])
+    );
+    assert_eq!(
+        other(6, "ability_dodge", Some(20), 760),
+        (vec![], vec![lucky, glide])
+    );
+    assert_eq!(other(7, "ability_dodge", Some(20), 880), (vec![], vec![]));
 }

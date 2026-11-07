@@ -43,7 +43,12 @@
 //! source). What that leads to comes with the landing ([`Landed`]): its events, the damage over
 //! time's hits, landed after it, and the spawns for `Instance::run_spawns`. A landing on a mob or
 //! a player, a killing one too, fills its dealer's fuel by the hit's, after its events
-//! ([`crate::fuel`]).
+//! ([`crate::fuel`]). Its f20 goes on the hit's owner after its f16, cast by that owner as a hit's
+//! (FACT `FUN_140765e60`; at an effect's hit INFERRED), when it lands on a live mob, player or
+//! minion, a kill too ([`Sim::second_holder`]); a hit on a prop (a chest, a totem) gives none
+//! (the gunslinger design's D1: creatures only), nor a block (INFERRED from the exe's team check).
+//! A bullet's, a blast's or a shaped hit's that lands on several gives it once (ours, beside D1:
+//! the exe casts it for each, the official server touched it once a hit frame, OBSERVED).
 //!
 //! A heal ([`Sim::heal`]) raises anything with vitals that lives by its `HealingParameters`, up to
 //! its most (FACT `FUN_140765970`, role 0 only); its callers put its effects on first. The target's
@@ -53,7 +58,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::debug;
-use trove_content::tables::{DamageInfo, HealingParameters};
+use trove_content::tables::{DamageInfo, DamageParameters, HealingParameters};
 
 use super::{Death, Health, Sim};
 use crate::ability_entities::{DEATH_LINGER, root_of};
@@ -483,6 +488,26 @@ impl Sim {
         })
     }
 
+    /// Who takes the f20 of `hit` by `caster` on `target` (module docs), asked before it lands:
+    /// the root of the caster's chain while it lives, when `target` is a live mob, player or
+    /// minion; `None` for a chest or a totem, a dead target, or a hit with no f20.
+    pub(crate) fn second_holder(
+        &self,
+        hit: &DamageParameters,
+        target: EntityId,
+        caster: EntityId,
+    ) -> Option<EntityId> {
+        if hit.second_effect.is_empty() {
+            return None;
+        }
+        let ents = &self.ents;
+        let creature = ents.brain.contains_key(&target)
+            || ents.session.contains_key(&target)
+            || ents.minion.contains_key(&target);
+        let owner = root_of(ents, caster);
+        (creature && !ents.dead(target) && self.live(owner)).then_some(owner)
+    }
+
     /// [`WorldEvent::NothingDealt`] of `dealer` on `target`, to its player alone; nothing for a
     /// mob's.
     fn nothing_dealt(dealer: &Dealer, target: EntityId) -> Vec<Outgoing> {
@@ -602,10 +627,13 @@ impl Sim {
                 None if minion => self.minion_hurt(&struck, amount, &mut landing),
                 None => self.mob_hurt(&struck, amount, &mut landing),
             };
+            let health = self.ents.vitals.get(&target).map_or(0.0, Vitals::now);
             let dealt = Heard::Dealt {
                 victim: target,
                 by: dealer.by,
                 tags: hit.tags,
+                health,
+                max,
             };
             self.hear(dealer.entity, dealt);
             if ended {
@@ -1170,6 +1198,7 @@ impl Sim {
         } else {
             Rolls::Own
         };
+        let owner = self.second_holder(&params, hit.holder, hit.caster);
         let Some(landing) = self.land(hit.holder, &blow, now, rolls) else {
             return landed;
         };
@@ -1182,6 +1211,12 @@ impl Sim {
         if !params.on_hit.is_empty() {
             let who = (hit.holder, hit.caster, None);
             let applied = self.apply_queued(who, &params.on_hit, Via::Hit, now);
+            landed.events.extend(applied.events);
+            landed.spawns.extend(applied.spawns);
+        }
+        if let Some(owner) = owner {
+            let applied =
+                self.apply_queued((owner, owner, None), &params.second_effect, Via::Hit, now);
             landed.events.extend(applied.events);
             landed.spawns.extend(applied.spawns);
         }

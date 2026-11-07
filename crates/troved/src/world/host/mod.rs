@@ -759,6 +759,9 @@ struct PickedUse {
     /// Whether the game connection swings it ([`WorldHost::picked_swings`]), so the host tells
     /// the others of it, and the use lasts until its end.
     melee: bool,
+    /// Whether it plays a charged shooter (0xBE), which a slot swap's start or end releases
+    /// ([`WorldHost::follow_slot_swaps`]).
+    charged: bool,
 }
 
 /// Which equip request a player sent ([`WorldHost::equip_request`]).
@@ -2049,8 +2052,10 @@ impl WorldHost {
     /// f10 item's use), and so does that of what a swap that went played (FACT `FUN_1407a0e10`:
     /// the picker back, then that interaction ended), both by troved's cancel (the ninja design's
     /// K6), which tells nothing of a use a begin already interrupted, such as the cast that
-    /// applied the swap. A swap with f2 cancels nothing at its end: a begin of what it plays gave
-    /// the picker back, and the exe ends it only after that item's cancel.
+    /// applied the swap. A charged shooter's use runs on instead: the client's local end of it
+    /// sends its shot, which fires it as a release (FACT `FUN_140764390`; the gunslinger design's
+    /// D8). A swap with f2 cancels nothing at its end: a begin of what it plays gave the picker
+    /// back, and the exe ends it only after that item's cancel.
     fn follow_slot_swaps(&mut self, store: &mut Store, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
             return;
@@ -2083,7 +2088,8 @@ impl WorldHost {
         };
         member.slot_swaps = held;
         // As `WorldHost::cancel_picked` does, inside the pass under way.
-        if let Some(use_) = member.picked.take_if(|use_| cancels.contains(&use_.slot)) {
+        let ends = |use_: &mut PickedUse| !use_.charged && cancels.contains(&use_.slot);
+        if let Some(use_) = member.picked.take_if(ends) {
             if use_.melee {
                 member.inbox.stop_swings(use_.counter);
             }
@@ -2548,6 +2554,21 @@ impl WorldHost {
         )
     }
 
+    /// The slot type at which `session`'s player's usable bar binds `path`
+    /// ([`crate::world::content::PlayerBuilder::usable_slot_type`]): an Other's
+    /// ([`AbilityInput::Other`]), `None` off the bar or at 0 or below (FACT `FUN_140654f20`; the
+    /// gunslinger design's D24).
+    pub(crate) fn bar_slot_type(&self, session: SessionId, path: &str) -> Option<i64> {
+        let world = self.registry.world_of(session)?;
+        let view = self.registry.instance(world)?.player(session)?;
+        let class = self.classes.wire(view.class)?;
+        let (swaps, tiers) = (self.swap_ins(session), self.engine_class(session));
+        let level = self.level(session);
+        let players = self.entry.players();
+        let slot = players.usable_slot_type(class, level, &swaps, tiers, path)?;
+        (slot > 0).then_some(slot)
+    }
+
     /// Whether `session`'s player's active class is one the engine runs
     /// ([`WorldHost::engine_classes`]).
     fn engine_class(&self, session: SessionId) -> bool {
@@ -2706,8 +2727,9 @@ impl WorldHost {
     /// item's id and path ([`AbilityInput::Picked`]), a melee one's swings run by the game
     /// connection ([`WorldHost::picked_swings`]). `None`, which
     /// cancels it, when the picker is not on the bar, it plays an item the engine cannot run, or a
-    /// shooter with no weapon (FACT `FUN_14078d4f0`, for a picked one alone: the client refuses
-    /// first; a bomb or a swing runs on the last pick, INFERRED), a bare picker's in 0x84 slot 0.
+    /// shooter or a charged shooter with no weapon (FACT `FUN_14078d4f0`, `FUN_1406420b0`, for a
+    /// picked one alone: the client refuses first; a bomb or a swing runs on the last pick,
+    /// INFERRED), a bare picker's in 0x84 slot 0.
     fn picked_begin(
         &mut self,
         session: SessionId,
@@ -2728,7 +2750,10 @@ impl WorldHost {
         let melee = matches!(ability.kind, UseKind::Melee(_));
         if !content.abilities.engine_ready(&picked)
             || !(melee || engine_begins(ability))
-            || (matches!(ability.kind, UseKind::Shooter(_) | UseKind::Fan(_)) && !armed)
+            || (matches!(
+                ability.kind,
+                UseKind::Shooter(_) | UseKind::Fan(_) | UseKind::Charged(_)
+            ) && !armed)
         {
             return None;
         }
@@ -2739,6 +2764,7 @@ impl WorldHost {
             slot,
             weapon_slot: picker.and_then(|picker| Some(picker.rule.as_ref()?.weapon_slot)),
             melee,
+            charged: matches!(ability.kind, UseKind::Charged(_)),
         });
         Some(AbilityInput::Picked {
             item: id,
@@ -3323,6 +3349,12 @@ impl WorldHost {
             }
             if let AbilityInput::FanShot { item, path, .. } = &mut input {
                 *path = self.bar_path(session, *item).unwrap_or_default();
+            }
+            if let AbilityInput::Other {
+                path, slot_type, ..
+            } = &mut input
+            {
+                *slot_type = self.bar_slot_type(session, path);
             }
             // A failed take fires nothing, nor does a picked use's throw of another item; counter
             // 0 keeps the draw the client made.

@@ -267,7 +267,8 @@ impl Sim {
             return (Vec::new(), None);
         }
         let in_force = in_force(walk.projectile, flight);
-        let events = if in_force.hit.deals_damage() || !in_force.on_hit.is_empty() {
+        let effects = !in_force.on_hit.is_empty() || !in_force.second_effect.is_empty();
+        let events = if in_force.hit.deals_damage() || effects {
             self.hit_at_contact(walk, flight, contact, &target)
         } else {
             flight.touched.bodies.insert(target.entity);
@@ -501,13 +502,14 @@ fn landed(projectile: &Projectile, flight: &Flight) -> DamageParameters {
             hit,
             ..in_force.clone()
         },
+        // A class's basic shot before its step, and every mob's bullet (`Sim::mob_shot`).
         ShotHit::DamageOnly => DamageParameters {
             hit: DamageInfo {
                 fuel_type: 0,
                 ..hit
             },
             on_hit: String::new(),
-            ..in_force.clone()
+            second_effect: String::new(),
         },
     }
 }

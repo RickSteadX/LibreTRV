@@ -639,9 +639,10 @@ pub struct DamageParameters {
     /// empty for none.
     pub on_hit: String,
     /// Field 20: a second effect prefab ([`super::prefab_key`]), empty for none. FACT, the
-    /// install: set in six hits of the 103-455 and 103-459 installs' class abilities (the crime
-    /// fighter's `fast_attack_cooldown`, the revenant's `generic_leech_effect_splitter`, ...),
-    /// none of the ice mage's; who gets it is UNKNOWN (INFERRED from the names: the attacker).
+    /// install: 26 prefabs on 103-457 (the gunslinger's bullets, the crime fighter's
+    /// `fast_attack_*`, the revenant's and tomb raiser's splitters, a flask, world bosses' hits,
+    /// ...), none of the ice mage's. The hit's owner gets it, the root of its attacker's 0x0C
+    /// chain, at each landing that puts f16 on a target (FACT `FUN_140765e60`).
     pub second_effect: String,
 }
 

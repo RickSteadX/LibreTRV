@@ -62,7 +62,9 @@ use tracing::{debug, info};
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_content::tables::{FAN_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key};
+use trove_content::tables::{
+    CHARGED_USE, FAN_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key,
+};
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
 use trove_world::{EntityId, MobState, ObjectCatalog, SessionId};
@@ -1109,6 +1111,13 @@ enum UseRpc {
         origin: [f32; 3],
         direction: [f32; 3],
     },
+    /// A charged shooter's (0xBE): `SetProjectileOrigin (vec3f origin, vec3f direction)` (FACT
+    /// `FUN_1406432c0`), once the key has been held `hold` (gunslinger step GS7).
+    Charged {
+        origin: [f32; 3],
+        direction: [f32; 3],
+        hold: Duration,
+    },
 }
 
 /// What a picker plays, as the bar's 0x144 tells a client ([`WorldHost::picked_item`]).
@@ -1270,16 +1279,22 @@ fn use_events(
         let (name, component, params) = match rpc {
             UseRpc::Shot { origin, direction } | UseRpc::Fan { origin, direction } => (
                 net_event::SET_PROJECTILE_ORIGIN,
-                if matches!(rpc, UseRpc::Fan { .. }) {
-                    FAN_USE
-                } else {
-                    SHOOTER_USE
+                match rpc {
+                    UseRpc::Fan { .. } => FAN_USE,
+                    _ => SHOOTER_USE,
                 } / 2,
                 vec![
                     Param::Vec3f(origin),
                     Param::Vec3f(direction),
                     Param::Int(BARREL),
                 ],
+            ),
+            UseRpc::Charged {
+                origin, direction, ..
+            } => (
+                net_event::SET_PROJECTILE_ORIGIN,
+                CHARGED_USE / 2,
+                vec![Param::Vec3f(origin), Param::Vec3f(direction)],
             ),
             UseRpc::Aim { direction, target } => (
                 net_event::SET_DIRECTION,
@@ -1305,7 +1320,8 @@ fn use_events(
 }
 
 /// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
-/// shooter's or a fan's shot from [`SHOT_HEIGHT`], along its facing or towards `aim`, and a
+/// shooter's, a fan's or a charged shooter's shot from [`SHOT_HEIGHT`], the last held to its full
+/// charge and one [`DRIVE`] more, along its facing or towards `aim`, and a
 /// thrower's throw the same way; a summon's aim, its facing or the way to `aim` on the ground plane, at `aim` or
 /// [`AIM_AHEAD`] blocks ahead at its feet's height; none for another use.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
@@ -1326,6 +1342,11 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
         UseKind::Fan(_) => Some(UseRpc::Fan {
             origin,
             direction: towards_aim,
+        }),
+        UseKind::Charged(charged) => Some(UseRpc::Charged {
+            origin,
+            direction: towards_aim,
+            hold: Duration::try_from_secs_f32(charged.full).unwrap_or(Duration::ZERO) + DRIVE,
         }),
         UseKind::Summon(_) => {
             let direction = aim
@@ -1369,11 +1390,7 @@ impl Puppet {
                         lock(&self.view).mode = "gone";
                         return;
                     };
-                    let now = Instant::now();
-                    let mut view = lock(&self.view);
-                    for message in &frame {
-                        view.perceive(message, self.entity, now);
-                    }
+                    self.perceive(&frame, Instant::now());
                 }
                 command = inbox.recv() => match command {
                     Some(Command::Act(action, reply)) => {
@@ -1622,8 +1639,9 @@ impl Puppet {
     /// `ability <path>`: the inputs of the ability `path` of its bar, or of what that picker plays
     /// on its weapon ([`Played`]), aimed at `aim` or ahead ([`use_rpc`]), facing where it does,
     /// through the game connection's routing ([`Routing`]), each carried out before the next, as a
-    /// melee pick's end needs its begin's swings; its own frames read as its client reads them. A
-    /// note of the interaction, or why it was refused.
+    /// melee pick's end needs its begin's swings, a charged shot after its hold ([`Puppet::hold`]);
+    /// its own frames read as its client reads them. A note of the interaction, or why it was
+    /// refused.
     async fn use_ability(
         &mut self,
         path: &str,
@@ -1656,7 +1674,18 @@ impl Puppet {
             .use_ability(&self.bar, path, played.as_ref(), rpc)?;
         // The others see the use as the routing shows it, not as one shown before.
         self.end_shown();
-        for (name, params) in events {
+        // A charged use's RPC, the one before the end, waits for its hold.
+        let hold_at = match rpc {
+            Some(UseRpc::Charged { hold, .. }) => Some((events.len() - 2, hold)),
+            _ => None,
+        };
+        let mut now = now;
+        for (at, (name, params)) in events.into_iter().enumerate() {
+            if let Some((rpc_at, hold)) = hold_at
+                && rpc_at == at
+            {
+                now = self.hold(hold).await;
+            }
             let Some(answer) = self.routing.route(&content.objects, now, name, &params) else {
                 continue;
             };
@@ -1664,12 +1693,27 @@ impl Puppet {
                 .routing
                 .carry_out(&self.shared, self.session, answer, now)
                 .await;
-            let mut view = lock(&self.view);
-            for message in own.iter().flatten() {
-                view.perceive(message, self.entity, now);
-            }
+            self.perceive(own.iter().flatten(), now);
         }
         Ok(format!("used {path} on interaction {counter}"))
+    }
+
+    /// Waits `hold`, its frames read meanwhile as its client reads them; the time after.
+    async fn hold(&mut self, hold: Duration) -> Instant {
+        let until = Instant::now() + hold;
+        while let Ok(Some(frame)) = tokio::time::timeout_at(until, self.reader.recv()).await {
+            self.perceive(&frame, Instant::now());
+        }
+        tokio::time::sleep_until(until).await;
+        Instant::now()
+    }
+
+    /// Reads `messages` the host sent the puppet at `now`, as its client would.
+    fn perceive<'a>(&self, messages: impl IntoIterator<Item = &'a RawMessage>, now: Instant) {
+        let mut view = lock(&self.view);
+        for message in messages {
+            view.perceive(message, self.entity, now);
+        }
     }
 
     /// Says `text` to the real players it is shown to (module docs); a note of how many.

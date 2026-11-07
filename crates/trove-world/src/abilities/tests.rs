@@ -398,7 +398,9 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
+        on_low_victim: false,
         dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
         on_healed: false,
         health_share: 0.0,
         on_begin,
@@ -846,7 +848,11 @@ fn cancelled(counter: i64, to: CancelTo) -> WorldEvent {
 /// The begin of a dodge, an Other, of `counter`.
 fn dodge(counter: i64) -> AbilityInput {
     let path = DODGE.into();
-    AbilityInput::Other { counter, path }
+    AbilityInput::Other {
+        counter,
+        path,
+        slot_type: Some(20),
+    }
 }
 
 fn is_cancel(event: &WorldEvent) -> bool {

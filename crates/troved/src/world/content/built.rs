@@ -1583,6 +1583,29 @@ impl PlayerBuilder {
             .collect()
     }
 
+    /// The slot type at which [`PlayerBuilder::usable_bar_at`]'s bar binds the item `path`, its
+    /// 0x82 f0; `None` for one off that bar.
+    #[must_use]
+    pub fn usable_slot_type(
+        &self,
+        class: i64,
+        level: u64,
+        swaps: &BTreeMap<String, Equippable>,
+        tiers: bool,
+        path: &str,
+    ) -> Option<i64> {
+        let ids = OwnIds {
+            entity: 0,
+            embedded: Vec::new(),
+        };
+        let Layout { bar, locked } =
+            self.layout(class, level, self.chosen(None), swaps, tiers, &ids);
+        let path = tables::prefab_key(path);
+        let mut usable = bar.into_iter().filter(|(slot, ..)| !locked.contains(slot));
+        let (_, item, _) = usable.find(|(_, item, _)| tables::prefab_key(&item.path) == path)?;
+        item.slot_type.and_then(|t| i64::try_from(t).ok())
+    }
+
     /// The items a switch to class `class` at `level` starts the cooldowns of
     /// ([`trove_world::Registry::switch_cooldowns`]): for each of slot types 1, 2 and 3 in order
     /// (`SWITCH_SLOT_TYPES`), the class's first ability of that slot type, as the bindings take

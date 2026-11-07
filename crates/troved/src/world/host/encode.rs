@@ -441,7 +441,7 @@ impl WorldHost {
     /// | `Healed` | `SetHealthLocal` on the target; for the healer's own client `QueueCombatText` of kind 5 after it, in one frame | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 72 of 72 heals of plants; S1's heals of players) |
     /// | `NothingDealt` | `OnDamageDealt (target, 0)` alone ([`protocol::nothing_dealt`]), to the attacker's own client | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.8) |
     /// | `DamageModified` | `OnDamageModified ()` on the modifier ([`protocol::on_damage_modified`]) | world, reliable | FACT mode 3 (Shadow Titans step DN1); its actor INFERRED |
-    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds, a throw's or a launcher's gravity in 0x2E f3; a returner's 0x22A in 0xAE's place with its f7, f11 and s1.f2; a mob's with team 2 and a number of its own; for the others a launcher's led by its `SetAimDirection` ([`protocol::aim_direction`]) in one frame | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2; a throw's and a launcher's, docs/research/strikes.md sections 6 and 7) |
+    /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds, a throw's or a launcher's gravity in 0x2E f3; a returner's 0x22A in 0xAE's place with its f7, f11 and s1.f2; a mob's with team 2 and a number of its own; for the others a launcher's led by its `SetAimDirection` ([`protocol::aim_direction`]) in one frame; one that does not fly, a blast leap's explosion, with 0x2E f0, 0x0C and 0x28 alone ([`protocol::predicted_spawn_of`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2; a throw's and a launcher's, docs/research/strikes.md sections 6 and 7; a blast leap's, 1, the gunslinger design's section 3.4) |
     /// | `BulletTurned` | one update of its 0x22A: f3 with what its hit changes, f4 empty, f7 ([`protocol::bullet_turned`]) | world, reliable | OBSERVED 75 of 75, the new capture N |
     /// | `AbilityEntitySpawned` | its form-A spawn, a thrown one's velocity in 0x2E f1, its team in 0x0C f1 where its prefab holds another, a fuse's health in 0x02 f22, a capped prefab's birth in 0x162 f5, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; the team, S1's Mini Bloom seed) |
     /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2; a minion's, 12 of 12 plants in the chloromancer golden of 2026-10-31) |
@@ -1877,6 +1877,18 @@ impl WorldHost {
                 vec![(frame, world)]
             }
             WorldEvent::MobAiFlags { mob, flags } => one(protocol::mob_ai_flags(mob.0, *flags)),
+            WorldEvent::BulletFired {
+                bullet,
+                owner,
+                team,
+                draw,
+                prefab,
+                origin,
+                flies: false,
+                ..
+            } => one(protocol::predicted_spawn_of(
+                bullet.0, owner.0, *team, *draw, prefab, *origin,
+            )),
             WorldEvent::BulletFired {
                 bullet,
                 owner,

@@ -62,7 +62,10 @@
 //! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`), and so do a fuel
 //! change (0x20C), its holder's pool changed first (FACT `FUN_1406de0e0`, [`crate::fuel`]), and a
 //! renew (0x1C8), its holder's held effects of its list refreshed first, each by its own base, from
-//! no source (FACT `FUN_140734f40`; the check `FUN_1406bd950` before each is unread). Fuel
+//! no source (FACT `FUN_140734f40`; the check `FUN_1406bd950` before each is unread). A removal
+//! (0x2F6) ends its holder's first held effect of each of its paths and each one carrying one of its
+//! tags, each told as any end, and is neither held nor told (FACT `FUN_14069b650`; INFERRED, the
+//! gunslinger design's D17). Fuel
 //! tiers (0x1CE) put on, as a hit's, cast by their holder from themselves, the tiers whose level a
 //! change of their holder's pool of their type crosses, their start a change from −1: with s1.f2
 //! each, else the last with the others off, a drop taking off those above it; with s1.f4 their
@@ -860,6 +863,17 @@ impl Sim {
                     added.end = Some(now);
                 }
                 out.steps.push(step(Outcome::Added(id)));
+                return;
+            }
+            EffectDetail::Remove(remove) => {
+                out.steps.push(step(Outcome::Ran));
+                let held: Vec<&Effect> = self.effects.on(ask.holder).collect();
+                let first = |path: &String| held.iter().find(|effect| effect.prefab == *path);
+                let tagged = |effect: &Effect| remove.tags.iter().any(|t| has_tag(&effect.tags, t));
+                let firsts = remove.paths.iter().filter_map(first);
+                let ends = firsts.chain(held.iter().filter(|effect| tagged(effect)));
+                let ends = ends.map(|effect| effect.id).collect();
+                out.events.extend(self.end_effects(ends, true));
                 return;
             }
             EffectDetail::CooldownChange(change) => {

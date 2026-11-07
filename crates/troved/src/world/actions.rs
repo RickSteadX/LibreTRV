@@ -33,8 +33,8 @@
 //! bar and tells everyone what the engine does. Every other ability keeps today's swings and
 //! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
-//! chloromancer's ready kit since its step C8, the Boomeranger's since A9 and the neon ninja's
-//! since NN9.
+//! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
+//! since NN9 and the gunslinger's since GS7.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -143,14 +143,14 @@ pub(crate) const SHOTS_PER_SECOND: u32 = 12;
 
 /// The components whose `SetProjectileOrigin` follows a draw from the client's shot generator, by
 /// the index the RPC's int carries (a wire id is twice its index, OBSERVED 116 of 116): the 0xBA's
-/// (FACT, docs/research/abilities-icemage.md section 3.7), the 0xBE's, one draw when its charge
-/// map holds the key it begins at, 0 (FACT `FUN_1406422e0`, `FUN_140642460`; the install-gated
-/// route check asserts it of every 0xBE on a damage-only bar), the 0x222's (FACT
-/// `FUN_14065aa60`, `FUN_140659d10`), and the 0x2FC's, once per bullet (FACT `FUN_140697cf0`,
-/// [`AbilityInput::FanShot`]).
+/// (FACT, docs/research/abilities-icemage.md section 3.7), the 0xBE's, one draw per counter when
+/// its charge map holds the key it begins at, 0 (FACT `FUN_1406422e0`, `FUN_140642460`; the
+/// install-gated route check asserts it of every 0xBE on a damage-only bar;
+/// [`AbilityInput::ChargedShot`]), the 0x222's (FACT `FUN_14065aa60`, `FUN_140659d10`), and the
+/// 0x2FC's, once per bullet (FACT `FUN_140697cf0`, [`AbilityInput::FanShot`]).
 const DRAWING_COMPONENTS: [i64; 4] = [
     93,
-    95,
+    net_event::CHARGED_COMPONENT,
     net_event::LAUNCHER_COMPONENT,
     net_event::FAN_COMPONENT,
 ];
@@ -162,9 +162,11 @@ const THROWER_RPC_COMPONENT: i64 = 57;
 /// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x198's
 /// and the 0x27C's draws are unread; the 0x2F8's throws (`FUN_1407a9b70`) and the 0xC8
 /// (`FUN_14061f7b0`) spawn through the combat input's drawing slot +0x100 (FACT), on no RPC troved
-/// draws for. The 0x72's throw draws there too, and troved follows it ([`Actions::throw_rpc`], strike step B2).
-/// A class whose own bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]),
-/// since a draw troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
+/// draws for. The 0x72's throw draws there too, and troved follows it ([`Actions::throw_rpc`],
+/// strike step B2), as it follows a listed class's 0xC8 at its blast (the gunslinger's since its
+/// step GS7). An unlisted class whose own bar holds one keeps today's strike for its basic shot
+/// ([`EngineAbilities`]), since a draw troved misses makes the client drop its next bullet spawn
+/// (FACT `FUN_1404ebb50`).
 const UNFOLLOWED_DRAWS: [u64; 4] = [0x198, 0x27C, 0x2F8, 0xC8];
 
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
@@ -194,9 +196,15 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// The classes whose abilities go to trove-world's engine, by class file stem: the ice mage since
 /// step 9 (docs/abilities-plan.md, "Rules for every step" and step 9) and the chloromancer since
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
-/// its step A9, the neon ninja since its step NN9. Every class not listed keeps today's path, but
-/// for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 4] = ["icemage", "chloromancer", "adventurer", "neonninja"];
+/// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7. Every class
+/// not listed keeps today's path, but for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 5] = [
+    "icemage",
+    "chloromancer",
+    "adventurer",
+    "neonninja",
+    "gunslinger",
+];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
 /// shots hit, the begins trove-world takes as its own rather than as an `Other`:
@@ -406,7 +414,8 @@ fn own_bar<'a>(abilities: &'a AbilityUses, stem: &str) -> Vec<&'a AbilityUse> {
 }
 
 /// The input of a `SetProjectileOrigin` of `item` on `component`: a fan's on the fan's component,
-/// whose draws its item's data says (the world host, [`AbilityInput::FanShot`]), else a shot.
+/// whose draws its item's data says (the world host, [`AbilityInput::FanShot`]), a charged
+/// shooter's on its own ([`AbilityInput::ChargedShot`]), else a shot.
 fn shot_input(
     item: Option<i64>,
     component: Option<i64>,
@@ -419,6 +428,11 @@ fn shot_input(
             // The id's eight bytes as they are.
             item: item as u64,
             path: String::new(),
+            counter,
+            origin,
+            direction,
+        },
+        (Some(net_event::CHARGED_COMPONENT), _) => AbilityInput::ChargedShot {
             counter,
             origin,
             direction,
@@ -1528,10 +1542,16 @@ impl Actions {
         }
         // It interrupts what the engine runs and takes the counter (docs/abilities-plan.md step
         // 3), whatever troved answered: the client began it on its own. Its path, which a held
-        // 0x5C's s1.f6 reads the tags of, only as long as the paths troved holds.
+        // 0x5C's s1.f6 reads the tags of, only as long as the paths troved holds; the host fills in
+        // its slot type on the bar.
         let path = &path[..path.len().min(MAX_PATH)];
         let path = String::from_utf8_lossy(path).into_owned();
-        answer.inputs.push(AbilityInput::Other { counter, path });
+        let slot_type = None;
+        answer.inputs.push(AbilityInput::Other {
+            counter,
+            path,
+            slot_type,
+        });
         Some(answer)
     }
 
@@ -3461,14 +3481,16 @@ rings:
     /// Boomeranger's fairy beside it, and the neon ninja's Shadow Flip and three shuriken tiers,
     /// its passive worn and what it cannot run yet pinned, each with why (neon ninja step NN9),
     /// Stasis Blade and the class gem's three big tiers since step NN10, Final Technique and its
-    /// swords since step NN11.
+    /// swords since step NN11, and the gunslinger's seven, its passive worn, since step GS7. None
+    /// but the gunslinger's reaches a hit's f20, the slow fall, a charged shooter, a trigger's f28
+    /// or f30, the removal 0x2F6, a slot swap without f16 or a blast leap, nor has a trigger that
+    /// hears an Other, and the mobs' uses those turn are printed (gunslinger steps GS1 to GS7).
     /// The other `Full` ones are the bag throwers (strike step B2); the class throws equip, and
     /// the rest are unpredicted or not engine-ready. A `DamageOnly` one would be another class's
     /// basic shot: on its own bar at slot type 17 and a 0xBA, so no melee class's basic attack,
     /// and not the shadow hunter's arrow, whose hit deals nothing, nor a shot of a bar with an
-    /// [`UNFOLLOWED_DRAWS`] component (the gunslinger's 0xC8, the dino tamer's 0x2F8). On 103-457
-    /// there is none since the chloromancer is listed. With none listed (step 8), the ice mage's
-    /// basic shot is damage only.
+    /// [`UNFOLLOWED_DRAWS`] component (the dino tamer's 0x2F8). On 103-457 there is none since the
+    /// chloromancer is listed. With none listed (step 8), the ice mage's basic shot is damage only.
     #[test]
     fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -3482,8 +3504,10 @@ rings:
         }
         let install = trove_content::Install::open(root).expect("the install opens");
         let catalog = trove_content::tables::ItemCatalog::load(&install).expect("the catalog");
+        let roster = trove_world::data::Data::builtin().roster();
+        let mobs: Vec<String> = roster.map(|(_, mob)| mob.prefab.clone()).collect();
         let (abilities, prefabs) =
-            AbilityUses::load(&install, &catalog, Vec::new()).expect("the abilities load");
+            AbilityUses::load(&install, &catalog, mobs).expect("the abilities load");
         let listed = ENGINE_CLASSES;
         let engine = EngineAbilities::of(&abilities, &prefabs, &catalog, &listed);
         let paths = |of_listed: bool| -> BTreeSet<String> {
@@ -3511,6 +3535,10 @@ rings:
             "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
             "chloromancer/spawn_random_seedlings",
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
+            "gunslinger/revamp/always_charge gunslinger/revamp/basic_shoot",
+            "gunslinger/revamp/basic_shoot_always_charge gunslinger/revamp/blast_jump",
+            "gunslinger/revamp/charge_shot_full_charge gunslinger/revamp/charge_shot_normal",
+            "gunslinger/revamp/fast_attack",
             "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
             "icemage/icicledrop",
             "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
@@ -3524,13 +3552,154 @@ rings:
         .map(|name| format!("abilities/{name}"))
         .collect();
         assert_eq!(full, kit.iter().collect::<Vec<_>>());
-        // The launchers the conveyances attach, a dragon's under abilities/ among them.
+        // A hit's f20, the slow fall, a charged shooter and a blast leap (gunslinger steps GS1,
+        // GS2 and GS6) reach the listed gunslinger's ready abilities alone; the brain uses they
+        // turn are printed, none on 103-457.
+        let f20_fall_charge_or_leap = |path: &str, ready: &trove_content::tables::Readiness| {
+            use trove_content::tables::{BLAST_LEAP_USE, CHARGED_USE};
+            let reach = prefabs.reach([path]);
+            let mut hits = reach.prefabs.iter().flat_map(|prefab| &prefab.hits);
+            let own = abilities.get(path).map(|ability| &ability.kind);
+            let charge_or_leap = matches!(own, Some(UseKind::Charged(_) | UseKind::BlastLeap(_)))
+                || [CHARGED_USE, BLAST_LEAP_USE]
+                    .iter()
+                    .any(|kind| ready.kinds.contains_key(kind));
+            let slow = ready
+                .kinds
+                .contains_key(&trove_content::tables::SLOW_FALL_COMPONENT);
+            charge_or_leap || slow || hits.any(|(_, _, hit)| !hit.second_effect.is_empty())
+        };
+        let kit_reaching: Vec<&str> = (kits.iter())
+            .filter(|path| abilities.engine_ready(path))
+            .filter(|path| f20_fall_charge_or_leap(path, abilities.readiness(path).expect("held")))
+            .map(|path| path.trim_start_matches("abilities/gunslinger/revamp/"))
+            .collect();
+        assert_eq!(
+            kit_reaching,
+            [
+                "basic_shoot",
+                "basic_shoot_always_charge",
+                "blast_jump",
+                "charge_shot_full_charge",
+                "charge_shot_normal",
+            ]
+        );
+        let brains = prefabs.iter().flat_map(|prefab| &prefab.sequences);
+        let (mut uses, mut reaching, mut turned) = (BTreeSet::new(), Vec::new(), Vec::new());
+        for path in brains.flat_map(|sequence| &sequence.abilities) {
+            if !uses.insert(path) {
+                continue;
+            }
+            let ready = trove_content::tables::Readiness::of_brain_use(path, &prefabs);
+            if f20_fall_charge_or_leap(path, &ready) {
+                reaching.push(path);
+                if ready.chain_ready() {
+                    turned.push(path);
+                }
+            }
+        }
+        eprintln!(
+            "{} brain uses of the roster's mobs, reaching an f20, a slow fall, a 0xBE or a 0xC8 \
+             {reaching:?}, ready {turned:?}",
+            uses.len()
+        );
+        assert!(turned.is_empty(), "{turned:?}");
+        // A trigger's f28 and f30, the removal 0x2F6 and a slot swap without f16 (gunslinger steps
+        // GS4 and GS5) reach no listed class's ready ability but Lucky Shot nor what its class gems
+        // wear, and their triggers hear begins of what the engine begins alone, never an Other's
+        // but Lucky Shot's dodge; the brain uses they turn ready, or whose triggers hear a begin,
+        // are printed.
+        use crate::world::classes::CLASS_NUMBERS;
+        use trove_content::tables::{EffectDetail, REMOVE_COMPONENT, Trigger};
+        let triggers = |path: &str| -> Vec<Trigger> {
+            let reach = prefabs.reach([path]);
+            let details = reach.prefabs.into_iter().flat_map(|prefab| {
+                let own = prefab.effect.iter().map(|effect| &effect.detail);
+                own.chain(prefab.inline_details())
+            });
+            let triggers = details.filter_map(|detail| match detail {
+                EffectDetail::Trigger(trigger) => Some(trigger.clone()),
+                _ => None,
+            });
+            triggers.collect()
+        };
+        let lucky = |path: &str, ready: &trove_content::tables::Readiness| {
+            let gated =
+                |trigger: &Trigger| trigger.on_low_victim || !trigger.blocked_tags.is_empty();
+            let reach = prefabs.reach([path]).prefabs;
+            let mut swaps = reach.iter().filter_map(|prefab| prefab.slot_swap());
+            ready.kinds.contains_key(&REMOVE_COMPONENT)
+                || triggers(path).iter().any(gated)
+                || swaps.any(|swap| !swap.ends_mid_use)
+        };
+        let (mut gems_worn, mut lucky_kit) = (0, Vec::new());
+        for class in listed {
+            let kit: Vec<String> = abilities.class_abilities(class).map(prefab_key).collect();
+            let run = kit.iter().filter(|path| engine.runs.contains_key(*path));
+            let begun: BTreeSet<i64> = run.filter_map(|p| abilities.get(p)?.slot_type).collect();
+            let heard =
+                |trigger: &Trigger| trigger.on_begin < 1 || begun.contains(&trigger.on_begin);
+            for path in kit.iter().filter(|path| abilities.engine_ready(path)) {
+                let ready = abilities.readiness(path).expect("held");
+                // Its triggers and, a worn one's, those of what it wears.
+                let worn = match abilities.get(path).map(|ability| &ability.kind) {
+                    Some(UseKind::ItemEffects(worn)) => &worn.effects[..],
+                    _ => &[],
+                };
+                let unheard: Vec<i64> = (std::iter::once(path).chain(worn))
+                    .flat_map(|path| triggers(path))
+                    .filter(|trigger| !heard(trigger))
+                    .map(|trigger| trigger.on_begin)
+                    .collect();
+                if lucky(path, ready) || !unheard.is_empty() {
+                    lucky_kit.push((path.clone(), unheard));
+                }
+            }
+            // The class gems the host wears for it, bound to its block, its wire number.
+            let wire = CLASS_NUMBERS.iter().find(|(_, stem)| *stem == class);
+            let bound = |item: &&trove_content::tables::ItemDef| {
+                let gem = item.gem.as_ref().map(|gem| gem.class);
+                gem.is_some_and(|gem| wire.is_some_and(|(wire, _)| *wire == gem))
+            };
+            let gems = catalog.items.iter().filter(bound);
+            for gem in gems.filter_map(|item| abilities.get(&item.path)) {
+                let UseKind::ItemEffects(worn) = &gem.kind else {
+                    continue;
+                };
+                let Some(ready) = abilities.readiness(&gem.path).filter(|r| r.is_ready()) else {
+                    continue;
+                };
+                gems_worn += 1;
+                for effect in &worn.effects {
+                    assert!(!lucky(effect, ready), "{}: {effect}", gem.path);
+                    assert!(triggers(effect).iter().all(heard), "{}: {effect}", gem.path);
+                }
+            }
+        }
+        assert!(gems_worn > 0);
+        let passive = "abilities/gunslinger/revamp/passive_instant_charge_shot";
+        // Lucky Shot, whose dodge trigger hears slot type 20, which none of the class's begins is.
+        assert_eq!(lucky_kit, [(passive.to_owned(), vec![20])]);
+        let turned: Vec<&&String> = (uses.iter())
+            .filter(|path| {
+                let ready = trove_content::tables::Readiness::of_brain_use(path, &prefabs);
+                let begins = triggers(path).iter().any(|trigger| trigger.on_begin >= 1);
+                (lucky(path, &ready) && ready.chain_ready()) || begins
+            })
+            .collect();
+        eprintln!(
+            "brain uses turned ready by f28, f30, 0x2F6 or a swap without f16, or hearing a begin \
+             {turned:?}"
+        );
+        assert!(turned.is_empty());
+        // The launchers the conveyances attach, a dragon's under abilities/ among them, and the two
+        // tortoise cannons since their explosion's 0x2F6 runs (gunslinger step GS4).
         let (launched, thrown): (Vec<&String>, Vec<&String>) = thrown
             .into_iter()
             .partition(|path| engine.launchers.contains(*path));
         let dragon = "abilities/dragon/pirate_cannon".to_owned();
         assert!(launched.contains(&&dragon));
-        assert_eq!((launched.len(), engine.launchers.len()), (113, 122));
+        assert_eq!((launched.len(), engine.launchers.len()), (115, 122));
         // The bag throwers: engine-ready 0x72s that never equip. Why the other throwers are not.
         let bag = |ability: &AbilityUse| ability.slot_type.is_none_or(|slot| slot <= 0);
         for path in &thrown {
@@ -3539,8 +3708,9 @@ rings:
             assert!(thrower && bag(ability), "{path}");
         }
         let held = |path: &str| thrown.contains(&&path.to_owned());
-        // And the 32 that throw a creature, 24 piñatas among them (lootbox step LB10).
-        assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == 21 + 32);
+        // And the 32 that throw a creature, 24 piñatas among them (lootbox step LB10), and the 5
+        // geode cave foods and healers since their chains' 0x2F6 runs (gunslinger step GS4).
+        assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == 21 + 32 + 5);
         let mut why: BTreeMap<String, usize> = BTreeMap::new();
         for ability in abilities
             .iter()
@@ -3617,8 +3787,8 @@ rings:
             .and_then(|peck| peck.swing.as_ref()?.slow);
         assert_eq!(slow, Some(0.5));
         // The Boomeranger's three, the ninja's sword picker and its shuriken's two fuel pickers,
-        // the class gem's big one since step NN10.
-        assert_eq!(engine.pickers.len(), 6);
+        // the class gem's big one since step NN10, and the gunslinger's right mouse since GS7.
+        assert_eq!(engine.pickers.len(), 7);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -3662,6 +3832,7 @@ rings:
         assert_eq!(worn("icemage"), ["abilities/icemage/passive_icewalking"]);
         assert_eq!(worn("chloromancer"), ["abilities/chloromancer/passive"]);
         assert_eq!(worn("neonninja"), ["abilities/neonninja/shuriken"]);
+        assert_eq!(worn("gunslinger"), [passive]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -3669,22 +3840,32 @@ rings:
                 "abilities/adventurer/revamp/fairy_familiar",
             ]
         );
-        // What the ninja's engine cannot run, each with why (neon ninja step NN9): nothing since
-        // Final Technique's swords' 0x1C8 runs (NN11).
+        // What a listed class's engine cannot run, each with why (neon ninja step NN9): the
+        // ninja's nothing since Final Technique's swords' 0x1C8 runs (NN11), the gunslinger's only
+        // the proximity mine the prestige ring Mine Time swaps in, out of its design's scope, for
+        // its 0x1CC (gunslinger step GS7).
+        let refused = |class: &str| -> Vec<String> {
+            let short = |path: &str| path.trim_start_matches("abilities/").to_owned();
+            abilities
+                .class_abilities(class)
+                .filter(|path| !abilities.engine_ready(path))
+                .map(|path| {
+                    let ready = abilities.readiness(path).expect("held");
+                    let unknown = ready.unknown().map(|kind| format!("{kind:#x}"));
+                    let unread = ready.unread.iter().filter(|held| *held != path);
+                    let why: Vec<String> = unknown.chain(unread.map(|held| short(held))).collect();
+                    format!("{}: {}", short(path), why.join(" "))
+                })
+                .collect()
+        };
+        let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
+        eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
+        assert!(ninja_refused.is_empty(), "{ninja_refused:?}");
+        assert_eq!(
+            refused,
+            ["mods_02/gunslinger/ability1_proximitymine_ability: 0x1cc"]
+        );
         let ninja = "abilities/neonninja/";
-        let refused: Vec<String> = abilities
-            .class_abilities("neonninja")
-            .filter(|path| !abilities.engine_ready(path))
-            .map(|path| {
-                let ready = abilities.readiness(path).expect("held");
-                let unknown = ready.unknown().map(|kind| format!("{kind:#x}"));
-                let unread = ready.unread.iter().filter(|held| *held != path);
-                let unread = unread.map(|held| held.trim_start_matches(ninja).to_owned());
-                let why: Vec<String> = unknown.chain(unread).collect();
-                format!("{}: {}", path.trim_start_matches(ninja), why.join(" "))
-            })
-            .collect();
-        assert!(refused.is_empty(), "{refused:?}");
         let flip = abilities
             .get("abilities/neonninja/shadow_flip")
             .map(|flip| &flip.kind);
@@ -3711,19 +3892,6 @@ rings:
             .class_abilities("neonninja")
             .any(|path| path == big);
         assert!(abilities.engine_ready(big) && of_class);
-        // The keys of a 0xBE's charge map, s1.f0.
-        let charge_keys = |path: &str| -> Vec<u64> {
-            use trove_content::binfab::{self, Value};
-            let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();
-            let entity = binfab::parse_entity(&data).unwrap();
-            let doc = entity.component(0xBE).map(binfab::parse_sections);
-            match doc.as_ref().and_then(|doc| doc.sections.get(1)?.get(0)) {
-                Some(Value::Map { entries, .. } | Value::IntMap { entries, .. }) => {
-                    entries.iter().map(|(key, _)| *key).collect()
-                }
-                _ => Vec::new(),
-            }
-        };
         let (mut taken, mut held) = (BTreeMap::new(), Vec::new());
         for class in abilities.classes().filter(|class| !listed.contains(class)) {
             let bar = own_bar(&abilities, class);
@@ -3738,10 +3906,14 @@ rings:
                 assert!(basic && shooter, "{}", shot.path);
                 *taken.entry(class).or_insert(0) += 1;
             }
-            for charged in bar.iter().filter(|a| a.components.contains(&0xBE)) {
-                let keys = charge_keys(&charged.path);
+            let charged_use = trove_content::tables::CHARGED_USE;
+            for charged in bar.iter().filter(|a| a.components.contains(&charged_use)) {
+                let UseKind::Charged(charge) = &charged.kind else {
+                    panic!("{}", charged.path);
+                };
+                let keys: Vec<&u64> = charge.tiers.keys().collect();
                 eprintln!("{}: charge keys {keys:?}", charged.path);
-                let drawn = keys.contains(&0) || !taken.contains_key(class);
+                let drawn = charge.tiers.contains_key(&0) || !taken.contains_key(class);
                 assert!(drawn, "{}", charged.path);
             }
         }
@@ -3749,12 +3921,8 @@ rings:
         let damage_only_count = engine.runs.len() - full.len() - thrown.len() - launched.len();
         assert_eq!(taken.values().sum::<usize>(), damage_only_count);
         assert!(taken.is_empty(), "{taken:?}");
-        for shot in [
-            "abilities/gunslinger/revamp/basic_shoot",
-            "abilities/shadowhunter/revamp/basic_attack",
-        ] {
-            assert_eq!(engine.runs.get(shot), None, "{shot}");
-        }
+        let arrow = "abilities/shadowhunter/revamp/basic_attack";
+        assert_eq!(engine.runs.get(arrow), None);
         let step_8 = EngineAbilities::of(&abilities, &prefabs, &catalog, &[]);
         let ice = step_8.runs.get("abilities/icemage/basic_attack");
         assert_eq!(ice, Some(&ShotHit::DamageOnly));
@@ -3776,8 +3944,13 @@ rings:
         let begun = vec![protocol::begin_interaction(ENTITY, 4_243)];
         assert_eq!(answer.others, [(begun, Delivery::Lossy)]);
         // ... and an Other for the engine, which interrupts what it runs.
-        let path = "ability_dodge".into();
-        assert_eq!(answer.inputs, [AbilityInput::Other { counter: 18, path }]);
+        let (path, slot_type) = ("ability_dodge".into(), None);
+        let other = AbilityInput::Other {
+            counter: 18,
+            path,
+            slot_type,
+        };
+        assert_eq!(answer.inputs, [other]);
         // Its end keeps today's relay and goes nowhere else.
         let end = [Param::Int64(18), text("ability_dodge")];
         let answer = f.on(net_event::END_OR_QUEUE_INTERACTION, &end).unwrap();
@@ -4411,12 +4584,18 @@ rings:
             })
             .count();
         assert_eq!(shots, SHOTS_PER_SECOND as usize - 1);
-        // So does one on the 0xBE's or the 0x222's component, and on the 0x2FC's, as a fan's.
+        // So does one on the 0x222's component, on the 0xBE's as a charged shot (gunslinger step
+        // GS3), and on the 0x2FC's, as a fan's.
         let mut other = rpc("SetProjectileOrigin", payload.clone());
-        for component in [95, 273] {
-            other[2] = Param::Int(component);
-            assert_eq!(f.on(name, &other).unwrap().draws, drawn, "{component}");
-        }
+        other[2] = Param::Int(273);
+        assert_eq!(f.on(name, &other).unwrap().draws, drawn);
+        other[2] = Param::Int(net_event::CHARGED_COMPONENT);
+        let charged = AbilityInput::ChargedShot {
+            counter: 17,
+            origin: [1.0, 86.5, 2.0],
+            direction: [0.0, 0.0, 1.0],
+        };
+        assert_eq!(f.on(name, &other).unwrap().draws, [charged]);
         other[2] = Param::Int(net_event::FAN_COMPONENT);
         assert_eq!(
             f.on(name, &other).unwrap().draws,

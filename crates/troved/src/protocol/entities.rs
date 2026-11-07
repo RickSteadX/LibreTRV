@@ -555,6 +555,48 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
     }
 }
 
+/// `WORLD_SPAWN_ENTITY {0: entity, 1: overrides, 2: prefab, 3/4/5: cell, 6: owner, 7: draw}` of a
+/// predicted entity that does not fly, a blast leap's explosion, as [`bullet_spawn_of`]'s with the
+/// overrides 0x2E {0: origin}, 0x0C {0: owner, 1: team}, 0x28 {0: true} (OBSERVED 1, the
+/// gunslinger design's section 3.4).
+#[must_use]
+pub fn predicted_spawn_of(
+    entity: u64,
+    owner: u64,
+    team: i64,
+    draw: u64,
+    path: &str,
+    origin: [f32; 3],
+) -> RawMessage {
+    let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
+    transform
+        .set(0, Val::Floats(origin.to_vec()))
+        .expect(IN_SCHEMA);
+    let mut ids = Delta::new(wires::TEAM).expect(IN_SCHEMA);
+    // The id's eight bytes as they are.
+    ids.set(0, Val::I64(owner as i64))
+        .and_then(|t| t.set(1, Val::I64(team)))
+        .expect(IN_SCHEMA);
+    let mut predicted = Delta::new(wires::PREDICTED).expect(IN_SCHEMA);
+    predicted.set(0, Val::Bool(true)).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&transform)
+        .push_delta(&ids)
+        .push_delta(&predicted);
+    let mut fields = vec![
+        RawField::new(0, RawValue::Varint(entity)),
+        RawField::bytes(1, run.bytes()),
+        RawField::text(2, path),
+    ];
+    fields.extend(cell_fields(3, origin));
+    fields.push(RawField::new(6, RawValue::Varint(owner)));
+    fields.push(RawField::int(7, draw as i64));
+    RawMessage {
+        type_id: wire::WorldSpawnEntity::TYPE_ID,
+        fields,
+    }
+}
+
 /// A 0x22A's update at its turn: f7 `pierce`, f4 empty, and f3 with what `to` changes of `from`
 /// (OBSERVED 75 of 75, the new capture N: f7 −2 and an empty f4 on all, f3 {f32} on the bow's alone,
 /// whose hits differ there; no velocity, as the client flies the turn itself, FACT `FUN_1406319e0`).

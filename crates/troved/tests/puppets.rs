@@ -829,12 +829,50 @@ fn chase(message: &RawMessage) -> Option<(u64, u64)> {
     ))
 }
 
-/// What `message` changes of `holder`'s effect map 1 (0x102 f1).
-fn effects_of(message: &RawMessage, holder: u64) -> Option<trove_entity::Patch> {
+/// What `message` changes of `holder`'s effect map `map` (0x102 f0 or f1).
+fn effects_of(message: &RawMessage, holder: u64, map: u64) -> Option<trove_entity::Patch> {
     let update = wire::WorldEntityUpdate::from_raw(message).ok()?;
     let view = trove_entity::UpdateView::parse(&update.state).ok()?;
     (update.entity_or_container_id as u64 == holder).then_some(())?;
-    view.component(0x102)?.patch(0, 1)
+    view.component(0x102)?.patch(0, map)
+}
+
+/// The id of the first entry of the effect `path` that `log` adds to `holder`'s effect map `map`.
+fn added_to(log: &[RawMessage], holder: u64, map: u64, path: &str) -> Option<u64> {
+    use trove_entity::{Change, Val};
+    let changes = log.iter().filter_map(|m| effects_of(m, holder, map));
+    let mut entries = changes.flat_map(|patch| patch.entries);
+    entries.find_map(|(id, change)| match change {
+        Change::Replace(Val::Obj(entry)) => match entry.get(0, 0)? {
+            Val::Prefab { path: held, .. } if held == path => Some(id),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Whether `log` removes the entry `id` from `holder`'s effect map `map`.
+fn removed_from(log: &[RawMessage], holder: u64, map: u64, id: u64) -> bool {
+    let mut changes = log.iter().filter_map(|m| effects_of(m, holder, map));
+    changes.any(|patch| patch.removed.contains(&id))
+}
+
+/// The messages `conn` gets until `done` holds of them all. Panics past a [`TIMEOUT`].
+async fn until_all(conn: &mut Client, done: impl Fn(&[RawMessage]) -> bool) -> Vec<RawMessage> {
+    let (deadline, mut log) = (std::time::Instant::now() + TIMEOUT, Vec::new());
+    while !done(&log) {
+        assert!(std::time::Instant::now() < deadline, "not all seen in time");
+        log.push(conn.next().await);
+    }
+    log
+}
+
+/// The `SetCombatEnergyLocal`s `puppet` got so far.
+async fn energy_told(harness: &Harness, puppet: u32) -> u64 {
+    let status = status(harness, puppet).await;
+    let name = "SetCombatEnergyLocal";
+    let told = status.received.iter().find(|m| m.name == name);
+    told.map_or(0, |told| told.count)
 }
 
 /// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
@@ -848,7 +886,6 @@ fn effects_of(message: &RawMessage, holder: u64) -> Option<trove_entity::Patch> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_third_tier() {
     use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath, StatGiven, StatName};
-    use trove_entity::{Change, Val};
     use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const NINJA: &str = "abilities/neonninja";
     let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
@@ -945,14 +982,7 @@ async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_thi
     let chaser = mob_beside(&harness, puppet.id).await;
     let chasing = (chaser.entity, puppet.entity);
     until_found(&mut player.world, |m| chase(m).filter(|it| *it == chasing)).await;
-    let energy = |status: &PuppetStatus| {
-        let told = status
-            .received
-            .iter()
-            .find(|m| m.name == "SetCombatEnergyLocal");
-        told.map_or(0, |told| told.count)
-    };
-    let before = energy(&status(&harness, puppet.id).await);
+    let before = energy_told(&harness, puppet.id).await;
     let flip = PrefabPath::new(format!("{NINJA}/shadow_flip")).unwrap();
     let flip = PuppetAction::Ability {
         path: Some(flip),
@@ -961,29 +991,15 @@ async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_thi
     let flipped = std::time::Instant::now();
     act(&harness, puppet.id, flip).await;
     let deadline = std::time::Instant::now() + TIMEOUT;
-    while energy(&status(&harness, puppet.id).await) == before {
+    while energy_told(&harness, puppet.id).await == before {
         assert!(std::time::Instant::now() < deadline, "no energy told");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let thrown = dealt_on(&harness, puppet.id, &sword, &chaser).await;
     // What the watcher was shown, up to the stars' end and the stealth's.
     let shown = format!("{NINJA}/shadow_flip_effect_spawn");
-    let stealth = |log: &[RawMessage]| {
-        let changes = log.iter().filter_map(|m| effects_of(m, puppet.entity));
-        changes
-            .flat_map(|patch| patch.entries)
-            .find_map(|(id, change)| match change {
-                Change::Replace(Val::Obj(entry)) => match entry.get(0, 0)? {
-                    Val::Prefab { path, .. } if *path == shown => Some(id),
-                    _ => None,
-                },
-                _ => None,
-            })
-    };
-    let ended = |log: &[RawMessage], id: u64| {
-        let changes = log.iter().filter_map(|m| effects_of(m, puppet.entity));
-        changes.into_iter().any(|patch| patch.removed.contains(&id))
-    };
+    let stealth = |log: &[RawMessage]| added_to(log, puppet.entity, 1, &shown);
+    let ended = |log: &[RawMessage], id| removed_from(log, puppet.entity, 1, id);
     // When the watcher first sees the stars' end and the stealth's.
     let (mut log, mut emptied, mut unhidden) = (Vec::new(), None, None);
     let deadline = std::time::Instant::now() + TIMEOUT;
@@ -1034,4 +1050,172 @@ async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_thi
         near(want) || near(want * (1.0 + 0.84 * 1.5)),
         "{thrown}, not {want}"
     );
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_gunslinger`. A level 3 puppet of the install's gunslinger, listed since step GS7, with
+/// a pistol, dealing a hundredth, away from the watcher. Its right mouse held to a full charge
+/// fires the full tier's bullet at 150, whose explosion follows and leaves the weakness on the fae,
+/// and its hit gives it the slow fall alone; the shot tells it its energy. Three basic shots that hit put the slow fall
+/// and +100 Stability on it, Blast Jump its own pair, the explosion under it and its energy, and a
+/// dodge then takes both slow falls off and leaves the Stability. What each use spends, 40 and
+/// 65, trove-content's census pins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodges() {
+    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
+    use trove_entity::{UpdateView, Val, wires::TRANSFORM};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const GUN: &str = "abilities/gunslinger/revamp";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    // A hundredth of the damage dealt, so that a fae lives through the full charge to show the
+    // weakness its explosion leaves.
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.01;
+    let players = PlayerBuilder::load(&install, base)
+        .expect("the classes load")
+        .with_world(&content);
+    let gunslinger = 1;
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(gunslinger)).unwrap(),
+        )),
+        mobs: Some(std::sync::Arc::new(MobCatalog::of(
+            &content.prefabs,
+            &content.data,
+        ))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 3,
+        class: None,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let class = ClassName::new("gunslinger").unwrap();
+    act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    // A plain pistol, which the charged shot wants.
+    let prefab = PrefabPath::new("equipment/adventure/weapon_pistol_clubits_01").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(prefab.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: Some(0),
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    let away = PuppetAction::Teleport { x: x + 24.0, y, z };
+    act(&harness, puppet.id, away).await;
+    let spawned = |log: &[RawMessage], name: &str| {
+        let mut spawns = log.iter().filter_map(reading::parse_object_spawn);
+        spawns.any(|shown| shown.asset_path.is_some_and(|path| path.ends_with(name)))
+    };
+    let told_after = async |before: u64| {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while energy_told(&harness, puppet.id).await == before {
+            assert!(std::time::Instant::now() < deadline, "no energy told");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    // Right mouse held to a full charge: the full tier's bullet at 150, its explosion and the
+    // weakness it leaves on the fae, and the slow fall alone on the puppet in map 0, a hit's.
+    let gun = |name: &str| format!("{GUN}/{name}");
+    let (fall, steady) = (
+        gun("basic_shoot_bullet_effect_slowfall"),
+        gun("basic_shoot_stability"),
+    );
+    let weakness = gun("charge_shot_damage_multiplier_effect");
+    let fae = mob_beside(&harness, puppet.id).await;
+    let before = energy_told(&harness, puppet.id).await;
+    dealt_on(&harness, puppet.id, &gun("charge_shot"), &fae).await;
+    let log = until_all(&mut player.world, |log| {
+        spawned(log, "charge_shot_fullcharge_explosion")
+            && added_to(log, fae.entity, 0, &weakness).is_some()
+            && added_to(log, puppet.entity, 0, &fall).is_some()
+    })
+    .await;
+    let steadied = |map| added_to(&log, puppet.entity, map, &steady).is_some();
+    assert!(!steadied(0) && !steadied(1));
+    // The fae, which lives, goes, so that it does not fight the puppet.
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+    let speed = log.iter().find_map(|m| {
+        (m.type_id == wire::WorldSpawnEntity::TYPE_ID).then_some(())?;
+        let spawn = wire::WorldSpawnEntity::from_raw(m).ok()?;
+        (spawn.asset_path?.ends_with("charge_shot_fullcharge_bullet")).then_some(())?;
+        let view = UpdateView::parse_lenient(&spawn.entity).ok()?;
+        let Val::Floats(velocity) = view.component(TRANSFORM)?.field(1)? else {
+            return None;
+        };
+        Some(velocity.iter().map(|v| v * v).sum::<f32>().sqrt())
+    });
+    let full = |speed: f32| (speed - 150.0).abs() < 0.01;
+    assert!(speed.is_some_and(full), "{speed:?}");
+    told_after(before).await;
+
+    // Three basic shots that hit, once that slow fall is gone: the slow fall and +100 Stability
+    // on the puppet in map 1, an applier's.
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    for _ in 0..3 {
+        let fae = mob_beside(&harness, puppet.id).await;
+        dealt_on(&harness, puppet.id, &gun("basic_shoot"), &fae).await;
+    }
+    let shot = until_all(&mut player.world, |log| {
+        added_to(log, puppet.entity, 1, &fall).is_some()
+            && added_to(log, puppet.entity, 1, &steady).is_some()
+    })
+    .await;
+    let shot_fall_id = added_to(&shot, puppet.entity, 1, &fall).unwrap();
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+
+    // Blast Jump: its pair on the puppet, then the explosion below it.
+    let before = energy_told(&harness, puppet.id).await;
+    let path = Some(PrefabPath::new(gun("blast_jump")).unwrap());
+    let jump = PuppetAction::Ability { path, aim: None };
+    act(&harness, puppet.id, jump).await;
+    let slow = gun("blast_jump_effect_slowfall");
+    let steady = gun("blast_jump_stability");
+    let log = until_all(&mut player.world, |log| {
+        added_to(log, puppet.entity, 1, &slow).is_some()
+            && added_to(log, puppet.entity, 1, &steady).is_some()
+            && spawned(log, "blast_jump_explosion")
+    })
+    .await;
+    told_after(before).await;
+
+    // A dodge: both slow falls off at once, their 3.25 s far off, and the Stability kept.
+    let fall_id = added_to(&log, puppet.entity, 1, &slow).unwrap();
+    let steady_id = added_to(&log, puppet.entity, 1, &steady).unwrap();
+    let path = Some(PrefabPath::new("ability_dodge").unwrap());
+    let dodge = PuppetAction::Ability { path, aim: None };
+    let dodged = std::time::Instant::now();
+    act(&harness, puppet.id, dodge).await;
+    let gone = |log: &[RawMessage], id| removed_from(log, puppet.entity, 1, id);
+    let log = until_all(&mut player.world, |log| {
+        gone(log, fall_id) && gone(log, shot_fall_id)
+    })
+    .await;
+    assert!(dodged.elapsed() < Duration::from_millis(1_500));
+    assert!(!gone(&log, steady_id));
 }

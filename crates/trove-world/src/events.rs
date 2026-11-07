@@ -1325,6 +1325,9 @@ pub enum WorldEvent {
         aim: Option<(u64, [f32; 3])>,
         /// A 0x22A's spawn's own; `None` for a 0xAE.
         returner: Option<crate::ability_entities::ReturnerSpawn>,
+        /// Whether it flies; one that does not, a blast leap's explosion, spawns with 0x2E f0 and
+        /// 0x0C alone beside 0x28 (OBSERVED 1, the gunslinger design's section 3.4).
+        flies: bool,
     },
     /// A 0x22A turned ([`crate::ability_entities`]): one update of it, no velocity, as the client
     /// flies the same turn itself (FACT `FUN_1406319e0`; OBSERVED 75 of 75, the new capture N).

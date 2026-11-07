@@ -4048,6 +4048,11 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
     drain(&mut to_alice);
     drain(&mut to_bob);
     let before = f.host.own_ids(EntityId(41)).embedded;
+    // An Other is heard where the bar binds it: the dodge at 20, the locked fourth and a block from
+    // the bag at none, the fourth at 18 once unlocked (gunslinger step GS4).
+    let slots = ["ability_dodge", "abilities/zq/fourth", "placeable/block/zq"];
+    let slots = slots.map(|path| f.host.bar_slot_type(SessionId(1), path));
+    assert_eq!(slots, [Some(20), None, None]);
     // The patched slot's item: its path and id.
     let unlocked = |body: &[u8]| -> Vec<(u64, String, i64, bool)> {
         ComponentView::parse_delta(0x194, body)
@@ -4095,6 +4100,8 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
             .filter(|&r| before[r] != after[r])
             .collect();
         assert_eq!(changed, [2]);
+        let fourth = f.host.bar_slot_type(SessionId(1), "abilities/zq/fourth");
+        assert_eq!(fourth, Some(18));
         let fresh = i64::try_from(after[2]).unwrap();
         let mine = update_components(&own[1][2]);
         let theirs = update_components(&seen[1][1]);
@@ -8141,7 +8148,9 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             on_fell: false,
             fell_unheard_effects: false,
             on_saved: false,
+            on_low_victim: false,
             dealt_tag: String::new(),
+            blocked_tags: Vec::new(),
             on_healed: false,
             health_share: 0.0,
             on_begin: 1,
@@ -9810,12 +9819,17 @@ struct PickerClient {
     engine: crate::world::actions::EngineAbilities,
     clock: crate::world::actions::WorldClock,
     objects: trove_world::ObjectCatalog,
+    /// When its events arrive, set at its making, so that a test's own time adds nothing.
+    base: Instant,
+    /// How far past its base its events arrive.
+    late: Duration,
 }
 
 impl PickerClient {
     fn new(f: &Fixture) -> Self {
         use crate::world::actions::{Actions, EngineAbilities, WorldClock};
         let content = f.host.registry.content();
+        let base = Instant::now();
         Self {
             actions: Actions::default(),
             engine: EngineAbilities::of(
@@ -9824,13 +9838,15 @@ impl PickerClient {
                 &content.items,
                 f.host.engine_classes,
             ),
-            clock: WorldClock::new(Instant::now()),
+            clock: WorldClock::new(base),
             objects: trove_world::ObjectCatalog::default(),
+            base,
+            late: Duration::ZERO,
         }
     }
 
     fn act(&mut self, f: &mut Fixture, event: &str, params: &[Param]) {
-        let now = tokio::time::Instant::now();
+        let now = tokio::time::Instant::from_std(self.base + self.late);
         let context = crate::world::actions::Context {
             entity: 41,
             clock: &self.clock,
@@ -9912,6 +9928,16 @@ impl PickerClient {
             Param::Vec3f([1.0, 0.0, 0.0]),
         ];
         self.rpc(f, "SetProjectileOrigin", 93, item, counter, &shot);
+    }
+
+    /// A charged shooter's shot, as [`PickerClient::shoot`]'s.
+    fn charge(&mut self, f: &mut Fixture, item: u64, counter: i64) {
+        let shot = [
+            Param::Vec3f([103.5, 86.0, 64.5]),
+            Param::Vec3f([1.0, 0.0, 0.0]),
+        ];
+        let on = net_event::CHARGED_COMPONENT;
+        self.rpc(f, "SetProjectileOrigin", on, item, counter, &shot);
     }
 }
 
@@ -10928,6 +10954,562 @@ fn a_dashs_aim_reaches_the_engine_and_the_others_and_its_end_pays_45() {
     assert!(drain(&mut to_alice).is_empty());
     client.end(&mut f, 1);
     assert!(drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 55)));
+}
+
+/// The gunslinger's step GS3. A listed bare picker at 1 plays a made-up charged shooter at 19 {f8
+/// 1 s, a ×0.6 slow, tiers 0 → A at 20, 40 → B at 35, 100 → C at 150, 40 energy each}. Its shot
+/// on 95 0.2 s into the hold fires A with the next draw and spends 40, and Bob is told the use
+/// ended, its slow gone; its End then tells nothing. An End with no shot fires and spends nothing.
+/// Holds of 0.5 s and 1.2 s fire B and C, and a repeat shot draws and fires nothing. Spent below
+/// 1, or unarmed, the picker's begin is cancelled to Alice.
+#[test]
+fn a_charged_shot_fires_the_tier_its_hold_reached_once_and_ends_its_use_there() {
+    use trove_content::tables::{
+        AbilityUse, CHARGED_USE, ChargeTier, Charged, Modifier, Prefab, UseKind, VARIANT_COMPONENT,
+        prefab_key,
+    };
+    use trove_entity::{UpdateView, Val, wires::TRANSFORM};
+    use trove_world::abilities::Prediction;
+    const PICK: &str = "abilities/zq/charge";
+    const SHOT: &str = "abilities/zq/charge_shot";
+    let bullets = ["abilities/zq/a", "abilities/zq/b", "abilities/zq/c"];
+    let tier = |percent, at: usize, speed| ChargeTier {
+        percent,
+        bullet: prefab_key(bullets[at]),
+        speed,
+        energy: 40.0,
+    };
+    let tiers = [
+        tier(0.0, 0, 20.0),
+        tier(40.0, 1, 35.0),
+        tier(100.0, 2, 150.0),
+    ];
+    let slow = Modifier {
+        stat: 8,
+        op: 4,
+        amount: 0.6,
+        ..Modifier::read(&Default::default())
+    };
+    let charged = Charged {
+        tiers: (0..).zip(tiers).collect(),
+        full: 1.0,
+        cast_modifiers: vec![slow],
+        pierces_bodies: false,
+        pierces_terrain: false,
+        meets_bodies: true,
+        cooldown: 0.0,
+        cooldown_vfx: String::new(),
+        cooldown_sound: String::new(),
+    };
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(PICK),
+            components: vec![VARIANT_COMPONENT],
+            slot_type: Some(1),
+            kind: UseKind::Other(VARIANT_COMPONENT),
+            plays: Some(19),
+            ..AbilityUse::default()
+        },
+        AbilityUse {
+            path: prefab_key(SHOT),
+            components: vec![CHARGED_USE],
+            slot_type: Some(19),
+            kind: UseKind::Charged(charged),
+            ..AbilityUse::default()
+        },
+    ];
+    let prefabs = bullets.map(|path| Prefab {
+        path: prefab_key(path),
+        ..wearing_bullet()
+    });
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, prefabs.to_vec());
+    let mut client = PickerClient::new(&f);
+    let (picker, shot) = (bar_id(&f, PICK), bar_id(&f, SHOT));
+    // The charged bullets Alice is told of, each's prefab, draw and velocity, and her energy.
+    let fired = |told: &[RawMessage]| {
+        let spawns = told
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        let spawns =
+            spawns.filter(|spawn| bullets.map(Some).contains(&spawn.asset_path.as_deref()));
+        let fired = spawns.map(|spawn| {
+            let view = UpdateView::parse(&spawn.entity).unwrap();
+            let velocity = view.component(TRANSFORM).unwrap().field(1);
+            (spawn.asset_path.unwrap(), spawn.unknown_7, velocity)
+        });
+        fired.collect::<Vec<_>>()
+    };
+    let energy = |told: &[RawMessage]| {
+        (-75..=100).find(|e| told.contains(&protocol::set_combat_energy_local(41, *e)))
+    };
+    let mut draws = Prediction::new(41);
+    let mut next = |path: &str, speed: f32| {
+        let velocity = Some(Val::Floats(vec![speed, 0.0, 0.0]));
+        (path.to_owned(), Some(draws.next_u64() as i64), velocity)
+    };
+    let begin = |f: &mut Fixture, client: &mut PickerClient, counter| {
+        client.begin(f, picker, counter, PICK);
+        client.verify(f, picker, counter, 19);
+    };
+    let ms = Duration::from_millis;
+    // A at 0.2 s: the next draw, 40 spent, and the end told to Bob at the shot, the slow off.
+    begin(&mut f, &mut client, 1);
+    let seen = drain(&mut to_bob);
+    assert!(seen.contains(&protocol::begin_interaction(41, picker as i64)));
+    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1);
+    drain(&mut to_alice);
+    client.late = ms(200);
+    client.charge(&mut f, shot, 1);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(fired(&told), [next(bullets[0], 20.0)]);
+    assert_eq!(energy(&told), Some(60));
+    assert!(seen.contains(&protocol::end_interaction(41)));
+    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1);
+    client.end(&mut f, 1);
+    assert!(drain(&mut to_alice).is_empty() && drain(&mut to_bob).is_empty());
+    // An End with no shot fires and spends nothing.
+    begin(&mut f, &mut client, 2);
+    client.end(&mut f, 2);
+    let told = drain(&mut to_alice);
+    assert!(fired(&told).is_empty() && energy(&told).is_none());
+    // B at 0.5 s and C at 1.2 s, each's repeat drawing and firing nothing.
+    for (counter, start, hold, at) in [(3, 1000, 500, 1), (4, 2000, 1200, 2)] {
+        client.late = ms(start);
+        begin(&mut f, &mut client, counter);
+        client.late += ms(hold);
+        client.charge(&mut f, shot, counter);
+        client.charge(&mut f, shot, counter);
+        client.end(&mut f, counter);
+        let speed = [20.0, 35.0, 150.0][at];
+        assert_eq!(fired(&drain(&mut to_alice)), [next(bullets[at], speed)]);
+    }
+    // Shots at one instant spend it below 1, and the next begin waits for its deadline and is
+    // cancelled to Alice.
+    client.late = ms(60_000);
+    for counter in 5..=7 {
+        begin(&mut f, &mut client, counter);
+        client.charge(&mut f, shot, counter);
+        client.end(&mut f, counter);
+        let fired = fired(&drain(&mut to_alice));
+        if counter == 5 {
+            assert_eq!(fired, [next(bullets[0], 20.0)]);
+        }
+    }
+    begin(&mut f, &mut client, 8);
+    drain(&mut to_bob);
+    f.host
+        .think(&mut f.store, client.base + client.late + ms(300));
+    assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 8)));
+    assert!(!drain(&mut to_bob).contains(&protocol::cancel_interaction(41, 8)));
+    // Unarmed, its energy back, the begin is cancelled to Alice at once.
+    client.late = ms(120_000);
+    let weapon_slot = 700 + 16 * 6 + 3;
+    f.host
+        .equip_request(
+            &mut f.store,
+            SessionId(1),
+            weapon_slot,
+            EquipRequest::Unequip,
+        )
+        .unwrap();
+    drain(&mut to_alice);
+    begin(&mut f, &mut client, 9);
+    assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 9)));
+}
+
+/// The gunslinger's step GS5. A listed bare picker at 1 plays a made-up charged shooter at 19 {f8
+/// 1 s, tiers 0 → A at 20, 100 → C at 150, 40 energy each}, and a worn trigger at its begin puts
+/// on, once in 5 s, a slot swap {f8 23, f9 1, f2, f16 false, 5 s} of a free charge at 23 {f8 0, the
+/// same tiers, free}. The swap cancels nothing: the charge's shot that follows with no End fires A,
+/// and Bob is told the use ended. The picker's next begin plays the free charge and is given back,
+/// the swap going at the next tick, told to both; its shot fires C, spends nothing and ends the
+/// use for Bob. A swap left unused goes at 5 s.
+#[test]
+fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
+    use trove_content::tables::{
+        AbilityUse, Applies, CHARGED_USE, ChargeTier, Charged, Effect, EffectBase, EffectDetail,
+        ITEM_EFFECTS_USE, ItemEffects, Prefab, SLOT_SWAP_COMPONENT, SlotSwap, Trigger, UseKind,
+        VARIANT_COMPONENT, prefab_key,
+    };
+    use trove_entity::{ComponentView, UpdateView, Val, wires::TRANSFORM};
+    use trove_world::abilities::Prediction;
+    const PICK: &str = "abilities/zq/charge";
+    const SHOT: &str = "abilities/zq/charge_shot";
+    const FREE: &str = "abilities/zq/full_charge";
+    const LUCKY: &str = "abilities/zq/lucky";
+    const PROC: &str = "abilities/zq/lucky_proc";
+    const GLOW: &str = "abilities/zq/lucky_glow";
+    let bullets = ["abilities/zq/a", "abilities/zq/c"];
+    let charged = |full, energy| {
+        let tier = |percent, at: usize, speed| ChargeTier {
+            percent,
+            bullet: prefab_key(bullets[at]),
+            speed,
+            energy,
+        };
+        let tiers = [tier(0.0, 0, 20.0), tier(100.0, 1, 150.0)];
+        UseKind::Charged(Charged {
+            tiers: (0..).zip(tiers).collect(),
+            full,
+            cast_modifiers: Vec::new(),
+            pierces_bodies: false,
+            pierces_terrain: false,
+            meets_bodies: true,
+            cooldown: 0.0,
+            cooldown_vfx: String::new(),
+            cooldown_sound: String::new(),
+        })
+    };
+    let item = |path: &str, slot, component, kind| AbilityUse {
+        path: prefab_key(path),
+        components: vec![component],
+        slot_type: Some(slot),
+        kind,
+        ..AbilityUse::default()
+    };
+    let wears = UseKind::ItemEffects(ItemEffects {
+        effects: vec![prefab_key(PROC)],
+        casts: false,
+    });
+    let picks = UseKind::Other(VARIANT_COMPONENT);
+    let more = vec![
+        AbilityUse {
+            plays: Some(19),
+            ..item(PICK, 1, VARIANT_COMPONENT, picks)
+        },
+        item(SHOT, 19, CHARGED_USE, charged(1.0, 40.0)),
+        item(FREE, 23, CHARGED_USE, charged(0.0, 0.0)),
+        item(LUCKY, 15, ITEM_EFFECTS_USE, wears),
+    ];
+    let effect = |path: &str, component, duration, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let proc = EffectDetail::Trigger(Trigger {
+        applies: Applies {
+            effect: prefab_key(GLOW),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_dealt: false,
+        on_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: 19,
+        chance: 1.0,
+        cooldown: 5.0,
+        on_holder: true,
+        unread: Vec::new(),
+    });
+    let glow = EffectDetail::SlotSwap(SlotSwap {
+        plays: 23,
+        picker: 1,
+        ends_at_begin: true,
+        ends_mid_use: false,
+    });
+    let mut prefabs = vec![
+        effect(PROC, 0x12C, -1.0, proc),
+        effect(GLOW, SLOT_SWAP_COMPONENT, 5.0, glow),
+    ];
+    prefabs.extend(bullets.map(|path| Prefab {
+        path: prefab_key(path),
+        ..wearing_bullet()
+    }));
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, prefabs);
+    let mut client = PickerClient::new(&f);
+    let (picker, shot, free) = (bar_id(&f, PICK), bar_id(&f, SHOT), bar_id(&f, FREE));
+    // The charged bullets Alice is told of, each's prefab, draw and velocity, and her energy.
+    let fired = |told: &[RawMessage]| -> Vec<_> {
+        let spawns = told
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        let spawns =
+            spawns.filter(|spawn| bullets.map(Some).contains(&spawn.asset_path.as_deref()));
+        let fired = spawns.map(|spawn| {
+            let view = UpdateView::parse(&spawn.entity).unwrap();
+            let velocity = view.component(TRANSFORM).unwrap().field(1);
+            (spawn.asset_path.unwrap(), spawn.unknown_7, velocity)
+        });
+        fired.collect()
+    };
+    let energy = |told: &[RawMessage]| {
+        (-75..=100).find(|e| told.contains(&protocol::set_combat_energy_local(41, *e)))
+    };
+    let mut draws = Prediction::new(41);
+    let mut next = |at: usize, speed: f32| {
+        let velocity = Some(Val::Floats(vec![speed, 0.0, 0.0]));
+        let draw = Some(draws.next_u64() as i64);
+        (bullets[at].to_owned(), draw, velocity)
+    };
+    // The ids `messages` remove from Alice's effect map f0, where a trigger's swap goes.
+    let gone = |messages: &[RawMessage]| -> Vec<u64> {
+        let bodies = deltas(messages, 41, 0x102).into_iter();
+        let patches = bodies.filter_map(|body| {
+            let view = ComponentView::parse_delta(0x102, &body).unwrap();
+            view.patch(0, 0)
+        });
+        patches.flat_map(|patch| patch.removed).collect()
+    };
+    let plays = |slot: u8| vec![vec![(0x144, vec![0x1e, 0x00, slot * 2, 0x1e])]];
+    let (ms, ended) = (Duration::from_millis, protocol::end_interaction(41));
+    // The charge's begin puts the swap on at the next tick, which cancels nothing.
+    client.begin(&mut f, picker, 1, PICK);
+    client.verify(&mut f, picker, 1, 19);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    f.host.think(&mut f.store, client.base + ms(40));
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let cancel = protocol::cancel_interaction(41, 1);
+    assert_eq!(bar_patches(&told), plays(23));
+    assert!(!told.contains(&cancel) && !seen.contains(&cancel));
+    // Its shot with no End fires A and spends 40, and Bob is told the use ended.
+    client.late = ms(200);
+    client.charge(&mut f, shot, 1);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(fired(&told), [next(0, 20.0)]);
+    assert!(energy(&told) == Some(60) && seen.contains(&ended));
+    // The free charge gives the picker back; the swap goes at the next tick, told to both.
+    client.begin(&mut f, picker, 2, PICK);
+    client.verify(&mut f, picker, 2, 23);
+    assert_eq!(bar_patches(&drain(&mut to_alice)), plays(19));
+    drain(&mut to_bob);
+    f.host.think(&mut f.store, client.base + ms(240));
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert!(gone(&told).len() == 1 && gone(&seen).len() == 1);
+    // Its shot fires C and spends nothing, and Bob is told the use ended.
+    client.late = ms(280);
+    client.charge(&mut f, free, 2);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(fired(&told), [next(1, 150.0)]);
+    assert!(energy(&told).is_none() && seen.contains(&ended));
+    // Past the trigger's cooldown, a second swap left unused goes at 5 s, the picker back.
+    f.host.think(&mut f.store, client.base + ms(5_960));
+    client.late = ms(6_000);
+    client.begin(&mut f, picker, 3, PICK);
+    client.verify(&mut f, picker, 3, 19);
+    f.host.think(&mut f.store, client.base + ms(6_040));
+    assert_eq!(bar_patches(&drain(&mut to_alice)), plays(23));
+    client.late = ms(6_200);
+    client.charge(&mut f, shot, 3);
+    assert_eq!(fired(&drain(&mut to_alice)), [next(0, 20.0)]);
+    for (at, removed, patched) in [(10_900, 0, vec![]), (11_100, 1, plays(19))] {
+        f.host.think(&mut f.store, client.base + ms(at));
+        let told = drain(&mut to_alice);
+        assert_eq!((gone(&told).len(), bar_patches(&told)), (removed, patched));
+    }
+}
+
+/// The gunslinger's step GS6. A listed blast leap at 2 {f4 an explosion r 4, f6 0.5 s, f8 65, f12
+/// a ×0.5 slow, f13 a slow fall}, begun 3 blocks above the ground beside a mob: its begin spends 65
+/// and puts the slow fall on Alice, told to Bob, its End takes the slow off, and the first tick
+/// past 0.5 s spawns the explosion on the ground below with Alice's next draw, told with 0x2E f0,
+/// 0x0C and 0x28 alone, which hits the mob. A shooter's begin 10 ms past 0.5 s, before a tick,
+/// sets the blast off first and its shot draws after it; an Other at 0.2 s sets it off at once.
+/// Alice's death at 0.2 s drops a begun leap's blast, as 60 blocks of air below do, neither
+/// drawing.
+#[test]
+fn a_blast_leap_pays_at_its_begin_and_blasts_the_ground_below_once_before_anything_after_it() {
+    use trove_content::tables::{
+        AbilityUse, BLAST_LEAP_USE, BlastLeap, DamageInfo, DamageParameters, Effect, EffectBase,
+        EffectDetail, Explosion, MeleeShape, Modifier, Prefab, SLOW_FALL_COMPONENT, UseKind,
+        prefab_key,
+    };
+    use trove_entity::wires::{PREDICTED, TEAM, TRANSFORM};
+    use trove_entity::{UpdateView, Val};
+    use trove_world::abilities::Prediction;
+    const LEAP: &str = "abilities/zq/leap";
+    const BLAST: &str = "abilities/zq/leap_blast";
+    const FALL: &str = "abilities/zq/leap_fall";
+    const GUN: &str = "abilities/zq/gun";
+    let slow = Modifier {
+        stat: 8,
+        op: 4,
+        amount: 0.5,
+        ..Modifier::read(&Default::default())
+    };
+    let leap = AbilityUse {
+        path: prefab_key(LEAP),
+        components: vec![BLAST_LEAP_USE],
+        slot_type: Some(2),
+        kind: UseKind::BlastLeap(BlastLeap {
+            explosion: prefab_key(BLAST),
+            delay: 0.5,
+            cost: 65,
+            cast_modifiers: vec![slow],
+            effects: vec![prefab_key(FALL)],
+            ..BlastLeap::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let gun = AbilityUse {
+        slot_type: Some(19),
+        ..engine_shooter(GUN)
+    };
+    let hit = DamageInfo {
+        flat: 10,
+        damage_type: 0,
+        factor: 6.0,
+        ..DamageInfo::DEFAULT
+    };
+    let explosion = Explosion {
+        hit: DamageParameters {
+            hit,
+            on_hit: String::new(),
+            second_effect: String::new(),
+        },
+        shape: Some(MeleeShape::Sphere { radius: 4.0 }),
+        offset: [0.0; 3],
+        max_targets: 100,
+        removes: true,
+    };
+    let base = EffectBase {
+        world_check: true,
+        duration: 3.25,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        factor: 1.0,
+    };
+    let prefabs = vec![
+        Prefab {
+            path: prefab_key(BLAST),
+            components: vec![0x2E, 0xB2],
+            explosion: Some(explosion),
+            ..Prefab::default()
+        },
+        Prefab {
+            path: prefab_key(FALL),
+            components: vec![SLOW_FALL_COMPONENT],
+            effect: Some(Effect {
+                component: SLOW_FALL_COMPONENT,
+                base,
+                detail: EffectDetail::Other,
+            }),
+            ..Prefab::default()
+        },
+        wearing_bullet(),
+    ];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, vec![leap, gun], prefabs);
+    let mut client = PickerClient::new(&f);
+    let (leap, gun, sword) = (bar_id(&f, LEAP), bar_id(&f, GUN), bar_id(&f, BARE_SWORD));
+    // Alice 3 blocks above the ground beside a mob, Bob out of the explosions' reach.
+    let alice = f.host.members[&SessionId(1)].account;
+    let (mob, at) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    let ground = f.spawn[1];
+    let above = |up: f32| [at[0] + 1.0, ground + up, at[2]];
+    f.moved(1, above(3.0));
+    f.moved(2, [at[0] + 11.0, ground + 3.0, at[2]]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // What Alice is told spawns of `path`: each's owner, draw and place. The explosion does not
+    // fly: 0x2E f0, 0x0C and 0x28 alone.
+    let spawned = |told: &[RawMessage], path: &str| -> Vec<_> {
+        let path = prefab_key(path);
+        let spawns = told
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        let spawns = spawns.filter(|spawn| spawn.asset_path.as_deref() == Some(&path));
+        let spawns = spawns.map(|spawn| {
+            let view = UpdateView::parse(&spawn.entity).unwrap();
+            let transform = view.component(TRANSFORM).unwrap();
+            if path == prefab_key(BLAST) {
+                let form = (view.wires().collect::<Vec<_>>(), transform.fields(0));
+                assert_eq!(form, (vec![TRANSFORM, TEAM, PREDICTED], vec![0]));
+            }
+            (spawn.owner_entity_id, spawn.unknown_7, transform.field(0))
+        });
+        spawns.collect()
+    };
+    let mut draws = Prediction::new(41);
+    let mut next = || Some(draws.next_u64() as i64);
+    let landing = Some(Val::Floats(above(0.0).to_vec()));
+    let (ms, base) = (Duration::from_millis, client.base);
+    // 65 and the slow fall at the begin, the slow off at the End, the blast past 0.5 s.
+    client.begin(&mut f, leap, 1, LEAP);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert!(told.contains(&protocol::set_combat_energy_local(41, 35)));
+    let (fell, _) = f1_patches(&seen, 41);
+    assert!(fell.len() == 1 && fell[0].1 == prefab_key(FALL));
+    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1);
+    client.late = ms(50);
+    client.end(&mut f, 1);
+    assert_eq!(deltas(&drain(&mut to_bob), 41, 0x0E).len(), 1);
+    f.host.think(&mut f.store, base + ms(480));
+    assert!(spawned(&drain(&mut to_alice), BLAST).is_empty());
+    f.host.think(&mut f.store, base + ms(520));
+    let blast = (Some(41), next(), landing.clone());
+    assert_eq!(spawned(&drain(&mut to_alice), BLAST), [blast]);
+    f.host.think(&mut f.store, base + ms(560));
+    let told = drain(&mut to_alice);
+    assert!(told.iter().filter_map(set_health).any(|(id, _)| id == mob));
+    // A shooter's begin past 0.5 s, before a tick: the blast first, then its shot's draw.
+    client.late = ms(60_000);
+    client.begin(&mut f, leap, 2, LEAP);
+    client.late += ms(510);
+    client.begin(&mut f, gun, 3, GUN);
+    let blast = (Some(41), next(), landing.clone());
+    assert_eq!(spawned(&drain(&mut to_alice), BLAST), [blast]);
+    client.shoot(&mut f, gun, 3);
+    let bullet = &spawned(&drain(&mut to_alice), "abilities/zq/wearing_bullet")[0];
+    assert_eq!(bullet.1, next());
+    // An Other at 0.2 s sets the blast off at once, and the tick past 0.5 s adds none.
+    client.late = ms(120_000);
+    client.begin(&mut f, leap, 4, LEAP);
+    client.late += ms(200);
+    client.begin(&mut f, sword, 5, BARE_SWORD);
+    let blast = (Some(41), next(), landing);
+    assert_eq!(spawned(&drain(&mut to_alice), BLAST), [blast]);
+    f.host.think(&mut f.store, base + ms(120_600));
+    assert!(spawned(&drain(&mut to_alice), BLAST).is_empty());
+    // Bob's strikes kill Alice at 0.2 s: no blast; then she lives again.
+    let began = protocol::begin_interaction(41, leap as i64);
+    client.late = ms(180_000);
+    drain(&mut to_bob);
+    client.begin(&mut f, leap, 6, LEAP);
+    assert!(drain(&mut to_bob).contains(&began));
+    f.moved(2, above(3.5));
+    for _ in 0..10 {
+        let at = base + ms(180_200);
+        f.host
+            .strike(&mut f.store, SessionId(2), Strike::Ability, None, at);
+    }
+    f.host.think(&mut f.store, base + ms(180_600));
+    assert!(spawned(&drain(&mut to_alice), BLAST).is_empty());
+    let gate = base + ms(180_600) + tuning().combat.respawn_delay;
+    f.host.think(&mut f.store, gate);
+    f.host.respawn(SessionId(1));
+    // 60 blocks up, no ground: no blast. Neither drew: the next shot takes the next draw.
+    f.moved(1, above(60.0));
+    client.late = gate - base + ms(1_000);
+    drain(&mut to_bob);
+    client.begin(&mut f, leap, 7, LEAP);
+    assert!(drain(&mut to_bob).contains(&began));
+    f.host.think(&mut f.store, base + client.late + ms(600));
+    assert!(spawned(&drain(&mut to_alice), BLAST).is_empty());
+    client.late += ms(1_000);
+    client.begin(&mut f, gun, 8, GUN);
+    client.shoot(&mut f, gun, 8);
+    let bullet = &spawned(&drain(&mut to_alice), "abilities/zq/wearing_bullet")[0];
+    assert_eq!(bullet.1, next());
 }
 
 /// The ids of the items on the bar of player 41, in slot order, as a newcomer sees them.

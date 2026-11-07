@@ -645,7 +645,7 @@ fn three_ice_mage_prefabs_are_dead() {
 /// engine-ready, and the kinds the others lack, printed as counts (plan step 1).
 #[test]
 fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abilities() {
-    let (_, uses, effects) = require_tables!();
+    let (install, uses, effects) = require_tables!();
     let mut lacking: BTreeMap<u64, usize> = BTreeMap::new();
     // The passive kinds with an INFERRED reason, and the ready abilities that rest on each.
     let inferred: Vec<u64> = tables::PASSIVE
@@ -766,6 +766,85 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
             .any(|path| path == mods.path.as_str())
     );
     assert!(!uses.engine_ready(&mods.path));
+    // The gunslinger's charged shots by key: percent, speed and energy, after f8 (gunslinger step
+    // GS2).
+    let charged = |name: &str| {
+        let path = format!("abilities/gunslinger/revamp/{name}");
+        let Some(UseKind::Charged(charged)) = uses.get(&path).map(|held| &held.kind) else {
+            panic!("{path}: no 0xBE")
+        };
+        let tiers = charged.tiers.iter();
+        let tiers = tiers.map(|(key, tier)| (*key, tier.percent, tier.speed, tier.energy));
+        (charged.full, tiers.collect::<Vec<_>>())
+    };
+    let tiers = |energy| {
+        vec![
+            (0, 0.0, 20.0, energy),
+            (1, 40.0, 35.0, energy),
+            (2, 100.0, 150.0, energy),
+        ]
+    };
+    assert_eq!(charged("charge_shot_normal"), (0.85, tiers(40.0)));
+    let mut free = tiers(0.0);
+    free[1].1 = 50.0;
+    assert_eq!(charged("charge_shot_full_charge"), (0.0, free));
+    // Lucky Shot's proc blocked by four tags, its execute at 35 % and its dodge's removal of
+    // both slow falls (gunslinger step GS4).
+    let detail = |name: &str| {
+        let path = format!("abilities/gunslinger/revamp/{name}");
+        let effect = effects.get(&path).and_then(|found| found.effect.as_ref());
+        effect.map(|effect| effect.detail.clone()).expect(name)
+    };
+    let EffectDetail::Trigger(proc) = detail("passive_instant_charge_shot_proc") else {
+        panic!("no proc")
+    };
+    assert_eq!(
+        (proc.chance, proc.cooldown, proc.blocked_tags.len()),
+        (0.2, 5.0, 4)
+    );
+    let EffectDetail::Trigger(snipe) = detail("charge_shot_snipe_effect") else {
+        panic!("no execute")
+    };
+    let execute = (
+        snipe.on_low_victim,
+        snipe.health_share,
+        snipe.dealt_tag.as_str(),
+    );
+    assert_eq!(execute, (true, 0.35, "snipershot_damage"));
+    assert!(proc.unread.is_empty() && snipe.unread.is_empty() && !snipe.on_holder);
+    let EffectDetail::Remove(remove) = detail("slowfall_effect_dodge_remove") else {
+        panic!("no removal")
+    };
+    let falls = [
+        "basic_shoot_bullet_effect_slowfall",
+        "blast_jump_effect_slowfall",
+    ];
+    let falls = falls.map(|name| format!("abilities/gunslinger/revamp/{name}"));
+    assert!(remove.paths == falls && remove.tags.is_empty());
+    // With its swap, f16 false beside f2, the passive is ready (gunslinger step GS5).
+    assert!(uses.engine_ready("abilities/gunslinger/revamp/passive_instant_charge_shot"));
+    // Blast Jump's leap is ready; the lunar lancer's, with f18 and a gain, is not (gunslinger
+    // step GS6).
+    let leap = |path: &str| match uses.get(path).map(|held| &held.kind) {
+        Some(UseKind::BlastLeap(leap)) => leap.clone(),
+        other => panic!("{path}: {other:?}"),
+    };
+    let jump = leap("abilities/gunslinger/revamp/blast_jump");
+    let read = (jump.explosion.as_str(), jump.delay, jump.cost, jump.lift);
+    let explosion = "abilities/gunslinger/revamp/blast_jump_explosion";
+    assert_eq!(read, (explosion, 0.466_667, 65, 20.0));
+    assert_eq!((jump.cast_modifiers.len(), jump.effects.len()), (1, 1));
+    assert!(uses.engine_ready("abilities/gunslinger/revamp/blast_jump"));
+    let lunar = "abilities/lunarlancer/revamp/lunar_leap";
+    assert!(leap(lunar).unknown() && !uses.engine_ready(lunar));
+    // The bounce-bomb ball's jump (f6 0, f15, f17) reads as one it could run, but the table holds
+    // no conveyance's 0xC8: only a conveyance's launchers run.
+    let bounce = "abilities/mount/ball_bouncebomb_jump";
+    let file = format!("prefabs/{bounce}.binfab");
+    let data = install.read(&file).expect(bounce);
+    let read = tables::AbilityUse::read(bounce, &data).map(|held| held.kind);
+    assert!(matches!(read, Some(UseKind::BlastLeap(leap)) if !leap.unknown()));
+    assert!(uses.get(bounce).is_none());
     assert!(uses.len() > 100, "{} abilities", uses.len());
 }
 

@@ -22,6 +22,8 @@
 //! |---|---|---|
 //! | 0xBA shooter (s1) | 0 speed, 1 life, 3 cost, 5 state, 8 bullets, 10 interruptible, 13 keep shooting, 17, 18, 19 cooldown, 24 bone, 26 lead, 28 its charges | [`Shooter`] |
 //! | 0x2FC fan (s1, s2) | s1 a 0xBA's, s2 0 the transforms | [`Fan`] |
+//! | 0xBE charged shooter (s1) | 0 the tiers by key (0 percent, 1 bullet, 2 speed, 3 energy), 8 seconds to full, 10 cast modifiers, 11, 12 and 13 its bullets' bodies and blocks, 14 cooldown, 15 its ready effect, 16 its ready sound | [`Charged`] |
+//! | 0xC8 blast leap (s1) | 4 explosion, 6 delay, 8 cost, 9 lift, 12 cast modifiers, 13 effects on its user, 15, 16 cooldown, 17 no ray, 18 | [`BlastLeap`] |
 //! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
 //! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17, 19, 20, 23 charges | [`SelfCast`] |
 //! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, 1 whether its wearer casts them | [`ItemEffects`] |
@@ -80,6 +82,10 @@ use crate::{Error, Install};
 pub const SHOOTER_USE: u64 = super::SHOOTER_COMPONENT;
 /// The fan, a 0xBA by another name (index 382; FACT `FUN_140697970`, `FUN_140697cf0`).
 pub const FAN_USE: u64 = 0x2FC;
+/// The charged shooter (index 95; FACT `FUN_140643850`, `FUN_140642460`; [`Charged`]).
+pub const CHARGED_USE: u64 = 0xBE;
+/// The blast leap (index 100; FACT `FUN_14061ed30`, `FUN_14061f7b0`; [`BlastLeap`]).
+pub const BLAST_LEAP_USE: u64 = 0xC8;
 /// The summon (index 183; FACT `FUN_14079f120`, `FUN_14079f270`, the note's section 4.2).
 pub const SUMMON_USE: u64 = 0x16E;
 /// The self-cast (index 135; FACT `FUN_140742d50`, `FUN_1407428b0`, the note's sections 4.3 and
@@ -131,8 +137,10 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// plays as the item it picks, as it does a 0x1D0's tier from its step NN6 ([`FuelPick`]), and a
 /// teleport's 0x78 at its step NN10 ([`Dash`]), which is not in [`RUN`] either: a 0x78 of another
 /// movement is a kind its own chain does not run. An ability whose use is none of them is not
-/// engine-ready, whatever its chain.
-pub const RUN_USES: [u64; 12] = [
+/// engine-ready, whatever its chain. The gunslinger's step GS2 adds the charged shooter 0xBE
+/// ([`Charged`]), a use alone, so not in [`RUN`] either, and its step GS6 the blast leap 0xC8
+/// ([`BlastLeap`]).
+pub const RUN_USES: [u64; 14] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -145,6 +153,8 @@ pub const RUN_USES: [u64; 12] = [
     super::VARIANT_COMPONENT,
     FUEL_PICK_USE,
     DASH_COMPONENT,
+    CHARGED_USE,
+    BLAST_LEAP_USE,
 ];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
@@ -170,8 +180,9 @@ pub const RUN_USES: [u64; 12] = [
 /// their step DN2 the shaped hit 0x2FE; the neon ninja's step NN1 the fuel change 0x20C,
 /// its step NN4 the slot swap 0x12E ([`AbilityUses::with_readiness`] checks what it plays), its
 /// step NN6 the fuel picker 0x1D0 (as it checks its tiers), its step NN8 the fuel tiers 0x1CE, its
-/// step NN11 the renew 0x1C8.
-pub const RUN: [u64; 60] = [
+/// step NN11 the renew 0x1C8; the gunslinger's step GS1 the slow fall 0x1F8, held and told, its
+/// holder's own client slowing its fall, its step GS4 the removal 0x2F6.
+pub const RUN: [u64; 62] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -232,6 +243,8 @@ pub const RUN: [u64; 60] = [
     FUEL_PICK_USE,
     super::FUEL_TIERS_COMPONENT,
     super::RENEW_COMPONENT,
+    super::SLOW_FALL_COMPONENT,
+    super::REMOVE_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -1105,10 +1118,11 @@ pub struct Readiness {
     /// `Arc`, `Target` or `RandomInRadius` place; or a damage modifier with a capacity
     /// ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its f31,
     /// [`super::ShapedHit`]), a hit whose fuel amount is below 0
-    /// ([`super::DamageInfo::fuel_gain`]), a slot swap whose expiry waits on its use or whose
-    /// item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`]) anywhere, or a
-    /// fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
-    /// ([`super::Renew::by_source`]).
+    /// ([`super::DamageInfo::fuel_gain`]), a slot swap whose expiry waits on its use with no f2
+    /// or whose item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`])
+    /// anywhere, or a fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
+    /// ([`super::Renew::by_source`]), or a charged shooter with no tier at key 0 ([`Charged`]), or
+    /// a blast leap with f18, a negative f8 or f15 beside an f6 above 0 ([`BlastLeap`]).
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -1219,10 +1233,13 @@ impl Readiness {
             .iter()
             .copied()
             .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
-            // A melee's or a teleport's own use is no kind of its chain.
+            // A melee's, a teleport's, a charged shooter's or a blast leap's own use is no kind of
+            // its chain.
             .filter(|kind| match ability.kind {
                 UseKind::Melee(_) => *kind != super::MELEE_COMPONENT,
                 UseKind::Dash(_) => *kind != DASH_COMPONENT,
+                UseKind::Charged(_) => *kind != CHARGED_USE,
+                UseKind::BlastLeap(_) => *kind != BLAST_LEAP_USE,
                 _ => true,
             })
             .collect();
@@ -1238,6 +1255,8 @@ impl Readiness {
             || (matches!(ability.kind, UseKind::Melee(_)) && !ability.reaches().is_empty())
             || matches!(&ability.kind, UseKind::Fan(fan) if fan.unread)
             || matches!(&ability.kind, UseKind::FuelPick(pick) if pick.field_3)
+            || matches!(&ability.kind, UseKind::Charged(charged) if !charged.tiers.contains_key(&0))
+            || matches!(&ability.kind, UseKind::BlastLeap(leap) if leap.unknown())
         {
             unread.push(ability.path.clone());
         }
@@ -1347,9 +1366,11 @@ impl Readiness {
             });
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
                 Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
+                // Without f16 its expiry waits on its item's use, whose begin ends it first with
+                // f2 (the gunslinger design's D23).
                 Some(EffectDetail::SlotSwap(swap)) => {
                     let expires = prefab.effect.iter().any(|e| e.base.duration >= 0.0);
-                    expires && !swap.ends_mid_use
+                    expires && !swap.ends_mid_use && !swap.ends_at_begin
                 }
                 Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
@@ -1569,6 +1590,10 @@ impl AbilityUse {
         let kind = match use_kind {
             Some(SHOOTER_USE) => UseKind::Shooter(Shooter::read(&section(SHOOTER_USE, 1))),
             Some(FAN_USE) => UseKind::Fan(Fan::read(&section(FAN_USE, 1), &section(FAN_USE, 2))),
+            Some(CHARGED_USE) => UseKind::Charged(Charged::read(&section(CHARGED_USE, 1))),
+            Some(BLAST_LEAP_USE) => {
+                UseKind::BlastLeap(BlastLeap::read(&section(BLAST_LEAP_USE, 1)))
+            }
             Some(SUMMON_USE) => UseKind::Summon(Summon::read(&section(SUMMON_USE, 1))),
             Some(SELF_CAST_USE) => UseKind::SelfCast(SelfCast::read(&section(SELF_CAST_USE, 1))),
             Some(ITEM_EFFECTS_USE) => {
@@ -1649,6 +1674,13 @@ impl AbilityUse {
             UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. }) => {
                 shooter.bullets.iter().map(String::as_str).collect()
             }
+            UseKind::Charged(charge) => charge.tiers.values().map(|t| t.bullet.as_str()).collect(),
+            UseKind::BlastLeap(leap) => {
+                let effects = leap.effects.iter().map(String::as_str);
+                std::iter::once(leap.explosion.as_str())
+                    .chain(effects)
+                    .collect()
+            }
             UseKind::SelfCast(cast) => cast.effects.iter().map(String::as_str).collect(),
             UseKind::ItemEffects(items) => items.effects.iter().map(String::as_str).collect(),
             UseKind::Thrower(throw) => vec![throw.bullet.as_str()],
@@ -1682,6 +1714,10 @@ pub enum UseKind {
     Shooter(Shooter),
     /// 0x2FC.
     Fan(Fan),
+    /// 0xBE.
+    Charged(Charged),
+    /// 0xC8.
+    BlastLeap(BlastLeap),
     /// 0x16E.
     Summon(Summon),
     /// 0x10E.
@@ -1712,6 +1748,8 @@ impl UseKind {
         match self {
             Self::Shooter(_) => Some(SHOOTER_USE),
             Self::Fan(_) => Some(FAN_USE),
+            Self::Charged(_) => Some(CHARGED_USE),
+            Self::BlastLeap(_) => Some(BLAST_LEAP_USE),
             Self::Summon(_) => Some(SUMMON_USE),
             Self::SelfCast(_) => Some(SELF_CAST_USE),
             Self::ItemEffects(_) => Some(ITEM_EFFECTS_USE),
@@ -1809,21 +1847,190 @@ impl Shooter {
     /// Its bullets' 0xAE f7, which the shot writes over their prefab's (FACT `FUN_14078e3e0`).
     #[must_use]
     pub fn pierce(&self) -> i64 {
-        let mut pierce = 0;
-        if self.pierces_bodies {
-            pierce |= Self::PIERCES_BODIES;
-        }
-        if self.pierces_terrain {
-            pierce |= Self::PIERCES_TERRAIN;
-        }
-        pierce
+        pierce(self.pierces_bodies, self.pierces_terrain)
     }
+}
+
+/// A shot's 0xAE f7 from whether it pierces bodies and blocks ([`Shooter::pierce`],
+/// [`Charged::pierce`]).
+fn pierce(bodies: bool, terrain: bool) -> i64 {
+    let mut pierce = 0;
+    if bodies {
+        pierce |= Shooter::PIERCES_BODIES;
+    }
+    if terrain {
+        pierce |= Shooter::PIERCES_TERRAIN;
+    }
+    pierce
 }
 
 impl Default for Shooter {
     /// Each field at the schema's default.
     fn default() -> Self {
         Self::read(&Object::default())
+    }
+}
+
+/// The charged shooter 0xBE (s1; FACT, its fields `FUN_140643850`, its begin `FUN_1406434c0`, its
+/// tick `FUN_140643670`, its shot `FUN_140642460`): held from its begin at the tier of key 0, it
+/// steps to each next key whose percent the share of f8 held reaches, and its shot fires the tier
+/// it is at. Each field at the schema's default when left out; the sounds, animations and bone (f1
+/// to f5, f9) are the client's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Charged {
+    /// f0: its tiers by key. With none at key 0 its shot fires nothing and its client draws nothing
+    /// (FACT `FUN_140642460`), which troved cannot tell, so such a use is not ready (the gunslinger
+    /// design's D27).
+    pub tiers: BTreeMap<u64, ChargeTier>,
+    /// f8 (default 1): the seconds held to a full charge; 0 or below is full at once.
+    pub full: f32,
+    /// f10's `ModDataGroup` f0: its user's modifiers from its begin to its end, the item as source.
+    pub cast_modifiers: Vec<Modifier>,
+    /// f11: its bullets pierce bodies, [`Shooter::PIERCES_BODIES`] in their 0xAE f7.
+    pub pierces_bodies: bool,
+    /// f12: its bullets pierce blocks, [`Shooter::PIERCES_TERRAIN`] in their 0xAE f7.
+    pub pierces_terrain: bool,
+    /// f13 (default true): its bullets meet bodies, 0x40F in their 0xAE f6, else 1.
+    pub meets_bodies: bool,
+    /// f14: its cooldown in seconds, from its shot.
+    pub cooldown: f64,
+    /// f15: the effect the client plays when the cooldown ends (INFERRED from the field order, as
+    /// a 0x10E's f4 and f13; empty on every install 0xBE).
+    pub cooldown_vfx: String,
+    /// f16: the sound the client plays when the cooldown ends (INFERRED, as f15).
+    pub cooldown_sound: String,
+}
+
+/// A tier of a [`Charged`], a `ChargedShot` (FACT `FUN_140643b10`); its effects and sounds (f4 to
+/// f7) are the client's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChargeTier {
+    /// f0: the percent of a full charge that reaches it from the tier before.
+    pub percent: f32,
+    /// f1: its bullet ([`prefab_key`]).
+    pub bullet: String,
+    /// f2: its bullet's speed, times stat 27.
+    pub speed: f32,
+    /// f3: the energy its shot spends, cut to a whole number, while its user's is above 0; a use
+    /// with one above 0 needs energy to begin (FACT `FUN_1406420b0`, `FUN_140642460`).
+    pub energy: f32,
+}
+
+impl Charged {
+    fn read(object: &Object<'_>) -> Self {
+        let entries = match object.get(0) {
+            Some(Value::Map { entries, .. } | Value::IntMap { entries, .. }) => entries.as_slice(),
+            _ => &[],
+        };
+        let tiers = entries.iter().filter_map(|(key, tier)| {
+            let tier = tier.as_object().or_else(|| tier.as_sections()?.first())?;
+            let tier = ChargeTier {
+                percent: float(tier, 0).unwrap_or(0.0),
+                bullet: prefab_key(&text(tier, 1)),
+                speed: float(tier, 2).unwrap_or(0.0),
+                energy: float(tier, 3).unwrap_or(0.0),
+            };
+            Some((*key, tier))
+        });
+        Self {
+            tiers: tiers.collect(),
+            full: float(object, 8).unwrap_or(1.0),
+            cast_modifiers: mod_group(object, 10),
+            pierces_bodies: boolean(object, 11, false),
+            pierces_terrain: boolean(object, 12, false),
+            meets_bodies: boolean(object, 13, true),
+            cooldown: double(object, 14).unwrap_or(0.0),
+            cooldown_vfx: text(object, 15),
+            cooldown_sound: text(object, 16),
+        }
+    }
+
+    /// The tier a shot `held` seconds after its begin fires, with its key (FACT `FUN_140643670`):
+    /// from key 0, each next key whose percent the share of f8 held, 0 to 100, reaches; with f8 at
+    /// 0 or below, 100. `None` without a tier at key 0.
+    #[must_use]
+    pub fn tier_at(&self, held: f32) -> Option<(u64, &ChargeTier)> {
+        let share = if self.full > 0.0 {
+            (held / self.full).clamp(0.0, 1.0) * 100.0
+        } else {
+            100.0
+        };
+        let mut at = (0, self.tiers.get(&0)?);
+        while let Some(next) = self.tiers.get(&(at.0 + 1)).filter(|t| t.percent <= share) {
+            at = (at.0 + 1, next);
+        }
+        Some(at)
+    }
+
+    /// The most energy a tier spends: above 0, a begin needs energy above 0 (FACT
+    /// `FUN_1406420b0`).
+    #[must_use]
+    pub fn cost(&self) -> f32 {
+        self.tiers
+            .values()
+            .map(|tier| tier.energy)
+            .fold(0.0, f32::max)
+    }
+
+    /// Its bullets' 0xAE f7, which its shot writes as a shooter's does (FACT `FUN_140642460`).
+    #[must_use]
+    pub fn pierce(&self) -> i64 {
+        pierce(self.pierces_bodies, self.pierces_terrain)
+    }
+}
+
+/// The blast leap 0xC8 (s1; FACT, its begin `FUN_14061fea0`, its tick `FUN_140620090`, its blast
+/// `FUN_14061f7b0`): its begin spends f8, starts f16 and puts f13 on its user, f12 on it until its
+/// end; f6 seconds after its begin its own client lifts itself at f9 and the f4 explosion spawns on
+/// the ground below, or with f17 at its user. Each field at the schema's default when left out; the
+/// effects, sounds and animation (f3, f5, f7, f10, f11, f14) are the client's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlastLeap {
+    /// f4: the explosion its blast spawns ([`prefab_key`]).
+    pub explosion: String,
+    /// f6: the seconds from its begin to its blast.
+    pub delay: f32,
+    /// f8: the energy its begin spends while its user's is above 0 (FACT `FUN_14061f6c0`).
+    pub cost: i64,
+    /// f9: the vertical speed its own client sets at the blast, which troved does not send.
+    pub lift: f32,
+    /// f12's `ModDataGroup` f0: its user's modifiers from its begin to its end, the item as source.
+    pub cast_modifiers: Vec<Modifier>,
+    /// f13: the effects its begin puts on its user, cast by it from the item (FACT
+    /// `FUN_14061fd80`).
+    pub effects: Vec<String>,
+    /// f15: its end finishes it (FACT `FUN_14061f770`).
+    pub ends_at_end: bool,
+    /// f16: its cooldown in seconds, from its begin.
+    pub cooldown: f32,
+    /// f17: its blast skips the ray down and spawns at its user.
+    pub skips_ray: bool,
+    /// f18: UNKNOWN, the lunar lancer's (INFERRED a spend at 0 energy or below).
+    pub field_18: bool,
+}
+
+impl BlastLeap {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            explosion: prefab_key(&text(object, 4)),
+            delay: float(object, 6).unwrap_or(0.0),
+            cost: whole(object, 8).unwrap_or(0),
+            lift: float(object, 9).unwrap_or(0.0),
+            cast_modifiers: mod_group(object, 12),
+            effects: paths(object, 13),
+            ends_at_end: boolean(object, 15, false),
+            cooldown: float(object, 16).unwrap_or(0.0),
+            skips_ray: boolean(object, 17, false),
+            field_18: boolean(object, 18, false),
+        }
+    }
+
+    /// Whether it holds what the engine does not know (the gunslinger design's D16 and D29): f18,
+    /// a negative f8 (the lunar lancer's gain), or f15 beside an f6 above 0, which no install 0xC8
+    /// has.
+    #[must_use]
+    pub fn unknown(&self) -> bool {
+        self.field_18 || self.cost < 0 || (self.ends_at_end && self.delay > 0.0)
     }
 }
 
@@ -3064,6 +3271,74 @@ mod tests {
         assert!(ready(runs) && !ready(odd));
     }
 
+    /// A charged shooter's shot starts at its tier of key 0 and fires nothing without one, so such
+    /// a use is not ready (the gunslinger design's D27).
+    #[test]
+    fn a_charged_shooter_reads_its_tiers_by_key_and_is_ready_only_with_a_tier_at_key_0() {
+        let tier = |percent: f32, bullet: &'static str, speed: f32| {
+            object(vec![
+                real(0, percent),
+                string(1, bullet),
+                real(2, speed),
+                real(3, 40.0),
+            ])
+        };
+        let charged = |keys: [u64; 3]| {
+            let tiers = [
+                tier(0.0, "abilities/zq/Low", 20.0),
+                tier(40.0, "abilities/zq/mid", 35.0),
+                tier(100.0, "abilities/zq/full", 150.0),
+            ];
+            let tiers = Value::Map {
+                entries: keys.into_iter().zip(tiers).collect(),
+                element: Element::Composite(2),
+                header_extra: 0,
+            };
+            let slow = object(vec![int(0, 8), int(1, 4), real(2, 0.6)]);
+            let fields = vec![
+                field(0, tiers),
+                real(8, 1.0),
+                field(10, object(vec![objects_of(0, vec![slow])])),
+                int(11, 1),
+                long(14, 2.5),
+            ];
+            AbilityUses::from_uses([read(vec![(CHARGED_USE, body(vec![vec![], fields]))])])
+        };
+        let uses = charged([0, 1, 2]);
+        let shot = uses.get("abilities/zq/use").unwrap();
+        let UseKind::Charged(fields) = &shot.kind else {
+            panic!("{:?}", shot.kind)
+        };
+        let tiers = fields.tiers.iter();
+        let tiers: Vec<_> = tiers
+            .map(|(key, t)| (*key, t.percent, t.speed, t.energy))
+            .collect();
+        let want = [
+            (0, 0.0, 20.0, 40.0),
+            (1, 40.0, 35.0, 40.0),
+            (2, 100.0, 150.0, 40.0),
+        ];
+        assert_eq!(tiers, want);
+        let [slow] = fields.cast_modifiers.as_slice() else {
+            panic!("{:?}", fields.cast_modifiers)
+        };
+        assert_eq!((slow.stat, slow.op, slow.amount), (8, 4, 0.6));
+        assert_eq!(
+            (fields.full, fields.pierces_bodies, fields.pierces_terrain),
+            (1.0, true, false)
+        );
+        assert_eq!((fields.meets_bodies, fields.cooldown), (true, 2.5));
+        assert_eq!(shot.kind.component(), Some(CHARGED_USE));
+        let bullets = ["abilities/zq/low", "abilities/zq/mid", "abilities/zq/full"];
+        assert_eq!(shot.reaches(), bullets);
+        let projectile = || prefab(vec![(tables::PROJECTILE_COMPONENT, body(vec![vec![]]))]);
+        let bullets = bullets.map(|path| tables::Prefab::read(path, &projectile()).unwrap());
+        let effects = Prefabs::from_prefabs(bullets);
+        assert!(readiness_of(&uses, &effects).is_ready());
+        let unready = readiness_of(&charged([1, 2, 3]), &effects);
+        assert_eq!(unready.unread, ["abilities/zq/use"]);
+    }
+
     #[test]
     fn a_melee_use_reads_past_tags_and_a_model_and_its_hits_count() {
         // Tags and a model come first, then a melee whose hit puts an effect on the target.
@@ -3197,9 +3472,14 @@ mod tests {
                 "{kind:#x}: {why}"
             );
         }
-        // The uses it runs are kinds it runs, but a melee's and a teleport's own (`RUN_USES`); so
-        // are both swaps.
-        let own = [tables::MELEE_COMPONENT, DASH_COMPONENT];
+        // The uses it runs are kinds it runs, but a melee's, a teleport's, a charged shooter's and
+        // a blast leap's own (`RUN_USES`); so are both swaps.
+        let own = [
+            tables::MELEE_COMPONENT,
+            DASH_COMPONENT,
+            CHARGED_USE,
+            BLAST_LEAP_USE,
+        ];
         assert!(
             RUN_USES
                 .iter()
