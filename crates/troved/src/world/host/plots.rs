@@ -106,8 +106,9 @@ impl WorldHost {
                 .registry
                 .set_cornerstone_settings(store, session, wanted, now);
             match changed {
+                // Another slot's pick-up and claim: their upkeep entities go joined.
                 Ok(events) => {
-                    self.route(events, None);
+                    self.route_joined(events);
                     wanted
                 }
                 Err(error) => {
@@ -151,7 +152,7 @@ impl WorldHost {
                     .registry
                     .clear_cornerstone_slot(store, session, slot, now)
                 {
-                    Ok(events) => self.route(events, None),
+                    Ok(events) => self.route_joined(events),
                     Err(error) => {
                         warn!(%session, %error, "a cornerstone slot could not be cleared");
                         return;

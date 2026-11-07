@@ -25,8 +25,8 @@
 //! A ring box (0x31C; design section 8) is used up by its use alone ([`Registry::use_ring_box`]):
 //! the entity its use spawns names its ring by a tag ([`RingRule`]), which a cube brings at once.
 //! A recipe stash's pick is drawn evenly ([`draw_evenly`]). A piñata's throw, of an item its
-//! creature's tag lists, bears its creature ([`thrown_creature`]) as a mob of the world where the
-//! item's own world types allow it, which drops its tag's rolls ([`PinataRule`]) at its death.
+//! creatures' tag lists, bears its creatures ([`thrown_creatures`]) as mobs of the world where the
+//! item's own world types allow it, which drop its tag's rolls ([`PinataRule`]) at their death.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -35,11 +35,10 @@ use std::time::Instant;
 use serde::Deserialize;
 use tracing::{debug, info, warn};
 use trove_content::tables::{
-    AbilityUses, Appearance, GemTiers, ItemCatalog, ItemDef, Lockbox, Prefab, Prefabs, UnlockRule,
-    UseKind, lockbox_rule, rarity_tag,
+    AbilityUses, Appearance, EffectDetail, GemTiers, ItemCatalog, ItemDef, Lockbox, Prefab,
+    Prefabs, UnlockRule, UseKind, lockbox_rule, rarity_tag,
 };
 
-use crate::WorldContent;
 use crate::data::DataError;
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::gear::{Dice, Wearer};
@@ -50,6 +49,7 @@ use crate::loot::{ItemStack, LootCube};
 use crate::loot_tags::Drawn;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
+use crate::{WorldContent, ability_entities};
 
 /// A percent's weight in a draw, so that the smallest source row, 0.00012 %, still weighs (design
 /// section 3).
@@ -789,43 +789,85 @@ impl LootboxBook {
     }
 }
 
-/// The creature of `prefabs` a throw of the bag item at `path` of `abilities` bears where it lands,
-/// its bullet's 0x146 (a piñata's, design section 8); `None` for any other item, a class's throws
-/// among them.
+/// The creatures of `prefabs` a throw of the bag item at `path` of `abilities` may bear where it
+/// lands: its bullet's 0x146 (a piñata's, design section 8), else the creatures of the 0x11A
+/// effects the 0x146's 0x140 applies, through 0x226 picks (a Bobble Pod's: FACT, one of ten
+/// spawns of its nine pods; gardening step GD7); none for any other item, a class's throw too.
 #[must_use]
-pub fn thrown_creature<'a>(
+pub fn thrown_creatures<'a>(
     abilities: &AbilityUses,
     prefabs: &'a Prefabs,
     path: &str,
-) -> Option<&'a Prefab> {
-    let ability = abilities.get(path)?;
+) -> Vec<&'a Prefab> {
     // A bag item never equips (0x82 f0 none, 0 or −1).
-    let UseKind::Thrower(throw) = &ability.kind else {
-        return None;
+    let bag = abilities
+        .get(path)
+        .filter(|a| a.slot_type.is_none_or(|slot| slot <= 0));
+    let Some(UseKind::Thrower(throw)) = bag.map(|ability| &ability.kind) else {
+        return Vec::new();
     };
-    if ability.slot_type.is_some_and(|slot| slot > 0) {
+    let bullet = prefabs.get(&throw.bullet);
+    let Some(impact) = bullet.and_then(|bullet| prefabs.get(&bullet.spawner.as_ref()?.prefab))
+    else {
+        return Vec::new();
+    };
+    let creature = |own: &&Prefab| own.kind == crate::mobs::CREATURE_KIND;
+    if creature(&impact) {
+        return vec![impact];
+    }
+    let at_spawn = impact.at_spawn.as_ref();
+    let mut applied =
+        at_spawn.map_or_else(Vec::new, |at| ability_entities::spawn_effects(at, false));
+    let mut creatures = Vec::new();
+    for _ in 0..NESTING {
+        let effects = applied
+            .iter()
+            .filter_map(|path| prefabs.get(path)?.effect.as_ref());
+        let mut picked = Vec::new();
+        for effect in effects {
+            match &effect.detail {
+                EffectDetail::Random(random) => picked.extend(random.entries.iter().map(|e| &e.0)),
+                EffectDetail::Spawn(spawn) => {
+                    let spawned = spawn.prefabs.iter().filter_map(|path| prefabs.get(path));
+                    creatures.extend(spawned.filter(creature));
+                }
+                _ => {}
+            }
+        }
+        applied = picked;
+    }
+    creatures
+}
+
+/// Whether a throw of the bag item at `path` of `content` bears piñatas: the tags of each creature
+/// it may bear ([`thrown_creatures`]) name a piñata's rolls of the item; `None` for an item whose
+/// throw bears no creature. The engine bears them where the item's world types allow
+/// (`Instance::bears_pinata`), and the shop sells such an item.
+#[must_use]
+pub fn thrown_pinatas(content: &WorldContent, path: &str) -> Option<bool> {
+    let creatures = thrown_creatures(&content.abilities, &content.prefabs, path);
+    if creatures.is_empty() {
         return None;
     }
-    let impact = prefabs.get(&throw.bullet)?.spawner.as_ref()?;
-    prefabs
-        .get(&impact.prefab)
-        .filter(|own| own.kind == crate::mobs::CREATURE_KIND)
+    let book = &content.lootboxes;
+    let rolled = |own: &&Prefab| {
+        let tag = book.pinata_tag(&own.tags);
+        tag.is_some_and(|tag| book.pinata_thrown(tag, path))
+    };
+    Some(creatures.iter().all(rolled))
 }
 
 impl crate::Instance {
-    /// Whether the world bears as a piñata the creature a throw of the bag item at `path` bears
-    /// ([`thrown_creature`]): its tags name a piñata's rolls of the item and the item's own 0x1DE
-    /// world types allow the world ([`crate::requirements::world_allows`]); `None` for an item
-    /// whose throw bears no creature.
+    /// Whether the world bears as piñatas the creatures a throw of the bag item at `path` may bear:
+    /// they are piñatas of the item ([`thrown_pinatas`]) and the item's own 0x1DE world types
+    /// allow the world ([`crate::requirements::world_allows`]); `None` for an item whose throw
+    /// bears no creature.
     pub(crate) fn bears_pinata(&self, path: &str) -> Option<bool> {
         let content = self.content();
-        let creature = thrown_creature(&content.abilities, &content.prefabs, path)?;
-        let book = &content.lootboxes;
-        let tag = book.pinata_tag(&creature.tags);
-        let rolled = tag.is_some_and(|tag| book.pinata_thrown(tag, path));
+        let pinatas = thrown_pinatas(content, path)?;
         let world = crate::converters::world_type(self.kind());
         let allows = |def: &ItemDef| crate::requirements::world_allows(&def.requirements, world);
-        Some(rolled && content.items.get(path).is_some_and(allows))
+        Some(pinatas && content.items.get(path).is_some_and(allows))
     }
 }
 

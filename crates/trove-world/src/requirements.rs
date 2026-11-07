@@ -26,12 +26,16 @@
 //! - `permission` holds for the bits of a world's default permission record, 0x107 (INFERRED,
 //!   components.md 0xE4, the bits every official player had), troved having no clubs; 120 of the
 //!   install's 214 stations ask for one, 117 for 256 and 3 for 2;
+//! - `worldtype` holds in the world types [`world_allows`] lets in, and `clubpermission` never,
+//!   troved serving no clubs (the upkeep interactives', the gardening design's R18);
 //! - `recipe` tests its child against the player when its field 0 is 1 (4 recipes of the
 //!   install); one for the station (field 1, 18 recipes) would test the station's own entity,
 //!   which troved does not, and fails closed.
 //!
-//! Any other type, or a mode not listed, fails closed and is logged once; 103-457 has no other
-//! type. A piñata's throw tests its item's `worldtype` nodes alone ([`world_allows`]).
+//! Any other type, or a mode not listed, fails closed and is logged once; 103-457 has one other,
+//! `lootlevel`, only in the upkeep interactives of event and wild plants, which troved does not
+//! grow and whose requirements it so never tests (a plant's own upkeep's alone are,
+//! crate::garden). A piñata's throw tests its item's `worldtype` nodes alone ([`world_allows`]).
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -54,6 +58,8 @@ pub(crate) struct Subject<'a> {
     pub(crate) class: i64,
     /// The zone it stands in, in an adventure world.
     pub(crate) zone: Option<&'a ZoneRecipe>,
+    /// The type of the world it is in ([`crate::converters`]' table).
+    pub(crate) world: i64,
     /// What of the collectables it lacks, as the host says ([`crate::CraftRequest::lacks`]).
     pub(crate) lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
     /// Its Trove mastery level, the host's.
@@ -122,6 +128,8 @@ impl Subject<'_> {
             },
             "tags" | "personalobjective" => false,
             "permission" => int(node, 0).is_some_and(|bits| bits & !DEFAULT_PERMISSIONS == 0),
+            "worldtype" => world_allows(std::slice::from_ref(node), self.world),
+            "clubpermission" => false,
             _ => unknown(node),
         }
     }

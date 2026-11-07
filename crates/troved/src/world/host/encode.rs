@@ -355,7 +355,9 @@ impl WorldHost {
     /// | `PlayerDespawned` | `WORLD_PLAYER_REMOVED` 0x0AA401B5 ([`protocol::player_removed`]) | world, reliable | OBSERVED |
     /// | `PlayerMoved` | `WORLD_ENTITY_UPDATE` with the transform component ([`protocol::transform_update`]) of a player another has just come into range of: where it stands and faces. The mover's own update is its tick's (the host's module docs) | world, lossy | OBSERVED |
     /// | `ClassChanged` | nothing here: the host sends a switch's changes itself to the players the event names ([`WorldHost::switch_class`], [`WorldHost::purchase_class`]): a `WORLD_ENTITY_UPDATE` ([`protocol::entity_update`]) of what the switch changed in place ([`HubEntry::changes`]: the bar's delta of the class's items, each new one with a fresh id, every other item kept with its slot and id, the bindings' delta, the animation set, the rig, the head's scale and their view of the class progression), in the order of the official update ([`class_switch_update`], [`CLASS_CHANGE_ORDER`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] and its own update ([`ClassSwitch::own`]) from its connection (`crate::world::game`) | world, reliable | OBSERVED messages, order and which items stay (every switch of the goldens); the rest of the update's content INFERRED |
-    /// | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk ([`crate::world::build::block_changes`]), the cells as the world shows them ([`WorldHost::cells_at`]), several in a frame of up to [`crate::world::build::MAP_FRAME_BYTES`] | map data, reliable | OBSERVED message; the lists INFERRED (H-A) |
+    /// | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk ([`crate::world::build::block_changes`]), the cells as the world shows them ([`WorldHost::cells_at`]) and their planted cells' bodies, then a garden plant's `MAPDATA_PLANT_STAGE` where its state is not 0 and the recipient holds its column ([`WorldHost::cell_changes`]), several in a frame of up to [`crate::world::build::MAP_FRAME_BYTES`] | map data, reliable | OBSERVED message; the lists INFERRED (H-A) |
+    /// | `PlantsChanged` | `MAPDATA_BLOCK_CHANGE` per chunk with the garden plants' bodies alone in list 4, then each one's `MAPDATA_PLANT_STAGE` where its state changed ([`WorldHost::plant_changes`]), framed as `BlocksChanged` | map data, reliable | OBSERVED messages; the body-only update ours (the gardening design's U3) |
+    /// | `PlantsHarvested` | as `PlantsChanged`, each body with its cell, whose data word changed, the stages only to the players that hold the column | map data, reliable | OBSERVED stage; the cell ours (U3) |
     /// | `BlockDamaged` | `MAPDATA_BLOCK_DAMAGE` with the amount, the power of what hit (the block tool's [`crate::world::build::BLOCK_TOOL_POWER`], an attack's, a mount's) and the hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED form (s1-gameplay-messages section 6; mining.md section 1.5) |
     /// | `BlockRegrown` | `MAPDATA_BLOCK_DAMAGE` with the negative damage, without power or hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED (s1-gameplay-messages section 6.2) |
     /// | `CornerstonePlaced` | to a player who holds the plot's column `PlayClaimEffect` and three `SetLightingEnabled` on the plot ([`protocol::claim_effects`]); to every player the owner's update, its own fields' f0 and f1 and 0x96 f0 with op 3 for the plot a move leaves and op 1 for the plot's `CornerstoneInfo` ([`protocol::owner_update`]); to the holder the plot's 0x92 with the owner and state 2 and its sign ([`protocol::plot_update`]); in one frame | world, reliable | OBSERVED forms, order and receivers (every claim of the goldens) |
@@ -481,7 +483,7 @@ impl WorldHost {
         let cells = |positions: &[[i32; 3]]| -> Vec<(Vec<RawMessage>, Via)> {
             self.registry
                 .world_of(to)
-                .map(|world| self.cell_changes(world, positions))
+                .map(|world| self.cell_changes(world, positions, to))
                 .filter(|changes| !changes.is_empty())
                 .map(|changes| (changes, map))
                 .into_iter()
@@ -518,6 +520,17 @@ impl WorldHost {
                     changes.iter().map(|change| change.pos.to_array()).collect();
                 cells(&positions)
             }
+            WorldEvent::PlantsChanged(plants) | WorldEvent::PlantsHarvested(plants) => self
+                .registry
+                .world_of(to)
+                .map(|world| {
+                    let cells = matches!(event, WorldEvent::PlantsHarvested(_));
+                    self.plant_changes(world, plants, cells, to)
+                })
+                .filter(|changes| !changes.is_empty())
+                .map(|changes| (changes, map))
+                .into_iter()
+                .collect(),
             // Placed objects travel as spawns with the entity id trove-world gave them, to the
             // players who hold their column (trove-world sends the others theirs as the column
             // streams in).

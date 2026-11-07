@@ -58,7 +58,7 @@ use tracing::{debug, info, trace, warn};
 use trove_codec::RawMessage;
 use trove_content::kiwi::Cell;
 use trove_store::{Actor, Store, WorldId, WorldKind};
-use trove_world::{EntityId, Outgoing, SessionId, WorldError, WorldEvent};
+use trove_world::{BlockPos, EntityId, Outgoing, SessionId, WorldError, WorldEvent};
 
 use super::{Delivery, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, WorldHost};
 use crate::protocol;
@@ -264,7 +264,17 @@ impl WorldHost {
                 "map columns sent again after a protection switch"
             );
         }
-        self.route(events, None);
+        self.route_columns(events);
+    }
+
+    /// Routes `events`, columns trove-world has due and what stands in them: the columns first, as
+    /// they go, then the plots and placed objects in them joined ([`WorldHost::route_joined`]),
+    /// so that a full garden's upkeep entities take few of the player's world frames.
+    fn route_columns(&mut self, events: Vec<Outgoing>) {
+        let (columns, shown): (Vec<Outgoing>, Vec<Outgoing>) = (events.into_iter())
+            .partition(|outgoing| matches!(outgoing.event, WorldEvent::ColumnsDue { .. }));
+        self.route(columns, None);
+        self.route_joined(shown);
     }
 
     /// The client of `session`'s player lacks the map column at `origin` (`WORLD_COLUMN_REQUEST`,
@@ -309,7 +319,7 @@ impl WorldHost {
                 member.streamed_at = Some(now);
             }
         }
-        self.route(events, None);
+        self.route_columns(events);
     }
 
     /// The cells the players of `world` should see at `positions`, as the world shows them
@@ -334,12 +344,66 @@ impl WorldHost {
             .collect()
     }
 
-    /// The block changes that show `positions` of `world` as the world holds them
-    /// ([`WorldHost::cells_at`]), one per chunk; a player's lane joins them in frames of up to
-    /// [`build::MAP_FRAME_BYTES`] ([`Lane::send`]), as the official server batched its map data,
-    /// so that a stamp's hundreds of chunks take few of the outbox's frames.
-    pub(super) fn cell_changes(&self, world: WorldId, positions: &[[i32; 3]]) -> Vec<RawMessage> {
-        build::block_changes(self.cells_at(world, positions))
+    /// The block changes that show `positions` of `world` to the player of `to` as the world holds
+    /// them ([`WorldHost::cells_at`]), with their cells' block entities
+    /// ([`trove_world::Instance::body_at`]: a planted cell's), one per chunk, then the stage of
+    /// each garden plant among them whose state is not 0 in a column it holds
+    /// ([`protocol::plant_stage`]; OBSERVED: the 455 stage messages after arriving gardens' block
+    /// changes in the client's loaded columns, none for the 52 at 0); a player's lane joins them
+    /// in frames of up to [`build::MAP_FRAME_BYTES`] ([`Lane::send`]), as the official server
+    /// batched its map data, so that a stamp's hundreds of chunks take few of the outbox's frames.
+    pub(super) fn cell_changes(
+        &self,
+        world: WorldId,
+        positions: &[[i32; 3]],
+        to: SessionId,
+    ) -> Vec<RawMessage> {
+        let instance = self.registry.instance(world);
+        let bodies = positions.iter().filter_map(|&pos| {
+            let body = instance?.body_at(build::block_pos(pos))?;
+            Some((pos, body))
+        });
+        let mut changes = build::block_changes_with(self.cells_at(world, positions), bodies);
+        let state = |&pos: &[i32; 3]| {
+            let (instance, pos) = (instance?, build::block_pos(pos));
+            let held = instance.has_column(to, pos);
+            instance.plant_state(pos).filter(|_| held)
+        };
+        let stages = positions.iter().filter_map(|pos| Some((*pos, state(pos)?)));
+        let stages = stages.filter(|&(_, state)| state != 0);
+        changes.extend(stages.map(|(pos, state)| protocol::plant_stage(pos, state)));
+        changes
+    }
+
+    /// The changes that show the player of `to` the garden plants `plants` of `world`
+    /// (trove-world's `PlantsChanged`, and with `cells` its `PlantsHarvested`): their bodies in
+    /// list 4, alone or with their cells ([`WorldHost::cells_at`]), one change per chunk, then the
+    /// stage of each that names one in a column it holds (the gardening design's section 11; U3).
+    pub(super) fn plant_changes(
+        &self,
+        world: WorldId,
+        plants: &[(BlockPos, Option<u32>)],
+        cells: bool,
+        to: SessionId,
+    ) -> Vec<RawMessage> {
+        let Some(instance) = self.registry.instance(world) else {
+            return Vec::new();
+        };
+        let body = |&(pos, _): &(BlockPos, _)| Some((pos.to_array(), instance.body_at(pos)?));
+        let positions: Vec<[i32; 3]> = if cells {
+            plants.iter().map(|(pos, _)| pos.to_array()).collect()
+        } else {
+            Vec::new()
+        };
+        let cells = self.cells_at(world, &positions);
+        let mut changes = build::block_changes_with(cells, plants.iter().filter_map(body));
+        let held = |pos: BlockPos| instance.has_column(to, pos);
+        let stage = |&(pos, state): &(BlockPos, Option<u32>)| {
+            Some((pos.to_array(), state.filter(|_| held(pos))?))
+        };
+        let stages = plants.iter().filter_map(stage);
+        changes.extend(stages.map(|(pos, state)| protocol::plant_stage(pos, state)));
+        changes
     }
 
     /// Sends the players of `sessions` the block changes that show `positions` of `world` as the
@@ -351,12 +415,11 @@ impl WorldHost {
         world: WorldId,
         positions: &[[i32; 3]],
     ) {
-        let changes = self.cell_changes(world, positions);
-        if changes.is_empty() {
-            return;
-        }
         for &session in sessions {
-            self.send_map(session, changes.clone(), Delivery::Reliable);
+            let changes = self.cell_changes(world, positions, session);
+            if !changes.is_empty() {
+                self.send_map(session, changes, Delivery::Reliable);
+            }
         }
     }
 }

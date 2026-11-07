@@ -14,7 +14,10 @@
 //! fields 5 to 7, `trove_content::tables::RandomUnlock`: the Super Recipe Stash, the Spring Recipe
 //! and the biome recipe unlockers) teaches one recipe of its groups the player lacks, drawn
 //! evenly, named first in `SetRandomCollectableName` ([`protocol::random_collectable`]; lootbox
-//! design section 8).
+//! design section 8). A recipe item of the badge's tag that leaves its player knowing every recipe
+//! of the tag's items teaches the badge's too (tuning.yaml's `gardening`: the Evolving seed's, the
+//! "Gardening Recipes" badge's claim, which never pays, the badge owned; gardening step GD7), and
+//! is used up for it alone when the player knew the rest already.
 //!
 //! A craft's result that is no item may be granted here ([`granted`]): a recipe to unlock
 //! (collectable kind Recipe), a claim whose grants are all classes, by their store product (the
@@ -154,6 +157,31 @@ fn drawn_from(book: &RecipeBook, def: &ItemDef) -> Vec<String> {
     ids.into_iter().map(str::to_owned).collect()
 }
 
+/// The badge's recipe (module docs) that the recipe item `def` teaches beside `new` to a player
+/// knowing `known`, as the registry spells it; none for an item without the badge's tag.
+fn badge_recipe(
+    content: &WorldContent,
+    def: Option<&ItemDef>,
+    known: &BTreeSet<String>,
+    new: &[String],
+) -> Vec<String> {
+    let badge = &content.data.tuning().gardening;
+    let tagged = |def: &ItemDef| def.tags.contains(&badge.badge_tag);
+    if !def.is_some_and(tagged) {
+        return Vec::new();
+    }
+    let book = &content.recipes;
+    let knows = |key: &String| {
+        let id = book.get(key).map(|recipe| &recipe.id);
+        id.is_some_and(|id| known.contains(id) || new.contains(id))
+    };
+    let items = content.items.items.iter().filter(|def| tagged(def));
+    if !items.flat_map(|def| &def.teaches).all(knows) {
+        return Vec::new();
+    }
+    lacking(book, known, std::slice::from_ref(&badge.badge_recipe))
+}
+
 /// The recipes of `keys` that need unlocking and are not in `unlocked`, as the registry spells
 /// them.
 fn lacking(book: &RecipeBook, unlocked: &BTreeSet<String>, keys: &[String]) -> Vec<String> {
@@ -206,7 +234,9 @@ impl WorldHost {
         } else {
             (lacking(&content.recipes, &member.recipes, teaches), None)
         };
-        if new.is_empty() {
+        // A player who knew all its recipes before still gets the badge's, the item used.
+        let badge = badge_recipe(&content, def, &member.recipes, &new);
+        if new.is_empty() && badge.is_empty() {
             let first = teaches.first().map_or("", String::as_str);
             let known = protocol::recipe_unlock_fail(first);
             self.deliver_frame(session, vec![known], Delivery::Reliable);
@@ -228,7 +258,7 @@ impl WorldHost {
                 self.deliver_frame(session, frame, Delivery::Reliable);
                 self.route(change.events, None);
                 let new = Granted {
-                    recipes: new,
+                    recipes: new.into_iter().chain(badge).collect(),
                     ..Granted::default()
                 };
                 self.unlock(store, session, &new);

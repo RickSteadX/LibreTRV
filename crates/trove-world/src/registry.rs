@@ -25,7 +25,7 @@ use std::time::Instant;
 
 use serde_json::{Map, Value};
 use tracing::{debug, error, info, warn};
-use trove_content::tables::{DamageInfo, Modifier};
+use trove_content::tables::{DamageInfo, Modifier, SPROUT_KIND};
 use trove_store::{
     Aabb, AccountId, Actor, AreaId, AuditRecord, ItemRow, NewObject, NewWorld, ObjectId,
     ProfileMeta, ProtectedArea, Store, World, WorldId, WorldKind,
@@ -41,6 +41,7 @@ use crate::cornerstone_file::LotBuild;
 use crate::crafting::Crafting;
 use crate::error::{CornerstoneRejection, RejectReason, WorldError};
 use crate::events::{BlockChange, EntityId, EntityIds, Outgoing, SessionId};
+use crate::garden::{self, GardenEntry};
 use crate::geom::{BlockPos, Position, Rotation};
 use crate::guard::{EditCause, EditTarget, Protection};
 use crate::instance::{
@@ -730,6 +731,8 @@ pub struct Registry {
     wall_system: bool,
     /// The wall clock's second of the tick's last decay sweep ([`Registry::decay`]).
     pub(crate) decayed: Option<i64>,
+    /// The wall clock's period of the tick's last garden sweep ([`Registry::tend_gardens`]).
+    garden_swept: Option<i64>,
     /// When the last tick ran ([`Registry::tick`]).
     last_tick: Option<Instant>,
     /// Since when each run's world has had no player ([`Registry::end_idle_runs`]).
@@ -981,6 +984,7 @@ impl Registry {
             wall: None,
             wall_system: false,
             decayed: None,
+            garden_swept: None,
             last_tick: None,
             vacant: BTreeMap::new(),
             initial_objects: BTreeMap::new(),
@@ -2353,8 +2357,9 @@ impl Registry {
     }
 
     /// A player places `block`, which its held item `item` places, at `pos` (troved:
-    /// `SetPlacement`): an edit as [`Registry::edit_block`] makes it, and when the cell changes
-    /// one `item` leaves the player's build bag (OBSERVED, docs/research/drops.md). Refused
+    /// `SetPlacement`): an edit as [`Registry::edit_block`] makes it, a seed planted only in the
+    /// player's own lot (crate::garden), and when the cell changes one `item` leaves the
+    /// player's build bag (OBSERVED, docs/research/drops.md). Refused
     /// ([`RejectReason::NotHeld`]) when the bag holds none.
     ///
     /// # Errors
@@ -2368,7 +2373,15 @@ impl Registry {
         item: &str,
     ) -> Result<EditApplied, WorldError> {
         let at = self.held_slot(session, pos, item)?;
-        let mut applied = self.edit_block(session, pos, block)?;
+        let seed = (self.content.plants.item(item)).filter(|plant| plant.kind == SPROUT_KIND);
+        let mut applied = match seed.map(|seed| seed.refusals) {
+            Some(refusals) => {
+                let planted = self.wall_ms(Instant::now());
+                let instance = self.located_mut(session)?;
+                instance.plant(session, pos, block, (item, refusals), planted)?
+            }
+            None => self.edit_block(session, pos, block)?,
+        };
         if applied.change.is_some() {
             let spent = self.spend(session, at);
             applied.events.extend(spent);
@@ -2849,6 +2862,40 @@ impl Registry {
         events
     }
 
+    /// What the sponges thrown in `world` took at its tick ([`crate::instance::Soak`]): their
+    /// block change, then each thrower's blocks into its inventory with no cube.
+    fn soak_sponges(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let (mut events, given) = instance.soak();
+        for (thrower, items) in given {
+            match self.credit_loot(world, thrower, items, now) {
+                Ok(outcome) => events.extend(outcome.events),
+                Err(error) => warn!(%thrower, %error, "a sponge's liquid failed"),
+            }
+        }
+        events
+    }
+
+    /// What `tags` roll (data/loot_tags.yaml) dropped for the player of `owner` at the centre of
+    /// the cell `pos` of `world` ([`Registry::drop_drawn`]): a garden plant's harvest, half a
+    /// block over its upkeep entity (R16), or a grown resource plant's break (crate::garden).
+    fn drop_tags(
+        &mut self,
+        world: WorldId,
+        owner: SessionId,
+        pos: BlockPos,
+        tags: &[String],
+        now: Instant,
+        source: &str,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let drawn = content.loot_tags.roll(tags, 0, self.dice.roll(), &content);
+        let at = [pos.x as f32 + 0.5, pos.y as f32, pos.z as f32 + 0.5];
+        self.drop_drawn(world, owner, at, drawn, now, source)
+    }
+
     /// `drawn`'s items dropped for the player of `owner` half a block above `at` in `world`
     /// ([`Registry::drop_loot`]), then its finds told to it ([`crate::WorldEvent::ItemFound`]); a
     /// failure is logged as `source`'s.
@@ -3195,8 +3242,9 @@ impl Registry {
     /// effect's, a bullet's or an explosion's, is restatted after them, as a strike's is
     /// (`Registry::restat_level_ups`); then the chests broken since the last drain drop their
     /// loot, world by world (`Registry::drop_broken_chests`), with the piñatas', a run's waves'
-    /// loot and vaults' openings ([`crate::skulls`], [`crate::locks`]), and last the players' crafting
-    /// histories reset when due and their crafts make the items due ([`crate::crafting`]).
+    /// loot and vaults' openings ([`crate::skulls`], [`crate::locks`]), the players' crafting
+    /// histories reset when due and their crafts make the items due ([`crate::crafting`]), and last
+    /// the standing gardens grow (crate::garden).
     pub fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         self.last_tick = Some(now);
         let mut events: Vec<Outgoing> = self
@@ -3210,12 +3258,26 @@ impl Registry {
         for world in worlds {
             events.extend(self.drop_broken_chests(world, now));
             events.extend(self.drop_broken_pinatas(world, now));
+            events.extend(self.soak_sponges(world, now));
             events.extend(self.drop_wave_loot(world, now));
             events.extend(self.open_vaults(world, now));
         }
         events.extend(self.craft_resets(now));
         events.extend(self.craft_due(now));
+        events.extend(self.tend_gardens(now));
         events
+    }
+
+    /// The standing cornerstones' gardens grown to the wall clock at `now` (crate::garden), once
+    /// every tuning.yaml's `gardening.sweep_ms` of it.
+    fn tend_gardens(&mut self, now: Instant) -> Vec<Outgoing> {
+        let wall = self.wall_ms(now);
+        let period = wall.div_euclid(self.content.data.tuning().gardening.sweep_ms.max(1));
+        if self.garden_swept.replace(period) == Some(period) {
+            return Vec::new();
+        }
+        let tended = |instance: &mut Instance| instance.tend_gardens(wall);
+        self.instances.values_mut().flat_map(tended).collect()
     }
 
     /// The restats of the players `events` tell of a level up of their own
@@ -3365,8 +3427,10 @@ impl Registry {
     /// bullet or a blast wore out). What those that went give follows their changes
     /// ([`crate::drops`]): an ore's item as its cube at the block's centre
     /// ([`Registry::drop_loot`]), and every other block's item, the one the client's own cube
-    /// shows, into the player's inventory in one credit with no cube ([`Registry::credit_loot`]),
-    /// so a blast changes the build bag once. A drop that fails is logged, and the blocks still go.
+    /// shows, or the seed of the player's own sprout (crate::garden), into the player's inventory
+    /// in one credit with no cube ([`Registry::credit_loot`]), so a blast changes the build bag
+    /// once; the player's own grown resource plant's tag's rolls (data/loot_tags.yaml) as cubes at
+    /// its cell's centre. A drop that fails is logged, and the blocks still go.
     ///
     /// # Errors
     ///
@@ -3381,12 +3445,14 @@ impl Registry {
             .world_of(session)
             .ok_or(WorldError::UnknownSession(session))?;
         let mut taken = Vec::with_capacity(worn.len());
-        let (mut ores, mut credit) = (Vec::new(), Vec::new());
+        let (mut ores, mut credit, mut grown) = (Vec::new(), Vec::new(), Vec::new());
         for &(pos, tool) in worn {
-            let (cell, applied) = {
+            let (cell, seed, tag, applied) = {
                 let instance = self.located_mut(session)?;
                 let cell = instance.cell_at(pos, instance.is_open());
-                (cell, instance.break_block(session, pos, tool))
+                let seed = instance.own_sprout(session, pos);
+                let tag = instance.own_grown(session, pos);
+                (cell, seed, tag, instance.break_block(session, pos, tool))
             };
             if let (
                 Some(cell),
@@ -3408,10 +3474,15 @@ impl Registry {
                     debug!(%session, ?pos, item, "a broken block gives its item");
                     credit.push(ItemStack::new(item, 1));
                 }
+                credit.extend(seed.map(|seed| ItemStack::new(seed, 1)));
+                grown.extend(tag.map(|tag| (pos, tag)));
             }
             taken.push(applied);
         }
         let mut events = Vec::new();
+        for (pos, tag) in grown {
+            events.extend(self.drop_tags(world, session, pos, &[tag], now, "a grown plant's"));
+        }
         for drop in ores {
             match self.drop_loot(world, drop, now) {
                 Ok(outcome) => events.extend(outcome.events),
@@ -3455,7 +3526,7 @@ impl Registry {
             .map(|view| view.id);
         let settings = CornerstoneSettings::load(store, owner)?;
         let mut events = Vec::new();
-        let content = match self.pick_up(store, world, owner, true) {
+        let mut content = match self.pick_up(store, world, owner, true) {
             Some((taken, removed, saved)) => {
                 events = removed;
                 // A failed save leaves it pending; the content goes along unsaved.
@@ -3473,6 +3544,10 @@ impl Registry {
             }
             None => self.saved_content(store, owner, settings)?,
         };
+        // Its garden caught up to the wall clock before its build rises (crate::garden).
+        let wall = self.wall_ms(now);
+        let (voxels, garden) = (&mut content.voxels, &mut content.garden);
+        content.unsaved |= garden::grow(voxels, garden, owner, wall, &self.content).changed();
         let (slot, revision, restored, dropped) = (
             content.settings.slot,
             content.revision,
@@ -3539,7 +3614,7 @@ impl Registry {
         };
         let unresolved = content.unresolved;
         let (voxels, outside) = cornerstone::fit(content, LOT_DIMS);
-        let (fixtures, unfit) = cornerstone::fixtures_of(fixtures.as_ref());
+        let (fixtures, garden, unfit) = cornerstone::fixtures_of(fixtures.as_ref(), &voxels);
         if unresolved + outside + unfit > 0 {
             warn!(
                 account = %owner,
@@ -3552,11 +3627,145 @@ impl Registry {
         Ok(Content {
             voxels,
             fixtures,
+            garden,
             settings,
             revision,
             unsaved,
             dropped: unresolved + outside + unfit,
         })
+    }
+
+    /// `owner`'s garden (crate::garden): its standing cornerstone's (true), else its selected slot's
+    /// as [`Registry::claim_plot`] would place it now, caught up to the wall clock, unsaved (false).
+    pub fn garden_of(
+        &self,
+        store: &mut Store,
+        owner: AccountId,
+    ) -> Result<(Vec<GardenEntry>, bool), WorldError> {
+        let world = self.cornerstone_hosts.get(&owner);
+        let standing = world.and_then(|world| self.instances.get(world)?.garden_of(owner));
+        if let Some(garden) = standing {
+            return Ok((garden, true));
+        }
+        let settings = CornerstoneSettings::load(store, owner)?;
+        let mut saved = self.saved_content(store, owner, settings)?;
+        let wall = self.wall_ms(Instant::now());
+        let (voxels, garden) = (&mut saved.voxels, &mut saved.garden);
+        garden::grow(voxels, garden, owner, wall, &self.content);
+        Ok((saved.garden.into_values().collect(), false))
+    }
+
+    /// `session`'s player waters at `now` with `source` (a can's item or a riding ability) what
+    /// `reach` meets of its own lot's garden plants (crate::garden): their bodies changed, to
+    /// every player present. Empty when none took the water.
+    pub fn water(
+        &mut self,
+        session: SessionId,
+        source: &str,
+        reach: &garden::Reach,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let wall = self.wall_ms(now);
+        let allowed = self.upkeep_met(session, |pos, _| reach.meets(pos));
+        let instance = self.located_mut(session);
+        let water = |i: &mut Instance| i.water(session, source, &allowed, reach, wall);
+        instance.map_or_else(|_| Vec::new(), water)
+    }
+
+    /// The upkeep interactives of the garden plants of `session`'s player's own lot whose cell and
+    /// upkeep entity `meets` takes whose interaction requirements (0x1DE) it meets, which take its
+    /// waterings by an amount and its harvest (R12, FACT `FUN_140680f50`, the usable check
+    /// `FUN_14067f520`; crate::garden): in the hub and adventure worlds each but the ally
+    /// habitats'. Only the plants reached are tested, as the client tests the one it uses.
+    fn upkeep_met(
+        &self,
+        session: SessionId,
+        meets: impl Fn(BlockPos, EntityId) -> bool,
+    ) -> Vec<String> {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        // As the upkeep table keys them, which watering and harvesting look them up by.
+        let met = |path: String| {
+            let upkeep = self.content.plants.upkeep(&path)?;
+            let met = self.meets(session, &upkeep.requirements, &|_| None, 0);
+            met.then(|| upkeep.path.clone())
+        };
+        let reached = instance.own_upkeeps(session, meets);
+        reached.into_iter().filter_map(met).collect()
+    }
+
+    /// `session`'s player harvests at `now` what `meets` takes of its own lot's ready garden
+    /// plants, by cell and upkeep entity (crate::garden, the gardening design's section 6): the
+    /// one whose upkeep entity it used (the Loot key), or those a harvesting riding ability
+    /// reaches, each whose upkeep's requirements it meets (`Registry::upkeep_met`: the Loot
+    /// key's usable check tests them, FACT `FUN_14067f520` to `FUN_140748210`; the mount's held to
+    /// the same, ours). Each shows its new state to every player present, then its harvest tag's
+    /// rolls and its plant item's tags' (0xD4) fall for the player half a block over its upkeep
+    /// entity, at its cell's centre (R16). `None` when none was harvested.
+    pub fn harvest(
+        &mut self,
+        session: SessionId,
+        meets: impl Fn(BlockPos, EntityId) -> bool,
+        now: Instant,
+    ) -> Option<Vec<Outgoing>> {
+        let (world, wall) = (self.world_of(session)?, self.wall_ms(now));
+        let allowed = self.upkeep_met(session, &meets);
+        let instance = self.instances.get_mut(&world)?;
+        let (harvested, mut events) = instance.harvest(session, meets, &allowed, wall);
+        if harvested.is_empty() {
+            return None;
+        }
+        let content = Arc::clone(&self.content);
+        for plant in harvested {
+            let item = content.items.get(&plant.plant);
+            let tags = [&[plant.tag][..], item.map_or(&[][..], |def| &def.tags)].concat();
+            events.extend(self.drop_tags(world, session, plant.pos, &tags, now, "a harvest's"));
+        }
+        Some(events)
+    }
+
+    /// `session`'s player's hold of its item `path` was full at `now` (the gardening design's
+    /// section 5): a watering can (0x3AE) waters what its box about the player meets of its own
+    /// lot's garden plants, the box its whole size, centred on the feet plus its offset turned by
+    /// the player's facing (R20); the Insta-Grower (0x1C6) grows each sprout of its lot within its
+    /// radius. `None` when the item is neither or nothing took it, which then is not used up.
+    pub fn finish_hold(
+        &mut self,
+        session: SessionId,
+        path: &str,
+        now: Instant,
+    ) -> Option<Vec<Outgoing>> {
+        let content = Arc::clone(&self.content);
+        let def = content.items.get(path)?;
+        let player = self.player(session)?;
+        let p = player.position;
+        let (feet, yaw) = ([p.x, p.y, p.z], player.rotation.yaw);
+        let most = content.data.tuning().gardening.max_sweep_steps;
+        let wall = self.wall_ms(now);
+        if let Some(can) = def.watering {
+            let reach = garden::Reach::swept(feet, feet, can.offset, yaw, can.size, most);
+            let allowed = self.upkeep_met(session, |pos, _| reach.meets(pos));
+            let instance = self.located_mut(session).ok()?;
+            let events = instance.water(session, path, &allowed, &reach, wall);
+            return (!events.is_empty()).then_some(events);
+        }
+        let instance = self.located_mut(session).ok()?;
+        instance.hasten(session, feet, def.insta_grower.as_ref()?, wall)
+    }
+
+    /// Moves every time of `owner`'s standing garden `ms` back (crate::garden; `garden.age`): its
+    /// next sweep grows what is due then. Returns how many plants it holds.
+    ///
+    /// # Errors
+    ///
+    /// [`CornerstoneRejection::NotPlaced`] when its cornerstone stands in no world.
+    pub fn age_garden(&mut self, owner: AccountId, ms: i64) -> Result<usize, WorldError> {
+        let world = self.cornerstone_hosts.get(&owner).copied();
+        let instance = world.and_then(|world| self.instances.get_mut(&world));
+        let cornerstone = instance.and_then(|instance| instance.cornerstone_mut(owner));
+        let cornerstone = cornerstone.ok_or(CornerstoneRejection::NotPlaced)?;
+        Ok(cornerstone.age_garden(ms))
     }
 
     /// Saves `cornerstone` into its slot: over its claim's own revision once it has one, else as a

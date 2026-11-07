@@ -176,9 +176,9 @@ pub use loot::{
 };
 pub use mapdata::{
     CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,
-    MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_damage, column_manifest,
-    column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping, override_lists,
-    zone_state,
+    MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_change_with, block_damage,
+    column_manifest, column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping,
+    override_lists, plant_stage, zone_state,
 };
 pub use quests::{quest_change, quest_spawn};
 pub use stats::{

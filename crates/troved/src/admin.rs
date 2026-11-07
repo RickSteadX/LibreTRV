@@ -51,18 +51,18 @@ use serde_json::Value;
 use tracing::{error, info};
 use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
-    CollectionKindHeld, CollectionListReport, CollectionReport, CornerstoneImported, HeldItem,
-    ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress,
-    MasteryReport, MessageCount, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob,
-    ServerStatus, SessionInfo, TableChanges, WorldProtectionReport, WorldPvpReport,
-    WorldResetReport, WorldSummary,
+    CollectionKindHeld, CollectionListReport, CollectionReport, CornerstoneImported, GardenAged,
+    GardenCount, GardenReport, HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches,
+    MadeItem, MasteryProgress, MasteryReport, MessageCount, ProfileResetReport, ProtectedArea,
+    PuppetStatus, SeenMob, ServerStatus, SessionInfo, SkillSet, TableChanges,
+    WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{
     AccountRef, AdminBackend, AdminError, CollectionKindName, ContainerName, ItemSearchKind,
     Request, Timestamp, WorldRef, to_result,
 };
-use trove_content::tables::{item_rarity, item_type};
+use trove_content::tables::{item_rarity, item_type, profession};
 use trove_store::{
     Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ErrorClass, ImportState,
     ProfileTable, Store, StoreError, World, WorldId, WorldKind,
@@ -414,6 +414,14 @@ impl From<StoreError> for JobError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
     }
+}
+
+/// The profession `name` names, case and underscores aside, and the game's name for it
+/// (`KProfession`).
+fn profession_named(name: &str) -> Option<(i64, &'static str)> {
+    let fold = |text: &str| text.replace('_', "").to_ascii_lowercase();
+    let named = |(value, exe): &&(i64, &str)| *value >= 0 && fold(exe) == fold(name);
+    profession::ALL.iter().find(named).copied()
 }
 
 impl From<WorldError> for JobError {
@@ -1771,6 +1779,66 @@ impl Backend {
                 })
             }
             Request::CornerstoneImport(params) => self.import_cornerstone(actor, params).await,
+            Request::GardenList(params) => {
+                let id = self.account_id(params.account).await?;
+                let report = self
+                    .world(move |store, host| {
+                        let account = existing(store, id)?;
+                        let (garden, standing) = host.registry().garden_of(store, id)?;
+                        let mut counts: BTreeMap<(&str, &str), u32> = BTreeMap::new();
+                        for entry in &garden {
+                            *counts.entry(entry.counted()).or_default() += 1;
+                        }
+                        let plants = counts.into_iter().map(|((plant, state), count)| {
+                            let (plant, state) = (plant.to_owned(), state.to_owned());
+                            GardenCount {
+                                plant,
+                                state,
+                                count,
+                            }
+                        });
+                        Ok(GardenReport {
+                            account: label(&account),
+                            standing,
+                            plants: plants.collect(),
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::GardenAge(params) => {
+                let id = self.account_id(params.account).await?;
+                let report = self
+                    .world(move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        let plants = host.age_garden(store, actor, id, params.hours)?;
+                        let plants = u32::try_from(plants).unwrap_or(u32::MAX);
+                        Ok(GardenAged { account, plants })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::CraftingSkill(params) => {
+                let id = self.account_id(params.account).await?;
+                let (value, name) = profession_named(&params.profession).ok_or_else(|| {
+                    let named = &params.profession;
+                    AdminError::invalid_params(format!("no profession is called {named:?}"))
+                })?;
+                let skill = params.skill;
+                let report = self
+                    .world(move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        let online = host.set_crafting_skill(store, actor, id, (value, skill))?;
+                        Ok(SkillSet {
+                            account,
+                            online,
+                            profession: name.to_owned(),
+                            skill,
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
         }
     }
 

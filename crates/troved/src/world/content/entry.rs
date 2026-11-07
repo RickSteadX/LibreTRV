@@ -443,6 +443,12 @@ fn with_component(
     Some(ours)
 }
 
+/// The map column a spawn of the spawn burst stands in: that of its cell, fields 3 and 5, each 0
+/// when left out ([`HubEntry::without_spawns_outside`]).
+fn spawn_column(spawn: &wire::WorldSpawnEntity) -> [i32; 2] {
+    trove_world::column_origin(spawn.cell_x.unwrap_or(0), spawn.cell_z.unwrap_or(0))
+}
+
 /// A plot of the entry's spawn burst (`trove_world::cornerstone`), which troved spawns itself
 /// with its own id ([`crate::protocol::plot_spawn`]): the captured 0x92 names the plot's
 /// captured id, so the spawn is not replayed.
@@ -858,6 +864,36 @@ impl HubEntry {
     /// 3.1). Every other message stays where it is; so do the plots in kept columns.
     #[must_use]
     pub fn without_spawns_outside(&self, keep: impl Fn([i32; 2]) -> bool) -> (Self, usize) {
+        let (mut entry, left_out) = self.without_spawns_where(|spawn| !keep(spawn_column(spawn)));
+        entry.plots.retain(|plot| keep(plot.spec.origin));
+        (entry, left_out)
+    }
+
+    /// The entry without the garden plants' upkeep entities of its spawn burst that stand in the
+    /// lot of one of its plots, which troved serves empty (`HubModel::clear_lots`; the gardening
+    /// design's D11: the hub capture's 60), and how many it left out: an entity holding the
+    /// gardening plant component 0x3A2, or one over a prefab `upkeep` takes (the capture's 60 name
+    /// no prefab and hold 0x3A2).
+    #[must_use]
+    pub fn without_lot_gardens(&self, upkeep: impl Fn(&str) -> bool) -> (Self, usize) {
+        let lots: Vec<[i32; 2]> = self.plots.iter().map(|plot| plot.spec.origin).collect();
+        let holds = |spawn: &wire::WorldSpawnEntity| {
+            EntityView::parse_lenient(&spawn.entity).is_ok_and(|entity| {
+                let wire = trove_content::tables::UPKEEP_COMPONENT;
+                entity.components().iter().any(|view| view.wire() == wire)
+            })
+        };
+        let tends = |spawn: &wire::WorldSpawnEntity| {
+            spawn.asset_path.as_deref().is_some_and(&upkeep) || holds(spawn)
+        };
+        self.without_spawns_where(|spawn| lots.contains(&spawn_column(spawn)) && tends(spawn))
+    }
+
+    /// The entry without the entities of its spawn burst `drop` takes, and how many it left out.
+    fn without_spawns_where(
+        &self,
+        drop: impl Fn(&wire::WorldSpawnEntity) -> bool,
+    ) -> (Self, usize) {
         let mut entry = self.clone();
         let mut left_out = 0;
         for phase in &mut entry.script {
@@ -865,18 +901,11 @@ impl HubEntry {
                 let Slot::Spawn(at) = slot else {
                     return true;
                 };
-                let kept = self.spawn_burst.get(*at).is_none_or(|part| {
-                    let spawn = &part.part;
-                    keep(trove_world::column_origin(
-                        spawn.cell_x.unwrap_or(0),
-                        spawn.cell_z.unwrap_or(0),
-                    ))
-                });
+                let kept = (self.spawn_burst.get(*at)).is_none_or(|part| !drop(&part.part));
                 left_out += usize::from(!kept);
                 kept
             });
         }
-        entry.plots.retain(|plot| keep(plot.spec.origin));
         (entry, left_out)
     }
 

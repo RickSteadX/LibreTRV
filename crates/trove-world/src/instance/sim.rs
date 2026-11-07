@@ -79,6 +79,8 @@ pub(crate) struct Sim {
     /// The piñatas broken, where they fell, whose loot waits for the registry's dice
     /// ([`crate::lootbox`]).
     pub(crate) broken_pinatas: Vec<(crate::lootbox::Pinata, [f32; 3])>,
+    /// The thrown sponges' asks, which the instance takes up after its tick ([`super::Soak`]).
+    pub(crate) soaks: Vec<super::Soak>,
     /// Its holders' fuel pools ([`crate::fuel`]).
     pub(crate) fuel: crate::fuel::Fuel,
 }
@@ -114,6 +116,7 @@ impl Sim {
             converting: Vec::new(),
             zone_born: Vec::new(),
             broken_pinatas: Vec::new(),
+            soaks: Vec::new(),
             fuel: crate::fuel::Fuel::default(),
         }
     }

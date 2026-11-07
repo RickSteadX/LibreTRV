@@ -34,11 +34,13 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use trove_content::blueprint::Voxel;
-use trove_content::tables::{BlockPalette, PlaceableItems, PlacementMaterial};
+use trove_content::tables::{BlockPalette, PlaceableItems, PlacementMaterial, Plants, SPROUT_KIND};
 
 use crate::error::WorldError;
+use crate::garden;
 use crate::voxels;
 
 /// A block palette index (INFERRED representation, see the module notes).
@@ -233,6 +235,13 @@ pub struct BlockCatalog {
     by_item: HashMap<String, BlockId>,
     /// Block type to the entries with a material of that type, in id order.
     by_type: HashMap<i64, Vec<Shade>>,
+    /// The block-entity body a block's cell carries ([`BlockCatalog::with_plants`]).
+    bodies: HashMap<BlockId, Arc<[u8]>>,
+    /// The upkeep interactive a garden plant's body names ([`BlockCatalog::upkeep`]).
+    upkeep: HashMap<BlockId, String>,
+    /// (ASCII-lowercased seed path, an outcome's place in its sprout row) to the block that
+    /// outcome grows into ([`BlockCatalog::grown`]).
+    grown: HashMap<(String, usize), BlockId>,
     /// How many entries come from the palette (the rest are block items beyond it).
     palette_len: usize,
 }
@@ -283,21 +292,80 @@ impl BlockCatalog {
         Ok(self)
     }
 
+    /// This catalog with the seeds of `plants` (their material of [`SPROUT_KIND`]) as block items
+    /// after the existing entries: each places its kind and value, keyed by its path, and its cell
+    /// carries the body its material's field 2 holds (the gardening design's section 3, R1). Then
+    /// the blocks their sprouts grow into (crate::garden, a decoration's material from `items`),
+    /// each found by its key and by its sprout's outcome ([`BlockCatalog::grown`]), never by its
+    /// path, so no held item places it and none stands for a blueprint voxel
+    /// ([`BlockCatalog::nearest`]), a garden plant with the upkeep interactive its body names
+    /// ([`BlockCatalog::upkeep`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`BlockCatalog::from_keys`], for a path that cannot be persisted.
+    pub fn with_plants(
+        mut self,
+        plants: &Plants,
+        items: &PlaceableItems,
+    ) -> Result<Self, WorldError> {
+        for seed in (plants.items.iter()).filter(|item| item.kind == SPROUT_KIND) {
+            let material = PlacementMaterial {
+                block_type: seed.kind,
+                flags: 0,
+                value: seed.value,
+            };
+            let key = BlockKey::with_material(seed.path.clone(), material);
+            let id = self.push_entry(key, false)?;
+            self.by_item.insert(seed.path.to_ascii_lowercase(), id);
+            self.bodies.insert(id, Arc::from(seed.body.as_slice()));
+        }
+        for sprout in &plants.sprouts {
+            let seed = sprout.seed.to_ascii_lowercase();
+            for (at, outcome) in sprout.outcomes.iter().enumerate() {
+                let Some((key, body)) = garden::grown_block(sprout, outcome, plants, items) else {
+                    continue;
+                };
+                let kind = key.material().map(|material| material.block_type);
+                let tended = kind == Some(garden::GARDEN_PLANT_KIND);
+                let upkeep = tended.then(|| garden::interactive(&body)).flatten();
+                let id = self.push_grown(key, body)?;
+                self.grown.insert((seed.clone(), at), id);
+                self.upkeep.extend(upkeep.map(|upkeep| (id, upkeep)));
+            }
+        }
+        Ok(self)
+    }
+
+    /// The block the outcome at `at` of `seed`'s sprout row grows into
+    /// ([`BlockCatalog::with_plants`]); `None` for one troved does not grow.
+    pub fn grown(&self, seed: &str, at: usize) -> Option<BlockId> {
+        self.grown.get(&(seed.to_ascii_lowercase(), at)).copied()
+    }
+
+    /// The block-entity body the cell of the block `id` carries, as its item places it.
+    pub fn body(&self, id: BlockId) -> Option<&Arc<[u8]>> {
+        self.bodies.get(&id)
+    }
+
+    /// The upkeep interactive the body of the garden plant `id` names (its s0 f0, the gardening
+    /// design's R8), worked out once ([`BlockCatalog::with_plants`]).
+    pub fn upkeep(&self, id: BlockId) -> Option<&str> {
+        self.upkeep.get(&id).map(String::as_str)
+    }
+
     /// Appends `key` as the next entry.
     fn push(&mut self, key: BlockKey) -> Result<BlockId, WorldError> {
-        let position = self.entries.len();
-        if key.path.is_empty() || key.path.len() as u64 > voxels::MAX_PATH_LEN {
-            return Err(WorldError::InvalidContent(format!(
-                "block entry {position} has an empty or over-long path"
-            )));
-        }
-        let id = BlockId(u32::try_from(position).map_err(|_| {
-            WorldError::InvalidContent("the block catalog has too many entries".into())
-        })?);
+        self.push_entry(key, true)
+    }
+
+    /// Appends `key` as the next entry, one [`BlockCatalog::nearest`] may pick when `shaded`.
+    fn push_entry(&mut self, key: BlockKey, shaded: bool) -> Result<BlockId, WorldError> {
+        let id = self.next_id(&key)?;
         let folded = key.path.to_ascii_lowercase();
         self.by_key.entry((folded.clone(), key.raw)).or_insert(id);
         self.by_path.entry(folded).or_default().push(id);
-        if let Some(material) = key.material() {
+        if let Some(material) = key.material().filter(|_| shaded) {
             self.by_type
                 .entry(material.block_type)
                 .or_default()
@@ -309,6 +377,35 @@ impl BlockCatalog {
         }
         self.entries.push(BlockEntry { id, key });
         Ok(id)
+    }
+
+    /// Appends `key`, a block a sprout grows into whose cell carries `body`, as the next entry
+    /// found by its key alone ([`BlockCatalog::with_plants`]), unless the catalog has that key.
+    fn push_grown(&mut self, key: BlockKey, body: Arc<[u8]>) -> Result<BlockId, WorldError> {
+        let folded = (key.path.to_ascii_lowercase(), key.raw);
+        if let Some(&id) = self.by_key.get(&folded) {
+            return Ok(id);
+        }
+        let id = self.next_id(&key)?;
+        self.by_key.insert(folded, id);
+        self.bodies.insert(id, body);
+        self.entries.push(BlockEntry { id, key });
+        Ok(id)
+    }
+
+    /// The id the entry `key` gets appended: refused for an empty or over-long path, or past
+    /// `u32::MAX` entries.
+    fn next_id(&self, key: &BlockKey) -> Result<BlockId, WorldError> {
+        let position = self.entries.len();
+        if key.path.is_empty() || key.path.len() as u64 > voxels::MAX_PATH_LEN {
+            return Err(WorldError::InvalidContent(format!(
+                "block entry {position} has an empty or over-long path"
+            )));
+        }
+        let id = u32::try_from(position).map_err(|_| {
+            WorldError::InvalidContent("the block catalog has too many entries".into())
+        })?;
+        Ok(BlockId(id))
     }
 
     /// A catalog from keys in palette order, for fixtures and tools. Fails when there are none,

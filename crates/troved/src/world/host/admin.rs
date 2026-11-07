@@ -990,7 +990,8 @@ impl WorldHost {
     }
 
     /// The player's claim of the plot `plot` (its message's, the `plots` module); its build
-    /// rises with the ticks.
+    /// rises with the ticks. Its fixtures and upkeep entities go out joined
+    /// ([`WorldHost::route_joined`]).
     pub(crate) fn claim_plot(
         &mut self,
         store: &mut Store,
@@ -1000,7 +1001,7 @@ impl WorldHost {
         let placement = self
             .registry
             .claim_plot(store, session, plot, Instant::now())?;
-        self.route(placement.events.clone(), None);
+        self.route_joined(placement.events.clone());
         Ok(placement)
     }
 
@@ -1028,14 +1029,32 @@ impl WorldHost {
             .import_cornerstone(store, actor, account, slot, build, note)
     }
 
-    /// Picks the player's cornerstone up (saving it first if it changed).
+    /// Moves every time of `account`'s standing garden `hours` back, audited by `actor`; returns
+    /// how many plants it holds ([`trove_world::Registry::age_garden`]).
+    pub(crate) fn age_garden(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        account: AccountId,
+        hours: u32,
+    ) -> Result<usize, WorldError> {
+        let plants = self
+            .registry
+            .age_garden(account, i64::from(hours) * 3_600_000)?;
+        let note = format!("{hours} h back, {plants} plants");
+        super::progress::audit_progress(store, actor, "garden.age", account, &note);
+        Ok(plants)
+    }
+
+    /// Picks the player's cornerstone up (saving it first if it changed), its fixtures and upkeep
+    /// entities taken away joined ([`WorldHost::route_joined`]).
     pub(crate) fn remove_cornerstone(
         &mut self,
         store: &mut Store,
         session: SessionId,
     ) -> Result<CornerstoneRemoval, WorldError> {
         let removal = self.registry.remove_cornerstone(store, session)?;
-        self.route(removal.events.clone(), None);
+        self.route_joined(removal.events.clone());
         Ok(removal)
     }
 

@@ -17,7 +17,8 @@
 //! - Blocks, with mask bit 0: every cell the segment crosses, its start cell included, at its
 //!   entry with its face's normal, none for a cell entered at the step's start (`FUN_1408bd140`
 //!   → `FUN_140903c60`, `FUN_1408ff800`, `FUN_1408ff650`), when bullets meet its kind
-//!   (`Blocks::bullet_block`). The probe is for bodies alone.
+//!   (`Blocks::bullet_block`), or a liquid's with 0xAE f21 (a sponge's shell; INFERRED, the
+//!   liquid types' flags 0x1001). The probe is for bodies alone.
 //! - The contacts are sorted by their squared distance from the step's start (`FUN_1408bcd70`),
 //!   blocks before bodies at a tie (INFERRED from its partition, which swaps two equal records
 //!   collected bodies first), bodies by id.
@@ -567,7 +568,7 @@ pub(crate) fn contacts(
         .filter_map(|target| body_contact(step, flight, target))
         .collect();
     if flight.mask & TERRAIN_MASK != 0 {
-        met.extend(block_contacts(step, blocks));
+        met.extend(block_contacts(step, blocks, flight.liquids));
     }
     let from = step.from;
     let order = |contact: &Contact| match &contact.met {
@@ -617,12 +618,14 @@ fn body_contact(step: &Step, flight: &Flight, target: &Target) -> Option<Contact
     })
 }
 
-/// The contacts of `step` with the blocks bullets meet (module docs).
-fn block_contacts(step: &Step, blocks: &Blocks) -> Vec<Contact> {
+/// The contacts of `step` with the blocks bullets meet, and the liquids too when `liquids`
+/// (module docs).
+fn block_contacts(step: &Step, blocks: &Blocks, liquids: bool) -> Vec<Contact> {
     cells(step.from, step.to)
         .into_iter()
         .filter_map(|(cell, along, normal)| {
-            let hardness = blocks.bullet_block(cell)?;
+            let liquid = || liquids.then(|| blocks.liquid_block(cell)).flatten();
+            let hardness = blocks.bullet_block(cell).or_else(liquid)?;
             Some(Contact {
                 point: lerp(step.from, step.to, along),
                 normal,

@@ -20,13 +20,16 @@
 //! | the tick, after the mobs': a woken dungeon's turret shoots, or its falling trap warns or drops ([`crate::traps`]) | the trap's [`WorldEvent::BlocksChanged`] when its cell changes, its shot's or bomb's [`WorldEvent::AbilityEntitySpawned`], then what its first sweep tells (below) | every player present |
 //! | the tick, after the entities: the block converters ([`crate::converters`]) | one [`WorldEvent::BlocksChanged`] for the cells due back, then one per act, then a spike a player now stands on (the touch row) | every player present |
 //! | class switch | [`WorldEvent::ClassChanged`] | every other player |
-//! | block edit | [`WorldEvent::BlocksChanged`] | every other player |
+//! | block edit | [`WorldEvent::BlocksChanged`], then the [`WorldEvent::ObjectRemoved`] of the upkeep entity of a garden plant whose cell it took (crate::garden) | every other player; the removal to every player present |
 //! | a hit of the block tool on blocks ([`crate::Registry::hit_blocks`]) or on placed objects ([`crate::Registry::hit_objects`]) | [`WorldEvent::BlockDamaged`] per block or object hit, player by player | every player present, the hitter included |
-//! | the block tool takes a block away ([`crate::Registry::break_block`]) | [`WorldEvent::BlockDamaged`] with the rest of its health, then [`WorldEvent::BlocksChanged`] | the hit to every player present, the change to every other player |
-//! | a claim ([`crate::Registry::claim_plot`]): a move's pick-up, then the claim | [`WorldEvent::CornerstoneRemoved`] and the reverting [`WorldEvent::BlocksChanged`], then [`WorldEvent::CornerstonePlaced`] | every player present, the owner included |
+//! | the block tool takes a block away ([`crate::Registry::break_block`]) | [`WorldEvent::BlockDamaged`] with the rest of its health, then [`WorldEvent::BlocksChanged`] and a garden plant's upkeep entity's [`WorldEvent::ObjectRemoved`], as a block edit's | the hit to every player present, the change to every other player, the removal to every player present |
+//! | a claim ([`crate::Registry::claim_plot`]): a move's pick-up, then the claim | the pick-up's rows (below), then [`WorldEvent::CornerstonePlaced`], [`WorldEvent::ObjectPlaced`] per fixture and per garden plant's upkeep entity | every player present, the owner included; each spawn to those that hold its column |
 //! | the tick: a claim's layer steps (crate::cornerstone) | [`WorldEvent::BlocksChanged`] per step that changes a block (its client cannot know the saved content) | every player present, the owner included |
+//! | the tick: a standing garden's sweep (crate::garden) | per cornerstone [`WorldEvent::ObjectPlaced`] of each sprouted garden plant's upkeep entity, then one [`WorldEvent::BlocksChanged`] of the sprouts grown and one [`WorldEvent::PlantsChanged`] of the garden plants rolled or withered | the change to every player present, the rest to every player present that holds the lot's column |
+//! | [`crate::Registry::water`], [`crate::Registry::finish_hold`] (crate::garden) | one [`WorldEvent::PlantsChanged`] of the garden plants watered; the Insta-Grower's as the sweep's | every player present that holds the lot's column |
+//! | [`crate::Registry::harvest`] (crate::garden) | one [`WorldEvent::PlantsHarvested`] of the garden plants harvested, then each one's loot as [`crate::Registry::drop_loot`]'s | every player present; the loot as a drop's |
 //! | the tick: the claim's plot turns ready, then the lot's chunks are relit | [`WorldEvent::CornerstoneReady`], then [`WorldEvent::CornerstoneLit`] per chunk | every player present that holds the plot's column |
-//! | a pick-up (leave, [`crate::Registry::remove_cornerstone`]), admin reset | [`WorldEvent::CornerstoneRemoved`], [`WorldEvent::BlocksChanged`] | every player present, the owner included |
+//! | a pick-up (leave, [`crate::Registry::remove_cornerstone`]), admin reset | [`WorldEvent::CornerstoneRemoved`], [`WorldEvent::ObjectRemoved`] per fixture and per garden plant's upkeep entity, then [`WorldEvent::BlocksChanged`] | every player present, the owner included |
 //! | the owner's cornerstone settings ([`crate::Registry::set_cornerstone_settings`]): the damage setting, then for another slot a pick-up and a claim of the same plot | [`WorldEvent::CornerstoneDamage`], then the rows of a pick-up and a claim | every player present (troved shows the plot's part to those who hold its column); as those rows |
 //! | a slot cleared ([`crate::Registry::clear_cornerstone_slot`]) while it stands | the rows of a pick-up and a claim of the same plot | as those rows |
 //! | admin stamp, taking it back | [`WorldEvent::BlocksChanged`] | every player present, the admin included |
@@ -297,6 +300,12 @@ pub enum WorldEvent {
     },
     /// Blocks changed, in position order.
     BlocksChanged(Vec<BlockChange>),
+    /// Garden plants' bodies changed in place (crate::garden), each with its state (R10) when
+    /// that changed.
+    PlantsChanged(Vec<(BlockPos, Option<u32>)>),
+    /// Garden plants were harvested (crate::garden): their cells, their data words changed with
+    /// their bodies, each with its state since.
+    PlantsHarvested(Vec<(BlockPos, Option<u32>)>),
     /// A cornerstone is placed on a plot, its plot under construction until
     /// [`WorldEvent::CornerstoneReady`]; its blocks follow layer by layer.
     CornerstonePlaced {

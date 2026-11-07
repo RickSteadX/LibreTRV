@@ -12,8 +12,8 @@ use trove_content::tables::FuelDefs;
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots,
     CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
-    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, PowerRankTable, Prefabs, Professions,
-    RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, Plants, PowerRankTable, Prefabs,
+    Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -129,6 +129,8 @@ pub struct WorldContent {
     /// The fuel definitions ([`FuelDefs`], [`crate::fuel`]); empty unless read or given, when no
     /// pool changes.
     pub fuels: FuelDefs,
+    /// Gardening's tables ([`Plants`], [`crate::garden`]); empty unless read or given.
+    pub plants: Plants,
 }
 
 impl WorldContent {
@@ -176,6 +178,7 @@ impl WorldContent {
             shown: Shown::default(),
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::default(),
+            plants: Plants::default(),
         }
     }
 
@@ -370,15 +373,18 @@ impl WorldContent {
     /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
     /// [`FloorSets::load`]), the gear upgrade costs ([`ItemUpgrades::load`]), the Loot
     /// Collector's yields ([`DeconstructBook::load`]), the lockboxes' tables
-    /// ([`LootboxBook::load`]), what a store product may show ([`Shown::load`]) and the fuel
-    /// definitions ([`FuelDefs::load`]), from the user's install. Only archive files are read,
+    /// ([`LootboxBook::load`]), what a store product may show ([`Shown::load`]), the fuel
+    /// definitions ([`FuelDefs::load`]) and gardening's tables ([`Plants::load`], whose seeds join
+    /// the block catalog), from the user's install. Only archive files are read,
     /// through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
         let items = tables::load_placeable_items(install)?;
+        let plants = Plants::load(install)?;
         let blocks = BlockCatalog::from_palette(&tables::load_block_palette(install)?)?
-            .with_items(&items)?;
+            .with_items(&items)?
+            .with_plants(&plants, &items)?;
         let objects = ObjectCatalog::from_items(&items, &blocks, |path| {
             install.entry(&format!("prefabs/{path}.binfab")).is_some()
         });
@@ -507,6 +513,7 @@ impl WorldContent {
             shown,
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::load(install)?,
+            plants,
         };
         content.vault_keys = crate::locks::keys(&content);
         let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());

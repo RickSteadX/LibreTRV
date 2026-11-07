@@ -87,7 +87,9 @@
 //! `RandomInRadius` place each entry on a cell's floor about its holder (`Sim::scattered`; step
 //! LU4). A Titan's zone spawns' mobs count apart, within the world's `titan_summons` (PG6). A
 //! player's throw's creature whose tags name a piñata's rolls is born so too, of no owner
-//! ([`crate::lootbox`]).
+//! ([`crate::lootbox`]), as is such a creature of a 0x11A of a player's chain (a Bobble Pod's).
+//! A 0x1A0, a thrown sponge's, asks its thrower's world at its first tick to take the liquid about
+//! it (`crate::instance::Soak`) and goes a tick later, as an explosion does.
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
@@ -276,6 +278,8 @@ pub(crate) struct Flight {
     /// The radius of the sphere it sweeps bodies with, 0xAE f23 when f22 is set (any other shape
     /// as a sphere of its extent, ours), else 0 ([`trove_content::tables::Projectile::body`]).
     pub radius: f32,
+    /// Whether liquids stop it too, 0xAE f21.
+    pub liquids: bool,
     /// What its hits do.
     pub hit: ShotHit,
     /// A mob's bullet's hit, its mob's swing over the prefab's 0xAE f3; `None` for any other.
@@ -347,6 +351,7 @@ impl Flight {
             pierce: spawn.pierce.unwrap_or(projectile.pierce),
             area: projectile.shape,
             radius: projectile.body.map_or(0.0, |body| body.extent()),
+            liquids: projectile.meets_liquids,
             hit: spawn.hit,
             swing: spawn.swing,
             touched: Touched::default(),
@@ -1235,6 +1240,7 @@ impl Sim {
         } else if ents.blast.get(&id).is_some_and(|blast| !blast.spent) {
             self.blast(blocks, id, now)
         } else {
+            self.soak(id);
             // A turret and a walker act from the tick after its activation (module docs).
             let mut events = self.turret(blocks, id, now);
             events.extend(self.walker(blocks, id, now));
@@ -1377,15 +1383,8 @@ impl Sim {
             _ => at,
         };
         // A player's throw's piñata, which the world bears (lootbox step LB10).
-        let tags = content
-            .prefabs
-            .get(&impact.prefab)
-            .map(|own| own.tags.as_slice());
-        let tag = tags.and_then(|tags| content.lootboxes.pinata_tag(tags));
-        if let (Some(&thrower), Some(tag)) = (self.ents.session.get(&walk.caster), tag) {
-            let tag = tag.to_owned();
-            let born_at = (at, yaw.unwrap_or(0.0));
-            let pinata = (impact.prefab.as_str(), Pinata { thrower, tag });
+        if let Some(pinata) = self.pinata_of(&impact.prefab, walk.caster) {
+            let (born_at, pinata) = ((at, yaw.unwrap_or(0.0)), (impact.prefab.as_str(), pinata));
             return self.pinata_born(walk.blocks, pinata, walk.caster, born_at, walk.now);
         }
         if zone {
@@ -1726,6 +1725,12 @@ impl Sim {
                 let scatter = spawn.scatter.as_deref();
                 let scattered = scatter.map(|scatter| self.scattered(blocks, at, scatter));
                 let (from, yaw) = scattered.map_or((from, yaw), |cell| (cell, Some(0.0)));
+                // A player's chain's piñata, a Bobble Pod's (gardening step GD7).
+                if let Some(pinata) = self.pinata_of(prefab, caster) {
+                    let (born, at) = ((prefab.as_str(), pinata), (from, yaw.unwrap_or(0.0)));
+                    events.extend(self.pinata_born(blocks, born, caster, at, now));
+                    continue;
+                }
                 let creature = content.prefabs.get(prefab).map(|own| own.kind);
                 if spawn.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND) {
                     let born = (from, yaw.unwrap_or(0.0), velocity);
@@ -1851,6 +1856,42 @@ impl Sim {
             mind.pinata = Some(pinata);
         }
         events
+    }
+
+    /// A sponge's 0x1A0 on `id` at its first tick (module docs): where it stands, for its thrower's
+    /// world to take up ([`crate::instance::Soak`]); then it goes, as an explosion does.
+    fn soak(&mut self, id: EntityId) {
+        let ents = &self.ents;
+        let (Some(spawned), Some(&caster), Some(place)) = (
+            ents.spawned.get(&id),
+            ents.owner.get(&id),
+            ents.place.get(&id),
+        ) else {
+            return;
+        };
+        let own = self.content.prefabs.get(&spawned.prefab);
+        let Some(sponge) = own.and_then(|own| own.sponge.clone()) else {
+            return;
+        };
+        let at = place.at;
+        if let Some(&thrower) = ents.session.get(&root_of(ents, caster)) {
+            self.soaks.push(crate::instance::Soak {
+                thrower,
+                at,
+                sponge,
+            });
+        }
+        self.ents.stopped.insert(id, at);
+    }
+
+    /// The piñata the creature `prefab` cast by `caster` is: its first tag the rule names, its
+    /// thrower the player at its chain's root; `None` for any other prefab, or a mob's chain's.
+    fn pinata_of(&self, prefab: &str, caster: EntityId) -> Option<Pinata> {
+        let own = self.content.prefabs.get(prefab);
+        let own = own.filter(|own| own.kind == CREATURE_KIND)?;
+        let tag = self.content.lootboxes.pinata_tag(&own.tags)?.to_owned();
+        let thrower = *self.ents.session.get(&root_of(&self.ents, caster))?;
+        Some(Pinata { thrower, tag })
     }
 
     /// `seed` of a creature a mob's ranked impact bears (module docs; Shadow Titans step LU1,

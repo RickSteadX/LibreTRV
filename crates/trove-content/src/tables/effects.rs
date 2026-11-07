@@ -435,6 +435,10 @@ pub struct Prefab {
     pub hits: Vec<(u64, u64, DamageParameters)>,
     /// 0x1F4 in its `Destroyer` mode.
     pub converter: Option<super::BlockConverter>,
+    /// 0x3A4's own section; what it reaches is its [`Prefab::finder`].
+    pub gardening: Option<super::Gardening>,
+    /// 0x1A0, a thrown sponge's pick-up.
+    pub sponge: Option<super::Sponge>,
     /// 0xAE.
     pub projectile: Option<Projectile>,
     /// 0x2E f3, when it has the transform (default −10).
@@ -919,6 +923,9 @@ impl Prefab {
             converter: doc(super::BLOCK_CONVERTER)
                 .as_ref()
                 .and_then(super::converter::read),
+            gardening: doc(super::GARDENING_COMPONENT)
+                .and_then(|doc| Some(super::Gardening::read(doc.sections.get(1)?))),
+            sponge: first_of(super::SPONGE_COMPONENT).map(|own| super::Sponge::read(&own)),
             projectile: first_of(PROJECTILE)
                 .map(|object| Projectile::read(&object))
                 .or_else(|| doc(RETURNER).map(|doc| Projectile::returning(&doc))),
@@ -2915,6 +2922,10 @@ pub struct Projectile {
     pub field_19: i64,
     /// Field 20: it spawns its impact when it flies its life out (FACT `FUN_140785d00`).
     pub impact_at_end: bool,
+    /// Field 21: liquids stop it too, as the sponges' do (INFERRED: liquid types' flags 0x1001
+    /// meet no bullet without it, [`super::Sponge`]; FACT on 21 projectiles of 103-457: the
+    /// sponges', the fish foods' and nets', three turrets', two battle royale bombs, tests').
+    pub meets_liquids: bool,
     /// Field 23 when field 22 is set: the shape its flight sweeps for bodies, else a point (FACT
     /// `FUN_140784f80`, `FUN_1408bde00`; the ninja's exe check X4). `None` without f22.
     pub body: Option<MeleeShape>,
@@ -2986,6 +2997,7 @@ impl Projectile {
             shape: object.get(18).and_then(Value::as_object).and_then(shape),
             field_19: whole(object, 19).unwrap_or(-1),
             impact_at_end: boolean(object, 20, false),
+            meets_liquids: boolean(object, 21, false),
             body: boolean(object, 22, false)
                 .then(|| object.get(23).and_then(Value::as_object).and_then(shape))
                 .flatten(),
@@ -3434,7 +3446,11 @@ pub(super) fn paths(object: &Object<'_>, number: u64) -> Vec<String> {
 }
 
 /// A list field of `N` floats, `default` when it holds another count.
-fn floats<const N: usize>(object: &Object<'_>, number: u64, default: [f32; N]) -> [f32; N] {
+pub(super) fn floats<const N: usize>(
+    object: &Object<'_>,
+    number: u64,
+    default: [f32; N],
+) -> [f32; N] {
     let items = object.items(number).unwrap_or_default();
     let floats: Vec<f32> = items.iter().filter_map(Value::as_f32).collect();
     floats.try_into().unwrap_or(default)

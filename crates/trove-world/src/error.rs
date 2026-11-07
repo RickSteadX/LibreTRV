@@ -47,6 +47,9 @@ pub enum RejectReason {
     /// The player's build bag holds none of the item that places it.
     #[error("the build bag holds none of the item")]
     NotHeld,
+    /// A seed goes only into the player's own lot (crate::garden).
+    #[error("a seed goes only into the player's own lot")]
+    NotPlantable,
 }
 
 /// A refused block edit or object placement or removal. It carries the block the position really

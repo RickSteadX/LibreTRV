@@ -18,8 +18,8 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
-//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's goes to the world host, which ends the vault's opening it began | `EndInteraction ()`, but for an engine-run counter |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold (the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
@@ -52,15 +52,15 @@ use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
 use trove_content::tables::{
-    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, StoreItem, UseKind,
-    prefab_key, slot_type,
+    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, SPROUT_KIND, StoreItem,
+    UseKind, prefab_key, slot_type,
 };
 use trove_store::WorldKind;
 use trove_world::abilities::{AbilityInput, engine_begins};
 use trove_world::ability_entities::ShotHit;
 use trove_world::boosts;
-use trove_world::lootbox::{LootboxBook, thrown_creature};
-use trove_world::{ObjectCatalog, SessionId, WorldContent};
+use trove_world::lootbox::{LootboxBook, thrown_creatures};
+use trove_world::{BlockCatalog, ObjectCatalog, SessionId, WorldContent};
 
 use super::Instance;
 use super::build::{self, BuildRequest};
@@ -180,8 +180,9 @@ const CLASS_ABILITY_PREFIX: &[u8] = b"abilities/";
 const ABILITY_ITEM_PREFIX: &[u8] = b"ability_";
 
 /// The block items, whose interactions place blocks (OBSERVED, s7-net-events section 7.1;
-/// `trove_world::BLOCK_ITEM_PREFIX`). Placeables that place objects are served too
-/// ([`Context::objects`]); the others are still cancelled.
+/// `trove_world::BLOCK_ITEM_PREFIX`), and the seeds, whose blocks are sprouts
+/// ([`Context::blocks`]). Placeables that place objects are served too ([`Context::objects`]);
+/// the others are still cancelled.
 const BLOCK_ITEM_PREFIX: &[u8] = trove_world::BLOCK_ITEM_PREFIX.as_bytes();
 
 /// Most interactions whose held item a connection remembers for their block and object RPCs; ours
@@ -288,9 +289,10 @@ impl EngineAbilities {
             if matches!(&ability.kind, UseKind::Thrower(throw) if throw.predicted) {
                 // A bag item never equips (0x82 f0 none, 0 or −1, `Equip::slot_type`); a class's
                 // throw, named or picked, equips to its bar's slot and keeps its route. A thrown
-                // creature, a piñata, the engine bears or cancels (lootbox step LB10).
+                // creature, a piñata, the engine bears or cancels (lootbox step LB10), a Bobble
+                // Pod's drawn by its impact too (gardening step GD7).
                 let bag = ability.slot_type.is_none_or(|slot| slot <= 0);
-                let creature = thrown_creature(abilities, prefabs, &ability.path).is_some();
+                let creature = !thrown_creatures(abilities, prefabs, &ability.path).is_empty();
                 if bag && (abilities.engine_ready(&ability.path) || creature) {
                     runs.entry(ability.path.clone()).or_insert(ShotHit::Full);
                 }
@@ -634,8 +636,8 @@ pub(super) struct Answer {
     /// to let stand when the entity is a chest or a vault takes the key, and to cancel otherwise
     /// ([`super::host::WorldHost::world_interaction`]).
     pub(super) interactive: Option<(i64, i64)>,
-    /// The end of a key's use (its counter), for the world host to end the vault's opening it
-    /// began ([`super::host::WorldHost::end_key`]).
+    /// The end of a key's use or a garden item's hold (its counter), for the world host to end
+    /// the vault's opening or the hold it began ([`super::host::WorldHost::end_key`]).
     pub(super) key_end: Option<i64>,
     /// A consumable's use (its item and counter), for the world host to carry out or cancel
     /// ([`super::host::WorldHost::use_box`]).
@@ -707,6 +709,8 @@ pub(super) struct Context<'a> {
     pub(super) now: Instant,
     /// The held items that place objects (`trove_world::WorldContent::objects`).
     pub(super) objects: &'a ObjectCatalog,
+    /// The blocks and the held items that place them (`trove_world::WorldContent::blocks`).
+    pub(super) blocks: &'a BlockCatalog,
     /// The items a vault's lock takes (`trove_world::WorldContent::vault_keys`).
     pub(super) keys: &'a [String],
     /// The item catalog, which names the lockboxes.
@@ -743,6 +747,7 @@ impl<'a> Context<'a> {
             home,
             now,
             objects: &content.objects,
+            blocks: &content.blocks,
             keys: &content.vault_keys,
             items: &content.items,
             prefabs: &content.prefabs,
@@ -1092,7 +1097,8 @@ enum Held {
     /// A picker's use, as [`Held::Engine`], whose RPCs name the item it plays: the world host
     /// checks them against the pick.
     Picked,
-    /// A key's use, which a vault near may take: its end is the world host's.
+    /// A key's use, which a vault near may take, or a watering can's or the Insta-Grower's hold:
+    /// its end is the world host's.
     Key,
 }
 
@@ -1453,12 +1459,13 @@ impl Actions {
             };
             self.schedule(context.now + HOMEWORLD_CHANNEL, due)
         } else if std::str::from_utf8(path).is_ok_and(|item| {
-            context
-                .keys
-                .iter()
-                .any(|key| key.eq_ignore_ascii_case(item))
+            let def = context.items.get(item);
+            let tends = def.is_some_and(|def| def.watering.is_some() || def.insta_grower.is_some());
+            tends || (context.keys.iter()).any(|key| key.eq_ignore_ascii_case(item))
         }) {
-            // A key, which a vault near may take (trove_world::locks); the subject is the key.
+            // A key, which a vault near may take (trove_world::locks), or a watering can or the
+            // Insta-Grower, whose hold the world host ends (the gardening design's section 5); the
+            // subject is the item.
             self.hold(counter, Held::Key);
             answer.interactive = Some((subject, counter));
             true
@@ -1506,8 +1513,14 @@ impl Actions {
             // its cell (crate::world::build).
             self.hold(counter, Held::Object(Bytes::copy_from_slice(path)));
             true
-        } else if path.starts_with(BLOCK_ITEM_PREFIX) && path.len() <= MAX_PATH {
-            // A block from the inventory: SetPlacement names where (crate::world::build).
+        } else if path.len() <= MAX_PATH
+            && (path.starts_with(BLOCK_ITEM_PREFIX)
+                || build::item_block(context.blocks, path)
+                    .and_then(|block| context.blocks.material(block))
+                    .is_some_and(|material| material.block_type == SPROUT_KIND))
+        {
+            // A block from the inventory, a seed too: SetPlacement names where
+            // (crate::world::build).
             self.hold(counter, Held::Block(Bytes::copy_from_slice(path)));
             true
         } else if path[..] == *net_event::DELETE_BLOCK_ITEM.as_bytes() {
@@ -2407,9 +2420,9 @@ impl Actions {
             self.dropped_relays += 1;
             return;
         };
-        let posted = shared.store.post_world(move |_, world| {
+        let posted = shared.store.post_world(move |store, world| {
             let _slot = slot;
-            world.end_key(session, counter);
+            world.end_key(store, session, counter);
         });
         if !posted {
             trace!("the world host is gone; a key's end dropped");
@@ -2857,6 +2870,7 @@ mod tests {
                 home,
                 now: self.now,
                 objects: &self.objects,
+                blocks: &BlockCatalog::default(),
                 keys: &self.keys,
                 items: &ItemCatalog::default(),
                 prefabs: &Prefabs::default(),
@@ -2880,6 +2894,7 @@ mod tests {
                 home: Some(HOME),
                 now: self.now,
                 objects: &self.objects,
+                blocks: &BlockCatalog::default(),
                 keys: &self.keys,
                 items: &ItemCatalog::default(),
                 prefabs: &Prefabs::default(),
@@ -3383,6 +3398,7 @@ rings:
             home: Some(HOME),
             now: f.now,
             objects: &f.objects,
+            blocks: &BlockCatalog::default(),
             keys: &f.keys,
             items: &items,
             prefabs: &prefabs,
@@ -3709,8 +3725,12 @@ rings:
         }
         let held = |path: &str| thrown.contains(&&path.to_owned());
         // And the 32 that throw a creature, 24 piñatas among them (lootbox step LB10), and the 5
-        // geode cave foods and healers since their chains' 0x2F6 runs (gunslinger step GS4).
-        assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == 21 + 32 + 5);
+        // geode cave foods and healers since their chains' 0x2F6 runs (gunslinger step GS4); the
+        // 26 whose impact spawns creatures, the Bobble Pod among them (gardening step GD7); the 4
+        // sponges (step GD8).
+        let count = 21 + 32 + 5 + 26 + 4;
+        assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == count);
+        assert!(held("item/consumable/gardening_popper_01") && held("item/sponge/watersponge"));
         let mut why: BTreeMap<String, usize> = BTreeMap::new();
         for ability in abilities
             .iter()

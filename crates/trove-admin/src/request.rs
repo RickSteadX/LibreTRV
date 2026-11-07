@@ -81,8 +81,11 @@ pub const MASTERY_LEVEL_MAX: u32 = 1_000;
 /// holds it (FACT, the 0xA6 fields; trove-store's `BALANCE_MAX`).
 pub const WALLET_GRANT_MAX: i64 = 2_147_483_647;
 
+/// Most hours `garden.age` moves a garden back: a year.
+pub const GARDEN_AGE_MAX: u32 = 8_760;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 55] = [
+pub const METHODS: [&str; 58] = [
     "status",
     "account.list",
     "account.allow",
@@ -138,6 +141,9 @@ pub const METHODS: [&str; 55] = [
     "mob.despawn",
     "player.where",
     "cornerstone.import",
+    "garden.list",
+    "garden.age",
+    "crafting.skill",
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
@@ -419,6 +425,41 @@ pub enum Request {
     /// a [`CornerstoneImported`](crate::results::CornerstoneImported).
     #[serde(rename = "cornerstone.import")]
     CornerstoneImport(CornerstoneImportParams),
+    /// `garden.list`: how many plants of each kind and state an account's garden holds, its
+    /// standing cornerstone's or else its selected slot's; returns
+    /// [`GardenReport`](crate::results::GardenReport).
+    #[serde(rename = "garden.list")]
+    GardenList(AccountParams),
+    /// `garden.age`: every time of an account's standing garden moved back, so that it grows at
+    /// once; returns [`GardenAged`](crate::results::GardenAged).
+    #[serde(rename = "garden.age")]
+    GardenAge(GardenAgeParams),
+    /// `crafting.skill`: an account's skill in one profession set; returns
+    /// [`SkillSet`](crate::results::SkillSet).
+    #[serde(rename = "crafting.skill")]
+    CraftingSkill(CraftingSkillParams),
+}
+
+/// Parameters of `garden.age`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GardenAgeParams {
+    /// The account whose garden grows.
+    pub account: AccountRef,
+    /// How many hours its times move back, 1 to [`GARDEN_AGE_MAX`].
+    pub hours: u32,
+}
+
+/// Parameters of `crafting.skill`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CraftingSkillParams {
+    /// The account whose skill changes.
+    pub account: AccountRef,
+    /// The profession by the game's name, case and underscores aside (`gardening`).
+    pub profession: String,
+    /// The skill.
+    pub skill: u32,
 }
 
 /// Parameters of `cornerstone.import`.
@@ -1475,6 +1516,9 @@ impl Request {
             Self::MobDespawn(_) => "mob.despawn",
             Self::PlayerWhere(_) => "player.where",
             Self::CornerstoneImport(_) => "cornerstone.import",
+            Self::GardenList(_) => "garden.list",
+            Self::GardenAge(_) => "garden.age",
+            Self::CraftingSkill(_) => "crafting.skill",
         }
     }
 
@@ -1498,7 +1542,8 @@ impl Request {
             | Self::ItemSearch(_)
             | Self::AuditTail(_)
             | Self::MobList
-            | Self::PlayerWhere(_) => false,
+            | Self::PlayerWhere(_)
+            | Self::GardenList(_) => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
@@ -1537,7 +1582,9 @@ impl Request {
             | Self::MobSpawn(_)
             | Self::MobTitan(_)
             | Self::MobDespawn(_)
-            | Self::CornerstoneImport(_) => true,
+            | Self::CornerstoneImport(_)
+            | Self::GardenAge(_)
+            | Self::CraftingSkill(_) => true,
         }
     }
 
@@ -1638,6 +1685,10 @@ impl Request {
             Self::MobSpawn(params) if !(1..=MOB_SPAWN_MAX).contains(&params.count) => Err(
                 InvalidValue::new(format!("count must be between 1 and {MOB_SPAWN_MAX}")),
             ),
+            Self::GardenAge(params) if !(1..=GARDEN_AGE_MAX).contains(&params.hours) => Err(
+                InvalidValue::new(format!("hours must be between 1 and {GARDEN_AGE_MAX}")),
+            ),
+            Self::CraftingSkill(params) => check_free_text("profession", &params.profession),
             Self::MobTitan(MobTitanParams { floor: 0, .. }) => {
                 Err(InvalidValue::new("floor must be at least 1"))
             }
@@ -2263,6 +2314,26 @@ mod tests {
                        "params": {"account": 3, "name": "zq.cornerstone.jsonl", "text": "{}\n",
                                   "slot": 2}}),
             ),
+            (
+                Request::GardenList(account(3)),
+                json!({"method": "garden.list", "params": {"account": 3}}),
+            ),
+            (
+                Request::GardenAge(GardenAgeParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    hours: 4,
+                }),
+                json!({"method": "garden.age", "params": {"account": 3, "hours": 4}}),
+            ),
+            (
+                Request::CraftingSkill(CraftingSkillParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    profession: "gardening".into(),
+                    skill: 150,
+                }),
+                json!({"method": "crafting.skill",
+                       "params": {"account": 3, "profession": "gardening", "skill": 150}}),
+            ),
         ]
     }
 
@@ -2449,6 +2520,8 @@ mod tests {
             "mob.titan",
             "mob.despawn",
             "cornerstone.import",
+            "garden.age",
+            "crafting.skill",
         ]
         .into_iter()
         .collect();

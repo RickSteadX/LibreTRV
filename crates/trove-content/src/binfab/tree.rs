@@ -560,17 +560,26 @@ pub fn parse_sections(data: &[u8]) -> Document<'_> {
 /// Parses `data[range]` as a sequence of END-terminated objects; failure offsets count from the
 /// start of `data`.
 pub fn parse_sections_in(data: &[u8], range: Range<usize>) -> Document<'_> {
-    parse_range(data, range, false)
+    parse_range(data, range, false, false)
 }
 
 /// Parses all of `data` as the END-terminated sections of a delta: a container that leaves out
 /// its reset or clear reads as [`Value::VectorDelta`], [`Value::MapDelta`], [`Value::IntMapDelta`]
 /// or [`Value::StringMapDelta`], one written whole as [`parse_sections`] reads it (module docs).
 pub fn parse_sections_delta(data: &[u8]) -> Document<'_> {
-    parse_range(data, 0..data.len(), true)
+    parse_range(data, 0..data.len(), true, false)
 }
 
-fn parse_range(data: &[u8], range: Range<usize>, delta: bool) -> Document<'_> {
+/// Parses all of `data` as [`parse_sections`] does, as a table whose vectors each hold elements
+/// of one class: an object element reads at least as many sections as the one before it. A later
+/// section that opens with a string field 0 (`08`, the terminator's byte) then reads as a section
+/// where the general grammar takes it for the vector's end (OBSERVED, 103-457: the last row of
+/// `prefabs/blocks/gardening` and of `plants`, whose second section opens with a model name).
+pub fn parse_table(data: &[u8]) -> Document<'_> {
+    parse_range(data, 0..data.len(), false, true)
+}
+
+fn parse_range(data: &[u8], range: Range<usize>, delta: bool, table: bool) -> Document<'_> {
     let end = range.end.min(data.len());
     let mut parser = Parser {
         data,
@@ -578,6 +587,7 @@ fn parse_range(data: &[u8], range: Range<usize>, delta: bool) -> Document<'_> {
         end,
         depth: 0,
         delta,
+        table,
         failure: None,
     };
     let mut sections = Vec::new();
@@ -641,6 +651,8 @@ struct Parser<'a> {
     depth: usize,
     /// Whether containers may be in delta form ([`parse_sections_delta`]).
     delta: bool,
+    /// Whether a vector's elements are one class ([`parse_table`]).
+    table: bool,
     failure: Option<Failure>,
 }
 
@@ -846,15 +858,26 @@ impl<'a> Parser<'a> {
         element: Element,
         next: Next,
     ) -> Option<Value<'a>> {
+        self.element_sections_least(tag_at, element, next, 1)
+    }
+
+    /// [`Self::element_sections`] of an object element that has at least `least` sections.
+    fn element_sections_least(
+        &mut self,
+        tag_at: usize,
+        element: Element,
+        next: Next,
+        least: usize,
+    ) -> Option<Value<'a>> {
         let value = self.element(tag_at, element)?;
         let Value::Object(first) = value else {
             return Some(value);
         };
-        if !self.ok() || self.element_ends(next) {
+        if !self.ok() || (least <= 1 && self.element_ends(next)) {
             return Some(Value::Object(first));
         }
         let mut sections = vec![first];
-        while self.ok() && !self.element_ends(next) {
+        while self.ok() && (sections.len() < least || !self.element_ends(next)) {
             if let Some(Value::Object(section)) = self.nested(|p| Some(Value::Object(p.object()))) {
                 sections.push(section);
             }
@@ -890,6 +913,7 @@ impl<'a> Parser<'a> {
         }
         let header_extra = self.uleb()?;
         let mut items = Vec::with_capacity(self.capacity(count));
+        let mut least = 1;
         let mut i: u64 = 0;
         while i < count && self.ok() {
             let token_at = self.pos;
@@ -911,7 +935,10 @@ impl<'a> Parser<'a> {
             } else {
                 COMPOSITE_TERMINATOR
             });
-            if let Some(value) = self.element_sections(tag_at, element, next) {
+            if let Some(value) = self.element_sections_least(tag_at, element, next, least) {
+                if self.table {
+                    least = value.as_sections().map_or(1, <[_]>::len);
+                }
                 items.push(value);
             }
         }

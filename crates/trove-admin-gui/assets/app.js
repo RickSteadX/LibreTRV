@@ -362,6 +362,9 @@ const TABS = {
       (r) => setContext('account', String(r.session.account.id))));
     }, note: 'Click a row to make it the current account.' }),
     card({ title: 'Where is a player', method: 'player.where', fields: [account()] }),
+    card({ title: 'Garden', method: 'garden.list', fields: [account()] }),
+    card({ title: 'Age a garden', method: 'garden.age', fields: [account(), { name: 'hours', type: 'int' }], note: 'Moves every time of a standing garden back; it grows within a second.' }),
+    card({ title: 'Set crafting skill', method: 'crafting.skill', fields: [account(), { name: 'profession', placeholder: 'gardening' }, { name: 'skill', type: 'int' }] }),
     card({ title: 'Grant XP', method: 'xp.grant', fields: [account(), { name: 'amount', type: 'int' }, { name: 'class', optional: true, placeholder: 'active class' }] }),
     card({ title: 'Set class level', method: 'level.set', fields: [account(), { name: 'level', type: 'int' }, { name: 'class', optional: true, placeholder: 'active class' }] }),
     card({ title: 'Grant mastery XP', method: 'mastery.grant', fields: [account(), { name: 'amount', type: 'int' }] }),

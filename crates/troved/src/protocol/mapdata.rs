@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use trove_codec::generated::exe_103_457 as wire;
-use trove_codec::{F64Bits, Message, RawField, RawMessage};
+use trove_codec::{F64Bits, Message, RawField, RawMessage, RawValue, Secret};
 
 /// What troved does with the map-data connection once the map data went out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,12 +96,35 @@ fn unless_zero(value: i32) -> Option<i32> {
 /// s1-gameplay-messages section 6). `chunk` is in blocks, a multiple of 16 on each axis.
 #[must_use]
 pub fn block_change(chunk: [i32; 3], cells: &[CellOverride]) -> RawMessage {
+    block_change_with(chunk, cells, &[])
+}
+
+/// [`block_change`] whose list 4 sets the block entities `bodies` of its cells, each the struct
+/// `0x0E356D17 {0: the cell's index, 1: its binfab body}` (FACT, the 103-457 exe's override
+/// reader `0x140966cd0`; OBSERVED form, all 891 list-4 entries of the hub capture of
+/// 2026-10-21's columns), which the client applies after the cells.
+#[must_use]
+pub fn block_change_with(
+    chunk: [i32; 3],
+    cells: &[CellOverride],
+    bodies: &[(u16, &[u8])],
+) -> RawMessage {
     let [x, y, z] = chunk;
+    let mut overrides = override_lists(cells);
+    let body = |&(cell, body): &(u16, &[u8])| {
+        let entity = wire::Exe0e356d17 {
+            unknown_0: Some(i32::from(cell)),
+            unknown_1: Some(Secret::new(body.to_vec())),
+            unknown_fields: Vec::new(),
+        };
+        RawValue::Struct(entity.to_raw())
+    };
+    overrides.unknown_4 = Some(bodies.iter().map(body).collect());
     wire::MapdataBlockChange {
         chunk_x: unless_zero(x),
         chunk_y: unless_zero(y),
         chunk_z: unless_zero(z),
-        overrides: override_lists(cells),
+        overrides,
         unknown_fields: Vec::new(),
     }
     .to_raw()
@@ -251,6 +274,24 @@ pub fn column_owner(x: i32, z: i32, owner: Option<u64>) -> RawMessage {
             .filter(|&owner| owner != 0)
             .and_then(|owner| i64::try_from(owner).ok()),
         ..wire::MapdataColumnNotice::default()
+    }
+    .to_raw()
+}
+
+/// `MAPDATA_PLANT_STAGE {0, 1, 2: the cell, 3: the state}` of a garden plant at `pos`, its state
+/// left out at 0 (OBSERVED, the goldens' 709; the gardening design's R10), which the client writes
+/// into the cell's state bits (FACT `FUN_14055c030`).
+#[must_use]
+pub fn plant_stage(pos: [i32; 3], state: u32) -> RawMessage {
+    let [x, y, z] = pos.map(unless_zero);
+    let state = (state != 0).then_some(state);
+    let unknown_fields = Vec::new();
+    wire::MapdataPlantStage {
+        x,
+        y,
+        z,
+        state,
+        unknown_fields,
     }
     .to_raw()
 }

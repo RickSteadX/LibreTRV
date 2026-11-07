@@ -580,7 +580,7 @@ fn the_loot_collector_gives_what_the_install_says() {
 /// Chests and the Chaos Mega-Core (step LB2), the 41 boxes of the game's odds and of their own text
 /// (step LB4), the 58 gem, dust and spark boxes and boxes the captures opened (step LB5) and the 46
 /// world boxes and boxes whose text names their prizes (step LB6; lootbox design sections 4.5 and
-/// 5.1).
+/// 5.1), and the three Compost Heaps (gardening step GD7).
 #[test]
 fn the_built_in_lootbox_tables_resolve_in_the_install() {
     use trove_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
@@ -697,7 +697,9 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
         event/july2021_random_pet event/july2022_carys_100_ucc event/july2022_chuckp_100_ucc \
         event/july2022_panatea_100_ucc event/july2022_tysorion_100_ucc";
     let carpets = (1..=6).map(|n| format!("delve_carpet_00{n}"));
+    let heaps = (1..=3).map(|n| format!("gardening_packed_compost_0{n}"));
     let world = world.split_whitespace().map(str::to_owned).chain(carpets);
+    let world = world.chain(heaps);
     boxes.extend(world.map(|b| format!("item/lootbox/{b}")));
     boxes.sort();
     assert_eq!(open, boxes.iter().collect::<Vec<_>>());

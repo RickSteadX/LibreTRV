@@ -11,11 +11,11 @@ use clap::{Parser, Subcommand, ValueEnum};
 use trove_admin::{
     AUDIT_TAIL_MAX, AccountRef, AreaId, CLASS_LEVEL_MAX, ChatChannel, ChatText, ClassName,
     CollectionKindName, ContainerName, DEFAULT_SOCKET_PATH, DisplayName, Emote, EntityRef,
-    GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType, GlyphAccountId,
-    ITEM_SEARCH_MAX, InvalidValue, ItemQuery, ItemSearchKind, MASTERY_GRANT_MAX, MASTERY_LEVEL_MAX,
-    MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PrefabPath, PuppetAction, StatGiven,
-    StyleName, TowerDifficulty, WALLET_GRANT_MAX, WorldKind, WorldName, WorldRef, XP_GRANT_MAX,
-    parse_rarity,
+    GARDEN_AGE_MAX, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType,
+    GlyphAccountId, ITEM_SEARCH_MAX, InvalidValue, ItemQuery, ItemSearchKind, MASTERY_GRANT_MAX,
+    MASTERY_LEVEL_MAX, MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PrefabPath,
+    PuppetAction, StatGiven, StyleName, TowerDifficulty, WALLET_GRANT_MAX, WorldKind, WorldName,
+    WorldRef, XP_GRANT_MAX, parse_rarity,
 };
 
 /// The help's word on ITEM, for the top level and each command that takes an item.
@@ -153,6 +153,12 @@ pub enum Command {
     /// Put a build into a player's cornerstone slot.
     #[command(subcommand)]
     Cornerstone(CornerstoneCommand),
+    /// Count a player's plants, or make them grow.
+    #[command(subcommand)]
+    Garden(GardenCommand),
+    /// Set a player's crafting skill.
+    #[command(subcommand)]
+    Crafting(CraftingCommand),
     /// Read the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -334,6 +340,43 @@ pub enum CornerstoneCommand {
         /// The slot, 0 to 3; the player's selected slot without it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
         slot: Option<u8>,
+    },
+}
+
+/// `garden` verbs.
+#[derive(Debug, Subcommand)]
+pub enum GardenCommand {
+    /// How many plants of each kind and state a player's garden holds: its standing
+    /// cornerstone's, else its selected slot's.
+    List {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Move every time of a player's standing garden back, so that it grows within a second.
+    Age {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// How many hours.
+        #[arg(value_parser = clap::value_parser!(u32).range(1..=i64::from(GARDEN_AGE_MAX)))]
+        hours: u32,
+    },
+}
+
+/// `crafting` verbs.
+#[derive(Debug, Subcommand)]
+pub enum CraftingCommand {
+    /// Set a player's skill in one profession, told at once to a player in a world.
+    Skill {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The profession: gardening, ringcrafting, runecrafting, crystallogy, mysticism,
+        /// martial_arts or gearcrafting.
+        profession: String,
+        /// The skill.
+        skill: u32,
     },
 }
 

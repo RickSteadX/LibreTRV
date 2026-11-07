@@ -430,9 +430,9 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
         .values()
         .filter_map(|kind| kind.body.as_ref())
         .collect();
-    // Every mob, the five Titans of 8 to 28 shapes and the eight piñatas too.
+    // Every mob, the five Titans of 8 to 28 shapes, the 8 piñatas and the 9 Bobble Pods too.
     let compound = bodies.iter().filter(|body| body.is_compound()).count();
-    assert_eq!((bodies.len(), compound, kinds.len()), (85, 5, 85));
+    assert_eq!((bodies.len(), compound, kinds.len()), (94, 5, 94));
     assert!(
         bodies
             .iter()

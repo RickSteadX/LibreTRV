@@ -121,3 +121,13 @@ roster:
   - {name: crystal_pinata, prefab: npc/pinata_crystal, health: 20}
   - {name: romancing_pinata, prefab: npc/pinata_valentines, health: 20}
   - {name: shamrockin_pinata, prefab: npc/pinata_stqubeslick, health: 20}
+  # The Bobble Pods a Bobble Pod's throw draws (lootboxes.yaml's pinatas): the item's name, FACT prefabs and health.
+  - {name: bobble_pod, prefab: npc/blastflower_gardening_popper_01, health: 20}
+  - {name: bobble_pod_a, prefab: npc/blastflower_gardening_popper_01_a, health: 20}
+  - {name: bobble_pod_b, prefab: npc/blastflower_gardening_popper_01_b, health: 20}
+  - {name: bobble_pod_c, prefab: npc/blastflower_gardening_popper_01_c, health: 20}
+  - {name: bobble_pod_d, prefab: npc/blastflower_gardening_popper_01_d, health: 20}
+  - {name: bobble_pod_e, prefab: npc/blastflower_gardening_popper_01_e, health: 20}
+  - {name: bobble_pod_f, prefab: npc/blastflower_gardening_popper_01_f, health: 20}
+  - {name: bobble_pod_g, prefab: npc/blastflower_gardening_popper_01_g, health: 20}
+  - {name: bobble_pod_h, prefab: npc/blastflower_gardening_popper_01_h, health: 20}

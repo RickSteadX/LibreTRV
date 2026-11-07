@@ -491,9 +491,15 @@ impl WorldHost {
     }
 }
 
-/// The audit row of an admin's change of a player's progress (`xp.grant`, `level.set`,
-/// `mastery.grant`, `mastery.set`), naming the account; a failed write is logged.
-fn audit_progress(store: &mut Store, actor: Actor, action: &str, account: AccountId, note: &str) {
+/// The audit row of an admin's change of a player's state (`xp.grant`, `mastery.set`,
+/// `garden.age`, `crafting.skill` and the like), naming the account; a failed write is logged.
+pub(super) fn audit_progress(
+    store: &mut Store,
+    actor: Actor,
+    action: &str,
+    account: AccountId,
+    note: &str,
+) {
     let target = format!("account:{}", account.0);
     let recorded = store.audit().record(
         actor,

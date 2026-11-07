@@ -33,13 +33,15 @@ use trove_admin::{
     WorldProtectionParams, WorldPvpParams, WorldRegenParams, WorldResetParams, WorldTpParams,
     WorldUnprotectParams, WorldZoneParams, XpGrantParams,
 };
+use trove_admin::{CraftingSkillParams, GardenAgeParams};
 use trove_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, CollectionCommand, Command, CornerstoneCommand, DungeonCommand,
-    GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand,
-    OnOff, PuppetCommand, StoreCommand, WalletCommand, WorldCommand, XpCommand,
+    AccountCommand, AuditCommand, CollectionCommand, Command, CornerstoneCommand, CraftingCommand,
+    DungeonCommand, GardenCommand, GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand,
+    LevelCommand, MasteryCommand, OnOff, PuppetCommand, StoreCommand, WalletCommand, WorldCommand,
+    XpCommand,
 };
 
 /// Success.
@@ -629,6 +631,21 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Item(ItemCommand::List { account }) => {
             Request::InventoryList(AccountParams { account })
         }
+        Command::Garden(GardenCommand::List { account }) => {
+            Request::GardenList(AccountParams { account })
+        }
+        Command::Garden(GardenCommand::Age { account, hours }) => {
+            Request::GardenAge(GardenAgeParams { account, hours })
+        }
+        Command::Crafting(CraftingCommand::Skill {
+            account,
+            profession,
+            skill,
+        }) => Request::CraftingSkill(CraftingSkillParams {
+            account,
+            profession,
+            skill,
+        }),
         Command::Gear(GearCommand::Grant {
             account,
             item,
@@ -1088,7 +1105,10 @@ fn print_result(
         | Request::MobSpawn(_)
         | Request::MobTitan(_)
         | Request::MobDespawn(_)
-        | Request::PlayerWhere(_) => print_json(out, value),
+        | Request::PlayerWhere(_)
+        | Request::GardenList(_)
+        | Request::GardenAge(_)
+        | Request::CraftingSkill(_) => print_json(out, value),
         Request::WorldList => show(out, err, value, |out, list: &Vec<WorldSummary>| {
             render::worlds(out, list)
         }),

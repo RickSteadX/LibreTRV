@@ -72,6 +72,9 @@ const CHUNKS: usize = kiwi::COLUMN_CHUNKS;
 /// Cells of one chunk.
 const CHUNK_CELLS: usize = kiwi::CHUNK_CELLS;
 
+/// A block entity on a column's cell: the cell's column index and the entity's binfab body.
+pub type CellBody = (u32, Arc<[u8]>);
+
 /// Wire bit 30 of a cell's data word: the client damages no cell that has it (FACT,
 /// docs/research/protocol-map/mining.md section 2.2, the third gate). Only map data sets it; the
 /// hub's plaza holds it (INFERRED: a per-cell protection).
@@ -843,6 +846,17 @@ impl ColumnData {
     /// part as read (the client reads the cells when the count is not 0, FACT; what else reads the
     /// count is UNKNOWN).
     pub fn to_kiwi(&self, open: bool, baked: &[(u32, Cell)]) -> KiwiColumn {
+        self.to_kiwi_with(open, baked, &[])
+    }
+
+    /// [`ColumnData::to_kiwi`] with the block entities `bodies` (column index and body) in place of
+    /// any record on their cells (crate::garden).
+    pub fn to_kiwi_with(
+        &self,
+        open: bool,
+        baked: &[(u32, Cell)],
+        bodies: &[CellBody],
+    ) -> KiwiColumn {
         let mut by_chunk: Vec<Vec<(usize, Cell)>> = vec![Vec::new(); CHUNKS];
         for &(index, cell) in baked {
             let index = index as usize;
@@ -865,15 +879,29 @@ impl ColumnData {
                     under.is_some_and(|under| under.is_solid() && under.kind != cell.kind)
                 };
                 // Chunk-local: each is from 0 to 15.
-                let gone: Vec<[i32; 3]> = baked
+                let local =
+                    |i: usize| [i % edge, i / edge / edge, i / edge % edge].map(|v| v as i32);
+                let added: Vec<kiwi::BlockEntityRecord> = bodies
                     .iter()
-                    .filter(replaced)
-                    .map(|&(i, _)| [i % edge, i / edge / edge, i / edge % edge].map(|v| v as i32))
+                    .filter(|(index, _)| *index as usize / CHUNK_CELLS == k)
+                    .map(|(index, body)| kiwi::BlockEntityRecord {
+                        pos: local(*index as usize % CHUNK_CELLS),
+                        body: body.to_vec(),
+                    })
+                    .collect();
+                let gone: Vec<[i32; 3]> = (baked.iter().filter(replaced).map(|&(i, _)| local(i)))
+                    .chain(added.iter().map(|record| record.pos))
                     .collect();
                 let kept = |record: &kiwi::BlockEntityRecord| !gone.contains(&record.pos);
                 let tail = match (!gone.is_empty()).then(|| self.records(k)).flatten() {
-                    Some(mut records) if !records.block_entities.iter().all(kept) => {
+                    Some(mut records)
+                        if !added.is_empty() || !records.block_entities.iter().all(kept) =>
+                    {
                         records.block_entities.retain(kept);
+                        records.block_entities.extend(added);
+                        records
+                            .block_entities
+                            .sort_by_key(|r| [r.pos[1], r.pos[2], r.pos[0]]);
                         records.encode()
                     }
                     _ => shell.tail.clone(),
@@ -929,13 +957,26 @@ impl ColumnData {
     ///
     /// [`WorldError::InvalidContent`] when the column does not encode (kiwi's reason, no values).
     pub fn encode(&self, open: bool, baked: &[(u32, Cell)]) -> Result<Vec<u8>, WorldError> {
+        self.encode_with(open, baked, &[])
+    }
+
+    /// [`ColumnData::encode`] of [`ColumnData::to_kiwi_with`], failing as that one does.
+    pub fn encode_with(
+        &self,
+        open: bool,
+        baked: &[(u32, Cell)],
+        bodies: &[CellBody],
+    ) -> Result<Vec<u8>, WorldError> {
         let bad = |error: kiwi::KiwiError| {
             WorldError::InvalidContent(format!(
                 "the map column at {},{} does not encode: {error}",
                 self.origin[0], self.origin[1]
             ))
         };
-        let bytes = self.to_kiwi(open, baked).encode().map_err(bad)?;
+        let bytes = self
+            .to_kiwi_with(open, baked, bodies)
+            .encode()
+            .map_err(bad)?;
         kiwi::deflate_column(&bytes).map_err(bad)
     }
 
@@ -2133,6 +2174,18 @@ impl ColumnTerrain {
         open: bool,
         baked: &[(u32, Cell)],
     ) -> Result<EncodedColumn, WorldError> {
+        self.encode_column_with(origin, open, baked, &[])
+    }
+
+    /// [`ColumnTerrain::encode_column`] with the block entities `bodies`
+    /// ([`ColumnData::to_kiwi_with`]), failing as that one does.
+    pub fn encode_column_with(
+        &self,
+        origin: [i32; 2],
+        open: bool,
+        baked: &[(u32, Cell)],
+        bodies: &[CellBody],
+    ) -> Result<EncodedColumn, WorldError> {
         check_origin(origin)?;
         let Source::Cells(set) = &self.inner.source else {
             return Err(WorldError::InvalidContent(
@@ -2160,24 +2213,27 @@ impl ColumnTerrain {
             .memo
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&key, baked);
+            .get(&key, baked)
+            // A column with block entities is made anew each time.
+            .filter(|_| bodies.is_empty());
         let blob = match kept {
             Some(blob) => blob,
             None => {
+                let encode = |data: &ColumnData, open| data.encode_with(open, baked, bodies);
                 let blob: Arc<[u8]> = match spot {
-                    Spot::Column(data) => data.encode(open, baked)?,
-                    Spot::Generated(generator) => generator.column(origin)?.encode(false, baked)?,
-                    Spot::Adventure(ground) => ground.column(origin)?.encode(false, baked)?,
-                    Spot::Pads(pads, template) => {
-                        pads.column(origin, template)?.encode(false, baked)?
-                    }
+                    Spot::Column(data) => encode(data, open)?,
+                    Spot::Generated(generator) => encode(&generator.column(origin)?, false)?,
+                    Spot::Adventure(ground) => encode(&ground.column(origin)?, false)?,
+                    Spot::Pads(pads, template) => encode(&pads.column(origin, template)?, false)?,
                 }
                 .into();
-                self.inner
-                    .memo
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .put(key, baked, &blob);
+                if bodies.is_empty() {
+                    self.inner
+                        .memo
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .put(key, baked, &blob);
+                }
                 blob
             }
         };

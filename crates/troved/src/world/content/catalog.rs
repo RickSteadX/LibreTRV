@@ -42,7 +42,7 @@ use trove_content::tables::{Claims, Modifier, StoreItem};
 use trove_entity::{BuildError, Val};
 use trove_store::{AccountId, Actor, Currency};
 use trove_world::boosts::boost;
-use trove_world::lootbox::thrown_creature;
+use trove_world::lootbox::thrown_pinatas;
 use trove_world::{EntityId, SessionId, WorldContent, stats};
 
 use super::deals::{DEALS, DealBook, DealView, Deals, DealsRow, Group, open, unix_ms};
@@ -763,8 +763,7 @@ impl<'a> Uses<'a> {
             return Some("an item the install lacks");
         };
         let opens = def.lockbox.as_ref().is_some_and(|l| book.opens(l));
-        let creature = thrown_creature(&content.abilities, &content.prefabs, path);
-        let pinata = creature.is_some_and(|c| book.pinata_tag(&c.tags).is_some());
+        let pinata = thrown_pinatas(content, path) == Some(true);
         let taken = self.taken.contains(&path.to_ascii_lowercase());
         let unlocks = match &def.store_item {
             Some(StoreItem::Coin(page)) => page == CLASS_PAGE,

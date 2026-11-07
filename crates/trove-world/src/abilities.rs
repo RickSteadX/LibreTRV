@@ -572,6 +572,16 @@ impl Interaction {
         });
     }
 
+    /// Whether a throw of `counter` would throw: its begin is queued, or it runs as a throw that
+    /// has not fired, ended or not ([`Registry::awaits_throw`]).
+    #[must_use]
+    pub fn awaits_throw(&self, counter: i64) -> bool {
+        let running = self.running.as_ref().filter(|r| r.counter == counter);
+        let unthrown =
+            running.is_some_and(|r| matches!(r.kind, RunningKind::Throw { thrown: false, .. }));
+        unthrown || self.begin_queued(counter)
+    }
+
     /// Whether a begin of `counter` is queued, scanning back from the tail (FACT,
     /// `FUN_1408cde30`).
     fn begin_queued(&self, counter: i64) -> bool {
@@ -2440,6 +2450,16 @@ impl Registry {
             events.extend(self.drop_broken_pinatas(world, now));
         }
         events
+    }
+
+    /// Whether a throw of `session`'s player's interaction `counter` would throw
+    /// ([`Interaction::awaits_throw`]): troved takes a thrown item only then, not for a begin
+    /// the engine refused (a creature the world does not bear, a cooldown) or no longer runs.
+    /// False for a player in no world.
+    #[must_use]
+    pub fn awaits_throw(&self, session: SessionId, counter: i64) -> bool {
+        let player = self.player(session);
+        player.is_some_and(|player| player.interaction().awaits_throw(counter))
     }
 
     /// Drops the interaction of `session`'s player (a class switch, a world change; module docs):

@@ -35,11 +35,11 @@ use trove_codec::RawMessage;
 use trove_content::binfab;
 use trove_content::tables::{ItemCatalog, RecipeItem, Station, StationBook, upgrade_station};
 use trove_entity::{ComponentView, UpdateView, Val};
-use trove_store::{AccountId, Store};
+use trove_store::{AccountId, Actor, Store};
 use trove_world::inventory::InventoryUpdate;
 use trove_world::{CraftEnd, CraftProgress, CraftRequest, Crafting, EntityId, Outgoing, Position};
 
-use super::{Delivery, SessionId, WorldEvent, WorldHost, unlocks};
+use super::{Delivery, ProgressRefusal, SessionId, WorldEvent, WorldHost, unlocks};
 use crate::protocol::{self, CraftingChange, messages as wire};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's crafting.
@@ -203,6 +203,45 @@ impl WorldHost {
         {
             self.keep_crafting(store, session, account);
         }
+    }
+
+    /// `account`'s skill in `profession` set to `skill` by `actor` (`crafting.skill`, the
+    /// progression design's lp2 form): stored with its crafting, audited, and for a player in a
+    /// world then set and told at once in 0x7A field 13. Returns whether it was in a world; a store
+    /// failure refuses it ([`ProgressRefusal::Store`]), changing nothing.
+    pub(crate) fn set_crafting_skill(
+        &mut self,
+        store: &mut Store,
+        actor: Actor,
+        account: AccountId,
+        (profession, skill): (i64, u32),
+    ) -> Result<bool, ProgressRefusal> {
+        let session = self.session_of_account(account);
+        let live = session.and_then(|session| self.registry.crafting(session));
+        let session = session.filter(|_| live.is_some());
+        let mut crafting = live
+            .cloned()
+            .unwrap_or_else(|| self.stored_crafting(store, account));
+        crafting.set_skill(profession, skill);
+        self.store_extra(store, account, CRAFTING_KEY, &crafting)?;
+        if let Some(live) = session.and_then(|session| self.registry.crafting_mut(session)) {
+            live.set_skill(profession, skill);
+        }
+        let member = session.and_then(|session| self.members.get(&session));
+        if let (Some(session), Some(member)) = (session, member) {
+            let change = CraftingChange {
+                skills: Some(crafting.skills().to_vec()),
+                ..CraftingChange::default()
+            };
+            let (none, items) = (InventoryUpdate::default(), &self.registry.content().items);
+            match protocol::crafting_update(member.entity.0, &none, &change, items) {
+                Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
+                Err(error) => error!(%error, "a skill's update could not be built"),
+            }
+        }
+        let note = format!("profession {profession} skill {skill}");
+        super::progress::audit_progress(store, actor, "crafting.skill", account, &note);
+        Ok(session.is_some())
     }
 
     /// Writes the crafting of `session`'s player, `account`'s, as it is now.

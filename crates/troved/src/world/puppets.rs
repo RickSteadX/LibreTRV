@@ -1157,6 +1157,7 @@ impl Routing {
             home: None,
             now,
             objects,
+            blocks: &trove_world::BlockCatalog::default(),
             keys: &[],
             items: &trove_content::tables::ItemCatalog::default(),
             prefabs: &trove_content::tables::Prefabs::default(),

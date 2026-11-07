@@ -51,3 +51,85 @@ shadowtitan_hydra_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_hydra_
 shadowtitan_dreadnought_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_dreadnought_darknik: [1, 1]}}]
 moontitan_luna_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_luna: [1, 1]}}]
 hydrasnektrophy: [{chance: 5, items: {placeable/deco/trophy_hydrasnek: [1, 1]}}]
+#
+# Gardening's harvests (trove_world::garden; the gardening design's section 6, its D6): a garden plant's harvest
+# tag, then its plant item's 0xD4 tags, and a grown resource plant's break tag (FACT names, the install's rows).
+# Each vegetable: WIKI its produce and count (ts:goinggreen/plants); the tomato's OBSERVED (49 cubes: 7 to 9); ours its
+# decoration at 2 % (the OBSERVED tomato rate, 1 in 49) and Organic Refuse at 50 % (FACT text "harvesting plants", no
+# count).
+harvesting_vegetable_plant_cabbage: [{items: {item/crafting/gardening/vegetable_cabbage: [1, 1]}},
+  &refuse {chance: 50, items: {item/crafting/gardening/compost_material_01: [1, 1]}},
+  {chance: 2, items: {placeable/deco/gardening_deco_cabbage: [1, 1]}}]
+harvesting_vegetable_plant_rainbowchard: [{items: {item/crafting/gardening/vegetable_rainbowchard: [5, 7]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_rainbowchard: [1, 1]}}]
+harvesting_vegetable_plant_eggplant: [{items: {item/crafting/gardening/vegetable_eggplant: [2, 4]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_eggplant: [1, 1]}}]
+harvesting_vegetable_plant_grape: [{items: {item/crafting/gardening/vegetable_grape: [26, 39]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_grape: [1, 1]}}]
+harvesting_vegetable_plant_leek: [{items: {item/crafting/gardening/vegetable_leek: [2, 3]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_leek: [1, 1]}}]
+harvesting_vegetable_plant_potato: [{items: {item/crafting/gardening/vegetable_potato: [3, 5]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_potato: [1, 1]}}]
+harvesting_vegetable_plant_tomato: [{items: {item/crafting/gardening/vegetable_tomato: [7, 9]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_tomato: [1, 1]}}]
+harvesting_vegetable_plant_watermelon: [{items: {item/crafting/gardening/vegetable_watermelon: [1, 1]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_watermelon: [1, 1]}}]
+harvesting_vegetable_plant_carrot: [{items: {item/crafting/gardening/vegetable_carrot: [3, 5]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_carrot: [1, 1]}}]
+harvesting_vegetable_plant_corn: [{items: {item/crafting/gardening/vegetable_corn: [1, 2]}}, *refuse,
+  {chance: 2, items: {placeable/deco/gardening_deco_corn: [1, 1]}}]
+# Each alchemy plant: WIKI its material and count (ts:goinggreen/plants; fandom gives 150 lures, ts 3).
+harvestingtomegardeningshapestone: [{items: {item/crafting/ore_common: [400, 400]}}]
+harvestingtomegardeningformicite: [{items: {item/crafting/ore_uncommon: [350, 350]}}]
+harvestingtomegardeninginfinium: [{items: {item/crafting/ore_rare: [425, 425]}}]
+harvestingtomegardeningcinnabar: [{items: {item/crafting/ore_cinnabar: [70, 70]}}]
+harvestingtomegardeningcrystal: [{items: {item/crafting/crystal: [100, 100]}}]
+harvestingtomegardeningeyeofqbthulhu: [{items: {item/crafting/eye: [750, 750]}}]
+harvestingtomegardeninggleamstone: [{items: {item/crafting/gleamstone: [500, 500]}}]
+harvestingtomegardeningfishinglure: [{items: {item/fishing/lure: [3, 3]}}]
+harvestingtomegardeningdaydrop: [{items: {item/crafting/daydrop: [750, 750]}}]
+harvestingtomegardeningsunlightbulb: [{items: {item/crafting/bulb_sun: [400, 400]}}]
+harvestingtomegardeningtentacle: [{items: {item/crafting/tentacle: [15, 15]}}]
+harvestingtomegardeninggoldensoul: [{items: {item/crafting/goldensoul: [5, 5]}}]
+harvestingtomegardeningbuilderite: [{items: {item/crafting/builderite: [115, 115]}}]
+harvestingtomegardeningprimordialflame: [{items: {item/crafting/ore_fire: [150, 150]}}]
+harvestingtomegardeningwallflower: [{items: {item/crafting/wallflowers: [55, 55]}}]
+harvestingtomegardeningnitro_glitterine: [{items: {item/crafting/nitro_glitterine: [70, 70]}}]
+harvestingtomegardeninginstagrower: [{items: {item/consumable/instagrower: [15, 15]}}]
+harvestingtomegardeninggemdustblue: [{items: {item/crafting/gemdust_blue: [750, 1250]}}]
+harvestingtomegardeninggemdustred: [{items: {item/crafting/gemdust_red: [750, 1250]}}]
+harvestingtomegardeninggemdustyellow: [{items: {item/crafting/gemdust_yellow: [750, 1250]}}]
+harvestingtomegardeninggemdustopal: [{items: {item/crafting/gemdust_opal: [750, 1250]}}]
+harvestingtomegardeningpearlofwisdom: [{items: {item/crafting/pearl: [4, 4]}}]
+harvestingtomegardeningchaoschest: [{items: {item/lootbox/chaoschest: [1, 1]}}]
+harvestingtomegardeninggoldenwateringcan: [{items: {item/gardening/wateringcan_golden: [1, 1]}}]
+# The alchemy plants' 0xD4 tag: Superior Organic Refuse, its N a count (INFERRED; WIKI 2 to 7).
+harvestingtome_superiororganicrefuse_2: [{items: {item/crafting/gardening/compost_material_03: [2, 2]}}]
+harvestingtome_superiororganicrefuse_3: [{items: {item/crafting/gardening/compost_material_03: [3, 3]}}]
+harvestingtome_superiororganicrefuse_4: [{items: {item/crafting/gardening/compost_material_03: [4, 4]}}]
+harvestingtome_superiororganicrefuse_5: [{items: {item/crafting/gardening/compost_material_03: [5, 5]}}]
+harvestingtome_superiororganicrefuse_7: [{items: {item/crafting/gardening/compost_material_03: [7, 7]}}]
+# The 39 plants' 0xD4 tag: a Bobble Pod Plant seed, ours 2 % (WIKI "rarely from any harvest").
+popperpodchance: [{chance: 2, items: {item/plantseed/popper_01: [1, 1]}}]
+# FACT text: "harvested once for a Bobble Pod".
+harvesting_popper_01: [{items: {item/consumable/gardening_popper_01: [1, 1]}}]
+# Resource plants broken: OBSERVED (drops P2, 9 of 9), the bottle's "one to two" its FACT text.
+harvestingmushroom: [{items: {item/crafting/mushroomparts: [2, 2]}}]
+harvestingstump: [{items: {item/crafting/enchwood: [1, 1]}}]
+harvestingbottle: [{items: {item/crafting/bottle: [1, 2]}}]
+# FACT texts, one each (WIKI one Steed Feed); the fertilizers' and primal blocks' texts name the item, the count ours.
+harvestingmushroomsmall: [{items: {item/crafting/mushroomparts: [1, 1]}}]
+harvestingcupcake: [{items: {item/crafting/cupcake: [1, 1]}}]
+harvestingpumpkin: [{items: {item/crafting/pumpkin: [1, 1]}}]
+harvestingchestnut: [{items: {item/crafting/chestnut: [1, 1]}}]
+harvestingspringbloom: [{items: {item/crafting/springbloom: [1, 1]}}]
+harvestingmountfood: [{items: {item/crafting/mountfood: [1, 1]}}]
+harvestingfertilizerwater: [{items: {item/crafting/fertilizer_water: [1, 1]}}]
+harvestingfertilizerlava: [{items: {item/crafting/fertilizer_lava: [1, 1]}}]
+harvestingfertilizerplasma: [{items: {item/crafting/fertilizer_plasma: [1, 1]}}]
+harvestingredblock: [{items: {placeable/block/primal/red: [1, 1]}}]
+harvestingorangeblock: [{items: {placeable/block/primal/orange: [1, 1]}}]
+harvestingyellowblock: [{items: {placeable/block/primal/yellow: [1, 1]}}]
+harvestinggreenblock: [{items: {placeable/block/primal/green: [1, 1]}}]
+harvestingblueblock: [{items: {placeable/block/primal/blue: [1, 1]}}]
+harvestingpurpleblock: [{items: {placeable/block/primal/purple: [1, 1]}}]

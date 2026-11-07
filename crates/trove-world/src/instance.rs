@@ -27,7 +27,7 @@ use trove_store::{
 
 use crate::attack::{self, AttackReach};
 use crate::block::Block;
-use trove_content::tables::DamageInfo;
+use trove_content::tables::{DamageInfo, InstaGrower};
 
 use crate::abilities::{Interaction, Prediction};
 use crate::ability_entities::{NO_AGGRO, Target};
@@ -52,6 +52,7 @@ use crate::error::{EditRejection, RejectReason, WorldError};
 use crate::events::{
     BlockChange, EntityId, EntityIds, Outgoing, PlayerView, SessionId, WorldEvent,
 };
+use crate::garden::{self, GardenEntry};
 use crate::geom::{BlockPos, ChunkGeometry, ChunkPos, Position, Rotation};
 use crate::guard::{self, BlockPermit, EditCause, EditTarget, PlotPermit, Protection, Rules};
 use crate::inventory::Inventory;
@@ -74,6 +75,9 @@ pub(crate) use hits::{Broken, Dealer, Hit, HitPath, Landed, Rolls, Vitals, prefe
 // What the cascade reads and writes, apart from the world's blocks.
 mod sim;
 pub(crate) use sim::Sim;
+// A thrown sponge's pick-up (gardening step GD8).
+mod sponges;
+pub(crate) use sponges::Soak;
 
 /// Settings of one instance.
 #[derive(Clone, Debug, PartialEq)]
@@ -878,7 +882,8 @@ impl Instance {
     /// The map column at `origin` (a multiple of 16 on both axes) as the client is sent it now:
     /// the terrain's column opened when `open` ([`ColumnTerrain::encode_column`]), with the cell
     /// of every position inside it that a world edit holds, a cornerstone shows or the server
-    /// changed ([`crate::traps`]) baked in, as [`Instance::cell_at`] gives it. A placed object
+    /// changed ([`crate::traps`]) baked in, as [`Instance::cell_at`] gives it, a cornerstone's
+    /// planted cells with their bodies ([`Instance::body_at`]) as block entities. A placed object
     /// stands on air, so its cell is air. A plot's column has the plot's id as its owner in both
     /// variants (fields 4 and 5; OBSERVED on every lot column of the goldens, claimed or not).
     /// `None` when the world's terrain is not made of map columns.
@@ -908,7 +913,13 @@ impl Instance {
     ) -> Option<Result<EncodedColumn, WorldError>> {
         let terrain = self.generator.columns()?;
         let lot = self.plots.at(BlockPos::new(origin[0], 0, origin[1]));
-        let encoded = terrain.encode_column(origin, open, baked);
+        // The block entities of its cornerstone's planted cells (crate::garden).
+        let garden = lot.and_then(|plot| plot.cornerstone.as_ref());
+        let bodies: Vec<crate::columns::CellBody> = (garden.into_iter())
+            .flat_map(PlacedCornerstone::garden_cells)
+            .filter_map(|pos| Some((index_in_column(origin, pos)?, self.body_at(pos)?)))
+            .collect();
+        let encoded = terrain.encode_column_with(origin, open, baked, &bodies);
         Some(encoded.map(|mut column| {
             if let Some(plot) = lot {
                 (column.owner, column.apply_owner) = (Some(plot.id.0), true);
@@ -1427,15 +1438,10 @@ impl Instance {
                 events: Vec::new(),
             });
         }
-        let applied = match target {
-            EditTarget::World => self.edits.apply(&permit, block),
-            EditTarget::Cornerstone(owner) => self
-                .plots
-                .of_mut(owner)
-                .and_then(|plot| plot.cornerstone.as_mut())
-                .is_some_and(|cornerstone| cornerstone.set(&permit, block)),
-        };
-        if !applied {
+        // A garden plant's upkeep entity goes with its cell (crate::garden).
+        let lot = (self.plots.at(pos)).and_then(|plot| plot.cornerstone.as_ref());
+        let upkeep = lot.and_then(|lot| lot.upkeep_view(pos, &self.content.blocks));
+        if !self.write_block(&permit, block) {
             // Unreachable: the permit was issued against the current state.
             warn!(world = %self.world.id, %pos, "authorised edit was not recorded");
             return Ok(EditApplied {
@@ -1447,6 +1453,9 @@ impl Instance {
         let change = BlockChange { pos, block };
         debug!(world = %self.world.id, session = %session, %pos, %block, ?target, "block edited");
         let mut events = self.to_others(session, &WorldEvent::BlocksChanged(vec![change]));
+        if let Some(upkeep) = upkeep {
+            events.extend(self.upkeep_gone(&upkeep));
+        }
         // A falling trap taken away drops its bomb, in an adventure world alone (crate::traps).
         let drops = block.is_air() && self.kind() == WorldKind::Adventure;
         if let (true, Some(cell), Some(now)) = (drops, before, self.last_tick) {
@@ -1457,6 +1466,236 @@ impl Instance {
             target,
             events,
         })
+    }
+
+    /// Writes `block` at the cell of `permit` as its target holds it: the world's edit or its lot's
+    /// cornerstone's. Whether it was recorded.
+    pub(crate) fn write_block(&mut self, permit: &BlockPermit, block: Block) -> bool {
+        match permit.target() {
+            EditTarget::World => self.edits.apply(permit, block),
+            EditTarget::Cornerstone(owner) => (self.plots.of_mut(owner))
+                .and_then(|plot| plot.cornerstone.as_mut())
+                .is_some_and(|cornerstone| cornerstone.set(permit, block)),
+        }
+    }
+
+    /// `session`'s player plants the seed `seed`, which places `block`, at `pos` at `planted` (Unix
+    /// ms): its edit ([`Instance::edit`]) in its own lot alone, where the seed's 0x64 refusals
+    /// allow it ([`garden::plantable`]) and the lot holds fewer than tuning.yaml's
+    /// `gardening.max_plants_per_lot` (D12), and its cornerstone keeps the cell as planted.
+    pub(crate) fn plant(
+        &mut self,
+        session: SessionId,
+        pos: BlockPos,
+        block: Block,
+        (seed, refusals): (&str, i64),
+        planted: i64,
+    ) -> Result<EditApplied, WorldError> {
+        let owner = self.account_of(session)?;
+        let permit = guard::authorize_block(&self.rules(), owner, pos, EditCause::Place);
+        let own = permit.is_ok_and(|permit| permit.target() == EditTarget::Cornerstone(owner));
+        let most = self.content.data.tuning().gardening.max_plants_per_lot;
+        let lot = self
+            .plots
+            .at(pos)
+            .and_then(|plot| plot.cornerstone.as_ref());
+        let full = lot.is_some_and(|lot| lot.garden().count() >= most);
+        if full || !garden::plantable(refusals, own) {
+            return Err(self.object_rejection(pos, RejectReason::NotPlantable));
+        }
+        let applied = self.edit(session, pos, block, EditCause::Place)?;
+        if let (Some(_), Some(cornerstone)) = (applied.change, self.cornerstone_mut(owner)) {
+            cornerstone.plant(pos, seed, planted);
+        }
+        Ok(applied)
+    }
+
+    /// The seed of the sprout at `pos` in the own lot of `session`'s player.
+    pub(crate) fn own_sprout(&self, session: SessionId, pos: BlockPos) -> Option<String> {
+        let entry = self.own_planted(session, pos)?;
+        entry.grown.is_none().then(|| entry.seed.clone())
+    }
+
+    /// The loot tag of the resource plant grown from a seed at `pos` in the own lot of
+    /// `session`'s player, which its break gives (`prefabs/blocks/plants` f5; crate::garden).
+    pub(crate) fn own_grown(&self, session: SessionId, pos: BlockPos) -> Option<String> {
+        let plant = self.own_planted(session, pos)?.grown.as_deref()?;
+        let tag = &self.content.plants.plant(plant)?.tag;
+        (!tag.is_empty()).then(|| tag.clone())
+    }
+
+    /// The planted cell at `pos` in the own lot of `session`'s player.
+    fn own_planted(&self, session: SessionId, pos: BlockPos) -> Option<&GardenEntry> {
+        let owner = self.account_of(session).ok()?;
+        let cornerstone = self.plots.at(pos)?.cornerstone.as_ref()?;
+        let entry = cornerstone.garden_at(pos)?;
+        (cornerstone.owner() == owner).then_some(entry)
+    }
+
+    /// The gardens of its standing cornerstones grown to `now`, Unix ms (crate::garden), each
+    /// one's sprouted garden plants' upkeep entities shown first ([`Instance::upkeep_shown`]),
+    /// then its changed cells in one change to every player present and its garden plants'
+    /// changed bodies in one to those that hold its column ([`Instance::plants_changed`]).
+    pub(crate) fn tend_gardens(&mut self, now: i64) -> Vec<Outgoing> {
+        let (content, ids) = (&self.content, &self.sim.ids);
+        let tended: Vec<_> = (self.plots.placed_mut())
+            .map(|cornerstone| cornerstone.tend(now, content, ids))
+            .collect();
+        let mut events = Vec::new();
+        for changes in tended {
+            for upkeep in &changes.spawns {
+                events.extend(self.upkeep_shown(upkeep));
+            }
+            if !changes.cells.is_empty() {
+                events.extend(self.to_all(&WorldEvent::BlocksChanged(changes.cells)));
+            }
+            events.extend(self.plants_changed(changes.plants));
+        }
+        events
+    }
+
+    /// [`WorldEvent::PlantsChanged`] of `plants`, garden plants of one lot, for the players present
+    /// that hold its column (crate::garden): one that does not is shown their state when the
+    /// column comes. Nothing for no plants.
+    fn plants_changed(&self, plants: Vec<(BlockPos, Option<u32>)>) -> Vec<Outgoing> {
+        match plants.first() {
+            Some(&(cell, _)) => self.to_holders(cell, &WorldEvent::PlantsChanged(plants)),
+            None => Vec::new(),
+        }
+    }
+
+    /// `session`'s player waters at `now`, Unix ms, with `source` (a can's item or a riding
+    /// ability) what `reach` meets of its own lot's garden plants, by an amount those whose upkeep
+    /// interactive `allowed` names ([`PlacedCornerstone::water`]): their bodies changed, to the
+    /// players that hold its column, as a sweep's. Empty when none took the water.
+    pub(crate) fn water(
+        &mut self,
+        session: SessionId,
+        source: &str,
+        allowed: &[String],
+        reach: &garden::Reach,
+        now: i64,
+    ) -> Vec<Outgoing> {
+        let Ok(owner) = self.account_of(session) else {
+            return Vec::new();
+        };
+        let content = &self.content;
+        let lot = (self.plots.of_mut(owner)).and_then(|plot| plot.cornerstone.as_mut());
+        let meets = |pos| reach.meets(pos);
+        let watered = lot.map(|lot| lot.water(meets, source, allowed, now, content));
+        self.plants_changed(watered.unwrap_or_default())
+    }
+
+    /// The upkeep interactives of the garden plants of `session`'s player's own lot whose cell and
+    /// upkeep entity `meets` takes, each once ([`PlacedCornerstone::upkeeps`]).
+    pub(crate) fn own_upkeeps(
+        &self,
+        session: SessionId,
+        meets: impl Fn(BlockPos, EntityId) -> bool,
+    ) -> BTreeSet<String> {
+        let owner = self.account_of(session).ok();
+        let lot = (self.plots.placed()).find(|lot| Some(lot.owner()) == owner);
+        let blocks = &self.content.blocks;
+        lot.map_or_else(BTreeSet::new, |lot| lot.upkeeps(meets, blocks))
+    }
+
+    /// `session`'s player harvests at `now`, Unix ms, what `meets` takes of its own lot's ready
+    /// garden plants, by cell and upkeep entity, those whose upkeep interactive `allowed` names
+    /// ([`PlacedCornerstone::harvest`]): their cells,
+    /// bodies and states, to every player present (troved sends the stages to those that hold the
+    /// column). Returns those harvested beside that.
+    pub(crate) fn harvest(
+        &mut self,
+        session: SessionId,
+        meets: impl Fn(BlockPos, EntityId) -> bool,
+        allowed: &[String],
+        now: i64,
+    ) -> (Vec<garden::Harvested>, Vec<Outgoing>) {
+        let Ok(owner) = self.account_of(session) else {
+            return (Vec::new(), Vec::new());
+        };
+        let content = &self.content;
+        let lot = (self.plots.of_mut(owner)).and_then(|plot| plot.cornerstone.as_mut());
+        let harvest = |lot: &mut PlacedCornerstone| lot.harvest(meets, allowed, now, content);
+        let harvested = lot.map_or_else(Vec::new, harvest);
+        let plants = harvested.iter().map(|plant| (plant.pos, Some(plant.state)));
+        let shown = (!harvested.is_empty()).then(|| WorldEvent::PlantsHarvested(plants.collect()));
+        let events = shown.map_or_else(Vec::new, |shown| self.to_all(&shown));
+        (harvested, events)
+    }
+
+    /// `session`'s player's Insta-Grower `grower` used at `now`, Unix ms, its feet at `feet`
+    /// (crate::garden): each sprout of its own lot of the kind it names whose cell's centre lies
+    /// within its radius grows at once, as a sweep grows it. `None` when none did.
+    pub(crate) fn hasten(
+        &mut self,
+        session: SessionId,
+        feet: [f32; 3],
+        grower: &InstaGrower,
+        now: i64,
+    ) -> Option<Vec<Outgoing>> {
+        let owner = self.account_of(session).ok()?;
+        let near = |pos: BlockPos| {
+            let centre = [pos.x as f32 + 0.5, pos.y as f32 + 0.5, pos.z as f32 + 0.5];
+            let gap = [0, 1, 2].map(|axis| centre[axis] - feet[axis]);
+            gap.iter().map(|v| v * v).sum::<f32>().sqrt() <= grower.radius
+        };
+        let content = &self.content;
+        let lot = self.plots.of_mut(owner)?.cornerstone.as_mut()?;
+        let hastened = lot.hasten(near, grower.kind, now, content);
+        (hastened > 0).then(|| self.tend_gardens(now))
+    }
+
+    /// A garden plant's upkeep entity `upkeep` (crate::garden) shown, as a placed object is
+    /// ([`Instance::add_object`]), to every player present that holds its column; the world does
+    /// not hold it as an object.
+    fn upkeep_shown(&self, upkeep: &ObjectView) -> Vec<Outgoing> {
+        let players = self.sim.players.keys();
+        let holders = players.filter(|&&to| self.has_column(to, upkeep.cell));
+        let shown = |&to| Outgoing::new(to, WorldEvent::ObjectPlaced(upkeep.clone()));
+        holders.map(shown).collect()
+    }
+
+    /// A garden plant's upkeep entity `upkeep` taken away, as a placed object is
+    /// ([`Instance::take_object`]), for every player present.
+    fn upkeep_gone(&self, upkeep: &ObjectView) -> Vec<Outgoing> {
+        self.to_all(&WorldEvent::ObjectRemoved {
+            id: upkeep.id,
+            cell: upkeep.cell,
+            entity: upkeep.entity,
+        })
+    }
+
+    /// The state (R10) of the garden plant at `pos` the client is shown (crate::garden).
+    pub fn plant_state(&self, pos: BlockPos) -> Option<u32> {
+        let cornerstone = self.plots.at(pos)?.cornerstone.as_ref()?;
+        cornerstone.shown(pos)?;
+        Some(cornerstone.plant_at(pos)?.0.tending.as_ref()?.state)
+    }
+
+    /// The planted cells of `owner`'s cornerstone, if it stands here (crate::garden).
+    pub fn garden_of(&self, owner: AccountId) -> Option<Vec<GardenEntry>> {
+        let cornerstone = self.plots.placed().find(|placed| placed.owner() == owner)?;
+        Some(cornerstone.garden().cloned().collect())
+    }
+
+    /// The block-entity body the cell at `pos` carries to the client, beside the cell
+    /// [`Instance::cell_at`] gives: a cornerstone's planted cell's, as its seed places it or what
+    /// it grew into carries it ([`crate::BlockCatalog::body`]), a garden plant's naming its upkeep
+    /// entity and holding its upkeep (`garden::plant_body`; crate::garden). `None` for any other
+    /// cell.
+    pub fn body_at(&self, pos: BlockPos) -> Option<Arc<[u8]>> {
+        let cornerstone = self.plots.at(pos)?.cornerstone.as_ref()?;
+        let entry = cornerstone.garden_at(pos)?;
+        let id = cornerstone.shown(pos)?.block().id()?;
+        let body = self.content.blocks.body(id)?;
+        let plant = cornerstone.plant_at(pos);
+        match (plant, &entry.grown, &entry.tending) {
+            (Some((_, entity)), Some(grown), Some(tending)) => {
+                garden::plant_body(body, entity, grown, tending)
+            }
+            _ => Some(Arc::clone(body)),
+        }
     }
 
     /// Checks an admin stamp of `cells` (the last block of a position named twice wins): each
@@ -1781,8 +2020,24 @@ impl Instance {
             .collect()
     }
 
+    /// [`WorldEvent::ObjectPlaced`] for the player of `session` of the upkeep entity of each garden
+    /// plant (crate::garden) of the plots whose lot's origin `pick` takes.
+    fn show_upkeep_where(
+        &self,
+        session: SessionId,
+        pick: impl Fn([i32; 2]) -> bool,
+    ) -> Vec<Outgoing> {
+        let blocks = &self.content.blocks;
+        let lots = self.plots.iter().filter(|plot| pick(plot.spec.origin));
+        let standing = lots.filter_map(|plot| plot.cornerstone.as_ref());
+        let upkeep = standing.flat_map(|cornerstone| cornerstone.upkeep_views(blocks));
+        let shown = |upkeep| Outgoing::new(session, WorldEvent::ObjectPlaced(upkeep));
+        upkeep.map(shown).collect()
+    }
+
     /// The plots and placed objects the player of `session` is shown when it enters, after its
-    /// join ([`crate::Registry::show_objects`]): those in the columns it holds.
+    /// join ([`crate::Registry::show_objects`]): those in the columns it holds, the garden plants'
+    /// upkeep entities among them.
     pub(crate) fn show_objects(&mut self, session: SessionId) -> Vec<Outgoing> {
         let held: HashSet<ObjectId> = self
             .objects
@@ -1790,9 +2045,9 @@ impl Instance {
             .filter(|object| self.has_column(session, object.cell))
             .map(|object| object.id)
             .collect();
-        let mut events = self.show_plots_where(session, |[x, z]| {
-            self.has_column(session, BlockPos::new(x, 0, z))
-        });
+        let holds = |[x, z]: [i32; 2]| self.has_column(session, BlockPos::new(x, 0, z));
+        let mut events = self.show_plots_where(session, holds);
+        events.extend(self.show_upkeep_where(session, holds));
         events.extend(self.show_objects_where(session, |object| held.contains(&object.id)));
         events
     }
@@ -1898,6 +2153,7 @@ impl Instance {
             },
         )];
         events.extend(self.show_plots_where(session, |origin| due.contains(&origin)));
+        events.extend(self.show_upkeep_where(session, |origin| due.contains(&origin)));
         events.extend(self.show_objects_where(session, |object| {
             due.contains(&column_origin(object.cell.x, object.cell.z))
         }));
@@ -3970,6 +4226,7 @@ impl Instance {
             .fixture_views()
             .filter(|object| shows(object.cell) && !self.object_cells.contains_key(&object.cell))
             .collect();
+        let upkeep: Vec<ObjectView> = cornerstone.upkeep_views(blocks).collect();
         if let Some(plot) = self.plots.get_mut(plot) {
             plot.cornerstone = Some(cornerstone);
         }
@@ -3980,6 +4237,9 @@ impl Instance {
         });
         for object in fixtures {
             events.extend(self.add_object(object).1);
+        }
+        for upkeep in &upkeep {
+            events.extend(self.upkeep_shown(upkeep));
         }
         info!(world = %self.world.id, account = %owner, %plot, ?revision, "cornerstone placed");
         Ok(events)
@@ -4078,6 +4338,9 @@ impl Instance {
             if let Some((_, gone)) = self.take_object(object.id) {
                 events.extend(gone);
             }
+        }
+        for upkeep in cornerstone.upkeep_views(&self.content.blocks) {
+            events.extend(self.upkeep_gone(&upkeep));
         }
         if !changes.is_empty() {
             events.extend(self.to_all(&WorldEvent::BlocksChanged(changes)));

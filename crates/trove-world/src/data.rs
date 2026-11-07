@@ -370,6 +370,21 @@ pub struct Cornerstones {
     pub light_step: Duration,
 }
 
+/// Gardening on a cornerstone (tuning.yaml's `gardening`, [`crate::garden`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gardening {
+    pub sweep_ms: i64,
+    pub see_through: Vec<u16>,
+    pub max_plants_per_lot: usize,
+    pub facing: u32,
+    pub hold_slack_ms: u64,
+    pub max_sweep_steps: u32,
+    pub badge_recipe: String,
+    pub badge_tag: String,
+}
+
 /// A trap block's row (traps.yaml's `kinds`, [`crate::traps`]): its behaviour.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "behaviour", rename_all = "snake_case")]
@@ -508,6 +523,7 @@ pub struct Tuning {
     pub wear: Wear,
     pub crafting: Crafting,
     pub cornerstones: Cornerstones,
+    pub gardening: Gardening,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

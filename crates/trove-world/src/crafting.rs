@@ -245,6 +245,13 @@ impl Crafting {
         self.batch.is_some()
     }
 
+    /// Sets its skill in `profession` to `skill`; false for a value past them.
+    pub fn set_skill(&mut self, profession: i64, skill: u32) -> bool {
+        let at = usize::try_from(profession).ok();
+        let slot = at.and_then(|at| self.skills.get_mut(at));
+        slot.map(|slot| *slot = skill).is_some()
+    }
+
     /// Its skill in `profession`; 0 for a value past them.
     pub(crate) fn skill(&self, profession: i64) -> u32 {
         usize::try_from(profession)
@@ -417,6 +424,11 @@ impl Registry {
         self.player(session).map(|player| &player.crafting)
     }
 
+    /// The crafting of `session`'s player, to change (`crafting.skill`); `None` in no world.
+    pub fn crafting_mut(&mut self, session: SessionId) -> Option<&mut Crafting> {
+        self.player_mut(session).map(|player| &mut player.crafting)
+    }
+
     /// Whether `session`'s player meets every one of `requirements` (`crate::requirements`;
     /// troved: a tome's), at Trove mastery level `mastery` and with `lacks` saying what of the
     /// collectables it lacks, as [`CraftRequest::lacks`] does; false when it is in no world.
@@ -457,6 +469,7 @@ impl Registry {
             content: self.content(),
             class: i64::try_from(self.class_block(player.class)).unwrap_or(-1),
             zone,
+            world: crate::converters::world_type(instance.kind()),
             lacks,
             mastery,
         }))

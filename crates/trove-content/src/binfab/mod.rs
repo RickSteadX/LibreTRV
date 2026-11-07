@@ -54,7 +54,7 @@ pub use flat::{FlatStop, FlatToken, FlatValue, FlatWalk, Tokens, flat_walk, toke
 pub use harvest::{HarvestedString, StringKey, harvest_strings, harvest_strings_from};
 pub use tree::{
     DeltaEntry, Document, Element, Failure, FailureKind, Field, MAX_DEPTH, Object, Pointer, Value,
-    parse_sections, parse_sections_delta, parse_sections_in,
+    parse_sections, parse_sections_delta, parse_sections_in, parse_table,
 };
 pub use write::{encode_document, encode_field, encode_object, encode_sections, encode_value};
 

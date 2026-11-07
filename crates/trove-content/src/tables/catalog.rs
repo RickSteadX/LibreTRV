@@ -32,11 +32,13 @@
 //! | 0x31C consumable (s1) | 0 the entities its use spawns | `spawns` |
 //! | 0x1FC coin, 0x26C unlocker (s1) | 0 the store category, 1 an unlocker's product | [`StoreItem`] |
 //! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
+//! | 0x3AE watering can, 0x1C6 Insta-Grower (s1, s2) | s1 0 the hold, s2 its area | [`WateringCan`], [`InstaGrower`] |
 
 use serde::{Deserialize, Serialize};
 
 use super::effects::{TAGS_COMPONENT, boolean};
 use super::enums::collection_type;
+use super::plants::{INSTA_GROWER_COMPONENT, InstaGrower, WATERING_CAN_COMPONENT, WateringCan};
 use super::recipes::{Collectable, Requirement, merged};
 use super::stations::INTERACTION_REQUIREMENT_COMPONENT;
 use super::upgrades::{Material, materials};
@@ -493,6 +495,10 @@ pub struct ItemDef {
     pub store_item: Option<StoreItem>,
     /// 0x3B0 field 5: its decay rules, in file order.
     pub decay: Vec<DecayRule>,
+    /// 0x3AE: a watering can's use.
+    pub watering: Option<WateringCan>,
+    /// 0x1C6: the Insta-Grower's use.
+    pub insta_grower: Option<InstaGrower>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
     pub whole: bool,
@@ -536,6 +542,8 @@ impl ItemDef {
             spawns: Vec::new(),
             store_item: None,
             decay: Vec::new(),
+            watering: None,
+            insta_grower: None,
             whole: false,
         }
     }
@@ -577,6 +585,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         let body = entity.component(kind)?;
         binfab::parse_sections(body).sections.get(1).cloned()
     };
+    let sections = |kind| entity.component(kind).map(binfab::parse_sections);
     let conveyance = second(MOUNT_DATA_COMPONENT);
     Some(ItemDef {
         kind: entity.kind,
@@ -742,6 +751,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
             rules.iter().filter_map(DecayRule::read).collect()
         })
         .unwrap_or_default(),
+        watering: sections(WATERING_CAN_COMPONENT).map(|doc| WateringCan::read(&doc)),
+        insta_grower: sections(INSTA_GROWER_COMPONENT).map(|doc| InstaGrower::read(&doc)),
         ..identity
     })
 }

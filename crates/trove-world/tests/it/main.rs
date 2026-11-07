@@ -27,6 +27,7 @@ mod pinatas;
 mod presence;
 mod props;
 mod sockets;
+mod sponges;
 mod stamps;
 mod stats;
 mod streaming;

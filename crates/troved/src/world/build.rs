@@ -78,6 +78,7 @@
 //! sometimes split it in steps).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use trove_codec::RawMessage;
@@ -267,24 +268,43 @@ pub(crate) fn chunk_cell(pos: [i32; 3]) -> ([i32; 3], u16) {
 /// The `MAPDATA_BLOCK_CHANGE`s that show `cells`: one per chunk, in chunk order, its cells in
 /// index order (the last of a cell named twice wins).
 pub(crate) fn block_changes(cells: impl IntoIterator<Item = ([i32; 3], Cell)>) -> Vec<RawMessage> {
-    let mut chunks: BTreeMap<[i32; 3], BTreeMap<u16, Cell>> = BTreeMap::new();
+    block_changes_with(cells, Vec::new())
+}
+
+/// [`block_changes`] whose list 4 carries `bodies`, the block entities of their cells
+/// ([`protocol::block_change_with`]); a body on a cell `cells` leaves out changes in place, its
+/// chunk's change holding list 4 alone where no cell of its changed (the form of most column
+/// overrides, OBSERVED).
+pub(crate) fn block_changes_with(
+    cells: impl IntoIterator<Item = ([i32; 3], Cell)>,
+    bodies: impl IntoIterator<Item = ([i32; 3], Arc<[u8]>)>,
+) -> Vec<RawMessage> {
+    type Chunk = (BTreeMap<u16, Cell>, BTreeMap<u16, Arc<[u8]>>);
+    let mut chunks: BTreeMap<[i32; 3], Chunk> = BTreeMap::new();
     for (pos, cell) in cells {
         let (corner, index) = chunk_cell(pos);
-        chunks.entry(corner).or_default().insert(index, cell);
+        chunks.entry(corner).or_default().0.insert(index, cell);
+    }
+    for (pos, body) in bodies {
+        let (corner, index) = chunk_cell(pos);
+        chunks.entry(corner).or_default().1.insert(index, body);
     }
     chunks
         .into_iter()
-        .map(|(corner, cells)| {
+        .map(|(corner, (cells, bodies))| {
             let overrides: Vec<CellOverride> = cells
-                .into_iter()
-                .map(|(index, cell)| CellOverride {
+                .iter()
+                .map(|(&index, cell)| CellOverride {
                     cell: index,
                     kind: cell.kind,
                     data: cell.data,
                     light: cell.light,
                 })
                 .collect();
-            protocol::block_change(corner, &overrides)
+            let bodies: Vec<(u16, &[u8])> = (bodies.iter())
+                .map(|(&index, body)| (index, &body[..]))
+                .collect();
+            protocol::block_change_with(corner, &overrides, &bodies)
         })
         .collect()
 }

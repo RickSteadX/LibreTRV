@@ -5,6 +5,7 @@ use std::sync::Arc;
 use serde_json::json;
 use trove_content::Install;
 use trove_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};
+use trove_content::tables::SPROUT_KIND;
 use trove_store::{ProfileMeta, Store};
 use trove_world::{BlockKey, ClassId, SessionId, WorldContent, WorldError, WorldEvent, voxels};
 
@@ -113,8 +114,10 @@ fn every_class_of_the_install_is_switchable() {
         // docs/research/s6-content-census.md §4 and §5.1.
         assert_eq!(content.classes.len(), 20);
         assert_eq!(content.blocks.palette_len(), 329);
-        // The block items beyond the palette (docs/research/s9-map-columns.md section 12).
-        assert_eq!(content.blocks.len(), 329 + 159);
+        // The block items beyond the palette (docs/research/s9-map-columns.md section 12), then
+        // the seeds, and the resource plants, small plants and decorations they grow into (the
+        // gardening design's section 3), and the garden plants with a period (section 4).
+        assert_eq!(content.blocks.len(), 329 + 159 + 158 + 131 + 72);
         // The items that place objects, and what from (section 14).
         assert_eq!(content.objects.len(), 5_114);
         let spawn = |item: &str| content.objects.item(item).map(|item| item.spawn.as_str());
@@ -179,7 +182,8 @@ fn every_class_of_the_install_is_switchable() {
     );
     // Every block names a material, and the held items name their blocks: a palette path its
     // own entry (or, for a path the palette has twice, the one with the item's material), a block
-    // item beyond the palette its new entry; objects and other placeables none.
+    // item beyond the palette its new entry, a seed its sprout; a block a sprout grows into, which
+    // carries a body, none (the gardening design's section 3); objects and other placeables none.
     for entry in content.blocks.iter() {
         assert!(
             content.blocks.material(entry.id).is_some(),
@@ -188,12 +192,11 @@ fn every_class_of_the_install_is_switchable() {
         );
     }
     for entry in content.blocks.iter().skip(content.blocks.palette_len()) {
-        assert_eq!(
-            content.blocks.item_block(&entry.key.path),
-            Some(entry.id),
-            "{}",
-            entry.key.path
-        );
+        let own = content.blocks.item_block(&entry.key.path);
+        let material = content.blocks.material(entry.id);
+        let sprout = material.is_some_and(|material| material.block_type == SPROUT_KIND);
+        let grown = !sprout && content.blocks.body(entry.id).is_some();
+        assert_eq!(own == Some(entry.id), !grown, "{}", entry.key.path);
     }
     let blue = content
         .blocks

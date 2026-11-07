@@ -964,6 +964,16 @@ impl ServerBuilder {
             }
             None => entry,
         };
+        // Captured gardens stand in lots troved serves empty (the gardening design's D11).
+        let upkeep = |path: &str| content.plants.upkeep(path).is_some();
+        let (kept, left_out) = entry.without_lot_gardens(upkeep);
+        if left_out > 0 {
+            info!(
+                left_out,
+                "the hub entry's gardens in emptied lots are left out"
+            );
+        }
+        let entry = Arc::new(kept);
         let host_entry = Arc::clone(&entry);
         let stream_pacing = self.stream_pacing;
         // The adventure worlds' columns take the hub's model's fixed parts (docs/worldgen.md

@@ -259,6 +259,17 @@ impl<'a> Blocks<'a> {
             .then(|| block_kinds::hardness(cell.kind, block_kinds::variant(cell.data)))
     }
 
+    /// The hardness of the block at `pos` when it is a liquid ([`block_kinds::liquid`]), which a
+    /// projectile with 0xAE f21 meets too (`crate::ability_entities`); `None` for any other.
+    pub(crate) fn liquid_block(&self, pos: BlockPos) -> Option<u32> {
+        if !pos.is_in(self.bounds) {
+            return None;
+        }
+        let cell = self.cell_at(pos, self.open)?;
+        block_kinds::liquid(cell.kind)
+            .then(|| block_kinds::hardness(cell.kind, block_kinds::variant(cell.data)))
+    }
+
     /// The maximum health of the block at `pos` when the client lets a hit of `tool` by the
     /// player entity `hitter` damage it, `None` when one of its gates refuses (FACT,
     /// docs/research/protocol-map/mining.md section 2.2): the cell the client is shown there, in

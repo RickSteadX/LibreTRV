@@ -1945,3 +1945,134 @@ fn attacks_of(install: &Install) -> tables::BlockAttacks {
         tables::AbilityUses::load(install, &Default::default(), Vec::new()).expect("abilities");
     tables::BlockAttacks::of(&prefabs, uses.bar())
 }
+
+/// Gardening's tables read to their last rows, the cans and the waterer and harvester mounts'
+/// abilities say how they tend, the mounts list them, the upkeep interactive's requirements let
+/// anyone tend outside a Home world, and the Water Sponge takes water (gardening steps GD1, GD6
+/// and GD8).
+#[test]
+fn gardening_reads_its_plants_cans_and_waterer() {
+    let install = require_install!();
+    let plants = tables::Plants::load(install).expect("plants");
+    let row = plants.garden("plant/vegetable_plant_cabbage").unwrap();
+    let daily = Some(tables::Period::Daily);
+    assert_eq!((row.period, row.waterings, row.again), (daily, 2, 1));
+    assert_eq!(row.lifetime, 7.0);
+    let seed = plants
+        .item("item/plantseed/vegetable_seed_cabbage")
+        .unwrap();
+    assert_eq!((seed.kind, seed.refusals), (62, 5));
+    let body = binfab::parse_sections(&seed.body);
+    assert_eq!(body.sections.len(), 1, "{body}");
+    assert_eq!(body.sections[0].str(3), Some(seed.path.as_str()));
+    let plant = plants.item("plant/vegetable_plant_cabbage").unwrap();
+    assert_eq!(binfab::parse_sections(&plant.body).sections.len(), 2);
+    let spore = plants.sprout("item/plantseed/mushroom_dark").unwrap();
+    assert_eq!((spore.seconds, spore.outcomes[0].light), (3_600, [0, 4]));
+    let upkeep = plants.upkeep("plant/meta/garden_upkeep_interactive");
+    let waterer = "abilities/equipment/mount_block_garden_waterer";
+    assert!(upkeep.unwrap().waters.contains(&(waterer.to_owned(), 1)));
+    let read = |path: &str| install.read(&format!("prefabs/{path}.binfab")).expect(path);
+    let item = |path| tables::item_def(path, &read(path)).unwrap();
+    let can = item("item/gardening/wateringcan_basic").watering.unwrap();
+    assert_eq!((can.hold, can.size), (3.0, [2.0, 1.0, 2.0]));
+    assert!(can.used_up);
+    let grower = item("item/consumable/instagrower").insta_grower.unwrap();
+    assert_eq!((grower.hold, grower.radius, grower.kind), (3.0, 9.0, 62));
+    let mount = tables::Prefab::read(waterer, &read(waterer)).unwrap();
+    let gardening = mount.gardening.unwrap();
+    assert_eq!((gardening.period, gardening.harvests), (0.5, false));
+    let finder = mount.finder.as_ref().unwrap();
+    let size = [2.0, 1.0, 2.5];
+    let shape = Some(tables::MeleeShape::Box { size });
+    assert_eq!((finder.shape, finder.offset), (shape, [0.0, 0.5, -0.5]));
+    let harvester = "abilities/equipment/mount_block_garden_harvester";
+    let mount = tables::Prefab::read(harvester, &read(harvester)).unwrap();
+    let gardening = mount.gardening.unwrap();
+    assert_eq!((gardening.period, gardening.harvests), (0.5, true));
+    let finder = mount.finder.as_ref().unwrap();
+    assert_eq!((finder.shape, finder.offset), (shape, [0.0, 0.5, -0.5]));
+    let rides = |mount: &str| {
+        let path = format!("collections/mount/{mount}");
+        let def = tables::item_def(&path, &read(&path)).unwrap();
+        def.riding_abilities
+    };
+    // Each sponge's shell stops on liquids, and its pop takes its liquid as it is, and its
+    // flowing kind and kind 179 as it.
+    for (name, liquid, flowing) in [
+        ("watersponge", 19, 65),
+        ("lavasponge", 67, 69),
+        ("plasmasponge", 70, 71),
+        ("chocosponge", 80, 81),
+    ] {
+        let shell = format!("item/sponge/{name}_projectile");
+        let shell = tables::Prefab::read(&shell, &read(&shell)).unwrap();
+        assert!(shell.projectile.unwrap().meets_liquids, "{name}");
+        let pop = format!("item/sponge/{name}_explosion");
+        let pop = tables::Prefab::read(&pop, &read(&pop)).unwrap();
+        let sponge = pop.sponge.unwrap();
+        let form = (sponge.radius, &sponge.liquids[..], &sponge.taken_as[..]);
+        let pairs = [(flowing, liquid), (179, liquid)];
+        assert_eq!(form, (0.3, &[liquid][..], &pairs[..]), "{name}");
+    }
+    assert!(rides("cycle_harvestyellow").contains(&harvester.to_owned()));
+    for mount in ["cycle_plowred", "foxspirit_dolphin_gardening"] {
+        assert!(rides(mount).contains(&waterer.to_owned()), "{mount}");
+    }
+    // setany(clubpermission 27, worldtype refusing type 11, Home).
+    let node = |kind: &str, fields, children| tables::Requirement {
+        kind: kind.to_owned(),
+        fields,
+        children,
+    };
+    let permission = vec![(0, tables::Param::Int(27))];
+    let club = node("clubpermission", permission, Vec::new());
+    let home = vec![
+        (0, tables::Param::Texts(Vec::new())),
+        (1, tables::Param::Ints(vec![11])),
+    ];
+    let world = node("worldtype", home, Vec::new());
+    let tends = node("setany", Vec::new(), vec![club, world]);
+    assert_eq!(upkeep.unwrap().requirements, [tends]);
+    if gear_pinned(install) {
+        // The projectiles that meet liquids (0xAE f21): the four sponges' shells, the fish foods'
+        // and the fishing nets', three turrets' bullets, two battle royale bombs and tests'.
+        let parts = par_scan(
+            install,
+            |entry| is_ext(entry, "binfab"),
+            |found: &mut Vec<String>, entry, data| {
+                let data = data.unwrap_or_else(|err| panic!("{}: {err}", entry.path()));
+                let Binfab::Entity { components, .. } = binfab::parse(&data) else {
+                    return;
+                };
+                if !components.iter().any(|component| component.kind == 0xAE) {
+                    return;
+                }
+                let path = entry.path().trim_start_matches("prefabs/");
+                let path = path.trim_end_matches(".binfab");
+                let prefab = tables::Prefab::read(path, &data);
+                let projectile = prefab.and_then(|prefab| prefab.projectile);
+                if projectile.is_some_and(|projectile| projectile.meets_liquids) {
+                    found.push(path.to_owned());
+                }
+            },
+        );
+        let mut liquid: Vec<String> = parts.into_iter().flatten().collect();
+        liquid.sort();
+        assert_eq!(liquid.len(), 21, "{liquid:?}");
+        let shells = ["choco", "lava", "plasma", "water"].map(|kind| {
+            let shell = format!("item/sponge/{kind}sponge_projectile");
+            liquid.contains(&shell)
+        });
+        assert_eq!(shells, [true; 4]);
+        let rows = (plants.sprouts.len(), plants.gardens.len());
+        assert_eq!((rows, plants.plants.len()), ((158, 88), 159));
+        assert_eq!((plants.items.len(), plants.upkeep.len()), (408, 14));
+        let last = plants.gardens.last().unwrap();
+        assert_eq!(last.plant, "plant/vegetable_plant_grape_september2026");
+        assert_eq!(last.period, Some(tables::Period::Wild));
+        let tag = &plants.plants.last().unwrap().tag;
+        assert_eq!(tag, "harvesting_event_january_renewus_cocoon");
+        assert_eq!(plants.sprouts.last().map(|row| row.seconds), Some(15));
+    }
+}

@@ -176,6 +176,7 @@ mod deals;
 mod deconstruct;
 mod encode;
 mod forge;
+mod garden;
 mod lootbox;
 mod mapdata;
 mod outbox;
@@ -599,6 +600,10 @@ struct Member {
     /// The block converters that conveyance gives it, which wear what it passes
     /// ([`WorldHost::ride`]).
     converters: Vec<BlockConverter>,
+    /// The riding abilities of that conveyance that water or harvest what it passes (`garden`).
+    tenders: Vec<garden::Tender>,
+    /// Its watering can's or Insta-Grower's hold under way (`garden`).
+    hold: Option<garden::Hold>,
     /// The particle mappings of the boat it sails ([`PlayerProfile::boat`]).
     boat: EffectMappings,
     /// The costume it chose per class, as the store keeps them ([`COSTUMES_KEY`]).
@@ -887,6 +892,8 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::PlayerMoved { .. } => "player moved",
         WorldEvent::ClassChanged { .. } => "class changed",
         WorldEvent::BlocksChanged(_) => "blocks changed",
+        WorldEvent::PlantsChanged(_) => "plants changed",
+        WorldEvent::PlantsHarvested(_) => "plants harvested",
         WorldEvent::CornerstonePlaced { .. } => "cornerstone placed",
         WorldEvent::CornerstoneRemoved { .. } => "cornerstone removed",
         WorldEvent::ObjectPlaced(_) => "object placed",
@@ -1340,6 +1347,8 @@ impl WorldHost {
                 riding: None,
                 launcher: None,
                 converters: Vec::new(),
+                tenders: Vec::new(),
+                hold: None,
                 boat: EffectMappings::default(),
                 costumes,
                 secondary,
@@ -1560,9 +1569,10 @@ impl WorldHost {
     /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`), or the use of its
     /// key `subject`: a key a vault within reach takes stands ([`Registry::use_key`]), a personal
     /// or community chest's stands, its window the client's (gear plan step 16), as does a crafting
-    /// station's ([`WorldHost::station_at`]), a plot's is a claim (the `plots` module), and
-    /// anything else troved does not serve is cancelled, for the player and those shown it, as the
-    /// connection cancelled it before (`CancelInteractionRPC (counter)`).
+    /// station's ([`WorldHost::station_at`]), a plot's is a claim (the `plots` module), a ready
+    /// garden plant's upkeep entity's in its own lot its harvest (`garden`), and anything else
+    /// troved does not serve is cancelled, for the player and those shown it, as the connection
+    /// cancelled it before (`CancelInteractionRPC (counter)`).
     pub(crate) fn world_interaction(
         &mut self,
         store: &mut Store,
@@ -1576,6 +1586,15 @@ impl WorldHost {
         let named = u64::try_from(subject).ok().map(EntityId);
         let now = Instant::now();
         if named.is_some_and(|key| self.registry.use_key(session, key, counter, now)) {
+            return;
+        }
+        if named.is_some_and(|item| self.begin_hold(session, item, counter, now)) {
+            return;
+        }
+        let registry = &mut self.registry;
+        let harvest = named.and_then(|upkeep| registry.harvest(session, |_, e| e == upkeep, now));
+        if let Some(events) = harvest {
+            self.route(events, None);
             return;
         }
         let chest = self
@@ -1733,8 +1752,10 @@ impl WorldHost {
 
     /// `session`'s client ended its interaction `counter`, a key's use
     /// (`EndOrQueueInteraction`, `crate::world::actions`): the vault's opening it began ends with
-    /// nothing, the key kept ([`Registry::end_key`]); the tick tells the lock.
-    pub(crate) fn end_key(&mut self, session: SessionId, counter: i64) {
+    /// nothing, the key kept ([`Registry::end_key`]); the tick tells the lock. A watering can's or
+    /// Insta-Grower's hold it names ends (`garden`).
+    pub(crate) fn end_key(&mut self, store: &mut Store, session: SessionId, counter: i64) {
+        self.end_hold(store, session, counter);
         if self.registry.end_key(session, counter, Instant::now()) {
             debug!(session = %session, "a vault's opening ended by its client");
         }
@@ -2257,7 +2278,8 @@ impl WorldHost {
                     .into_iter()
                     .filter(|outgoing| !was_hidden || self.is_puppet(outgoing.to))
                     .collect();
-                self.route(events, None);
+                // Its cornerstone's pick-up takes its upkeep entities away together.
+                self.route_joined(events);
             }
             Err(error) => debug!(session = %session, %error, "leave of a player not in a world"),
         }
@@ -2329,6 +2351,7 @@ impl WorldHost {
                 self.hit_by(session, reach, tool, now);
             }
         }
+        self.tend_by_riding(session, position, rotation.yaw, arrived);
         let period = self.transform_period;
         let actual = [position.x, position.y, position.z];
         let Some(member) = self.members.get_mut(&session) else {
@@ -3256,6 +3279,7 @@ impl WorldHost {
         for session in sessions {
             self.drain_inbox(store, session);
         }
+        self.finish_holds(store, now);
         let mut events = self.registry.tick(now);
         events.extend(self.registry.open_next_portals(store));
         self.route_engine(store, events, now);
@@ -3280,7 +3304,8 @@ impl WorldHost {
     /// player holds, or what the conveyance it rides attaches ([`WorldHost::rides`]), else
     /// `CancelInteractionRPC (counter)` to the player alone, troved's own refusal
     /// (docs/abilities-plan.md, "troved never refuses what the client allows on its own");
-    /// a throw after its take ([`WorldHost::take_thrown`]); a picker's begin as what it plays
+    /// a throw after its take ([`WorldHost::take_thrown`]), made only when the engine awaits it
+    /// ([`Registry::awaits_throw`]); a picker's begin as what it plays
     /// ([`WorldHost::picked_begin`]), a `VerifySlot` of another slot cancelling it
     /// ([`WorldHost::cancel_picked`]), and a fan's shot under its item's path on the bar, whose
     /// data says its draws. Their events go out as the tick's
@@ -3356,8 +3381,9 @@ impl WorldHost {
             {
                 *slot_type = self.bar_slot_type(session, path);
             }
-            // A failed take fires nothing, nor does a picked use's throw of another item; counter
-            // 0 keeps the draw the client made.
+            // A failed take fires nothing, nor does a picked use's throw of another item; a throw
+            // the engine does not await (its begin refused: a creature the world does not bear,
+            // a cooldown) takes nothing. Counter 0 keeps the draw the client made.
             if let AbilityInput::Throw {
                 item,
                 counter,
@@ -3366,6 +3392,7 @@ impl WorldHost {
             } = &mut input
                 && *counter != 0
                 && (self.not_the_picked_item(session, *item, *counter)
+                    || !self.registry.awaits_throw(session, *counter)
                     || !self.take_thrown(store, session, *item, *container))
             {
                 *counter = 0;
@@ -3584,6 +3611,19 @@ impl WorldHost {
                 self.push_map(session, damage.chain(changes).collect());
             }
         }
+    }
+
+    /// Routes `events` ([`WorldHost::route`]) as one pass ([`WorldHost::end_pass`]): each player's
+    /// world events joined in frames, then its map messages, so that a lot's garden plants' upkeep
+    /// entities, up to tuning.yaml's `gardening.max_plants_per_lot` at a claim, a pick-up or an
+    /// Insta-Grower's use, take few of its outbox's frames (docs/research/client-crashes.md; the
+    /// official server sent them in their block change's frame, the gardening design's section
+    /// 11).
+    fn route_joined(&mut self, events: Vec<Outgoing>) {
+        self.end_pass();
+        self.pass = Some(BTreeMap::new());
+        self.route(events, None);
+        self.end_pass();
     }
 
     /// Whether `item` is the ability `path`, unlocked, on `session`'s player's bar
@@ -4063,6 +4103,7 @@ impl WorldHost {
             .flat_map(|conveyance| &conveyance.riding_abilities)
             .filter_map(|path| content.prefabs.get(path)?.converter)
             .collect();
+        let tenders = garden::tenders(conveyance.as_ref(), &content.prefabs);
         let boat = conveyance
             .as_ref()
             .filter(|_| riding.kind == protocol::BOAT_KIND)
@@ -4085,7 +4126,7 @@ impl WorldHost {
                 slot_type: usize::try_from(slot_type).ok(),
             });
         let member = self.members.get_mut(&session)?;
-        member.converters = converters;
+        (member.converters, member.tenders) = (converters, tenders);
         if member.launcher == launcher && member.boat == boat {
             return None;
         }

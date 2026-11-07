@@ -621,6 +621,50 @@ pub struct MobDespawnReport {
     pub removed: u32,
 }
 
+/// Result of `garden.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GardenReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its cornerstone stands in a world; else its selected slot's save is counted.
+    pub standing: bool,
+    /// The plants, by kind and state, in that order.
+    pub plants: Vec<GardenCount>,
+}
+
+/// How many plants of one kind and state a garden holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GardenCount {
+    /// The plant, or the seed of a sprout.
+    pub plant: String,
+    /// `sprout`, `grown`, or a garden plant's `growing`, `watered`, `ready` or `withered`.
+    pub state: String,
+    /// How many.
+    pub count: u32,
+}
+
+/// Result of `garden.age`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GardenAged {
+    /// The account.
+    pub account: AccountLabel,
+    /// How many plants its standing garden holds, every one moved back.
+    pub plants: u32,
+}
+
+/// Result of `crafting.skill`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSet {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, and was told at once.
+    pub online: bool,
+    /// The profession, by the game's name.
+    pub profession: String,
+    /// Its skill now.
+    pub skill: u32,
+}
+
 /// Result of `player.where`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerWhereabouts {

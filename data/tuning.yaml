@@ -170,3 +170,14 @@ cornerstones:
   layer_step_ms: 122          # a claim's build rises a pair of layers this often; OBSERVED 0.117 to 0.124 s
   ready_after_ms: 6000        # its plot turns ready no sooner than this after the claim; OBSERVED 5.99 to 6.22 s
   light_step_ms: 122          # then the lot's chunks are relit one this often; OBSERVED
+
+# Gardening on a cornerstone (trove_world::garden, the gardening design).
+gardening:
+  sweep_ms: 1000              # a standing garden grows to the wall clock this often; ours
+  see_through: [18, 39, 54, 56]  # kinds over a sprout that let the sky through besides air, liquids and plants: glass, fake air, stained and glowing glass; FACT kinds, ours the rule (D3)
+  max_plants_per_lot: 1024    # most planted cells a cornerstone keeps, more refused; ours (D12)
+  facing: 2                   # the facing a garden plant sprouts with, 0 to 3: 2 spawns its upkeep entity unturned (OBSERVED); ours
+  hold_slack_ms: 100          # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; ours, the recall's margin
+  max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more; ours
+  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, which never pays on troved, its badges owned: taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule (D10)
+  badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag; FACT

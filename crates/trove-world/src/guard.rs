@@ -84,8 +84,10 @@ impl BlockPermit {
 /// The client's policy in `plot`'s column (FACT, `FUN_140754bb0`): a change of `cause` at `pos`
 /// passes only when its damage type is 31 (a placement) or 3 (mining), or the cornerstone is
 /// damageable, the plot is ready, `is_owner` holds for its cornerstone and `pos` lies in the band.
-/// A hit of type 31 skips the policy (FACT, `FUN_14052ac50` gate 4); troved's hits never have it.
-/// Everyone else is refused in the whole column, a free plot's included.
+/// A planted cell takes only the first two, damageable or not (ours, after the wiki: "Bombs,
+/// mounts ... cannot destroy plants"; crate::garden). A hit of type 31 skips the policy (FACT,
+/// `FUN_14052ac50` gate 4); troved's hits never have it. Everyone else is refused in the whole
+/// column, a free plot's included.
 pub(crate) fn plot_allows(
     plot: &Plot,
     is_owner: impl FnOnce(&PlacedCornerstone) -> bool,
@@ -98,7 +100,8 @@ pub(crate) fn plot_allows(
         EditCause::Place => PLACE_DAMAGE_TYPE,
     };
     let typed = |cornerstone: &PlacedCornerstone| {
-        matches!(damage_type, PLACE_DAMAGE_TYPE | MINING_DAMAGE_TYPE) || cornerstone.damageable()
+        matches!(damage_type, PLACE_DAMAGE_TYPE | MINING_DAMAGE_TYPE)
+            || (cornerstone.damageable() && cornerstone.garden_at(pos).is_none())
     };
     plot.state() == PlotState::Ready
         && plot.cornerstone.as_ref().is_some_and(|cornerstone| {

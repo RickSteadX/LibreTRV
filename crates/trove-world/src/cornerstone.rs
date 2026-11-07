@@ -34,7 +34,7 @@
 //!
 //! troved's blocks carry no quarter-turn bits, so the turn moves cells only. The voxel blob uses
 //! [`crate::voxels`] with [`LOT_DIMS`] as its box, and the fixtures go in the fixtures column as
-//! `[{path, cell, turn, item}]`.
+//! `[{path, cell, turn, item}]`, followed by the garden's planted cells (crate::garden).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -51,9 +51,11 @@ use crate::block::{Block, BlockCatalog};
 use crate::columns::{
     COLUMN_EDGE, COLUMN_HEIGHT, block_cell, column_origin, index_in_column, pos_in_column,
 };
+use crate::content::WorldContent;
 use crate::data::Cornerstones;
 use crate::dungeons::{inverse, turn};
-use crate::events::{EntityId, EntityIds};
+use crate::events::{BlockChange, EntityId, EntityIds};
+use crate::garden::{self, GardenEntry};
 use crate::geom::{BlockPos, box_at, linear_index, local_of_index};
 use crate::guard::{BlockPermit, EditTarget, PlotPermit, Protection};
 use crate::objects::{ObjectSpec, ObjectView, check_object};
@@ -132,23 +134,37 @@ impl Fixture {
     }
 }
 
-/// The fixtures of a save's fixtures column, and how many of its entries were left out:
-/// unreadable, or not fitting the lot.
-pub(crate) fn fixtures_of(saved: Option<&Value>) -> (Vec<Fixture>, usize) {
+/// The fixtures and the garden of a save's fixtures column, and how many of its entries were left
+/// out: unreadable, not fitting the lot, or a planted cell `voxels` holds no block on. Each entry
+/// is a fixture, as today's troved reads one, else a planted cell, else left out.
+pub(crate) fn fixtures_of(
+    saved: Option<&Value>,
+    voxels: &BTreeMap<u32, Block>,
+) -> (Vec<Fixture>, BTreeMap<u32, GardenEntry>, usize) {
     let entries = saved
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let fixtures: Vec<Fixture> = entries
-        .iter()
-        .filter_map(|entry| Fixture::deserialize(entry).ok())
-        .filter(Fixture::fits)
-        .collect();
-    let dropped = entries.len() - fixtures.len();
-    (fixtures, dropped)
+    let planted = |entry: &GardenEntry| {
+        let fits = (0..3).all(|axis| entry.cell[axis] < LOT_DIMS[axis]);
+        let index = linear_index(entry.cell, LOT_DIMS);
+        fits && voxels.get(&index).is_some_and(|block| !block.is_air())
+    };
+    let (mut fixtures, mut garden) = (Vec::new(), BTreeMap::new());
+    for entry in entries {
+        if let Ok(fixture) = Fixture::deserialize(entry) {
+            if fixture.fits() {
+                fixtures.push(fixture);
+            }
+        } else if let Some(planted) = GardenEntry::of_element(entry).filter(planted) {
+            garden.insert(linear_index(planted.cell, LOT_DIMS), planted);
+        }
+    }
+    let dropped = entries.len() - fixtures.len() - garden.len();
+    (fixtures, garden, dropped)
 }
 
 /// The id of the fixture shown as `entity`: its negative ([`ObjectView::is_fixture`]).
-fn fixture_id(entity: EntityId) -> ObjectId {
+pub(crate) fn fixture_id(entity: EntityId) -> ObjectId {
     ObjectId(-(entity.0 as i64))
 }
 
@@ -159,6 +175,8 @@ pub(crate) struct Content {
     pub(crate) voxels: BTreeMap<u32, Block>,
     /// The objects standing in the lot.
     pub(crate) fixtures: Vec<Fixture>,
+    /// Its planted cells by index in [`LOT_DIMS`] (crate::garden).
+    pub(crate) garden: BTreeMap<u32, GardenEntry>,
     /// The slot it saves into, and whether it is damageable.
     pub(crate) settings: CornerstoneSettings,
     /// The revision it comes from.
@@ -435,12 +453,14 @@ pub(crate) enum Shown {
     /// The lot's base under the floor, [`LOT_BASE`], solid as this block, the terrain's ground
     /// ([`crate::TerrainGenerator::ground`]).
     Base(Block),
+    /// A garden plant's block, its cell carrying this data word ([`garden::Tending::word`]).
+    Plant(Block, u32),
 }
 
 impl Shown {
     pub(crate) fn block(self) -> Block {
         match self {
-            Shown::Block(block) | Shown::Base(block) => block,
+            Shown::Block(block) | Shown::Base(block) | Shown::Plant(block, _) => block,
         }
     }
 
@@ -449,8 +469,23 @@ impl Shown {
         match self {
             Shown::Block(block) => block_cell(blocks, block),
             Shown::Base(_) => Some(LOT_BASE),
+            Shown::Plant(block, data) => Some(Cell {
+                data,
+                ..block_cell(blocks, block)?
+            }),
         }
     }
+}
+
+/// What a sweep of a standing garden changed ([`PlacedCornerstone::tend`]).
+#[derive(Debug, Default)]
+pub(crate) struct GardenChanges {
+    /// The upkeep entities of the garden plants that sprouted.
+    pub(crate) spawns: Vec<ObjectView>,
+    /// The cells that changed, as shown.
+    pub(crate) cells: Vec<BlockChange>,
+    /// The garden plants whose bodies alone changed, each with its state when that changed.
+    pub(crate) plants: Vec<(BlockPos, Option<u32>)>,
 }
 
 /// Whether a cornerstone's cell `shown` differs from the world's cell `world` there, as the client
@@ -517,6 +552,12 @@ pub(crate) struct PlacedCornerstone {
     writes: BTreeSet<u32>,
     /// The objects standing in the lot, by the ids they are shown with.
     fixtures: BTreeMap<ObjectId, Fixture>,
+    /// Its planted cells by index in the lot's frame (crate::garden).
+    garden: BTreeMap<u32, GardenEntry>,
+    /// The upkeep entities its garden plants are shown with, by index.
+    upkeep: BTreeMap<u32, EntityId>,
+    /// When its garden is next due a growth, Unix ms ([`PlacedCornerstone::tend`]).
+    garden_due: i64,
     /// The slot it saves into.
     slot: u8,
     /// Whether the owner's hits of every damage type pass ([`CornerstoneSettings::damageable`]).
@@ -550,6 +591,8 @@ impl PlacedCornerstone {
             .fixtures
             .into_iter()
             .map(|fixture| (fixture_id(ids.next()), fixture));
+        let tended = (content.garden.iter()).filter(|(_, entry)| entry.tending.is_some());
+        let upkeep = tended.map(|(&index, _)| (index, ids.next())).collect();
         let mut cornerstone = Self {
             owner: permit.owner(),
             entity: permit.entity(),
@@ -559,6 +602,9 @@ impl PlacedCornerstone {
             hidden: BTreeSet::new(),
             writes: BTreeSet::new(),
             fixtures: fixtures.collect(),
+            garden: content.garden,
+            upkeep,
+            garden_due: i64::MIN,
             slot: content.settings.slot,
             damageable: content.settings.damageable,
             unsaved: content.unsaved,
@@ -629,6 +675,7 @@ impl PlacedCornerstone {
         Content {
             voxels: self.voxels,
             fixtures: self.fixtures.into_values().collect(),
+            garden: self.garden,
             settings,
             revision: self.revision,
             unsaved: self.unsaved,
@@ -686,6 +733,273 @@ impl PlacedCornerstone {
         })
     }
 
+    /// Keeps the cell `pos` of its band, which holds the seed `seed` now, as planted at `planted`
+    /// (Unix ms).
+    pub(crate) fn plant(&mut self, pos: BlockPos, seed: &str, planted: i64) {
+        if let Some(cell) = self.lot.local_of(pos) {
+            let (seed, grown, tending) = (seed.to_owned(), None, None);
+            let entry = GardenEntry {
+                cell,
+                seed,
+                planted,
+                grown,
+                tending,
+            };
+            self.garden.insert(linear_index(cell, LOT_DIMS), entry);
+            self.unsaved = true;
+        }
+    }
+
+    /// Grows its garden to `now`, Unix ms, when it is due or the build changed since
+    /// ([`garden::grow`]), each garden plant that sprouted shown with an upkeep entity drawn from
+    /// `ids`. Returns what changed of what it shows.
+    pub(crate) fn tend(
+        &mut self,
+        now: i64,
+        content: &WorldContent,
+        ids: &EntityIds,
+    ) -> GardenChanges {
+        if now < self.garden_due {
+            return GardenChanges::default();
+        }
+        let owner = self.owner;
+        let tended = garden::grow(&mut self.voxels, &mut self.garden, owner, now, content);
+        self.garden_due = tended.next;
+        self.unsaved |= tended.changed();
+        // Every garden plant that sprouted is shown with an upkeep entity, as at a claim
+        // (`PlacedCornerstone::new`); only cells it shows go out.
+        let mut changes = GardenChanges::default();
+        for &index in &tended.cells {
+            let cell = local_of_index(index, LOT_DIMS);
+            let Some(pos) = cell.and_then(|cell| self.lot.world_of(cell)) else {
+                continue;
+            };
+            let entry = self.garden.get(&index);
+            if entry.is_some_and(|entry| entry.tending.is_some()) {
+                self.upkeep.insert(index, ids.next());
+                let upkeep = self.upkeep_view(pos, &content.blocks);
+                changes.spawns.extend(upkeep);
+            }
+            if let Some(shown) = self.shown(pos) {
+                let block = shown.block();
+                changes.cells.push(BlockChange { pos, block });
+            }
+        }
+        let shown = |index| {
+            let pos = self.lot.world_of(local_of_index(index, LOT_DIMS)?)?;
+            self.shown(pos).map(|_| pos)
+        };
+        let plants = tended.plants.into_iter();
+        let plants = plants.filter_map(|(index, stage)| Some((shown(index)?, stage)));
+        changes.plants = plants.collect();
+        changes
+    }
+
+    /// Waters at `now`, Unix ms, with `source` each garden plant it shows whose cell `meets`
+    /// takes and whose upkeep interactive takes `source`, by an amount where `allowed` names it
+    /// ([`garden::gives`], [`garden::Tending::water`]). Returns those watered, each with its state
+    /// when that changed.
+    pub(crate) fn water(
+        &mut self,
+        meets: impl Fn(BlockPos) -> bool,
+        source: &str,
+        allowed: &[String],
+        now: i64,
+        content: &WorldContent,
+    ) -> Vec<(BlockPos, Option<u32>)> {
+        let cell = |index| self.lot.world_of(local_of_index(index, LOT_DIMS)?);
+        let reached = (self.upkeep.keys()).filter_map(|&index| Some((index, cell(index)?)));
+        let reached: Vec<(u32, BlockPos)> = reached
+            .filter(|&(_, pos)| meets(pos) && self.shown(pos).is_some())
+            .collect();
+        let mut watered = Vec::new();
+        for (index, pos) in reached {
+            let upkeep =
+                (self.voxels.get(&index)).and_then(|block| content.blocks.upkeep(block.id()?));
+            let give =
+                upkeep.and_then(|upkeep| garden::gives(upkeep, source, &content.plants, allowed));
+            let Some(GardenEntry {
+                grown: Some(plant),
+                tending: Some(tending),
+                ..
+            }) = self.garden.get_mut(&index)
+            else {
+                continue;
+            };
+            let (row, state) = (content.plants.garden(plant), tending.state);
+            if let Some((row, give)) = row.zip(give)
+                && tending.water(row, give, now)
+            {
+                watered.push((pos, (tending.state != state).then_some(tending.state)));
+            }
+        }
+        if !watered.is_empty() {
+            // Its next roll is due a period on (garden::Tending::tend).
+            self.garden_due = i64::MIN;
+            self.unsaved = true;
+        }
+        watered
+    }
+
+    /// Harvests at `now`, Unix ms, each ready garden plant it shows whose cell and upkeep entity
+    /// `meets` takes and whose upkeep interactive `allowed` names ([`garden::Tending::harvest`]).
+    /// Returns those harvested.
+    pub(crate) fn harvest(
+        &mut self,
+        meets: impl Fn(BlockPos, EntityId) -> bool,
+        allowed: &[String],
+        now: i64,
+        content: &WorldContent,
+    ) -> Vec<garden::Harvested> {
+        let cell = |index| self.lot.world_of(local_of_index(index, LOT_DIMS)?);
+        let shown = (self.upkeep.iter()).filter_map(|(&i, &entity)| Some((i, cell(i)?, entity)));
+        let reached: Vec<(u32, BlockPos)> = shown
+            .filter(|&(_, pos, entity)| meets(pos, entity) && self.shown(pos).is_some())
+            .map(|(index, pos, _)| (index, pos))
+            .collect();
+        let mut harvested = Vec::new();
+        for (index, pos) in reached {
+            let upkeep =
+                (self.voxels.get(&index)).and_then(|block| content.blocks.upkeep(block.id()?));
+            let upkeep = upkeep.and_then(|upkeep| content.plants.upkeep(upkeep));
+            if !upkeep.is_some_and(|upkeep| allowed.contains(&upkeep.path)) {
+                continue;
+            }
+            let Some(GardenEntry {
+                grown: Some(plant),
+                tending: Some(tending),
+                ..
+            }) = self.garden.get_mut(&index)
+            else {
+                continue;
+            };
+            let row = content.plants.garden(plant);
+            if let Some(tag) = row.and_then(|row| tending.harvest(row, now)) {
+                let (plant, state) = (plant.clone(), tending.state);
+                harvested.push(garden::Harvested {
+                    pos,
+                    plant,
+                    tag,
+                    state,
+                });
+            }
+        }
+        if !harvested.is_empty() {
+            self.garden_due = i64::MIN;
+            self.unsaved = true;
+        }
+        harvested
+    }
+
+    /// Makes due at `now`, Unix ms, each sprout of the block kind `kind` whose cell `meets` takes
+    /// and that grows into something there ([`garden::fits`]), as if planted its sprout row's time
+    /// before (the Insta-Grower, the gardening design's section 5): its next sweep grows it.
+    /// Returns how many.
+    pub(crate) fn hasten(
+        &mut self,
+        meets: impl Fn(BlockPos) -> bool,
+        kind: i64,
+        now: i64,
+        content: &WorldContent,
+    ) -> usize {
+        let mut hastened = 0;
+        for (index, entry) in self.garden.iter_mut().filter(|(_, e)| e.grown.is_none()) {
+            let block = self.voxels.get(index).and_then(|block| block.id());
+            let material = block.and_then(|id| content.blocks.material(id));
+            let sprout = content.plants.sprout(&entry.seed);
+            let pos = self.lot.world_of(entry.cell);
+            let (Some(material), Some(sprout), Some(pos)) = (material, sprout, pos) else {
+                continue;
+            };
+            let due = now.saturating_sub(sprout.seconds.saturating_mul(1000));
+            let grows = || garden::fits(sprout, entry.cell, &self.voxels, content);
+            if material.block_type == kind && meets(pos) && entry.planted > due && grows() {
+                entry.planted = due;
+                hastened += 1;
+            }
+        }
+        if hastened > 0 {
+            self.garden_due = i64::MIN;
+            self.unsaved = true;
+        }
+        hastened
+    }
+
+    /// The upkeep entity of the garden plant at `pos` ([`garden::upkeep_view`]), unless this lot
+    /// does not show its cell (`hidden`): an entity only for a cell it shows or will raise.
+    pub(crate) fn upkeep_view(&self, pos: BlockPos, blocks: &BlockCatalog) -> Option<ObjectView> {
+        let index = self.index_of(pos)?;
+        let at = self.column_index_of(pos);
+        let hidden = at.is_none_or(|at| self.hidden.contains(&at));
+        let (entry, &entity) = (self.garden.get(&index)?, self.upkeep.get(&index)?);
+        let upkeep = blocks.upkeep(self.voxels.get(&index)?.id()?)?;
+        let tending = entry.tending.as_ref().filter(|_| !hidden)?;
+        let view = garden::upkeep_view(upkeep, pos, tending, self.owner, entity);
+        Some(view)
+    }
+
+    /// The upkeep interactives of its garden plants it shows whose cell and upkeep entity `meets`
+    /// takes ([`BlockCatalog::upkeep`]), each once.
+    pub(crate) fn upkeeps(
+        &self,
+        meets: impl Fn(BlockPos, EntityId) -> bool,
+        blocks: &BlockCatalog,
+    ) -> BTreeSet<String> {
+        let cell = |index| self.lot.world_of(local_of_index(index, LOT_DIMS)?);
+        let reached = (self.upkeep.iter()).filter_map(|(&index, &entity)| {
+            let pos = cell(index)?;
+            (meets(pos, entity) && self.shown(pos).is_some()).then_some(index)
+        });
+        let upkeep = |index| blocks.upkeep(self.voxels.get(&index)?.id()?);
+        reached.filter_map(upkeep).map(str::to_owned).collect()
+    }
+
+    /// The upkeep entities of its garden plants ([`PlacedCornerstone::upkeep_view`]).
+    pub(crate) fn upkeep_views<'a>(
+        &'a self,
+        blocks: &'a BlockCatalog,
+    ) -> impl Iterator<Item = ObjectView> + 'a {
+        let cell = |&index| self.lot.world_of(local_of_index(index, LOT_DIMS)?);
+        let cells = self.upkeep.keys().filter_map(cell);
+        cells.filter_map(|pos| self.upkeep_view(pos, blocks))
+    }
+
+    /// The garden plant at `pos` and the upkeep entity it is shown with.
+    pub(crate) fn plant_at(&self, pos: BlockPos) -> Option<(&GardenEntry, EntityId)> {
+        let index = self.index_of(pos)?;
+        Some((self.garden.get(&index)?, *self.upkeep.get(&index)?))
+    }
+
+    /// Moves every time of its garden `ms` back (`garden.age`); its next sweep grows what is due
+    /// then. Returns how many plants it holds.
+    pub(crate) fn age_garden(&mut self, ms: i64) -> usize {
+        for entry in self.garden.values_mut() {
+            entry.planted = entry.planted.saturating_sub(ms);
+            if let Some(tending) = &mut entry.tending {
+                tending.grow = tending.grow.saturating_sub(ms);
+                tending.stamp = tending.stamp.saturating_sub(ms);
+            }
+        }
+        self.garden_due = i64::MIN;
+        self.unsaved |= !self.garden.is_empty();
+        self.garden.len()
+    }
+
+    /// The planted cell at `pos`.
+    pub(crate) fn garden_at(&self, pos: BlockPos) -> Option<&GardenEntry> {
+        self.garden.get(&self.index_of(pos)?)
+    }
+
+    /// Its planted cells.
+    pub(crate) fn garden(&self) -> impl Iterator<Item = &GardenEntry> {
+        self.garden.values()
+    }
+
+    /// Where its planted cells are in the world.
+    pub(crate) fn garden_cells(&self) -> impl Iterator<Item = BlockPos> {
+        (self.garden.values()).filter_map(|entry| self.lot.world_of(entry.cell))
+    }
+
     /// Takes the fixture `id` away.
     pub(crate) fn take_fixture(&mut self, id: ObjectId) -> Option<Fixture> {
         let fixture = self.fixtures.remove(&id)?;
@@ -734,12 +1048,17 @@ impl PlacedCornerstone {
         indices.map(|index| (index, pos_in_column(self.lot.origin, index)))
     }
 
-    /// What it holds at `pos` of its column: the owner's block, else the base under the floor and
-    /// air over it.
+    /// What it holds at `pos` of its column: the owner's block (a garden plant's with its data
+    /// word), else the base under the floor and air over it.
     fn content_at(&self, pos: BlockPos) -> Shown {
-        let stored = self.index_of(pos).and_then(|index| self.voxels.get(&index));
+        let index = self.index_of(pos);
+        let stored = index.and_then(|index| self.voxels.get(&index));
+        let tending = || self.garden.get(&index?)?.tending.as_ref();
         match stored {
-            Some(&block) => Shown::Block(block),
+            Some(&block) => match tending() {
+                Some(tending) => Shown::Plant(block, tending.word()),
+                None => Shown::Block(block),
+            },
             None if pos.y < self.lot.floor => Shown::Base(self.ground),
             None => Shown::Block(Block::Air),
         }
@@ -762,6 +1081,10 @@ impl PlacedCornerstone {
             return false;
         };
         self.voxels.insert(index, block);
+        // An edit ends a planted cell and may let a waiting sprout grow (crate::garden).
+        self.garden.remove(&index);
+        self.upkeep.remove(&index);
+        self.garden_due = i64::MIN;
         if let Some(index) = self.column_index_of(permit.pos()) {
             self.hidden.remove(&index);
         }
@@ -830,15 +1153,19 @@ impl PlacedCornerstone {
         }
     }
 
-    /// Its save: the voxel blob in the lot's frame and the fixtures, into its slot and over this
+    /// Its save: the voxel blob in the lot's frame, the fixtures and the planted cells (crate::garden)
+    /// as the fixtures column, into its slot and over this
     /// claim's own revision once it has one.
     pub(crate) fn saving(&self, blocks: &BlockCatalog) -> Result<Saving, BlobError> {
-        let fixtures = self.fixtures.values().collect::<Vec<_>>();
+        let fixtures = self.fixtures.values().map(|fixture| json!(fixture));
+        let elements: Vec<Value> = fixtures
+            .chain(self.garden.values().map(GardenEntry::element))
+            .collect();
         Ok(Saving {
             slot: self.slot,
             over: self.revision.filter(|_| self.own_revision),
             blob: voxels::encode(LOT_DIMS, &self.voxels, blocks)?,
-            fixtures: (!fixtures.is_empty()).then(|| json!(fixtures)),
+            fixtures: (!elements.is_empty()).then_some(Value::Array(elements)),
         })
     }
 

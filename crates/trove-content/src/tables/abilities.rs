@@ -181,8 +181,9 @@ pub const RUN_USES: [u64; 14] = [
 /// its step NN4 the slot swap 0x12E ([`AbilityUses::with_readiness`] checks what it plays), its
 /// step NN6 the fuel picker 0x1D0 (as it checks its tiers), its step NN8 the fuel tiers 0x1CE, its
 /// step NN11 the renew 0x1C8; the gunslinger's step GS1 the slow fall 0x1F8, held and told, its
-/// holder's own client slowing its fall, its step GS4 the removal 0x2F6.
-pub const RUN: [u64; 62] = [
+/// holder's own client slowing its fall, its step GS4 the removal 0x2F6; gardening's step GD8 the
+/// sponge's pick-up 0x1A0.
+pub const RUN: [u64; 63] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -245,6 +246,7 @@ pub const RUN: [u64; 62] = [
     super::RENEW_COMPONENT,
     super::SLOW_FALL_COMPONENT,
     super::REMOVE_COMPONENT,
+    super::SPONGE_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -1103,8 +1105,8 @@ pub struct Readiness {
     /// run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
     /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
     /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
-    /// ([`super::PickupDrop::unread`]), a 0x156 but one a pickup puts on its taker, a player, and on
-    /// its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, a
+    /// ([`super::PickupDrop::unread`]) or a sponge's, a 0x156 but one a pickup puts on its taker, a
+    /// player, and on its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, a
     /// `ThrowTarget` place or a `Throw` gate it does not run ([`super::ThrowTarget::runs`]), one of
     /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers
     /// or zone mobs, a zone spawn's f17 or f13 for a creature,
@@ -1393,8 +1395,11 @@ impl Readiness {
                 }
                 _ => false,
             };
-            let unrun_drop = (prefab.has(super::DROP_COMPONENT)
-                || prefab.has(super::DROP_TABLE_COMPONENT))
+            // A sponge's own 0x4E (its item, one, f14 set) is not run: what it drops when is
+            // UNKNOWN (gardening step GD8).
+            let table =
+                prefab.has(super::DROP_TABLE_COMPONENT) && !prefab.has(super::SPONGE_COMPONENT);
+            let unrun_drop = (prefab.has(super::DROP_COMPONENT) || table)
                 && !matches!(
                     prefab.effect.as_ref().map(|effect| &effect.detail),
                     Some(EffectDetail::Drop(drop)) if !drop.unread

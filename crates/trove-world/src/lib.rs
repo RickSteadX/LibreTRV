@@ -240,6 +240,7 @@ pub mod explored;
 pub mod finder;
 pub mod forge;
 pub mod fuel;
+pub mod garden;
 pub mod gear;
 pub mod gems;
 mod geom;

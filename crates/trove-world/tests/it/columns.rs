@@ -134,12 +134,12 @@ fn harness_on(terrain: ColumnTerrain, lot: [i32; 2]) -> Harness {
     Harness::with_factory(Store::open_in_memory().unwrap(), content, factory)
 }
 
-fn decoded(blob: &[u8]) -> KiwiColumn {
+pub fn decoded(blob: &[u8]) -> KiwiColumn {
     KiwiColumn::decode(&kiwi::inflate_column(blob).unwrap()).unwrap()
 }
 
 /// The cell at block `pos` of `column`, whose origin is `origin`.
-fn cell_in(column: &KiwiColumn, origin: [i32; 2], pos: [i32; 3]) -> Option<Cell> {
+pub fn cell_in(column: &KiwiColumn, origin: [i32; 2], pos: [i32; 3]) -> Option<Cell> {
     let [x, y, z] = pos;
     column.cell(
         (x - origin[0]) as usize,
