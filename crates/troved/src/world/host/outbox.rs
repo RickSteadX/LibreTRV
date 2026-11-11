@@ -9,7 +9,8 @@
 //! nothing else. So a client that keeps reading misses nothing. Only once what waits passes the
 //! outbox's byte limit (the client stopped reading) are its lossy messages dropped, and if that is
 //! not enough the connection closes; the client reconnects with a fresh view. One slow client
-//! therefore never stalls the others.
+//! therefore never stalls the others. Each lane counts what it did, for `server.metrics`
+//! ([`Lane::take_counts`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_util::sync::CancellationToken;
+use trove_admin::results::{Occupancy, OutboxCounts};
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::{Message, RawMessage, RawValue};
 
@@ -165,10 +167,14 @@ pub(crate) struct Lane {
     waiting: VecDeque<Option<(RawMessage, Delivery)>>,
     /// The number of `waiting`'s front: each message that waits takes the next.
     front: usize,
-    /// The bytes of what waits.
+    /// The bytes of what waits ...
     waiting_bytes: usize,
+    /// ... and its messages, those replaced left out.
+    waiting_messages: usize,
     /// The number of the newest relay of each key that waited, which may since have gone out.
     relays: HashMap<RelayKey, usize>,
+    /// What it did since its counts were last taken.
+    counts: OutboxCounts,
 }
 
 impl Lane {
@@ -178,7 +184,9 @@ impl Lane {
             waiting: VecDeque::new(),
             front: 0,
             waiting_bytes: 0,
+            waiting_messages: 0,
             relays: HashMap::new(),
+            counts: OutboxCounts::default(),
         }
     }
 
@@ -188,6 +196,7 @@ impl Lane {
         if self.outbox.tx.is_closed() || self.outbox.behind.is_cancelled() {
             return Pushed::Gone;
         }
+        self.counts.frames += 1;
         for (message, delivery) in messages {
             let number = self.front + self.waiting.len();
             let key = (delivery == Delivery::Lossy)
@@ -200,25 +209,44 @@ impl Lane {
                 .and_then(|at| self.waiting.get_mut(at)?.take());
             if let Some((old, _)) = replaced {
                 self.waiting_bytes -= old.encoded_len();
+                self.waiting_messages -= 1;
+                self.counts.replaced += 1;
             }
-            self.waiting_bytes += message.encoded_len();
+            let len = message.encoded_len();
+            self.waiting_bytes += len;
+            self.waiting_messages += 1;
+            self.counts.bytes += len as u64;
             self.waiting.push_back(Some((message, delivery)));
         }
-        self.flush()
+        let pushed = self.flush();
+        // What waits now ends with these messages.
+        self.counts.waited += u64::from(!self.waiting.is_empty());
+        pushed
     }
 
     /// Sends what waits while the outbox holds at most half its frames and bytes, in order
     /// ([`Lane::take_frame`]). When what is left passes the outbox's byte limit, drops the lossy
     /// messages, and closes the connection if that is not enough: the client stopped reading.
     pub(crate) fn flush(&mut self) -> Pushed {
+        let pushed = self.push_waiting();
+        self.counts.closed += u64::from(pushed == Pushed::FellBehind);
+        pushed
+    }
+
+    fn push_waiting(&mut self) -> Pushed {
         let half = (self.outbox.tx.max_capacity() / 2, self.outbox.max_bytes / 2);
         while !self.waiting.is_empty() && self.outbox.below(half.0, half.1) {
             let (frame, delivery) = self.take_frame();
             if frame.is_empty() {
                 continue;
             }
+            let messages = frame.len() as u64;
             match self.outbox.push_frame(frame, delivery) {
                 Pushed::Queued => {}
+                Pushed::Dropped => {
+                    self.counts.dropped += messages;
+                    return Pushed::Dropped;
+                }
                 other => return other,
             }
         }
@@ -234,10 +262,14 @@ impl Lane {
         self.relays.clear();
         let left = self.waiting.iter().flatten();
         self.waiting_bytes = left.map(|(message, _)| message.encoded_len()).sum();
+        self.counts.dropped += (self.waiting_messages - self.waiting.len()) as u64;
+        self.waiting_messages = self.waiting.len();
         if self.waiting_bytes <= self.outbox.max_bytes {
             return Pushed::Dropped;
         }
         self.waiting.clear();
+        self.waiting_bytes = 0;
+        self.waiting_messages = 0;
         self.outbox.behind.cancel();
         Pushed::FellBehind
     }
@@ -263,12 +295,28 @@ impl Lane {
             }
         }
         self.waiting_bytes -= bytes;
+        self.waiting_messages -= frame.len();
         (frame, delivery)
     }
 
     /// [`Outbox::below`], with nothing waiting.
     pub(crate) fn below(&self, frames: usize, bytes: usize) -> bool {
         self.waiting.is_empty() && self.outbox.below(frames, bytes)
+    }
+
+    /// What it counted since the last call.
+    pub(crate) fn take_counts(&mut self) -> OutboxCounts {
+        std::mem::take(&mut self.counts)
+    }
+
+    /// What its outbox holds now, and what waits behind it.
+    pub(crate) fn occupancy(&self) -> Occupancy {
+        let tx = &self.outbox.tx;
+        Occupancy {
+            frames: (tx.max_capacity() - tx.capacity()) as u64,
+            bytes: self.outbox.queued_bytes.load(Ordering::Acquire) as u64,
+            waiting: self.waiting_messages as u64,
+        }
     }
 }
 

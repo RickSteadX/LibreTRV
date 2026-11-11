@@ -43,6 +43,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use trove_content::kiwi::{self, Anchor, Cell, ChunkCells, KiwiChunk, KiwiColumn};
 use trove_content::tables::PlacementMaterial;
@@ -1797,6 +1798,7 @@ struct Memo {
     bytes: usize,
     clock: u64,
     budget: usize,
+    counts: MemoCounts,
 }
 
 impl Default for Memo {
@@ -1806,8 +1808,20 @@ impl Default for Memo {
             bytes: 0,
             clock: 0,
             budget: ENCODED_COLUMNS_BYTES,
+            counts: MemoCounts::default(),
         }
     }
+}
+
+/// What a terrain's columns cost it since it was made ([`ColumnTerrain::memo_counts`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoCounts {
+    /// Columns encoded from the memo.
+    pub kept: u64,
+    /// Columns made and encoded anew: not kept, or with block entities.
+    pub made: u64,
+    /// The time those took, generation included.
+    pub made_time: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2208,17 +2222,17 @@ impl ColumnTerrain {
                 edited: !baked.is_empty(),
             },
         };
-        let kept = self
-            .inner
-            .memo
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key, baked)
+        let kept = {
+            let mut memo = self.memo();
             // A column with block entities is made anew each time.
-            .filter(|_| bodies.is_empty());
+            let kept = memo.get(&key, baked).filter(|_| bodies.is_empty());
+            memo.counts.kept += u64::from(kept.is_some());
+            kept
+        };
         let blob = match kept {
             Some(blob) => blob,
             None => {
+                let began = Instant::now();
                 let encode = |data: &ColumnData, open| data.encode_with(open, baked, bodies);
                 let blob: Arc<[u8]> = match spot {
                     Spot::Column(data) => encode(data, open)?,
@@ -2227,12 +2241,11 @@ impl ColumnTerrain {
                     Spot::Pads(pads, template) => encode(&pads.column(origin, template)?, false)?,
                 }
                 .into();
+                let mut memo = self.memo();
+                memo.counts.made += 1;
+                memo.counts.made_time += began.elapsed();
                 if bodies.is_empty() {
-                    self.inner
-                        .memo
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .put(key, baked, &blob);
+                    memo.put(key, baked, &blob);
                 }
                 blob
             }
@@ -2249,6 +2262,18 @@ impl ColumnTerrain {
             owner,
             apply_owner,
         })
+    }
+
+    /// What its columns cost it since it was made ([`ColumnTerrain::encode_column`]).
+    pub fn memo_counts(&self) -> MemoCounts {
+        self.memo().counts
+    }
+
+    fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
+        self.inner
+            .memo
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -3417,7 +3442,7 @@ mod tests {
         assert!(
             terrain
                 .profile_id()
-                .contains(" beyond=adventure/13 tier=3 seed=77 recipe=3 decor="),
+                .contains(" beyond=adventure/14 tier=3 seed=77 recipe=3 decor="),
             "{}",
             terrain.profile_id()
         );

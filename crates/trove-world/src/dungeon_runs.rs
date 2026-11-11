@@ -3,26 +3,28 @@
 //! capture shows a dungeon's run (docs/worlds-plan.md section 4, steps 3 and 4).
 //!
 //! - A dungeon wakes when a living player comes within `wake_reach` blocks of its pieces
-//!   ([`crate::AdventureGround::dungeons_covering`]): its boss stands at its boss spot (the first
-//!   [`Spot::Boss`], or a lair's first [`Spot::Quest`]), up to `elites` elites at its other
-//!   quest spots and up to `enemies` mobs spread over its enemy spots, of its biome's kinds
-//!   (data/biomes.yaml) with the world's tier's stats ([`crate::mobs::TierStats::of`]). A
-//!   cleared dungeon wakes without its boss.
-//! - When its boss dies the dungeon is cleared: a chest ([`Prop::Chest`]) appears where the boss
-//!   fell and a completion portal ([`Prop::Completion`]) at each completion spot, at most
-//!   `portals`, or beside the chest when it has none, and its traps switch off
-//!   ([`crate::traps`]). It stays cleared while the world is loaded. Its turrets shoot while it
-//!   is awake, and in a shadow dungeon a part's barricades open earlier once the elites at its
-//!   quest spots are gone ([`crate::traps`]).
+//!   ([`crate::AdventureGround::dungeons_covering`]): its boss stands at its boss spot
+//!   ([`boss_of`]: the first [`Spot::Boss`], else the first [`Spot::Quest`]), up to `elites`
+//!   elites at its other quest spots and up to `enemies` mobs spread over its enemy spots, of
+//!   its biome's kinds (data/biomes.yaml) with the world's tier's stats
+//!   ([`crate::mobs::TierStats::of`]), within the world's `max_mobs`; one whose boss finds no
+//!   room waits for a later look. A cleared dungeon wakes without its boss.
+//! - When its boss dies the dungeon is cleared: a chest of its class ([`Prop::Chest`], a recipe
+//!   lair's the recipe chest, biomes.yaml `props.chests`) appears where the boss fell and a
+//!   completion portal ([`Prop::Completion`]) at each completion spot, at most `portals`, or
+//!   beside the chest when it has none, and its traps switch off ([`crate::traps`]). It stays
+//!   cleared while the world is loaded. Its turrets shoot while it is awake, and in a shadow
+//!   dungeon a part's barricades open earlier once the elites at its quest spots are gone
+//!   ([`crate::traps`]).
 //! - The chest breaks: each hit that lands on it takes biomes.yaml's `chest_per_hit` (1) of its
-//!   prefab's MaxHealth in whole hits ([`crate::WorldContent::chest_health`]), whether a strike's
-//!   (landed last; a shot's only when it met no mob or player) or a player's engine hit, and
-//!   whatever it deals, 0 included (ours, INFERRED); at 0 it plays its death and goes
-//!   `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits, its
-//!   removal 74 ms after the last). Explosions and finders reach it by its feet, in our target
-//!   column; bullets and their areas meet its prefab's box (`sweep::Aabb`, FACT kind 2, mask 209:
-//!   a bullet's group meets it). Its loot falls for the player whose chain broke it
-//!   ([`crate::drops::of_chest`]).
+//!   own prefab's MaxHealth in whole hits ([`crate::WorldContent::chest_health`], the prop
+//!   birth), whether a strike's (landed last; a shot's only when it met no mob or player) or a
+//!   player's engine hit, and whatever it deals, 0 included (ours, INFERRED); at 0 it plays its
+//!   death and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at
+//!   three hits, its removal 74 ms after the last). Explosions and finders reach it by its feet,
+//!   in our target column; bullets and their areas meet its prefab's box (`sweep::Aabb`, FACT
+//!   kind 2, mask 209: a bullet's group meets it). Its loot falls for the player whose chain
+//!   broke it ([`crate::drops::of_chest`]).
 //! - The props live on the instance's component stores (`entities.rs`, the prop birth): their
 //!   place, a chest's vitals and team from its prefab, and their prop store entry (`RunProp`).
 //! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) stand while it is awake. Its tag-7
@@ -52,7 +54,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::data::Dungeons;
-use crate::dungeons::{PlacedDungeon, Spot};
+use crate::dungeons::{KitClass, PlacedDungeon, Spot};
 use crate::events::EntityId;
 use crate::geom::BlockPos;
 use crate::worlds::Biome;
@@ -65,8 +67,8 @@ pub const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
 /// ([`crate::data::Data::prop_prefab`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Prop {
-    /// The boss's chest, of the dungeon's biome.
-    Chest(Biome),
+    /// The boss's chest, of the dungeon's biome and class.
+    Chest(Biome, KitClass),
     /// The completion portal.
     Completion,
     /// One end of a teleporter pair.
@@ -85,7 +87,7 @@ impl Prop {
     /// Whether it is a chest, which hits break.
     #[must_use]
     pub const fn is_chest(self) -> bool {
-        matches!(self, Self::Chest(_) | Self::ShadowChest | Self::QuestChest)
+        matches!(self, Self::Chest(..) | Self::ShadowChest | Self::QuestChest)
     }
 }
 
@@ -103,6 +105,20 @@ pub fn start_of(dungeon: &PlacedDungeon) -> [f32; 3] {
             |&(_, at)| at,
         );
     stand(at)
+}
+
+/// Where `dungeon`'s boss stands: its first boss spot (tag 4), else its first quest spot (tag 3),
+/// in placing order (module docs). The roster's, the world map's record of a lair and the lair
+/// sites' gap take it ([`PlacedDungeon::record_spot`]).
+#[must_use]
+pub fn boss_of(dungeon: &PlacedDungeon) -> Option<[i32; 3]> {
+    first_boss(&dungeon.spots()).map(|(_, at)| at)
+}
+
+/// The boss's spot among `spots` ([`boss_of`]), and which kind it is.
+fn first_boss(spots: &[(Spot, [i32; 3])]) -> Option<(Spot, [i32; 3])> {
+    let first = |wanted| spots.iter().find(|(spot, _)| *spot == wanted);
+    first(Spot::Boss).or_else(|| first(Spot::Quest)).copied()
 }
 
 /// Where a dungeon's mobs stand: its boss, its elites and its enemies, as spots of the world
@@ -133,12 +149,12 @@ impl Roster {
                 .map(|&(_, at)| at)
                 .collect()
         };
+        let boss = first_boss(&spots);
         let mut quests = of(Spot::Quest);
-        let boss = match of(Spot::Boss).first() {
-            Some(&boss) => Some(boss),
-            None if quests.is_empty() => None,
-            None => Some(quests.remove(0)),
-        };
+        // A boss at a quest spot stands at the first, the elites at the others.
+        if matches!(boss, Some((Spot::Quest, _))) {
+            quests.remove(0);
+        }
         quests.truncate(dungeons.elites);
         let all = of(Spot::Enemy);
         // Spread over the dungeon's spots in their order.
@@ -156,7 +172,7 @@ impl Roster {
             .map(|&[a, b]| (a, b))
             .collect();
         Self {
-            boss,
+            boss: boss.map(|(_, at)| at),
             elites: quests,
             enemies,
             completions,
@@ -294,6 +310,7 @@ mod tests {
             }],
             bounds: None,
             skipped: Vec::new(),
+            folder: String::new(),
         };
         let layout = Layout {
             placed: vec![Placed {

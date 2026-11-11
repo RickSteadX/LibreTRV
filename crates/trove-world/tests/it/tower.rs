@@ -129,7 +129,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     };
     let dir = Path::new(&dir);
     let (kits, _) = load_kits(dir, &KitLimits::DEFAULT).unwrap();
-    let kits = Kits::new(kits, Arc::new(FilePieces::new(KitLimits::DEFAULT)));
+    let kits = Kits::new(kits, Arc::new(FilePieces::new(KitLimits::DEFAULT)), &[]);
     let read = |rooted: &trove_world::tower::Rooted| {
         let folder = dir.join(&rooted.kit);
         load_rooted(&folder, &rooted.root, &KitLimits::DEFAULT).map_err(|error| error.to_string())
@@ -375,11 +375,12 @@ fn pads_with(
         turns: 0,
         pos,
     };
-    // A piece `side` blocks square on its floor, its plug numbered `plug` at its corner, and its
-    // gates.
+    // A piece `side` blocks square on its floor, its plug numbered `plug` at its corner, kit stone
+    // at the far corner, and its gates.
     let mut piece = |name: &str, side, plug, gates: &[[i32; 3]], objects, tags: &[(u8, _)]| {
         let path = PathBuf::from(format!("{name}.blueprint"));
-        let floor = (0..side).flat_map(|x| (0..side).map(move |z| ([x, 0, z], 21)));
+        let far = move |x, z| if [x, z] == [side - 1; 2] { 3 } else { 21 };
+        let floor = (0..side).flat_map(|x| (0..side).map(move |z| ([x, 0, z], far(x, z))));
         let cells = floor.chain(gates.iter().map(|&pos| (pos, 157)));
         let cells = cells.map(|(pos, kind)| PieceCell { pos, kind, data: 0 });
         let cells: Vec<_> = cells.collect();
@@ -445,6 +446,7 @@ fn pads_with(
         pieces: kit_pieces.collect(),
         bounds: None,
         skipped: Vec::new(),
+        folder: String::new(),
     });
     let layouts = (0..).filter_map(|seed| trove_world::dungeons::assemble(&kit, seed));
     let layout = layouts
@@ -1636,6 +1638,10 @@ fn a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand(
         gates
     });
     let annex = block(&t, world, 0, plus(ANNEX_GATE, ANNEX));
+    // The room's kit stone stays stone, where an adventure dungeon's stands hard (DA5).
+    let stone = block(&t, world, 0, [8, 0, 8]);
+    let instance = t.registry.instance(world).unwrap();
+    assert_eq!(instance.cell_at(stone, false).unwrap().kind, 3);
     let spots = [QUEST, wing(WING_QUEST)].map(|cell| at(&t, world, 0, cell));
     let boss_at = at(&t, world, 0, BOSS);
     // The room piece's barricades, the wing's and the annex's, as the world shows them.

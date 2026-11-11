@@ -162,10 +162,12 @@ fn tower(rooms: usize) -> Arc<Tower> {
         }],
         bounds: None,
         skipped: Vec::new(),
+        folder: String::new(),
     };
     let kits = Kits::new(
         data.kits[..3].iter().map(|name| room(name)).collect(),
         Arc::new(pieces),
+        &[],
     );
     let level = |(flux, level)| FloorLevel {
         flux,

@@ -128,6 +128,19 @@ impl Fixture {
         first: u64,
         world_content: Arc<trove_world::WorldContent>,
     ) -> Self {
+        let grounds = AdventureGrounds::blank();
+        Self::start_with_grounds(map, entry, starter, first, world_content, grounds)
+    }
+
+    /// [`Fixture::start_with_content`], its adventure worlds on `grounds`.
+    fn start_with_grounds(
+        map: Option<MapStream>,
+        entry: Arc<HubEntry>,
+        starter: Option<i64>,
+        first: u64,
+        world_content: Arc<trove_world::WorldContent>,
+        grounds: AdventureGrounds,
+    ) -> Self {
         let mut store = Store::open_in_memory().unwrap();
         let classes = ClassNumbering::observed(&world_content.classes);
         let radius = Some(trove_world::provisional::DEFAULT_INTEREST_RADIUS);
@@ -139,7 +152,7 @@ impl Fixture {
             classes,
             radius,
             map,
-            AdventureGrounds::blank(),
+            grounds,
             starter,
             EntityIds::new(first),
         )
@@ -1828,6 +1841,35 @@ fn past_half_an_outbox_what_follows_arrives_joined_with_the_latest_move() {
     lane.flush();
     let joined = vec![gone, first, step(2.0).0, left, second];
     assert_eq!(drain_frames(&mut reader), [joined]);
+}
+
+/// For `server.metrics`, a lane whose client stopped reading counts each lossy message it
+/// drops, and a close once, with no drop after it.
+#[test]
+fn a_lane_counts_each_lossy_message_it_drops_and_a_close_once() {
+    let (outbox, _reader) = outbox();
+    let mut lane = Lane::new(outbox);
+    // 16 KiB updates that no newer one replaces: a few dozen fill the outbox and its lane.
+    let large = |delivery| {
+        let fields = vec![trove_codec::RawField::bytes(1, vec![0; 16 * 1024])];
+        let type_id = wire::WorldEntityUpdate::TYPE_ID;
+        vec![(RawMessage { type_id, fields }, delivery)]
+    };
+    let mut waited = 0;
+    while lane.send(large(Delivery::Lossy)) == Pushed::Queued {
+        waited = lane.occupancy().waiting;
+    }
+    assert!(waited > 0);
+    assert_eq!(lane.take_counts().dropped, waited + 1, "the last one too");
+    assert_eq!(lane.occupancy().waiting, 0);
+    while lane.send(large(Delivery::Reliable)) == Pushed::Queued {}
+    assert_eq!(
+        lane.flush(),
+        Pushed::Queued,
+        "nothing waits after the close"
+    );
+    let counts = lane.take_counts();
+    assert_eq!((counts.dropped, counts.closed), (0, 1));
 }
 
 /// A lane joins messages in frames up to [`build::MAP_FRAME_BYTES`], in order, one larger than
@@ -6740,13 +6782,26 @@ fn a_community_chest_is_shared_and_shown_with_what_it_holds() {
 
 /// A one-room lair kit for every biome: a 9 × 9 floor, its boss in the middle (W13's tests).
 pub(crate) fn one_room_kits() -> trove_world::dungeons::Kits {
+    let (kit, source) = one_room("room", 4);
+    let biomes = trove_world::worlds::Biome::ALL.to_vec();
+    trove_world::dungeons::Kits::with_biomes(vec![(kit, biomes)], Arc::new(source))
+}
+
+/// A one-room lair kit `name`, its pieces' cells: a 9 × 9 floor, its boss's tag `boss` (4, or 3)
+/// in the middle, its completion spot beside it.
+fn one_room(
+    name: &str,
+    boss: u8,
+) -> (
+    trove_content::dungeon::Kit,
+    trove_world::dungeons::MemoryPieces,
+) {
     use std::path::PathBuf;
     use trove_content::blueprint::BoundingBox;
     use trove_content::dungeon::{
         Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape,
     };
     use trove_world::dungeons::MemoryPieces;
-    use trove_world::worlds::Biome;
     let path = PathBuf::from("room.blueprint");
     let cells = (0..9)
         .flat_map(|x| (0..9).map(move |z| (x, z)))
@@ -6775,7 +6830,7 @@ pub(crate) fn one_room_kits() -> trove_world::dungeons::Kits {
         path,
         plug: tag(0, [0, 0, 0]),
         sockets: Vec::new(),
-        tags: vec![tag(4, [4, 1, 4]), tag(8, [4, 1, 7])],
+        tags: vec![tag(boss, [4, 1, 4]), tag(8, [4, 1, 7])],
         bounds: BoundingBox {
             min: [0, 0, 0],
             max: [8, 1, 8],
@@ -6784,7 +6839,7 @@ pub(crate) fn one_room_kits() -> trove_world::dungeons::Kits {
         cells: 80,
     };
     let kit = Kit {
-        name: "room".into(),
+        name: name.into(),
         kind: KitKind::Lair,
         pieces: vec![KitPiece {
             shape: Arc::new(shape),
@@ -6793,8 +6848,81 @@ pub(crate) fn one_room_kits() -> trove_world::dungeons::Kits {
         }],
         bounds: None,
         skipped: Vec::new(),
+        folder: String::new(),
     };
-    trove_world::dungeons::Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
+    (kit, source)
+}
+
+/// Dungeon archive step DA5: an admin's recipe lair, a made-up archive's `shrine/fae/recipe` whose
+/// boss spot is its tag 3 alone, shows on the world map as a recipe lair (type 3) at that tag's
+/// cell, not at its plug, and its boss's death leaves the recipe chest.
+#[test]
+fn an_admins_recipe_lair_shows_on_the_map_at_its_boss_and_leaves_the_recipe_chest() {
+    use crate::world::content::{DUNGEON_MAP, DUNGEON_RECIPE};
+    use trove_entity::{ComponentView, Val};
+    use trove_world::dungeons::{Kits, Spot};
+    let (kit, source) = one_room("shrine/fae/recipe", 3);
+    let grounds = AdventureGrounds {
+        dungeons: Kits::archive(vec![kit], Arc::new(source), &[]),
+        ..AdventureGrounds::blank()
+    };
+    let content = tables::placeholder();
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let novice = trove_world::worlds::ZoneLevel::new(0).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, novice, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (placed, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "shrine/fae/recipe", None)
+        .unwrap();
+    let spots = dungeon.spots();
+    let (_, boss_at) = *spots.iter().find(|(spot, _)| *spot == Spot::Quest).unwrap();
+    assert_ne!(boss_at, dungeon.origin);
+    // The world map's records, each its type and where it stands.
+    let body = placed.dungeon_map.unwrap();
+    let view = ComponentView::parse(DUNGEON_MAP, &body).unwrap();
+    let Some(Val::Map(cells)) = view.field(0) else {
+        panic!("{:?}", view.field(0))
+    };
+    let records: Vec<(Option<Val>, Option<Val>)> = cells
+        .iter()
+        .filter_map(|(_, cell)| match cell {
+            Val::Obj(cell) => cell.get(0, 0).cloned(),
+            _ => None,
+        })
+        .flat_map(|records| match records {
+            Val::List(records) => records,
+            _ => Vec::new(),
+        })
+        .filter_map(|record| match record {
+            Val::Obj(record) => Some((record.get(0, 0).cloned(), record.get(0, 1).cloned())),
+            _ => None,
+        })
+        .collect();
+    let at = |cell: [i32; 3]| Some(Val::Ints(cell.map(i64::from).to_vec()));
+    assert!(records.contains(&(Some(Val::Int(DUNGEON_RECIPE)), at(boss_at))));
+    assert!(records.iter().all(|(_, spot)| *spot != at(dungeon.origin)));
+    // Alice beside its boss strikes until it falls: the recipe lair's chest comes.
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let here = trove_world::dungeon_runs::stand(boss_at);
+    f.moved(1, [here[0] + 1.5, here[1], here[2]]);
+    let mut now = Instant::now();
+    f.host.think(&mut f.store, now);
+    let asset = |m: &RawMessage| wire::WorldSpawnEntity::from_raw(m).ok()?.asset_path;
+    let chest = (0..5_000).any(|_| {
+        now += Duration::from_millis(10);
+        f.host
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
+        f.host.think(&mut f.store, now);
+        let told = drain(&mut to_alice);
+        told.iter()
+            .any(|m| asset(m).as_deref() == Some("gameplay/chest_quest_recipe"))
+    });
+    assert!(chest, "the recipe chest");
 }
 
 #[test]

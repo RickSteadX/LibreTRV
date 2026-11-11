@@ -63,8 +63,14 @@ spawner:
   sleep_after_ms: 15000       # for this long; ours
   awake_cap: 40               # the most awake in one world; ours
 
-# The dungeons' runs (trove_world::dungeon_runs).
+# Where a hex's lairs may stand (trove_world::adventure::dungeons), the dungeons' runs
+# (trove_world::dungeon_runs), and the cells of them a ground keeps.
 dungeons:
+  site_tries: 8               # the points a lair site tries before it holds none; ours
+  site_gap: 6                 # the blocks between a lair's footprint and another dungeon's of its hex; ours
+  large_gap: 92               # the blocks from a lair's boss spot to its hex's large dungeon's plug; OBSERVED: the least from a large dungeon's map record to another's
+  site_spread: 16             # the most the natural ground may rise and fall under a lair; ours
+  recipe_most: 2              # the most recipe lairs in a hex; OBSERVED: no official hex held more
   wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours
   sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
   check_ms: 500               # the dungeons are looked at this often; ours
@@ -74,6 +80,7 @@ dungeons:
   break_removal_ms: 80        # a broken chest goes this long after its last hit; OBSERVED: 74 ms in S1
   portal_reach: 6.0           # a player this near a portal uses it; ours: about a loot cube's 7 (the Loot key)
   teleporters: 4              # the most teleporter pairs; ours
+  cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
 
 # Hits and health (trove_world::combat).
 combat:

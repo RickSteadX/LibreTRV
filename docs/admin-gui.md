@@ -26,7 +26,7 @@ One tab per area; each card is one admin method, and every call's JSON result go
 
 | Tab | Methods |
 |---|---|
-| Server | `status`, `audit.tail` |
+| Server | `status`, `audit.tail`, `server.metrics` |
 | Accounts | `account.list`, `import.status`, `account.privilege`, `account.reset_profile`, `account.allow`, `account.deny`, `account.pending`, `account.allow_pending`, `import.arm`, `import.cancel`, `import.apply`, `import.skip` |
 | Players | who is online and where (`status` with `player.where`), `xp.grant`, `level.set`, `mastery.grant`, `mastery.set`, `wallet.grant`, `store.grant` |
 | Items | `item.search` with a pick list, `inventory.grant`, `gear.grant` (a piece named or random, every value optional, force), `gem.grant` (by element and size, or named), `inventory.list`, `inventory.remove` |

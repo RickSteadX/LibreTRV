@@ -157,11 +157,21 @@ pub struct WorldConfig {
     /// blueprints.
     #[serde(default)]
     pub dungeons: Option<PathBuf>,
+    /// The dungeon archive's `v2.06/blueprints/poi` folder, laid out as the game's: troved reads
+    /// the kits of its `lair` and `shrine` folders (`trove_content::dungeon::load_archive`), each
+    /// named by its path (`lair/candy/cookie`), as untrusted data, within limits, into their
+    /// biomes' draws, and an admin may place them by name. Absent (the default), none.
+    #[serde(default)]
+    pub dungeon_archive: Option<PathBuf>,
     /// A folder of lairs `trovecap lairs` cut from captures, `{biome}_{number}_{letter}.blueprint`
     /// each: one-piece lair kits in the biomes their names give, beside the kits of `dungeons` or
     /// troved's own lairs. Read as untrusted data, within limits. Absent (the default), none.
     #[serde(default)]
     pub lairs: Option<PathBuf>,
+    /// The live events (`snowfest`, ...; data/kits.yaml `events`): an event's dungeons are drawn
+    /// only while it is listed. Empty (the default), none is.
+    #[serde(default)]
+    pub live_events: Vec<String>,
     /// A product-book file written by `trovecap product-books`
     /// ([`crate::world::content::ProductBooks`]): read and checked, but no longer used for
     /// answers. The store sells the class page troved builds from its class table, with or without
@@ -884,6 +894,16 @@ impl Config {
             );
         }
         if world
+            .dungeon_archive
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            issues.push(
+                "world.dungeon_archive",
+                "must name the dungeon archive's v2.06/blueprints/poi folder, or be left out",
+            );
+        }
+        if world
             .lairs
             .as_ref()
             .is_some_and(|path| path.as_os_str().is_empty())
@@ -892,6 +912,17 @@ impl Config {
                 "world.lairs",
                 "must name a folder written by trovecap lairs, or be left out",
             );
+        }
+        let events = &trove_world::data::KitData::builtin().events;
+        for event in &world.live_events {
+            if !events.contains_key(event) {
+                let known: Vec<&str> = events.keys().map(String::as_str).collect();
+                let known = known.join(", ");
+                issues.push(
+                    "world.live_events",
+                    format!("{event:?} is not an event troved knows ({known})"),
+                );
+            }
         }
         if world
             .product_books
@@ -1500,6 +1531,12 @@ admin:
         );
         let text = MINIMAL.replace("world:\n", "world:\n  dungeons: ''\n");
         assert_eq!(issue_keys(&text), ["world.dungeons"]);
+        let text = MINIMAL.replace("world:\n", "world:\n  dungeon_archive: ''\n");
+        assert_eq!(issue_keys(&text), ["world.dungeon_archive"]);
+        let text = MINIMAL.replace("world:\n", "world:\n  live_events: [snowfest]\n");
+        assert_eq!(parse(&text).unwrap().world.live_events, ["snowfest"]);
+        let text = MINIMAL.replace("world:\n", "world:\n  live_events: [christmas]\n");
+        assert_eq!(issue_keys(&text), ["world.live_events"]);
     }
 
     #[test]

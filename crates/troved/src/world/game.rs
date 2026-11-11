@@ -59,6 +59,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -875,7 +876,11 @@ async fn movement(
                 trace!("the world host is gone; movement dropped");
             }
         }
-        None => entry.throttled_moves += 1,
+        None => {
+            entry.throttled_moves += 1;
+            let counted = &player.shared.counted;
+            counted.ticks_dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
     conn.send(&protocol::confirm_event(player.entity.0, update.time))
         .await

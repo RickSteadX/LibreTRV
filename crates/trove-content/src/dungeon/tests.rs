@@ -189,7 +189,7 @@ fn a_kit_folder_reads_its_pieces_and_skips_the_broken_ones() {
         &kit.pieces[2].shape
     ));
     assert_eq!(kit.pieces[0].quantity, 1);
-    assert_eq!(kit.pieces[1].quantity, u32::MAX);
+    assert_eq!(kit.pieces[1].quantity, DEFAULT_QUANTITY);
     assert_eq!(kit.skipped.len(), 2, "{:?}", kit.skipped);
     let cells = load_piece_cells(&kit.pieces[1].shape, &KitLimits::DEFAULT).unwrap();
     assert_eq!(cells.cells.len(), 2);

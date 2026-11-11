@@ -11,7 +11,7 @@ use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCell
 use trove_content::tables::DamageInfo;
 use trove_store::{Store, WorldId, WorldKind};
 use trove_world::dungeon_runs::{Prop, stand, start_of};
-use trove_world::dungeons::{Kits, MemoryPieces, Spot};
+use trove_world::dungeons::{KitClass, Kits, MemoryPieces, Spot};
 use trove_world::worlds::{Biome, TierWorld, ZoneLevel};
 use trove_world::{
     AdventureGround, ColumnSet, ColumnTerrain, EntityId, PlayerSeed, Position, Rotation, SessionId,
@@ -101,6 +101,7 @@ fn kits() -> Kits {
         }],
         bounds: None,
         skipped: Vec::new(),
+        folder: String::new(),
     };
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
@@ -142,6 +143,9 @@ fn ground_of(world: TierWorld, kits: Kits) -> AdventureGround {
         .with_dungeons(kits)
 }
 
+/// A lair's chest, whatever its biome.
+const LAIR_CHEST: Prop = Prop::Chest(Biome::Sea, KitClass::Lair);
+
 /// A harness whose adventure worlds stand on their ground with the made-up kits.
 fn harness() -> Harness {
     harness_with(Store::open_in_memory().unwrap(), content_with_chest())
@@ -149,7 +153,7 @@ fn harness() -> Harness {
 
 /// The content with the chest's prefab as the install holds it: its MaxHealth, stat 2, 3 (FACT).
 fn content_with_chest() -> Arc<trove_world::WorldContent> {
-    let path = trove_world::data::Data::builtin().prop_prefab(Prop::Chest(Biome::Sea));
+    let path = trove_world::data::Data::builtin().prop_prefab(LAIR_CHEST);
     let chest = trove_content::tables::Prefab {
         path: trove_content::tables::prefab_key(path),
         stats: Some(vec![0.0, 0.0, 3.0]),
@@ -188,7 +192,7 @@ const AREA_SHOOTER: &str = "abilities/test/area_shooter";
 /// drop.
 fn content_for_shots(size: f32, health: f32) -> Arc<trove_world::WorldContent> {
     use trove_content::tables::*;
-    let path = trove_world::data::Data::builtin().prop_prefab(Prop::Chest(Biome::Sea));
+    let path = trove_world::data::Data::builtin().prop_prefab(LAIR_CHEST);
     let chest = Prefab {
         path: prefab_key(path),
         stats: Some(vec![0.0, 0.0, health]),
@@ -417,7 +421,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
             .unwrap()
             .dungeon_cleared(dungeon.origin)
     );
-    assert!(matches!(props[0].0, Prop::Chest(_)));
+    assert!(matches!(props[0].0, Prop::Chest(_, KitClass::Lair)));
     let (_, completion) = spots.iter().find(|(s, _)| *s == Spot::Completion).unwrap();
     assert_eq!(props[1], (Prop::Completion, stand(*completion)));
     // A player who comes now is shown them, and the dungeon's teleporter pair.
@@ -447,7 +451,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     assert!(cleared.iter().any(|event| matches!(
         event,
         // The stand-in prefab's MaxHealth.
-        WorldEvent::PropSpawned { prop: Prop::Chest(_), health, .. } if *health == 3
+        WorldEvent::PropSpawned { prop: Prop::Chest(..), health, .. } if *health == 3
     )));
     let start_cell = start_of(&dungeon);
     assert_eq!(
@@ -528,6 +532,46 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
         .collect();
     assert_eq!(kinds.len(), 2, "{again:?}");
     assert!(kinds.iter().all(|kind| !kind.starts_with("boss_")));
+}
+
+/// A dungeon Alice comes near while `!spawn` keeps the world at its `max_mobs` stays asleep, its
+/// boss unborn, and wakes with its boss at the first look after `!despawn` made room: woken
+/// without it, the dungeon could never be cleared.
+#[test]
+fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() {
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    let fae = mob("fae", 50.0);
+    for count in [5, 1] {
+        while t
+            .registry
+            .spawn_mobs(SessionId(1), fae.clone(), count, start)
+            .is_ok()
+        {}
+    }
+    let boss_born = |events: &[_]| {
+        to(events, 1).iter().any(
+            |event| matches!(event, WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_")),
+        )
+    };
+    assert!(!boss_born(&t.registry.tick(start)));
+    t.registry.despawn_mobs(SessionId(1), start).unwrap();
+    let later = start + tuning().dungeons.check;
+    assert!(boss_born(&t.registry.tick(later)));
 }
 
 /// Shadow Titans step WP6a: a dungeon's mobs are born as the roster has them, whatever their kind
@@ -774,6 +818,7 @@ fn kits_named(name: &str) -> Kits {
         pieces: pieces.into(),
         bounds: None,
         skipped: Vec::new(),
+        folder: String::new(),
     };
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
@@ -873,9 +918,18 @@ fn a_blue_line_turret_looks_again_after_ten_seconds_then_shoots_on_its_slot() {
     t.registry
         .join(&mut t.store, world, SessionId(1), alice)
         .unwrap();
-    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
-        .mapped_dungeons()
-        .remove(0);
+    // A dungeon whose blue turret looks out over open ground for 31 blocks.
+    let ground = ground(TierWorld::of_row(&row).unwrap());
+    let open = |dungeon: &trove_world::dungeons::PlacedDungeon| {
+        let [x, y, z] = dungeon.origin;
+        let [px, py, pz] = dungeon.layout.placed[0].at(TRAPS[0].0);
+        let (x, y, z) = (x + px, y + py, z + pz);
+        let [fx, _, fz] =
+            trove_world::dungeons::turn([0, 0, 1], (ground.cell(x, y, z).data >> 27 & 3) as u8);
+        (1..=31).all(|k| !ground.solid(x + fx * k, y, z + fz * k))
+    };
+    let mapped = ground.mapped_dungeons();
+    let (_, dungeon) = mapped.into_iter().find(|(_, d)| open(d)).unwrap();
     let [x, y, z] = dungeon.origin;
     let instance = t.registry.instance(world).unwrap();
     // A turret's cell and the way its front looks.
@@ -1357,7 +1411,7 @@ fn chest_world(
             .find_map(|event| match event {
                 WorldEvent::PropSpawned {
                     entity,
-                    prop: Prop::Chest(_),
+                    prop: Prop::Chest(..),
                     position,
                     ..
                 } => Some((entity, position)),
@@ -1623,7 +1677,7 @@ fn a_chest_whose_loot_tag_rolls_a_find_gives_its_item_to_the_finder_and_tells_he
         Cube(String, u32, EntityId),
         Found(Found),
     }
-    let path = trove_world::data::Data::builtin().prop_prefab(Prop::Chest(Biome::Sea));
+    let path = trove_world::data::Data::builtin().prop_prefab(LAIR_CHEST);
     let chest = Prefab {
         path: prefab_key(path),
         stats: Some(vec![0.0, 0.0, 3.0]),
@@ -2040,30 +2094,31 @@ fn a_world_reset_brings_the_killed_residents_back() {
 
 #[test]
 fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_the_cave() {
+    use trove_world::adventure::dungeons::CLEAR_MARGIN;
     let spawn_check = tuning().spawner.check;
     let mut t = harness();
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let ground = ground(TierWorld::of_row(&row).unwrap());
-    // A cave open to the sky near the spawn, and a floor well under its ground.
-    let cave = (-400..400)
+    // The cave open to the sky nearest the spawn, and a floor well under its ground.
+    let mut grid: Vec<(i32, i32)> = (-400..400)
         .step_by(3)
         .flat_map(|x| (-400..400).step_by(3).map(move |z| (x, z)))
-        .find_map(|(x, z)| {
-            if !ground.open(x, z) {
-                return None;
-            }
-            let top = ground.height(x, z);
-            (0..top - 6)
-                .rev()
-                .find(|&y| {
-                    ground.solid(x, y - 1, z)
-                        && !ground.solid(x, y, z)
-                        && !ground.solid(x, y + 1, z)
-                })
-                .map(|y| (x, y, z))
-        });
+        .collect();
+    grid.sort_by_key(|&(x, z)| x * x + z * z);
+    let cave = grid.into_iter().find_map(|(x, z)| {
+        if !ground.open(x, z) {
+            return None;
+        }
+        let top = ground.height(x, z);
+        (0..top - 6)
+            .rev()
+            .find(|&y| {
+                ground.solid(x, y - 1, z) && !ground.solid(x, y, z) && !ground.solid(x, y + 1, z)
+            })
+            .map(|y| (x, y, z))
+    });
     let Some((x, y, z)) = cave else {
         eprintln!("no open cave in the test world: skipped");
         return;
@@ -2092,9 +2147,15 @@ fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_
                 }),
         );
     }
-    // The residents near it, each on the ground's top, none down in the cave by it.
-    assert!(!born.is_empty(), "{born:?}");
-    for view in &born {
+    // The residents near it, each on the ground's top, none down in the cave by it; a dungeon's
+    // own mobs are none of them.
+    let residents = born.iter().filter(|view| {
+        let [bx, _, bz] = view.home;
+        ground.dungeons_covering(bx, bz, CLEAR_MARGIN).is_empty()
+    });
+    let residents: Vec<&MobView> = residents.collect();
+    assert!(!residents.is_empty(), "{born:?}");
+    for view in residents {
         let [bx, _, bz] = view.home;
         assert!(
             view.home[1] > ground.height(bx, bz),

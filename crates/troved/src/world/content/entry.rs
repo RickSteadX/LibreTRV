@@ -2035,11 +2035,12 @@ mod tests {
         assert!(adventure.services().any(|service| service.entity == served));
         // With its dungeons on the map: troved's worldmapdungeon in the same service, the atlas
         // and the header as before.
-        let map = crate::world::content::dungeon_map_body(&[(
-            trove_world::zones::Hex::new(2, -1),
-            trove_content::dungeon::KitKind::Lair,
-            [400, 80, -200],
-        )]);
+        let map = crate::world::content::dungeon_map_body(&[crate::world::content::MapRecord {
+            hex: trove_world::zones::Hex::new(2, -1),
+            class: trove_world::dungeons::KitClass::Lair,
+            at: [400, 80, -200],
+            origin: [400, 80, -200],
+        }]);
         let adventure =
             hub.adventure_with_dungeons(hub.descriptor().unwrap().clone(), &[], Some(&map));
         let service = adventure

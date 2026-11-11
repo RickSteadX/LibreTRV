@@ -98,7 +98,7 @@ fn adventure_ground_is_deterministic() {
     // Bare ground: the digest of no decoration, FNV-1a's start.
     assert_eq!(
         a.profile(),
-        "adventure/13 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
+        "adventure/14 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
     );
     assert_ne!(a.profile(), ground(4, 77).profile());
 }
@@ -1161,7 +1161,8 @@ fn souls_mix_into_the_ore_above_novice() {
 }
 
 /// A made-up lair kit of every biome's name it stands in: one room, 9 × 4 × 9 with hollow walls on
-/// a floor, its plug at the floor's corner, the boss's tag inside, a carve under the floor.
+/// a floor, its plug at the floor's corner, a pillar of stone under dirt in each inner corner, the
+/// boss's tag inside, a carve under the floor.
 fn made_up_kits() -> crate::dungeons::Kits {
     use std::path::PathBuf;
     use trove_content::blueprint::BoundingBox;
@@ -1188,6 +1189,15 @@ fn made_up_kits() -> crate::dungeons::Kits {
                             pos: [x, y, z],
                             kind: 21,
                             data: 0x70_8090,
+                        });
+                    }
+                }
+                if [x, z].iter().all(|&at| at == 1 || at == 7) {
+                    for (y, kind) in [(1, 3), (2, 1)] {
+                        cells.push(PieceCell {
+                            pos: [x, y, z],
+                            kind,
+                            data: 0,
                         });
                     }
                 }
@@ -1234,9 +1244,10 @@ fn made_up_kits() -> crate::dungeons::Kits {
             }],
             bounds: None,
             skipped: Vec::new(),
+            folder: String::new(),
         });
     }
-    crate::dungeons::Kits::new(kits, Arc::new(source))
+    crate::dungeons::Kits::new(kits, Arc::new(source), &[])
 }
 
 #[test]
@@ -1245,9 +1256,10 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
     let mapped = g.mapped_dungeons();
     assert!(mapped.len() >= 10, "{}", mapped.len());
     for (hex, dungeon) in mapped.iter().take(6) {
-        assert_eq!(
-            g.dungeon_of(*hex).as_deref().map(|d| d.origin),
-            Some(dungeon.origin)
+        assert!(
+            g.dungeons_of(*hex)
+                .iter()
+                .any(|d| d.origin == dungeon.origin)
         );
         let zone = g.zone_of(*hex).unwrap();
         assert_eq!(
@@ -1319,6 +1331,224 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
     assert_eq!(bare.height(x0 - 40, z0 - 40), g.height(x0 - 40, z0 - 40));
 }
 
+#[test]
+fn a_ground_reads_each_dungeons_pieces_once_and_keeps_the_one_read_past_its_budget() {
+    use crate::dungeons::{Kits, PieceSource, PlacedDungeon};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use trove_content::dungeon::{Kit, PieceCells, PieceShape};
+    /// A piece source counting its reads.
+    struct Counting(Arc<dyn PieceSource>, AtomicUsize);
+    impl PieceSource for Counting {
+        fn cells(&self, shape: &PieceShape) -> Result<Arc<PieceCells>, crate::WorldError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.cells(shape)
+        }
+    }
+    let kits = made_up_kits();
+    let counting = Arc::new(Counting(Arc::clone(kits.source()), AtomicUsize::new(0)));
+    let kits = kits.list().iter().map(|kit| Kit::clone(kit)).collect();
+    let kits = Kits::new(kits, Arc::clone(&counting) as Arc<dyn PieceSource>, &[]);
+    let reads = || counting.1.load(Ordering::Relaxed);
+    // A room in every hex it fits in, out to 5 rings; each dungeon's boss stands in its air.
+    let hexes = (2..=5).flat_map(|ring| Hex::ORIGIN.ring(ring));
+    let g = ground(3, 77)
+        .with_dungeons(kits)
+        .with_placed(hexes.map(|hex| (hex, "castle".to_owned())));
+    let ask = |g: &AdventureGround, dungeon: &PlacedDungeon| {
+        let [x, y, z] = dungeon.spots()[0].1;
+        assert_eq!(g.cell(x, y, z).kind, 0);
+    };
+    let mut mapped = g.mapped_dungeons();
+    assert!(mapped.len() >= 30, "{}", mapped.len());
+    mapped.truncate(30);
+    for _ in 0..2 {
+        for (_, dungeon) in &mapped {
+            ask(&g, dungeon);
+        }
+    }
+    assert_eq!(reads(), 30, "each dungeon's pieces are read once");
+    // A ground keeping fewer cells than a room holds keeps the room being read, and drops it for
+    // the next.
+    let tight = g.with_cells_budget(1);
+    let (a, b) = (&mapped[0].1, &mapped[1].1);
+    ask(&tight, a);
+    ask(&tight, a);
+    assert_eq!(reads(), 31);
+    ask(&tight, b);
+    ask(&tight, a);
+    assert_eq!(reads(), 33);
+}
+
+#[test]
+fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
+    use crate::data::{Data, DungeonRow};
+    use crate::dungeons::{KitClass, Kits, PlacedDungeon};
+    use dungeons::{CLEAR_MARGIN, MAP_RINGS};
+    use std::collections::BTreeSet;
+    use trove_content::dungeon::{Kit, KitKind};
+    type Found = Vec<(Hex, Arc<[Arc<PlacedDungeon>]>)>;
+    const VAULT: &str = "shrine/highlands/recipevault";
+    // Made-up Highlands kits of the made-up room: a large hall, three lairs and an archive's recipe
+    // lair, its piece weighed apart so that it is no copy of theirs.
+    let rooms = made_up_kits();
+    let kits = ["hall", "den", "nook", "cell"].map(|name| {
+        let mut kit = Kit::clone(&rooms.list()[0]);
+        kit.name = name.into();
+        kit.kind = if name == "hall" {
+            KitKind::Dungeon
+        } else {
+            KitKind::Lair
+        };
+        (kit, vec![Biome::Highlands])
+    });
+    let mut vault = Kit::clone(&rooms.list()[0]);
+    (vault.name, vault.pieces[0].weight) = (VAULT.into(), 2.0);
+    let vault = Kits::archive(vec![vault], Arc::clone(rooms.source()), &[]);
+    let kits = Kits::with_biomes(kits.into(), Arc::clone(rooms.source())).join(vault);
+    assert_eq!(kits.in_draw(Biome::Highlands, KitClass::Recipe).count(), 1);
+    let tuning = Data::builtin().tuning().dungeons;
+    // Every Highlands hex holds two lair sites and, from Adept on, its large dungeon and recipe
+    // lairs while a recipe design is left.
+    let world = |tier: u8, large_gap: i32, site_spread: i32| {
+        let g = ground(tier, 77).with_dungeons(kits.clone());
+        let g = g.with_placing(|rows, tuning| {
+            let from_tier = ZoneLevel::new(1).unwrap();
+            let lairs = vec![0.0, 0.0, 1.0];
+            let row = DungeonRow {
+                lairs,
+                recipe: Some(1.0),
+                large: 1.0,
+                from_tier,
+            };
+            rows.insert(Biome::Highlands, row);
+            (tuning.large_gap, tuning.site_spread) = (large_gap, site_spread);
+        });
+        let rings = (2..=MAP_RINGS).flat_map(|ring| Hex::ORIGIN.ring(ring));
+        let highlands = |hex: &Hex| {
+            let zone = g.zone_of(*hex).unwrap();
+            g.recipe().zones[zone].biome == Biome::Highlands
+        };
+        let found: Found = rings
+            .filter(highlands)
+            .map(|hex| (hex, g.dungeons_of(hex)))
+            .collect();
+        (g, found)
+    };
+    let is_hall = |dungeon: &Arc<PlacedDungeon>| dungeon.kit.name == "hall";
+    let is_vault = |dungeon: &Arc<PlacedDungeon>| dungeon.kit.name == VAULT;
+    // How far the natural ground under a dungeon rises and falls, on a 3 × 3 grid over its box.
+    let spread = |g: &AdventureGround, dungeon: &PlacedDungeon| {
+        let ([x0, z0], [x1, z1]) = dungeon.extent();
+        let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
+        let heights = grid(x0, x1)
+            .into_iter()
+            .flat_map(|x| grid(z0, z1).map(|z| g.unpadded_height(x, z)));
+        let heights: Vec<i32> = heights.collect();
+        heights.iter().max().unwrap() - heights.iter().min().unwrap()
+    };
+    let (adept, found) = world(1, 0, tuning.site_spread);
+    let mut full = None;
+    for (hex, dungeons) in &found {
+        // The large dungeon first, then lairs, each of a design of its own.
+        let names: BTreeSet<&str> = dungeons.iter().map(|d| d.kit.name.as_str()).collect();
+        assert_eq!(names.len(), dungeons.len());
+        assert!(dungeons.iter().skip(1).all(|d| !is_hall(d)));
+        assert!(dungeons.len() <= 3, "{hex:?}");
+        // The large dungeon's map record stands at its root's plug, not at its boss.
+        let mut halls = dungeons.iter().filter(|d| is_hall(d));
+        let boss = crate::dungeon_runs::boss_of;
+        assert!(halls.all(|d| d.record_spot() == d.origin && boss(d) != Some(d.origin)));
+        for (n, dungeon) in dungeons.iter().enumerate() {
+            // Inside the hex's cell, its margin included, and apart from the hex's others.
+            let ([x0, z0], [x1, z1]) = dungeon.extent();
+            let m = CLEAR_MARGIN;
+            for (x, z) in [
+                (x0 - m, z0 - m),
+                (x0 - m, z1 + m),
+                (x1 + m, z0 - m),
+                (x1 + m, z1 + m),
+            ] {
+                let at = adept.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5);
+                assert_eq!(at, *hex, "{} at ({x}, {z})", dungeon.kit.name);
+            }
+            for other in &dungeons[n + 1..] {
+                let ([a0, c0], [a1, c1]) = other.extent();
+                let gap = tuning.site_gap;
+                let apart = x1 + gap < a0 || a1 + gap < x0 || z1 + gap < c0 || c1 + gap < z0;
+                assert!(apart, "{} and {}", dungeon.kit.name, other.kit.name);
+            }
+            if !is_hall(dungeon) {
+                assert!(spread(&adept, dungeon) <= tuning.site_spread);
+            }
+        }
+        if dungeons.len() == 3 {
+            full = Some(*hex);
+        }
+    }
+    // The recipe lair at the first site, a lair at the second once no recipe design is left.
+    let full = full.expect("a hex holds its large dungeon and both lairs");
+    assert!(adept.dungeons_of(full).iter().any(is_vault));
+    // Each stands on its own flat floor.
+    for dungeon in adept.dungeons_of(full).iter() {
+        for &(low, high) in dungeon.footprints() {
+            for x in low[0]..=high[0] {
+                for z in low[1]..=high[1] {
+                    assert_eq!(adept.height(x, z), dungeon.floor(), "({x}, {z})");
+                }
+            }
+        }
+    }
+    // Where the tuning allows any rise and fall, some lair stands over ground steeper than that.
+    let (loose, anywhere) = world(1, 0, i32::MAX);
+    let mut lairs = anywhere.iter().flat_map(|(_, dungeons)| dungeons.iter());
+    assert!(lairs.any(|d| !is_hall(d) && spread(&loose, d) > tuning.site_spread));
+    // The map lists every dungeon.
+    let rings = (0..=MAP_RINGS).flat_map(|ring| Hex::ORIGIN.ring(ring));
+    let placed: usize = rings.map(|hex| adept.dungeons_of(hex).len()).sum();
+    let mapped = adept.mapped_dungeons();
+    assert_eq!(mapped.len(), placed);
+    let listed = |hex: &Hex, dungeon: &PlacedDungeon| {
+        let at =
+            |(h, mapped): &(Hex, Arc<PlacedDungeon>)| h == hex && mapped.origin == dungeon.origin;
+        mapped.iter().any(at)
+    };
+    assert!(
+        found
+            .iter()
+            .all(|(hex, dungeons)| dungeons.iter().all(|d| listed(hex, d)))
+    );
+    // A Novice world's hexes hold their lairs, no large dungeon and no recipe lair.
+    let (_, novice) = world(0, 0, tuning.site_spread);
+    let either = |dungeon: &Arc<PlacedDungeon>| is_hall(dungeon) || is_vault(dungeon);
+    assert!(
+        novice
+            .iter()
+            .all(|(_, dungeons)| !dungeons.iter().any(either))
+    );
+    assert!(novice.iter().any(|(_, dungeons)| dungeons.len() == 2));
+    // With the tuning's gap from the large dungeon, fewer lairs stand beside one, each as far.
+    let (_, far) = world(1, tuning.large_gap, tuning.site_spread);
+    let beside = |found: &Found| {
+        let with_hall = found
+            .iter()
+            .filter(|(_, dungeons)| dungeons.first().is_some_and(is_hall));
+        with_hall
+            .map(|(_, dungeons)| dungeons.len() - 1)
+            .sum::<usize>()
+    };
+    for (_, dungeons) in &far {
+        let Some(hall) = dungeons.first().filter(|d| is_hall(d)) else {
+            continue;
+        };
+        for lair in &dungeons[1..] {
+            let ([bx, _, bz], [px, _, pz]) = (lair.spots()[0].1, hall.origin);
+            let (dx, dz) = (bx - px, bz - pz);
+            assert!(dx * dx + dz * dz >= tuning.large_gap.pow(2));
+        }
+    }
+    assert!(beside(&far) < beside(&found));
+}
+
 /// A made-up lair as `trovecap lairs` packs one: its plug over a room sunk under the ground, the
 /// room's air carved and the boss's tag on its floor in place of a carve, a wall `reach` blocks out
 /// along x.
@@ -1361,7 +1591,7 @@ fn captured_lairs_stand_in_their_biomes_by_design_with_their_bosses_in_their_sun
     std::fs::write(folder.path().join("lairs.jsonl"), "{}\n").unwrap();
     let (lairs, failed) = load_lairs(folder.path(), &KitLimits::DEFAULT).unwrap();
     assert!(failed.is_empty(), "{failed:?}");
-    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(KitLimits::DEFAULT)));
+    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(KitLimits::DEFAULT)), &[]);
     assert_eq!(lairs.list().len(), 7);
     let pirate: Vec<&str> = lairs
         .in_biome(Biome::Peaceful)
@@ -1379,7 +1609,7 @@ fn captured_lairs_stand_in_their_biomes_by_design_with_their_bosses_in_their_sun
     let mut designs: BTreeMap<String, usize> = BTreeMap::new();
     let mut sunk = 0;
     for hex in hexes {
-        let Some(dungeon) = g.dungeon_of(hex) else {
+        let Some(dungeon) = g.dungeons_of(hex).first().cloned() else {
             continue;
         };
         let name = &dungeon.kit.name;
@@ -1439,13 +1669,13 @@ fn a_lair_s_traps_and_decorations_stand_with_their_records_beside_the_plants() {
     let path = folder.path().join("highlands_1_A.blueprint");
     std::fs::write(path, encode(&lair).unwrap()).unwrap();
     let (lairs, _) = load_lairs(folder.path(), &KitLimits::DEFAULT).unwrap();
-    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(KitLimits::DEFAULT)));
+    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(KitLimits::DEFAULT)), &[]);
     let hexes: Vec<Hex> = (2..=4).flat_map(|ring| Hex::ORIGIN.ring(ring)).collect();
     let g = ground(1, 1)
         .with_dungeons(lairs)
         .with_placed(hexes.iter().map(|&hex| (hex, "highlands_1_a".to_owned())));
     let (mut turns, mut plants) = (std::collections::BTreeSet::new(), 0);
-    for dungeon in hexes.iter().filter_map(|&hex| g.dungeon_of(hex)) {
+    for dungeon in hexes.iter().flat_map(|&hex| g.dungeons_of(hex).to_vec()) {
         let placed = dungeon.layout.placed[0];
         let at = |p| {
             let [x, y, z] = placed.at(p);
@@ -1559,6 +1789,12 @@ fn a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_doe
     let wall = sent([x0, dungeon.floor() + 2, z0]);
     assert_eq!((wall.kind, wall.data & 0x00FF_FFFF), (23, 0x70_8090));
     assert!(marked(wall));
+    // A pillar's kit stone and dirt: hard stone and hard dirt (DA5), with the bit.
+    let pillar = [1, 2].map(|up| sent([x0 + 1, dungeon.floor() + 1 + up, z0 + 1]));
+    assert_eq!(
+        pillar.map(|cell| (cell.kind, marked(cell))),
+        [(51, true), (50, true)]
+    );
     // Its grass floor, under the boss's spot, stays grass, with the bit too.
     let (_, [bx, by, bz]) = dungeon.spots()[0];
     let floor = sent([bx, by - 1, bz]);

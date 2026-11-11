@@ -18,6 +18,7 @@ use trove_content::tables::{
 
 use crate::block::BlockCatalog;
 use crate::class::ClassCatalog;
+use crate::dungeons::KitClass;
 use crate::error::WorldError;
 use crate::forge::AuraBook;
 use crate::loot_tags::LootTags;
@@ -196,12 +197,12 @@ impl WorldContent {
         self
     }
 
-    /// The hits a dungeon's chest takes: its prefab's MaxHealth in whole hits (FACT, the
-    /// chest's stat 2 is 3; OBSERVED, S1's chest broke at the third hit); 0 when the table lacks
-    /// it, and then the chest has no vitals and no hit breaks it.
+    /// The hits a chest of a dungeon of `class` takes: its prefab's MaxHealth in whole hits
+    /// (FACT, the lair chest's stat 2 is 3; OBSERVED, S1's chest broke at the third hit); 0 when
+    /// the table lacks it, and then the chest has no vitals and no hit breaks it.
     #[must_use]
-    pub fn chest_health(&self) -> u8 {
-        whole_hits(self.prefabs.get(self.data.prop_prefab(CHEST)))
+    pub fn chest_health(&self, class: KitClass) -> u8 {
+        whole_hits(self.prefabs.get(self.data.prop_prefab(chest(class))))
     }
 
     /// How many slots a community chest holds: as many as its prefab's FlatInventory (0x16 f0;
@@ -516,7 +517,10 @@ impl WorldContent {
             plants,
         };
         content.vault_keys = crate::locks::keys(&content);
-        let (chest_health, chest_slots) = (content.chest_health(), content.chest_slots());
+        // The least of every chest's.
+        let chest_health = CHESTS.map(|class| content.chest_health(class));
+        let chest_health = chest_health.into_iter().min().unwrap_or(0);
+        let chest_slots = content.chest_slots();
         if chest_health == 0 || chest_slots == 0 {
             tracing::warn!(
                 chest_health,
@@ -592,24 +596,27 @@ pub(crate) fn whole_hits(prefab: Option<&tables::Prefab>) -> u8 {
     most.clamp(0.0, f32::from(u8::MAX)) as u8
 }
 
-/// A dungeon's chest: one prefab for every biome (biomes.yaml).
-const CHEST: crate::dungeon_runs::Prop =
-    crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea);
+/// The classes of biomes.yaml's `props.chests` rows, each one prefab for every biome.
+const CHESTS: [KitClass; 3] = [KitClass::Lair, KitClass::Recipe, KitClass::Large];
+
+/// The chest of a dungeon of `class`, of any biome.
+fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
+    crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea, class)
+}
 
 /// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
 /// Shadow Tower vaults' loot items, the community chests, and the allies of the item catalog and
 /// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]).
 fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String> {
     use crate::dungeon_runs::Prop;
-    let props = [
-        CHEST,
+    let props = CHESTS.map(chest).into_iter().chain([
         Prop::Completion,
         Prop::Teleporter,
         Prop::ShadowChest,
         Prop::QuestChest,
         Prop::Skulls,
         Prop::Vault,
-    ];
+    ]);
     let floors = crate::tower::TowerData::builtin().floors.iter();
     data.roster()
         .map(|(_, mob)| mob.prefab.clone())

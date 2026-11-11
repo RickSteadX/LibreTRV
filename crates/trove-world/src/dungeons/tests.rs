@@ -70,6 +70,7 @@ fn kit(kind: KitKind, pieces: Vec<(Arc<PieceShape>, u32, f32)>) -> Kit {
             .collect(),
         bounds: None,
         skipped: Vec::new(),
+        folder: String::new(),
     }
 }
 

@@ -1135,6 +1135,7 @@ impl ServerBuilder {
             blueprints: self.blueprints.clone(),
             tower: self.tower.clone().map(crate::tower::Desk::new),
             puppets: crate::world::puppets::Puppets::default(),
+            counted: Counted::default(),
             hub_entry: entry,
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
@@ -1334,6 +1335,8 @@ pub(crate) struct Shared {
     pub(crate) tower: Option<crate::tower::Desk>,
     /// Players troved runs itself, for tests (`crate::world::puppets`).
     pub(crate) puppets: crate::world::puppets::Puppets,
+    /// What the connections count for `server.metrics`.
+    pub(crate) counted: Counted,
     /// What a player entering a world gets, and the players troved builds into it
     /// (`crate::world::game`, `crate::world::mapdata`).
     pub(crate) hub_entry: Arc<HubEntry>,
@@ -1360,6 +1363,30 @@ pub(crate) struct Shared {
     assignments: Mutex<std::collections::HashMap<AccountId, WorldId>>,
     next_conn: AtomicU64,
     entity_ids: EntityIds,
+}
+
+/// What the connections count for `server.metrics`, each on its own task.
+#[derive(Debug, Default)]
+pub(crate) struct Counted {
+    /// Movement ticks a connection did not queue, with `TICKS_IN_FLIGHT` of its own waiting.
+    pub(crate) ticks_dropped: AtomicU64,
+    /// Action relays a connection did not queue, with `RELAYS_IN_FLIGHT` of its own waiting.
+    pub(crate) relays_dropped: AtomicU64,
+    /// Map-data pings the clients echoed ...
+    pub(crate) map_echoes: AtomicU64,
+    /// ... and the total of their round trips, in nanoseconds.
+    pub(crate) map_round_trip_ns: AtomicU64,
+}
+
+impl Counted {
+    /// Puts these counts in `metrics`.
+    pub(crate) fn fill(&self, metrics: &mut trove_admin::results::Metrics) {
+        let read = |count: &AtomicU64| count.load(Ordering::Relaxed);
+        metrics.store.ticks_dropped = read(&self.ticks_dropped);
+        metrics.store.relays_dropped = read(&self.relays_dropped);
+        metrics.map_echoes = read(&self.map_echoes);
+        metrics.map_round_trip_ns = read(&self.map_round_trip_ns);
+    }
 }
 
 impl Shared {

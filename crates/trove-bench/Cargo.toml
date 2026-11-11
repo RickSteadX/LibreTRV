@@ -1,0 +1,31 @@
+[package]
+name = "trove-bench"
+description = "Load benchmark of troved: many test-client players walking in many worlds of its own troved"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trove-bench"
+path = "src/main.rs"
+# The library of the same name carries the documentation.
+doc = false
+
+[dependencies]
+trove-admin.workspace = true
+trove-client.workspace = true
+trove-codec.workspace = true
+trove-hc.workspace = true
+trove-world.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+troved.workspace = true

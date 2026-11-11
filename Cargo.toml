@@ -15,6 +15,7 @@ trove-codec = { path = "crates/trove-codec" }
 trove-content = { path = "crates/trove-content" }
 trove-entity = { path = "crates/trove-entity" }
 trove-frame = { path = "crates/trove-frame" }
+trove-hc = { path = "crates/trove-hc" }
 trove-proto-gen = { path = "crates/trove-proto-gen" }
 trove-schema = { path = "crates/trove-schema" }
 trove-store = { path = "crates/trove-store" }

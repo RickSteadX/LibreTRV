@@ -148,7 +148,8 @@ impl fmt::Display for ZoneLevel {
 /// of the install (FACT, research/w3-world-data-and-content.md section 2), its map sprite and music
 /// (FACT, the exe's tables) and its map colour (OBSERVED, the official zones'). Which lighting and
 /// weather go with which, and what grows there, are ours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(rename_all = "lowercase")] // its name, as data/*.yaml give it
 pub enum Biome {
     /// The sea around the land.
     Sea,

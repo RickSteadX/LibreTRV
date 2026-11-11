@@ -1,0 +1,62 @@
+# What troved makes of a kit folder (trove_world::dungeons, docs/worldgen.md section 9): which folders of the dungeon
+# archive it reads, the biome of a land folder, the class of an archive path, the kits out of the draw, the events and
+# how a captured lair finds the kit it was cut from.
+# Names are archive paths (lair/candy/cookie) or world.dungeons folder names; `*` matches any run of characters, `/`
+# included; in classes the first row that matches wins, and left_out gives the reason of any row that matches.
+kinds: [lair, shrine]                # ours: the folders of the archive's poi folder troved reads
+folders:                             # a land word (an archive path's second part, a world.dungeons kit's parent folder): its biome
+  highlands: highlands               # OBSERVED: its kits stood in highlands02 zones
+  undead: undead                     # INFERRED by name: no capture
+  death: undead                      # INFERRED: shrine/death holds the Cursed Vale's recipe lair
+  fae: fae                           # OBSERVED: the Drowned World's flood_fae_01 zone, whose lists are adventure2 ones
+  frontier: frontier                 # OBSERVED
+  tundra: tundra                     # OBSERVED
+  candy: candy                       # OBSERVED
+  dragon: dragon                     # OBSERVED
+  dino: dino                         # INFERRED by name: no capture
+  giantlands: giantlands             # OBSERVED; world.dungeons' giantlands folder too (larvaeparty, supplyship)
+  radiant: radiant                   # INFERRED: no capture holds the Radiant Ruins
+  isletreasure: peaceful             # the owner's Q5 (2026-11-01): the Lost Isles through a table
+  neoncity: radiant                  # the owner's Q5; Radiant is in no tier (owner, 2026-10-26)
+  luminopolis: radiant               # as neoncity (OBSERVED: a Neon City sub-zone)
+  ncn: radiant                       # as neoncity; INFERRED a Luminopolis cut
+classes:                             # an archive path: its class
+  - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
+  - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5
+  - {path: "shrine/*/outpost/*", class: outpost}  # OBSERVED: type 6; the owner's Q4
+  - {path: "shrine/*", class: none}               # ours: no known use
+  - {path: "lair/*", class: lair}                 # OBSERVED: type 2
+left_out:                            # never drawn, placeable by name; why: owner or test
+  shrine/unity: owner                # the owner, 2026-11-01: a lair holding an install blueprint whole is not cut (shrine_unity_three)
+  lair/candy/gumballmachine: owner   # the same (fw_candy_lair_gumball, FACT 100 %)
+  lair/candy/cakecandle: owner       # the same (fw_candy_lair_cake, FACT 100 %)
+  lair/candy/popsicle: owner         # the same (fw_candy_lair_popsicle, FACT 99.6 %)
+  "*_test": test                     # ours: developer copies (dragonpalace/dragonpalace_test)
+  "*_debug": test                    # ours (fivestar_miningdrones/dungeon_miningdrones_debug)
+events:                              # an event's kits stand only while world.live_events names it
+  shadowseve: ["lair/*/shadowseve_pumpkin"]                    # OBSERVED: the October worlds' lair layers
+  snowfest: ["lair/holiday/snowfest", "snowfest_tree_*"]       # FACT: "Present Dungeons", "Snowfest Tree Dungeons"
+  sunfest: ["lair/holiday/sunfest", "shadowdungeon_sunfest"]   # ARCHIVE names; shadowdungeon_sunfest has no manifest, so no kit yet; lair/holiday/sunfest is test-sized: one plate, one case
+  bunfest: ["lair/candy/bunfest_egghunt", "bunfest_egghunt"]   # ARCHIVE names
+event_biomes:                        # an event's kit, by its exact name: where it stands, where its folder or name says otherwise
+  snowfest_tree_candy: candy         # ARCHIVE: the tree's land word
+  snowfest_tree_dino: dino           # ARCHIVE: the same
+  snowfest_tree_dragon: dragon       # ARCHIVE: the same
+  snowfest_tree_fae: fae             # ARCHIVE: the same
+  snowfest_tree_frontier: frontier   # ARCHIVE: the same
+  snowfest_tree_highlands: highlands # ARCHIVE: the same
+  snowfest_tree_tundra: tundra       # ARCHIVE: the same
+  snowfest_tree_undead: undead       # ARCHIVE: the same
+  snowfest_tree_isletreasure: peaceful   # the owner's Q5 table
+  snowfest_tree_neoncity: radiant        # the owner's Q5 table
+  snowfest_tree_spires: none             # ours: waits for the Forbidden Spires (D5)
+  lair/holiday/snowfest: tundra          # ours
+  lair/holiday/sunfest: frontier         # ARCHIVE: its manifest's plate is the desert's
+cut_lairs:                           # how a lair of world.lairs finds the kit it was cut from, by its cells
+  share: 0.9                         # OBSERVED: each cut lair holds a piece of its kit at 90 % or more of the piece's cells
+  piece_cells: [200, 60000]          # ours: the pieces compared, by the cells they write
+  samples: 64                        # ours: a piece's cells that vote for where it lies, the lair's rarest keys first
+  votes: 32768                       # ours: the most votes those cells cast a turn; a piece whose rarest cell casts more scores 0
+  work: 4000000                      # ours: the most votes a lair's match casts; past it, no link
+  box_cells: 4000000                 # ours: the most cells of a lair's box matched (16 MB of grid); past it, no link
+  same: [[21, 23, 24], [1, 50], [3, 51]]  # OBSERVED: kinds compared as one: trovecap lairs writes 23 as 21, kit dirt and stone stand hard

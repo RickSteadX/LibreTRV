@@ -10,15 +10,18 @@ use std::io::{self, Write};
 use trove_admin::results::{
     AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
     CollectionListReport, CollectionReport, CornerstoneImported, DungeonList, DungeonPlaced,
-    DungeonSummary, Given, HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches,
-    MadeItem, MasteryProgress, MasteryReport, MessageCount, ObjectPlaced, PendingLogin,
-    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, WorldAssignment,
-    WorldProtectionReport, WorldPvpReport, WorldRegenReport, WorldResetReport, WorldSummary,
-    WorldTravel, ZoneReport,
+    DungeonSummary, Given, HeldItem, Histogram, ImportStatus, InventoryReport, ItemMatch,
+    ItemMatches, MadeItem, MasteryProgress, MasteryReport, MessageCount, Metrics, ObjectPlaced,
+    OutboxCounts, PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus,
+    WorldAssignment, WorldProtectionReport, WorldPvpReport, WorldRegenReport, WorldResetReport,
+    WorldSummary, WorldTravel, ZoneReport,
 };
 
 /// Message names `puppet status` lists, most received first.
 const TOP_RECEIVED: usize = 15;
+
+/// Jobs `server metrics` lists, the most time first.
+const TOP_JOBS: usize = 12;
 
 /// Bidirectional overrides and isolates, which reorder what a terminal shows.
 fn is_bidi_control(c: char) -> bool {
@@ -173,6 +176,106 @@ pub(crate) fn status(out: &mut dyn Write, status: &ServerStatus) -> io::Result<(
         ]);
     }
     table.write(out)
+}
+
+/// `server metrics`: the store thread's work and each world's since troved started.
+pub(crate) fn metrics(out: &mut dyn Write, metrics: &Metrics) -> io::Result<()> {
+    let store = &metrics.store;
+    let busy = store.busy_ns() as f64 / store.at_ns.max(1) as f64 * 100.0;
+    writeln!(
+        out,
+        "world thread: busy {busy:.1} % of {}; {} items waiting, {} at most in its last second; \
+         {} thinks over 40 ms late",
+        duration(store.at_ns / 1_000_000_000),
+        store.queue_depth,
+        store.queue_max,
+        store.think_overruns
+    )?;
+    if store.age_ms > 2_000 {
+        let held = store.age_ms / 1_000;
+        writeln!(
+            out,
+            "these numbers are {held} s old: one item holds the thread"
+        )?;
+    }
+    let header = ["WORK", "COUNT", "TOTAL S", "P50 MS", "P99 MS", "MAX MS"];
+    let phases = &store.think_phases;
+    let mut table = Table::new(header).right_aligned(&[1, 2, 3, 4, 5]);
+    for (work, times) in [
+        ("jobs", &store.job),
+        ("movement ticks", &store.tick),
+        ("thinks", &store.think),
+        ("edit writes", &store.flush),
+        ("think: inbox", &phases.inbox),
+        ("think: worlds", &phases.worlds),
+        ("think: route", &phases.route),
+        ("think: flush", &phases.flush),
+        ("tick waits", &store.tick_wait),
+        ("think lateness", &store.think_late),
+    ] {
+        table.row(times_row(work, times));
+    }
+    table.write(out)?;
+    let mut jobs: Vec<_> = store.jobs.iter().collect();
+    jobs.sort_by_key(|(_, times)| std::cmp::Reverse(times.sum));
+    let header = ["JOB", "COUNT", "TOTAL S", "P50 MS", "P99 MS", "MAX MS"];
+    let mut table = Table::new(header).right_aligned(&[1, 2, 3, 4, 5]);
+    for (label, times) in jobs.into_iter().take(TOP_JOBS) {
+        table.row(times_row(label.trim_end_matches("::{{closure}}"), times));
+    }
+    writeln!(out)?;
+    table.write(out)?;
+    let round_trip = (metrics.map_echoes > 0).then(|| {
+        let ms = metrics.map_round_trip_ns as f64 / metrics.map_echoes as f64 / 1e6;
+        format!("{ms:.1} ms")
+    });
+    writeln!(
+        out,
+        "\nnot queued, with 32 of their connection's waiting: {} movement ticks, {} action \
+         relays; map-data pings took {} on average",
+        store.ticks_dropped,
+        store.relays_dropped,
+        or_dash(round_trip)
+    )?;
+    let header = [
+        "WORLD", "TIER", "PLAYERS", "MOBS", "TICK MS", "FRAMES", "RELAYS", "REPLACED", "DROPPED",
+        "CLOSED", "COLUMNS", "MADE",
+    ];
+    let mut table = Table::new(header).right_aligned(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    for world in &metrics.worlds {
+        let sent = &world.traffic;
+        let both = |count: fn(&OutboxCounts) -> u64| count(&sent.world) + count(&sent.map);
+        let tick = world.tick_ns as f64 / world.ticks.max(1) as f64 / 1e6;
+        table.row([
+            world.name.clone(),
+            or_dash(world.tier),
+            world.players.to_string(),
+            format!("{} awake of {}", world.mobs_awake, world.mobs),
+            format!("{tick:.2}"),
+            both(|counts| counts.frames).to_string(),
+            sent.relays.to_string(),
+            both(|counts| counts.replaced).to_string(),
+            both(|counts| counts.dropped).to_string(),
+            both(|counts| counts.closed).to_string(),
+            sent.columns.to_string(),
+            world.columns_made.to_string(),
+        ]);
+    }
+    writeln!(out)?;
+    table.write(out)
+}
+
+/// A row of [`metrics`]: the work, how many, their total in seconds, and times in milliseconds.
+fn times_row(work: &str, times: &Histogram) -> [String; 6] {
+    let ms = |ns: Option<u64>| or_dash(ns.map(|ns| format!("{:.2}", ns as f64 / 1e6)));
+    [
+        work.to_owned(),
+        times.count.to_string(),
+        format!("{:.2}", times.sum as f64 / 1e9),
+        ms(times.percentile(50.0)),
+        ms(times.percentile(99.0)),
+        ms((times.count > 0).then_some(times.max)),
+    ]
 }
 
 /// `account list`.

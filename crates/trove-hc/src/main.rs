@@ -34,7 +34,6 @@
 //! `stage`, `in_game`, `event`, `moved`, `class`, `error` or `closed`. Exit status 0 on success,
 //! 1 on a failure (including a refused destination), 2 on a usage error.
 
-mod keys;
 mod output;
 
 use std::path::PathBuf;
@@ -47,8 +46,8 @@ use trove_client::{
     CheckedTarget, ClientConfig, ClientError, Event, Logout, Movement, Session, TestIdentity, Vec3,
     choices, guard,
 };
+use trove_hc::keys::{self, KeyArgs, Loaded};
 
-use crate::keys::{KeyArgs, Loaded};
 use crate::output::Out;
 
 /// How long resolving `--as` may take.

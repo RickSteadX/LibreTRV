@@ -91,6 +91,6 @@ pub use event::{CellChange, ColumnBlob, Event};
 pub use guard::{CheckedAddr, CheckedTarget, GuardError, Host};
 pub use identity::{IdentityError, TestIdentity, is_placeholder_email, placeholder_email};
 pub use names::type_name;
-pub use session::{CloseSummary, Session};
+pub use session::{CloseSummary, Flow, Flows, Session, Traffic};
 pub use trace::{Conn, FrameKind, MessageRecord, Stage, StageRecord, Trace};
 pub use trove_frame::FramingKeys;

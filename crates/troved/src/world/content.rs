@@ -80,8 +80,8 @@ pub(crate) use self::catalog::{Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product
 pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, with_secondary};
 pub use self::deals::{DEALS, DealBook, DealView, Deals};
 pub use self::dungeon_map::{
-    DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, cell_key, dungeon_map_body, dungeon_map_body_with,
-    map_type,
+    DUNGEON_LAIR, DUNGEON_LARGE, DUNGEON_MAP, DUNGEON_RECIPE, MapRecord, cell_key,
+    dungeon_map_body, dungeon_map_body_with, map_type,
 };
 pub(crate) use self::entry::captured_plot;
 pub use self::entry::{

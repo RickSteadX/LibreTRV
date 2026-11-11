@@ -535,12 +535,12 @@ impl WorldHost {
         true
     }
 
-    /// An admin's `world.dungeon_place`: the kit `kit` (a kit's name, or `lair` or `dungeon` for
-    /// one of that kind fit for the biome) placed in the hex of the adventure world `world` that
-    /// holds the column `at`, or without one the first hex two to four rings round the spawn where
-    /// it fits (`trove_world::AdventureGround::with_placed`); stored, then the world, with no
-    /// player in it, loaded again at once. Returns it as it now is and the dungeon placed with
-    /// its ground.
+    /// An admin's `world.dungeon_place`: the kit `kit` (a kit's name, or `lair`, `recipe` or
+    /// `dungeon` for one of that class in the biome's draw) placed in the hex of the adventure
+    /// world `world` that holds the column `at`, or without one the first hex two to four rings
+    /// round the spawn where it fits (`trove_world::AdventureGround::with_placed`); stored, then
+    /// the world, with no player in it, loaded again at once. Returns it as it now is and the
+    /// dungeon placed with its ground.
     ///
     /// # Errors
     ///
@@ -577,7 +577,7 @@ impl WorldHost {
                 players: instance.player_count(),
             });
         }
-        let known = matches!(kit, "lair" | "dungeon")
+        let known = matches!(kit, "lair" | "recipe" | "dungeon")
             || ground.kits().list().iter().any(|known| known.name == kit);
         if !known {
             return Err(WorldError::InvalidConfig(format!(
@@ -587,11 +587,8 @@ impl WorldHost {
         let fits = |hex: Hex| {
             let mut placed = ground.placed_kits().clone();
             placed.insert(hex, kit.to_owned());
-            (*ground)
-                .clone()
-                .with_placed(placed)
-                .dungeon_of(hex)
-                .is_some()
+            let trial = (*ground).clone().with_placed(placed);
+            !trial.dungeons_of(hex).is_empty()
         };
         #[allow(clippy::cast_precision_loss)]
         let hex = match at {
@@ -622,7 +619,7 @@ impl WorldHost {
             .instance(world)
             .and_then(trove_world::Instance::adventure_ground)
             .ok_or(WorldError::UnknownWorld(world))?;
-        let dungeon = ground.dungeon_of(hex).ok_or_else(|| {
+        let dungeon = ground.dungeons_of(hex).first().cloned().ok_or_else(|| {
             WorldError::InvalidConfig(format!("{kit} was stored but its world does not place it"))
         })?;
         Ok((hosted, dungeon, ground))

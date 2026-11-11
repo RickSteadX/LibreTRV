@@ -2214,7 +2214,7 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     assert_eq!(shown.overrides, transform.len());
     // The chest: its transform, its biome's tag and its health, 3.0 as S1's (`02 0b e6 02 <f64
     // 3.0> 1e`; its prefab's own is -1, a dead chest the client does not draw).
-    let chest = Prop::Chest(Biome::Highlands);
+    let chest = Prop::Chest(Biome::Highlands, trove_world::dungeons::KitClass::Lair);
     let asset = data.prop_prefab(chest);
     let chest = round_trip(&prop_spawn(90_002, asset, chest, at, 3, None));
     let field = chest

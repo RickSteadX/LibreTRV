@@ -309,7 +309,13 @@ impl WorldHost {
         let early = member
             .streamed_at
             .is_some_and(|at| now.saturating_duration_since(at) < pacing.period);
-        if held || early || self.map_budget(session) == 0 {
+        if held || early {
+            return;
+        }
+        if self.map_budget(session) == 0 {
+            if let Some(member) = self.members.get_mut(&session) {
+                member.held_back += u64::from(member.map.is_some());
+            }
             return;
         }
         let events = self.registry.columns_due(session, pacing.batch);
@@ -317,6 +323,7 @@ impl WorldHost {
             trace!(session = %session, columns, "map columns streamed");
             if let Some(member) = self.members.get_mut(&session) {
                 member.streamed_at = Some(now);
+                member.streamed += columns as u64;
             }
         }
         self.route_columns(events);

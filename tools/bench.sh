@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# bench.sh: troved's load benchmark: rising numbers of made-up players walking in rising numbers
+# of worlds of a troved of its own, on 127.0.0.2 (design: crates/trove-bench).
+#
+#   tools/bench.sh [smoke|standard|large] [trove-bench run flags]
+#   tools/bench.sh report [RUN] | compare RUN_A RUN_B [--force] | stop [RUN] | check [flags]
+#
+# standard by default, about 40 minutes; smoke about 7; large up to 3 hours and only with --yes.
+# At absolute nice 19 and with room for 65,536 open files it builds troved and trove-bench into
+# target/agents/bench (never target/agents/main, which the owner's server restarts from), runs
+# `trove-bench check`, which starts nothing, and runs the sweep in a scope of its own in
+# troveps_bench.slice at idle CPU weight, on the players' CPUs of the split with 3 GiB at most.
+# troved runs in a unit of its own on the others. A flag takes its value as the next word, and
+# --troved is bench.sh's own.
+set -euo pipefail
+cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.."
+renice --priority 19 -p $$ >/dev/null
+export CARGO_TARGET_DIR=$PWD/target/agents/bench
+
+# A run's report written again, two runs compared, a run's units stopped by the names its run.json
+# records, or the check: only trove-bench is built, and nothing starts.
+case ${1-} in
+report | compare | stop | check)
+	cargo build --quiet --release -j 6 -p trove-bench
+	exec "$CARGO_TARGET_DIR/release/trove-bench" "$@"
+	;;
+esac
+
+profile=standard
+case ${1-} in
+smoke | standard | large)
+	profile=$1
+	shift
+	;;
+esac
+# The smoke runs 4+2 unless told otherwise; check and run resolve auto for the others alike.
+split=()
+[[ $profile == smoke ]] && split=(--split 4+2)
+check=() run=()
+while (($# > 0)); do
+	case $1 in
+	--*=* | --troved)
+		echo "bench.sh: $1: give a flag's value as the next word; --troved is bench.sh's own" >&2
+		exit 1
+		;;
+	--split)
+		split=("$1" "${2-}")
+		shift
+		;;
+	--out | --install | --protocol | --as-port | --port-base)
+		check+=("$1" "${2-}")
+		run+=("$1" "${2-}")
+		shift
+		;;
+	--refuse-if-busy)
+		check+=("$1")
+		run+=("$1")
+		;;
+	*) run+=("$1") ;;
+	esac
+	shift
+done
+
+if ! ulimit -Sn 65536; then
+	echo "bench.sh: the open-file limit cannot be raised to 65536" >&2
+	exit 1
+fi
+cargo build --quiet --release -j 6 -p troved -p trove-bench
+bench=$CARGO_TARGET_DIR/release/trove-bench
+
+if ! words=$("$bench" check --print-split "${split[@]}" "${check[@]}"); then
+	printf '%s\n' "$words"
+	exit 1
+fi
+printf '%s\n' "$words"
+# split=4+2 troved_cpus=6,7,14,15 troved_workers=3 bench_cpus=5,13 bench_workers=2
+read -r _ _ _ cpus workers <<<"$(grep '^split=' <<<"$words")"
+cpus=${cpus#bench_cpus=} workers=${workers#bench_workers=}
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+exec systemd-run --user --scope --quiet --slice troveps_bench.slice \
+	--unit "troveps-bench-$stamp-driver" -p "AllowedCPUs=$cpus" -p "CPUQuota=$((100 * workers))%" \
+	-p CPUWeight=idle -p MemoryHigh=2G -p MemoryMax=3G -p MemorySwapMax=0 \
+	-- "$bench" run "$profile" "${split[@]}" --troved "$CARGO_TARGET_DIR/release/troved" "${run[@]}"

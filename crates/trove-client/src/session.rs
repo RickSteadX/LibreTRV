@@ -39,6 +39,53 @@ pub struct CloseSummary {
     pub clean: bool,
 }
 
+/// Frames and their bytes on the wire, headers included, one way on one connection kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Flow {
+    /// Frames, empty lead frames too.
+    pub frames: u64,
+    /// Their bytes.
+    pub bytes: u64,
+}
+
+/// Both ways on one connection kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Flows {
+    /// What the client sent.
+    pub sent: Flow,
+    /// What it received.
+    pub received: Flow,
+}
+
+/// What a session's connections carried since it was created, by kind, a world change's
+/// connections added to the first's ([`Session::traffic`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Traffic {
+    /// The AS connection.
+    pub auth: Flows,
+    /// The world connection.
+    pub world: Flows,
+    /// The map-data connection.
+    pub mapdata: Flows,
+}
+
+impl Traffic {
+    fn of(&mut self, conn: Conn) -> &mut Flows {
+        match conn {
+            Conn::As => &mut self.auth,
+            Conn::World => &mut self.world,
+            Conn::MapData => &mut self.mapdata,
+        }
+    }
+}
+
+impl Flow {
+    fn add(&mut self, frames: usize, bytes: usize) {
+        self.frames += frames as u64;
+        self.bytes += bytes as u64;
+    }
+}
+
 /// One input the driver waits for.
 enum Input {
     Segment(Conn, Option<Result<Segment, FrameError>>),
@@ -78,6 +125,7 @@ pub struct Session {
     world: Option<Connection>,
     mapdata: Option<Connection>,
     failed: bool,
+    traffic: Traffic,
 }
 
 impl std::fmt::Debug for Session {
@@ -120,6 +168,7 @@ impl Session {
             world: None,
             mapdata: None,
             failed: false,
+            traffic: Traffic::default(),
         })
     }
 
@@ -246,6 +295,19 @@ impl Session {
     #[must_use]
     pub fn elapsed_ms(&self) -> u64 {
         u64::try_from(self.machine.started().elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The client's clock, in seconds since the session was created: the one `AUTH_PING` and
+    /// `MovementUpdate` carry, so it times [`Event::PingAnswered`]'s round trip.
+    #[must_use]
+    pub fn clock(&self) -> f64 {
+        choices::clock_seconds(self.machine.started().elapsed())
+    }
+
+    /// The frames and bytes every connection kind carried since the session was created.
+    #[must_use]
+    pub fn traffic(&self) -> Traffic {
+        self.traffic
     }
 
     // ----- login -------------------------------------------------------------------------------
@@ -742,12 +804,14 @@ impl Session {
         while let Some(out) = self.machine.take_send() {
             match self.slot(out.conn).as_mut() {
                 Some(connection) => {
-                    connection
+                    let bytes = connection
                         .seal(out.framing, &out.payload)
                         .map_err(|source| ClientError::Frame {
                             conn: out.conn,
                             source,
-                        })?
+                        })?;
+                    let frames = out.framing.frames().len();
+                    self.traffic.of(out.conn).sent.add(frames, bytes);
                 }
                 None => self.machine.note(format!(
                     "a frame for the closed {} connection was dropped",
@@ -796,7 +860,11 @@ impl Session {
     fn handle(&mut self, input: Input) -> Result<(), ClientError> {
         let now = Instant::now();
         match input {
-            Input::Segment(conn, Some(Ok(segment))) => self.on_segment(conn, segment, now),
+            Input::Segment(conn, Some(Ok(segment))) => {
+                let bytes = trove_frame::HEADER_LEN + segment.body_len as usize;
+                self.traffic.of(conn).received.add(1, bytes);
+                self.on_segment(conn, segment, now)
+            }
             Input::Segment(conn, Some(Err(error))) => {
                 if let Some(connection) = self.slot(conn).as_mut() {
                     connection.stop_reading();

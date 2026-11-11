@@ -2,71 +2,92 @@
 # props. Names are mobs.yaml's. Each value's source is the comment beside it: OBSERVED, FACT or
 # ours. Order matters: the spawner draws by index. `lots` is the share of a biome's map columns
 # that are cornerstone lots (trove_world::adventure::lots), counted per biome in the goldens'
-# adventure worlds; `starting_lots` the starting zones'.
+# adventure worlds; `starting_lots` the starting zones'. `dungeons` is how a biome's hexes hold
+# dungeons (trove_world::adventure::dungeons): `lairs` the weights of 0, 1, 2 and up to 5 lair
+# sites in a hex, `recipe` the share of the sites that are recipe lairs (absent: the recipe
+# designs are drawn among the lair designs) and `large` the chance of a large dungeon, these two
+# from `from_tier` on. A value is the biome's own where its own captures reach the line
+# (docs/worldgen.md section 9); one its row leaves out is the top row's, today's.
 starting_lots: 0.092   # OBSERVED: 60 of the 654 map columns of the goldens' 5 starting zones
+dungeons: {lairs: [0.5, 0.5], large: 0.5, from_tier: 0}   # today's: troved's setting before the rows, no finding (ours)
 biomes:
   sea:
     open_ground: []                                  # ours
     boss: boss_highlands                             # ours
     dungeon_mob: spider                              # ours
     lots: 0.0                                        # ours: the sea around the land
+    dungeons: {lairs: [1], large: 0}   # ours, as today: no sea hex is a biome's
   highlands:
     open_ground: [spider, mushroom, fae, skeleton]   # OBSERVED: S1's Medieval Highlands
     boss: boss_highlands                             # ours
     dungeon_mob: spider                              # ours
     lots: 0.016                                      # OBSERVED: 47 of 2,971 map columns
+    dungeons: {lairs: [0.58, 0.13, 0.15, 0.10, 0.03, 0.01], recipe: 0.21, from_tier: 1}   # OBSERVED: lairs of 38 path hexes, mostly Novice, and 75 holding; recipe 6 of 28 lair-likes above Novice, event weeks; no Novice dungeon list or recipe lair; large today's (some 16 holding hexes above Novice)
   peaceful:
     open_ground: [ladybug, mushroom, bee]            # ours
     boss: boss_peaceful                              # ours
     dungeon_mob: spider                              # ours
     lots: 0.024                                      # OBSERVED: 3 of 124 map columns, outside the start
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe), the owner's Q5 stand-in
   undead:
     open_ground: [skeleton, skeleton_knight, skeleton_noble]   # ours
     boss: boss_undead                                # ours
     dungeon_mob: spider                              # ours
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
+    dungeons: {}   # today's: no capture of its own
   fae:
     open_ground: [wildfae, wildfae_fighter, fae_spider]        # ours
     boss: boss_fae                                   # ours
     dungeon_mob: fae                                 # ours
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
+    dungeons: {}   # today's: its own sample under every line (3 path hexes, 4 holding, 6 lair-likes)
   frontier:
     open_ground: [scarab, spider]                    # ours
     boss: boss_frontier                              # ours
     dungeon_mob: spider                              # ours
     lots: 0.011                                      # OBSERVED: 11 of 1,002 map columns
+    dungeons: {lairs: [0.30, 0.40, 0.17, 0.10, 0.03, 0], recipe: 0.09, large: 0.17}   # OBSERVED in event weeks, few hexes (15 path, 24 holding, 35 lair-likes)
   tundra:
     open_ground: [frostfae, icebeetle, tundra_bee]   # ours
     boss: boss_tundra                                # ours
     dungeon_mob: spider                              # ours
     lots: 0.011                                      # OBSERVED: 2 of 186 map columns
+    dungeons: {recipe: 0.20}   # recipe OBSERVED (5 of 25 lair-likes, event weeks); the rest today's (2 path hexes, 12 holding)
   candy:
     open_ground: [candy_beetle, candy_bee]           # ours
     boss: boss_candy                                 # ours
     dungeon_mob: spider                              # ours
     lots: 0.009                                      # OBSERVED: 7 of 743 map columns
+    dungeons: {lairs: [0.41, 0.25, 0.14, 0.06, 0.11, 0.03], recipe: 0.11, large: 0.17}   # OBSERVED in event weeks, few hexes (14 path, 23 holding, 46 lair-likes)
   dragon:
     open_ground: [lava_skeleton, firebug]            # ours
     boss: boss_dragon                                # ours
     dungeon_mob: spider                              # ours
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
+    dungeons: {lairs: [0.67, 0.29, 0.05], recipe: 0.08, large: 0.12}   # OBSERVED in event weeks (33 holding hexes, 25 lair-likes) but the empty share, today's (9 path hexes)
   radiant:
     open_ground: [radiant_fae, crystal_spider]       # ours
     boss: boss_radiant                               # ours
     dungeon_mob: spider                              # ours
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
+    dungeons: {}   # today's: no capture of its own
   dino:
     open_ground: [trog, jade_beetle]                 # ours
     boss: boss_dino                                  # ours
     dungeon_mob: spider                              # ours
     lots: 0.012                                      # INFERRED: the goldens' common layer, 59 of 4,812
+    dungeons: {}   # today's: 5 holding hexes
   giantlands:
     open_ground: [viking_skeleton, trog]             # ours
     boss: boss_giantlands                            # ours
     dungeon_mob: spider                              # ours
     lots: 0.0                                        # OBSERVED: no cornerstones layer, none of 121
+    dungeons: {}   # today's: 4 path hexes, 9 holding, 11 lair-likes
 props:
-  chest: gameplay/chest_quest_standard_small         # OBSERVED: the chest S1's cleared lair left
+  chests:                                            # a dungeon boss's chest by its kit's class
+    lair: gameplay/chest_quest_standard_small        # OBSERVED: the chest S1's cleared lair left
+    recipe: gameplay/chest_quest_recipe              # FACT the prefab (3 hits, loot tags recipe, recipe_event); OBSERVED in captured recipe lairs' boxes
+    large: gameplay/chest_quest_standard_small       # ours, as before; the loot work's lp4 changes this row
   chest_per_hit: 1                                   # OBSERVED: S1's chest lost 1 a hit
   completion: portal_questcompleted                  # OBSERVED: S1's lair
   teleporter: portal_dungeonbasic                    # FACT: the install's dungeon portal

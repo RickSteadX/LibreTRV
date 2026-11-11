@@ -1529,7 +1529,10 @@ mod tests {
         }
         let Some(install) = install() else { return };
         let data = Data::builtin();
-        let chest = trove_world::dungeon_runs::Prop::Chest(trove_world::worlds::Biome::Sea);
+        let chest = trove_world::dungeon_runs::Prop::Chest(
+            trove_world::worlds::Biome::Sea,
+            trove_world::dungeons::KitClass::Lair,
+        );
         let roster = data.roster().map(|(_, mob)| mob.prefab.as_str());
         let paths: Vec<&str> = roster.chain([data.prop_prefab(chest)]).collect();
         for path in &paths {

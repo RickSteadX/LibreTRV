@@ -1478,6 +1478,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "trove-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "trove-admin",
+ "trove-client",
+ "trove-codec",
+ "trove-hc",
+ "trove-world",
+ "troved",
+]
+
+[[package]]
 name = "trove-client"
 version = "0.1.0"
 dependencies = [

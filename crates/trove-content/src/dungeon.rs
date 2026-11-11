@@ -15,8 +15,9 @@
 //! a prefab and stands on no cell kept is an object the piece places ([`PieceObject`]).
 //!
 //! A lone blueprint holding a plug of number 0 is a one-piece lair kit ([`load_lairs`]: the lairs
-//! `trovecap lairs` cut from captures), and a folder of pieces without a `.dungeon` file a kit
-//! rooted at the piece named ([`load_rooted`]).
+//! `trovecap lairs` cut from captures), a folder of pieces without a `.dungeon` file a kit
+//! rooted at the piece named ([`load_rooted`]), and a folder laid out as the game's
+//! `blueprints/poi` an archive of kits named by their paths ([`load_archive`]).
 //!
 //! The files are untrusted data (a folder the owner names in troved's configuration): every read is
 //! bounded ([`KitLimits`]), only regular files directly in the folder are read, a name that is not a
@@ -84,6 +85,8 @@ pub struct KitLimits {
     pub max_piece_extent: u64,
     /// The most kit folders under a root.
     pub max_kits: usize,
+    /// The most folders an archive's walk sees ([`load_archive`]).
+    pub max_dirs: usize,
 }
 
 impl KitLimits {
@@ -95,8 +98,20 @@ impl KitLimits {
         max_piece_voxels: 4_000_000,
         max_piece_extent: 256,
         max_kits: 4_096,
+        max_dirs: 16_384,
     };
 }
+
+/// A piece section's uses when its `Quantity` is absent (FACT, `FUN_140528640`) or not a whole
+/// number (ours, until `FUN_140a00e40`, which converts the value, is read).
+pub const DEFAULT_QUANTITY: u32 = 100;
+
+/// The longest kit name troved takes: the store keeps placed kits' names of 1 to 64 bytes.
+pub const NAME_MAX: usize = 64;
+
+/// The folder levels under an archive's root its walk reaches ([`load_archive`]): `lair`,
+/// `luminopolis`, `combat`, `blimp`.
+pub const ARCHIVE_DEPTH: usize = 4;
 
 /// Why a kit could not be read.
 #[derive(Debug, Error)]
@@ -144,6 +159,10 @@ pub enum KitError {
     /// No piece of the kit has a plug of number 0, so the kit has no root.
     #[error("no piece with plug 0")]
     NoRoot,
+    /// A kit's name is not 1 to [`NAME_MAX`] bytes of printable ASCII without spaces, its
+    /// folder's is not UTF-8, or another kit of the archive took it.
+    #[error("a kit name troved does not take: {0:?}")]
+    Name(String),
 }
 
 /// The `.dungeon` file: the kit's type and its piece sections.
@@ -162,7 +181,7 @@ pub struct KitEntry {
     pub section: String,
     /// `Blueprint`: the piece file's name without `.blueprint`.
     pub blueprint: String,
-    /// `Quantity`: how often the piece may be used; `None` when absent or not a number.
+    /// `Quantity`: how often the piece may be used; `None` when absent or not a whole number.
     pub quantity: Option<u32>,
     /// `Weight`, 1 when absent or not a finite number at least 0 (ours: the client's default is
     /// UNKNOWN).
@@ -484,7 +503,7 @@ impl KitKind {
 pub struct KitPiece {
     /// The piece.
     pub shape: std::sync::Arc<PieceShape>,
-    /// How often it may be used ([`u32::MAX`] when the section gives no number).
+    /// How often it may be used ([`DEFAULT_QUANTITY`] when the section gives no whole number).
     pub quantity: u32,
     /// Its weight.
     pub weight: f32,
@@ -504,6 +523,9 @@ pub struct Kit {
     pub bounds: Option<BoundingBox>,
     /// Sections whose piece could not be read, with why (the kit goes on without them).
     pub skipped: Vec<(String, String)>,
+    /// Its folder's path under the root a walk read it from, in lower case with `/` between the
+    /// parts (`giantlands/larvaeparty`, `lair/candy/cookie`); empty for a kit read alone.
+    pub folder: String,
 }
 
 fn read_bounded(path: &Path, limit: u64, what: &'static str) -> Result<Vec<u8>, KitError> {
@@ -603,23 +625,40 @@ pub fn load_kit(folder: &Path, limits: &KitLimits) -> Result<Vec<Result<Kit, Kit
     if kit_files.is_empty() {
         return Err(KitError::NoKitFile);
     }
-    let folder_name = folder
-        .file_name()
-        .map(|name| name.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let mut shapes: BTreeMap<String, Result<std::sync::Arc<PieceShape>, String>> = BTreeMap::new();
+    let folder_name = folder.file_name().unwrap_or_default();
+    let Some(folder_name) = folder_name.to_str() else {
+        return Err(KitError::Name(folder_name.to_string_lossy().into_owned()));
+    };
     let several = kit_files.len() > 1;
-    Ok(kit_files
-        .into_iter()
-        .map(|(file_name, kit_path)| {
-            let name = if several {
-                format!("{folder_name}/{}", file_name.trim_end_matches(".dungeon"))
+    Ok(read_kits(
+        &folder_name.to_ascii_lowercase(),
+        &files,
+        several,
+        limits,
+    ))
+}
+
+/// The kits of the `.dungeon` files among `files`, named `base`, or `base/<stem>` where `stems`
+/// says so; they share the folder's pieces.
+fn read_kits(
+    base: &str,
+    files: &BTreeMap<String, PathBuf>,
+    stems: bool,
+    limits: &KitLimits,
+) -> Vec<Result<Kit, KitError>> {
+    let mut shapes: BTreeMap<String, Result<std::sync::Arc<PieceShape>, String>> = BTreeMap::new();
+    files
+        .iter()
+        .filter_map(|(file_name, path)| Some((file_name.strip_suffix(".dungeon")?, path)))
+        .map(|(stem, kit_path)| {
+            let name = if stems {
+                format!("{base}/{stem}")
             } else {
-                folder_name.clone()
+                base.to_owned()
             };
-            read_kit(name, kit_path, &files, &mut shapes, limits)
+            read_kit(name, kit_path, files, &mut shapes, limits)
         })
-        .collect())
+        .collect()
 }
 
 fn read_kit(
@@ -629,6 +668,9 @@ fn read_kit(
     shapes: &mut BTreeMap<String, Result<std::sync::Arc<PieceShape>, String>>,
     limits: &KitLimits,
 ) -> Result<Kit, KitError> {
+    if name.is_empty() || name.len() > NAME_MAX || !name.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(KitError::Name(name));
+    }
     let text = read_bounded(kit_path, limits.max_kit_bytes, "kit file")?;
     let file = parse_kit(&String::from_utf8_lossy(&text), limits)?;
     let mut pieces = Vec::new();
@@ -651,7 +693,7 @@ fn read_kit(
         match shape {
             Ok(shape) => pieces.push(KitPiece {
                 shape,
-                quantity: entry.quantity.unwrap_or(u32::MAX),
+                quantity: entry.quantity.unwrap_or(DEFAULT_QUANTITY),
                 weight: entry.weight,
             }),
             Err(why) => skipped.push((entry.section.clone(), why)),
@@ -666,6 +708,7 @@ fn read_kit(
         pieces,
         bounds: None,
         skipped,
+        folder: String::new(),
     })
 }
 
@@ -716,11 +759,18 @@ pub fn load_kits(
     let mut kits = Vec::new();
     let mut failed = Vec::new();
     for folder in folders {
+        let under = folder.strip_prefix(root).unwrap_or(&folder).iter();
+        let under: Vec<String> = under
+            .map(|part| part.to_string_lossy().to_ascii_lowercase())
+            .collect();
         match load_kit(&folder, limits) {
             Ok(read) => {
                 for kit in read {
                     match kit {
-                        Ok(kit) => kits.push(kit),
+                        Ok(kit) => kits.push(Kit {
+                            folder: under.join("/"),
+                            ..kit
+                        }),
                         Err(error) => failed.push((folder.clone(), error)),
                     }
                 }
@@ -729,6 +779,140 @@ pub fn load_kits(
         }
     }
     Ok((kits, failed))
+}
+
+/// Reads the kits of an archive laid out as the game's `blueprints/poi` folder, untrusted data:
+/// those under its folders `kinds` (`lair`, `shrine`) down to [`ARCHIVE_DEPTH`] levels under
+/// `root`, following no link, in name order. A kit is named by its folder's path under `root`
+/// (`lair/candy/cookie`), and by its file's stem as well (`lair/highlands/tomb`) where its folder
+/// holds several `.dungeon` files or kit folders below it. A folder whose name is not UTF-8, and a
+/// kit whose name another took, are refused ([`KitError::Name`]) and returned, as a folder that
+/// cannot be listed and a kit that cannot be read are, with why.
+///
+/// # Errors
+///
+/// [`KitError::Io`] when a folder of `kinds` cannot be listed, [`KitError::TooLarge`] past
+/// `max_kits` kit folders or `max_dirs` folders seen.
+#[allow(clippy::type_complexity)]
+pub fn load_archive(
+    root: &Path,
+    kinds: &[String],
+    limits: &KitLimits,
+) -> Result<(Vec<Kit>, Vec<(PathBuf, KitError)>), KitError> {
+    let mut failed = Vec::new();
+    let mut walk: Vec<(PathBuf, String)> = kinds
+        .iter()
+        .map(|kind| (root.join(kind), kind.to_ascii_lowercase()))
+        .filter(|(path, _)| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+        .collect();
+    let mut seen = walk.len();
+    // The kit folders, and the folders above one.
+    let (mut folders, mut above) = (Vec::new(), std::collections::HashSet::new());
+    while let Some((folder, name)) = walk.pop() {
+        let (inner, files) = match archive_folder(&folder, &name, &mut seen, limits, &mut failed) {
+            // A folder below `lair` or `shrine` that cannot be listed is passed over.
+            Err(error @ KitError::Io { .. }) if name.contains('/') => {
+                failed.push((folder, error));
+                continue;
+            }
+            listed => listed?,
+        };
+        if name.split('/').count() < ARCHIVE_DEPTH {
+            walk.extend(inner);
+        }
+        let manifests = files
+            .keys()
+            .filter(|file| file.ends_with(".dungeon"))
+            .count();
+        if manifests > 0 {
+            let mut up = name.as_str();
+            while let Some((parent, _)) = up.rsplit_once('/') {
+                above.insert(parent.to_owned());
+                up = parent;
+            }
+            folders.push((name, folder, files, manifests));
+            if folders.len() > limits.max_kits {
+                return Err(KitError::TooLarge {
+                    what: "kit folders",
+                    size: folders.len() as u64,
+                    limit: limits.max_kits as u64,
+                });
+            }
+        }
+    }
+    folders.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let (mut kits, mut names) = (Vec::new(), std::collections::HashSet::new());
+    for (base, folder, files, manifests) in folders {
+        let stems = manifests > 1 || above.contains(&base);
+        for kit in read_kits(&base, &files, stems, limits) {
+            match kit {
+                Ok(kit) if !names.insert(kit.name.clone()) => {
+                    failed.push((folder.clone(), KitError::Name(kit.name)));
+                }
+                Ok(kit) => kits.push(Kit {
+                    folder: base.clone(),
+                    ..kit
+                }),
+                Err(error) => failed.push((folder.clone(), error)),
+            }
+        }
+    }
+    Ok((kits, failed))
+}
+
+/// The folders directly in the archive's `folder`, named `name`, each named `<name>/<its name>`
+/// in lower case, and its files ([`files_in`]'s); a folder whose name is not UTF-8 is refused
+/// into `failed`. Each folder counts towards `seen`.
+///
+/// # Errors
+///
+/// [`KitError::Io`] when `folder` cannot be listed, [`KitError::TooLarge`] past `max_dirs`
+/// folders seen.
+#[allow(clippy::type_complexity)]
+fn archive_folder(
+    folder: &Path,
+    name: &str,
+    seen: &mut usize,
+    limits: &KitLimits,
+    failed: &mut Vec<(PathBuf, KitError)>,
+) -> Result<(Vec<(PathBuf, String)>, BTreeMap<String, PathBuf>), KitError> {
+    let io = |source| KitError::Io {
+        path: folder.to_owned(),
+        source,
+    };
+    let (mut inner, mut files) = (Vec::new(), BTreeMap::new());
+    for entry in fs::read_dir(folder).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let kind = entry.file_type().map_err(io)?;
+        let part = entry.file_name().into_string();
+        if kind.is_file() {
+            if let Ok(part) = part {
+                files.insert(part.to_ascii_lowercase(), entry.path());
+            }
+            continue;
+        }
+        if !kind.is_dir() {
+            continue;
+        }
+        *seen += 1;
+        if *seen > limits.max_dirs {
+            return Err(KitError::TooLarge {
+                what: "folders",
+                size: *seen as u64,
+                limit: limits.max_dirs as u64,
+            });
+        }
+        match part {
+            Ok(part) => inner.push((
+                entry.path(),
+                format!("{name}/{}", part.to_ascii_lowercase()),
+            )),
+            Err(part) => {
+                failed.push((entry.path(), KitError::Name(part.to_string_lossy().into())));
+            }
+        }
+    }
+    Ok((inner, files))
 }
 
 /// Reads the lone lair blueprints in `folder`, in name order: each regular file directly in it
@@ -792,6 +976,7 @@ fn lair_kit(shape: PieceShape) -> Kit {
             max: [r, max[1] - py, r],
         }),
         skipped: Vec::new(),
+        folder: String::new(),
     }
 }
 
@@ -845,6 +1030,7 @@ pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit,
         pieces,
         bounds: None,
         skipped,
+        folder: String::new(),
     })
 }
 

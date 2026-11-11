@@ -48,25 +48,27 @@
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
 //! and the spawn templates, which come from private captures, are described by counts only.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use trove_codec::FoundOffsets;
-use trove_content::dungeon::{KitLimits, load_kits, load_lairs, load_rooted};
+use trove_content::dungeon::{
+    Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_rooted,
+};
 use trove_content::tables::{FloorSets, RecipeBook};
 use trove_content::{BuildFingerprint, Install};
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use trove_world::WorldContent;
 use trove_world::adventure::Decorations;
-use trove_world::data::Data;
-use trove_world::dungeons::{FilePieces, Kits, own_lairs};
+use trove_world::data::{Data, KitData};
+use trove_world::dungeons::{FilePieces, KitDraw, Kits, own_lairs};
 use trove_world::tower::{Tower, TowerData};
-use trove_world::worlds::Biome;
 
 use crate::config::{Config, ContentSource};
 use crate::protocol;
@@ -119,8 +121,9 @@ pub struct Prepared {
     /// The decorations the adventure worlds' ground grows, the install's blueprints
     /// ([`load_decorations`]); `None` on the placeholder content.
     pub decorations: Option<Arc<Decorations>>,
-    /// The dungeon kits the adventure worlds place ([`load_dungeons`]): `world.dungeons`'s, or
-    /// troved's own lairs; `None` on the placeholder content.
+    /// The dungeon kits the adventure worlds place ([`load_dungeons`]): `world.dungeons`'s and
+    /// `world.dungeon_archive`'s, or troved's own lairs, and `world.lairs`'s; `None` on the
+    /// placeholder content.
     pub dungeons: Option<Kits>,
     /// The Shadow Tower of `world.dungeons`'s kits ([`load_tower`]); `None` without them.
     pub tower: Option<Arc<Tower>>,
@@ -257,6 +260,10 @@ pub enum StartupError {
     /// The folder `world.lairs` names could not be listed.
     #[error("world.lairs: {0}")]
     Lairs(String),
+    /// The folder `world.dungeon_archive` names is missing, is no archive's or could not be
+    /// listed.
+    #[error("world.dungeon_archive: {0}")]
+    DungeonArchive(String),
     /// The spawn template file could not be used.
     #[error(
         "world.spawn_templates: {0}; write it again with trovecap spawn-templates, or remove the key"
@@ -619,19 +626,40 @@ pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, Sta
 }
 
 /// Step 6 too: the dungeon kits the adventure worlds place: those of the folder `world.dungeons`
-/// names (`trove_content::dungeon::load_kits`, untrusted data read within limits), or troved's own
-/// lairs from the install's blueprints (`trove_world::dungeons::own_lairs`), and beside them the
-/// lairs of `world.lairs` (`load_lairs`); `None` on the placeholder content.
+/// names (`trove_content::dungeon::load_kits`, untrusted data read within limits) and of the
+/// dungeon archive `world.dungeon_archive` names (`load_archive`, the same), or troved's own lairs
+/// from the install's blueprints without either (`trove_world::dungeons::own_lairs`), and beside
+/// them the lairs of `world.lairs` (`load_lairs`), each, with the archive, drawn as a variation of
+/// the kit it was cut from (`Kits::linked`), an event's drawn only while `world.live_events` names
+/// it; `None` on the placeholder content.
 ///
 /// # Errors
 ///
-/// [`StartupError::Dungeons`] or [`StartupError::Lairs`] when a folder cannot be listed;
-/// [`StartupError::Decorations`] when the install cannot be opened.
+/// [`StartupError::Dungeons`], [`StartupError::DungeonArchive`] or [`StartupError::Lairs`] when a
+/// folder is missing or cannot be listed; [`StartupError::Decorations`] when the install cannot
+/// be opened.
 pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
     if config.world.content == ContentSource::Placeholder {
         return Ok(None);
     }
-    let kits = kits_of_dungeons(config)?;
+    let live = &config.world.live_events;
+    info!(live_events = ?live, "the adventure worlds draw an event's dungeons only while it is live");
+    let mut kits = kits_of_dungeons(config, live)?;
+    if let Some(root) = &config.world.dungeon_archive {
+        let (archive, unreadable, refused) = kits_of_archive(root, live)?;
+        let names: HashSet<String> = archive.list().iter().map(|kit| kit.name.clone()).collect();
+        // Counted once joined, where a kit an earlier source holds shows as a copy.
+        kits = kits.join(archive);
+        let (drawn, out) = draw_counts(kits.draws().filter(|(kit, _)| names.contains(&kit.name)));
+        info!(
+            kits = names.len(),
+            unreadable,
+            refused_names = refused,
+            in_a_draw = %drawn,
+            out_of_the_draw = %out,
+            "the adventure worlds hold the kits of world.dungeon_archive"
+        );
+    }
     let Some(folder) = &config.world.lairs else {
         return Ok(Some(kits));
     };
@@ -641,15 +669,36 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
     for (path, error) in &failed {
         warn!(file = %path.display(), %error, "a lair of world.lairs did not read");
     }
-    let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(limits)));
-    let placed = Biome::ALL
-        .into_iter()
-        .map(|biome| lairs.in_biome(biome).count())
-        .sum::<usize>();
+    let mut lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(limits)), live);
+    let mut links = Vec::new();
+    if config.world.dungeon_archive.is_some() {
+        (lairs, links) = lairs.linked(&kits, live);
+    }
+    for link in &links {
+        match &link.kit {
+            Some((kit, share)) => info!(
+                lair = ?link.lair,
+                kit = ?kit,
+                share = %format!("{share:.2}"),
+                "a lair of world.lairs was cut from this kit, and is drawn as one of its variations"
+            ),
+            None if link.gave_up => warn!(
+                lair = ?link.lair,
+                "a lair of world.lairs was not matched: a piece of it did not read, or it passed \
+                 data/kits.yaml's cut_lairs.box_cells or cut_lairs.work, so it links to no kit"
+            ),
+            None => info!(lair = ?link.lair, "a lair of world.lairs holds no kit's piece"),
+        }
+    }
+    let linked = links.iter().filter(|link| link.kit.is_some()).count();
+    let (drawn, out) = draw_counts(lairs.draws());
     info!(
         lairs = lairs.list().len(),
         unreadable = failed.len(),
-        in_a_biome = placed,
+        linked,
+        unlinked = links.len() - linked,
+        in_a_draw = %drawn,
+        out_of_the_draw = %out,
         "the adventure worlds place the lairs of world.lairs too"
     );
     Ok(Some(kits.join(lairs)))
@@ -688,26 +737,30 @@ pub fn load_tower(
     }
 }
 
-/// The kits of `world.dungeons`, or troved's own lairs without it.
-fn kits_of_dungeons(config: &Config) -> Result<Kits, StartupError> {
+/// The kits of `world.dungeons`, `live` the events on; troved's own lairs without it and
+/// `world.dungeon_archive`.
+fn kits_of_dungeons(config: &Config, live: &[String]) -> Result<Kits, StartupError> {
     if let Some(folder) = &config.world.dungeons {
         let limits = KitLimits::DEFAULT;
         let (kits, failed) = load_kits(folder, &limits)
             .map_err(|error| StartupError::Dungeons(format!("{}: {error}", folder.display())))?;
         let skipped: usize = kits.iter().map(|kit| kit.skipped.len()).sum();
-        let kits = Kits::new(kits, Arc::new(FilePieces::new(limits)));
-        let placed = Biome::ALL
-            .into_iter()
-            .map(|biome| kits.in_biome(biome).count())
-            .sum::<usize>();
+        let refused = refused_names(&failed);
+        let kits = Kits::new(kits, Arc::new(FilePieces::new(limits)), live);
+        let (drawn, out) = draw_counts(kits.draws());
         info!(
             kits = kits.list().len(),
-            unreadable = failed.len(),
+            unreadable = failed.len() - refused,
+            refused_names = refused,
             pieces_skipped = skipped,
-            in_a_biome = placed,
+            in_a_draw = %drawn,
+            out_of_the_draw = %out,
             "the adventure worlds place the dungeon kits of world.dungeons"
         );
         return Ok(kits);
+    }
+    if config.world.dungeon_archive.is_some() {
+        return Ok(Kits::none());
     }
     let install = Install::open(&config.install.path).map_err(|error| {
         StartupError::Decorations(format!(
@@ -721,6 +774,62 @@ fn kits_of_dungeons(config: &Config) -> Result<Kits, StartupError> {
         "the adventure worlds hold troved's own lairs (world.dungeons names no folder)"
     );
     Ok(kits)
+}
+
+/// The kits of the dungeon archive at `root`, `live` the events on, with how many did not read and
+/// how many names were refused.
+fn kits_of_archive(root: &Path, live: &[String]) -> Result<(Kits, usize, usize), StartupError> {
+    let refused = |why: String| StartupError::DungeonArchive(format!("{}: {why}", root.display()));
+    if !root.is_dir() {
+        return Err(refused("no such folder".to_owned()));
+    }
+    let kinds = &KitData::builtin().kinds;
+    let listed =
+        |kind: &String| std::fs::symlink_metadata(root.join(kind)).is_ok_and(|m| m.is_dir());
+    if !kinds.iter().any(listed) {
+        let why = format!(
+            "holds no {} folder: name the archive's v2.06/blueprints/poi",
+            kinds.join(" or ")
+        );
+        return Err(refused(why));
+    }
+    let limits = KitLimits::DEFAULT;
+    let (kits, failed) =
+        load_archive(root, kinds, &limits).map_err(|error| refused(error.to_string()))?;
+    for (path, error) in &failed {
+        debug!(folder = ?path, error = ?error, "a kit of world.dungeon_archive did not read");
+    }
+    let refused = refused_names(&failed);
+    let kits = Kits::archive(kits, Arc::new(FilePieces::new(limits)), live);
+    Ok((kits, failed.len() - refused, refused))
+}
+
+/// How many of a source's kits that did not read were refused for their names.
+fn refused_names(failed: &[(PathBuf, KitError)]) -> usize {
+    failed
+        .iter()
+        .filter(|(_, error)| matches!(error, KitError::Name(_)))
+        .count()
+}
+
+/// A source's kits for its log line: in a draw, by biome, and out of the draw, by why.
+fn draw_counts<'a>(draws: impl Iterator<Item = (&'a Arc<Kit>, &'a KitDraw)>) -> (String, String) {
+    let (mut drawn, mut out) = (BTreeMap::<String, usize>::new(), BTreeMap::new());
+    for (_, draw) in draws {
+        match draw.out {
+            None => {
+                for biome in &draw.biomes {
+                    *drawn.entry(biome.name().to_owned()).or_default() += 1;
+                }
+            }
+            Some(why) => *out.entry(format!("{why:?}")).or_default() += 1,
+        }
+    }
+    let list = |counts: BTreeMap<String, usize>| {
+        let counts: Vec<String> = counts.iter().map(|(key, n)| format!("{key} {n}")).collect();
+        counts.join(", ")
+    };
+    (list(drawn), list(out))
 }
 
 /// The names of the mobs `mobs` can bring into being, for a log line: `none` when it has none.

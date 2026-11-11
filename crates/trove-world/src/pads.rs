@@ -105,7 +105,7 @@ impl Pads {
             let x = i32::try_from(pad).ok().and_then(|pad| pad.checked_mul(PAD));
             let x = x.ok_or_else(|| WorldError::InvalidContent("too many rooms".into()))?;
             let room = PlacedDungeon::new(kit, layout, [x - min[0], -min[1], -min[2]]);
-            cells.push(Arc::new(room.cells(source)?));
+            cells.push(Arc::new(room.cells(source, false)?));
             objects.push(room.objects(source)?);
             placed.push(Arc::new(room));
         }

@@ -85,8 +85,9 @@ pub const WALLET_GRANT_MAX: i64 = 2_147_483_647;
 pub const GARDEN_AGE_MAX: u32 = 8_760;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 58] = [
+pub const METHODS: [&str; 59] = [
     "status",
+    "server.metrics",
     "account.list",
     "account.allow",
     "account.deny",
@@ -147,8 +148,9 @@ pub const METHODS: [&str; 58] = [
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 6] = [
+const PARAMLESS: [&str; 7] = [
     "status",
+    "server.metrics",
     "mob.list",
     "account.list",
     "account.pending",
@@ -168,6 +170,10 @@ pub enum Request {
     /// [`ServerStatus`](crate::results::ServerStatus).
     #[serde(rename = "status")]
     Status,
+    /// `server.metrics`: what troved measured of its own work, read without queueing any work;
+    /// returns [`Metrics`](crate::results::Metrics).
+    #[serde(rename = "server.metrics")]
+    ServerMetrics,
     /// `account.list`: every known account; returns a list of
     /// [`AccountSummary`](crate::results::AccountSummary).
     #[serde(rename = "account.list")]
@@ -643,7 +649,8 @@ pub struct WorldZoneParams {
 pub struct WorldDungeonPlaceParams {
     /// The world.
     pub world: WorldRef,
-    /// The kit: a kit's name, or `lair` or `dungeon` for one of that kind fit for the biome.
+    /// The kit: a kit's name, or `lair`, `recipe` or `dungeon` for one of that class in the
+    /// biome's draw.
     pub kit: String,
     /// The column's x and z; near the world's spawn when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1462,6 +1469,7 @@ impl Request {
     pub fn method(&self) -> &'static str {
         match self {
             Self::Status => "status",
+            Self::ServerMetrics => "server.metrics",
             Self::AccountList => "account.list",
             Self::AccountAllow(_) => "account.allow",
             Self::AccountDeny(_) => "account.deny",
@@ -1528,6 +1536,7 @@ impl Request {
     pub fn is_mutating(&self) -> bool {
         match self {
             Self::Status
+            | Self::ServerMetrics
             | Self::AccountList
             | Self::AccountPending
             | Self::ImportStatus(_)
@@ -1624,15 +1633,19 @@ impl Request {
             }
             Self::CornerstoneImport(params) => check_free_text("name", &params.name),
             Self::WorldDungeonPlace(params)
-                if params.kit.is_empty()
-                    || params.kit.len() > KIT_NAME_MAX
+                if params.kit.len() > KIT_NAME_MAX
                     || !params
                         .kit
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) =>
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b))
+                    || params
+                        .kit
+                        .split('/')
+                        .any(|part| part.bytes().all(|b| b == b'.')) =>
             {
                 Err(InvalidValue::new(format!(
-                    "kit must be 1 to {KIT_NAME_MAX} letters, digits, '_', '-' or '.'"
+                    "kit must be 1 to {KIT_NAME_MAX} letters, digits, '_', '-', '.' or '/' \
+                     between names"
                 )))
             }
             Self::ImportSkip(params) if !params.confirm => {
@@ -1912,6 +1925,7 @@ mod tests {
     fn samples() -> Vec<(Request, Value)> {
         vec![
             (Request::Status, json!({"method": "status"})),
+            (Request::ServerMetrics, json!({"method": "server.metrics"})),
             (Request::AccountList, json!({"method": "account.list"})),
             (
                 Request::AccountAllow(AccountAllowParams {
@@ -2618,6 +2632,7 @@ mod tests {
             .validate()
         };
         assert!(place("faesanctuary").is_ok() && place("lair").is_ok());
+        assert!(place("lair/candy/cookie").is_ok() && place("lair//cookie").is_err());
         assert!(place("").is_err() && place("../x").is_err() && place(&"k".repeat(65)).is_err());
         // A cornerstone import names a slot of 0 to 3 and its file by printable text.
         let import = |name: &str, slot| {

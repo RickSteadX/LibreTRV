@@ -130,6 +130,7 @@ use std::time::Instant;
 
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info, trace, warn};
+use trove_admin::results::{OutboxRow, ThinkPhases, WorldMetrics, WorldTraffic};
 use trove_codec::RawMessage;
 use trove_content::tables::{BlockConverter, EffectMappings, ItemDef, Picker, UseKind, prefab_key};
 use trove_store::{
@@ -233,6 +234,13 @@ pub(crate) struct Tick {
     /// When its `MovementUpdate` arrived.
     arrived: Instant,
     _slot: TickSlot,
+}
+
+impl Tick {
+    /// When its `MovementUpdate` arrived.
+    pub(crate) fn arrived(&self) -> Instant {
+        self.arrived
+    }
 }
 
 struct TickSlot(Arc<AtomicUsize>);
@@ -544,6 +552,13 @@ struct Member {
     world: Lane,
     /// How often its lossy messages were dropped because its client stopped reading.
     dropped: u64,
+    /// Since its world last counted it ([`WorldHost::metrics`]), beside its lanes' counts: the
+    /// movement relays its movement ticks sent ...
+    relayed: u64,
+    /// ... the map columns streamed to it ...
+    streamed: u64,
+    /// ... and the times streaming found its map-data outbox too full ([`WorldTraffic`]).
+    held_back: u64,
     seat: Seat,
     /// The yaw its last movement update carried (`f32` bits), so a turn goes out once.
     told_yaw: Option<u32>,
@@ -650,6 +665,25 @@ const WORLD: &str = "world";
 const MAP_DATA: &str = "map-data";
 
 impl Member {
+    /// Adds what it counted since the last call to `world`'s traffic.
+    fn count_into(&mut self, world: &mut WorldTraffic) {
+        world.add(&WorldTraffic {
+            world: self.world.take_counts(),
+            map: self.map.as_mut().map(Lane::take_counts).unwrap_or_default(),
+            relays: std::mem::take(&mut self.relayed),
+            columns: std::mem::take(&mut self.streamed),
+            held_back: std::mem::take(&mut self.held_back),
+        });
+    }
+
+    /// Its outboxes now.
+    fn outboxes(&self) -> OutboxRow {
+        OutboxRow {
+            world: self.world.occupancy(),
+            map: self.map.as_ref().map(Lane::occupancy).unwrap_or_default(),
+        }
+    }
+
     /// Counts and logs what a send to its `connection`'s lane did ([`Lane::send`]).
     fn note(&mut self, connection: &'static str, pushed: Pushed) {
         match pushed {
@@ -738,6 +772,11 @@ pub(crate) struct WorldHost {
     /// How many times the store's books had changed when the players were last told
     /// ([`WorldHost::tell_store`]); `None` before the first tick.
     store_changes: Option<usize>,
+    /// The times of [`WorldHost::think`]'s phases, for `server.metrics`.
+    think_phases: ThinkPhases,
+    /// What each loaded world's players were sent, as its members last counted it
+    /// ([`WorldHost::metrics`]).
+    traffic: HashMap<WorldId, WorldTraffic>,
 }
 
 /// One player's messages of an engine pass: its world events, its block hits and regrowth, which
@@ -833,13 +872,18 @@ fn block_of(position: Position) -> [i32; 3] {
     position.block().map_or([0, 0, 0], BlockPos::to_array)
 }
 
+/// `time` in nanoseconds, as `server.metrics` gives times.
+fn nanos(time: std::time::Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// The world map's dungeons of the loaded adventure world `world` ([`WorldHost::entry_dungeon_map`]).
 fn dungeon_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
     let ground = registry.instance(world)?.adventure_ground()?;
     let mapped: Vec<_> = ground
         .mapped_dungeons()
-        .into_iter()
-        .map(|(hex, dungeon)| (hex, dungeon.kind(), dungeon.origin))
+        .iter()
+        .map(|(hex, dungeon)| crate::world::content::MapRecord::of(*hex, dungeon))
         .collect();
     info!(world = %world, dungeons = mapped.len(), "the world map lists the world's dungeons");
     Some(crate::world::content::dungeon_map_body(&mapped))
@@ -1133,6 +1177,8 @@ impl WorldHost {
             catalog: None,
             flash: false,
             store_changes: None,
+            think_phases: ThinkPhases::default(),
+            traffic: HashMap::new(),
         };
         for world in tier_worlds {
             host.warm_adventure(world);
@@ -1324,6 +1370,9 @@ impl WorldHost {
                 entity: join.entity,
                 world: Lane::new(join.outbox),
                 dropped: 0,
+                relayed: 0,
+                streamed: 0,
+                held_back: 0,
                 seat: join.seat,
                 told_yaw: None,
                 told_velocity: None,
@@ -2259,9 +2308,12 @@ impl WorldHost {
     /// them on leave; a failed write stays pending for the next flush.
     pub(crate) fn leave(&mut self, store: &mut Store, session: SessionId) {
         self.keep_boosts(store, session, Instant::now());
-        let Some(member) = self.members.remove(&session) else {
+        let Some(mut member) = self.members.remove(&session) else {
             return;
         };
+        if let Some(world) = self.registry.world_of(session) {
+            member.count_into(self.traffic.entry(world).or_default());
+        }
         let was_hidden = member.seat == (Seat::Puppet { visible: false });
         self.keep_crafting_at_leave(store, session, member.account);
         match self.registry.leave(store, session) {
@@ -2402,6 +2454,8 @@ impl WorldHost {
             && self.members.get_mut(&session).is_some_and(|member| {
                 member.told_yaw.replace(rotation.yaw.to_bits()) != Some(rotation.yaw.to_bits())
             });
+        // The movement relays this tick sent, counted on the mover ([`WorldHost::metrics`]).
+        let mut relayed = 0;
         for outgoing in events {
             let WorldEvent::PlayerMoved {
                 entity,
@@ -2431,6 +2485,7 @@ impl WorldHost {
                 {
                     let frame = vec![protocol::set_velocity(entity.0, velocity)];
                     self.deliver_frame(to, frame, Delivery::Lossy);
+                    relayed += 1;
                 }
                 continue;
             }
@@ -2464,6 +2519,10 @@ impl WorldHost {
                 Delivery::Lossy
             };
             self.deliver_frame(outgoing.to, frame, delivery);
+            relayed += 1;
+        }
+        if let Some(member) = self.members.get_mut(&session) {
+            member.relayed += relayed;
         }
         // A protection switch's columns first, then streaming (the `mapdata` module's docs).
         self.send_resent(session);
@@ -3267,8 +3326,10 @@ impl WorldHost {
     /// table says ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a
     /// lost stop would leave it walking on in that client), the positions on the way may be. A
     /// block a bullet or a blast wore out goes after them ([`WorldHost::route_engine`]). Last,
-    /// what waits for each player's outboxes goes as they drain ([`Lane::flush`]).
+    /// what waits for each player's outboxes goes as they drain ([`Lane::flush`]). Each phase is
+    /// timed ([`WorldHost::think_phases`]).
     pub(crate) fn think(&mut self, store: &mut Store, now: Instant) {
+        let began = Instant::now();
         // A pass a panic left open goes out now, late rather than lost (`WorldHost::end_pass`).
         self.end_pass();
         // At the real instant, not `now`: the two clocks are compared as they run.
@@ -3280,14 +3341,17 @@ impl WorldHost {
             self.drain_inbox(store, session);
         }
         self.finish_holds(store, now);
+        let drained = Instant::now();
         let mut events = self.registry.tick(now);
         events.extend(self.registry.open_next_portals(store));
+        let ticked = Instant::now();
         self.route_engine(store, events, now);
         self.expire_patrons(store, now);
         let decayed = self.registry.decay(now);
         self.route(decayed, None);
         self.tell_flash(now);
         self.tell_store(now);
+        let routed = Instant::now();
         for member in self.members.values_mut() {
             let pushed = member.world.flush();
             member.note(WORLD, pushed);
@@ -3296,6 +3360,55 @@ impl WorldHost {
                 member.note(MAP_DATA, pushed);
             }
         }
+        let phases = &mut self.think_phases;
+        phases.inbox.record_duration(drained - began);
+        phases.worlds.record_duration(ticked - drained);
+        phases.route.record_duration(routed - ticked);
+        phases.flush.record_duration(routed.elapsed());
+    }
+
+    /// The times of the thinks' phases so far.
+    pub(crate) fn think_phases(&self) -> &ThinkPhases {
+        &self.think_phases
+    }
+
+    /// Each loaded world's numbers, for `server.metrics`: what it holds now, and what its players
+    /// were sent, the members' counts since the last call added in. Once a second on the store
+    /// thread (`crate::store_actor`).
+    pub(crate) fn metrics(&mut self) -> Vec<WorldMetrics> {
+        for (session, member) in &mut self.members {
+            if let Some(world) = self.registry.world_of(*session) {
+                member.count_into(self.traffic.entry(world).or_default());
+            }
+        }
+        let registry = &self.registry;
+        self.traffic
+            .retain(|world, _| registry.instance(*world).is_some());
+        let row = |instance: &trove_world::Instance| {
+            let world = instance.world();
+            let memo = instance.column_terrain().map(ColumnTerrain::memo_counts);
+            let memo = memo.unwrap_or_default();
+            let (ticks, tick_time) = instance.tick_time();
+            let outboxes = instance
+                .players()
+                .filter_map(|(session, _)| self.members.get(&session));
+            Some(WorldMetrics {
+                name: world.name.clone(),
+                kind: crate::admin::admin_kind(world.kind)?,
+                tier: world.tier,
+                players: instance.player_count() as u64,
+                mobs: instance.mob_count() as u64,
+                mobs_awake: instance.awake_count() as u64,
+                ticks,
+                tick_ns: nanos(tick_time),
+                columns_kept: memo.kept,
+                columns_made: memo.made,
+                made_ns: nanos(memo.made_time),
+                traffic: self.traffic.get(&world.id).cloned().unwrap_or_default(),
+                outboxes: outboxes.map(Member::outboxes).collect(),
+            })
+        };
+        registry.instances().filter_map(row).collect()
     }
 
     /// The ability inputs waiting in `session`'s player's inbox, handed to trove-world in their

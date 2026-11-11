@@ -1311,12 +1311,12 @@ impl WorldHost {
             .service_holding(crate::world::content::DUNGEON_MAP)?;
         let mapped: Vec<_> = ground
             .mapped_dungeons()
-            .into_iter()
-            .map(|(hex, dungeon)| (hex, dungeon.kind(), dungeon.origin))
+            .iter()
+            .map(|(hex, dungeon)| crate::world::content::MapRecord::of(*hex, dungeon))
             .collect();
         let cleared: Vec<[i32; 3]> = mapped
             .iter()
-            .map(|&(_, _, origin)| origin)
+            .map(|record| record.origin)
             .filter(|&origin| instance.dungeon_cleared(origin))
             .collect();
         let body = crate::world::content::dungeon_map_body_with(&mapped, &cleared);

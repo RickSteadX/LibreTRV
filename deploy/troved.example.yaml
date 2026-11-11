@@ -75,13 +75,25 @@ world:
   # the folder as untrusted data, within limits, and runs nothing from it. Left out, the worlds hold
   # troved's own lairs, made from the install's blueprints.
   # dungeons: /var/lib/troved/dungeons
+  # The dungeon archive's v2.06/blueprints/poi folder: troved reads the kits of its lair and shrine
+  # folders, named by their paths (lair/candy/cookie), as untrusted data within limits, into their
+  # biomes' draws, and an admin may place them by name. They are the work of the game's developers
+  # and of the players and builders the archive's CONTRIBUTORS.md credits: read from your folder,
+  # never redistributed. troved reads their pieces again while it runs, so moving the folder
+  # leaves their dungeons bare until a restart.
+  # dungeon_archive: /var/lib/troved/dungeon-archive/v2.06/blueprints/poi
   # A folder of the lairs `trovecap lairs` cut from redacted captures, one
   # {biome}_{number}_{letter}.blueprint each. The adventure worlds place them in the biomes their
   # names give, beside the kits of dungeons (or troved's own lairs); outposts only by an admin's
-  # `world dungeon place`. troved reads the folder as untrusted data, within limits. The
-  # blueprints come from private captures: keep them 0600 in a folder of 0700, as trovecap writes
-  # them.
+  # `world dungeon place`. With dungeon_archive, each is matched by its blocks to the kit it was
+  # cut from, and is drawn as one of that kit's variations; the log names each match.
+  # troved reads the folder as untrusted data, within limits. The blueprints come from private
+  # captures: keep them 0600 in a folder of 0700, as trovecap writes them.
   # lairs: /var/lib/troved/lairs
+  # The live events (shadowseve, snowfest, sunfest, bunfest): an event's dungeons, such as the
+  # Snowfest trees and the Shadows Eve pumpkin lairs, stand only while it is listed here.
+  # Left out, none is.
+  # live_events: [snowfest]
   # The product books that `trovecap product-books` cut from a redacted capture. troved no longer
   # answers from them: the store sells the class page troved builds from its class table, with or
   # without this key, and a purchase grants the class, makes it active and is answered as the

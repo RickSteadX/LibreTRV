@@ -1385,7 +1385,7 @@ pub fn prop_spawn(
         .expect("a position");
     let mut run = UpdateBuilder::new();
     run.push(&transform);
-    if let trove_world::dungeon_runs::Prop::Chest(biome) = prop {
+    if let trove_world::dungeon_runs::Prop::Chest(biome, _) = prop {
         let mut tags = Body::new(0xD4).expect("in the schema");
         tags.set(1, Val::List(vec![Val::Str(biome.name().to_owned())]))
             .expect("the tags");

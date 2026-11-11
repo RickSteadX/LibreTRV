@@ -24,12 +24,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use trove_content::dungeon::{
-    COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, PieceCell, PieceCells, PieceShape,
+    COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, KitPiece, PieceCell, PieceCells, PieceShape,
     PieceSwitch, TRAP_KINDS, load_piece_cells,
 };
 
 use crate::block_kinds;
 use crate::columns::{HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, SOLID_LIGHT};
+use crate::data::KitData;
 use crate::error::WorldError;
 use crate::geom::BlockPos;
 use crate::objects::ObjectSpec;
@@ -491,12 +492,162 @@ pub fn assemble_with_stats(kit: &Kit, seed: u64) -> (Option<Layout>, AssemblySta
     )
 }
 
+/// What a kit is in the game (docs/worldgen.md section 9): it chooses the draw a kit enters. The
+/// kit's [`KitKind`] keeps choosing the assembler's bounds, as in the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KitClass {
+    /// A lair: the archive's `lair/`, a kit of type `Lair`, a captured lair.
+    Lair,
+    /// A recipe lair: the archive's `shrine/<land>/recipe*`.
+    Recipe,
+    /// The crowd lair: the archive's `shrine/unity`.
+    Crowd,
+    /// A large dungeon: any other kit of `world.dungeons`.
+    Large,
+    /// An outpost, never drawn (the owner's Q4).
+    Outpost,
+    /// A shrine of no known use, never drawn.
+    #[serde(rename = "none")]
+    Unused,
+}
+
+/// Why the adventure placement never picks a kit, which stays placeable by name: the draw rules of
+/// docs/worldgen.md section 9, in their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutOfDraw {
+    /// No biome, or a class never drawn.
+    NoBiome,
+    /// No boss spot (tag 3 or 4), so it could never be cleared.
+    NoBoss,
+    /// An archive kit with a piece that did not load: the client refuses such a kit (FACT,
+    /// `FUN_140529490`, "One or more pieces failed to load").
+    PieceMissing,
+    /// A five-star kit, holding [`MASTER_QUEST`]: troved has no five-star mode.
+    FiveStar,
+    /// data/kits.yaml leaves it out by the owner's decision.
+    Owner,
+    /// A developer's copy, by data/kits.yaml's patterns.
+    Test,
+    /// An event's kit (data/kits.yaml `events`) while `world.live_events` does not name it.
+    Event,
+    /// An exact copy of a kit an earlier source holds.
+    Copy,
+}
+
+/// The master quest's tag, which marks a five-star kit (FACT, the exe's tag names).
+pub const MASTER_QUEST: u8 = 77;
+
+/// Hard dirt and hard stone, the kinds an adventure dungeon's dirt (1) and stone (3) take
+/// (FACT, the exe's block types).
+pub const HARD_DIRT_KIND: u16 = 50;
+/// See [`HARD_DIRT_KIND`].
+pub const HARD_STONE_KIND: u16 = 51;
+
+/// How the adventure placement takes a kit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KitDraw {
+    /// The biomes it stands in.
+    pub biomes: Vec<Biome>,
+    /// What it is in the game.
+    pub class: KitClass,
+    /// Why the placement never picks it, if so.
+    pub out: Option<OutOfDraw>,
+    /// The design it is drawn as, before its variation: [`kit_design`], or that of the kit a
+    /// captured lair was cut from ([`Kits::linked`]).
+    pub design: String,
+}
+
+impl KitDraw {
+    /// `kit`'s draw in `biome`, or its event's (data/kits.yaml `event_biomes`), of `class`, the
+    /// draw rules of every source applied, `live` the events on, and an archive's piece rule too.
+    fn of(
+        kit: &Kit,
+        biome: Option<Biome>,
+        class: KitClass,
+        archive: bool,
+        live: &[String],
+    ) -> Self {
+        let biome = KitData::builtin().event_biome(&kit.name, biome);
+        let tags = || kit.pieces.iter().flat_map(|piece| &piece.shape.tags);
+        let boss = |tag: &Joint| matches!(Spot::of(tag.number), Some(Spot::Quest | Spot::Boss));
+        let out = if biome.is_none() || matches!(class, KitClass::Outpost | KitClass::Unused) {
+            Some(OutOfDraw::NoBiome)
+        } else if !tags().any(boss) {
+            Some(OutOfDraw::NoBoss)
+        } else if archive && !kit.skipped.is_empty() {
+            Some(OutOfDraw::PieceMissing)
+        } else if tags().any(|tag| tag.number == MASTER_QUEST) {
+            Some(OutOfDraw::FiveStar)
+        } else {
+            Self::chosen(&kit.name, live)
+        };
+        Self {
+            biomes: biome.into_iter().collect(),
+            class,
+            out,
+            design: kit_design(&kit.name).to_owned(),
+        }
+    }
+
+    /// The draw rules of data/kits.yaml for the kit `name`: left out, or an event's that `live`
+    /// does not name.
+    fn chosen(name: &str, live: &[String]) -> Option<OutOfDraw> {
+        let data = KitData::builtin();
+        let off = |event: &str| !live.iter().any(|on| on == event);
+        let event = || {
+            data.event_of(name)
+                .is_some_and(off)
+                .then_some(OutOfDraw::Event)
+        };
+        data.left_out_of(name).or_else(event)
+    }
+
+    /// A kit of `world.dungeons` or troved's own: a lair by its type, else a large dungeon.
+    fn by_kind(kit: &Kit) -> KitClass {
+        match kit.kind {
+            KitKind::Lair => KitClass::Lair,
+            KitKind::Dungeon => KitClass::Large,
+        }
+    }
+}
+
+/// Whether `a`, whose cells `a_cells` gives, and `b`, whose cells `b_cells` gives, are one kit
+/// read twice: one type and the same pieces, each with its name, uses, weight, joints, bounds,
+/// collisions and cells, read only where all else is the same.
+fn same_kit(a: &Kit, b: &Kit, a_cells: &dyn PieceSource, b_cells: &dyn PieceSource) -> bool {
+    fn shape(piece: &KitPiece) -> impl PartialEq + '_ {
+        let s = &piece.shape;
+        let uses = (piece.quantity, piece.weight.to_bits());
+        (
+            uses,
+            &s.name,
+            s.plug,
+            &s.sockets,
+            &s.tags,
+            s.bounds,
+            &s.collisions,
+            s.cells,
+        )
+    }
+    let cells = |(p, q): (&KitPiece, &KitPiece)| {
+        let (p, q) = (a_cells.cells(&p.shape), b_cells.cells(&q.shape));
+        matches!((p, q), (Ok(p), Ok(q)) if p == q)
+    };
+    let pieces = || a.pieces.iter().zip(&b.pieces);
+    a.kind == b.kind
+        && a.pieces.len() == b.pieces.len()
+        && pieces().all(|(p, q)| shape(p) == shape(q))
+        && pieces().all(cells)
+}
+
 /// The kits, held for placing: by name.
 #[derive(Clone)]
 pub struct Kits {
     kits: Vec<Arc<Kit>>,
-    /// Per kit, the biomes it stands in.
-    biomes: Vec<Vec<Biome>>,
+    /// Per kit, how the placement takes it.
+    draws: Vec<KitDraw>,
     source: Arc<dyn PieceSource>,
 }
 
@@ -520,83 +671,180 @@ impl Kits {
     pub fn none() -> Self {
         Self {
             kits: Vec::new(),
-            biomes: Vec::new(),
+            draws: Vec::new(),
             source: Arc::new(MemoryPieces::new()),
         }
     }
 
-    /// `kits`, whose cells `source` gives, each in the biome its name says ([`kit_biome`]).
+    /// `kits`, those of `world.dungeons`, whose cells `source` gives, each in the biome its name
+    /// says ([`kit_biome`]) or else its parent folder's word (data/kits.yaml `folders`), `live`
+    /// the events on.
     #[must_use]
-    pub fn new(kits: Vec<Kit>, source: Arc<dyn PieceSource>) -> Self {
-        let kits = kits
-            .into_iter()
-            .map(|kit| {
-                let biomes = kit_biome(&kit.name).into_iter().collect();
-                (kit, biomes)
-            })
-            .collect();
-        Self::with_biomes(kits, source)
+    pub fn new(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
+        let folders = &KitData::builtin().folders;
+        let kits = kits.into_iter().map(|kit| {
+            let parent = kit.folder.rsplit_once('/').map(|(parent, _)| parent);
+            let word = parent.and_then(|parent| parent.rsplit('/').next());
+            let by_folder = word.and_then(|word| folders.get(word).copied());
+            let biome = kit_biome(&kit.name).or(by_folder);
+            let draw = KitDraw::of(&kit, biome, KitDraw::by_kind(&kit), false, live);
+            (Arc::new(kit), draw)
+        });
+        Self::of(kits, source)
     }
 
     /// `kits`, captured lairs whose cells `source` gives, each in the biome its name says
-    /// ([`lair_biome`]).
+    /// ([`lair_biome`]), `live` the events on.
     #[must_use]
-    pub fn lairs(kits: Vec<Kit>, source: Arc<dyn PieceSource>) -> Self {
-        let kits = kits
-            .into_iter()
-            .map(|kit| {
-                let biomes = lair_biome(&kit.name).into_iter().collect();
-                (kit, biomes)
-            })
-            .collect();
-        Self::with_biomes(kits, source)
+    pub fn lairs(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
+        let kits = kits.into_iter().map(|kit| {
+            let draw = KitDraw::of(&kit, lair_biome(&kit.name), KitClass::Lair, false, live);
+            (Arc::new(kit), draw)
+        });
+        Self::of(kits, source)
+    }
+
+    /// `kits`, the dungeon archive's (`trove_content::dungeon::load_archive`), whose cells
+    /// `source` gives, each in the biome of its path's land word and of its path's class
+    /// (data/kits.yaml `folders`, `classes`), `live` the events on.
+    #[must_use]
+    pub fn archive(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
+        let data = KitData::builtin();
+        let kits = kits.into_iter().map(|kit| {
+            let word = kit.name.split('/').nth(1).unwrap_or_default();
+            let biome = data.folders.get(word).copied();
+            let draw = KitDraw::of(&kit, biome, data.class_of(&kit.name), true, live);
+            (Arc::new(kit), draw)
+        });
+        Self::of(kits, source)
     }
 
     /// These kits and `other`'s, by name; a piece's cells come from this set's source, or else
-    /// from `other`'s.
+    /// from `other`'s. A kit of `other` that is one of these read again stays out of the draw and
+    /// takes that one's design, so that a captured lair cut from either is drawn as one design.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
-        let mut kits: Vec<(Arc<Kit>, Vec<Biome>)> =
-            self.kits.into_iter().zip(self.biomes).collect();
-        kits.extend(other.kits.into_iter().zip(other.biomes));
-        kits.sort_by(|a, b| a.0.name.cmp(&b.0.name));
-        let (kits, biomes) = kits.into_iter().unzip();
-        Self {
-            kits,
-            biomes,
-            source: Arc::new(Joined(self.source, other.source)),
+        let mut kits: Vec<(Arc<Kit>, KitDraw)> = self.kits.into_iter().zip(self.draws).collect();
+        let earlier = kits.len();
+        for (kit, mut draw) in other.kits.into_iter().zip(other.draws) {
+            let first = kits[..earlier].iter().find(|(first, _)| {
+                same_kit(first, &kit, self.source.as_ref(), other.source.as_ref())
+            });
+            if let Some((_, first)) = first {
+                draw.design.clone_from(&first.design);
+                draw.out = draw.out.or(Some(OutOfDraw::Copy));
+            }
+            kits.push((kit, draw));
         }
+        Self::of(kits, Arc::new(Joined(self.source, other.source)))
     }
 
-    /// `kits`, whose cells `source` gives, each in the biomes given.
+    /// `kits`, whose cells `source` gives, each in the draws of the biomes given, a lair by its
+    /// type, else a large dungeon.
     #[must_use]
     pub fn with_biomes(kits: Vec<(Kit, Vec<Biome>)>, source: Arc<dyn PieceSource>) -> Self {
-        let mut kits: Vec<(Arc<Kit>, Vec<Biome>)> = kits
-            .into_iter()
-            .map(|(kit, biomes)| (Arc::new(kit), biomes))
-            .collect();
+        let kits = kits.into_iter().map(|(kit, biomes)| {
+            let (class, out) = (KitDraw::by_kind(&kit), None);
+            let design = kit_design(&kit.name).to_owned();
+            let draw = KitDraw {
+                biomes,
+                class,
+                out,
+                design,
+            };
+            (Arc::new(kit), draw)
+        });
+        Self::of(kits, source)
+    }
+
+    fn of(
+        kits: impl IntoIterator<Item = (Arc<Kit>, KitDraw)>,
+        source: Arc<dyn PieceSource>,
+    ) -> Self {
+        let mut kits: Vec<(Arc<Kit>, KitDraw)> = kits.into_iter().collect();
         kits.sort_by(|a, b| a.0.name.cmp(&b.0.name));
-        let (kits, biomes) = kits.into_iter().unzip();
+        let (kits, draws) = kits.into_iter().unzip();
         Self {
             kits,
-            biomes,
+            draws,
             source,
         }
     }
 
-    /// The kits standing in `biome`, by name.
+    /// The kits in `biome`'s draws, of every class, by name.
     pub fn in_biome(&self, biome: Biome) -> impl Iterator<Item = &Arc<Kit>> {
-        self.kits
-            .iter()
-            .zip(&self.biomes)
-            .filter(move |(_, biomes)| biomes.contains(&biome))
+        self.draws()
+            .filter(move |(_, draw)| draw.out.is_none() && draw.biomes.contains(&biome))
             .map(|(kit, _)| kit)
+    }
+
+    /// The kits of `class` in `biome`'s draw, by name.
+    pub fn in_draw(&self, biome: Biome, class: KitClass) -> impl Iterator<Item = &Arc<Kit>> {
+        self.draws()
+            .filter(move |(_, draw)| {
+                draw.out.is_none() && draw.class == class && draw.biomes.contains(&biome)
+            })
+            .map(|(kit, _)| kit)
+    }
+
+    /// Where `kit`, one of these, lies among them.
+    fn index_of(&self, kit: &Arc<Kit>) -> Option<usize> {
+        let first = self.kits.partition_point(|known| known.name < kit.name);
+        let mut named = (first..self.kits.len()).take_while(|&i| self.kits[i].name == kit.name);
+        named.find(|&i| Arc::ptr_eq(&self.kits[i], kit))
+    }
+
+    /// The class of `kit`, one of these ([`KitDraw::class`]), else its type's.
+    #[must_use]
+    pub fn class_of(&self, kit: &Arc<Kit>) -> KitClass {
+        let found = self.index_of(kit);
+        found.map_or_else(|| KitDraw::by_kind(kit), |i| self.draws[i].class)
+    }
+
+    /// The design `kit`, one of these, is drawn as ([`KitDraw::design`]), else [`kit_design`]'s.
+    #[must_use]
+    pub fn design_of<'a>(&'a self, kit: &'a Arc<Kit>) -> &'a str {
+        let found = self.index_of(kit);
+        found.map_or_else(|| kit_design(&kit.name), |i| &self.draws[i].design)
+    }
+
+    /// These captured lairs ([`Kits::lairs`]), each joined to the kit of `kits` it was cut from
+    /// (docs/worldgen.md section 9): a lair, recipe lair or crowd lair of its biome, else of none,
+    /// one of whose pieces it holds at data/kits.yaml's `cut_lairs.share` or more. A lair so
+    /// joined is drawn as a variation of that kit's design, of its class, and stays out of the
+    /// draw where that kit is left out or an event's that `live` does not name. With each lair of
+    /// a biome, its link.
+    #[must_use]
+    pub fn linked(mut self, kits: &Self, live: &[String]) -> (Self, Vec<Link>) {
+        let found = cuts::links(&self, kits, &KitData::builtin().cut_lairs);
+        let mut links = Vec::new();
+        for (index, found) in found {
+            let draw = &mut self.draws[index];
+            let kit = match found {
+                cuts::Found::Kit(i, share) => {
+                    let (kit, of) = (&kits.kits[i], &kits.draws[i]);
+                    draw.design.clone_from(&of.design);
+                    draw.class = of.class;
+                    draw.out = draw.out.or_else(|| KitDraw::chosen(&kit.name, live));
+                    Some((kit.name.clone(), share))
+                }
+                cuts::Found::Nothing | cuts::Found::GaveUp => None,
+            };
+            let (lair, gave_up) = (self.kits[index].name.clone(), found == cuts::Found::GaveUp);
+            links.push(Link { lair, kit, gave_up });
+        }
+        (self, links)
     }
 
     /// The kits, by name.
     #[must_use]
     pub fn list(&self) -> &[Arc<Kit>] {
         &self.kits
+    }
+
+    /// The kits, by name, each with how the placement takes it.
+    pub fn draws(&self) -> impl Iterator<Item = (&Arc<Kit>, &KitDraw)> {
+        self.kits.iter().zip(&self.draws)
     }
 
     /// Where their cells come from.
@@ -611,17 +859,23 @@ impl Kits {
         self.kits.is_empty()
     }
 
-    /// A digest of the kits' names, types and pieces' shapes, for the terrain's profile: stored
-    /// edits sit on the ground they make.
+    /// A digest of the kits' names, types, draws and pieces' shapes, for the terrain's profile:
+    /// stored edits sit on the ground they make.
     #[must_use]
     pub fn digest(&self) -> u64 {
         let mut digest = crate::columns::FNV_START;
         let mut seen = HashSet::new();
-        for (kit, biomes) in self.kits.iter().zip(&self.biomes) {
+        for (kit, draw) in self.draws() {
             crate::columns::fnv(&mut digest, kit.name.as_bytes());
             crate::columns::fnv(&mut digest, &[kit.kind as u8]);
-            for biome in biomes {
+            for biome in &draw.biomes {
                 crate::columns::fnv(&mut digest, biome.name().as_bytes());
+            }
+            let out = draw.out.map_or(0, |out| out as u8 + 1);
+            crate::columns::fnv(&mut digest, &[draw.class as u8, out]);
+            // A link's design; a kit's own leaves the digest as it was.
+            if draw.design != kit_design(&kit.name) {
+                crate::columns::fnv(&mut digest, draw.design.as_bytes());
             }
             for piece in &kit.pieces {
                 let shape = &piece.shape;
@@ -640,6 +894,19 @@ impl Kits {
     }
 }
 
+/// A captured lair's link ([`Kits::linked`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    /// The lair's name.
+    pub lair: String,
+    /// The kit it was cut from and the share of that kit's piece it holds, if any.
+    pub kit: Option<(String, f64)>,
+    /// Whether its match gave up, so that it links to none: a piece of it did not read, or it
+    /// passed data/kits.yaml's `cut_lairs.box_cells` or `cut_lairs.work`.
+    pub gave_up: bool,
+}
+
+mod cuts;
 #[cfg(test)]
 mod tests;
 
@@ -809,6 +1076,9 @@ pub struct PlacedDungeon {
     pub layout: Layout,
     /// Where the root's plug lies in the world: the cell above the ground the dungeon stands on.
     pub origin: [i32; 3],
+    /// What it is in the game: its kit's class in the kits a ground placed it from
+    /// ([`Kits::class_of`]), else its type's.
+    pub class: KitClass,
     /// Its pieces' footprints in the world, and their box.
     boxes: Vec<([i32; 2], [i32; 2])>,
     extent: ([i32; 2], [i32; 2]),
@@ -830,12 +1100,29 @@ impl PlacedDungeon {
         let (low, high) = layout.bounds(&kit);
         let extent = (shift(low), shift(high));
         Self {
+            class: KitDraw::by_kind(&kit),
             kit,
             layout,
             origin,
             boxes,
             extent,
         }
+    }
+
+    /// This dungeon as one of `class`.
+    #[must_use]
+    pub fn with_class(self, class: KitClass) -> Self {
+        Self { class, ..self }
+    }
+
+    /// Where its record on the world map stands (docs/worldgen.md section 9): a large dungeon's at
+    /// its root's plug (its official anchor holds no tag or plug, OBSERVED; the rule is UNKNOWN),
+    /// any other's at its boss ([`crate::dungeon_runs::boss_of`]; OBSERVED, the official record
+    /// is its quest chest's cell, in 95 of 131 matched lairs their tag 3's), else at its plug.
+    #[must_use]
+    pub fn record_spot(&self) -> [i32; 3] {
+        let boss = (self.class != KitClass::Large).then(|| crate::dungeon_runs::boss_of(self));
+        boss.flatten().unwrap_or(self.origin)
     }
 
     /// The kit's type.
@@ -993,7 +1280,7 @@ impl PlacedDungeon {
         for placed in &self.layout.placed {
             for switch in &source.cells(&self.kit.pieces[placed.piece].shape)?.switches {
                 let at = self.world(placed.at(switch.cell.pos));
-                let cell = world_cell(&switch.cell, placed.turns);
+                let cell = world_cell(&switch.cell, placed.turns, false);
                 switches.push((at, cell, switch.clone()));
             }
         }
@@ -1003,11 +1290,18 @@ impl PlacedDungeon {
     /// Its cells in the world by block column, with their records and where its traps stand, in
     /// which part: `Some` a block, `None` a carve's air or a spot's (INFERRED: a mob or the boss
     /// stands at its tag). A later piece's cell takes an earlier one's place; a cell takes a carve's.
+    /// `hardened` on an adventure world's ground, where a kit's dirt and stone stand as hard dirt
+    /// and hard stone ([`HARD_DIRT_KIND`], [`HARD_STONE_KIND`]); a Shadow Tower room's keep their
+    /// kinds.
     ///
     /// # Errors
     ///
     /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
-    pub fn cells(&self, source: &dyn PieceSource) -> Result<DungeonCells, WorldError> {
+    pub fn cells(
+        &self,
+        source: &dyn PieceSource,
+        hardened: bool,
+    ) -> Result<DungeonCells, WorldError> {
         let mut columns: HashMap<(i32, i32), HashMap<i32, Option<trove_content::kiwi::Cell>>> =
             HashMap::new();
         let mut records: HashMap<[i32; 3], Vec<u8>> = HashMap::new();
@@ -1031,7 +1325,7 @@ impl PlacedDungeon {
                 columns
                     .entry((x, z))
                     .or_default()
-                    .insert(y, Some(world_cell(cell, placed.turns)));
+                    .insert(y, Some(world_cell(cell, placed.turns, hardened)));
                 if TRAP_KINDS.contains(&cell.kind) {
                     parts.insert([x, y, z], part);
                 }
@@ -1084,17 +1378,21 @@ fn rising<T>(cells: impl IntoIterator<Item = (i32, T)>) -> Vec<(i32, T)> {
 /// whatever its kind. OBSERVED: the official dungeons hold kind-23 cells, all with the bit, and no
 /// kind 24, where the kits hold types 21 and 24 and no 23; inside the dungeons' boxes 66 to 96 % of
 /// the grass carries the bit against 0.7 % outside, and snow and ice carry it inside the tundra
-/// boxes (docs/research/drops.md section 1). A kit's dirt and stone get it too (INFERRED: the
-/// boxes' dirt and stone never carry it, but the terrain's mixes in, so their official form is
-/// UNKNOWN).
+/// boxes (docs/research/drops.md section 1). A kit's dirt and stone get it too and, `hardened`,
+/// become hard dirt and hard stone, 500 hardness where theirs is 200 ([`block_kinds`]): OBSERVED,
+/// 78 % of the kits' dirt and 99.3 % of their stone voxels in 48 matched official lairs stood so,
+/// with the bit, and the boxes' plain dirt and stone never carry it; what the official Shadow
+/// Tower writes is UNKNOWN.
 ///
 /// Its quarter turn, wire bits 27 and 28, turns with its piece (INFERRED from the captured lairs,
 /// the traps research of 2026-11-02). Small spikes (value 0) are written hard, as the official
 /// dungeons' are (OBSERVED; the owner's choice of 2026-11-02), and a switched trap starts on:
 /// being off is a state of the running world, not of a piece ([`block_kinds::SWITCHED_TRAPS`]).
-fn world_cell(cell: &PieceCell, turns: u8) -> trove_content::kiwi::Cell {
+fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> trove_content::kiwi::Cell {
     let kind = match cell.kind {
         21 | 24 => HARD_PLAZA_KIND,
+        1 if hardened => HARD_DIRT_KIND,
+        3 if hardened => HARD_STONE_KIND,
         kind => kind,
     };
     let turn = ((cell.data >> 27) + u32::from(turns)) & 3;
@@ -1183,6 +1481,25 @@ impl DungeonCells {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.columns.is_empty()
+    }
+
+    /// About the bytes it holds: its maps' slots, its columns' rows, its records and its traps.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        use std::mem::size_of;
+        // A map's slot: its key, its vector and a control byte.
+        let slot = size_of::<(i32, i32)>() + size_of::<Vec<()>>() + 1;
+        let rows = |column: &CellColumn| {
+            column.capacity() * size_of::<(i32, Option<trove_content::kiwi::Cell>)>()
+        };
+        let records = |column: &RecordColumn| {
+            let bodies: usize = column.iter().map(|(_, body)| body.capacity()).sum();
+            column.capacity() * size_of::<(i32, Vec<u8>)>() + bodies
+        };
+        (self.columns.capacity() + self.records.capacity()) * slot
+            + self.columns.values().map(rows).sum::<usize>()
+            + self.records.values().map(records).sum::<usize>()
+            + self.traps.capacity() * size_of::<([i32; 3], usize)>()
     }
 }
 
@@ -1275,13 +1592,14 @@ pub fn own_lair(
     let kit = Kit {
         name: format!("own/{name}"),
         kind: KitKind::Lair,
-        pieces: vec![trove_content::dungeon::KitPiece {
+        pieces: vec![KitPiece {
             shape: Arc::new(shape),
             quantity: 1,
             weight: 1.0,
         }],
         bounds: None,
         skipped: Vec::new(),
+        folder: String::new(),
     };
     Ok((kit, cells))
 }

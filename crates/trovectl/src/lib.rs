@@ -40,8 +40,8 @@ pub use cli::Cli;
 use cli::{
     AccountCommand, AuditCommand, CollectionCommand, Command, CornerstoneCommand, CraftingCommand,
     DungeonCommand, GardenCommand, GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand,
-    LevelCommand, MasteryCommand, OnOff, PuppetCommand, StoreCommand, WalletCommand, WorldCommand,
-    XpCommand,
+    LevelCommand, MasteryCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand, WalletCommand,
+    WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -275,6 +275,7 @@ where
 fn plan(command: Command) -> Result<Plan, Failure> {
     let request = match command {
         Command::Status => Request::Status,
+        Command::Server(ServerCommand::Metrics) => Request::ServerMetrics,
         Command::Account(AccountCommand::List) => Request::AccountList,
         Command::Account(AccountCommand::Allow {
             glyph_account_id,
@@ -1084,6 +1085,7 @@ fn print_result(
     }
     match request {
         Request::Status => show(out, err, value, render::status),
+        Request::ServerMetrics => show(out, err, value, render::metrics),
         Request::AccountList => show(out, err, value, |out, list: &Vec<AccountSummary>| {
             render::accounts(out, list)
         }),

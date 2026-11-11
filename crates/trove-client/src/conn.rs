@@ -54,8 +54,9 @@ impl Connection {
     }
 
     /// Seals one outgoing message, with its empty lead frame if its framing has one, into the
-    /// output buffer.
-    pub fn seal(&mut self, framing: SendFraming, payload: &[u8]) -> Result<(), FrameError> {
+    /// output buffer; returns the bytes sealed.
+    pub fn seal(&mut self, framing: SendFraming, payload: &[u8]) -> Result<usize, FrameError> {
+        let before = self.out.len();
         for &(flag, carries_message) in framing.frames() {
             if carries_message {
                 self.send.seal_into(flag, payload, &mut self.out)?;
@@ -63,7 +64,7 @@ impl Connection {
                 self.send.seal_empty_into(flag, &mut self.out);
             }
         }
-        Ok(())
+        Ok(self.out.len() - before)
     }
 
     /// Whether sealed bytes wait to be written.

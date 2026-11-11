@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, debug_span, info, trace, warn};
 use trove_content::kiwi::Cell;
@@ -501,6 +501,8 @@ pub struct Instance {
     spawner: crate::spawner::Spawner,
     /// When it last ticked: the time its leave's removals take; no wall clock on an event path.
     last_tick: Option<Instant>,
+    /// How many times it ticked, and those ticks' time on the clock ([`Instance::tick_time`]).
+    ticks: (u64, Duration),
     /// The world health bar's list as last told ([`WorldEvent::WorldHealthMobs`]).
     world_health: Vec<EntityId>,
 }
@@ -656,6 +658,7 @@ impl Instance {
             explored: BTreeMap::new(),
             spawner,
             last_tick: None,
+            ticks: (0, Duration::ZERO),
             world_health: Vec::new(),
         })
     }
@@ -819,6 +822,16 @@ impl Instance {
     /// Number of spawned mobs, a dead one counting until it goes.
     pub fn mob_count(&self) -> usize {
         self.sim.ents.brain.len()
+    }
+
+    /// Number of its open ground's residents awake ([`crate::spawner`]).
+    pub fn awake_count(&self) -> usize {
+        self.spawner.awake.len()
+    }
+
+    /// How many times it ticked, and the time those ticks took on the clock.
+    pub fn tick_time(&self) -> (u64, Duration) {
+        self.ticks
     }
 
     /// The damage the block at `pos` has taken from the block tool and still bears (0 when it is
@@ -2466,7 +2479,8 @@ impl Instance {
     }
 
     /// Wakes `dungeon`, of the adventure ground `ground` or the run's room `room`: its boss
-    /// (unless it was cleared), elites and mobs come into being. A run's room wakes with its mobs
+    /// (unless it was cleared), elites and mobs come into being, within the world's `max_mobs`; one
+    /// whose boss finds no room stays asleep for a later check. A run's room wakes with its mobs
     /// alone, at its enemy spots in turn, none once it was cleared (Shadow Tower step T4), and its
     /// Cursed Skulls ([`crate::skulls`]).
     fn wake(
@@ -2497,7 +2511,7 @@ impl Instance {
         let kinds = self.content.data.biome(biome);
         let mut roster = Roster::of(&dungeon, &self.content.data.tuning().dungeons);
         let cleared = self.runs.cleared.contains(&origin);
-        let (mut enemies, mut chest) = (vec![kinds.dungeon_mob], Prop::Chest(biome));
+        let (mut enemies, mut chest) = (vec![kinds.dungeon_mob], Prop::Chest(biome, dungeon.class));
         if let Some(run) = room.and_then(|room| pads.as_ref()?.runs().get(room)) {
             let data = &self.content.data;
             let kinds = run.mobs.iter().filter_map(|mob| data.by_prefab(mob));
@@ -2537,7 +2551,13 @@ impl Instance {
             ));
         }
         let max = self.content.data.tuning().world.max_mobs;
-        wanted.truncate(max.saturating_sub(self.sim.mobs_held(false)));
+        let room_left = max.saturating_sub(self.sim.mobs_held(false));
+        // A boss with no room for it waits for a later check: woken without it, the dungeon could
+        // never be cleared.
+        if room_left == 0 && matches!(wanted.first(), Some((_, _, Spot::Boss))) {
+            return Vec::new();
+        }
+        wanted.truncate(room_left);
         let (mut boss, mut elites) = (None, Vec::new());
         let mut mobs = Vec::new();
         let mut born = Vec::new();
@@ -3431,8 +3451,16 @@ impl Instance {
     /// ([`Instance::raise_cornerstones`]); last, the players' interactions run
     /// their queues, the shots they let through firing their bullets, and their cooldowns tick
     /// ([`crate::abilities`]), and the Cursed Skulls their hits struck start. The effects' hits and
-    /// the entities' roll the instance's own dice and read its deaths switch.
+    /// the entities' roll the instance's own dice and read its deaths switch. Each tick is timed
+    /// ([`Instance::tick_time`]).
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
+        let began = Instant::now();
+        let events = self.tick_at(now);
+        self.ticks = (self.ticks.0 + 1, self.ticks.1 + began.elapsed());
+        events
+    }
+
+    fn tick_at(&mut self, now: Instant) -> Vec<Outgoing> {
         self.last_tick = Some(now);
         let mut events = self.tick_dungeons(now);
         events.extend(self.tick_spawner(now));

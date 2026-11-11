@@ -317,6 +317,7 @@ const TABS = {
       if (!reply.ok) return;
       show(holder, table(reply.result, [['When', (r) => r.ts], ['uid', (r) => r.actor_uid], ['Action', (r) => r.action], ['Target', (r) => r.target], ['Note', (r) => r.note]]));
     }, wide: true }),
+    card({ title: 'World thread', method: 'server.metrics', note: 'How busy the thread that runs every world was since troved started, and on what, and what each world sent its players. It only reads.' }),
     info('Config check', 'troved check-config is a troved command, not an admin method: run "troved --config PATH check-config" on the server.'),
   ],
 

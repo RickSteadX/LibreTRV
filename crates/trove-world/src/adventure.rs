@@ -111,7 +111,7 @@ use underground::{
     SURFACE_ORE_STEP, narrowing, unit,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/13`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/14`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes.
 /// Version 2 adds the decorations, version 3 the plants, version 4 the caves and the ore, version
 /// 5 narrows the caves' mouths, version 6 gathers the caves into regions under a roof, opens them
@@ -123,8 +123,8 @@ use underground::{
 /// water under the sea's top cell [`DEEP_WATER`]; version 10 opens a dungeon's spot tags' cells;
 /// version 11 writes a dungeon's traps with their block entities and its cells' fourth byte,
 /// version 12 its decorations and plants with theirs, version 13 leaves out its anchors of kinds
-/// 66, 72 and 82 again.
-pub const ADVENTURE_VERSION: u32 = 13;
+/// 66, 72 and 82 again, version 14 writes its dirt and stone as hard dirt and hard stone.
+pub const ADVENTURE_VERSION: u32 = 14;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;
@@ -2268,6 +2268,11 @@ impl AdventureGround {
         let mut built: PointMap<(usize, usize, i32), Cell> = PointMap::default();
         let mut carried = Vec::new();
         for dungeon in self.dungeons_by_column(origin).iter() {
+            // Its pieces' box holds all its cells: one beside the column has none in it.
+            let ([x0, z0], [x1, z1]) = dungeon.extent();
+            if x1 < origin[0] || x0 > top[0] || z1 < origin[1] || z0 > top[1] {
+                continue;
+            }
             let cells = self.dungeon_cells(dungeon);
             for x in 0..edge {
                 for z in 0..edge {

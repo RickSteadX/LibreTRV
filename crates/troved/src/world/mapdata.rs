@@ -28,6 +28,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::time::{Instant, MissedTickBehavior};
@@ -186,7 +187,11 @@ pub(super) async fn serve(
             received = conn.recv() => match received {
                 Ok(message) => {
                     if message.type_id == wire::MapdataPing::TYPE_ID {
-                        pings.echoed();
+                        if let Some(round_trip) = pings.echoed() {
+                            let ns = u64::try_from(round_trip.as_nanos()).unwrap_or(u64::MAX);
+                            shared.counted.map_echoes.fetch_add(1, Ordering::Relaxed);
+                            shared.counted.map_round_trip_ns.fetch_add(ns, Ordering::Relaxed);
+                        }
                     } else {
                         // The client sends nothing else here except `WORLD_XC_RESPONSE`, and
                         // troved never asks for one.
@@ -285,15 +290,15 @@ impl Pings {
     }
 
     /// The client echoed a ping: the round trip of the oldest outstanding one, if any.
-    fn echoed(&mut self) {
-        self.echoed_at(Instant::now());
+    fn echoed(&mut self) -> Option<Duration> {
+        self.echoed_at(Instant::now())
     }
 
     /// [`Pings::echoed`], echoed at `at`.
-    fn echoed_at(&mut self, at: Instant) {
-        if let Some(sent) = self.outstanding.pop_front() {
-            self.round_trip = Some(at.saturating_duration_since(sent));
-        }
+    fn echoed_at(&mut self, at: Instant) -> Option<Duration> {
+        let sent = self.outstanding.pop_front()?;
+        self.round_trip = Some(at.saturating_duration_since(sent));
+        self.round_trip
     }
 }
 

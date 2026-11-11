@@ -105,6 +105,9 @@ pub struct Cli {
 pub enum Command {
     /// Show troved's version, uptime, roles and connected players.
     Status,
+    /// Show what troved measured of its own work.
+    #[command(subcommand)]
+    Server(ServerCommand),
     /// Manage the account allow-list.
     #[command(subcommand)]
     Account(AccountCommand),
@@ -162,6 +165,13 @@ pub enum Command {
     /// Read the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
+}
+
+/// `server` verbs.
+#[derive(Debug, Subcommand)]
+pub enum ServerCommand {
+    /// Show how busy the world thread was since troved started, and on what; it only reads.
+    Metrics,
 }
 
 /// `item` verbs.
@@ -701,8 +711,9 @@ pub enum DungeonCommand {
     Place {
         /// World id or name.
         world: WorldRef,
-        /// A kit's name (as `world dungeon list` shows), or `lair` or `dungeon` for one of that
-        /// kind fit for the biome.
+        /// A kit's name (as `world dungeon list` shows, or an archive's path such as
+        /// `lair/candy/cookie`), or `lair`, `recipe` or `dungeon` for one of that class in the
+        /// biome's draw.
         kit: String,
         /// East-west coordinate (with Z).
         #[arg(allow_negative_numbers = true, requires = "z")]

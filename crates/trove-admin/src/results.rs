@@ -445,7 +445,7 @@ pub struct WorldTravel {
 pub struct DungeonSummary {
     /// Its kit's name.
     pub kit: String,
-    /// `lair` or `dungeon`.
+    /// Its kit's class: `lair`, `recipe`, `crowd`, `outpost` or `dungeon` (a large dungeon).
     pub kind: String,
     /// The biome it stands in.
     pub biome: String,
@@ -832,6 +832,326 @@ pub struct AuditEntry {
     pub after_hash: Option<String>,
     /// Free-text summary (e.g. the apply diff counts).
     pub note: Option<String>,
+}
+
+/// Result of `server.metrics`: what troved measured of its own work, cumulative since it
+/// started, so that a window is the difference of two readings. Nothing in it names a player.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metrics {
+    /// The store thread, which runs every world, movement tick and store job.
+    pub store: StoreMetrics,
+    /// Each loaded world, as the store thread last copied it.
+    pub worlds: Vec<WorldMetrics>,
+    /// Map-data pings the clients echoed ...
+    pub map_echoes: u64,
+    /// ... and the total of their round trips, in nanoseconds.
+    pub map_round_trip_ns: u64,
+}
+
+/// The store thread's numbers as it last copied them, at most a second apart. Times are in
+/// nanoseconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreMetrics {
+    /// When the copy was made, on the store thread's own monotonic clock since it started: a
+    /// rate is a difference over this clock, not over the reader's.
+    pub at_ns: u64,
+    /// How old the copy was when it was read, in milliseconds; over 2,000, one item holds the
+    /// thread.
+    pub age_ms: u64,
+    /// Items waiting for the thread when it was read.
+    pub queue_depth: u64,
+    /// Most items waiting at once in the second before the copy.
+    pub queue_max: u64,
+    /// Movement ticks their connections did not queue, with 32 of theirs waiting, when read.
+    pub ticks_dropped: u64,
+    /// Action relays their connections did not queue, with 32 of theirs waiting, when read.
+    pub relays_dropped: u64,
+    /// Each job's time: admin calls, joins, leaves, relays.
+    pub job: Histogram,
+    /// Each movement tick's time.
+    pub tick: Histogram,
+    /// Each think's time, every 40 ms: every world's mobs, abilities and outboxes.
+    pub think: Histogram,
+    /// Each write of the world edits due, every second.
+    pub flush: Histogram,
+    /// How long each movement tick waited for the thread.
+    pub tick_wait: Histogram,
+    /// How late each think started.
+    pub think_late: Histogram,
+    /// Thinks that started over one period (40 ms) late.
+    pub think_overruns: u64,
+    /// Where the thinks' time went.
+    pub think_phases: ThinkPhases,
+    /// Job time by the function the job was written in, as Rust names it; the admin methods
+    /// written inline in `handle_request` share its label.
+    pub jobs: BTreeMap<String, Histogram>,
+}
+
+impl StoreMetrics {
+    /// The time the thread spent on its items; over [`StoreMetrics::at_ns`], the share of the
+    /// wall clock it was busy.
+    pub fn busy_ns(&self) -> u64 {
+        [&self.job, &self.tick, &self.think, &self.flush]
+            .iter()
+            .fold(0, |busy, kind| busy.saturating_add(kind.sum))
+    }
+}
+
+/// A think's phases, in [`StoreMetrics`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThinkPhases {
+    /// The players' ability inputs handed to the worlds.
+    pub inbox: Histogram,
+    /// trove-world's tick of every loaded world: mobs, abilities, healing, regrowth.
+    pub worlds: Histogram,
+    /// The tick's events routed to the players.
+    pub route: Histogram,
+    /// The players' waiting messages moved into their outboxes.
+    pub flush: Histogram,
+}
+
+/// One loaded world, in [`Metrics`]: what it holds when copied, and what it counted since it
+/// loaded. Times are in nanoseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldMetrics {
+    /// Its unique name.
+    pub name: String,
+    /// Hub, adventure world, run or lobby.
+    pub kind: WorldKind,
+    /// The tier of an adventure world made from its tier's recipe.
+    pub tier: Option<u8>,
+    /// Players in it.
+    pub players: u64,
+    /// Mobs in it, a dead one until it is removed ...
+    pub mobs: u64,
+    /// ... and of them the residents awake.
+    pub mobs_awake: u64,
+    /// trove-world's ticks of it, one a think, ...
+    pub ticks: u64,
+    /// ... and their time.
+    pub tick_ns: u64,
+    /// Map columns its terrain sent from its memo of encoded columns ...
+    pub columns_kept: u64,
+    /// ... and those it made and encoded anew, generation included; the hubs share one terrain.
+    pub columns_made: u64,
+    /// The time those took.
+    pub made_ns: u64,
+    /// What its players were sent.
+    pub traffic: WorldTraffic,
+    /// Each player's outboxes, in no order.
+    pub outboxes: Vec<OutboxRow>,
+}
+
+/// What a world's players were sent, those who left included, in [`WorldMetrics`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldTraffic {
+    /// To their world connections.
+    pub world: OutboxCounts,
+    /// To their map-data connections.
+    pub map: OutboxCounts,
+    /// Movement relays among them: each a frame to one other player's world connection, of a
+    /// velocity, a transform or both.
+    pub relays: u64,
+    /// Map columns streamed to them.
+    pub columns: u64,
+    /// Times streaming found their map-data outbox too full to send.
+    pub held_back: u64,
+}
+
+impl WorldTraffic {
+    /// Adds `other`'s counts to these.
+    pub fn add(&mut self, other: &Self) {
+        self.world.add(&other.world);
+        self.map.add(&other.map);
+        self.relays += other.relays;
+        self.columns += other.columns;
+        self.held_back += other.held_back;
+    }
+}
+
+/// What players' outboxes of one connection kind took and did, in [`WorldTraffic`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxCounts {
+    /// Frames the host handed to them, each a delivery: a movement relay, an event, a think's
+    /// events or a map column (a lane may join several in one wire frame).
+    pub frames: u64,
+    /// Their messages' bytes, encoded.
+    pub bytes: u64,
+    /// Frames that waited in the host's lane: the outbox was over half full.
+    pub waited: u64,
+    /// Waiting movement relays that a newer one of the same entity replaced.
+    pub replaced: u64,
+    /// Lossy messages dropped while waiting: the client stopped reading.
+    pub dropped: u64,
+    /// Connections closed because the client stopped reading.
+    pub closed: u64,
+}
+
+impl OutboxCounts {
+    /// Adds `other`'s counts to these.
+    pub fn add(&mut self, other: &Self) {
+        self.frames += other.frames;
+        self.bytes += other.bytes;
+        self.waited += other.waited;
+        self.replaced += other.replaced;
+        self.dropped += other.dropped;
+        self.closed += other.closed;
+    }
+}
+
+/// One player's outboxes when copied, in [`WorldMetrics`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxRow {
+    /// Its world connection's.
+    pub world: Occupancy,
+    /// Its map-data connection's; empty for a puppet, which has none.
+    pub map: Occupancy,
+}
+
+/// What an outbox holds, in [`OutboxRow`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Occupancy {
+    /// Frames queued for the connection ...
+    pub frames: u64,
+    /// ... and their bytes.
+    pub bytes: u64,
+    /// Messages waiting in the host's lane behind them.
+    pub waiting: u64,
+}
+
+/// Buckets of a [`Histogram`]: one per value below 8, then 8 per power of two up to 2^63.
+const BUCKETS: usize = 8 + 8 * 61;
+
+/// Values counted in log-linear buckets, one per value below 8, then 8 per power of two, so that
+/// a bucket is at most 12.5 % wide. Cumulative: a window is [`Histogram::since`] an earlier
+/// reading. On the wire the non-empty buckets go as `[bucket, count]` pairs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Histogram {
+    /// Values counted.
+    pub count: u64,
+    /// Their sum.
+    pub sum: u64,
+    /// The largest; in a difference, the top of its highest bucket.
+    pub max: u64,
+    /// Counts by bucket, up to the highest one counted.
+    #[serde(with = "sparse_buckets")]
+    buckets: Vec<u64>,
+}
+
+impl Histogram {
+    /// Counts `value`.
+    pub fn record(&mut self, value: u64) {
+        let bucket = bucket_of(value);
+        if self.buckets.len() <= bucket {
+            self.buckets.resize(bucket + 1, 0);
+        }
+        self.buckets[bucket] += 1;
+        self.count += 1;
+        self.sum = self.sum.saturating_add(value);
+        self.max = self.max.max(value);
+    }
+
+    /// Counts `time` in nanoseconds.
+    pub fn record_duration(&mut self, time: std::time::Duration) {
+        self.record(u64::try_from(time.as_nanos()).unwrap_or(u64::MAX));
+    }
+
+    /// Adds `other`'s counts to these.
+    pub fn merge(&mut self, other: &Self) {
+        if self.buckets.len() < other.buckets.len() {
+            self.buckets.resize(other.buckets.len(), 0);
+        }
+        for (mine, theirs) in self.buckets.iter_mut().zip(&other.buckets) {
+            *mine = mine.saturating_add(*theirs);
+        }
+        self.count += other.count;
+        self.sum = self.sum.saturating_add(other.sum);
+        self.max = self.max.max(other.max);
+    }
+
+    /// What was counted after the reading `earlier` of the same histogram.
+    #[must_use]
+    pub fn since(&self, earlier: &Self) -> Self {
+        let mut buckets: Vec<u64> = self
+            .buckets
+            .iter()
+            .enumerate()
+            .map(|(bucket, count)| {
+                count.saturating_sub(earlier.buckets.get(bucket).copied().unwrap_or(0))
+            })
+            .collect();
+        while buckets.last() == Some(&0) {
+            buckets.pop();
+        }
+        Self {
+            count: self.count.saturating_sub(earlier.count),
+            sum: self.sum.saturating_sub(earlier.sum),
+            max: buckets
+                .len()
+                .checked_sub(1)
+                .map_or(0, |top| top_of(top).min(self.max)),
+            buckets,
+        }
+    }
+
+    /// The value `percent` % of the counted values are at or below, as the top of its bucket
+    /// (at most [`Histogram::max`]); `None` when nothing was counted.
+    pub fn percentile(&self, percent: f64) -> Option<u64> {
+        if self.count == 0 {
+            return None;
+        }
+        let rank = ((percent / 100.0 * self.count as f64).ceil() as u64).clamp(1, self.count);
+        let mut seen = 0;
+        let bucket = self.buckets.iter().position(|count| {
+            seen += count;
+            seen >= rank
+        })?;
+        Some(top_of(bucket).min(self.max))
+    }
+}
+
+/// The bucket of a [`Histogram`] that `value` falls in.
+fn bucket_of(value: u64) -> usize {
+    if value < 8 {
+        return value as usize;
+    }
+    let power = value.ilog2();
+    let step = (value >> (power - 3)) & 7;
+    8 * (power as usize - 2) + step as usize
+}
+
+/// The largest value of a [`Histogram`]'s `bucket`.
+fn top_of(bucket: usize) -> u64 {
+    if bucket < 8 {
+        return bucket as u64;
+    }
+    let shift = bucket / 8 - 1;
+    let width = 1u64 << shift;
+    (8 + bucket as u64 % 8) * width + (width - 1)
+}
+
+/// A [`Histogram`]'s buckets as `[bucket, count]` pairs of the non-empty ones.
+mod sparse_buckets {
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(buckets: &[u64], to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(buckets.iter().enumerate().filter(|(_, count)| **count > 0))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u64>, D::Error> {
+        let mut buckets: Vec<u64> = Vec::new();
+        for (bucket, count) in Vec::<(usize, u64)>::deserialize(from)? {
+            if bucket >= super::BUCKETS {
+                return Err(D::Error::custom("no such histogram bucket"));
+            }
+            if buckets.len() <= bucket {
+                buckets.resize(bucket + 1, 0);
+            }
+            buckets[bucket] = buckets[bucket].saturating_add(count);
+        }
+        Ok(buckets)
+    }
 }
 
 #[cfg(test)]

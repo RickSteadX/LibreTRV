@@ -1,7 +1,8 @@
 //! The admin endpoint's backend: every `trove-admin` method over the store, the world host, the
 //! session registry and the pending-login list.
 //!
-//! Every store call runs on the store thread, so admin requests never block the runtime. The
+//! Every store call runs on the store thread, so admin requests never block the runtime;
+//! `server.metrics` makes none, reading the copy that thread keeps of its numbers. The
 //! actor of every audit row is the kernel-reported peer of the admin socket (`SO_PEERCRED`),
 //! never anything the request says. Two rules the store leaves to troved are enforced here:
 //! an account must be allowed before any import step that touches its profile (`arm`, `apply`,
@@ -685,7 +686,8 @@ fn status_of(store: &mut Store, account: AccountId) -> Result<ImportStatus, JobE
     })
 }
 
-fn admin_kind(kind: WorldKind) -> Option<trove_admin::WorldKind> {
+/// trove-admin's name of `kind`; `None` for the cornerstone kind, which it has no name for.
+pub(crate) fn admin_kind(kind: WorldKind) -> Option<trove_admin::WorldKind> {
     match kind {
         WorldKind::Hub => Some(trove_admin::WorldKind::Hub),
         WorldKind::Adventure => Some(trove_admin::WorldKind::Adventure),
@@ -975,14 +977,18 @@ fn dungeon_summary(
     tuning: &trove_world::data::Dungeons,
 ) -> trove_admin::results::DungeonSummary {
     use trove_world::dungeon_runs::{Roster, start_of};
+    use trove_world::dungeons::KitClass;
     let origin = dungeon.origin;
     let biome = ground
         .zone_at(origin[0], origin[2])
         .map_or("highlands", |zone| ground.recipe().zones[zone].biome.name());
     let (low, high) = dungeon.extent();
-    let kind = match dungeon.kind() {
-        trove_content::dungeon::KitKind::Lair => "lair",
-        _ => "dungeon",
+    let kind = match dungeon.class {
+        KitClass::Large => "dungeon",
+        KitClass::Recipe => "recipe",
+        KitClass::Crowd => "crowd",
+        KitClass::Outpost => "outpost",
+        KitClass::Lair | KitClass::Unused => "lair",
     };
     let cleared_note = if cleared.contains(&origin) {
         " (cleared)"
@@ -999,8 +1005,9 @@ fn dungeon_summary(
         span: [low[0], low[1], high[0], high[1]],
         placed_by_admin: ground.placed_kits().keys().any(|hex| {
             ground
-                .dungeon_of(*hex)
-                .is_some_and(|placed| placed.origin == origin)
+                .dungeons_of(*hex)
+                .iter()
+                .any(|placed| placed.origin == origin)
         }),
     }
 }
@@ -1054,6 +1061,11 @@ impl Backend {
         let actor = actor(peer);
         match request {
             Request::Status => to_result(&self.status()),
+            Request::ServerMetrics => {
+                let mut metrics = self.shared.store.metrics();
+                self.shared.counted.fill(&mut metrics);
+                to_result(&metrics)
+            }
             Request::AccountList => {
                 let accounts = self.store(|store| Ok(store.accounts().list()?)).await?;
                 to_result(&accounts.iter().map(summary).collect::<Vec<_>>())

@@ -20,22 +20,33 @@
 //! (`WorldHost::think`, which calls `Registry::tick`: the mobs think, players heal, worn blocks
 //! regrow). [`StoreActor::shutdown`] runs everything already queued, writes every unsaved world
 //! change (`Registry::flush_all`), then closes the database (SQLite checkpoints the WAL on close).
+//!
+//! The thread times every item, by kind and each job by its label, and copies its numbers at
+//! most every [`COPY_PERIOD`], with each world's ([`WorldHost::metrics`]), for `server.metrics`
+//! ([`StoreHandle::metrics`]), which reads them without queueing anything.
 
+use std::any::type_name;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 use tracing::{debug, error};
+use trove_admin::results::{Metrics, StoreMetrics};
 use trove_store::Store;
 use trove_world::mobs::TICK as THINK_PERIOD;
 
+use crate::net::lock;
 use crate::world::host::{Tick, WorldHost};
 
 /// How often the store thread writes the world edits that are due, at the latest.
 pub(crate) const FLUSH_TICK: Duration = Duration::from_secs(1);
+
+/// How often the store thread copies its numbers for `server.metrics`, at most.
+const COPY_PERIOD: Duration = Duration::from_secs(1);
 
 /// What the store thread owns.
 pub(crate) struct Core {
@@ -46,9 +57,18 @@ pub(crate) struct Core {
 type Job = Box<dyn FnOnce(&mut Core) + Send>;
 
 enum Msg {
-    Job(Job),
+    /// A job and its label: the type name of its sender's closure, which names the function it
+    /// was written in.
+    Job(&'static str, Job),
     Tick(Tick),
     Stop,
+}
+
+/// What the store thread shows other threads: the items waiting, counted up by their senders
+/// and down by the thread, and its numbers as it last copied them, with the instant of the copy.
+struct Watch {
+    waiting: AtomicU64,
+    copy: Mutex<(Instant, Metrics)>,
 }
 
 /// The store is closed (troved is shutting down), its thread died, or the worlds are not set up.
@@ -60,6 +80,7 @@ pub(crate) struct StoreGone;
 #[derive(Clone)]
 pub(crate) struct StoreHandle {
     tx: mpsc::Sender<Msg>,
+    watch: Arc<Watch>,
 }
 
 impl fmt::Debug for StoreHandle {
@@ -69,8 +90,8 @@ impl fmt::Debug for StoreHandle {
 }
 
 impl StoreHandle {
-    /// Runs `job` with the whole of the thread's state and returns its result.
-    pub(crate) async fn call_core<T, F>(&self, job: F) -> Result<T, StoreGone>
+    /// Runs `job`, labelled `label`, with the whole of the thread's state and returns its result.
+    async fn call_core<T, F>(&self, label: &'static str, job: F) -> Result<T, StoreGone>
     where
         F: FnOnce(&mut Core) -> T + Send + 'static,
         T: Send + 'static,
@@ -79,8 +100,31 @@ impl StoreHandle {
         let job: Job = Box::new(move |core| {
             let _ = reply_tx.send(job(core));
         });
-        self.tx.send(Msg::Job(job)).map_err(|_| StoreGone)?;
+        if !self.send(Msg::Job(label, job)) {
+            return Err(StoreGone);
+        }
         reply_rx.await.map_err(|_| StoreGone)
+    }
+
+    /// Queues `msg`, counted as waiting until the thread takes it; `false` when the thread is
+    /// gone.
+    fn send(&self, msg: Msg) -> bool {
+        self.watch.waiting.fetch_add(1, Ordering::Relaxed);
+        let sent = self.tx.send(msg).is_ok();
+        if !sent {
+            self.watch.waiting.fetch_sub(1, Ordering::Relaxed);
+        }
+        sent
+    }
+
+    /// The store thread's numbers as it last copied them, with the items waiting now
+    /// (`server.metrics`). Queues nothing.
+    pub(crate) fn metrics(&self) -> Metrics {
+        let (at, mut metrics) = lock(&self.watch.copy).clone();
+        let store = &mut metrics.store;
+        store.age_ms = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        store.queue_depth = self.watch.waiting.load(Ordering::Relaxed);
+        metrics
     }
 
     /// Runs `job` on the store and returns its result.
@@ -89,7 +133,8 @@ impl StoreHandle {
         F: FnOnce(&mut Store) -> T + Send + 'static,
         T: Send + 'static,
     {
-        self.call_core(move |core| job(&mut core.store)).await
+        self.call_core(type_name::<F>(), move |core| job(&mut core.store))
+            .await
     }
 
     /// Runs `job` on the worlds (with the store they write) and returns its result.
@@ -99,9 +144,11 @@ impl StoreHandle {
         F: FnOnce(&mut Store, &mut WorldHost) -> T + Send + 'static,
         T: Send + 'static,
     {
-        self.call_core(move |core| core.world.as_mut().map(|world| job(&mut core.store, world)))
-            .await?
-            .ok_or(StoreGone)
+        self.call_core(type_name::<F>(), move |core| {
+            core.world.as_mut().map(|world| job(&mut core.store, world))
+        })
+        .await?
+        .ok_or(StoreGone)
     }
 
     /// Queues `job` on the worlds without waiting for it; `false` when the thread is gone.
@@ -114,12 +161,12 @@ impl StoreHandle {
                 job(&mut core.store, world);
             }
         });
-        self.tx.send(Msg::Job(job)).is_ok()
+        self.send(Msg::Job(type_name::<F>(), job))
     }
 
     /// Queues a movement tick; `false` when the thread is gone.
     pub(crate) fn post_tick(&self, tick: Tick) -> bool {
-        self.tx.send(Msg::Tick(tick)).is_ok()
+        self.send(Msg::Tick(tick))
     }
 
     /// Installs the world host built by `start` (run on the store thread with the store).
@@ -129,7 +176,7 @@ impl StoreHandle {
         T: Send + 'static,
         E: Send + 'static,
     {
-        self.call_core(move |core| {
+        self.call_core(type_name::<F>(), move |core| {
             start(&mut core.store).map(|(host, value)| {
                 core.world = Some(host);
                 value
@@ -142,6 +189,7 @@ impl StoreHandle {
 /// The thread that owns the store and the worlds.
 pub(crate) struct StoreActor {
     tx: mpsc::Sender<Msg>,
+    watch: Arc<Watch>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -149,13 +197,19 @@ impl StoreActor {
     /// Moves `store` onto a new thread.
     pub(crate) fn spawn(store: Store) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Msg>();
+        let watch = Arc::new(Watch {
+            waiting: AtomicU64::new(0),
+            copy: Mutex::new((Instant::now(), Metrics::default())),
+        });
+        let watched = Arc::clone(&watch);
         let thread = thread::Builder::new()
             .name("troved-store".to_owned())
             .spawn(move || {
-                run(Core { store, world: None }, &rx);
+                run(Core { store, world: None }, &rx, &watched);
             })?;
         Ok(Self {
             tx,
+            watch,
             thread: Some(thread),
         })
     }
@@ -164,6 +218,7 @@ impl StoreActor {
     pub(crate) fn handle(&self) -> StoreHandle {
         StoreHandle {
             tx: self.tx.clone(),
+            watch: Arc::clone(&self.watch),
         }
     }
 
@@ -188,44 +243,102 @@ impl Drop for StoreActor {
     }
 }
 
-fn run(mut core: Core, rx: &mpsc::Receiver<Msg>) {
-    let mut next_flush = Instant::now() + FLUSH_TICK;
-    let mut next_think = Instant::now() + THINK_PERIOD;
+/// What the store thread spent an item's time on.
+enum Item {
+    Job(&'static str),
+    Tick,
+    Nothing,
+}
+
+fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
+    let started = Instant::now();
+    let mut metrics = StoreMetrics::default();
+    let mut next_flush = started + FLUSH_TICK;
+    let mut next_think = started + THINK_PERIOD;
+    let mut next_copy = started + COPY_PERIOD;
     loop {
         let wait = next_flush
             .min(next_think)
             .saturating_duration_since(Instant::now());
-        match rx.recv_timeout(wait) {
-            Ok(Msg::Job(job)) => {
+        let received = rx.recv_timeout(wait);
+        let began = Instant::now();
+        if let Ok(Msg::Job(..) | Msg::Tick(_)) = received {
+            let waiting = watch.waiting.fetch_sub(1, Ordering::Relaxed);
+            metrics.queue_max = metrics.queue_max.max(waiting);
+        }
+        let item = match received {
+            Ok(Msg::Job(label, job)) => {
                 if catch_unwind(AssertUnwindSafe(|| job(&mut core))).is_err() {
                     error!("a store job panicked; its caller gets an error, the store stays open");
                 }
+                Item::Job(label)
             }
             Ok(Msg::Tick(tick)) => {
+                let waited = began.saturating_duration_since(tick.arrived());
+                metrics.tick_wait.record_duration(waited);
                 if let Some(world) = core.world.as_mut()
                     && catch_unwind(AssertUnwindSafe(|| world.tick(tick))).is_err()
                 {
                     error!("a movement tick panicked; it is dropped");
                 }
+                Item::Tick
             }
             Ok(Msg::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
+            Err(mpsc::RecvTimeoutError::Timeout) => Item::Nothing,
+        };
         let now = Instant::now();
+        let took = now.saturating_duration_since(began);
+        match item {
+            Item::Job(label) => {
+                metrics.job.record_duration(took);
+                match metrics.jobs.get_mut(label) {
+                    Some(times) => times.record_duration(took),
+                    None => {
+                        let times = metrics.jobs.entry(label.to_owned()).or_default();
+                        times.record_duration(took);
+                    }
+                }
+            }
+            Item::Tick => metrics.tick.record_duration(took),
+            Item::Nothing => {}
+        }
+        if now >= next_copy {
+            let mut worlds = Vec::new();
+            if let Some(world) = core.world.as_mut() {
+                metrics.think_phases = world.think_phases().clone();
+                worlds = world.metrics();
+            }
+            metrics.at_ns = u64::try_from((now - started).as_nanos()).unwrap_or(u64::MAX);
+            let copy = Metrics {
+                store: metrics.clone(),
+                worlds,
+                ..Metrics::default()
+            };
+            *lock(&watch.copy) = (now, copy);
+            metrics.queue_max = 0;
+            next_copy = now + COPY_PERIOD;
+        }
         if now >= next_flush {
             if let Some(world) = core.world.as_mut() {
                 let store = &mut core.store;
+                let flushing = Instant::now();
                 if catch_unwind(AssertUnwindSafe(|| world.flush_due(store, now))).is_err() {
                     error!("writing world edits panicked; they stay pending");
                 }
+                metrics.flush.record_duration(flushing.elapsed());
             }
             next_flush = now + FLUSH_TICK;
         }
         if now >= next_think {
-            if let Some(world) = core.world.as_mut()
-                && catch_unwind(AssertUnwindSafe(|| world.think(&mut core.store, now))).is_err()
-            {
-                error!("the mobs' thinking panicked; they think again next time");
+            if let Some(world) = core.world.as_mut() {
+                let thinking = Instant::now();
+                let late = thinking.saturating_duration_since(next_think);
+                metrics.think_late.record_duration(late);
+                metrics.think_overruns += u64::from(late > THINK_PERIOD);
+                if catch_unwind(AssertUnwindSafe(|| world.think(&mut core.store, now))).is_err() {
+                    error!("the mobs' thinking panicked; they think again next time");
+                }
+                metrics.think.record_duration(thinking.elapsed());
             }
             next_think = now + THINK_PERIOD;
         }

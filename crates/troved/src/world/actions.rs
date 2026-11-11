@@ -2287,7 +2287,7 @@ impl Actions {
             return;
         }
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
-            self.dropped_relays += 1;
+            self.drop_relay(shared);
             return;
         };
         let posted = shared.store.post_world(move |_, world| {
@@ -2315,7 +2315,7 @@ impl Actions {
             return;
         }
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
-            self.dropped_relays += 1;
+            self.drop_relay(shared);
             return;
         };
         let yaw = self.yaw;
@@ -2378,7 +2378,7 @@ impl Actions {
     /// ([`super::host::WorldHost::hide_weapon`]), under the same bound as the relays.
     pub(super) fn post_weapon_hidden(&mut self, shared: &Shared, session: SessionId, mask: i64) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
-            self.dropped_relays += 1;
+            self.drop_relay(shared);
             return;
         };
         let posted = shared.store.post_world(move |_, world| {
@@ -2401,7 +2401,7 @@ impl Actions {
         (subject, counter): (i64, i64),
     ) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
-            self.dropped_relays += 1;
+            self.drop_relay(shared);
             return;
         };
         let posted = shared.store.post_world(move |store, world| {
@@ -2417,7 +2417,7 @@ impl Actions {
     /// the same bound as the relays.
     pub(super) fn post_key_end(&mut self, shared: &Shared, session: SessionId, counter: i64) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
-            self.dropped_relays += 1;
+            self.drop_relay(shared);
             return;
         };
         let posted = shared.store.post_world(move |store, world| {
@@ -2431,7 +2431,7 @@ impl Actions {
 
     pub(super) fn post_respawn(&mut self, shared: &Shared, session: SessionId) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
-            self.dropped_relays += 1;
+            self.drop_relay(shared);
             return;
         };
         let posted = shared.store.post_world(move |_, world| {
@@ -2455,7 +2455,7 @@ impl Actions {
             return;
         }
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
-            self.dropped_relays += 1;
+            self.drop_relay(shared);
             return;
         };
         let posted = shared.store.post_world(move |store, world| {
@@ -2496,6 +2496,16 @@ impl Actions {
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.
     pub(super) fn dropped_relays(&self) -> u64 {
         self.dropped_relays
+    }
+
+    /// Counts a relay dropped because [`RELAYS_IN_FLIGHT`] were waiting, here and for
+    /// `server.metrics`.
+    fn drop_relay(&mut self, shared: &Shared) {
+        self.dropped_relays += 1;
+        shared
+            .counted
+            .relays_dropped
+            .fetch_add(1, Ordering::Relaxed);
     }
 }
 

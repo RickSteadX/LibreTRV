@@ -11,9 +11,8 @@ use serde_json::{Value, json};
 use trove_client::{
     CheckedTarget, CloseSummary, Event, Movement, Session, Stage, StageRecord, choices,
 };
+use trove_hc::keys::KeySource;
 use trove_schema::Profile;
-
-use crate::keys::KeySource;
 
 /// `println!` without its panic: a script that stops reading (`trove-hc ... --json | head -1`)
 /// closes the pipe, and the run should still end normally, so write errors are ignored.

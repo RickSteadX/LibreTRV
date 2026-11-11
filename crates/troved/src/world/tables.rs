@@ -204,13 +204,18 @@ fn stand_ins(data: &Data) -> Prefabs {
         });
         std::iter::once(body).chain(ability)
     });
-    let chest = trove_world::dungeon_runs::Prop::Chest(trove_world::worlds::Biome::Sea);
+    // A lair's chest and a recipe lair's, of 3 hits.
+    let chest = |class| Prefab {
+        path: prefab_key(data.prop_prefab(trove_world::dungeon_runs::Prop::Chest(
+            trove_world::worlds::Biome::Sea,
+            class,
+        ))),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        ..Prefab::default()
+    };
     let chests = [
-        Prefab {
-            path: prefab_key(data.prop_prefab(chest)),
-            stats: Some(vec![0.0, 0.0, 3.0]),
-            ..Prefab::default()
-        },
+        chest(trove_world::dungeons::KitClass::Lair),
+        chest(trove_world::dungeons::KitClass::Recipe),
         Prefab {
             path: trove_world::chests::COMMUNITY_CHESTS[0].to_owned(),
             slots: Some(16),

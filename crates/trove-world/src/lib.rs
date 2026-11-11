@@ -286,8 +286,8 @@ pub use class::{ClassCatalog, ClassEntry, ClassId};
 pub use columns::{
     AIR_CELL, BaseColumn, Beyond, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ColumnOverride,
     ColumnSet, ColumnTerrain, ENCODED_COLUMNS_BYTES, EncodedColumn, FlatSummary, HARD_PLAZA_KIND,
-    KiwiShell, MARKED_KINDS, NO_ITEM_CELL_BIT, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, SKY_LIGHT,
-    SOLID_LIGHT, ShellTemplate, block_cell, column_index, column_origin, marked_cell,
+    KiwiShell, MARKED_KINDS, MemoCounts, NO_ITEM_CELL_BIT, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT,
+    SKY_LIGHT, SOLID_LIGHT, ShellTemplate, block_cell, column_index, column_origin, marked_cell,
     material_cell, open_cell,
 };
 pub use combat::{HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};

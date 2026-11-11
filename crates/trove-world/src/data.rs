@@ -1,6 +1,7 @@
 //! The game data that is ours or seen on the wire, read from the repository's `data/` files:
-//! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick) and traps.yaml
-//! (the trap blocks). Each value's source is the comment beside it there, not here.
+//! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick), traps.yaml
+//! (the trap blocks) and kits.yaml (what a dungeon kit is, [`KitData`]). Each value's source is
+//! the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
@@ -15,11 +16,12 @@ use serde::de::DeserializeOwned;
 use trove_content::tables::item_rarity;
 
 use crate::dungeon_runs::Prop;
+use crate::dungeons::{KitClass, OutOfDraw};
 use crate::gear::{STAT_NAMES, StatKind};
 use crate::mobs::sheet::MOVEMENT_SPEED;
 use crate::spawner::SPAWN_CLEAR;
 use crate::stats::STAT_COUNT;
-use crate::worlds::Biome;
+use crate::worlds::{Biome, ZoneLevel};
 
 /// A mob of the roster, by its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,6 +59,66 @@ pub struct BiomeMobs {
     pub open_ground: Vec<MobId>,
     pub boss: MobId,
     pub dungeon_mob: MobId,
+}
+
+/// How a biome's hexes hold dungeons (biomes.yaml's `dungeons`, [`crate::adventure::dungeons`]):
+/// each value the biome's own row's, or else the file's top row's, today's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DungeonRow {
+    /// The weights of 0, 1, 2 and up to 5 lair sites in a hex.
+    pub lairs: Vec<f64>,
+    /// The share of its lair sites that are recipe lairs, from `from_tier` on; `None` draws the
+    /// recipe designs among the lair designs.
+    pub recipe: Option<f64>,
+    /// The chance of a large dungeon in a hex, from `from_tier` on.
+    pub large: f64,
+    /// The first tier with large dungeons and recipe lairs.
+    pub from_tier: ZoneLevel,
+}
+
+/// A `dungeons` row of biomes.yaml as written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DungeonsRow {
+    lairs: Option<Vec<f64>>,
+    recipe: Option<f64>,
+    large: Option<f64>,
+    from_tier: Option<u8>,
+}
+
+impl DungeonsRow {
+    /// This row of `biome`, each value it leaves out `today`'s, the top row's.
+    fn or(self, today: &Self, biome: &str) -> Result<DungeonRow, DataError> {
+        let missing = |key: &str| DataError(format!("biomes.yaml: dungeons.{key} is missing"));
+        let no_tier = || {
+            DataError(format!(
+                "biomes.yaml: {biome} dungeons.from_tier is no tier"
+            ))
+        };
+        let tier = self
+            .from_tier
+            .or(today.from_tier)
+            .ok_or_else(|| missing("from_tier"))?;
+        let lairs = self.lairs.or_else(|| today.lairs.clone());
+        let row = DungeonRow {
+            lairs: lairs.ok_or_else(|| missing("lairs"))?,
+            recipe: self.recipe.or(today.recipe),
+            large: self.large.or(today.large).ok_or_else(|| missing("large"))?,
+            from_tier: ZoneLevel::new(tier).ok_or_else(no_tier)?,
+        };
+        let share = |value: f64| (0.0..=1.0).contains(&value);
+        // 0 to 5 sites: no official hex held more (OBSERVED).
+        let weights = row.lairs.len() <= 6 && row.lairs.iter().all(|&w| w >= 0.0 && w.is_finite());
+        if !weights || row.lairs.iter().sum::<f64>() <= 0.0 {
+            let what = format!("biomes.yaml: {biome} dungeons.lairs are no weights");
+            return Err(DataError(what));
+        }
+        if !share(row.large) || !row.recipe.is_none_or(share) {
+            let what = format!("biomes.yaml: {biome} dungeons.large or recipe is not a share");
+            return Err(DataError(what));
+        }
+        Ok(row)
+    }
 }
 
 /// What a tier's mob is scaled by (tuning.yaml; [`crate::mobs::TierStats::of`]).
@@ -207,11 +269,17 @@ pub struct Spawner {
     pub awake_cap: usize,
 }
 
-/// The dungeons' runs (tuning.yaml's `dungeons`).
+/// The dungeons' runs, where a hex's lairs may stand and the cells of them a ground keeps
+/// (tuning.yaml's `dungeons`).
 #[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dungeons {
+    pub site_tries: u32,
+    pub site_gap: i32,
+    pub large_gap: i32,
+    pub site_spread: i32,
+    pub recipe_most: usize,
     pub wake_reach: i32,
     #[serde(rename = "sleep_after_ms", deserialize_with = "millis")]
     pub sleep_after: Duration,
@@ -224,6 +292,7 @@ pub struct Dungeons {
     pub break_removal: Duration,
     pub portal_reach: f32,
     pub teleporters: usize,
+    pub cells_budget: usize,
 }
 
 /// Hits and health (tuning.yaml's `combat`).
@@ -529,7 +598,7 @@ pub struct Tuning {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Props {
-    chest: String,
+    chests: Chests,
     chest_per_hit: u8,
     completion: String,
     teleporter: String,
@@ -537,6 +606,15 @@ struct Props {
     quest_chest: String,
     skulls: String,
     vault: String,
+}
+
+/// A dungeon boss's chest by its kit's class (biomes.yaml `props.chests`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Chests {
+    lair: String,
+    recipe: String,
+    large: String,
 }
 
 /// The data files, read and checked.
@@ -547,6 +625,7 @@ pub struct Data {
     birth_stats: BTreeMap<u64, f32>,
     biomes: BTreeMap<Biome, BiomeMobs>,
     lots: BTreeMap<Biome, f64>,
+    dungeons: BTreeMap<Biome, DungeonRow>,
     starting_lots: f64,
     props: Props,
     boss_moves: BossMoves,
@@ -593,6 +672,7 @@ struct Row {
 #[serde(deny_unknown_fields)]
 struct BiomesFile {
     starting_lots: f64,
+    dungeons: DungeonsRow,
     #[serde(deserialize_with = "unique")]
     biomes: BTreeMap<String, BiomeRow>,
     props: Props,
@@ -605,6 +685,7 @@ struct BiomeRow {
     boss: String,
     dungeon_mob: String,
     lots: f64,
+    dungeons: DungeonsRow,
 }
 
 const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
@@ -666,6 +747,7 @@ impl Data {
         let mut rows = biomes.biomes;
         let mut by_biome = BTreeMap::new();
         let mut lots = BTreeMap::new();
+        let mut dungeons = BTreeMap::new();
         for biome in Biome::ALL {
             let row = rows
                 .remove(biome.name())
@@ -677,6 +759,8 @@ impl Data {
             };
             by_biome.insert(biome, mobs);
             lots.insert(biome, row.lots);
+            let row = row.dungeons.or(&biomes.dungeons, biome.name())?;
+            dungeons.insert(biome, row);
         }
         if let Some(name) = rows.keys().next() {
             return Err(DataError(format!("biomes.yaml: {name} is not a biome")));
@@ -691,6 +775,7 @@ impl Data {
             birth_stats: defaults.birth_stats,
             biomes: by_biome,
             lots,
+            dungeons,
             starting_lots: biomes.starting_lots,
             props: biomes.props,
             boss_moves: mobs.boss_moves,
@@ -837,6 +922,12 @@ impl Data {
         self.lots[&biome]
     }
 
+    /// How `biome`'s hexes hold dungeons.
+    #[must_use]
+    pub fn dungeon_row(&self, biome: Biome) -> &DungeonRow {
+        &self.dungeons[&biome]
+    }
+
     /// The share of the starting zones' map columns that are cornerstone lots.
     #[must_use]
     pub fn starting_lots(&self) -> f64 {
@@ -847,7 +938,10 @@ impl Data {
     #[must_use]
     pub fn prop_prefab(&self, prop: Prop) -> &str {
         match prop {
-            Prop::Chest(_) => &self.props.chest,
+            Prop::Chest(_, KitClass::Recipe) => &self.props.chests.recipe,
+            Prop::Chest(_, KitClass::Large) => &self.props.chests.large,
+            // A crowd lair's, an outpost's and a shrine's: a lair's (ours).
+            Prop::Chest(..) => &self.props.chests.lair,
             Prop::Completion => &self.props.completion,
             Prop::Teleporter => &self.props.teleporter,
             Prop::ShadowChest => &self.props.shadow_chest,
@@ -955,6 +1049,167 @@ fn above_zero(file: &str, key: &str, value: f64) -> Result<(), DataError> {
     }
 }
 
+/// data/kits.yaml, read: what troved makes of a kit folder ([`crate::dungeons::Kits`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KitData {
+    /// The folders of the dungeon archive troved reads.
+    pub kinds: Vec<String>,
+    /// A land word's biome.
+    #[serde(deserialize_with = "unique")]
+    pub folders: BTreeMap<String, Biome>,
+    /// An archive path's class, by pattern, the first that matches winning.
+    pub classes: Vec<ClassRow>,
+    /// The kits never drawn, by pattern, with why: [`OutOfDraw::Owner`] or [`OutOfDraw::Test`].
+    #[serde(deserialize_with = "unique")]
+    pub left_out: BTreeMap<String, OutOfDraw>,
+    /// The events troved knows, each with its kits, by pattern, drawn only while it is live.
+    #[serde(deserialize_with = "unique")]
+    pub events: BTreeMap<String, Vec<String>>,
+    /// Where an event's kit stands, by its exact name, where its folder or name says otherwise.
+    #[serde(deserialize_with = "unique")]
+    pub event_biomes: BTreeMap<String, EventBiome>,
+    /// How a captured lair finds the kit it was cut from.
+    pub cut_lairs: CutLairs,
+}
+
+/// data/kits.yaml's `cut_lairs` ([`crate::dungeons::Kits::linked`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CutLairs {
+    /// The least share of a kit's piece's cells a lair must hold to be cut from it.
+    pub share: f64,
+    /// The fewest and the most cells of a piece compared.
+    pub piece_cells: [usize; 2],
+    /// The cells of a piece that vote for where it lies.
+    pub samples: usize,
+    /// The most votes they cast a turn; a piece whose rarest cell alone would cast more scores 0.
+    pub votes: usize,
+    /// The most votes a lair's match casts.
+    pub work: usize,
+    /// The most cells of a lair's box that is matched.
+    pub box_cells: usize,
+    /// Kinds compared as one, each list as its first.
+    pub same: Vec<Vec<u16>>,
+}
+
+/// A value of data/kits.yaml's `event_biomes`: a biome, or `none`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum EventBiome {
+    /// In no biome.
+    #[serde(rename = "none")]
+    Nowhere,
+    /// In this one.
+    #[serde(untagged)]
+    In(Biome),
+}
+
+/// A row of data/kits.yaml's `classes`.
+#[allow(missing_docs)] // kits.yaml's keys
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassRow {
+    pub path: String,
+    pub class: KitClass,
+}
+
+const KITS_YAML: &str = include_str!("../../../data/kits.yaml");
+
+impl KitData {
+    /// The data file built into the binary.
+    ///
+    /// # Panics
+    ///
+    /// Never: the data's test reads it.
+    pub fn builtin() -> &'static Self {
+        static BUILTIN: LazyLock<KitData> =
+            LazyLock::new(|| KitData::parse(KITS_YAML).expect("built-in kits data"));
+        &BUILTIN
+    }
+
+    /// The data of the file's text.
+    ///
+    /// # Errors
+    ///
+    /// A [`DataError`] for a text that does not parse, a kit left out for another reason, an
+    /// `event_biomes` kit of no event or a `cut_lairs.share` that is no share.
+    pub fn parse(text: &str) -> Result<Self, DataError> {
+        let data: Self = read("kits.yaml", text)?;
+        if !(data.cut_lairs.share > 0.0 && data.cut_lairs.share <= 1.0) {
+            return Err(DataError(
+                "kits.yaml: cut_lairs.share is no share".to_owned(),
+            ));
+        }
+        let reason = |why: &OutOfDraw| matches!(why, OutOfDraw::Owner | OutOfDraw::Test);
+        if let Some((kit, why)) = data.left_out.iter().find(|(_, why)| !reason(why)) {
+            return Err(DataError(format!("kits.yaml: left_out.{kit} is {why:?}")));
+        }
+        let stray = |kit: &&String| data.event_of(kit).is_none();
+        match data.event_biomes.keys().find(stray) {
+            Some(kit) => Err(DataError(format!(
+                "kits.yaml: event_biomes.{kit} is no event's"
+            ))),
+            None => Ok(data),
+        }
+    }
+
+    /// The class of the archive path `name`: its first row's that matches, [`KitClass::Unused`]
+    /// without one.
+    #[must_use]
+    pub fn class_of(&self, name: &str) -> KitClass {
+        let row = self.classes.iter().find(|row| matches(&row.path, name));
+        row.map_or(KitClass::Unused, |row| row.class)
+    }
+
+    /// Why the kit `name` is left out, if it is.
+    #[must_use]
+    pub fn left_out_of(&self, name: &str) -> Option<OutOfDraw> {
+        let row = self
+            .left_out
+            .iter()
+            .find(|(pattern, _)| matches(pattern, name));
+        row.map(|(_, &why)| why)
+    }
+
+    /// The event whose kits `name` is one of, if any.
+    #[must_use]
+    pub fn event_of(&self, name: &str) -> Option<&str> {
+        let mut events = self.events.iter();
+        let found = events.find(|(_, kits)| kits.iter().any(|kit| matches(kit, name)));
+        found.map(|(event, _)| event.as_str())
+    }
+
+    /// The biome the kit `name`, of `biome` by its folder or name, stands in: `event_biomes`'
+    /// where that names it.
+    #[must_use]
+    pub fn event_biome(&self, name: &str, biome: Option<Biome>) -> Option<Biome> {
+        match self.event_biomes.get(name) {
+            Some(EventBiome::In(biome)) => Some(*biome),
+            Some(EventBiome::Nowhere) => None,
+            None => biome,
+        }
+    }
+}
+
+/// Whether `name` matches `pattern`, whose `*` stands for any run of characters, `/` included.
+fn matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = name.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
 fn read<T: DeserializeOwned>(file: &str, text: &str) -> Result<T, DataError> {
     serde_norway::from_str(text).map_err(|error| DataError(format!("{file}: {error}")))
 }
@@ -1039,8 +1294,28 @@ mod tests {
         let none = TUNING_YAML.replacen("awake_cap: 40", "awake_cap: 0", 1);
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &none, TRAPS_YAML).unwrap_err();
         assert_eq!(refused.0, "tuning.yaml: spawner.awake_cap is not above 0");
+        let over = BIOMES_YAML.replacen("recipe: 0.21", "recipe: 1.21", 1);
+        let refused = Data::parse(MOBS_YAML, &over, TUNING_YAML, TRAPS_YAML).unwrap_err();
+        assert_eq!(
+            refused.0,
+            "biomes.yaml: highlands dungeons.large or recipe is not a share"
+        );
+        let six = BIOMES_YAML.replacen("0.03, 0.01]", "0.03, 0.01, 0.01]", 1);
+        let refused = Data::parse(MOBS_YAML, &six, TUNING_YAML, TRAPS_YAML).unwrap_err();
+        assert_eq!(
+            refused.0,
+            "biomes.yaml: highlands dungeons.lairs are no weights"
+        );
         let typo = TRAPS_YAML.replacen("repeat_ms", "repeats_ms", 1);
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML, &typo).unwrap_err();
         assert!(refused.0.contains("repeats_ms"), "{refused}");
+        let kits = KitData::builtin();
+        assert_eq!(
+            kits.class_of("shrine/luminopolis/outpost/redjinja"),
+            KitClass::Outpost
+        );
+        let lamp = KITS_YAML.replacen("snowfest_tree_dino:", "lamp:", 1);
+        let refused = KitData::parse(&lamp).unwrap_err();
+        assert_eq!(refused.0, "kits.yaml: event_biomes.lamp is no event's");
     }
 }
