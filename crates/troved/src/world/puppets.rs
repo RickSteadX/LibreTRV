@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{debug, info};
 use trove_codec::RawMessage;
@@ -81,6 +81,7 @@ use crate::net::lock;
 use crate::protocol;
 use crate::reading;
 use crate::server::Shared;
+use crate::store_actor::WorldHandle;
 use crate::world::classes::CLASS_NUMBERS;
 
 /// Puppets' sessions are numbered from here, far above the session registry's (which counts from
@@ -414,16 +415,36 @@ impl Puppets {
         let visible = spec.visible;
         let shown_name = spec.name;
         let (outbox, reader) = host::outbox();
-        let joined = shared
-            .store
+        let target = spec
+            .world
+            .or_else(|| shared.worlds.hub().map(|hub| hub.world.id));
+        let Some(target) = target else {
+            return Err(PuppetError::Refused("there is no hub".to_owned()));
+        };
+        let Some(instance) = shared.worlds.get(target) else {
+            return Err(PuppetError::Refused(format!(
+                "world {target} is not served"
+            )));
+        };
+        if shared.worlds.of_account(account).is_some() {
+            return Err(PuppetError::Refused(format!(
+                "account {account} is in a world"
+            )));
+        }
+        // As a client's join: the account's seat, until its leave ran (`crate::world_threads`).
+        let Some(seat) = shared
+            .worlds
+            .seats
+            .take(account, crate::world_threads::SEAT_WAIT)
+            .await
+        else {
+            return Err(PuppetError::Refused(format!(
+                "account {account} is in a world"
+            )));
+        };
+        let world_host = instance.host.clone();
+        let joined = world_host
             .call_world(move |store, world| {
-                let target = spec.world.or_else(|| world.registry().hub());
-                let Some(target) = target else {
-                    return Err("there is no hub".to_owned());
-                };
-                if world.session_of_account(account).is_some() {
-                    return Err(format!("account {account} is in a world"));
-                }
                 let join = Join {
                     world: target,
                     session,
@@ -457,6 +478,7 @@ impl Puppets {
             .map_err(|_| PuppetError::Gone)?
             .map_err(PuppetError::Refused)?;
         let (world, direct, position, max_health, bar, ability_inbox) = joined;
+        shared.worlds.entered(session, account, &instance);
         let engine = EngineAbilities::of(
             &shared.world_content.abilities,
             &shared.world_content.prefabs,
@@ -479,6 +501,8 @@ impl Puppets {
             account,
             visible,
             shared: Arc::clone(shared),
+            host: world_host,
+            seat: Some(seat),
             reader,
             gate: TickGate::default(),
             view: Arc::clone(&view),
@@ -1006,6 +1030,10 @@ struct Puppet {
     account: AccountId,
     visible: bool,
     shared: Arc<Shared>,
+    /// Its world's thread.
+    host: WorldHandle,
+    /// Its account's seat (`crate::world_threads`), until its leave ran.
+    seat: Option<OwnedMutexGuard<()>>,
     reader: host::OutboxReader,
     gate: TickGate,
     view: Arc<Mutex<View>>,
@@ -1211,25 +1239,33 @@ impl Routing {
     async fn carry_out(
         &mut self,
         shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         answer: Answer,
         now: Instant,
     ) -> Vec<Vec<RawMessage>> {
         let inbox = self.inbox.as_ref();
         self.actions
-            .carry_out(shared, session, inbox, answer, now)
+            .carry_out(shared, host, session, inbox, answer, now)
             .await
     }
 
     /// Posts the strikes of its uses that fell due by `now`, as the game connection posts a
     /// client's, facing `yaw` with `keys` ([`Routing::face`]); nothing before its first use.
-    fn post_due(&mut self, shared: &Shared, session: SessionId, yaw: f32, keys: i64, now: Instant) {
+    fn post_due(
+        &mut self,
+        (shared, host): (&Shared, &WorldHandle),
+        session: SessionId,
+        yaw: f32,
+        keys: i64,
+        now: Instant,
+    ) {
         if self.counter == 0 {
             return;
         }
         self.face(yaw, keys, &shared.world_content.objects, now);
         let attacks = self.actions.attacks(now);
-        self.actions.post_strikes(shared, session, attacks);
+        self.actions.post_strikes(shared, host, session, attacks);
     }
 }
 
@@ -1418,10 +1454,15 @@ impl Puppet {
 
     async fn leave(&mut self) {
         let session = self.session;
+        self.shared.worlds.left(session);
+        // The seat goes back once the leave ran, even if this task stops waiting.
+        let seat = self.seat.take();
         let _ = self
-            .shared
-            .store
-            .call_world(move |store, world| world.leave(store, session))
+            .host
+            .call_world(move |store, world| {
+                world.leave(store, session);
+                drop(seat);
+            })
             .await;
         lock(&self.view).mode = "gone";
     }
@@ -1457,8 +1498,7 @@ impl Puppet {
         self.respawn_asked = Some(now);
         let session = self.session;
         let _ = self
-            .shared
-            .store
+            .host
             .call_world(move |_, world| world.respawn(session))
             .await;
     }
@@ -1531,8 +1571,7 @@ impl Puppet {
                     FollowTarget::Entity(entity) => entity,
                     FollowTarget::Player(name) => {
                         let session = self.session;
-                        self.shared
-                            .store
+                        self.host
                             .call_world(move |_, world| world.player_named(session, &name))
                             .await
                             .map_err(|_| "troved is shutting down".to_owned())??
@@ -1587,8 +1626,7 @@ impl Puppet {
             PuppetAction::Equip { prefab } => {
                 let session = self.session;
                 return self
-                    .shared
-                    .store
+                    .host
                     .call_world(move |store, world| world.equip_prefab(store, session, &prefab))
                     .await
                     .map_err(|_| "troved is shutting down".to_owned())?
@@ -1597,8 +1635,7 @@ impl Puppet {
             PuppetAction::Style { style, on } => {
                 let session = self.session;
                 return self
-                    .shared
-                    .store
+                    .host
                     .call_world(move |store, world| world.style(store, session, &style, on))
                     .await
                     .map_err(|_| "troved is shutting down".to_owned())?
@@ -1608,8 +1645,7 @@ impl Puppet {
             PuppetAction::Costume { skin, on } => {
                 let session = self.session;
                 return self
-                    .shared
-                    .store
+                    .host
                     .call_world(move |store, world| world.costume(store, session, &skin, on))
                     .await
                     .map_err(|_| "troved is shutting down".to_owned())?
@@ -1619,8 +1655,7 @@ impl Puppet {
             PuppetAction::Choose { kind, key, on } => {
                 let session = self.session;
                 return self
-                    .shared
-                    .store
+                    .host
                     .call_world(move |store, world| {
                         if on {
                             world.equip(store, session, kind, &key)
@@ -1653,8 +1688,7 @@ impl Puppet {
         let content = &shared.world_content;
         let played = if content.abilities.picker(path).is_some() {
             let (session, path) = (self.session, path.to_owned());
-            shared
-                .store
+            self.host
                 .call_world(move |_, host| host.picked_item(session, &path))
                 .await
                 .map_err(|_| "troved is shutting down".to_owned())?
@@ -1692,7 +1726,7 @@ impl Puppet {
             };
             let own = self
                 .routing
-                .carry_out(&self.shared, self.session, answer, now)
+                .carry_out(&self.shared, &self.host, self.session, answer, now)
                 .await;
             self.perceive(own.iter().flatten(), now);
         }
@@ -1721,8 +1755,7 @@ impl Puppet {
     async fn say(&self, text: &str, world: bool) -> Result<String, String> {
         let session = self.session;
         let listeners = self
-            .shared
-            .store
+            .host
             .call_world(move |_, host| host.listeners(session))
             .await
             .map_err(|_| "troved is shutting down".to_owned())?
@@ -1780,8 +1813,7 @@ impl Puppet {
         let session = self.session;
         let stem = class.to_owned();
         let switched = self
-            .shared
-            .store
+            .host
             .call_world(move |store, host| {
                 // A class the account does not own is granted first, as the store's purchase
                 // grants one, and made active; an owned one is switched to.
@@ -1863,7 +1895,7 @@ impl Puppet {
             return;
         }
         let session = self.session;
-        self.shared.store.post_world(move |_, world| {
+        self.host.post_world(move |_, world| {
             world.relay(session, vec![(frame, delivery)]);
         });
     }
@@ -1901,8 +1933,13 @@ impl Puppet {
         self.advance(now).await;
         // The strikes of its uses by path that fell due, where it faces now.
         let yaw = self.pilot.walker.yaw;
-        self.routing
-            .post_due(&self.shared, self.session, yaw, self.keys, now);
+        self.routing.post_due(
+            (&self.shared, &self.host),
+            self.session,
+            yaw,
+            self.keys,
+            now,
+        );
         if self.jump_key.is_some_and(|due| now >= due) {
             self.jump_key = None;
             self.relay(vec![protocol::jump_end_relay(self.entity, self.jumps)]);
@@ -2060,8 +2097,7 @@ impl Puppet {
         }
         let (session, walker) = (self.session, self.pilot.walker);
         if let Ok(Some(walker)) = self
-            .shared
-            .store
+            .host
             .call_world(move |_, world| world.walk(session, walker, seconds))
             .await
         {
@@ -2114,7 +2150,7 @@ impl Puppet {
             return;
         }
         let session = self.session;
-        self.shared.store.post_world(move |_, world| {
+        self.host.post_world(move |_, world| {
             if let Some(yaw) = yaw {
                 world.face(session, yaw);
             }
@@ -2134,15 +2170,14 @@ impl Puppet {
             interval: MOVE_PERIOD.as_secs_f32(),
         };
         if let Some(tick) = self.gate.tick(self.session, &update) {
-            self.shared.store.post_tick(tick);
+            self.host.post_tick(tick);
         }
     }
 
     /// Strikes and returns how many mobs it hit.
     async fn strike(&mut self, strike: Strike) -> usize {
         let session = self.session;
-        self.shared
-            .store
+        self.host
             .call_world(move |store, world| {
                 world.strike(store, session, strike, None, std::time::Instant::now())
             })

@@ -285,6 +285,7 @@ impl AdventureGround {
     #[must_use]
     pub fn with_dungeons(mut self, kits: Kits) -> Self {
         self.dungeons = Arc::new(DungeonPlan::new(kits, Data::builtin()));
+        self.cells = super::CellMemo::default();
         self
     }
 
@@ -317,6 +318,7 @@ impl AdventureGround {
         plan.placed = old.placed.clone();
         change(&mut plan);
         self.dungeons = Arc::new(plan);
+        self.cells = super::CellMemo::default();
         self
     }
 

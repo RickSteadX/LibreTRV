@@ -255,15 +255,20 @@ impl ColumnViews {
     }
 
     /// What streaming sends the player of `session`, who stands in the column `here` of a world
-    /// within `bounds`, at most `budget` columns (module docs): the columns due, nearest first,
-    /// which it holds from now on, after it forgot those that left the circle around `here`.
-    /// Nothing while it stands in the column it settled in, nor without streaming or a view.
-    pub(crate) fn columns_due(
+    /// within `bounds`, at most `budget` columns (module docs): the columns due that `ready`
+    /// passes, nearest first, which it holds from now on, after it forgot those that left the
+    /// circle around `here`. Nothing while it stands in the column it settled in, nor without
+    /// streaming or a view. A column `ready` does not pass is not held, the player stays
+    /// unsettled, and the first [`WARM_AHEAD`] budgets of them, nearest first, go to `missing`
+    /// (for the terrain's pool, [`crate::ColumnTerrain::warm`]).
+    pub(crate) fn columns_due_ready(
         &mut self,
         session: SessionId,
         here: [i32; 2],
         bounds: &Aabb,
         budget: usize,
+        ready: &mut dyn FnMut([i32; 2]) -> bool,
+        missing: &mut Vec<[i32; 2]>,
     ) -> Vec<[i32; 2]> {
         let (Some(stream), Some(view)) = (self.stream, self.views.get_mut(&session)) else {
             return Vec::new();
@@ -305,6 +310,13 @@ impl ColumnViews {
                     left = true;
                     break;
                 }
+                if !ready(origin) {
+                    left = true;
+                    if missing.len() < budget * WARM_AHEAD {
+                        missing.push(origin);
+                    }
+                    continue;
+                }
                 view.held.insert(origin);
                 due.push(origin);
             }
@@ -313,6 +325,10 @@ impl ColumnViews {
         due
     }
 }
+
+/// How many budgets of columns not yet made one call of [`ColumnViews::columns_due_ready`] has made
+/// ahead, nearest first (ours).
+const WARM_AHEAD: usize = 4;
 
 #[cfg(test)]
 mod tests {

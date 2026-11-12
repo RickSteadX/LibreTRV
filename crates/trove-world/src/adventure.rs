@@ -821,10 +821,58 @@ pub struct AdventureGround {
     dungeons: Arc<dungeons::DungeonPlan>,
     /// Its cornerstone lots ([`lots`]).
     lots: Arc<lots::Lots>,
+    /// The cells read alone lately ([`AdventureGround::cell`]).
+    cells: CellMemo,
 }
 
 /// The caves of block columns and the lowest `y` of their openings, by column.
 type CaveMemo = Mutex<PointMap<(i32, i32), (CaveColumn, i32)>>;
+
+/// The cells [`AdventureGround::cell`] read lately. Each is worked out from noise (a block
+/// column's profile, and in the air just above the ground the decorations in reach), and a
+/// player's touch box and liquid probe at every movement update, and an awake mob's sweep at
+/// every tick, read the same few cells again and again (2026-11-12 benchmark: a movement update
+/// in a tier world took 0.6 to 1.3 ms against 0.012 ms in a flat one). Two generations of
+/// [`CELL_MEMO`] cells: once the newer fills it becomes the older. A cell is a function of the
+/// ground alone, so the memo holds while it lives; a clone, and a ground a builder changed,
+/// start with none.
+#[derive(Default)]
+struct CellMemo(Mutex<CellGenerations>);
+
+#[derive(Default)]
+struct CellGenerations {
+    newer: PointMap<(i32, i32, i32), Cell>,
+    older: PointMap<(i32, i32, i32), Cell>,
+}
+
+/// The cells of each of [`CellMemo`]'s generations (ours): some thousands of block columns'
+/// worth around the players and the mobs, about 1 MiB.
+const CELL_MEMO: usize = 32_768;
+
+impl Clone for CellMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl CellMemo {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CellGenerations> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, at: (i32, i32, i32)) -> Option<Cell> {
+        let memo = self.lock();
+        memo.newer.get(&at).or_else(|| memo.older.get(&at)).copied()
+    }
+
+    fn put(&self, at: (i32, i32, i32), cell: Cell) {
+        let mut memo = self.lock();
+        if memo.newer.len() >= CELL_MEMO {
+            memo.older = std::mem::take(&mut memo.newer);
+        }
+        memo.newer.insert(at, cell);
+    }
+}
 
 /// The most block columns [`CaveMemo`] keeps before it starts anew (ours).
 const CAVE_MEMO: usize = 65_536;
@@ -1052,6 +1100,7 @@ impl AdventureGround {
             reach: 0,
             rise: 0,
             read_alone: Arc::default(),
+            cells: CellMemo::default(),
             dungeons: Arc::default(),
             lots: Arc::default(),
         };
@@ -1082,6 +1131,7 @@ impl AdventureGround {
         self.reach = reach;
         self.rise = rise;
         self.decorations = decorations;
+        self.cells = CellMemo::default();
         self
     }
 
@@ -2053,9 +2103,19 @@ impl AdventureGround {
     }
 
     /// The cell at the world position `(x, y, z)`, `y` 0 to 255, as the column there holds it
-    /// ([`AdventureGround::column`]).
+    /// ([`AdventureGround::column`]), kept for the next reads of it.
     #[must_use]
     pub fn cell(&self, x: i32, y: i32, z: i32) -> Cell {
+        if let Some(cell) = self.cells.get((x, y, z)) {
+            return cell;
+        }
+        let cell = self.cell_anew(x, y, z);
+        self.cells.put((x, y, z), cell);
+        cell
+    }
+
+    /// [`AdventureGround::cell`], worked out.
+    fn cell_anew(&self, x: i32, y: i32, z: i32) -> Cell {
         if let Some(cell) = self.lot_cell(x, y, z) {
             return cell;
         }

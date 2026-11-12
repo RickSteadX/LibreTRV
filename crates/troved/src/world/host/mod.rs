@@ -142,6 +142,7 @@ use trove_world::adventure::Decorations;
 use trove_world::attack::{AttackReach, converter_tool};
 use trove_world::combat::MeleeReach;
 use trove_world::dungeons::Kits;
+use trove_world::ground_pool::GroundPool;
 use trove_world::inventory::{ContainerKind, resolve_global};
 use trove_world::locks::{EARNED, Souls};
 use trove_world::loot::LootDrop;
@@ -332,6 +333,9 @@ pub(crate) struct AdventureGrounds {
     pub(crate) tower: Option<Arc<Tower>>,
     /// Its columns past the entry's go to a player as it walks, within this radius.
     pub(crate) stream: StreamSettings,
+    /// The threads that make its generated columns ahead of the stream
+    /// ([`trove_world::ground_pool`]); none in tests, which make a column when it is sent.
+    pub(crate) pool: Option<Arc<GroundPool>>,
 }
 
 impl AdventureGrounds {
@@ -344,7 +348,16 @@ impl AdventureGrounds {
             dungeons: Kits::none(),
             tower: None,
             stream: StreamSettings::default(),
+            pool: None,
         }
+    }
+
+    /// `terrain`, with its generated columns made by the pool, if there is one.
+    fn pooled(&self, terrain: ColumnTerrain) -> ColumnTerrain {
+        if let Some(pool) = &self.pool {
+            terrain.attach_pool(pool);
+        }
+        terrain
     }
 
     /// The terrain of the adventure world `world`: its ground ([`AdventureGround`]), with its
@@ -367,7 +380,104 @@ impl AdventureGrounds {
             .with_lots(&content.data);
         let spawn = ground.spawn_column();
         let set = ColumnSet::adventure(ground, columns::adventure_entry(spawn))?;
-        ColumnTerrain::from_set(set, &content.blocks, spawn)
+        Ok(self.pooled(ColumnTerrain::from_set(set, &content.blocks, spawn)?))
+    }
+}
+
+/// What a host is made of and set up with (`crate::server`): the store thread's, and each world
+/// thread's, which [`HostRecipe::build`] makes alike. Cheap to clone.
+#[derive(Clone)]
+pub(crate) struct HostRecipe {
+    pub(crate) content: Arc<WorldContent>,
+    pub(crate) entry: Arc<HubEntry>,
+    pub(crate) classes: ClassNumbering,
+    pub(crate) map: Option<MapStream>,
+    pub(crate) adventure: AdventureGrounds,
+    pub(crate) starter_class: Option<ClassId>,
+    /// trove-world's one counter of entity ids, shared by every host ([`WorldHost::start`]).
+    pub(crate) ids: EntityIds,
+    pub(crate) lifetime: Option<std::time::Duration>,
+    pub(crate) stream_pacing: StreamPacing,
+    pub(crate) player_health: f64,
+    pub(crate) player_death: bool,
+    pub(crate) admins: Vec<AccountId>,
+    pub(crate) catalog: Arc<Catalog>,
+    pub(crate) mobs: Option<Arc<MobCatalog>>,
+    pub(crate) tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
+    /// The Loot Collector's records, shared by every host
+    /// ([`trove_world::Registry::share_logs`]).
+    pub(crate) logs: trove_world::deconstruct::SharedLogs,
+    /// The worlds troved serves, which `crate::world::WorldManager` keeps
+    /// ([`trove_world::Registry::share_served`]).
+    pub(crate) served: trove_world::ServedWorlds,
+}
+
+impl HostRecipe {
+    /// A host with no world loaded ([`WorldHost::empty`]), set up.
+    pub(crate) fn build(&self, store: &mut Store) -> Result<WorldHost, WorldError> {
+        // Players at any distance, as the official server replicates them.
+        let mut host = WorldHost::empty(
+            store,
+            Arc::clone(&self.content),
+            Arc::clone(&self.entry),
+            self.classes.clone(),
+            None,
+            self.map.clone(),
+            self.adventure.clone(),
+            self.starter_class,
+            self.ids.clone(),
+        )?;
+        host.set_world_lifetime(self.lifetime);
+        host.set_stream_pacing(self.stream_pacing);
+        host.set_player_health(self.player_health);
+        host.set_player_death(self.player_death);
+        host.set_admins(self.admins.iter().copied());
+        host.set_catalog(Arc::clone(&self.catalog));
+        if let Some(mobs) = &self.mobs {
+            host.set_mobs(Arc::clone(mobs));
+        }
+        if let Some((tower, asks)) = &self.tower {
+            host.set_tower(Arc::clone(tower), asks.clone());
+        }
+        host.registry.share_logs(self.logs.clone());
+        host.registry.share_served(self.served.clone());
+        Ok(host)
+    }
+}
+
+/// What a joining player is sent before anything of its outbox ([`WorldHost::join_deferred`]):
+/// a message, or a present player's arrival still to be built.
+pub(crate) enum Direct {
+    Message(RawMessage),
+    Arrival(Box<Arrival>),
+}
+
+impl Direct {
+    /// The message; `None` for an arrival whose entity does not build (a bug, logged).
+    pub(crate) fn build(self) -> Option<RawMessage> {
+        match self {
+            Self::Message(message) => Some(message),
+            Self::Arrival(arrival) => arrival.build(),
+        }
+    }
+}
+
+/// A player's `WORLD_PLAYER_FULL_DATA` before it is built ([`Arrival::build`]): what the hub
+/// entry builds the others' entity of the player from. It builds on any thread.
+pub(crate) struct Arrival {
+    entry: Arc<HubEntry>,
+    entity: u64,
+    profile: PlayerProfile,
+    ids: OwnIds,
+    social_id: i64,
+}
+
+impl Arrival {
+    /// The message ([`HubEntry::others_entity`], [`protocol::player_full_data_of`]); `None` when
+    /// the builder fails (a bug, logged).
+    pub(crate) fn build(&self) -> Option<RawMessage> {
+        let entity = (self.entry).others_entity(&self.profile, &self.ids, self.social_id)?;
+        Some(protocol::player_full_data_of(self.entity, &entity))
     }
 }
 
@@ -724,6 +834,11 @@ pub(crate) struct WorldHost {
     /// The classes the engine runs, by file stem: [`actions::ENGINE_CLASSES`], but in a test.
     engine_classes: &'static [&'static str],
     members: HashMap<SessionId, Member>,
+    /// Each member's session by its player's entity.
+    by_entity: HashMap<EntityId, SessionId>,
+    /// The entities of the hidden puppets, which only puppets are told of
+    /// ([`WorldHost::shown_to`]).
+    hidden: HashSet<u64>,
     /// Each world's clock, from the first client that joined it ([`Join::clock`]).
     clocks: HashMap<WorldId, Arc<WorldClock>>,
     /// The maximum health the players get at their entry, in their seeds' base stats (module
@@ -1006,6 +1121,7 @@ impl WorldHost {
     /// its columns streamed as players walk and each player's held columns kept
     /// ([`AdventureGrounds::terrain`]); its entry's columns are encoded once when it loads
     /// ([`WorldHost::warm_adventure`]). An adventure world without a tier stays flat.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         store: &mut Store,
@@ -1018,6 +1134,36 @@ impl WorldHost {
         starter_class: Option<ClassId>,
         ids: EntityIds,
     ) -> Result<(Self, Vec<HostedWorld>), WorldError> {
+        let mut host = Self::empty(
+            store,
+            world_content,
+            entry,
+            classes,
+            interest_radius,
+            map,
+            adventure,
+            starter_class,
+            ids,
+        )?;
+        let worlds = host.load_all(store, true)?;
+        Ok((host, worlds))
+    }
+
+    /// [`WorldHost::start`] without a world loaded: a world thread's host before its world
+    /// ([`WorldHost::serve_world`] and the other `serve_` methods), and the store thread's, which
+    /// serves no world (`crate::store_actor`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn empty(
+        store: &mut Store,
+        world_content: Arc<WorldContent>,
+        entry: Arc<HubEntry>,
+        classes: ClassNumbering,
+        interest_radius: Option<f32>,
+        map: Option<MapStream>,
+        adventure: AdventureGrounds,
+        starter_class: Option<ClassId>,
+        ids: EntityIds,
+    ) -> Result<Self, WorldError> {
         classes
             .check(&world_content.classes)
             .map_err(|error| WorldError::InvalidConfig(error.to_string()))?;
@@ -1029,7 +1175,7 @@ impl WorldHost {
         let factory: Box<dyn WorldFactory> = match &map {
             None => Box::new(flat),
             Some(map) => {
-                let terrain = map.terrain.clone();
+                let terrain = adventure.pooled(map.terrain.clone());
                 let settings = map.settings;
                 if settings.is_some() {
                     let (min, max) = columns::HUB_STREAM_BOUNDS;
@@ -1065,7 +1211,11 @@ impl WorldHost {
                 config.stream = Some(adventure.stream);
                 return Ok(InstanceSetup {
                     config,
-                    generator: Box::new(ColumnTerrain::from_set(set, &content.blocks, column)?),
+                    generator: Box::new(adventure.pooled(ColumnTerrain::from_set(
+                        set,
+                        &content.blocks,
+                        column,
+                    )?)),
                     initial_protection: vec![InitialArea {
                         bounds: pads.bounds(),
                         label: format!("a {} world", spec.kind),
@@ -1103,6 +1253,49 @@ impl WorldHost {
                 .filter_map(|(wire, class)| Some((class, usize::try_from(wire).ok()?)))
                 .collect(),
         );
+        let host = Self {
+            registry,
+            classes,
+            engine_classes: &actions::ENGINE_CLASSES,
+            members: HashMap::new(),
+            by_entity: HashMap::new(),
+            hidden: HashSet::new(),
+            clocks: HashMap::new(),
+            player_health: f64::from(entry.players().stats().max_health()),
+            hub_columns: map.is_some(),
+            block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
+            no_block_entities: BlockEntities::default(),
+            tool: BlockTool {
+                power: build::BLOCK_TOOL_POWER,
+                damage: build::hit_damage(entry.players().stats().0[build::MINING_STAT]),
+                damage_type: build::BLOCK_TOOL_TYPE,
+            },
+            entry,
+            mobs: None,
+            stamps: HashMap::new(),
+            admins: HashSet::new(),
+            transform_period: TRANSFORM_PERIOD,
+            stream_pacing: StreamPacing::OFFICIAL,
+            pass: None,
+            tower: None,
+            catalog: None,
+            flash: false,
+            store_changes: None,
+            think_phases: ThinkPhases::default(),
+            traffic: HashMap::new(),
+        };
+        Ok(host)
+    }
+
+    /// The worlds [`WorldHost::start`] loads: the hub, then every other world of the store; with
+    /// `warm`, the entries' columns of the adventure worlds encoded ([`WorldHost::warm_adventure`]),
+    /// which a world thread does when it loads its own ([`WorldHost::serve_world`]).
+    pub(crate) fn load_all(
+        &mut self,
+        store: &mut Store,
+        warm: bool,
+    ) -> Result<Vec<HostedWorld>, WorldError> {
+        let registry = &mut self.registry;
         let hub = registry.ensure_hub(store)?;
         let mut worlds = Vec::new();
         let mut tier_worlds = Vec::new();
@@ -1143,7 +1336,7 @@ impl WorldHost {
                     None
                 }
             };
-            let dungeon_map = dungeon_map_of(&registry, world.id);
+            let dungeon_map = dungeon_map_of(registry, world.id);
             worlds.push(HostedWorld {
                 world,
                 spawn,
@@ -1151,39 +1344,10 @@ impl WorldHost {
                 level: None,
             });
         }
-        let host = Self {
-            registry,
-            classes,
-            engine_classes: &actions::ENGINE_CLASSES,
-            members: HashMap::new(),
-            clocks: HashMap::new(),
-            player_health: f64::from(entry.players().stats().max_health()),
-            hub_columns: map.is_some(),
-            block_entities: map.map(|map| map.block_entities).unwrap_or_default(),
-            no_block_entities: BlockEntities::default(),
-            tool: BlockTool {
-                power: build::BLOCK_TOOL_POWER,
-                damage: build::hit_damage(entry.players().stats().0[build::MINING_STAT]),
-                damage_type: build::BLOCK_TOOL_TYPE,
-            },
-            entry,
-            mobs: None,
-            stamps: HashMap::new(),
-            admins: HashSet::new(),
-            transform_period: TRANSFORM_PERIOD,
-            stream_pacing: StreamPacing::OFFICIAL,
-            pass: None,
-            tower: None,
-            catalog: None,
-            flash: false,
-            store_changes: None,
-            think_phases: ThinkPhases::default(),
-            traffic: HashMap::new(),
-        };
-        for world in tier_worlds {
-            host.warm_adventure(world);
+        for world in tier_worlds.into_iter().filter(|_| warm) {
+            self.warm_adventure(world);
         }
-        Ok((host, worlds))
+        Ok(worlds)
     }
 
     /// The world map's dungeons of the loaded adventure world `world` as its entry lists them
@@ -1296,11 +1460,27 @@ impl WorldHost {
     /// A previous session of the same account still in a world is taken out first: troved's
     /// session registry keeps one session per account, so that one was replaced and its
     /// connection is closing.
+    ///
+    /// The players present are built here, on the world's thread; [`WorldHost::join_deferred`]
+    /// leaves them to the caller.
     pub(crate) fn join(
         &mut self,
         store: &mut Store,
         join: Join,
     ) -> Result<Vec<RawMessage>, WorldError> {
+        let direct = self.join_deferred(store, join)?;
+        Ok(direct.into_iter().filter_map(Direct::build).collect())
+    }
+
+    /// [`WorldHost::join`], the players present left unbuilt ([`Direct::Arrival`]): building
+    /// their entities took the world's thread about 3 ms a player (2026-11-12 benchmark: a join
+    /// held a world of 64 for about 0.4 s), so the game connection builds them off it, before it
+    /// sends anything of its outbox.
+    pub(crate) fn join_deferred(
+        &mut self,
+        store: &mut Store,
+        join: Join,
+    ) -> Result<Vec<Direct>, WorldError> {
         if let Some(stale) = self.session_of_account(join.account) {
             info!(
                 account = %join.account,
@@ -1363,6 +1543,10 @@ impl WorldHost {
             self.clocks.entry(join.world).or_insert(clock);
         }
         let now = Instant::now();
+        self.by_entity.insert(join.entity, join.session);
+        if join.seat == (Seat::Puppet { visible: false }) {
+            self.hidden.insert(join.entity.0);
+        }
         self.members.insert(
             join.session,
             Member {
@@ -1425,7 +1609,8 @@ impl WorldHost {
         direct.extend(self.route(effects, Some(join.session)));
         let boosted = self.registry.resume_boosts(join.session, &boosts, now);
         direct.extend(self.route(boosted, Some(join.session)));
-        direct.extend(self.velocities_for(join.session, join.world));
+        let velocities = self.velocities_for(join.session, join.world);
+        direct.extend(velocities.into_iter().map(Direct::Message));
         // The placed objects in the columns it holds, after the players present.
         match self.registry.show_objects(join.session) {
             Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
@@ -2311,6 +2496,8 @@ impl WorldHost {
         let Some(mut member) = self.members.remove(&session) else {
             return;
         };
+        self.by_entity.remove(&member.entity);
+        self.hidden.remove(&member.entity.0);
         if let Some(world) = self.registry.world_of(session) {
             member.count_into(self.traffic.entry(world).or_default());
         }
@@ -2473,10 +2660,8 @@ impl WorldHost {
                 // velocity the others were last told of it, while it moves.
                 let to = outgoing.to;
                 self.route(vec![outgoing], None);
-                let moving = self
-                    .members
-                    .values()
-                    .find(|member| member.entity == entity)
+                let moving = (self.by_entity.get(&entity))
+                    .and_then(|session| self.members.get(session))
                     .and_then(|member| member.told_velocity)
                     .map(|bits| bits.map(f32::from_bits))
                     .filter(|velocity| *velocity != [0.0; 3]);
@@ -2585,10 +2770,7 @@ impl WorldHost {
         let pitch = self
             .current_rotation(session)
             .map_or(0.0, |rotation| rotation.pitch);
-        if let Err(error) = self
-            .registry
-            .rotate_player(session, Rotation::new(yaw, pitch))
-        {
+        if let Err(error) = self.registry.set_facing(session, Rotation::new(yaw, pitch)) {
             trace!(session = %session, %error, "facing not kept");
         }
     }
@@ -3404,6 +3586,7 @@ impl WorldHost {
                 columns_kept: memo.kept,
                 columns_made: memo.made,
                 made_ns: nanos(memo.made_time),
+                columns_warmed: memo.warmed,
                 traffic: self.traffic.get(&world.id).cloned().unwrap_or_default(),
                 outboxes: outboxes.map(Member::outboxes).collect(),
             })
@@ -5357,8 +5540,10 @@ impl WorldHost {
     /// fuel pools they changed, as the official frame ends with the holder's update (OBSERVED; the
     /// ninja design's section 2.5), and then each holder's fuel pickers follow
     /// ([`WorldHost::follow_fuel_picks`]).
-    fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<RawMessage> {
+    fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<Direct> {
         let mut direct = Vec::new();
+        // Each player's arrival, built once for all it goes to.
+        let mut arrivals: HashMap<EntityId, Option<RawMessage>> = HashMap::new();
         let mut fuel: BTreeMap<(SessionId, u64), BTreeMap<u32, protocol::FuelEntry>> =
             BTreeMap::new();
         // When each holder's pools were last written, which its pickers follow at.
@@ -5398,6 +5583,23 @@ impl WorldHost {
                 entry.at = at.map(|at| self.world_time_at(to, at)).or(entry.at);
                 written.extend(at.map(|at| (entity.0, at)));
             }
+            if let WorldEvent::PlayerSpawned(view) = &event {
+                // The others present, for a newcomer: built off the world's thread, before it is
+                // sent anything else (`Direct`).
+                if Some(to) == newcomer {
+                    let arrival = self.arrival_of(view).map(Box::new);
+                    direct.extend(arrival.map(Direct::Arrival));
+                    continue;
+                }
+                let arrival = arrivals.entry(view.entity).or_insert_with(|| {
+                    let arrival = self.arrival_of(view)?;
+                    arrival.build()
+                });
+                if let Some(arrival) = arrival.clone() {
+                    self.deliver_frame(to, vec![arrival], Delivery::Reliable);
+                }
+                continue;
+            }
             let told_size = self.note_told(to, &event);
             let frames = self.encode(&event, to, &looks, told_size);
             if frames.is_empty() {
@@ -5405,7 +5607,9 @@ impl WorldHost {
             }
             for (frame, via) in frames {
                 match via {
-                    Via::World(_) if Some(to) == newcomer => direct.extend(frame),
+                    Via::World(_) if Some(to) == newcomer => {
+                        direct.extend(frame.into_iter().map(Direct::Message));
+                    }
                     Via::World(delivery) => self.deliver_frame(to, frame, delivery),
                     Via::Map(delivery) => self.send_map(to, frame, delivery),
                 }
@@ -5425,7 +5629,7 @@ impl WorldHost {
             let update = protocol::fuel_update(holder, &entries);
             let update = update.inspect_err(|error| error!(%error, "a fuel update failed"));
             match update {
-                Ok(update) if Some(to) == newcomer => direct.push(update),
+                Ok(update) if Some(to) == newcomer => direct.push(Direct::Message(update)),
                 Ok(update) => self.deliver_frame(to, vec![update], Delivery::Reliable),
                 Err(_) => {}
             }
@@ -5509,10 +5713,7 @@ impl WorldHost {
     /// Whether the player of `to` is told of the player entity `about`: always, unless `about` is
     /// a hidden puppet's, which only puppets are told of.
     fn shown_to(&self, about: u64, to: SessionId) -> bool {
-        let hidden = self.members.values().any(|member| {
-            member.entity.0 == about && member.seat == (Seat::Puppet { visible: false })
-        });
-        !hidden || self.is_puppet(to)
+        !self.hidden.contains(&about) || self.is_puppet(to)
     }
 
     /// Whether `session` is a puppet's.

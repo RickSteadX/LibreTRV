@@ -90,6 +90,7 @@ async fn two_players_walk_the_hub_and_see_each_other() {
             ..Walk::default()
         },
         seed: 1,
+        grounds: Vec::new(),
     };
     let mut swarm = Swarm::new(plan).unwrap();
     swarm.join(0);

@@ -70,6 +70,18 @@ pub struct DeconstructRecord {
 /// A record added (`Some`) or dropped (`None`), by its key.
 pub type RecordChange = (u64, Option<DeconstructRecord>);
 
+/// Every account's records, shared by troved's registries, one a world (the Loot Collector's
+/// Buy Back follows a player to another world); kept while troved runs.
+/// Cheap to clone: the clones share the records.
+#[derive(Debug, Clone, Default)]
+pub struct SharedLogs(Arc<Mutex<BTreeMap<AccountId, Records>>>);
+
+fn lock_logs(logs: &SharedLogs) -> std::sync::MutexGuard<'_, BTreeMap<AccountId, Records>> {
+    logs.0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// An account's records by key, the keys counting up while troved runs, so a row the window still
 /// shows never names another record (ours).
 #[derive(Debug, Default)]
@@ -226,7 +238,7 @@ impl Registry {
         let station = station.filter(|(stands, _)| reaches(player.position, *stands, &content));
         let (entity, account) = (player.entity, player.account);
         let mut inventory = player.inventory.clone();
-        let mut log = self.logs.remove(&account).unwrap_or_default();
+        let mut log = self.take_log(account);
         let (mut update, mut changes) = (InventoryUpdate::default(), Vec::new());
         let (mut collected, mut unknown, mut full) = (0, false, false);
         for &item in items {
@@ -282,7 +294,7 @@ impl Registry {
         let station = station.filter(|(stands, _)| reaches(player.position, *stands, &content));
         let (entity, account) = (player.entity, player.account);
         let mut inventory = player.inventory.clone();
-        let mut log = self.logs.remove(&account).unwrap_or_default();
+        let mut log = self.take_log(account);
         let (mut update, mut changes) = (InventoryUpdate::default(), log.prune(now));
         let mut bought = 0;
         for &(key, count) in picks {
@@ -321,11 +333,17 @@ impl Registry {
         account: AccountId,
         now: u64,
     ) -> Vec<(u64, DeconstructRecord)> {
-        let Some(log) = self.logs.get_mut(&account) else {
+        let mut logs = lock_logs(&self.logs);
+        let Some(log) = logs.get_mut(&account) else {
             return Vec::new();
         };
         log.prune(now);
         log.held.clone().into_iter().collect()
+    }
+
+    /// `account`'s records, taken out until [`Registry::told`] puts them back.
+    fn take_log(&self, account: AccountId) -> Records {
+        lock_logs(&self.logs).remove(&account).unwrap_or_default()
     }
 
     /// Puts `account`'s `log` and its player's `inventory` back after a collect or a Buy Back of
@@ -339,7 +357,7 @@ impl Registry {
         (log, changes): (Records, Vec<RecordChange>),
     ) -> Vec<Outgoing> {
         let held = log.held.len();
-        self.logs.insert(account, log);
+        lock_logs(&self.logs).insert(account, log);
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };

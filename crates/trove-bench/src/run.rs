@@ -427,6 +427,9 @@ impl Driver {
             worlds: (0..top).map(|index| index % plan.worlds).collect(),
             walk: self.options.walk,
             seed: self.options.seed,
+            grounds: (0..plan.worlds)
+                .map(|world| ground_of(plan.series, world, self.options.walk))
+                .collect::<Result<_>>()?,
         })?;
         let watch = Watch {
             pid: running.pid,
@@ -609,6 +612,10 @@ impl Driver {
             phase.took("ramp", began);
         }
         *joined = step.players;
+        // On rays, every player of the step sets off from the spawn together.
+        if self.options.walk.rays {
+            swarm.restart_rays();
+        }
 
         let warming = Instant::now();
         let mut marks = vec![latest(sampler).await];
@@ -870,6 +877,26 @@ async fn timed<T: DeserializeOwned>(
     calls.record_duration(began.elapsed());
     let answer = answer.map_err(|_| anyhow!("{method} took over 30 s"))?;
     Ok(answer?)
+}
+
+/// The ground of the world `world` of a column of `series` as troved makes it, from the same tier
+/// and seed ([`world_params`]), for the rays' stops ([`Walk::rays`]); none for a flat world or
+/// without rays. Its zones are all a ray reads, so its fixed parts are blank.
+fn ground_of(
+    series: Series,
+    world: usize,
+    walk: Walk,
+) -> Result<Option<Arc<trove_world::AdventureGround>>> {
+    if series != Series::Tier || !walk.rays {
+        return Ok(None);
+    }
+    let params = world_params(series, world)?;
+    let tier = params.tier.and_then(trove_world::worlds::ZoneLevel::new);
+    let tier = tier.ok_or_else(|| anyhow!("world {world} has no tier"))?;
+    let seed = u32::try_from(params.seed.unwrap_or_default() & u64::from(u32::MAX))?;
+    let made = trove_world::worlds::TierWorld::new(tier, seed);
+    let ground = trove_world::AdventureGround::new(made, trove_world::ShellTemplate::blank())?;
+    Ok(Some(Arc::new(ground)))
 }
 
 /// The world `world` of a column of `series`: the adventure world of tier `world`, or the flat

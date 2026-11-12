@@ -1354,9 +1354,11 @@ fn a_ground_reads_each_dungeons_pieces_once_and_keeps_the_one_read_past_its_budg
     let g = ground(3, 77)
         .with_dungeons(kits)
         .with_placed(hexes.map(|hex| (hex, "castle".to_owned())));
+    // Worked out each time, past the memo of cells read (`CellMemo`), so that the pieces' reads
+    // show.
     let ask = |g: &AdventureGround, dungeon: &PlacedDungeon| {
         let [x, y, z] = dungeon.spots()[0].1;
-        assert_eq!(g.cell(x, y, z).kind, 0);
+        assert_eq!(g.cell_anew(x, y, z).kind, 0);
     };
     let mut mapped = g.mapped_dungeons();
     assert!(mapped.len() >= 30, "{}", mapped.len());

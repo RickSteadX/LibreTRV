@@ -62,6 +62,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace};
@@ -256,6 +257,8 @@ struct Entry {
     class: Option<i64>,
     /// The global inventory slot of the block the player chose with `EquipItem`.
     placeable: Option<i64>,
+    /// The account's seat (`crate::world_threads`), from the join until the leave ran.
+    seat: Option<OwnedMutexGuard<()>>,
 }
 
 /// What the game connection needs while in game.
@@ -263,7 +266,7 @@ struct Player<'a> {
     shared: &'a Arc<Shared>,
     /// The login's session, for a world change (`crate::travel`).
     login: Arc<Session>,
-    instance: &'a Instance,
+    instance: &'a Arc<Instance>,
     context: crate::world::content::EntryContext,
     /// trove-world's handle for this world connection: its connection id, so that a later world
     /// login of the same session (which replaces this connection) never meets this one's leave.
@@ -358,9 +361,13 @@ async fn in_game(
     }
     if entry.joined {
         let world_session = player.session;
-        shared
-            .store
-            .post_world(move |store, world| world.leave(store, world_session));
+        // The seat goes back once the leave ran: the account's next join reads what it wrote.
+        let seat = entry.seat.take();
+        shared.worlds.left(world_session);
+        instance.host.post_world(move |store, world| {
+            world.leave(store, world_session);
+            drop(seat);
+        });
         instance.clock.left();
         info!(account = %session.account.id, entity, "left the world");
     }
@@ -495,11 +502,21 @@ async fn enter(
         clock: Some(Arc::clone(&player.instance.clock)),
     };
     let session = player.session;
-    let joined = player
+    let Some(seat) = player
         .shared
-        .store
+        .worlds
+        .seats
+        .take(player.account, crate::world_threads::SEAT_WAIT)
+        .await
+    else {
+        info!("the account's last world has not let its player go; it cannot enter this one");
+        return Err(ConnError::Ended("the player could not enter its world"));
+    };
+    let joined = player
+        .instance
+        .host
         .call_world(move |store, world| {
-            world.join(store, join).map(|present| {
+            world.join_deferred(store, join).map(|present| {
                 let profile = world.own_profile(store, session);
                 (present, profile, world.inbox(session))
             })
@@ -518,7 +535,20 @@ async fn enter(
     };
     // From here on leaving must be reported, whatever happens to the sends below.
     entry.joined = true;
+    entry.seat = Some(seat);
+    player
+        .shared
+        .worlds
+        .entered(player.session, player.account, player.instance);
     entry.inbox = inbox;
+    // The players present are built here, off the world's thread (`host::Direct`), before the
+    // connection sends anything of its outbox.
+    let present = tokio::task::spawn_blocking(move || {
+        let built = present.into_iter().filter_map(host::Direct::build);
+        built.collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| ConnError::Ended("the players present could not be built"))?;
     player.instance.clock.entered();
     entry
         .actions
@@ -726,7 +756,14 @@ async fn game_action(
     let (shared, session, now) = (player.shared, player.session, context.now);
     let own = entry
         .actions
-        .carry_out(shared, session, entry.inbox.as_ref(), answer, now)
+        .carry_out(
+            shared,
+            &player.instance.host,
+            session,
+            entry.inbox.as_ref(),
+            answer,
+            now,
+        )
         .await;
     for frame in &own {
         conn.send_frame(frame).await?;
@@ -740,8 +777,8 @@ async fn game_action(
     {
         let session = player.session;
         let body = player
-            .shared
-            .store
+            .instance
+            .host
             .call_world(move |store, world| world.equipment(store, session, None))
             .await;
         if let Ok(Some(body)) = body {
@@ -772,9 +809,12 @@ async fn actions_due(
         entry.actions.stop_swings(counter);
     }
     let strikes = entry.actions.attacks(now);
-    entry
-        .actions
-        .post_strikes(player.shared, player.session, strikes);
+    entry.actions.post_strikes(
+        player.shared,
+        &player.instance.host,
+        player.session,
+        strikes,
+    );
     let content = &player.shared.world_content;
     let context = actions::Context::new(
         player.instance,
@@ -830,7 +870,7 @@ fn column_request(player: &Player<'_>, conn: &Conn, entry: &mut Entry, message: 
             ];
             entry
                 .actions
-                .post_column_request(player.shared, player.session, origin);
+                .post_column_request(&player.instance.host, player.session, origin);
         }
         Err(error) => debug!(%error, "WORLD_COLUMN_REQUEST does not decode; ignored"),
     }
@@ -863,8 +903,8 @@ async fn movement(
         debug!(account = %player.account, "the client loaded its world");
         let session = player.session;
         if !player
-            .shared
-            .store
+            .instance
+            .host
             .post_world(move |_, world| world.client_loaded(session))
         {
             trace!("the world host is gone; the load not told");
@@ -872,7 +912,7 @@ async fn movement(
     }
     match player.gate.tick(player.session, &update) {
         Some(tick) => {
-            if !player.shared.store.post_tick(tick) {
+            if !player.instance.host.post_tick(tick) {
                 trace!("the world host is gone; movement dropped");
             }
         }
@@ -917,8 +957,8 @@ async fn equip_item(
     let session = player.session;
     let received = Instant::now();
     let answer = player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| {
             world
                 .holds_block(session, slot)
@@ -971,8 +1011,8 @@ async fn equip_request(
     };
     let session = player.session;
     let answer = player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| world.equip_request(store, session, slot, request))
         .await;
     match answer {
@@ -1004,7 +1044,7 @@ fn loot_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEven
     };
     let session = player.session;
     let looting = event.event_name == net_event::LOOT;
-    let posted = player.shared.store.post_world(move |store, world| {
+    let posted = player.instance.host.post_world(move |store, world| {
         if looting {
             world.loot(session, value, std::time::Instant::now());
         } else if let Err(error) = world.set_loot_all_rarity(store, session, value) {
@@ -1039,8 +1079,8 @@ fn station_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetE
     };
     let (session, cell) = (player.session, trove_world::BlockPos::new(x, y, z));
     let posted = player
-        .shared
-        .store
+        .instance
+        .host
         .post_world(move |_, world| match chosen {
             Some((set, difficulty)) if open => world.open_station(session, cell, set, difficulty),
             _ => world.use_station(session, cell),
@@ -1090,8 +1130,8 @@ async fn inventory_event(
         Ok(inventory::Asked::Chest { chest, request }) => {
             let session = player.session;
             let done = player
-                .shared
-                .store
+                .instance
+                .host
                 .call_world(move |store, world| {
                     world.chest_move(store, session, chest, request, std::time::Instant::now())
                 })
@@ -1125,8 +1165,8 @@ async fn inventory_event(
     };
     let session = player.session;
     let done = player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |_, world| {
             world.inventory_request(session, request, std::time::Instant::now())
         })
@@ -1157,7 +1197,7 @@ async fn crafting_event(
     }
     let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
     let (session, now) = (player.session, std::time::Instant::now());
-    let world = &player.shared.store;
+    let world = &player.instance.host;
     let done = match event.event_name.as_str() {
         net_event::BEGIN_CRAFTING => {
             let (Some(recipe), Some(count), Some(station)) = (
@@ -1203,7 +1243,7 @@ where
     F: FnOnce(&mut trove_store::Store, &mut host::WorldHost) -> Result<(), E> + Send + 'static,
 {
     tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
-    match player.shared.store.call_world(job).await {
+    match player.instance.host.call_world(job).await {
         Ok(Ok(())) => None,
         Ok(Err(refusal)) => {
             debug!(%refusal, "{name} refused");
@@ -1232,7 +1272,7 @@ async fn forge_event(
         trace!(event = %name, "forge event before the player entered its world; ignored");
         return;
     }
-    let (session, store) = (player.session, &player.shared.store);
+    let (session, store) = (player.session, &player.instance.host);
     if name == net_event::CLEAR_STORED_ITEM {
         let done = store.call_world(move |_, world| world.clear_stored_item(session));
         if let Err(gone) = done.await {
@@ -1361,8 +1401,8 @@ async fn cornerstone_event(
     };
     let session = player.session;
     let done = player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| {
             world.slot_event(store, session, slot_event, std::time::Instant::now());
         })
@@ -1492,8 +1532,8 @@ async fn consume_event(player: &Player<'_>, entry: &Entry, item: i64, name: &str
     }
     let session = player.session;
     let done = player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| world.consume_item(store, session, item))
         .await;
     if let Err(gone) = done {
@@ -1518,7 +1558,7 @@ async fn grant_event(
     }
     tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
     let session = player.session;
-    let given = player.shared.store.call_world(move |store, world| {
+    let given = player.instance.host.call_world(move |store, world| {
         world.grant_from_item(store, session, item, pick.as_deref())
     });
     let given = match given.await {
@@ -1599,8 +1639,8 @@ async fn equip(
     }
     let session = player.session;
     match player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| world.equip(store, session, kind, &key))
         .await
     {
@@ -1685,8 +1725,8 @@ async fn unequip(
         (Some(kind), Some(key)) if entry.joined => {
             let (session, key) = (player.session, key.to_owned());
             let done = player
-                .shared
-                .store
+                .instance
+                .host
                 .call_world(move |store, world| {
                     world.unequip_collectable(store, session, kind, &key)
                 })
@@ -1709,8 +1749,8 @@ async fn put_style(player: &Player<'_>, entry: &Entry, style: String, on: bool) 
     }
     let session = player.session;
     match player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| world.style(store, session, &style, on))
         .await
     {
@@ -1730,8 +1770,8 @@ async fn put_costume(player: &Player<'_>, entry: &Entry, skin: String, on: bool)
     }
     let session = player.session;
     match player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| world.costume(store, session, &skin, on))
         .await
     {
@@ -1774,8 +1814,8 @@ async fn set_class(
     };
     let session = player.session;
     let switched = player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| world.switch_class(store, session, number))
         .await;
     match switched {
@@ -1842,7 +1882,7 @@ async fn store_event(
     }
     if let shop::Request::ProductList { category } = request {
         let asker = (player.session, player.entity.0, player.account);
-        let list = player.shared.store.call_world(move |store, world| {
+        let list = player.instance.host.call_world(move |store, world| {
             world.product_list(store, asker, category, std::time::Instant::now())
         });
         return match list.await {
@@ -1890,8 +1930,8 @@ async fn purchase(
     let key = key.to_owned();
     let session = player.session;
     let granted = player
-        .shared
-        .store
+        .instance
+        .host
         .call_world(move |store, world| world.purchase_class(store, session, &key))
         .await;
     let granted = match granted {
@@ -1947,7 +1987,7 @@ async fn buy(
 ) -> Result<(), ConnError> {
     let (account, session) = (player.account, player.session);
     let (id, code) = (product.clone(), currency.clone());
-    let granted = player.shared.store.call_world(move |store, world| {
+    let granted = player.instance.host.call_world(move |store, world| {
         world.buy(store, session, (&id, &code), std::time::Instant::now())
     });
     let own = player.entity.0;

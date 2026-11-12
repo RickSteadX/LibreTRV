@@ -118,7 +118,7 @@ pub(crate) fn join_destination(fields: &[RawField]) -> Option<Destination> {
 async fn admit(shared: &Shared, session: &Session, tier: ZoneLevel) -> Result<(), i32> {
     let account = session.account.id;
     let admission = shared
-        .store
+        .host_of(account)
         .call_world(move |_, host| host.tier_admission(account, tier))
         .await
         .map_err(|gone| {
@@ -181,14 +181,21 @@ pub(crate) async fn live_hub(shared: &Arc<Shared>) -> Option<Arc<Instance>> {
         return Some(hub);
     }
     let now = unix_now();
+    let expired = shared.worlds.hub()?;
+    let previous = expired.world.id;
     let made = serve_made(shared, "a fresh hub", move |store, host| {
-        host.serve_new_hub(store, now)?
+        host.serve_hub_after(store, previous, now)?
             .ok_or_else(|| WorldError::InvalidConfig("the hub has not expired".into()))
     })
     .await;
     match made {
         Ok(hub) => {
             info!(world = %hub.world.id, port = hub.port, "a fresh hub is served: the last one expired");
+            // The expired hub ends once its last player left.
+            let fresh = hub.world.id;
+            expired
+                .host
+                .post_world(move |_, host| host.retire_hub(fresh));
             Some(hub)
         }
         // The expired hub still serves rather than nobody.
@@ -280,23 +287,20 @@ where
             warn!(what, %error, "cannot bind its port");
             protocol::WORLD_NOT_FOUND
         })?;
-    let hosted = shared
-        .store
-        .call_world(make)
+    let (hosted, thread) = shared
+        .threads
+        .make(&shared.store, make)
         .await
-        .map_err(|gone| {
-            warn!(%gone, "the world host is gone");
-            protocol::WORLD_NOT_FOUND
-        })?
         .map_err(|error| {
             warn!(what, %error, "it cannot be served");
             protocol::WORLD_NOT_FOUND
         })?;
     let Some(spawn) = hosted.spawn else {
         warn!(what, "it was made but cannot be loaded");
+        thread.shutdown().await;
         return Err(protocol::WORLD_NOT_FOUND);
     };
-    Ok(worlds.start(shared, hosted, spawn, slot, bound))
+    Ok(worlds.start(shared, hosted, spawn, slot, bound, thread))
 }
 
 /// Ends the run's worlds whose players have all been gone the tower data's `linger` at the
@@ -305,7 +309,7 @@ where
 /// tower there is no run.
 pub(crate) async fn end_idle_runs<F>(shared: &Shared, now: F)
 where
-    F: FnOnce() -> Instant + Send + 'static,
+    F: Fn() -> Instant + Clone + Send + 'static,
 {
     let Some(desk) = &shared.tower else {
         return;
@@ -315,12 +319,17 @@ where
         // Never between a run's making and its serving, which hold the lock (`serve_run`):
         // an end there would leave its world served with no instance in the registry.
         let _creating = shared.worlds.creation_lock().lock().await;
-        shared
-            .store
-            .call_world(move |store, host| host.end_idle_runs(store, now(), linger))
-            .await
+        let ends = shared.worlds.hosts().into_iter().map(|host| {
+            let now = now.clone();
+            async move {
+                host.call_world(move |store, host| host.end_idle_runs(store, now(), linger))
+                    .await
+                    .unwrap_or_default()
+            }
+        });
+        futures::future::join_all(ends).await
     };
-    for world in ended.unwrap_or_default() {
+    for world in ended.into_iter().flatten() {
         shared.worlds.stop(world).await;
     }
 }
@@ -334,12 +343,14 @@ pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
     let ended = {
         // Never between a world's making and its serving, which hold the lock.
         let _creating = shared.worlds.creation_lock().lock().await;
-        shared
-            .store
-            .call_world(move |store, host| host.end_expired_worlds(store, now))
-            .await
+        let ends = shared.worlds.hosts().into_iter().map(|host| async move {
+            host.call_world(move |store, host| host.end_expired_worlds(store, now))
+                .await
+                .unwrap_or_default()
+        });
+        futures::future::join_all(ends).await
     };
-    for world in ended.unwrap_or_default() {
+    for world in ended.into_iter().flatten() {
         shared.worlds.stop(world).await;
     }
 }
@@ -560,7 +571,7 @@ mod tests {
         assert_eq!(run.world.kind, WorldKind::Run);
 
         let player = SessionId(1);
-        let entered = shared.store.call_world(move |store, host| {
+        let entered = run.host.call_world(move |store, host| {
             let admin = Actor::Admin { uid: 1, pid: 1 };
             let account = store
                 .accounts()
@@ -596,7 +607,7 @@ mod tests {
         // Every block of it is protected.
         assert_eq!(entered.await.unwrap(), (true, Some(0)));
         // When it left, on the world host: troved's own check counts from no earlier instant.
-        let leave = shared.store.call_world(move |store, host| {
+        let leave = run.host.call_world(move |store, host| {
             host.leave(store, player);
             Instant::now()
         });

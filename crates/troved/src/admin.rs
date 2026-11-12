@@ -76,9 +76,11 @@ use trove_world::worlds::ZoneLevel;
 use trove_world::{GrantError, HeldChange, ItemStack, WorldError};
 
 use crate::server::Shared;
+use crate::store_actor::WorldHandle;
 use crate::token::fill_random;
 use crate::world::host::{MasteryMade, ProgressMade, ProgressRefusal, WorldHost};
 use crate::world::puppets::{FollowTarget, PuppetAction, PuppetError, PuppetReport, PuppetSpec};
+use crate::world_threads::SEAT_WAIT;
 
 mod grants;
 
@@ -119,18 +121,76 @@ impl Backend {
             .map_err(JobError::into_admin)
     }
 
-    /// Runs `job` on the world host, with the store it writes.
+    /// Runs `job` on `host`, with the store it writes.
+    async fn run_on<T, F>(host: WorldHandle, job: F) -> Result<T, AdminError>
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
+        T: Send + 'static,
+    {
+        host.call_world(job)
+            .await
+            .map_err(|gone| AdminError::internal(gone.to_string()))?
+            .map_err(JobError::into_admin)
+    }
+
+    /// Runs `job` on the store thread's host: for what needs the worlds' content alone
+    /// (`crate::world_threads`).
     async fn world<T, F>(&self, job: F) -> Result<T, AdminError>
     where
         F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
         T: Send + 'static,
     {
-        self.shared
-            .store
-            .call_world(job)
-            .await
-            .map_err(|gone| AdminError::internal(gone.to_string()))?
-            .map_err(JobError::into_admin)
+        Self::run_on(self.shared.store.clone().into(), job).await
+    }
+
+    /// Runs `job` on the thread of the world `target` names while it is served, else on the
+    /// store thread's host.
+    async fn on_world<T, F>(&self, target: WorldRef, job: F) -> Result<T, AdminError>
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let world = self
+            .store(move |store| Ok(resolve_world(store, &target)?.id))
+            .await?;
+        Self::run_on(self.host_of_world(world), job).await
+    }
+
+    /// The thread of the served world `world`, else the store thread's host.
+    fn host_of_world(&self, world: WorldId) -> WorldHandle {
+        self.shared.worlds.get(world).map_or_else(
+            || self.shared.store.clone().into(),
+            |instance| instance.host.clone(),
+        )
+    }
+
+    /// Runs `job` about account `id`: on its player's world thread while it is in a world, else
+    /// on the store thread's host with the account's seat taken, so that no join of it reads
+    /// what the job writes before it is written (`crate::world_threads`).
+    async fn for_account<T, F>(&self, id: AccountId, job: F) -> Result<T, AdminError>
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
+        T: Send + 'static,
+    {
+        if let Some((_, instance)) = self.shared.worlds.of_account(id) {
+            return Self::run_on(instance.host.clone(), job).await;
+        }
+        if !self.shared.threads.threaded() {
+            return self.world(job).await;
+        }
+        let seat = self.shared.worlds.seats.take(id, SEAT_WAIT).await;
+        match (seat, self.shared.worlds.of_account(id)) {
+            (Some(seat), _) => {
+                let done = self.world(job).await;
+                drop(seat);
+                done
+            }
+            // It entered a world meanwhile.
+            (None, Some((_, instance))) => Self::run_on(instance.host.clone(), job).await,
+            (None, None) => Err(AdminError::invalid_state(format!(
+                "account {id} is between worlds; try again"
+            ))),
+        }
     }
 }
 
@@ -148,7 +208,7 @@ impl Backend {
         made: Option<MadeItem>,
     ) -> Result<Value, AdminError> {
         let report = self
-            .world(move |store, host| {
+            .for_account(id, move |store, host| {
                 let account = existing(store, id)?;
                 let change = host.grant_items(store, actor, action, id, &[stack], &note)?;
                 Ok(InventoryReport {
@@ -171,7 +231,7 @@ impl Backend {
         change: ProgressChange,
     ) -> Result<Value, AdminError> {
         let report = self
-            .world(move |store, host| {
+            .for_account(id, move |store, host| {
                 let account = existing(store, id)?;
                 let made =
                     host.change_progress(store, actor, action, id, class.as_deref(), change)?;
@@ -191,7 +251,7 @@ impl Backend {
         change: ProgressChange,
     ) -> Result<Value, AdminError> {
         let report = self
-            .world(move |store, host| {
+            .for_account(id, move |store, host| {
                 let account = existing(store, id)?;
                 let made = host.change_mastery(store, actor, action, id, change)?;
                 Ok(mastery_report(&account, &made))
@@ -218,7 +278,7 @@ impl Backend {
         };
         let kind = params.kind.map(CollectionKindName::kind);
         let report = self
-            .world(move |store, host| {
+            .for_account(id, move |store, host| {
                 let account = existing(store, id)?;
                 let made = if recipes {
                     let keys = host
@@ -1063,6 +1123,19 @@ impl Backend {
             Request::Status => to_result(&self.status()),
             Request::ServerMetrics => {
                 let mut metrics = self.shared.store.metrics();
+                // Each world thread's numbers and its world's (`crate::world_threads`).
+                if self.shared.threads.threaded() {
+                    for host in self.shared.worlds.hosts() {
+                        let thread = host.metrics();
+                        let worlds = thread.worlds.iter().map(|world| world.name.clone());
+                        metrics.threads.push(trove_admin::results::ThreadMetrics {
+                            worlds: worlds.collect(),
+                            thread: thread.store,
+                        });
+                        metrics.worlds.extend(thread.worlds);
+                    }
+                }
+                metrics.ground_queued = self.shared.threads.ground_queued();
                 self.shared.counted.fill(&mut metrics);
                 to_result(&metrics)
             }
@@ -1183,15 +1256,17 @@ impl Backend {
                 })
             }
             Request::WorldList => {
-                let summaries: Vec<WorldSummary> = self
-                    .world(|store, host| {
-                        let mut listed = Vec::new();
-                        for world in store.worlds().list()? {
-                            listed.extend(summary_on_host(store, host, &world)?);
-                        }
-                        Ok(listed)
+                // Each world as its own thread has it, the others as the store thread's host.
+                let listed = self.store(|store| Ok(store.worlds().list()?)).await?;
+                let mut summaries: Vec<WorldSummary> = Vec::new();
+                for world in listed {
+                    let host = self.host_of_world(world.id);
+                    let summary = Self::run_on(host, move |store, host| {
+                        summary_on_host(store, host, &world)
                     })
                     .await?;
+                    summaries.extend(summary);
+                }
                 to_result(&summaries)
             }
             Request::WorldCreate(params) => self.create_world(actor, params).await,
@@ -1199,7 +1274,7 @@ impl Backend {
             Request::WorldTp(params) => self.world_tp(actor, params).await,
             Request::WorldReset(params) => {
                 let (summary, removed) = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let removed = host.reset(store, actor, world.id)?;
                         Ok((summary_on_host(store, host, &world)?, removed))
@@ -1215,7 +1290,7 @@ impl Backend {
             }
             Request::WorldZone(params) => {
                 let report = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let (ground, cleared) = adventure_of(host, world.id)?;
                         let tuning = host.registry().content().data.tuning().dungeons;
@@ -1243,7 +1318,7 @@ impl Backend {
             }
             Request::WorldDungeons(params) => {
                 let list = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let (ground, cleared) = adventure_of(host, world.id)?;
                         let tuning = host.registry().content().data.tuning().dungeons;
@@ -1267,7 +1342,7 @@ impl Backend {
             }
             Request::WorldDungeonPlace(params) => {
                 let (hosted, summary, dungeon) = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let (hosted, dungeon, ground) =
                             host.place_dungeon(store, actor, world.id, &params.kit, params.at)?;
@@ -1289,7 +1364,7 @@ impl Backend {
             }
             Request::WorldPlaceObject(params) => {
                 let placed = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let rotation = params.rotation.unwrap_or(0);
                         let object = host
@@ -1318,7 +1393,7 @@ impl Backend {
             Request::WorldRegen(params) => self.world_regen(actor, params).await,
             Request::WorldPvp(params) => {
                 let (summary, changed) = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let changed = host.set_pvp(store, actor, world.id, params.enabled, None)?;
                         let world = store
@@ -1334,7 +1409,7 @@ impl Backend {
             }
             Request::WorldProtection(params) => {
                 let (summary, changed) = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let changed =
                             host.set_protection(store, actor, world.id, params.enabled, None)?;
@@ -1353,7 +1428,7 @@ impl Backend {
                 let bounds = trove_store::Aabb::new(params.aabb.min(), params.aabb.max())
                     .map_err(|invalid| AdminError::invalid_params(invalid.to_string()))?;
                 let created = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let id =
                             host.protect(store, actor, world.id, bounds, params.label.as_deref())?;
@@ -1370,7 +1445,7 @@ impl Backend {
                 let area_id =
                     trove_store::AreaId(i64::try_from(params.area_id.0).unwrap_or(i64::MAX));
                 let removed = self
-                    .world(move |store, host| {
+                    .on_world(params.world.clone(), move |store, host| {
                         let world = resolve_world(store, &params.world)?;
                         let belongs = store
                             .worlds()
@@ -1388,7 +1463,7 @@ impl Backend {
             Request::WorldAreas(params) => {
                 // Read on the world host, where every change of them is made.
                 let areas = self
-                    .world(move |store, _host| {
+                    .on_world(params.world.clone(), move |store, _host| {
                         let world = resolve_world(store, &params.world)?;
                         Ok(store.worlds().protected_areas(world.id)?)
                     })
@@ -1532,7 +1607,7 @@ impl Backend {
                     trove_admin::PrivilegeName::Player => crate::world::host::PLAYER_PRIVILEGE,
                 };
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let online = host.change_privilege(store, actor, id, privilege)?;
                         Ok(trove_admin::results::PrivilegeReport {
@@ -1551,7 +1626,7 @@ impl Backend {
                     trove_admin::CurrencyName::Cubits => trove_store::Currency::Cubits,
                 };
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let wallet = store.wallets().grant(actor, id, currency, params.amount)?;
                         Ok(trove_admin::results::WalletReport {
@@ -1569,7 +1644,7 @@ impl Backend {
                 let id = self.account_id(params.account).await?;
                 let shared = Arc::clone(&self.shared);
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let catalog = &shared.catalog;
                         let product = match (&params.product, &params.entitlement) {
@@ -1603,7 +1678,7 @@ impl Backend {
                 let id = self.account_id(params.account).await?;
                 let kind = params.kind.map(CollectionKindName::kind);
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let held = host.collections_of(store, id, kind)?;
                         let mut report = CollectionListReport {
@@ -1650,7 +1725,7 @@ impl Backend {
                 let kind = container_kind(params.container);
                 let at = usize::try_from(params.slot).unwrap_or(usize::MAX);
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let change = host.take_items(store, actor, id, kind, at, params.count)?;
                         Ok(changed_report(&account, &change))
@@ -1661,7 +1736,7 @@ impl Backend {
             Request::InventoryList(params) => {
                 let id = self.account_id(params.account).await?;
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let (held, online) = host.held_items(store, id)?;
                         let slots = held
@@ -1777,7 +1852,7 @@ impl Backend {
             Request::PlayerWhere(params) => {
                 let (id, account) = self.online_account(params.account).await?;
                 let found = self
-                    .world(move |_, host| Ok(host.whereabouts(id)))
+                    .for_account(id, move |_, host| Ok(host.whereabouts(id)))
                     .await?
                     .ok_or_else(|| not_in_world(id))?;
                 let position = found.position;
@@ -1794,7 +1869,7 @@ impl Backend {
             Request::GardenList(params) => {
                 let id = self.account_id(params.account).await?;
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let (garden, standing) = host.registry().garden_of(store, id)?;
                         let mut counts: BTreeMap<(&str, &str), u32> = BTreeMap::new();
@@ -1821,7 +1896,7 @@ impl Backend {
             Request::GardenAge(params) => {
                 let id = self.account_id(params.account).await?;
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = label(&existing(store, id)?);
                         let plants = host.age_garden(store, actor, id, params.hours)?;
                         let plants = u32::try_from(plants).unwrap_or(u32::MAX);
@@ -1838,7 +1913,7 @@ impl Backend {
                 })?;
                 let skill = params.skill;
                 let report = self
-                    .world(move |store, host| {
+                    .for_account(id, move |store, host| {
                         let account = label(&existing(store, id)?);
                         let online = host.set_crafting_skill(store, actor, id, (value, skill))?;
                         Ok(SkillSet {
@@ -1867,7 +1942,7 @@ impl Backend {
             AdminError::invalid_params(format!("not a {CORNERSTONE_FORMAT} file: {error}"))
         })?;
         let report = self
-            .world(move |store, host| {
+            .for_account(id, move |store, host| {
                 let account = existing(store, id)?;
                 let build = file
                     .build(host.registry().content())
@@ -1974,7 +2049,7 @@ impl Backend {
     async fn mob_despawn(&self, actor: Actor, account: AccountRef) -> Result<Value, AdminError> {
         let (id, account) = self.online_account(account).await?;
         let removed = self
-            .world(move |_, host| Ok(host.despawn_objects(id)))
+            .for_account(id, move |_, host| Ok(host.despawn_objects(id)))
             .await?
             .map_err(|refusal| object_refusal(id, refusal))?;
         self.audit_account(actor, "mob.despawn", id, format!("removed:{removed}"))
@@ -2036,7 +2111,7 @@ impl Backend {
             return Err(online());
         }
         let reset = self
-            .world(move |store, host| {
+            .for_account(id, move |store, host| {
                 if host.session_of_account(id).is_some() {
                     return Ok(None);
                 }
@@ -2191,25 +2266,35 @@ impl Backend {
             }
         };
         let kind = store_kind(params.kind);
-        let hosted = self
-            .world(move |store, host| match tier {
+        // Made on the thread that will run it (`crate::world_threads`).
+        let (hosted, thread) = self
+            .shared
+            .threads
+            .make(&self.shared.store, move |store, host| match tier {
                 // A world of a tier takes the seed's low 32 bits (trove_world::worlds::TierWorld).
-                Some(tier) => Ok(host.create_tier_world(
+                Some(tier) => host.create_tier_world(
                     store,
                     actor,
                     tier,
                     Some(u32::try_from(seed & u64::from(u32::MAX)).unwrap_or_default()),
-                )?),
-                None => Ok(host.create_world(store, actor, &name, kind, Some(seed_in(seed)))?),
+                ),
+                None => host.create_world(store, actor, &name, kind, Some(seed_in(seed))),
             })
-            .await?;
+            .await
+            .map_err(|error| match error {
+                crate::world_threads::MakeError::World(error) => JobError::from(error).into_admin(),
+                thread @ crate::world_threads::MakeError::Thread(_) => {
+                    AdminError::internal(thread.to_string())
+                }
+            })?;
         let world = hosted.world.clone();
         let Some(spawn) = hosted.spawn else {
+            thread.shutdown().await;
             return Err(AdminError::internal(
                 "the world was created but cannot be loaded; see troved's log",
             ));
         };
-        let instance = worlds.start(&self.shared, hosted, spawn, slot, bound);
+        let instance = worlds.start(&self.shared, hosted, spawn, slot, bound, thread);
         info!(world = %world.id, port = instance.port, "world created by an admin");
         let areas = self
             .store(move |store| Ok(store.worlds().protected_areas(world.id)?.len()))
@@ -2365,7 +2450,7 @@ impl Backend {
             }
         };
         let (hosted, discarded, old_seed, summary) = self
-            .world(move |store, host| {
+            .on_world(params.world.clone(), move |store, host| {
                 let world = resolve_world(store, &params.world)?;
                 let old_seed = world.seed.unwrap_or_default();
                 let (hosted, discarded) = host.regen_world(store, actor, world.id, seed)?;
@@ -2445,7 +2530,7 @@ impl Backend {
                 [x + 0.5, y, z + 0.5]
             });
             let told = self
-                .world(move |_, host| Ok(host.teleport(account, at)))
+                .for_account(account, move |_, host| Ok(host.teleport(account, at)))
                 .await?;
             if !told {
                 return Err(AdminError::invalid_state(format!(

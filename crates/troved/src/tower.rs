@@ -104,12 +104,16 @@ async fn enter(shared: &Arc<Shared>, account: AccountId, cell: BlockPos) {
     };
     let party = desk.tower.data().party;
     let joined = shared
-        .store
+        .host_of(account)
         .call_world(move |_, host| host.join_portal(account, cell, party));
     match joined.await {
         // A press while its world change is under way.
         Ok(Some((run, true))) if session.assignment().world == run => {}
         Ok(Some((run, true))) => {
+            // A fresh linger for the run where its thread holds it (`crate::world_threads`).
+            if let Some(instance) = shared.worlds.get(run) {
+                instance.host.post_world(move |_, host| host.keep_run(run));
+            }
             let _ = travel::change_world(shared, &session, Destination::Run(run)).await;
         }
         Ok(Some((_, false))) => travel::refuse(&session, protocol::WORLD_FULL),
@@ -134,7 +138,7 @@ async fn open(
     let desk = shared.tower.as_ref().ok_or_else(no_floor)?;
     let tower = &desk.tower;
     let station = shared
-        .store
+        .host_of(account)
         .call_world(move |_, host| host.tower_station(account, cell));
     let station = station.await.ok().flatten().ok_or_else(no_floor)?;
     let at = usize::try_from(difficulty).ok();
@@ -153,7 +157,7 @@ async fn open(
             .await
             .opens(floor, at, now_ms());
         let rank = u8::try_from(level.levels[1]).ok().and_then(ZoneLevel::new);
-        let ranked = shared.store.call_world(move |_, host| {
+        let ranked = shared.host_of(account).call_world(move |_, host| {
             rank.is_some_and(|rank| host.tier_admission(account, rank).is_ok())
         });
         if !opens || ranked.await != Ok(true) {
@@ -170,7 +174,7 @@ async fn open(
         closed: station.closed.clone(),
     };
     let begun = shared
-        .store
+        .host_of(account)
         .call_world(move |_, host| host.begin_portal(account, cell, portal));
     let Ok(Some(world)) = begun.await else {
         return Err(no_floor());
@@ -190,7 +194,7 @@ async fn open(
         let charge = move |store: &mut _, host: &mut crate::world::host::WorldHost| {
             host.charge(store, account, &flux, cost, back)
         };
-        shared.store.call_world(charge)
+        shared.host_of(account).call_world(charge)
     };
     let opened = if fee(false).await == Ok(true) {
         let zone = u8::try_from(level.levels[0]).ok().and_then(ZoneLevel::new);
@@ -209,7 +213,7 @@ async fn open(
     let stands = move |store: &mut _, host: &mut crate::world::host::WorldHost| {
         host.open_portal(store, world, cell, run, &path);
     };
-    let _ = shared.store.call_world(stands).await;
+    let _ = shared.host_of(account).call_world(stands).await;
     let run = opened?;
     info!(account = %account, world = %run, floor, ?at, "a Shadow Tower station opened");
     Ok(())
@@ -333,7 +337,7 @@ pub(crate) async fn arrival_line(
         }
         ArrivalLine::Mark => {
             let here = shared
-                .store
+                .host_of(account)
                 .call_world(move |_, host| host.run_here(account));
             let Ok(Some((pads, at))) = here.await else {
                 return ("not in a room", NOT_IN_A_ROOM.to_owned());
@@ -434,7 +438,7 @@ pub(crate) async fn floor_line(
     };
     let tower = Arc::clone(&desk.tower);
     let near = shared
-        .store
+        .host_of(account)
         .call_world(move |_, host| host.station_near(account, &tower));
     let Ok(Some((cell, at))) = near.await else {
         return Some("Stand at a closed station of the Shadow Tower's lobby.".to_owned());
@@ -449,7 +453,7 @@ pub(crate) async fn floor_line(
 /// The floors `account` cleared, as the store keeps them; none when it cannot be read.
 async fn stored_clears(shared: &Shared, account: AccountId) -> Clears {
     let read = shared
-        .store
+        .host_of(account)
         .call_world(move |store, host| host.stored_clears(store, account));
     read.await.unwrap_or_default()
 }

@@ -743,7 +743,42 @@ pub struct Registry {
     /// ([`Registry::begin_portal`]).
     portals: BTreeMap<(WorldId, BlockPos), Portal>,
     /// Each account's Loot Collector records, kept while troved runs ([`crate::deconstruct`]).
-    pub(crate) logs: BTreeMap<AccountId, crate::deconstruct::Records>,
+    pub(crate) logs: crate::deconstruct::SharedLogs,
+    /// The worlds troved serves, in this registry or another ([`Registry::share_served`]).
+    served: ServedWorlds,
+}
+
+/// The worlds troved serves, each in a registry of its own on a thread of its own: troved keeps
+/// the set and every registry reads it, so that a lobby's portal stays open on a run another
+/// registry holds ([`Registry::close_portals`]). Cheap to clone: the clones share the set.
+#[derive(Debug, Clone, Default)]
+pub struct ServedWorlds(Arc<std::sync::RwLock<BTreeSet<WorldId>>>);
+
+impl ServedWorlds {
+    /// `world` is served.
+    pub fn insert(&self, world: WorldId) {
+        self.write().insert(world);
+    }
+
+    /// `world` is no longer served.
+    pub fn remove(&self, world: WorldId) {
+        self.write().remove(&world);
+    }
+
+    /// Whether `world` is served.
+    pub fn contains(&self, world: WorldId) -> bool {
+        let set = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.contains(&world)
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, BTreeSet<WorldId>> {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl fmt::Debug for Registry {
@@ -989,7 +1024,8 @@ impl Registry {
             vacant: BTreeMap::new(),
             initial_objects: BTreeMap::new(),
             portals: BTreeMap::new(),
-            logs: BTreeMap::new(),
+            logs: crate::deconstruct::SharedLogs::default(),
+            served: ServedWorlds::default(),
         }
     }
 
@@ -1042,6 +1078,31 @@ impl Registry {
     /// The hub, once [`Registry::ensure_hub`] has run.
     pub fn hub(&self) -> Option<WorldId> {
         self.hub
+    }
+
+    /// Keeps the accounts' Loot Collector records in `logs`, shared with troved's other
+    /// registries (one a world), so that they follow a player to another world.
+    pub fn share_logs(&mut self, logs: crate::deconstruct::SharedLogs) {
+        self.logs = logs;
+    }
+
+    /// Reads which worlds troved serves from `served`, besides those loaded here.
+    pub fn share_served(&mut self, served: ServedWorlds) {
+        self.served = served;
+    }
+
+    /// A player goes into the run's world `run` loaded here through a portal of another
+    /// registry's lobby ([`Registry::join_portal`]): it gets a fresh `linger`.
+    pub fn keep_run(&mut self, run: WorldId) {
+        self.vacant.remove(&run);
+    }
+
+    /// Makes `hub` the hub logins and the way home go to, loaded here or not: troved runs each
+    /// world in a registry of its own, the hub's marked in it, and a fresh hub's made after the
+    /// expired one ([`Registry::renew_hub`]); `None` once another hub took over, so that the
+    /// expired one ends when its last player left ([`Registry::end_expired_worlds`]).
+    pub fn set_hub(&mut self, hub: Option<WorldId>) {
+        self.hub = hub;
     }
 
     /// A loaded instance.
@@ -2256,6 +2317,18 @@ impl Registry {
         instance.move_player(session, position, rotation, velocity, moved_at)
     }
 
+    /// A player's facing alone, for a host that tells the others of the turn itself (the real
+    /// client's `SetInput`): kept for the player's next movement and its arrival elsewhere, with
+    /// none of [`Registry::rotate_player`]'s events, which such a host does not send.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a session in no world, [`WorldError::InvalidPosition`]
+    /// for a facing that is not finite.
+    pub fn set_facing(&mut self, session: SessionId, rotation: Rotation) -> Result<(), WorldError> {
+        self.located_mut(session)?.set_facing(session, rotation)
+    }
+
     /// The client of `session`'s player has loaded its world ([`PlayerSeed::loading`]): mobs may
     /// fight it from now on. Returns whether it was still loading.
     ///
@@ -3087,7 +3160,7 @@ impl Registry {
     /// The run's world the open portal at `cell` of `session`'s world takes `account` into, and
     /// whether it does: a member, or while it has fewer than `party` members, then one. An entry
     /// gives the run's world a fresh `linger` ([`Registry::end_idle_runs`]), so it stands while the
-    /// player loads into it.
+    /// player loads into it; [`Registry::keep_run`] gives it where another registry holds it.
     pub fn join_portal(
         &mut self,
         session: SessionId,
@@ -3110,7 +3183,8 @@ impl Registry {
     /// swapped back for its station's closed prefab ([`Registry::swap_object`]); so does one whose
     /// own world, a Pinnacle's run, ended.
     pub fn close_portals(&mut self, store: &mut Store) -> Vec<Outgoing> {
-        let gone = |world: &WorldId| !self.instances.contains_key(world);
+        let gone =
+            |world: &WorldId| !self.instances.contains_key(world) && !self.served.contains(*world);
         let ended = self.portals.iter();
         let ended = ended
             .filter(|((world, _), portal)| gone(world) || portal.run.is_some_and(|run| gone(&run)));

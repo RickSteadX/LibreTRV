@@ -76,7 +76,8 @@ struct Watch {
 #[error("the store is not available (troved is shutting down)")]
 pub(crate) struct StoreGone;
 
-/// Sends work to the store thread. Cheap to clone.
+/// Sends work to the store thread: store jobs, and jobs on the host it keeps for what concerns
+/// no served world ([`StoreHandle::call_host`]). Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct StoreHandle {
     tx: mpsc::Sender<Msg>,
@@ -89,9 +90,69 @@ impl fmt::Debug for StoreHandle {
     }
 }
 
+/// Sends work to the thread of a world: its own (`troved-world-<n>`), or the store thread when the
+/// store is in memory and every world runs there. Cheap to clone.
+#[derive(Clone, Debug)]
+pub(crate) struct WorldHandle(StoreHandle);
+
+impl WorldHandle {
+    /// Runs `job` on the world's host (with its thread's store connection) and returns its
+    /// result. [`StoreGone`] as well before the host is installed. The job is queued at once,
+    /// so the future holds no borrow of the handle.
+    pub(crate) fn call_world<T, F>(
+        &self,
+        job: F,
+    ) -> impl Future<Output = Result<T, StoreGone>> + Send + use<T, F>
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        self.0.call_host(job)
+    }
+
+    /// Queues `job` on the world's host without waiting for it; `false` when the thread is gone.
+    pub(crate) fn post_world<F>(&self, job: F) -> bool
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) + Send + 'static,
+    {
+        let job: Job = Box::new(move |core| {
+            if let Some(world) = core.world.as_mut() {
+                job(&mut core.store, world);
+            }
+        });
+        self.0.send(Msg::Job(type_name::<F>(), job))
+    }
+
+    /// Queues a movement tick; `false` when the thread is gone.
+    pub(crate) fn post_tick(&self, tick: Tick) -> bool {
+        self.0.send(Msg::Tick(tick))
+    }
+
+    /// The thread's numbers as it last copied them ([`StoreHandle::metrics`]).
+    pub(crate) fn metrics(&self) -> Metrics {
+        self.0.metrics()
+    }
+
+    /// Whether `other` sends to the same thread.
+    pub(crate) fn same_thread(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.watch, &other.0.watch)
+    }
+}
+
+impl From<StoreHandle> for WorldHandle {
+    fn from(handle: StoreHandle) -> Self {
+        Self(handle)
+    }
+}
+
 impl StoreHandle {
-    /// Runs `job`, labelled `label`, with the whole of the thread's state and returns its result.
-    async fn call_core<T, F>(&self, label: &'static str, job: F) -> Result<T, StoreGone>
+    /// Queues `job`, labelled `label`, with the whole of the thread's state; the future gives its
+    /// result.
+    fn call_core<T, F>(
+        &self,
+        label: &'static str,
+        job: F,
+    ) -> impl Future<Output = Result<T, StoreGone>> + Send + use<T, F>
     where
         F: FnOnce(&mut Core) -> T + Send + 'static,
         T: Send + 'static,
@@ -100,10 +161,13 @@ impl StoreHandle {
         let job: Job = Box::new(move |core| {
             let _ = reply_tx.send(job(core));
         });
-        if !self.send(Msg::Job(label, job)) {
-            return Err(StoreGone);
+        let sent = self.send(Msg::Job(label, job));
+        async move {
+            if !sent {
+                return Err(StoreGone);
+            }
+            reply_rx.await.map_err(|_| StoreGone)
         }
-        reply_rx.await.map_err(|_| StoreGone)
     }
 
     /// Queues `msg`, counted as waiting until the thread takes it; `false` when the thread is
@@ -128,48 +192,36 @@ impl StoreHandle {
     }
 
     /// Runs `job` on the store and returns its result.
-    pub(crate) async fn call<T, F>(&self, job: F) -> Result<T, StoreGone>
+    pub(crate) fn call<T, F>(
+        &self,
+        job: F,
+    ) -> impl Future<Output = Result<T, StoreGone>> + Send + use<T, F>
     where
         F: FnOnce(&mut Store) -> T + Send + 'static,
         T: Send + 'static,
     {
         self.call_core(type_name::<F>(), move |core| job(&mut core.store))
-            .await
     }
 
-    /// Runs `job` on the worlds (with the store they write) and returns its result.
-    /// [`StoreGone`] as well before [`StoreHandle::start_worlds`].
-    pub(crate) async fn call_world<T, F>(&self, job: F) -> Result<T, StoreGone>
+    /// Runs `job` on the thread's host (with the store it writes) and returns its result: on the
+    /// store thread, the host of what concerns no served world (an account in none, the worlds'
+    /// rows), every world's when the store is in memory. [`StoreGone`] as well before
+    /// [`StoreHandle::start_worlds`].
+    pub(crate) fn call_host<T, F>(
+        &self,
+        job: F,
+    ) -> impl Future<Output = Result<T, StoreGone>> + Send + use<T, F>
     where
         F: FnOnce(&mut Store, &mut WorldHost) -> T + Send + 'static,
         T: Send + 'static,
     {
-        self.call_core(type_name::<F>(), move |core| {
+        let done = self.call_core(type_name::<F>(), move |core| {
             core.world.as_mut().map(|world| job(&mut core.store, world))
-        })
-        .await?
-        .ok_or(StoreGone)
-    }
-
-    /// Queues `job` on the worlds without waiting for it; `false` when the thread is gone.
-    pub(crate) fn post_world<F>(&self, job: F) -> bool
-    where
-        F: FnOnce(&mut Store, &mut WorldHost) + Send + 'static,
-    {
-        let job: Job = Box::new(move |core| {
-            if let Some(world) = core.world.as_mut() {
-                job(&mut core.store, world);
-            }
         });
-        self.send(Msg::Job(type_name::<F>(), job))
+        async move { done.await?.ok_or(StoreGone) }
     }
 
-    /// Queues a movement tick; `false` when the thread is gone.
-    pub(crate) fn post_tick(&self, tick: Tick) -> bool {
-        self.send(Msg::Tick(tick))
-    }
-
-    /// Installs the world host built by `start` (run on the store thread with the store).
+    /// Installs the world host built by `start` (run on the thread with its store).
     pub(crate) async fn start_worlds<T, E, F>(&self, start: F) -> Result<Result<T, E>, StoreGone>
     where
         F: FnOnce(&mut Store) -> Result<(WorldHost, T), E> + Send + 'static,
@@ -194,19 +246,28 @@ pub(crate) struct StoreActor {
 }
 
 impl StoreActor {
-    /// Moves `store` onto a new thread.
+    /// Moves `store` onto a new thread, the store thread.
     pub(crate) fn spawn(store: Store) -> std::io::Result<Self> {
+        Self::spawn_named(store, "troved-store".to_owned())
+    }
+
+    /// Moves `store`, a connection of its own, onto a new thread for a world,
+    /// `troved-world-<n>`, whose host [`StoreHandle::start_worlds`] installs
+    /// (`crate::world_threads`).
+    pub(crate) fn spawn_world(store: Store, n: u64) -> std::io::Result<Self> {
+        Self::spawn_named(store, format!("troved-world-{n}"))
+    }
+
+    fn spawn_named(store: Store, name: String) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Msg>();
         let watch = Arc::new(Watch {
             waiting: AtomicU64::new(0),
             copy: Mutex::new((Instant::now(), Metrics::default())),
         });
         let watched = Arc::clone(&watch);
-        let thread = thread::Builder::new()
-            .name("troved-store".to_owned())
-            .spawn(move || {
-                run(Core { store, world: None }, &rx, &watched);
-            })?;
+        let thread = thread::Builder::new().name(name).spawn(move || {
+            run(Core { store, world: None }, &rx, &watched);
+        })?;
         Ok(Self {
             tx,
             watch,
@@ -268,8 +329,13 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
         }
         let item = match received {
             Ok(Msg::Job(label, job)) => {
+                let had_host = core.world.is_some();
                 if catch_unwind(AssertUnwindSafe(|| job(&mut core))).is_err() {
                     error!("a store job panicked; its caller gets an error, the store stays open");
+                }
+                // A host just installed: its world's numbers are read at once.
+                if !had_host && core.world.is_some() {
+                    next_copy = began;
                 }
                 Item::Job(label)
             }
@@ -371,11 +437,13 @@ mod tests {
         assert_eq!(pending.await.unwrap(), Ok(0));
 
         // Before the worlds are set up, world jobs fail and posts do nothing.
-        assert_eq!(handle.call_world(|_, _| ()).await, Err(StoreGone));
-        assert!(handle.post_world(|_, _| ()));
+        let world = WorldHandle::from(handle.clone());
+        assert_eq!(handle.call_host(|_, _| ()).await, Err(StoreGone));
+        assert_eq!(world.call_world(|_, _| ()).await, Err(StoreGone));
+        assert!(world.post_world(|_, _| ()));
 
         actor.shutdown().await;
         assert_eq!(handle.call(|_| ()).await, Err(StoreGone));
-        assert!(!handle.post_world(|_, _| ()));
+        assert!(!world.post_world(|_, _| ()));
     }
 }

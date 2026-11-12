@@ -73,12 +73,16 @@ pub struct Summary {
     pub map_bytes: u64,
 
     /// troved's own numbers, and the seconds whose `server.metrics` did not answer, whose last
-    /// answer stood in. The store thread's busy share of its own clock, the time that is, and the
-    /// 95th percentile of its seconds; whether one copy of its numbers was over 2 s old (an item
+    /// answer stood in. The store thread's busy share of its own clock (with world threads, the
+    /// busiest one's), the time that is, and the 95th percentile of its seconds; whether one copy of its numbers was over 2 s old (an item
     /// held it); the most items waiting.
     pub metrics_missed: u64,
     pub store_busy: Option<f64>,
     pub store_busy_ns: u64,
+    /// The busy time of every world thread together, which `store_time` adds up (the store
+    /// thread's alone without world threads).
+    #[serde(default)]
+    pub threads_busy_ns: u64,
     pub store_busy_p95: Option<f64>,
     pub store_stuck: bool,
     pub queue_max: u64,
@@ -123,6 +127,13 @@ pub struct Summary {
     pub store_cpu: f64,
     pub tokio_cpu: f64,
     pub busiest_cpu: f64,
+    /// Cores of its world threads, of the busiest of them, and of its ground threads.
+    #[serde(default)]
+    pub world_cpu: f64,
+    #[serde(default)]
+    pub busiest_world_cpu: f64,
+    #[serde(default)]
+    pub ground_cpu: f64,
     pub troved_cpu: f64,
     pub cgroup_cpu: Option<f64>,
     pub troved_wait: Option<f64>,
@@ -339,45 +350,57 @@ impl Summary {
         window
     }
 
-    /// troved's own numbers from `was` to `now`.
+    /// troved's own numbers from `was` to `now`: the store thread's, or with world threads (troved
+    /// runs each world on a thread of its own when its store is a file) theirs, the busiest
+    /// one's busy share, their ticks, waits and times added up.
     fn add_store(&mut self, was: &Metrics, now: &Metrics) {
-        let (before, after) = (&was.store, &now.store);
-        let span = after.at_ns.saturating_sub(before.at_ns);
-        let busy = after.busy_ns().saturating_sub(before.busy_ns());
-        self.store_busy = (span > 0).then(|| busy as f64 / span as f64);
-        self.store_busy_ns = busy;
-        self.store_busy_p95 = self.store_busy;
-        self.store_stuck = after.age_ms > 2_000;
-        self.queue_max = after.queue_max;
-        self.ticks = after.tick.count.saturating_sub(before.tick.count);
-        self.tick_wait = after.tick_wait.since(&before.tick_wait);
-        self.think_late = after.think_late.since(&before.think_late);
-        self.think_overruns = after.think_overruns.saturating_sub(before.think_overruns);
-        self.ticks_dropped = after.ticks_dropped.saturating_sub(before.ticks_dropped);
-        self.relays_dropped = after.relays_dropped.saturating_sub(before.relays_dropped);
-        let kinds = |store: &StoreMetrics| {
-            let phases = &store.think_phases;
-            [
-                ("ticks", store.tick.sum),
-                ("thinks", store.think.sum),
-                ("think: inbox", phases.inbox.sum),
-                ("think: worlds", phases.worlds.sum),
-                ("think: route", phases.route.sum),
-                ("think: flush", phases.flush.sum),
-                ("flushes", store.flush.sum),
-            ]
+        let pairs: Vec<(&StoreMetrics, &StoreMetrics)> = if now.threads.is_empty() {
+            vec![(&was.store, &now.store)]
+        } else {
+            (now.threads.iter())
+                .filter_map(|thread| {
+                    let earlier = was.threads.iter().find(|was| was.worlds == thread.worlds);
+                    earlier.map(|earlier| (&earlier.thread, &thread.thread))
+                })
+                .collect()
         };
-        let kinds = kinds(after).into_iter().zip(kinds(before));
-        let kinds = kinds.map(|((kind, now), (_, was))| (kind.to_owned(), now.saturating_sub(was)));
-        let mut jobs: Vec<(String, u64)> = (after.jobs.iter())
-            .map(|(label, time)| {
+        self.store_busy = None;
+        self.store_stuck = now.store.age_ms > 2_000;
+        self.queue_max = now.store.queue_max;
+        self.ticks_dropped = (now.store.ticks_dropped).saturating_sub(was.store.ticks_dropped);
+        self.relays_dropped = (now.store.relays_dropped).saturating_sub(was.store.relays_dropped);
+        let (mut tick_wait, mut think_late) = (Histogram::default(), Histogram::default());
+        let mut times: BTreeMap<String, u64> = BTreeMap::new();
+        let mut jobs: BTreeMap<String, u64> = BTreeMap::new();
+        self.threads_busy_ns = 0;
+        for (before, after) in pairs {
+            let span = after.at_ns.saturating_sub(before.at_ns);
+            let busy = after.busy_ns().saturating_sub(before.busy_ns());
+            self.threads_busy_ns += busy;
+            let share = (span > 0).then(|| busy as f64 / span as f64);
+            if share > self.store_busy {
+                (self.store_busy, self.store_busy_ns) = (share, busy);
+            }
+            self.store_stuck |= after.age_ms > 2_000;
+            self.queue_max = self.queue_max.max(after.queue_max);
+            self.ticks += after.tick.count.saturating_sub(before.tick.count);
+            tick_wait.merge(&after.tick_wait.since(&before.tick_wait));
+            think_late.merge(&after.think_late.since(&before.think_late));
+            self.think_overruns += after.think_overruns.saturating_sub(before.think_overruns);
+            for ((kind, now), (_, was)) in kinds(after).into_iter().zip(kinds(before)) {
+                *times.entry(kind.to_owned()).or_default() += now.saturating_sub(was);
+            }
+            for (label, time) in &after.jobs {
                 let was = before.jobs.get(label).map_or(0, |time| time.sum);
-                (label.clone(), time.sum.saturating_sub(was))
-            })
-            .collect();
+                *jobs.entry(label.clone()).or_default() += time.sum.saturating_sub(was);
+            }
+        }
+        self.store_busy_p95 = self.store_busy;
+        (self.tick_wait, self.think_late) = (tick_wait, think_late);
+        let mut jobs: Vec<(String, u64)> = jobs.into_iter().collect();
         jobs.sort_by_key(|&(_, time)| Reverse(time));
         jobs.truncate(8);
-        self.store_time = kinds.chain(jobs).collect();
+        self.store_time = times.into_iter().chain(jobs).collect();
         for world in &now.worlds {
             let earlier = was.worlds.iter().find(|earlier| earlier.name == world.name);
             let count =
@@ -418,11 +441,16 @@ impl Summary {
     fn add_threads(&mut self, a: &Snapshot, b: &Snapshot) {
         let wall = self.wall_ns.max(1) as f64;
         let (mut store, mut tokio, mut busiest, mut all, mut wait) = (0, 0, 0, 0, 0);
+        let (mut worlds, mut busiest_world, mut ground) = (0, 0, 0);
         for (tid, task) in &b.troved {
             let (run, waited, switches, forced) = since(task, a.troved.get(tid));
             match task.name.as_str() {
                 "troved-store" => store += run,
                 "troved" => (tokio, busiest) = (tokio + run, busiest.max(run)),
+                name if name.starts_with("troved-world-") => {
+                    (worlds, busiest_world) = (worlds + run, busiest_world.max(run));
+                }
+                name if name.starts_with("troved-ground-") => ground += run,
                 _ => {}
             }
             all += run;
@@ -436,6 +464,8 @@ impl Summary {
             self.busiest_cpu,
             self.troved_cpu,
         ] = [store, tokio, busiest, all].map(|run| run as f64 / wall);
+        [self.world_cpu, self.busiest_world_cpu, self.ground_cpu] =
+            [worlds, busiest_world, ground].map(|run| run as f64 / wall);
         self.troved_wait = share(wait, all);
         let bench = b
             .bench
@@ -444,6 +474,20 @@ impl Summary {
         self.bench_cpu = bench.sum::<u64>() as f64 / wall;
         self.bench_busy = (b.bench_cpus > 0).then(|| self.bench_cpu / b.bench_cpus as f64);
     }
+}
+
+/// Where a thread's time went, by kind: ticks, thinks and their phases, flushes.
+fn kinds(store: &StoreMetrics) -> [(&'static str, u64); 7] {
+    let phases = &store.think_phases;
+    [
+        ("ticks", store.tick.sum),
+        ("thinks", store.think.sum),
+        ("think: inbox", phases.inbox.sum),
+        ("think: worlds", phases.worlds.sum),
+        ("think: route", phases.route.sum),
+        ("think: flush", phases.flush.sum),
+        ("flushes", store.flush.sum),
+    ]
 }
 
 /// The run, wait, switches and forced switches of `task` since `earlier`, the same thread's

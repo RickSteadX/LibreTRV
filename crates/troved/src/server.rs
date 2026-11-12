@@ -48,10 +48,11 @@ use crate::world::columns::{
 use crate::world::content::{
     CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates, StoreData,
 };
-use crate::world::host::{AdventureGrounds, MapStream, WorldHost};
+use crate::world::host::{AdventureGrounds, HostRecipe, MapStream};
 use crate::world::ops::WorldOps;
 use crate::world::stamp::Blueprints;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
+use crate::world_threads::{WorldThread, WorldThreads};
 
 /// The origins of the plaza's map columns, when the hub's ground past them is generated
 /// (`world.map_beyond: generated`); `None` for the captured path.
@@ -759,6 +760,9 @@ impl ServerBuilder {
                 .await
                 .map_err(|error| StartError::StoreThread(error.to_string()))??,
         };
+        // A file has room for a connection a world (crate::world_threads); a store in memory
+        // runs every world on the store thread.
+        let db_path = store.path();
         let actor =
             StoreActor::spawn(store).map_err(|error| StartError::StoreThread(error.to_string()))?;
         let store = actor.handle();
@@ -987,51 +991,57 @@ impl ServerBuilder {
             dungeons: self.dungeons.clone().unwrap_or_default(),
             tower: self.tower.clone(),
             stream: self.adventure_stream,
+            pool: Some(ground_pool()?),
         };
         info!("other players see each player's built entity, less what only its owner gets");
         let (tower_asks, asked) = tokio::sync::mpsc::unbounded_channel();
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
-        let (worlds, column_world) = store
+        let served = trove_world::ServedWorlds::default();
+        let recipe = HostRecipe {
+            content,
+            entry: host_entry,
+            classes,
+            map,
+            adventure,
+            starter_class,
+            ids: host_ids,
+            lifetime: world_lifetime,
+            stream_pacing,
+            player_health,
+            player_death,
+            admins,
+            catalog: host_catalog,
+            mobs: host_mobs,
+            tower: host_tower.map(|tower| (tower, tower_asks)),
+            logs: trove_world::deconstruct::SharedLogs::default(),
+            served: served.clone(),
+        };
+        let threads = WorldThreads::new(db_path, recipe.clone());
+        let threaded = threads.threaded();
+        let (worlds, column_world, hub) = store
             .start_worlds(move |store| {
-                // Players at any distance, as the official server replicates them.
-                WorldHost::start(
-                    store,
-                    content,
-                    host_entry,
-                    classes,
-                    None,
-                    map,
-                    adventure,
-                    starter_class,
-                    host_ids,
-                )
-                .map(|(mut host, mut worlds)| {
-                    host.set_world_lifetime(world_lifetime);
-                    // Nobody is in a world yet: an expired hub is made anew, the expired worlds
-                    // go before they take a port.
-                    let now = crate::travel::unix_now();
-                    match host.serve_new_hub(store, now) {
-                        Ok(Some(hub)) => worlds.push(hub),
-                        Ok(None) => {}
-                        Err(error) => warn!(%error, "the expired hub could not be made anew"),
-                    }
-                    let ended = host.end_expired_worlds(store, now);
-                    worlds.retain(|hosted| !ended.contains(&hosted.world.id));
-                    host.set_stream_pacing(stream_pacing);
-                    host.set_player_health(player_health);
-                    host.set_player_death(player_death);
-                    host.set_admins(admins);
-                    host.set_catalog(host_catalog);
-                    if let Some(mobs) = host_mobs {
-                        host.set_mobs(mobs);
-                    }
-                    if let Some(tower) = host_tower {
-                        host.set_tower(tower, tower_asks);
-                    }
-                    let column_world = host.column_world();
-                    (host, (worlds, column_world))
-                })
+                let mut host = recipe.build(store)?;
+                // Each world loads on its own thread after this, its entry's columns encoded
+                // there.
+                let mut worlds = host.load_all(store, !threaded)?;
+                // Nobody is in a world yet: an expired hub is made anew, the expired worlds go
+                // before they take a port.
+                let now = crate::travel::unix_now();
+                match host.serve_new_hub(store, now) {
+                    Ok(Some(hub)) => worlds.push(hub),
+                    Ok(None) => {}
+                    Err(error) => warn!(%error, "the expired hub could not be made anew"),
+                }
+                let ended = host.end_expired_worlds(store, now);
+                worlds.retain(|hosted| !ended.contains(&hosted.world.id));
+                let column_world = host.column_world();
+                let hub = host.registry().hub();
+                // The store thread's host keeps what concerns no served world.
+                if threaded {
+                    host.unload_all(store);
+                }
+                Ok::<_, WorldError>((host, (worlds, column_world, hub)))
             })
             .await
             .map_err(|error| StartError::StoreThread(error.to_string()))??;
@@ -1095,17 +1105,39 @@ impl ServerBuilder {
             port_base: self.world_port_base,
             public_address: self.public_world_address.clone(),
         };
-        let manager = WorldManager::new(world_net);
-        let mut bound_worlds = Vec::with_capacity(worlds.len());
-        for (slot, hosted) in worlds.into_iter().enumerate() {
+        let manager = WorldManager::new(world_net, served);
+        // Each world loads on its thread, all at once.
+        let loads = worlds.into_iter().map(|hosted| {
+            let threads = &threads;
+            let store = &store;
+            async move {
+                if hosted.spawn.is_none() || !threads.threaded() {
+                    return (hosted, Some(WorldThread::on_store(store)));
+                }
+                let (id, marked) = (hosted.world.id, Some(hosted.world.id) == hub);
+                match threads
+                    .make(store, move |store, host| host.serve_world(store, id, marked))
+                    .await
+                {
+                    Ok((loaded, thread)) => (loaded, Some(thread)),
+                    Err(error) => {
+                        error!(world = %id, %error, "the world cannot be loaded on its thread and is not served");
+                        (hosted, None)
+                    }
+                }
+            }
+        });
+        let loaded = futures::future::join_all(loads).await;
+        let mut bound_worlds = Vec::with_capacity(loaded.len());
+        for (slot, (hosted, thread)) in loaded.into_iter().enumerate() {
             let slot = u16::try_from(slot).unwrap_or(u16::MAX);
             // A world that could not be loaded keeps its slot, so the others keep their ports.
-            let Some(spawn) = hosted.spawn else {
+            let (Some(spawn), Some(thread)) = (hosted.spawn, thread) else {
                 manager.reserve(slot);
                 continue;
             };
             let bound = manager.bind(slot).await?;
-            bound_worlds.push((hosted, spawn, slot, bound));
+            bound_worlds.push((hosted, spawn, slot, bound, thread));
         }
 
         let daemon_uid = trove_admin::access::current_euid().unwrap_or(u32::MAX);
@@ -1123,6 +1155,7 @@ impl ServerBuilder {
             build_profile: self.build_profile.clone(),
             resp2_constant,
             store,
+            threads,
             registry: Registry::new(Arc::clone(&notifier)),
             pending: PendingLogins::new(self.limits.pending_logins),
             worlds: manager,
@@ -1158,8 +1191,10 @@ impl ServerBuilder {
             let stop = shared.shutdown.clone();
             spawn_accept(&shared, listener, "as", stop, crate::auth::serve);
         }
-        for (hosted, spawn, slot, bound) in bound_worlds {
-            shared.worlds.start(&shared, hosted, spawn, slot, bound);
+        for (hosted, spawn, slot, bound, thread) in bound_worlds {
+            shared
+                .worlds
+                .start(&shared, hosted, spawn, slot, bound, thread);
         }
         crate::travel::watch_worlds(&shared);
         crate::tower::serve(&shared, asked);
@@ -1225,6 +1260,15 @@ fn resolve_group(name: &str) -> io::Result<u32> {
             format!("admin.group: no group named {name:?} (create it with deploy/sysusers.d)"),
         )
     })
+}
+
+/// The threads that make the worlds' generated ground ahead of their streams
+/// ([`trove_world::ground_pool`]): half the machine's CPU threads, the world threads and the
+/// connections taking the rest.
+fn ground_pool() -> Result<Arc<trove_world::ground_pool::GroundPool>, StartError> {
+    let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    trove_world::ground_pool::GroundPool::new(cpus / 2)
+        .map_err(|error| StartError::StoreThread(format!("the ground threads: {error}")))
 }
 
 /// Startup work in the store: apply first imports left staged by an interrupted run
@@ -1317,6 +1361,8 @@ pub(crate) struct Shared {
     /// `AUTH_RESP2` field 2, one value per process ([`crate::protocol::auth_resp2`]).
     pub(crate) resp2_constant: Token,
     pub(crate) store: StoreHandle,
+    /// How worlds get their threads (`crate::world_threads`).
+    pub(crate) threads: WorldThreads,
     pub(crate) registry: Registry,
     pub(crate) pending: PendingLogins,
     pub(crate) worlds: WorldManager,
@@ -1390,6 +1436,15 @@ impl Counted {
 }
 
 impl Shared {
+    /// Where a job about `account`'s player goes: its world's thread while it is in one, else the
+    /// store thread's host, which holds no served world (`crate::world_threads`).
+    pub(crate) fn host_of(&self, account: AccountId) -> crate::store_actor::WorldHandle {
+        self.worlds.of_account(account).map_or_else(
+            || self.store.clone().into(),
+            |(_, instance)| instance.host.clone(),
+        )
+    }
+
     pub(crate) fn next_conn_id(&self) -> u64 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
@@ -1579,7 +1634,7 @@ impl RunningServer {
     /// world changes) and reads of the world state, for tests and tools (crate::world::ops).
     #[must_use]
     pub fn world_ops(&self) -> WorldOps {
-        WorldOps::new(self.shared.store.clone())
+        WorldOps::new(Arc::clone(&self.shared))
     }
 
     /// Runs until `signal` completes, or until part of troved stops on its own, then shuts down
@@ -1644,6 +1699,7 @@ impl RunningServer {
                 "connections still open after the grace period; dropping them"
             );
         }
+        shared.worlds.stop_threads().await;
         if let Some(actor) = self.store_actor.take() {
             actor.shutdown().await;
         }

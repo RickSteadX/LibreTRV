@@ -2,10 +2,12 @@
 # bench.sh: troved's load benchmark: rising numbers of made-up players walking in rising numbers
 # of worlds of a troved of its own, on 127.0.0.2 (design: crates/trove-bench).
 #
-#   tools/bench.sh [smoke|standard|large] [trove-bench run flags]
+#   tools/bench.sh [smoke|standard|large|worlds64|world1] [trove-bench run flags]
 #   tools/bench.sh report [RUN] | compare RUN_A RUN_B [--force] | stop [RUN] | check [flags]
 #
-# standard by default, about 40 minutes; smoke about 7; large up to 3 hours and only with --yes.
+# standard by default, about 40 minutes; smoke about 7; large up to 3 hours and only with --yes;
+# worlds64, 1 to 8 worlds of up to 64 players each, about 25 minutes, and world1, one world up from
+# 64 players until a step fails, each with --split 12+4 (the whole machine).
 # At absolute nice 19 and with room for 65,536 open files it builds troved and trove-bench into
 # target/agents/bench (never target/agents/main, which the owner's server restarts from), runs
 # `trove-bench check`, which starts nothing, and runs the sweep in a scope of its own in
@@ -30,7 +32,7 @@ esac
 
 profile=standard
 case ${1-} in
-smoke | standard | large)
+smoke | standard | large | worlds64 | world1)
 	profile=$1
 	shift
 	;;
@@ -75,12 +77,13 @@ if ! words=$("${low[@]}" "$bench" check --print-split "${split[@]}" "${check[@]}
 	exit 1
 fi
 printf '%s\n' "$words"
-# split=4+2 troved_cpus=6,7,14,15 troved_workers=3 bench_cpus=5,13 bench_workers=2
-read -r _ _ _ cpus workers <<<"$(grep '^split=' <<<"$words")"
+# split=4+2 troved_cpus=6,7,14,15 troved_workers=3 bench_cpus=5,13 bench_workers=2 bench_memory_high=2G bench_memory_max=3G
+read -r _ _ _ cpus workers high max <<<"$(grep '^split=' <<<"$words")"
 cpus=${cpus#bench_cpus=} workers=${workers#bench_workers=}
+high=${high#bench_memory_high=} max=${max#bench_memory_max=}
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 exec systemd-run --user --scope --quiet --slice troveps_bench.slice \
 	--unit "troveps-bench-$stamp-driver" -p "AllowedCPUs=$cpus" -p "CPUQuota=$((100 * workers))%" \
-	-p CPUWeight=idle -p MemoryHigh=2G -p MemoryMax=3G -p MemorySwapMax=0 \
+	-p CPUWeight=idle -p "MemoryHigh=$high" -p "MemoryMax=$max" -p MemorySwapMax=0 \
 	-- "${low[@]}" "$bench" run "$profile" "${split[@]}" --troved "$CARGO_TARGET_DIR/release/troved" "${run[@]}"

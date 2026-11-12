@@ -24,6 +24,7 @@
 //! methods next to it, exposed through [`crate::world::ops::WorldOps`]; docs/flows.md section 8).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
@@ -1344,7 +1345,7 @@ impl WorldHost {
 
     /// The member whose player is `entity`.
     fn member_of(&self, entity: EntityId) -> Option<&Member> {
-        self.members.values().find(|member| member.entity == entity)
+        self.members.get(self.by_entity.get(&entity)?)
     }
 
     /// The ids the own entity of `entity`'s player got: its entity id and those of what it embeds.
@@ -1360,10 +1361,7 @@ impl WorldHost {
 
     /// The session of `entity`'s player, when it is in a world.
     pub(super) fn session_of_entity(&self, entity: EntityId) -> Option<SessionId> {
-        self.members
-            .iter()
-            .find(|(_, member)| member.entity == entity)
-            .map(|(session, _)| *session)
+        self.by_entity.get(&entity).copied()
     }
 
     /// trove-world's view of `entity`'s player, when it is in a world.
@@ -1492,6 +1490,16 @@ impl WorldHost {
     /// not shown the player, for a class without a wire number and when the builder fails (a bug,
     /// logged).
     fn arrival(&self, view: &PlayerView) -> Option<RawMessage> {
+        let built = self.arrival_of(view)?.build();
+        if built.is_none() {
+            debug!("the player's entity for the others was not built; the others are not shown it");
+        }
+        built
+    }
+
+    /// [`WorldHost::arrival`] before it is built, which may happen on another thread
+    /// ([`super::Arrival::build`]).
+    pub(super) fn arrival_of(&self, view: &PlayerView) -> Option<super::Arrival> {
         let Some(class) = self.classes.wire(view.class) else {
             debug!(
                 class = %view.class,
@@ -1499,15 +1507,13 @@ impl WorldHost {
             );
             return None;
         };
-        let Some(entity) = self.entry.others_entity(
-            &self.shown_profile(view, class),
-            &self.own_ids(view.entity),
-            view.account.0,
-        ) else {
-            debug!("the player's entity for the others was not built; the others are not shown it");
-            return None;
-        };
-        Some(protocol::player_full_data_of(view.entity.0, &entity))
+        Some(super::Arrival {
+            entry: Arc::clone(&self.entry),
+            entity: view.entity.0,
+            profile: self.shown_profile(view, class),
+            ids: self.own_ids(view.entity),
+            social_id: view.account.0,
+        })
     }
 
     /// What the other players get of a level up of `entity`'s player, whose class `wire` is at

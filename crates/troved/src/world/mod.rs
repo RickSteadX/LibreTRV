@@ -44,6 +44,7 @@ pub(crate) mod stamp;
 pub mod tables;
 mod walker;
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -55,15 +56,18 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span};
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
-use trove_store::{World, WorldId, WorldKind};
+use trove_store::{AccountId, World, WorldId, WorldKind};
 use trove_world::worlds::ZoneLevel;
+use trove_world::{ServedWorlds, SessionId};
 
 use crate::net::{Conn, ConnError, ConnPermit, lock, peer_ip};
 use crate::server::{Shared, spawn_accept};
 use crate::sessions::Session;
+use crate::store_actor::WorldHandle;
 use crate::type_name;
 use crate::world::content::EntryContext;
 use crate::world::host::HostedWorld;
+use crate::world_threads::{Seats, WorldThread};
 
 /// How long after its `EquipItem` of gear a player's answer comes, at the least (ours, within the
 /// official 47 to 190 ms, OBSERVED, docs/research/gear-inventory.md section 3.1). The client's
@@ -128,6 +132,11 @@ pub(crate) struct Instance {
     stop: CancellationToken,
     /// Its listeners' accept tasks.
     accepts: Mutex<Vec<JoinHandle<()>>>,
+    /// Where its jobs and movement go: its world thread (`crate::world_threads`).
+    pub(crate) host: WorldHandle,
+    /// That thread, stopped after the world ([`WorldManager::stop`],
+    /// [`WorldManager::stop_threads`]).
+    thread: Mutex<Option<WorldThread>>,
 }
 
 impl Instance {
@@ -182,16 +191,76 @@ pub(crate) struct WorldManager {
     /// that the other worlds keep their ports across restarts.
     reserved: Mutex<Vec<u16>>,
     creating: tokio::sync::Mutex<()>,
+    /// Which world each player is in, by session, with its account: where the jobs that concern
+    /// it go ([`WorldManager::of_session`], [`WorldManager::of_account`]).
+    present: Mutex<HashMap<SessionId, (AccountId, Arc<Instance>)>>,
+    /// The accounts' seats (`crate::world_threads`).
+    pub(crate) seats: Seats,
+    /// The worlds served, which every host's registry reads (`trove_world::ServedWorlds`).
+    served: ServedWorlds,
 }
 
 impl WorldManager {
-    pub(crate) fn new(net: WorldNet) -> Self {
+    pub(crate) fn new(net: WorldNet, served: ServedWorlds) -> Self {
         Self {
             net,
             instances: Mutex::new(Vec::new()),
             reserved: Mutex::new(Vec::new()),
             creating: tokio::sync::Mutex::new(()),
+            present: Mutex::new(HashMap::new()),
+            seats: Seats::default(),
+            served,
         }
+    }
+
+    /// `session`'s player of `account` entered `instance`.
+    pub(crate) fn entered(&self, session: SessionId, account: AccountId, instance: &Arc<Instance>) {
+        lock(&self.present).insert(session, (account, Arc::clone(instance)));
+    }
+
+    /// `session`'s player left its world.
+    pub(crate) fn left(&self, session: SessionId) {
+        lock(&self.present).remove(&session);
+    }
+
+    /// The world `account`'s player is in, with its session.
+    pub(crate) fn of_account(&self, account: AccountId) -> Option<(SessionId, Arc<Instance>)> {
+        lock(&self.present)
+            .iter()
+            .find(|(_, (of, _))| *of == account)
+            .map(|(session, (_, instance))| (*session, Arc::clone(instance)))
+    }
+
+    /// The served world `world`.
+    pub(crate) fn get(&self, world: WorldId) -> Option<Arc<Instance>> {
+        lock(&self.instances)
+            .iter()
+            .find(|instance| instance.world.id == world)
+            .cloned()
+    }
+
+    /// The thread of every served world, each once (with the store in memory, the store thread
+    /// alone): for the jobs that concern every world.
+    pub(crate) fn hosts(&self) -> Vec<WorldHandle> {
+        let mut hosts: Vec<WorldHandle> = Vec::new();
+        for instance in self.all() {
+            if !hosts.iter().any(|host| host.same_thread(&instance.host)) {
+                hosts.push(instance.host.clone());
+            }
+        }
+        hosts
+    }
+
+    /// Stops every world's thread after its queue, writing its world: at shutdown, once the
+    /// connections are gone and their leaves queued.
+    pub(crate) async fn stop_threads(&self) {
+        let threads: Vec<WorldThread> = self
+            .all()
+            .iter()
+            .filter_map(|instance| lock(&instance.thread).take())
+            .collect();
+        let stops = threads.into_iter().map(WorldThread::shutdown);
+        futures::future::join_all(stops).await;
     }
 
     /// Keeps `slot` free: its world exists but is not served.
@@ -294,6 +363,7 @@ impl WorldManager {
         spawn: [i32; 3],
         slot: u16,
         bound: BoundPorts,
+        thread: WorldThread,
     ) -> Arc<Instance> {
         let HostedWorld {
             world,
@@ -328,6 +398,8 @@ impl WorldManager {
             portal_key,
             stop: shared.shutdown.child_token(),
             accepts: Mutex::new(Vec::new()),
+            host: thread.host.clone(),
+            thread: Mutex::new(Some(thread)),
         });
         for listener in bound.listeners {
             let served = Arc::clone(&instance);
@@ -349,6 +421,7 @@ impl WorldManager {
             port = instance.port,
             "world instance listening"
         );
+        self.served.insert(instance.world.id);
         lock(&self.instances).push(Arc::clone(&instance));
         instance
     }
@@ -366,10 +439,15 @@ impl WorldManager {
         let Some(instance) = stopped else {
             return false;
         };
+        self.served.remove(world);
         instance.stop.cancel();
         let accepts = std::mem::take(&mut *lock(&instance.accepts));
         for accept in accepts {
             let _ = accept.await;
+        }
+        let thread = lock(&instance.thread).take();
+        if let Some(thread) = thread {
+            thread.shutdown().await;
         }
         info!(world = %world, port = instance.port, "world instance stopped");
         true

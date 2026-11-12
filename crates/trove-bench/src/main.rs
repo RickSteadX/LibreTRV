@@ -145,6 +145,9 @@ enum SplitArg {
     FourTwo,
     #[value(name = "3+3")]
     ThreeThree,
+    /// The whole machine.
+    #[value(name = "12+4")]
+    Machine,
 }
 
 fn main() -> ExitCode {
@@ -193,6 +196,7 @@ impl Setup {
         match self.split {
             SplitArg::FourTwo => (Split::FourTwo, SplitFrom::Asked),
             SplitArg::ThreeThree => (Split::ThreeThree, SplitFrom::Asked),
+            SplitArg::Machine => (Split::Machine, SplitFrom::Asked),
             SplitArg::Auto => match folder::recommended_split(root, &folder::commit().0) {
                 Some(split) => (split, SplitFrom::SmokeRun),
                 None => (Split::FourTwo, SplitFrom::Default),
@@ -230,7 +234,7 @@ fn run(args: &RunArgs) -> Result<ExitCode> {
         walk: Walk {
             radius: args.radius.unwrap_or(args.profile.windows().radius),
             cadence: !args.no_client_cadence,
-            ..Walk::default()
+            ..args.profile.walk()
         },
         seed: args.seed,
         limits,
@@ -311,9 +315,10 @@ fn check(args: &CheckArgs) -> Result<ExitCode> {
     }
     if args.print_split {
         let bench_workers = split.cpus().1.len();
+        let (high, max) = trove_bench::units::Caps::bench(split).memory_gib;
         println!(
             "split={split} troved_cpus={troved} troved_workers={workers} bench_cpus={bench} \
-             bench_workers={bench_workers}"
+             bench_workers={bench_workers} bench_memory_high={high}G bench_memory_max={max}G"
         );
     }
     let ok = verdict.refusals.is_empty();

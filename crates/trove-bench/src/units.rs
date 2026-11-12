@@ -26,12 +26,16 @@ pub const SLICE: &str = "troveps_bench.slice";
 pub const NICE: i32 = 19;
 
 /// How troved and the players share the bench's 6 logical CPUs, cores 5, 6 and 7 with their SMT
-/// siblings n + 8. The other 10 stay untouched.
+/// siblings n + 8, the other 10 untouched; or the whole machine's 16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Split {
     /// troved on cores 6 and 7, the players on core 5.
     #[serde(rename = "4+2")]
     FourTwo,
+    /// troved on cores 0 to 5, the players on cores 6 and 7, all 16 logical CPUs (the owner,
+    /// 2026-11-12: "It can use the current machine with no limitations").
+    #[serde(rename = "12+4")]
+    Machine,
     /// troved on core 6 and half of core 7, the players on core 5 and the other half of core 7.
     #[serde(rename = "3+3")]
     ThreeThree,
@@ -44,12 +48,17 @@ impl Split {
         match self {
             Self::FourTwo => (vec![6, 7, 14, 15], vec![5, 13]),
             Self::ThreeThree => (vec![6, 7, 14], vec![5, 13, 15]),
+            Self::Machine => ((0..6).chain(8..14).collect(), vec![6, 7, 14, 15]),
         }
     }
 
-    /// troved's tokio workers: one of its CPUs stays for the world thread.
+    /// troved's tokio workers: one of its CPUs stays for the world thread; on the whole
+    /// machine, a third of them, the others for its world and ground threads.
     pub fn troved_workers(self) -> usize {
-        self.cpus().0.len() - 1
+        match self {
+            Self::Machine => self.cpus().0.len() / 3,
+            Self::FourTwo | Self::ThreeThree => self.cpus().0.len() - 1,
+        }
     }
 }
 
@@ -58,6 +67,7 @@ impl fmt::Display for Split {
         f.write_str(match self {
             Self::FourTwo => "4+2",
             Self::ThreeThree => "3+3",
+            Self::Machine => "12+4",
         })
     }
 }
@@ -91,22 +101,32 @@ pub struct Caps {
 }
 
 impl Caps {
-    /// troved's: its CPUs of `split`, 4 GiB high, 5 GiB at most, 1024 tasks.
+    /// troved's: its CPUs of `split`, 4 GiB high, 5 GiB at most, 1024 tasks; on the whole
+    /// machine 12 GiB high, 16 at most, 4096 tasks.
     pub fn troved(split: Split) -> Self {
         let cpus = split.cpus().0;
+        let (memory_gib, tasks) = match split {
+            Split::Machine => ((12, 16), 4096),
+            Split::FourTwo | Split::ThreeThree => ((4, 5), 1024),
+        };
         Self {
             cpus,
-            memory_gib: (4, 5),
-            tasks: Some(1024),
+            memory_gib,
+            tasks: Some(tasks),
         }
     }
 
-    /// The driver's, the players among it: their CPUs of `split`, 2 GiB high, 3 GiB at most.
+    /// The driver's, the players among it: their CPUs of `split`, 2 GiB high, 3 GiB at most; on
+    /// the whole machine 4 and 6.
     pub fn bench(split: Split) -> Self {
         let cpus = split.cpus().1;
+        let memory_gib = match split {
+            Split::Machine => (4, 6),
+            Split::FourTwo | Split::ThreeThree => (2, 3),
+        };
         Self {
             cpus,
-            memory_gib: (2, 3),
+            memory_gib,
             tasks: None,
         }
     }

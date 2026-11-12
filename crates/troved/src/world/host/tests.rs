@@ -14260,3 +14260,154 @@ fn a_throw_of_a_creature_the_world_does_not_bear_keeps_its_item() {
     let held = f.host.registry.inventory(SessionId(1)).unwrap();
     assert_eq!(held.count_of(BALL), 2);
 }
+
+/// Not a check but a timing: the world thread's time for 64 players walking in one world at the
+/// real client's cadence (`MovementUpdate` 5 times a second, `SetInput` 4, a think every 40 ms),
+/// every connection reading all it is sent. `cargo test --release -p troved perf_ -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "a timing, not a check"]
+fn perf_sixty_four_players_walk_in_one_world() {
+    perf_walk(false);
+}
+
+/// [`perf_sixty_four_players_walk_in_one_world`] with each connection a task of a runtime of 3
+/// workers, as the bench's troved, waiting for its frames.
+#[test]
+#[ignore = "a timing, not a check"]
+fn perf_sixty_four_players_walk_to_waiting_connections() {
+    perf_walk(true);
+}
+
+fn perf_walk(waiting: bool) {
+    let (players, rounds) = (64_u64, 100_u32);
+    let mut f = Fixture::new();
+    f.host.set_transform_period(TRANSFORM_PERIOD);
+    let mut readers = Vec::new();
+    for n in 1..=players {
+        let account = f.account(&format!("P{n}"));
+        readers.push(f.join(n, account, 1000 + n).0);
+    }
+    for reader in &mut readers {
+        drain(reader);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .build()
+        .unwrap();
+    let received = Arc::new(AtomicUsize::new(0));
+    if waiting {
+        for mut reader in std::mem::take(&mut readers) {
+            let received = Arc::clone(&received);
+            runtime.spawn(async move {
+                while let Some(frame) = reader.rx.recv().await {
+                    reader
+                        .queued_bytes
+                        .fetch_sub(frame_len(&frame), Ordering::AcqRel);
+                    received.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+    }
+    let gate = TickGate::default();
+    let (mut tick, mut face, mut think) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let (mut frames, mut messages) = (0_usize, 0_usize);
+    for round in 0..rounds {
+        for n in 1..=players {
+            #[allow(clippy::cast_precision_loss)]
+            let angle = n as f32 * 0.7 + round as f32 * 0.05;
+            #[allow(clippy::cast_precision_loss)]
+            let radius = 20.0 + (n % 8) as f32 * 4.0;
+            let update = MovementUpdate {
+                position: [
+                    f.spawn[0] + radius * angle.cos(),
+                    f.spawn[1],
+                    f.spawn[2] + radius * angle.sin(),
+                ],
+                velocity: [-angle.sin() * 5.0, 0.0, angle.cos() * 5.0],
+                time: f64::from(round) * 0.2,
+                interval: 0.2,
+            };
+            let ticked = gate.tick(SessionId(n), &update).unwrap();
+            let began = Instant::now();
+            f.host.tick(ticked);
+            tick += began.elapsed();
+            if round % 5 != 4 {
+                let began = Instant::now();
+                f.host.face(SessionId(n), angle);
+                face += began.elapsed();
+            }
+        }
+        for _ in 0..5 {
+            let began = Instant::now();
+            f.host.think(&mut f.store, Instant::now());
+            think += began.elapsed();
+        }
+        for reader in &mut readers {
+            let got = drain_frames(reader);
+            frames += got.len();
+            messages += got.iter().map(Vec::len).sum::<usize>();
+        }
+    }
+    frames += received.load(Ordering::Relaxed);
+    let ticks = f64::from(rounds) * players as f64;
+    let micros = |time: Duration, n: f64| time.as_secs_f64() * 1e6 / n;
+    // Five rounds a second, as the clients' 5 Hz.
+    let busy = (tick + face + think).as_secs_f64() / f64::from(rounds) * 5.0;
+    eprintln!(
+        "perf (waiting {waiting}): {players} players, {rounds} rounds: tick {:.1} µs, face {:.1} µs, think {:.1} µs; \
+         {:.1} frames and {:.1} messages a tick received; world thread {:.1} % busy at 5 Hz",
+        micros(tick, ticks),
+        micros(face, ticks * 0.8),
+        micros(think, f64::from(rounds) * 5.0),
+        frames as f64 / ticks,
+        messages as f64 / ticks,
+        busy * 100.0,
+    );
+}
+
+/// Not a check but a timing: a join into a world of 63 players, the world thread's part
+/// ([`WorldHost::join_deferred`]) against the players present built off it ([`Direct::build`]).
+#[test]
+#[ignore = "a timing, not a check"]
+fn perf_a_join_into_sixty_three() {
+    let mut f = Fixture::new();
+    let mut readers = Vec::new();
+    for n in 1..=63 {
+        let account = f.account(&format!("P{n}"));
+        readers.push(f.join(n, account, 1000 + n).0);
+    }
+    let account = f.account("P64");
+    let (outbox, _reader) = outbox();
+    let join = Join {
+        world: f.hub,
+        session: SessionId(64),
+        account,
+        entity: EntityId(1064),
+        outbox,
+        map: None,
+        seat: Seat::Client,
+        embedded: (1..=f.host.entry.embedded_entities() as u64)
+            .map(|n| 1064 * 1000 + n)
+            .collect(),
+        shown_name: None,
+        clock: None,
+    };
+    let began = Instant::now();
+    let direct = f.host.join_deferred(&mut f.store, join).unwrap();
+    let thread = began.elapsed();
+    let arrivals = direct
+        .iter()
+        .filter(|direct| matches!(direct, Direct::Arrival(_)))
+        .count();
+    let began = Instant::now();
+    let built: Vec<RawMessage> = direct.into_iter().filter_map(Direct::build).collect();
+    let off = began.elapsed();
+    eprintln!(
+        "perf: a join into 63: world thread {:.2} ms, {arrivals} arrivals built off it in {:.2} ms, \
+         {} messages",
+        thread.as_secs_f64() * 1e3,
+        off.as_secs_f64() * 1e3,
+        built.len(),
+    );
+}

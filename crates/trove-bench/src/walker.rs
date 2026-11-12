@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use trove_client::{Movement, Vec3};
+use trove_world::AdventureGround;
 use trove_world::provisional::ADVENTURE_BOUNDS;
 use trove_world::tinymt::TinyMt64;
+use trove_world::worlds::ZoneRole;
 
 /// How far inside [`ADVENTURE_BOUNDS`] the walk stays, in blocks.
 const EDGE: f32 = 8.0;
@@ -35,6 +37,52 @@ pub struct Walk {
     /// The real client's world `Ping` every 204 ms and `SetInput` every 250 ms; without them a
     /// `SetInput` goes when the walk and each leg begin only.
     pub cadence: bool,
+    /// Each player walks one ray from the spawn instead of the disc, the rays of a world's
+    /// players spread evenly ([`ray_bearing`]): out to where its ray reaches the world's edge,
+    /// back to the spawn and out again ([`Walker::ray_out`]), every player of a step starting
+    /// together (`crate::swarm::Swarm::restart_rays`); troved's tier worlds' bounds alone hold it.
+    #[serde(default)]
+    pub rays: bool,
+}
+
+/// The bearing of the ray of a world's `index`-th player: `index` golden angles, so that the rays
+/// of any number of players spread evenly around the spawn.
+pub fn ray_bearing(index: usize) -> f32 {
+    let golden = PI * (3.0 - 5f32.sqrt());
+    (index as f32 * golden).rem_euclid(TAU)
+}
+
+/// How far from its corners troved's tier worlds let a ray go: their bounds, ±4,096 blocks
+/// (troved's `ADVENTURE_STREAM_BOUNDS`), less [`EDGE`].
+const RAY_BOUNDS: f32 = 4096.0 - EDGE;
+
+/// How far the ray on `bearing` from `from` goes before it reaches the world's edge: the first
+/// point, in steps of 8 blocks, in the zone of the sea from the edge ring outward
+/// (`ZoneRole::Edge`, the Sea of Regret) or past troved's bounds.
+pub fn edge_of(ground: &AdventureGround, from: [f32; 2], bearing: f32) -> f32 {
+    let (sin, cos) = bearing.sin_cos();
+    let sea = |x: f32, z: f32| {
+        let zone = ground.zone_at(x.floor() as i32, z.floor() as i32);
+        zone.is_none_or(|zone| ground.recipe().zones[zone].role == ZoneRole::Edge)
+    };
+    let mut out = 0.0;
+    loop {
+        let (x, z) = (from[0] + out * sin, from[1] + out * cos);
+        if x.abs() > RAY_BOUNDS || z.abs() > RAY_BOUNDS || sea(x, z) {
+            return out;
+        }
+        out += 8.0;
+    }
+}
+
+/// A player's ray ([`Walk::rays`]): its bearing, how far from the spawn it turns back, how far
+/// out the player is and whether it walks outward.
+#[derive(Debug, Clone, Copy)]
+struct Ray {
+    bearing: f32,
+    stop: f32,
+    out: f32,
+    outward: bool,
 }
 
 impl Default for Walk {
@@ -48,6 +96,7 @@ impl Default for Walk {
             mean_leg: 4.0,
             pauses: 0.15,
             cadence: true,
+            rays: false,
         }
     }
 }
@@ -67,6 +116,8 @@ pub struct Walker {
     left: f32,
     /// Standing at a pre-explore hop, however far from the disc.
     hopping: bool,
+    /// Its ray, with [`Walk::rays`] ([`Walker::ray_out`]).
+    ray: Option<Ray>,
 }
 
 impl Walker {
@@ -84,6 +135,7 @@ impl Walker {
             yaw: 0.0,
             left: 0.0,
             hopping: false,
+            ray: None,
         };
         let (distance, angle) = (walk.radius * walker.unit().sqrt(), TAU * walker.unit());
         walker.at = [
@@ -106,9 +158,60 @@ impl Walker {
         }
     }
 
+    /// Walks its ray from the spawn on `bearing` at the walk's speed out to `stop` blocks (the
+    /// world's edge), back to the spawn and out again.
+    pub fn ray_out(&mut self, bearing: f32, stop: f32) {
+        self.ray = Some(Ray {
+            bearing,
+            stop: stop.max(EDGE),
+            out: 0.0,
+            outward: true,
+        });
+        self.at = self.centre;
+        self.head(bearing);
+        self.left = f32::INFINITY;
+    }
+
+    /// Starts its ray again from the spawn, unless it stands at a hop
+    /// (`crate::swarm::Swarm::restart_rays`); nothing without a ray.
+    pub fn restart_ray(&mut self) {
+        if let Some(ray) = self.ray.filter(|_| !self.hopping) {
+            self.ray_out(ray.bearing, ray.stop);
+        }
+    }
+
     /// Walks on for `elapsed`, unless it stands at a hop; returns whether a leg began on the way.
     pub fn advance(&mut self, elapsed: Duration) -> bool {
         if self.hopping {
+            return false;
+        }
+        if let Some(mut ray) = self.ray {
+            let mut walked = self.walk.speed * elapsed.as_secs_f32();
+            while walked > 0.0 {
+                let room = if ray.outward {
+                    ray.stop - ray.out
+                } else {
+                    ray.out
+                };
+                let part = walked.min(room);
+                ray.out += if ray.outward { part } else { -part };
+                walked -= part;
+                if part >= room {
+                    ray.outward = !ray.outward;
+                }
+            }
+            let bearing = if ray.outward {
+                ray.bearing
+            } else {
+                ray.bearing + PI
+            };
+            self.at = [
+                self.centre[0] + ray.out * ray.bearing.sin(),
+                self.centre[1] + ray.out * ray.bearing.cos(),
+            ]
+            .map(|at| at.clamp(-RAY_BOUNDS, RAY_BOUNDS));
+            self.head(bearing);
+            self.ray = Some(ray);
             return false;
         }
         let (mut time, mut began) = (elapsed.as_secs_f32(), false);
@@ -132,7 +235,9 @@ impl Walker {
         self.hopping = true;
         self.at = [self.centre[0] + offset[0], self.centre[1] + offset[1]];
         self.velocity = [0.0; 2];
-        self.keep_inside();
+        if self.ray.is_none() {
+            self.keep_inside();
+        }
     }
 
     /// Whether it stands at a hop.
@@ -140,9 +245,14 @@ impl Walker {
         self.hopping
     }
 
-    /// Walks on from its hop, back on the disc's edge if it stood past it.
+    /// Walks on from its hop, back on the disc's edge if it stood past it; a ray's walker starts
+    /// its ray again from the spawn.
     pub fn walk_on(&mut self) {
         self.hopping = false;
+        if let Some(ray) = self.ray {
+            self.ray_out(ray.bearing, ray.stop);
+            return;
+        }
         self.keep_inside();
         self.begin_leg();
     }
@@ -232,6 +342,58 @@ pub fn tag_of(position: Vec3) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rays_edge_is_where_its_world_meets_the_sea_of_regret() {
+        let tier = trove_world::worlds::ZoneLevel::new(0).unwrap();
+        let world = trove_world::worlds::TierWorld::new(tier, 0x7B00);
+        let ground = AdventureGround::new(world, trove_world::ShellTemplate::blank()).unwrap();
+        let [x, z] = ground.spawn_column().map(|at| at as f32 + 8.0);
+        let edges: Vec<f32> = (0..64)
+            .map(|nth| edge_of(&ground, [x, z], ray_bearing(nth)))
+            .collect();
+        let (low, high) = edges.iter().fold((f32::MAX, 0f32), |(low, high), &at| {
+            (low.min(at), high.max(at))
+        });
+        eprintln!("the novice world's edge: {low} to {high} blocks from its spawn");
+        assert!(low > 100.0 && high < RAY_BOUNDS, "{low} to {high}");
+    }
+
+    #[test]
+    fn a_ray_goes_out_at_its_speed_to_its_stop_and_back() {
+        let walk = Walk {
+            speed: 24.0,
+            rays: true,
+            ..Walk::default()
+        };
+        let spawn = Vec3::new(100.0, 40.0, -50.0);
+        let mut walker = Walker::new(walk, 7, 3, spawn);
+        let bearing = ray_bearing(3);
+        walker.ray_out(bearing, 120.0);
+        walker.advance(Duration::from_secs(2));
+        let at = walker.movement(0).position;
+        let out = |at: Vec3| ((at.x - 100.0).powi(2) + (at.z + 50.0).powi(2)).sqrt();
+        assert!((out(at) - 48.0).abs() < 0.01, "{at:?}");
+        assert!(((at.x - 100.0).atan2(at.z + 50.0) - bearing).abs() < 0.01);
+        // Past its stop it walks back: 48 + 144 blocks are its stop and 72 back, 48 out.
+        walker.advance(Duration::from_secs(6));
+        let back = walker.movement(0);
+        assert!((out(back.position) - 48.0).abs() < 0.01, "{back:?}");
+        let inward = (back.velocity.x * (at.x - 100.0) + back.velocity.z * (at.z + 50.0)) < 0.0;
+        assert!(inward, "{back:?}");
+        // Started again, it is at the spawn and walks out.
+        walker.restart_ray();
+        walker.advance(Duration::from_secs(1));
+        assert!((out(walker.movement(0).position) - 24.0).abs() < 0.01);
+        // The rays of any number of players spread evenly: no two of the first 64 within 2°.
+        let mut bearings: Vec<f32> = (0..64).map(ray_bearing).collect();
+        bearings.sort_by(f32::total_cmp);
+        assert!(
+            bearings
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] > 2f32.to_radians())
+        );
+    }
 
     #[test]
     fn a_whole_world_walk_from_a_spawn_near_the_edge_stays_inside_the_bounds() {

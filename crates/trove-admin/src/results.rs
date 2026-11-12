@@ -838,14 +838,31 @@ pub struct AuditEntry {
 /// started, so that a window is the difference of two readings. Nothing in it names a player.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metrics {
-    /// The store thread, which runs every world, movement tick and store job.
+    /// The store thread: the store jobs, and with the store in memory every world, movement
+    /// tick and world job too.
     pub store: StoreMetrics,
-    /// Each loaded world, as the store thread last copied it.
+    /// Each world thread (troved runs each served world on a thread of its own when its store is
+    /// a file): its numbers, of the same kinds as the store thread's.
+    #[serde(default)]
+    pub threads: Vec<ThreadMetrics>,
+    /// Each loaded world, as its thread last copied it.
     pub worlds: Vec<WorldMetrics>,
+    /// Columns of ground waiting for troved's ground threads when read.
+    #[serde(default)]
+    pub ground_queued: u64,
     /// Map-data pings the clients echoed ...
     pub map_echoes: u64,
     /// ... and the total of their round trips, in nanoseconds.
     pub map_round_trip_ns: u64,
+}
+
+/// One world thread, in [`Metrics`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMetrics {
+    /// The worlds it runs, by name: one, or none while its world is being made.
+    pub worlds: Vec<String>,
+    /// Its numbers as it last copied them.
+    pub thread: StoreMetrics,
 }
 
 /// The store thread's numbers as it last copied them, at most a second apart. Times are in
@@ -936,6 +953,10 @@ pub struct WorldMetrics {
     pub columns_made: u64,
     /// The time those took.
     pub made_ns: u64,
+    /// Of those made, the ones troved's ground threads made ahead of the stream; the others
+    /// were made on the world's thread.
+    #[serde(default)]
+    pub columns_warmed: u64,
     /// What its players were sent.
     pub traffic: WorldTraffic,
     /// Each player's outboxes, in no order.

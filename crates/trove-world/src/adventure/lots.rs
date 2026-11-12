@@ -138,6 +138,7 @@ impl AdventureGround {
             by_origin,
             digest: Some(digest),
         });
+        self.cells = super::CellMemo::default();
         self
     }
 

@@ -75,6 +75,7 @@ pub(crate) const MAP_STREAM_LOW_WATER_FRAMES: usize = MAP_OUTBOX_FRAMES / 2;
 
 /// The hub's map columns for [`WorldHost::start`] (module docs): the hub's terrain, the cells
 /// block edits put back, and map streaming when it is on.
+#[derive(Clone)]
 pub(crate) struct MapStream {
     /// The hub's terrain as trove-world's model of its columns: the entry's, the captured ones
     /// past them and the flat one beyond.

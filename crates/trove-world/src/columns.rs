@@ -40,9 +40,9 @@
 //! O7 has shown the model on the real client (docs/refactor.md, decision 2 and step 4.4).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use trove_content::kiwi::{self, Anchor, Cell, ChunkCells, KiwiChunk, KiwiColumn};
@@ -53,6 +53,7 @@ use crate::adventure::lots::{LOT_BASE, LOT_DEPTH};
 use crate::block::{Block, BlockCatalog, BlockId};
 use crate::error::WorldError;
 use crate::geom::{BlockPos, Position};
+use crate::ground_pool::GroundPool;
 use crate::pads::Pads;
 use crate::provisional;
 use crate::terrain::TerrainGenerator;
@@ -1822,6 +1823,9 @@ pub struct MemoCounts {
     pub made: u64,
     /// The time those took, generation included.
     pub made_time: Duration,
+    /// Of those made, the ones the ground pool made ahead of the stream
+    /// ([`ColumnTerrain::warm`]); the others were made on the world's thread.
+    pub warmed: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1903,6 +1907,39 @@ struct Inner {
     spawn: Position,
     profile_id: String,
     memo: Mutex<Memo>,
+    /// The threads that make its generated columns ahead of the stream
+    /// ([`ColumnTerrain::attach_pool`]); none in tests.
+    pool: OnceLock<Arc<GroundPool>>,
+    /// The columns the pool is making, and those it failed to make.
+    warming: Mutex<Warming>,
+}
+
+/// The pool's columns of a terrain ([`ColumnTerrain::warm`]).
+#[derive(Default)]
+struct Warming {
+    /// Being made.
+    making: HashSet<[i32; 2]>,
+    /// Whose making failed or panicked: ready, so the stream makes it when it sends it and logs
+    /// why it cannot, as without a pool, instead of asking the pool again at every call.
+    failed: HashSet<[i32; 2]>,
+}
+
+/// Takes a column out of [`Warming::making`] when the pool's job ends, panic or not, into
+/// [`Warming::failed`] unless it was made.
+struct Warmed {
+    terrain: ColumnTerrain,
+    origin: [i32; 2],
+    made: bool,
+}
+
+impl Drop for Warmed {
+    fn drop(&mut self) {
+        let mut warming = self.terrain.warming();
+        warming.making.remove(&self.origin);
+        if !self.made {
+            warming.failed.insert(self.origin);
+        }
+    }
 }
 
 /// What the terrain was made from.
@@ -2053,6 +2090,8 @@ impl ColumnTerrain {
             spawn: Position::new(0.0, 0.0, 0.0),
             profile_id: String::new(),
             memo: Mutex::new(Memo::default()),
+            pool: OnceLock::new(),
+            warming: Mutex::new(Warming::default()),
         };
         let [sx, sz] = spawn_column;
         let floor = inner.top_solid_y(sx, sz).unwrap_or(-1);
@@ -2262,6 +2301,73 @@ impl ColumnTerrain {
             owner,
             apply_owner,
         })
+    }
+
+    /// Has the columns of generated ground this terrain sends made by `pool`, ahead of the stream
+    /// ([`crate::ground_pool`]). Every clone shares it; a second pool is ignored.
+    pub fn attach_pool(&self, pool: &Arc<GroundPool>) {
+        let _ = self.inner.pool.set(Arc::clone(pool));
+    }
+
+    /// Whether the stream may send the column at `origin` without making it now: always without a
+    /// pool, for the columns of the model, once the pool made it ([`ColumnTerrain::warm`]) and
+    /// once it failed to. A column with edits is made anew when sent
+    /// ([`ColumnTerrain::encode_column`]).
+    pub fn is_ready(&self, origin: [i32; 2]) -> bool {
+        if self.inner.pool.get().is_none() || self.warming().failed.contains(&origin) {
+            return true;
+        }
+        let Source::Cells(set) = &self.inner.source else {
+            return true;
+        };
+        match set.spot(origin) {
+            Spot::Column(_) => true,
+            Spot::Generated(_) | Spot::Adventure(_) | Spot::Pads(..) => {
+                let key = MemoKey {
+                    origin: Some(origin),
+                    open: false,
+                    edited: false,
+                };
+                self.memo().entries.contains_key(&key)
+            }
+        }
+    }
+
+    /// Has the pool make the columns at `origins` that are not ready and not already being made,
+    /// in their order ([`ColumnTerrain::is_ready`]); nothing without a pool.
+    pub fn warm(&self, origins: &[[i32; 2]]) {
+        let Some(pool) = self.inner.pool.get() else {
+            return;
+        };
+        for &origin in origins {
+            if self.is_ready(origin) || !self.warming().making.insert(origin) {
+                continue;
+            }
+            let terrain = self.clone();
+            pool.spawn(move || {
+                let mut done = Warmed {
+                    terrain,
+                    origin,
+                    made: false,
+                };
+                match done.terrain.encode_column(origin, false, &[]) {
+                    Ok(_) => {
+                        done.terrain.memo().counts.warmed += 1;
+                        done.made = true;
+                    }
+                    Err(error) => {
+                        tracing::warn!(?origin, %error, "a column of ground could not be made");
+                    }
+                }
+            });
+        }
+    }
+
+    fn warming(&self) -> std::sync::MutexGuard<'_, Warming> {
+        self.inner
+            .warming
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What its columns cost it since it was made ([`ColumnTerrain::encode_column`]).

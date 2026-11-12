@@ -37,6 +37,18 @@ pub enum Profile {
     /// 1 to 16 tier worlds and 16 and 64 flat ones, up to 512 players, in up to 3 hours: only on
     /// the owner's word.
     Large,
+    /// 1, 2, 4 and 8 tier worlds, each rising to 64 players (the owner, 2026-11-12: "smooth
+    /// support of up to 64 players per world"), up to 512, in about an hour; for the whole
+    /// machine's split.
+    #[value(name = "worlds64")]
+    #[serde(rename = "worlds64")]
+    Worlds64,
+    /// 1 tier world from 16 players up until a step fails (the owner, 2026-11-12: "Stress test
+    /// single world until fail"), with one step halfway back, its players on rays to the world's
+    /// edge ([`Profile::walk`]); for the whole machine's split.
+    #[value(name = "world1")]
+    #[serde(rename = "world1")]
+    World1,
 }
 
 /// Tier worlds, with ground, mobs and streaming, or flat ones with none.
@@ -99,6 +111,21 @@ impl Windows {
 }
 
 impl Profile {
+    /// How its players walk: world1's rays from the spawn at three times the base speed (the
+    /// owner, 2026-11-12: "They should ray from spawn in all directions spread evenly until they
+    /// hit the world edge (sea of regret). Triple the movement speed."), the others' disc.
+    pub fn walk(self) -> crate::walker::Walk {
+        let walk = crate::walker::Walk::default();
+        match self {
+            Self::World1 => crate::walker::Walk {
+                speed: 3.0 * walk.speed,
+                rays: true,
+                ..walk
+            },
+            _ => walk,
+        }
+    }
+
     /// Its windows (design 5.3).
     pub fn windows(self) -> Windows {
         let s = Duration::from_secs;
@@ -127,6 +154,22 @@ impl Profile {
                 refine: true,
                 cap: s(3 * 3600),
             },
+            Self::Worlds64 => Windows {
+                warmup: (s(15), s(60)),
+                steady: s(45),
+                baseline: s(20),
+                radius: 256.0,
+                refine: false,
+                cap: s(90 * 60),
+            },
+            Self::World1 => Windows {
+                warmup: (s(15), s(60)),
+                steady: s(45),
+                baseline: s(20),
+                radius: 256.0,
+                refine: true,
+                cap: s(60 * 60),
+            },
         }
     }
 
@@ -140,6 +183,17 @@ impl Profile {
             }
             Self::Standard => (&[1, 4, 16], &[16], 256),
             Self::Large => (&[1, 2, 4, 8, 16], &[16, 64], 512),
+            Self::Worlds64 => {
+                let column = |worlds: usize| {
+                    let ladder = [16, 32, 48, 64].map(|each| each * worlds).to_vec();
+                    ColumnPlan::new(Series::Tier, worlds, ladder)
+                };
+                return [1, 2, 4, 8].map(column).to_vec();
+            }
+            Self::World1 => {
+                let ladder = vec![16, 32, 48, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512];
+                return vec![ColumnPlan::new(Series::Tier, 1, ladder)];
+            }
         };
         let ladder = |worlds: usize| -> Vec<usize> {
             let first = (2 * worlds).max(16);

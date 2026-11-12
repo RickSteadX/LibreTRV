@@ -582,7 +582,7 @@ async fn run(shared: &Arc<Shared>, account: AccountId, command: Command) -> Repl
         Command::Help => Reply::new("listed", help_text(&shared.world_content.data)),
         Command::Where => {
             let found = shared
-                .store
+                .host_of(account)
                 .call_world(move |_, world| world.whereabouts(account))
                 .await;
             match found {
@@ -618,7 +618,7 @@ async fn run(shared: &Arc<Shared>, account: AccountId, command: Command) -> Repl
         Command::Drop { prefab, count } => drop_loot(shared, account, prefab, count).await,
         Command::Despawn => {
             let removed = shared
-                .store
+                .host_of(account)
                 .call_world(move |_, world| world.despawn_objects(account))
                 .await;
             match removed {
@@ -649,7 +649,7 @@ pub(crate) async fn run_line(shared: &Arc<Shared>, account: AccountId, line: &st
 /// `!pvp`: the switch of the admin's world, set when `on` is given (module docs).
 async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
     let answered = shared
-        .store
+        .host_of(account)
         .call_world(move |store, world| world.pvp_command(store, account, on))
         .await;
     match answered {
@@ -673,7 +673,7 @@ async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
 /// `!protection`: the switch of the admin's world, set when `on` is given (module docs).
 async fn protection(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
     let answered = shared
-        .store
+        .host_of(account)
         .call_world(move |store, world| world.protection_command(store, account, on))
         .await;
     match answered {
@@ -705,7 +705,7 @@ async fn probe(shared: &Shared, account: AccountId, kind: u16, hi: u16, light: u
         light,
     };
     let sent = shared
-        .store
+        .host_of(account)
         .call_world(move |_, world| world.probe(account, cell))
         .await;
     match sent {
@@ -770,7 +770,7 @@ async fn stamp(
     };
     let stamped_name = name.clone();
     let stamped = shared
-        .store
+        .host_of(account)
         .call_world(move |store, world| {
             let spawnable = |path: &str| !missing.contains(path);
             world.stamp(
@@ -859,7 +859,7 @@ fn stamp_refused(name: &str, refusal: &StampRefusal) -> Reply {
 /// `!unstamp`: the admin's last stamp taken back (module docs).
 async fn unstamp(shared: &Shared, account: AccountId) -> Reply {
     let taken = shared
-        .store
+        .host_of(account)
         .call_world(move |store, world| world.unstamp(store, account))
         .await;
     match taken {
@@ -891,7 +891,7 @@ async fn unstamp(shared: &Shared, account: AccountId) -> Reply {
 /// `!pickup`: the placed object nearest the admin taken away (module docs).
 async fn pickup(shared: &Shared, account: AccountId) -> Reply {
     let taken = shared
-        .store
+        .host_of(account)
         .call_world(move |store, world| world.pickup(store, account))
         .await;
     match taken {
@@ -929,7 +929,7 @@ async fn give(shared: &Shared, account: AccountId, prefab: PrefabPath, count: u3
         account.0
     );
     let given = shared
-        .store
+        .host_of(account)
         .call_world(move |store, world| {
             world.grant_items(
                 store,
@@ -968,7 +968,7 @@ async fn drop_loot(shared: &Shared, account: AccountId, prefab: PrefabPath, coun
         account.0
     );
     let dropped = shared
-        .store
+        .host_of(account)
         .call_world(move |store, world| {
             world.drop_items(
                 store,
@@ -1111,7 +1111,7 @@ pub(crate) async fn spawn_mobs(
         return Err(SpawnFailure::Unusable(refusal.to_string()));
     }
     let spawned = shared
-        .store
+        .host_of(account)
         .call_world(move |_, world| world.spawn_objects(account, mob, count))
         .await;
     activated(shared, spawned).await
@@ -1131,7 +1131,7 @@ pub(crate) async fn spawn_titan(
     }
     let difficulty = tower_difficulty(difficulty);
     let spawned = shared
-        .store
+        .host_of(account)
         .call_world(move |_, world| world.spawn_titan(account, floor, difficulty, health))
         .await;
     activated(shared, spawned).await
@@ -1161,7 +1161,10 @@ async fn activated<E>(
     let entities: Vec<u64> = spawned.entities.iter().map(|(entity, _)| *entity).collect();
     let (world, sessions) = (spawned.world, spawned.told);
     shared
-        .store
+        .worlds
+        .get(world)
+        .ok_or(SpawnFailure::ShuttingDown)?
+        .host
         .call_world(move |_, host| host.activate_objects(world, &entities, &sessions))
         .await
         .map_err(|_| SpawnFailure::ShuttingDown)?;
@@ -1258,7 +1261,7 @@ pub(crate) async fn relay(
     };
     let account = session.account.id;
     let speaker = shared
-        .store
+        .host_of(account)
         .call_world(move |_, host| {
             host.session_of_account(account)
                 .and_then(|player| host.listeners(player))

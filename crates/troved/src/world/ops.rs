@@ -17,7 +17,10 @@ use trove_world::{
     FlushReport, PlayerView, Protection, SessionId, TransferDecision, WorldError, WorldTarget,
 };
 
-use crate::store_actor::StoreHandle;
+use std::sync::Arc;
+
+use crate::server::Shared;
+use crate::store_actor::WorldHandle;
 use crate::world::host::{Delivery, WorldHost};
 
 /// Why a world operation did not happen.
@@ -47,25 +50,41 @@ pub struct PlayerClass {
 }
 
 /// A handle on the world operations of a running server. Cheap to clone.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WorldOps {
-    store: StoreHandle,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for WorldOps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorldOps")
+    }
 }
 
 impl WorldOps {
-    pub(crate) fn new(store: StoreHandle) -> Self {
-        Self { store }
+    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+        Self { shared }
     }
 
-    async fn world<T, F>(&self, job: F) -> Result<T, WorldOpError>
+    async fn on<T, F>(host: WorldHandle, job: F) -> Result<T, WorldOpError>
     where
         F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, WorldOpError> + Send + 'static,
         T: Send + 'static,
     {
-        self.store
-            .call_world(job)
-            .await
-            .map_err(|_| WorldOpError::Gone)?
+        host.call_world(job).await.map_err(|_| WorldOpError::Gone)?
+    }
+
+    /// Runs `job` on the thread of the served world `world`, else on the store thread's host.
+    async fn world<T, F>(&self, world: i64, job: F) -> Result<T, WorldOpError>
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, WorldOpError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let host = self.shared.worlds.get(WorldId(world)).map_or_else(
+            || self.shared.store.clone().into(),
+            |instance| instance.host.clone(),
+        );
+        Self::on(host, job).await
     }
 
     async fn as_player<T, F>(&self, account: i64, job: F) -> Result<T, WorldOpError>
@@ -73,7 +92,8 @@ impl WorldOps {
         F: FnOnce(&mut Store, &mut WorldHost, SessionId) -> Result<T, WorldError> + Send + 'static,
         T: Send + 'static,
     {
-        self.world(move |store, host| {
+        let host = self.shared.host_of(AccountId(account));
+        Self::on(host, move |store, host| {
             let session = host
                 .session_of_account(AccountId(account))
                 .ok_or(WorldOpError::NotInWorld(account))?;
@@ -184,7 +204,7 @@ impl WorldOps {
     ///
     /// [`WorldOpError::Gone`].
     pub async fn block_at(&self, world: i64, pos: BlockPos) -> Result<Option<Block>, WorldOpError> {
-        self.world(move |_, host| {
+        self.world(world, move |_, host| {
             Ok(host
                 .registry()
                 .instance(WorldId(world))
@@ -202,7 +222,7 @@ impl WorldOps {
         &self,
         world: i64,
     ) -> Result<Option<Vec<Protection>>, WorldOpError> {
-        self.world(move |_, host| Ok(host.live_areas(WorldId(world))))
+        self.world(world, move |_, host| Ok(host.live_areas(WorldId(world))))
             .await
     }
 
@@ -212,7 +232,7 @@ impl WorldOps {
     ///
     /// [`WorldOpError::Gone`].
     pub async fn players(&self, world: i64) -> Result<Vec<PlayerView>, WorldOpError> {
-        self.world(move |_, host| Ok(host.players(WorldId(world))))
+        self.world(world, move |_, host| Ok(host.players(WorldId(world))))
             .await
     }
 
@@ -222,7 +242,8 @@ impl WorldOps {
     ///
     /// [`WorldOpError::NotInWorld`] or [`WorldOpError::Gone`].
     pub async fn class_of(&self, account: i64) -> Result<PlayerClass, WorldOpError> {
-        self.world(move |_, host| {
+        let host = self.shared.host_of(AccountId(account));
+        Self::on(host, move |_, host| {
             let not_in_world = WorldOpError::NotInWorld(account);
             let session = host
                 .session_of_account(AccountId(account))
@@ -255,6 +276,18 @@ impl WorldOps {
     ///
     /// [`WorldOpError`].
     pub async fn flush(&self) -> Result<FlushReport, WorldOpError> {
-        self.world(|store, host| Ok(host.flush_all(store)?)).await
+        let mut total = FlushReport::default();
+        let mut hosts = self.shared.worlds.hosts();
+        // The store thread's host too, when the worlds have threads of their own.
+        if self.shared.threads.threaded() {
+            hosts.push(self.shared.store.clone().into());
+        }
+        for host in hosts {
+            let report = Self::on(host, |store, host| Ok(host.flush_all(store)?)).await?;
+            total.chunks_written += report.chunks_written;
+            total.cornerstones_saved += report.cornerstones_saved;
+            total.items_written += report.items_written;
+        }
+        Ok(total)
     }
 }

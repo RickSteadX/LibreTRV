@@ -71,6 +71,7 @@ use super::net_event::{self, Param};
 use crate::net::lock;
 use crate::protocol;
 use crate::server::Shared;
+use crate::store_actor::WorldHandle;
 
 /// How long after a conveyance's `BeginOrQueueInteraction` its `CooldownComplete` goes out: 0.6 s
 /// (OBSERVED 0.46 to 0.65 s after 34 of 34 mount, magrider and wings uses; s7-net-events section
@@ -2176,6 +2177,7 @@ impl Actions {
     pub(super) async fn carry_out(
         &mut self,
         shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         inbox: Option<&Inbox>,
         answer: Answer,
@@ -2202,8 +2204,7 @@ impl Actions {
             // The world host knows the ability's swings and the player's attack speed
             // (SwingPlan); until it answers, nothing swings.
             let now = at.into_std();
-            let plan = shared
-                .store
+            let plan = host
                 .call_world(move |_, world| world.swing_plan(session, &path, now))
                 .await
                 .ok()
@@ -2213,8 +2214,7 @@ impl Actions {
         if let Some((counter, item, path)) = picker_begin {
             // Whether it swings hangs on the weapon, which the world host knows.
             let now = at.into_std();
-            let picked = shared
-                .store
+            let picked = host
                 .call_world(move |_, world| world.picked_swings(session, item, &path, now))
                 .await
                 .ok()
@@ -2226,8 +2226,7 @@ impl Actions {
         if let Some(riding) = riding {
             // The world host keeps the ride for the launcher's begins; a change of the bar it
             // makes comes back as updates that go with the conveyance's.
-            let bar = shared
-                .store
+            let bar = host
                 .call_world(move |store, world| world.ride(store, session, riding))
                 .await
                 .ok()
@@ -2243,33 +2242,32 @@ impl Actions {
                     trace!("the ability inbox is full; a draw dropped");
                 }
             }
-            self.post_inputs(shared, session, inbox, inputs, at);
+            self.post_inputs(host, session, inbox, inputs, at);
         }
-        self.post(shared, session, others, facing);
-        self.post_strikes(shared, session, strikes);
-        self.post_builds(shared, session, builds);
+        self.post(shared, host, session, others, facing);
+        self.post_strikes(shared, host, session, strikes);
+        self.post_builds(shared, host, session, builds);
         if respawn {
-            self.post_respawn(shared, session);
+            self.post_respawn(shared, host, session);
         }
         if let Some(interaction) = interactive {
-            self.post_interactive(shared, session, interaction);
+            self.post_interactive(shared, host, session, interaction);
         }
         if let Some(counter) = key_end {
-            self.post_key_end(shared, session, counter);
+            self.post_key_end(shared, host, session, counter);
         }
         if let Some((item, counter)) = used {
             // An answer that takes the item the client's tooltip shows waits, as the game
             // connection's do (docs/research/client-crashes.md section 8).
             tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
-            let used = shared
-                .store
-                .call_world(move |store, world| world.use_box(store, session, item, counter));
+            let used =
+                host.call_world(move |store, world| world.use_box(store, session, item, counter));
             if let Err(gone) = used.await {
                 debug!(%gone, "the world host is gone; a consumable's use dropped");
             }
         }
         if let Some(mask) = weapon_hidden {
-            self.post_weapon_hidden(shared, session, mask);
+            self.post_weapon_hidden(shared, host, session, mask);
         }
         own
     }
@@ -2279,6 +2277,7 @@ impl Actions {
     pub(super) fn post(
         &mut self,
         shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         relays: Vec<Relay>,
         facing: Option<f32>,
@@ -2290,7 +2289,7 @@ impl Actions {
             self.drop_relay(shared);
             return;
         };
-        let posted = shared.store.post_world(move |_, world| {
+        let posted = host.post_world(move |_, world| {
             let _slot = slot;
             if let Some(yaw) = facing {
                 world.face(session, yaw);
@@ -2307,6 +2306,7 @@ impl Actions {
     pub(super) fn post_strikes(
         &mut self,
         shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         strikes: Vec<Attack>,
     ) {
@@ -2319,7 +2319,7 @@ impl Actions {
             return;
         };
         let yaw = self.yaw;
-        let posted = shared.store.post_world(move |store, world| {
+        let posted = host.post_world(move |store, world| {
             let _slot = slot;
             let now = std::time::Instant::now();
             for key in keys {
@@ -2347,7 +2347,7 @@ impl Actions {
     /// in order ([`super::inbox`]).
     pub(super) fn post_inputs(
         &mut self,
-        shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         inbox: &Inbox,
         inputs: Vec<AbilityInput>,
@@ -2365,7 +2365,7 @@ impl Actions {
             trace!("the world is busy; the inbox waits for the next drain");
             return;
         };
-        let posted = shared.store.post_world(move |store, world| {
+        let posted = host.post_world(move |store, world| {
             let _slot = slot;
             world.drain_inbox(store, session);
         });
@@ -2376,12 +2376,18 @@ impl Actions {
 
     /// Tells the world host the hide mask of `session`'s player's weapon slot
     /// ([`super::host::WorldHost::hide_weapon`]), under the same bound as the relays.
-    pub(super) fn post_weapon_hidden(&mut self, shared: &Shared, session: SessionId, mask: i64) {
+    pub(super) fn post_weapon_hidden(
+        &mut self,
+        shared: &Shared,
+        host: &WorldHandle,
+        session: SessionId,
+        mask: i64,
+    ) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
             self.drop_relay(shared);
             return;
         };
-        let posted = shared.store.post_world(move |_, world| {
+        let posted = host.post_world(move |_, world| {
             let _slot = slot;
             world.hide_weapon(session, mask);
         });
@@ -2397,6 +2403,7 @@ impl Actions {
     pub(super) fn post_interactive(
         &mut self,
         shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         (subject, counter): (i64, i64),
     ) {
@@ -2404,7 +2411,7 @@ impl Actions {
             self.drop_relay(shared);
             return;
         };
-        let posted = shared.store.post_world(move |store, world| {
+        let posted = host.post_world(move |store, world| {
             let _slot = slot;
             world.world_interaction(store, session, subject, counter);
         });
@@ -2415,12 +2422,18 @@ impl Actions {
 
     /// Hands the end of a key's use to the world host ([`super::host::WorldHost::end_key`]), under
     /// the same bound as the relays.
-    pub(super) fn post_key_end(&mut self, shared: &Shared, session: SessionId, counter: i64) {
+    pub(super) fn post_key_end(
+        &mut self,
+        shared: &Shared,
+        host: &WorldHandle,
+        session: SessionId,
+        counter: i64,
+    ) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
             self.drop_relay(shared);
             return;
         };
-        let posted = shared.store.post_world(move |store, world| {
+        let posted = host.post_world(move |store, world| {
             let _slot = slot;
             world.end_key(store, session, counter);
         });
@@ -2429,12 +2442,12 @@ impl Actions {
         }
     }
 
-    pub(super) fn post_respawn(&mut self, shared: &Shared, session: SessionId) {
+    pub(super) fn post_respawn(&mut self, shared: &Shared, host: &WorldHandle, session: SessionId) {
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
             self.drop_relay(shared);
             return;
         };
-        let posted = shared.store.post_world(move |_, world| {
+        let posted = host.post_world(move |_, world| {
             let _slot = slot;
             world.respawn(session);
         });
@@ -2448,6 +2461,7 @@ impl Actions {
     pub(super) fn post_builds(
         &mut self,
         shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         builds: Vec<BuildRequest>,
     ) {
@@ -2458,7 +2472,7 @@ impl Actions {
             self.drop_relay(shared);
             return;
         };
-        let posted = shared.store.post_world(move |store, world| {
+        let posted = host.post_world(move |store, world| {
             let _slot = slot;
             let now = std::time::Instant::now();
             for request in builds {
@@ -2476,7 +2490,7 @@ impl Actions {
     /// missing.
     pub(super) fn post_column_request(
         &mut self,
-        shared: &Shared,
+        host: &WorldHandle,
         session: SessionId,
         origin: [i32; 2],
     ) {
@@ -2484,7 +2498,7 @@ impl Actions {
             trace!("the world is busy; column request dropped");
             return;
         };
-        let posted = shared.store.post_world(move |_, world| {
+        let posted = host.post_world(move |_, world| {
             let _slot = slot;
             world.column_requested(session, origin);
         });

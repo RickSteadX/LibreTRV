@@ -43,7 +43,7 @@
 
 use std::fmt;
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior};
@@ -260,6 +260,15 @@ impl Store {
         Ok(Self { conn, options })
     }
 
+    /// The database file, `None` for an in-memory database: another [`Store::open`] of it is a
+    /// second connection to the same data (WAL lets them read while one writes).
+    pub fn path(&self) -> Option<PathBuf> {
+        self.conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }
+
     /// Schema version of the open database (`PRAGMA user_version`).
     pub fn schema_version(&self) -> Result<u32> {
         migrate::current_version(&self.conn)
@@ -392,6 +401,9 @@ mod tests {
         assert_eq!(pragma("synchronous"), "1", "NORMAL");
         assert_eq!(pragma("foreign_keys"), "1");
         assert_eq!(pragma("busy_timeout"), "5000");
+        let path = store.path().unwrap();
+        assert!(path.ends_with("troved.db"));
+        assert_eq!(Store::open_in_memory().unwrap().path(), None);
     }
 
     #[test]

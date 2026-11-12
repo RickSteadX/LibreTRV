@@ -45,7 +45,7 @@ use super::host::OutboxReader;
 use super::{Instance, log_end};
 use crate::protocol::{self, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MapDataLifetime};
 use crate::server::Shared;
-use crate::store_actor::{StoreGone, StoreHandle};
+use crate::store_actor::{StoreGone, WorldHandle};
 use crate::type_name;
 
 /// How long the map-data connection waits for the world host to make the entry's map data
@@ -115,7 +115,7 @@ pub(super) async fn serve(
     // (module docs).
     if instance.columns {
         let made = entry_map_data(
-            &shared.store,
+            &instance.host,
             instance.world.id,
             EntityId(grant.entity),
             map_data,
@@ -235,7 +235,7 @@ async fn cancelled(token: Option<&CancellationToken>) {
 /// player was sent with the switch as for any entry. `None` when the world host is gone (troved is
 /// stopping).
 async fn entry_map_data(
-    store: &StoreHandle,
+    store: &WorldHandle,
     world: WorldId,
     entity: EntityId,
     messages: Vec<RawMessage>,
@@ -356,10 +356,11 @@ mod tests {
             crate::store_actor::StoreActor::spawn(trove_store::Store::open_in_memory().unwrap())
                 .unwrap();
         let store = actor.handle();
+        let world_host = crate::store_actor::WorldHandle::from(store.clone());
         let (world, entity) = (WorldId(1), EntityId(7));
         // Without a world host (troved stopping) the connection closes.
         let gone = entry_map_data(
-            &store,
+            &world_host,
             world,
             entity,
             Vec::new(),
@@ -378,7 +379,7 @@ mod tests {
         let captured = vec![protocol::post_login_ack_ack()];
         let started = Instant::now();
         let sent = entry_map_data(
-            &store,
+            &world_host,
             world,
             entity,
             Vec::new(),

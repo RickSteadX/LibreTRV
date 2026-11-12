@@ -1,5 +1,5 @@
-//! `server.metrics` end to end (benchmark steps BM1 and BM2): the store thread counts a client's
-//! movement ticks with their waits and its thinks with their lateness, labels each job by the
+//! `server.metrics` end to end (benchmark steps BM1 and BM2): the hub's world thread counts a
+//! client's movement ticks with their waits and its thinks with their lateness, labels each job by the
 //! function it was written in, and reading its numbers queues no job, while `world.list` queues
 //! one a call; each world counts what its players were sent and holds in their outboxes. Every
 //! value is made up.
@@ -8,7 +8,7 @@ mod support;
 
 use std::time::Duration;
 
-use trove_admin::results::{Metrics, WorldAssignment, WorldMetrics, WorldSummary};
+use trove_admin::results::{Metrics, StoreMetrics, WorldAssignment, WorldMetrics, WorldSummary};
 use trove_admin::{
     AccountRef, AdminClient, Request, WorldAssignParams, WorldCreateParams, WorldKind, WorldRef,
 };
@@ -50,6 +50,21 @@ fn jobs_since(later: &Metrics, earlier: &Metrics) -> u64 {
     later.store.job.since(&earlier.store.job).count
 }
 
+/// The hub's thread in `metrics`: troved runs each world on a thread of its own, its store being
+/// a file.
+fn hub_thread(metrics: &Metrics) -> &StoreMetrics {
+    let hub = metrics
+        .worlds
+        .iter()
+        .find(|world| world.kind == WorldKind::Hub);
+    let name = &hub.expect("the hub's row").name;
+    let thread = metrics
+        .threads
+        .iter()
+        .find(|thread| thread.worlds.contains(name));
+    &thread.expect("the hub's thread").thread
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_store_thread_times_its_work_and_reading_it_queues_nothing() {
     let harness = Harness::start().await;
@@ -66,22 +81,23 @@ async fn the_store_thread_times_its_work_and_reading_it_queues_nothing() {
             .unwrap();
     }
 
-    // The 20 updates are 20 ticks, each with its wait; the thinks went on, each with its
-    // lateness.
+    // The 20 updates are 20 ticks of the hub's thread, each with its wait; the thinks went on,
+    // each with its lateness.
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     let moved = loop {
         let read = metrics(&mut admin).await;
-        if read.store.tick.count >= 20 {
+        if hub_thread(&read).tick.count >= 20 {
             break read;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
             "{} ticks",
-            read.store.tick.count
+            hub_thread(&read).tick.count
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    let store = &moved.store;
+    assert_eq!(moved.store.tick.count, 0, "none on the store thread");
+    let store = hub_thread(&moved);
     assert_eq!(store.tick_wait.count, store.tick.count);
     assert!(store.tick_wait.percentile(99.0).unwrap() <= store.tick_wait.max);
     assert!(store.think.count >= 1 && store.think_late.count == store.think.count);
@@ -122,7 +138,7 @@ async fn the_store_thread_times_its_work_and_reading_it_queues_nothing() {
         list_label.contains("admin::Backend::handle_request"),
         "{list_label}"
     );
-    let labels: Vec<_> = listed.store.jobs.keys().collect();
+    let labels: Vec<_> = hub_thread(&listed).jobs.keys().collect();
     let entered = labels
         .iter()
         .any(|label| label.contains("world::game::enter"));

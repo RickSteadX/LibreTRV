@@ -57,6 +57,7 @@ fn metrics(at: u64, busy: u64, frames: u64) -> Metrics {
         columns_kept: 0,
         columns_made: 0,
         made_ns: 0,
+        columns_warmed: 0,
         traffic: WorldTraffic {
             world,
             ..WorldTraffic::default()

@@ -723,6 +723,68 @@ impl WorldHost {
         Ok(HostedWorld { level, ..hosted })
     }
 
+    /// The store's world `id`, loaded with its entry's columns encoded, as a world thread serves
+    /// it (`crate::store_actor`): with `hub`, the hub logins go to.
+    pub(crate) fn serve_world(
+        &mut self,
+        store: &mut Store,
+        id: WorldId,
+        hub: bool,
+    ) -> Result<HostedWorld, WorldError> {
+        self.registry.load(store, id)?;
+        if hub {
+            self.registry.set_hub(Some(id));
+        }
+        let hosted = self.hosted(store, id)?;
+        Ok(HostedWorld {
+            dungeon_map: self.entry_dungeon_map(id),
+            ..hosted
+        })
+    }
+
+    /// [`WorldHost::serve_new_hub`] on a world thread's host, the hub that has expired being
+    /// `previous`, served on another thread.
+    pub(crate) fn serve_hub_after(
+        &mut self,
+        store: &mut Store,
+        previous: WorldId,
+        now: i64,
+    ) -> Result<Option<HostedWorld>, WorldError> {
+        self.registry.set_hub(Some(previous));
+        let made = self.serve_new_hub(store, now);
+        if !matches!(made, Ok(Some(_))) {
+            self.registry.set_hub(None);
+        }
+        made
+    }
+
+    /// The hub here is no longer the one logins go to: a fresh hub took over on another thread,
+    /// and this one ends once its last player left ([`WorldHost::end_expired_worlds`]).
+    pub(crate) fn retire_hub(&mut self, fresh: WorldId) {
+        if self.registry.hub().is_some_and(|hub| hub != fresh) {
+            self.registry.set_hub(None);
+        }
+    }
+
+    /// Writes and unloads every loaded world: the store thread's host, once each world runs on a
+    /// thread of its own. Returns those that would not unload.
+    pub(crate) fn unload_all(&mut self, store: &mut Store) -> Vec<WorldId> {
+        let loaded: Vec<WorldId> = self
+            .registry
+            .instances()
+            .map(|instance| instance.world().id)
+            .collect();
+        let mut kept = Vec::new();
+        for world in loaded {
+            if let Err(error) = self.registry.unload(store, world) {
+                warn!(world = %world, %error, "a world stays loaded on the store thread");
+                kept.push(world);
+            }
+            self.clocks.remove(&world);
+        }
+        kept
+    }
+
     /// The Shadow Tower's lobby ([`trove_world::Registry::lobby_world`]), loaded with its entry's
     /// columns encoded.
     pub(crate) fn serve_lobby(&mut self, store: &mut Store) -> Result<HostedWorld, WorldError> {
@@ -882,6 +944,12 @@ impl WorldHost {
     ) -> Option<(WorldId, bool)> {
         let session = self.session_of_account(account)?;
         self.registry.join_portal(session, cell, account, party)
+    }
+
+    /// A player goes into the run's world `run`, served here, through a portal of the lobby's
+    /// host ([`trove_world::Registry::keep_run`]).
+    pub(crate) fn keep_run(&mut self, run: WorldId) {
+        self.registry.keep_run(run);
     }
 
     /// The closed station of `tower` nearest `account`'s player in the lobby within the dungeons'

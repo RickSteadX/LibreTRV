@@ -326,11 +326,21 @@ pub fn markdown(run: &Run) -> String {
     }
     out.push(format!(
         "\nYour troved has a tokio worker for each CPU thread of its machine, where the bench \
-         gave its troved {workers}. The one world thread is the same everywhere, so limits \
-         the world thread set carry over, and those of troved's connection threads are lower \
-         bounds."
+         gave its troved {workers}. A world's thread is the same everywhere (one a world when \
+         the store is a file), so limits a world thread set carry over, and those of troved's \
+         connection threads are lower bounds."
     ));
     out.join("\n") + "\n"
+}
+
+/// The thread a step's busy share is of: the world thread, or the busiest of troved's world
+/// threads, one a world.
+fn thread_of(s: &Summary) -> &'static str {
+    if s.world_cpu > 0.0 {
+        "the busiest world thread"
+    } else {
+        "the world thread"
+    }
 }
 
 /// A column's limit and, at its first failing step, which check failed and what ran out first
@@ -372,20 +382,23 @@ fn sentence(column: &str, phases: &[&Phase], workers: usize, limits: &Limits) ->
             "troved's memory was near its cap, at {} MiB",
             number(mib(s.memory_max))
         )
-    } else if busy >= 0.5 && making >= busy / 2.0 {
+    } else if s.ground_cpu == 0.0 && busy >= 0.5 && making >= busy / 2.0 {
         format!(
             "the world thread spent {:.0} % of its time making ground",
             100.0 * making
         )
     } else if world_thread {
-        let share = 100.0 * most as f64 / s.store_busy_ns.max(1) as f64;
+        let busy_ns = s.threads_busy_ns.max(s.store_busy_ns);
+        let share = 100.0 * most as f64 / busy_ns.max(1) as f64;
         let busy = 100.0 * busy;
-        format!("the world thread was busy {busy:.0} % of the time, {share:.0} % of it on {top}")
+        let thread = thread_of(s);
+        format!("{thread} was busy {busy:.0} % of the time, {share:.0} % of it on {top}")
     } else if s.tokio_cpu >= 0.9 * workers as f64 {
         let cores = number(s.tokio_cpu);
+        let thread = thread_of(s);
         format!(
-            "troved's connection threads used {cores} of their {workers} cores while the world \
-             thread had room"
+            "troved's connection threads used {cores} of their {workers} cores while {thread} \
+             had room"
         )
     } else if s.dropped + s.replaced > 0 {
         "outboxes filled while troved's CPUs had room, which is UNKNOWN on loopback".to_owned()
@@ -427,10 +440,15 @@ fn costs(column: &str, phases: &[&Phase]) -> Vec<String> {
         let each = |w: &WorldRow| ratio(w.made_ns, w.columns_made).map(|ns| ns / 1e6);
         let tiers = by_tier(s, |w| or_dash(each(w), " ms"));
         lines.push(format!(
-            "- {column} ground: {made} columns made in {} s, {} ms each on the world thread{tiers}, \
-             {} a second an explorer.",
+            "- {column} ground: {made} columns made in {} s, {} ms each on {}{tiers}, {} a second \
+             an explorer.",
             number(secs),
             per(s.made_ns as f64 / 1e6, made),
+            if s.ground_cpu > 0.0 {
+                "the ground threads"
+            } else {
+                "the world thread"
+            },
             per(made, secs * explorers as f64),
         ));
     }

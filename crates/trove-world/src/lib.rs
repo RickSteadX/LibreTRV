@@ -245,6 +245,7 @@ pub mod gear;
 pub mod gems;
 mod geom;
 mod grants;
+pub mod ground_pool;
 mod guard;
 mod instance;
 pub mod inventory;
@@ -326,8 +327,8 @@ pub use registry::{
     BlocksBroken, CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds,
     FlushReport, MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement, ObjectRemoval,
     ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry, RegistryOptions,
-    ResetOutcome, SaveSummary, StampOutcome, ToolHits, TransferDecision, TransferOutcome,
-    UnstampOutcome, WorldFactory, WorldSpec, WorldTarget, world_expired,
+    ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits, TransferDecision,
+    TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget, world_expired,
 };
 pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};

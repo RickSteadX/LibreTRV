@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use std::time::Duration;
+use trove_world::AdventureGround;
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -90,6 +92,9 @@ pub struct Plan {
     pub walk: Walk,
     /// The run's seed, which each player's walk and the sampled pairs follow.
     pub seed: u64,
+    /// The ground of each world by the run's world index, whose edge the rays stop at
+    /// ([`Walk::rays`], [`crate::walker::edge_of`]); none for a flat world or without rays.
+    pub grounds: Vec<Option<Arc<AdventureGround>>>,
 }
 
 /// Where a player is.
@@ -199,6 +204,9 @@ struct Board {
     /// Holds the explorers at their hops.
     paused: AtomicBool,
     ticker: Mutex<Histogram>,
+    /// How many times every player started its ray again from the spawn
+    /// ([`Swarm::restart_rays`]).
+    rays: AtomicU64,
 }
 
 impl Board {
@@ -247,6 +255,7 @@ impl Swarm {
             running: AtomicBool::new(true),
             paused: AtomicBool::new(false),
             ticker: Mutex::default(),
+            rays: AtomicU64::new(0),
         });
         let sampled = Arc::clone(&board);
         let seed = plan.seed;
@@ -278,6 +287,12 @@ impl Swarm {
         let (logins, (stop, stopped)) = (Arc::clone(&self.logins), watch::channel(false));
         let task = tokio::spawn(play(plan, board, index, logins, stopped, hops.into()));
         self.players.insert(index, (stop, task));
+    }
+
+    /// Has every player in game start its ray again from its world's spawn at once
+    /// ([`crate::walker::Walk::rays`]): a step's players all move together.
+    pub fn restart_rays(&self) {
+        self.board.rays.fetch_add(1, Relaxed);
     }
 
     /// Holds the explorers at their hops while `paused`: the store thread is busy.
@@ -452,6 +467,8 @@ struct Player<'a> {
     /// The pre-explore hops left after the one it stands at, and when it got there.
     hops: VecDeque<[f32; 2]>,
     hopped: Instant,
+    /// The ray restarts it followed ([`Swarm::restart_rays`]).
+    rays: u64,
 }
 
 impl<'a> Player<'a> {
@@ -469,6 +486,18 @@ impl<'a> Player<'a> {
         seat.entity.store(own, Relaxed);
         seat.playing.store(true, Relaxed);
         let mut walker = Walker::new(plan.walk, plan.seed, index, spawn);
+        if plan.walk.rays {
+            // The world's players are dealt round the worlds: this one is its world's `nth`.
+            let world = plan.worlds[index];
+            let nth = index / plan.grounds.len().max(1);
+            let bearing = crate::walker::ray_bearing(nth);
+            let ground = plan.grounds.get(world).and_then(Option::as_ref);
+            let from = [spawn.x, spawn.z];
+            let stop = ground.map_or(plan.walk.radius, |ground| {
+                crate::walker::edge_of(ground, from, bearing)
+            });
+            walker.ray_out(bearing, stop);
+        }
         let state = match hops.pop_front() {
             Some(first) => {
                 walker.hop(first);
@@ -501,6 +530,7 @@ impl<'a> Player<'a> {
             in_reach: stream_offsets(STREAM_RADIUS).len() as u64,
             hops,
             hopped: Instant::now(),
+            rays: board.rays.load(Relaxed),
         })
     }
 
@@ -530,6 +560,11 @@ impl<'a> Player<'a> {
                 self.on_event(event).await?;
             }
             let now = Instant::now();
+            let rays = self.board.rays.load(Relaxed);
+            if rays != self.rays {
+                self.rays = rays;
+                self.walker.restart_ray();
+            }
             if now >= step {
                 let began = self.walker.advance(now - walked);
                 self.step(now - step).await?;

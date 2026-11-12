@@ -1301,6 +1301,21 @@ impl Instance {
         Some((player, events))
     }
 
+    /// The facing of `session`'s player, nothing else ([`crate::Registry::set_facing`]).
+    pub(crate) fn set_facing(
+        &mut self,
+        session: SessionId,
+        rotation: Rotation,
+    ) -> Result<(), WorldError> {
+        if !rotation.is_finite() {
+            return Err(WorldError::InvalidPosition(self.world.id));
+        }
+        let player =
+            (self.sim.players.get_mut(&session)).ok_or(WorldError::UnknownSession(session))?;
+        player.rotation = rotation;
+        Ok(())
+    }
+
     pub(crate) fn move_player(
         &mut self,
         session: SessionId,
@@ -2145,9 +2160,20 @@ impl Instance {
             return Vec::new();
         };
         let here = column_origin(block.x, block.z);
-        let due = self
-            .views
-            .columns_due(session, here, &self.config.bounds, budget);
+        // With a ground pool, only the columns made already go; the pool makes the others.
+        let terrain = self.generator.columns();
+        let mut missing = Vec::new();
+        let due = self.views.columns_due_ready(
+            session,
+            here,
+            &self.config.bounds,
+            budget,
+            &mut |origin| terrain.is_none_or(|terrain| terrain.is_ready(origin)),
+            &mut missing,
+        );
+        if let Some(terrain) = terrain {
+            terrain.warm(&missing);
+        }
         self.columns_shown(session, due)
     }
 
