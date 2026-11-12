@@ -14,15 +14,17 @@
 # --troved is bench.sh's own.
 set -euo pipefail
 cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.."
-renice --priority 19 -p $$ >/dev/null
+# Each command takes nice 19 for itself: a priority daemon (CachyOS's ananicy-cpp) sets any bash back
+# to its own value (-4) within seconds, so a renice of this shell does not hold. nice adds 39 and stops at 19.
+low=(nice -n 39)
 export CARGO_TARGET_DIR=$PWD/target/agents/bench
 
 # A run's report written again, two runs compared, a run's units stopped by the names its run.json
 # records, or the check: only trove-bench is built, and nothing starts.
 case ${1-} in
 report | compare | stop | check)
-	cargo build --quiet --release -j 6 -p trove-bench
-	exec "$CARGO_TARGET_DIR/release/trove-bench" "$@"
+	"${low[@]}" cargo build --quiet --release -j 6 -p trove-bench
+	exec "${low[@]}" "$CARGO_TARGET_DIR/release/trove-bench" "$@"
 	;;
 esac
 
@@ -65,10 +67,10 @@ if ! ulimit -Sn 65536; then
 	echo "bench.sh: the open-file limit cannot be raised to 65536" >&2
 	exit 1
 fi
-cargo build --quiet --release -j 6 -p troved -p trove-bench
+"${low[@]}" cargo build --quiet --release -j 6 -p troved -p trove-bench
 bench=$CARGO_TARGET_DIR/release/trove-bench
 
-if ! words=$("$bench" check --print-split "${split[@]}" "${check[@]}"); then
+if ! words=$("${low[@]}" "$bench" check --print-split "${split[@]}" "${check[@]}"); then
 	printf '%s\n' "$words"
 	exit 1
 fi
@@ -81,4 +83,4 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 exec systemd-run --user --scope --quiet --slice troveps_bench.slice \
 	--unit "troveps-bench-$stamp-driver" -p "AllowedCPUs=$cpus" -p "CPUQuota=$((100 * workers))%" \
 	-p CPUWeight=idle -p MemoryHigh=2G -p MemoryMax=3G -p MemorySwapMax=0 \
-	-- "$bench" run "$profile" "${split[@]}" --troved "$CARGO_TARGET_DIR/release/troved" "${run[@]}"
+	-- "${low[@]}" "$bench" run "$profile" "${split[@]}" --troved "$CARGO_TARGET_DIR/release/troved" "${run[@]}"

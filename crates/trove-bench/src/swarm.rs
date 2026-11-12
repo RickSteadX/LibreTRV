@@ -477,6 +477,14 @@ impl<'a> Player<'a> {
             None => State::InGame,
         };
         lock(&seat.numbers).state = state;
+        // The entry's columns came while the player entered, before the client hands out map
+        // events; troved holds them sent from the join on, so they count as held here too.
+        let held = session
+            .column_manifest()
+            .unwrap_or_default()
+            .iter()
+            .map(|&(x, z)| [x, z])
+            .collect();
         Some(Self {
             plan,
             board,
@@ -489,7 +497,7 @@ impl<'a> Player<'a> {
             confirms: VecDeque::new(),
             pings: VecDeque::new(),
             seats: HashMap::new(),
-            held: HashSet::new(),
+            held,
             in_reach: stream_offsets(STREAM_RADIUS).len() as u64,
             hops,
             hopped: Instant::now(),
