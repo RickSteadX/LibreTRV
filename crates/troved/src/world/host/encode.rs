@@ -39,7 +39,7 @@ use trove_world::{
     WorldContent, WorldEvent,
 };
 
-use super::mapdata::column_message;
+use super::mapdata::{PlantForm, column_message};
 use super::{Delivery, Member, WorldHost};
 
 /// The world service component of the world health bar's list, `worldhealthservice`'s (FACT).
@@ -52,7 +52,8 @@ pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
 use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
-    HUB_TAG, MinionBirth, MobCatalog, OwnIds, PlayerProfile, minion_birth, minion_states_wire,
+    HUB_TAG, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, PlayerProfile, minion_birth,
+    minion_states_wire,
 };
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
@@ -142,6 +143,7 @@ fn mob_hit_frame(
     stopped: Option<[f32; 3]>,
     text: Option<protocol::CombatText>,
     creature: bool,
+    states: u64,
 ) -> Vec<RawMessage> {
     let mut frame = vec![
         protocol::set_health_local(mob, health_after.round() as i64),
@@ -159,12 +161,17 @@ fn mob_hit_frame(
             updates.push(protocol::mob_position(mob, at, [0.0; 3], yaw));
         }
         if creature {
-            updates.push(protocol::mob_state(mob, protocol::MobState::Dead));
+            updates.push(protocol::mob_state_of(
+                mob,
+                states,
+                protocol::MobState::Dead,
+            ));
         }
     } else {
         if provoked {
-            updates.push(protocol::mob_state(
+            updates.push(protocol::mob_state_of(
                 mob,
+                states,
                 protocol::MobState::Chase { target: attacker },
             ));
         }
@@ -357,8 +364,9 @@ impl WorldHost {
     /// | `PlayerMoved` | `WORLD_ENTITY_UPDATE` with the transform component ([`protocol::transform_update`]) of a player another has just come into range of: where it stands and faces. The mover's own update is its tick's (the host's module docs) | world, lossy | OBSERVED |
     /// | `ClassChanged` | nothing here: the host sends a switch's changes itself to the players the event names ([`WorldHost::switch_class`], [`WorldHost::purchase_class`]): a `WORLD_ENTITY_UPDATE` ([`protocol::entity_update`]) of what the switch changed in place ([`HubEntry::changes`]: the bar's delta of the class's items, each new one with a fresh id, every other item kept with its slot and id, the bindings' delta, the animation set, the rig, the head's scale and their view of the class progression), in the order of the official update ([`class_switch_update`], [`CLASS_CHANGE_ORDER`]); never a `SetClass`. The switcher gets [`protocol::class_switch_reply`] and its own update ([`ClassSwitch::own`]) from its connection (`crate::world::game`) | world, reliable | OBSERVED messages, order and which items stay (every switch of the goldens); the rest of the update's content INFERRED |
     /// | `BlocksChanged` | `MAPDATA_BLOCK_CHANGE` per chunk ([`crate::world::build::block_changes`]), the cells as the world shows them ([`WorldHost::cells_at`]) and their planted cells' bodies, then a garden plant's `MAPDATA_PLANT_STAGE` where its state is not 0 and the recipient holds its column ([`WorldHost::cell_changes`]), several in a frame of up to [`crate::world::build::MAP_FRAME_BYTES`] | map data, reliable | OBSERVED message; the lists INFERRED (H-A) |
-    /// | `PlantsChanged` | `MAPDATA_BLOCK_CHANGE` per chunk with the garden plants' bodies alone in list 4, then each one's `MAPDATA_PLANT_STAGE` where its state changed ([`WorldHost::plant_changes`]), framed as `BlocksChanged` | map data, reliable | OBSERVED messages; the body-only update ours (the gardening design's U3) |
-    /// | `PlantsHarvested` | as `PlantsChanged`, each body with its cell, whose data word changed, the stages only to the players that hold the column | map data, reliable | OBSERVED stage; the cell ours (U3) |
+    /// | `PlantsChanged` | `MAPDATA_BLOCK_CHANGE` per chunk with the garden plants' bodies alone in list 4, then each one's `MAPDATA_PLANT_STAGE` where its state changed ([`WorldHost::plant_changes`], [`PlantForm::Bodies`]), framed as `BlocksChanged` | map data, reliable | OBSERVED messages; the body-only update ours (the gardening design's U3) |
+    /// | `PlantsWatered` | per chunk, each one's `MAPDATA_PLANT_STAGE` where its state changed, then one `MAPDATA_BLOCK_CHANGE` with their cells, whose data words changed, and their bodies in list 4 ([`PlantForm::Water`]), framed as `BlocksChanged` | map data, reliable | OBSERVED (the 103-463 water capture, one chunk) |
+    /// | `PlantsHarvested` | as `PlantsChanged`, each body with its cell, whose data word changed, the stages only to the players that hold the column ([`PlantForm::Harvest`]) | map data, reliable | OBSERVED stage; the cell ours (U3) |
     /// | `BlockDamaged` | `MAPDATA_BLOCK_DAMAGE` with the amount, the power of what hit (the block tool's [`crate::world::build::BLOCK_TOOL_POWER`], an attack's, a mount's) and the hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED form (s1-gameplay-messages section 6; mining.md section 1.5) |
     /// | `BlockRegrown` | `MAPDATA_BLOCK_DAMAGE` with the negative damage, without power or hitter ([`protocol::block_damage`]) | map data, lossy | OBSERVED (s1-gameplay-messages section 6.2) |
     /// | `CornerstonePlaced` | to a player who holds the plot's column `PlayClaimEffect` and three `SetLightingEnabled` on the plot ([`protocol::claim_effects`]); to every player the owner's update, its own fields' f0 and f1 and 0x96 f0 with op 3 for the plot a move leaves and op 1 for the plot's `CornerstoneInfo` ([`protocol::owner_update`]); to the holder the plot's 0x92 with the owner and state 2 and its sign ([`protocol::plot_update`]); in one frame | world, reliable | OBSERVED forms, order and receivers (every claim of the goldens) |
@@ -371,32 +379,35 @@ impl WorldHost {
     /// | `ObjectRemoved` | the cell as air, as `BlocksChanged` shows it, where the world holds no block (a station's stays as the client holds it); then `WORLD_ENTITY_POSITION` with the object's cell ([`protocol::object_despawn`]) and the entity id it was shown with, nothing for an object nobody was shown | map data, reliable; then world, reliable | OBSERVED form for mobs; INFERRED for objects (D5) |
     /// | `ColumnsDue` | per column, its `WORLD_MAP_DATA` ([`protocol::encoded_column_with`]) as the world's instance encodes it ([`trove_world::Instance::column`], a lot owned by its plot) in the variant the event names, with the column's block-entity updates, each in a frame of its own; the plots and placed objects in them follow as `PlotShown` and `ObjectPlaced` | map data, reliable | OBSERVED form (s9-map-columns sections 1 and 8) |
     /// | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
-    /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]) | world, reliable | OBSERVED (section 4.1) |
+    /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]; one born fighting's [`MobCatalog::fighting_activation`]) | world, reliable | OBSERVED (section 4.1; the 103-463 capture of 2026-11-14) |
+    /// | `MobAwoke` | `WORLD_ENTITY_UPDATE` of 0x56 f6, f8 and f18, with a target the walking slow and 0x76's attack state ([`protocol::mob_awoke`]) | world, reliable | OBSERVED (the 103-463 capture of 2026-11-14, 8 of 8 Titans) |
     /// | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1); the states FACT and OBSERVED (`mob_locomotion`) |
     /// | `MobPosition` | the transform with position, velocity and facing ([`protocol::mob_position`]) | world, lossy | OBSERVED |
+    /// | `MobPlaced` | the transform with its position alone ([`protocol::transform_update`]) | world, lossy | OBSERVED (the 103-463 capture of 2026-11-14: the Spike Walker's roll, 2 of 2 snapshots); at a drive's end ours |
     /// | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick, at most its speed | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets); ours the cap |
     /// | `MobVelocity` | `SetVelocity` alone ([`protocol::set_velocity`]): each tick of a fall, the landing, a block that stopped an axis | world, reliable: the client carries the mob along its last velocity, so a lost landing would sink it | OBSERVED forms (s8-mob-motion section 7) |
     /// | `MobPushed` | `SetVelocity` alone ([`protocol::set_velocity`]): a crowd's push that changed while the mob moves on | world, lossy: a newer one replaces it while it waits, and the mob's `MobPosition` tells its velocity again within a transform period | the form OBSERVED (as `MobVelocity`); lossy ours (Shadow Titans step PG6) |
     /// | `MobPace` | `WORLD_ENTITY_UPDATE` with the 0x0E walking slow alone, off to run and on, at the shooter's factor or a leashed Titan's 0x56 f12, to walk ([`protocol::mob_pace`]), the map's count the sheet's size the event carries | world, reliable: the client moves the mob at the pace it gives | the delta and the firefly's ×0.4 OBSERVED; its use between a shooter's tactics and at a Titan's leash INFERRED |
     /// | `MobCast` | `WORLD_ENTITY_UPDATE` with the 0x0E slow of a shot, from the mob's ability, added at the shot or removed when it ends ([`protocol::mob_cast`]), the count the event's; a walker's use's too | world, reliable | OBSERVED (each of the firefly's shots in S1; 69 chickens' uses, the new capture) |
     /// | `MobTurned` | `SetRotationLocal` ([`protocol::rotation_local`]) | world, lossy | OBSERVED |
-    /// | `MobState` | the AI state's update ([`protocol::mob_state`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
-    /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a minion's without the 0x16 first-use touch, as a mob's | world, reliable | OBSERVED (s8-mob-attacks section 2.1; the chloromancer golden of 2026-10-31, 6 of 6 plants that fired) |
-    /// | `MobLeapAim`, `MobLeapt` | `ReceiveItemRPC` of the leap's item, `SetPositionTarget (target, start)` or `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::leap_aim`], [`protocol::leap_velocity`]) | world, reliable: a client's copy jumps at what it was last told | FACT the RPCs (exe 103-457); the form ours, a launcher's on the mob's slots (Shadow Titans step DN5) |
-    /// | `MinionCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes) |
+    /// | `MobState` | the AI state's update, its map's count the mob's ([`protocol::mob_state_of`], [`MobCatalog::state_count`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
+    /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a mob's first use of a slot with the 0x16 touch of its item after it, in one frame ([`protocol::slot_touch`]), a minion's without | world, reliable | OBSERVED (s8-mob-attacks sections 2.1 and 2.2; the chloromancer golden of 2026-10-31, 6 of 6 plants that fired; the 103-463 capture of 2026-11-14, 93 of 93 first uses) |
+    /// | `MobLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::leap_velocity`]) | world, reliable: a client's copy jumps at what it was last told | FACT the RPC (exe 103-457); OBSERVED 103-463 capture 2026-11-14, 4 of 4 jumps, and no `SetPositionTarget` at the begin (Shadow Titans steps DN5 and T5) |
+    /// | `MinionCooled`, `MobCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]), an effect's apply cooldown on a mob with `$SFX_COOLDOWN` as its sound | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes; a Titan's, the 103-463 capture of 2026-11-14, and its shields' spawn's, 9 of 9) |
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
     /// | `MobPartsLost` | per part `DetachPart` as it comes off, then the update of its 0x1B2 f1s and 0x50 pieces, in one frame ([`protocol::parts_lost`]) | world, reliable | FACT the content; OBSERVED the form (the shadow knight, 75 of 75); a later player's update alone ours |
     /// | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
     /// | `WorldHealthMobs` | `WORLD_ENTITY_UPDATE` of the service entity that holds 0x2CE with its whole body, f0 the ids ([`WorldHost::world_health`]); nothing without it | world, reliable | FACT the list (`FUN_1407c99a0`); INFERRED the form, `dungeon_marks`' |
-    /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone), `CancelFishing` and a push's `AddExternalVelocityLocal` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours; the push's velocity a player at rest's (Shadow Titans step K; ours: troved keeps no player velocity) |
+    /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone), `CancelFishing` and a push's `AddExternalVelocityLocal` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours; the push's velocity the formula's plus the player's last reported one (Shadow Titans steps K and B4, OBSERVED 103-463 capture 2026-11-14) |
     /// | `PlayerHurt` that kills | the same, its `SetHealthLocal` 0 | world, reliable | OBSERVED: a real death in c1, a seen player's in the Boomeranger capture, neither with `OnDeathSave` |
     /// | `PlayerHurt` that a death save ends | the same led by `SetHealthLocal (0)`, its `SetHealthLocal` 1, and for the victim's own client `OnDeathSave` after `CancelFishing` and `<0x02 {11: the world clock}>` last, the whole blow as the amount, in one frame | world, reliable | OBSERVED: own 7 of 7, hub-world; a seen player's 3 of 3, without the two |
-    /// | `PlayerDied` | `PlayDyingEffects` and `OnPlayerDeath` on the player, then the death update ([`protocol::death_update`]); the victim's own client also gets `ShowDeathUI (true)` before `OnPlayerDeath`, which shows its death screen, in one frame | world, reliable | the stub's order and forms, INFERRED for PC; `ShowDeathUI` and what the death events do FACT (ps4-stub.md section 4) |
+    /// | `PlayerDied` | `PlayDyingEffects` and `OnPlayerDeath` on the player, then the death update ([`protocol::death_update`]); the victim's own client also gets `ShowDeathUI (true)` before `OnPlayerDeath`, which shows its death screen, in one frame; one the server raises, a Pinnacle's, the dying effects' 4.0 and no `ShowDeathUI` | world, reliable | the stub's order and forms, INFERRED for PC; `ShowDeathUI` and what the death events do FACT (ps4-stub.md section 4); a Pinnacle's OBSERVED (103-463 capture 2026-11-14, 2 of 2) |
     /// | `Knockout` (`world.player_death: off`) | the health bar full, and for the victim's own client `SetHealthLocal` and `TeleportTo` the spawn, in one frame after its `PlayerHurt` | world, reliable | ours (docs/showcase.md, D11) |
     /// | `ExperienceGained` | to the others, after a level up: `ApplyLevelUpEffects (level, 0)` ([`protocol::apply_level_up_effects`]) and, when the level changes their view, an update of what it changes in place (`WorldHost::level_up_seen`, `HubEntry::changes`: the abilities it unlocks as new items under fresh ids, every other item kept with its id, the skin of the level); the own client's frames come from the host after the kill (`WorldHost::progress_made`): `GrantExperience (amount)`, then the class progression, or after a level up `ApplyLevelUpEffects` and the same changes with the class progression | world, reliable | the forms OBSERVED (S1's kill frames, s8-combat section 4; level ups on other players); the in-place update ours, after the official answer to `Equip`: a rebuild under fresh ids crashed the real client while an ability ran (FACT, docs/research/client-crashes.md) |
     /// | `RespawnAllowed` | the respawn gate open ([`protocol::respawn_gate_open`]), to the dead player's own client, whose death screen's key then asks to respawn | world, reliable | FACT, the client's gate; when, ours |
-    /// | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours |
+    /// | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); one the server raised, `OnPlayerResurrect`, `SetHealthLocal` and the put-back alone; to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours; a raise's OBSERVED (103-463 capture 2026-11-14, 2 of 2) |
+    /// | `PlayerTaken` | `TeleportTo` the spawn, to the player's own client | world, reliable | OBSERVED (103-463 capture 2026-11-14, 2 of 2 wipes) |
     /// | `LiquidChanged` | `WORLD_ENTITY_UPDATE` of the player's 0x26 with the fields that changed: f0 the environment effect's id or 0, f1 the liquid's kind or 0, f2 its data ([`protocol::liquid_update`]); the effect's `EffectRemoved` and `EffectAdded` come after it | world, reliable | OBSERVED forms (the ship capture of 2026-11-01); the official server put the 0x26 and the 0x102 in one update |
     /// | `HealthRegenerated` | the health bar's update | world, lossy; reliable for the step to full health, which ends the updates | OBSERVED cadence (s8-mob-attacks section 5) |
     /// | `EquipmentChanged` | `WORLD_ENTITY_UPDATE` of the player with the changed containers' slots, the quick slots that followed, 0x84 field 0's elements of the slot types bound anew and the stats' delta ([`protocol::equipment_change`]): to the owner every changed slot, to the others the slots of the containers they are shown, as trove-world addressed them | world, reliable | OBSERVED order of the others' equips (docs/research/gear-items.md section 3.4); the own form INFERRED the same until capture shot 1 |
@@ -415,7 +426,7 @@ impl WorldHost {
     /// | `Crafted` | `WORLD_ENTITY_UPDATE` of the player with a delta of each container its items changed, then 0x7A's {f7 the items left, f8 those made, f13 the skills after a profession recipe's, f18 a limited recipe's history whole}, at its end f6 false and f7 −1, a completed craft's led by `WORLD_LOC_NOTIFICATION` `$Crafting_Complete` ([`protocol::crafting_complete`]), in one frame; to the owner | world, reliable | OBSERVED forms and order (8 of 8); a stopped craft's end INFERRED (U1) |
     /// | `CraftingReset` | `WORLD_ENTITY_UPDATE` of the player with 0x7A's {18: each history reset, whole, at entry k − 1 of its kind k}, to the owner | world, reliable | FACT fields (`FUN_140758d60`: the authority resets them); a renewed entry's timepoint OBSERVED (s1, 16:00 UTC); the whole entry INFERRED (U17) |
     /// | `PowerRankChanged` | nothing: the client computes the power rank from the stats (0x0E) the change that raised it sends | | FACT (docs/research/gear-items.md section 8.1) |
-    /// | `FloorCleared` | the host keeps the clear and its time, and sends the player's own 0x272 whole again ([`WorldHost::keep_clears`]) | world, reliable | ours (Shadow Tower steps T9, T12A1 and T12A3) |
+    /// | `FloorCleared` | the host keeps the clear and its time, and sends the player's own client `OnFloorSetCompleted` ([`protocol::floor_set_completed`]) with its own 0x272 whole again after it, in one frame ([`WorldHost::keep_clears`]) | world, reliable | the event OBSERVED (103-463 capture 2026-11-14, 6 of 6); the 0x272 ours (Shadow Tower steps T9, T12A1 and T12A3) |
     /// | `VaultOpened` | nothing: the host gives the week's souls ([`WorldHost::give_souls`]) | | ours (Shadow Tower step T8b) |
     /// | `PropSpawned` of a vault, `LockChanged` | the vault's form-A spawn with its health 1, its sign and its lock whole ([`protocol::vault_spawn`]); the lock's f4, f10 and f11 ([`protocol::lock_update`]), the openings' begins in the recipient's world clock | world, reliable | OBSERVED (boom's Everdark vault, 1 of 1); FACT the fields (exe reads 8 and 9) |
     /// | `LootItemSpawned` | its form-A spawn with its transform and its owner in 0x0C f0 and f1 ([`protocol::loot_item_spawn`]) | world, reliable | OBSERVED (boom, 1 of 1) |
@@ -440,10 +451,10 @@ impl WorldHost {
     /// | `CooldownStarted`, `CooldownCompleted` | 0x112 op 1 with the whole entry ([`protocol::cooldowns_update`]); `CooldownComplete (path, vfx, sound)` then op 3, in one frame; to the owner, the count what its client was told ([`Told`]) | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.5); op 3 with the completion, ours |
     /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told, a slot swap's s1.f10 the pick before it (neon ninja step NN4); a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client, and a damage over time's grown s1 hits (Shadow Titans LU3) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
     /// | `EffectStatsChanged`, `MobSheetChanged` | `WORLD_ENTITY_UPDATE` with the 0x0E delta: a player's with the effect's entries in the effect form, its source in f4 ([`protocol::stats_update_sourced`]); a mob's sheet's ([`protocol::modifiers_update`]), the event's count | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6) |
-    /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), in an update of its own, where the official server put it in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1); its own update ours |
+    /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), the word whole, in an update of its own, where the official server put a stun's in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1; a key's `rotate_off`, the 103-463 capture of 2026-11-14); its own update ours |
     /// | `Healed` | `SetHealthLocal` on the target; for the healer's own client `QueueCombatText` of kind 5 after it, in one frame | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 72 of 72 heals of plants; S1's heals of players) |
     /// | `NothingDealt` | `OnDamageDealt (target, 0)` alone ([`protocol::nothing_dealt`]), to the attacker's own client | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.8) |
-    /// | `DamageModified` | `OnDamageModified ()` on the modifier ([`protocol::on_damage_modified`]) | world, reliable | FACT mode 3 (Shadow Titans step DN1); its actor INFERRED |
+    /// | `DamageModified` | `ReceiveEffectRPC (modifier, "OnDamageModified", 261, "\0")` on its holder ([`protocol::on_damage_modified`]) | world, reliable | FACT mode 3 (Shadow Titans step DN1); OBSERVED 103-463 capture 2026-11-14, 252 of 252 cut hits on the Dreadnought, the name INFERRED by its length and index (step T5) |
     /// | `BulletFired` | the form-A spawn with the owner in field 6 and the draw in field 7 ([`protocol::bullet_spawn_of`]), its start in the world clock's seconds, a throw's or a launcher's gravity in 0x2E f3; a returner's 0x22A in 0xAE's place with its f7, f11 and s1.f2; a mob's with team 2 and a number of its own; for the others a launcher's led by its `SetAimDirection` ([`protocol::aim_direction`]) in one frame; one that does not fly, a blast leap's explosion, with 0x2E f0, 0x0C and 0x28 alone ([`protocol::predicted_spawn_of`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 4.1; a mob's, every one of S1, s8-mob-attacks section 8.2; a throw's and a launcher's, docs/research/strikes.md sections 6 and 7; a blast leap's, 1, the gunslinger design's section 3.4) |
     /// | `BulletTurned` | one update of its 0x22A: f3 with what its hit changes, f4 empty, f7 ([`protocol::bullet_turned`]) | world, reliable | OBSERVED 75 of 75, the new capture N |
     /// | `AbilityEntitySpawned` | its form-A spawn, a thrown one's velocity in 0x2E f1, its team in 0x0C f1 where its prefab holds another, a fuse's health in 0x02 f22, a capped prefab's birth in 0x162 f5, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; the team, S1's Mini Bloom seed) |
@@ -521,12 +532,18 @@ impl WorldHost {
                     changes.iter().map(|change| change.pos.to_array()).collect();
                 cells(&positions)
             }
-            WorldEvent::PlantsChanged(plants) | WorldEvent::PlantsHarvested(plants) => self
+            WorldEvent::PlantsChanged(plants)
+            | WorldEvent::PlantsWatered(plants)
+            | WorldEvent::PlantsHarvested(plants) => self
                 .registry
                 .world_of(to)
                 .map(|world| {
-                    let cells = matches!(event, WorldEvent::PlantsHarvested(_));
-                    self.plant_changes(world, plants, cells, to)
+                    let form = match event {
+                        WorldEvent::PlantsWatered(_) => PlantForm::Water,
+                        WorldEvent::PlantsHarvested(_) => PlantForm::Harvest,
+                        _ => PlantForm::Bodies,
+                    };
+                    self.plant_changes(world, plants, form, to)
                 })
                 .filter(|changes| !changes.is_empty())
                 .map(|changes| (changes, map))
@@ -656,8 +673,25 @@ impl WorldHost {
             WorldEvent::MobSpawned(view) => self
                 .mob_birth(view)
                 .map_or_else(Vec::new, |birth| one(birth, world)),
-            WorldEvent::MobActivated { mob } => one(
-                protocol::object_activation(mob.0, MobCatalog::activation(data)),
+            WorldEvent::MobActivated { mob, fighting } => {
+                let activation = if *fighting {
+                    MobCatalog::fighting_activation()
+                } else {
+                    MobCatalog::activation(data)
+                };
+                one(protocol::object_activation(mob.0, activation), world)
+            }
+            WorldEvent::MobAwoke {
+                mob,
+                search,
+                target,
+            } => one(
+                protocol::mob_awoke(
+                    mob.0,
+                    *search,
+                    target.map(|target| target.0),
+                    data.tuning().ai.walk_slow,
+                ),
                 world,
             ),
             WorldEvent::MobMoved {
@@ -677,6 +711,10 @@ impl WorldHost {
                 yaw,
             } => one(
                 protocol::mob_position(mob.0, *position, *velocity, *yaw),
+                Via::World(Delivery::Lossy),
+            ),
+            WorldEvent::MobPlaced { mob, position } => one(
+                protocol::transform_update(mob.0, *position, None, None),
                 Via::World(Delivery::Lossy),
             ),
             WorldEvent::BulletStopped { bullet, velocity } => {
@@ -710,32 +748,35 @@ impl WorldHost {
             ),
             WorldEvent::MobState { mob, state } => {
                 let state = wire_state(*state, data.tuning().ai.walk_slow);
-                one(protocol::mob_state(mob.0, state), world)
+                let states = self.state_count(to, *mob);
+                one(protocol::mob_state_of(mob.0, states, state), world)
             }
-            WorldEvent::MobAttack { mob, slot, .. }
-            | WorldEvent::MinionUsed { minion: mob, slot } => {
-                one(protocol::mob_attack(mob.0, u64::from(*slot)), world)
+            WorldEvent::MobAttack {
+                mob, slot, touch, ..
+            } => {
+                let slot = u64::from(*slot);
+                let mut frame = vec![protocol::mob_attack(mob.0, slot)];
+                frame.extend(touch.filter(|_| slot < MOB_SLOTS).map(|touch| {
+                    let group = (touch.component, touch.group);
+                    protocol::slot_touch(mob.0, (slot, MOB_SLOTS), touch.item.0, group)
+                }));
+                vec![(frame, world)]
             }
-            WorldEvent::MobLeapAim {
-                mob,
-                item,
-                target,
-                start,
-            } => one(protocol::leap_aim(mob.0, item.0, *target, *start), world),
+            WorldEvent::MinionUsed { minion, slot } => {
+                one(protocol::mob_attack(minion.0, u64::from(*slot)), world)
+            }
             WorldEvent::MobLeapt {
                 mob,
                 item,
                 velocity,
             } => one(protocol::leap_velocity(mob.0, item.0, *velocity), world),
-            WorldEvent::MinionCooled { minion, path } => one(
-                protocol::cooldown_complete(
-                    minion.0,
-                    bytes::Bytes::copy_from_slice(path.as_bytes()),
-                    "",
-                    "",
-                ),
-                world,
-            ),
+            WorldEvent::MinionCooled { minion: mob, path }
+            | WorldEvent::MobCooled { mob, path, .. } => {
+                let effect = matches!(event, WorldEvent::MobCooled { effect: true, .. });
+                let sound = if effect { protocol::COOLDOWN_SOUND } else { "" };
+                let path = bytes::Bytes::copy_from_slice(path.as_bytes());
+                one(protocol::cooldown_complete(mob.0, path, "", sound), world)
+            }
             WorldEvent::MobHealed { mob, health } | WorldEvent::MobHealth { mob, health } => {
                 one(protocol::health_update(mob.0, *health), world)
             }
@@ -757,6 +798,11 @@ impl WorldHost {
             } => {
                 let shown = owner.is_some_and(own) || own(*attacker);
                 let text = shown.then(|| protocol::CombatText::hit(*text, *critical));
+                let states = if *died || *provoked {
+                    self.state_count(to, *mob)
+                } else {
+                    protocol::MOB_STATES
+                };
                 vec![(
                     mob_hit_frame(
                         mob.0,
@@ -771,6 +817,7 @@ impl WorldHost {
                         *stopped,
                         text,
                         *creature,
+                        states,
                     ),
                     world,
                 )]
@@ -822,9 +869,15 @@ impl WorldHost {
                 protocol::loot_item_spawn(entity.0, prefab, owner.0, *position),
                 world,
             ),
-            WorldEvent::QuestShown { quest, at, waves } => {
+            WorldEvent::QuestShown {
+                quest,
+                at,
+                waves,
+                titan,
+            } => {
                 let trigger = data.prop_prefab(trove_world::dungeon_runs::Prop::Skulls);
-                one(protocol::quest_spawn(quest.0, trigger, *at, waves), world)
+                let spawn = protocol::quest_spawn(quest.0, trigger, *at, waves, titan.as_ref());
+                one(spawn, world)
             }
             WorldEvent::QuestChanged {
                 quest,
@@ -903,10 +956,15 @@ impl WorldHost {
                     Via::World(delivery),
                 )
             }
-            WorldEvent::PlayerDied { victim, away, .. } => {
+            WorldEvent::PlayerDied {
+                victim,
+                away,
+                raised,
+                ..
+            } => {
                 let mine = own(*victim);
-                let mut frame = vec![protocol::player_dying_effects(victim.0, *away)];
-                if mine {
+                let mut frame = vec![protocol::player_dying_effects(victim.0, *away, *raised)];
+                if mine && !raised {
                     frame.push(protocol::show_death_ui(victim.0, true));
                 }
                 frame.push(protocol::on_player_death(victim.0));
@@ -948,7 +1006,24 @@ impl WorldHost {
             WorldEvent::PlayerRespawned {
                 entity,
                 health,
+                raised: true,
+                ..
+            } if own(*entity) => vec![(
+                vec![
+                    protocol::on_player_resurrect(entity.0),
+                    protocol::set_health_local(entity.0, health.round() as i64),
+                    protocol::alive_update(entity.0),
+                ],
+                world,
+            )],
+            WorldEvent::PlayerTaken { entity, spawn } if own(*entity) => {
+                one(protocol::teleport_to(entity.0, spawn.to_array()), world)
+            }
+            WorldEvent::PlayerRespawned {
+                entity,
+                health,
                 spawn,
+                ..
             } => {
                 let frame = if own(*entity) {
                     vec![
@@ -1264,6 +1339,16 @@ impl WorldHost {
             // entry sends `WORLD_LOCAL_PLAYER_LOADED`).
             _ => Vec::new(),
         }
+    }
+
+    /// How many states the 0x76 map of the mob `mob` of `to`'s world holds, its birth's
+    /// ([`MobCatalog::state_count`]); an ordinary mob's where that is not known.
+    fn state_count(&self, to: SessionId, mob: EntityId) -> u64 {
+        let data = &self.registry.content().data;
+        let world = self.registry.world_of(to);
+        let view = world.and_then(|world| self.registry.instance(world)?.mob(mob));
+        let known = view.and_then(|view| Some((self.mobs.as_deref()?, data.find(&view.kind)?)));
+        known.map_or(protocol::MOB_STATES, |(mobs, id)| mobs.state_count(id))
     }
 
     /// The form-A `WORLD_SPAWN_ENTITY` of the mob `view` ([`protocol::object_spawn`]), its
@@ -1633,9 +1718,12 @@ impl WorldHost {
                 set.remove(&effect.0).then(|| size(set))
             }
             WorldEvent::AbilityEntitySpawned(view) if !view.effects.is_empty() => {
-                let key = (view.entity.0, protocol::EffectMap::F1.field());
-                let born = view.effects.iter().map(|effect| effect.effect.0).collect();
-                told.effects.insert(key, born);
+                // What its spawn holds, map by map, in place of what was told of it before.
+                told.forget(view.entity.0);
+                for effect in &view.effects {
+                    let key = (view.entity.0, wire_map(effect.map).field());
+                    told.effects.entry(key).or_default().insert(effect.effect.0);
+                }
                 None
             }
             WorldEvent::MobRemoved { mob: gone, .. }
@@ -1779,6 +1867,7 @@ impl WorldHost {
                 // The add, as an ability entity's birth carries one.
                 let added = BirthEffect {
                     effect: *effect,
+                    map: *map,
                     prefab: prefab.clone(),
                     component: *component,
                     source: *source,
@@ -1875,7 +1964,9 @@ impl WorldHost {
                 one(protocol::nothing_dealt(attacker.0, target.0))
             }
             WorldEvent::NothingDealt { .. } => Vec::new(),
-            WorldEvent::DamageModified { effect } => one(protocol::on_damage_modified(effect.0)),
+            WorldEvent::DamageModified { holder, effect } => {
+                one(protocol::on_damage_modified(holder.0, effect.0))
+            }
             WorldEvent::Healed {
                 target,
                 healer,
@@ -2034,10 +2125,15 @@ impl WorldHost {
             Some(sheet) => protocol::InheritedStats::All(sheet),
             None => protocol::InheritedStats::Some(&listed),
         });
-        let effects: Vec<protocol::EffectAdd<'_>> = view
+        let effects: Vec<(protocol::EffectMap, protocol::EffectAdd<'_>)> = view
             .effects
             .iter()
-            .map(|effect| self.effect_add(to, view.entity, effect))
+            .map(|effect| {
+                (
+                    wire_map(effect.map),
+                    self.effect_add(to, view.entity, effect),
+                )
+            })
             .collect();
         // Its team where its prefab holds another (OBSERVED: S1's seed, team 1 over its prefab's
         // 0; the icicle and the bloom's explosion, whose prefabs hold 1, have none).

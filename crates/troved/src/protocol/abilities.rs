@@ -20,12 +20,14 @@
 //! | cooldown entries | [`cooldowns_update`] | 0x112 f2, a string map by item path: op 1 a whole entry {f0 path, f2 duration, f3 vfx and f4 sound when not empty, f5 remaining, f6 charges left, f7 maximum, f8 when set}, op 2 {f5}, op 3; the count the map's size | FACT the entry's fields (`FUN_14065d3e0`, note 3.5); OBSERVED for the ice mage's items 19 op 1, f0 the key in all: after a use 14 {f0 f2 f5 f6 f7} and iceward's 2 with f3 and f4, the class switch's 3 {f0 f2 f4 f5 f6 f7} with f4 empty, which troved leaves out (an op 1 starts from the class's defaults, where f4 is empty; FACT, encoding.md section 3.1); 79 op 2 {f5}; 25 op 3 |
 //! | effects | [`effects_update`] | 0x102 f0, f1 or f2, a big map by effect id in the op-byte form: op 1 {f0 the effect as a prefab reference of that id, over it the effect component's section 0 {f0 holder, f1 source, f5 start}, 0x138's s1 f7, 0xD4 {f1 [`transient`]}, 0x0C {f0 caster, f1 team, f2 the entity it came from} when one is non-zero}, op 2 {f0 a patch of the effect component's f1 and f5}, op 3 | OBSERVED for the ice mage's effects 79 op 1 in updates: 27 in f0 without a source, 52 in f1 (51 with one, 50 `transient`, the passive's bare 0x1D2 without 0x0C), in the 78 with 0x0C {the ice mage, 1, the ice mage}; 27 held from their birth by the impact entities (the lava converter, 0x0C f2 its holder); in all the reference's id the key and f0 the holder; 48 op 2 (f0's {f5}, f1's {f1 f5}), 32 op 3 |
 //! | effect refresh | [`effect_refresh_rpc`] | `ReceiveEffectRPC (i64 effect, "ResetActivationTime", int component index, "\0")`, field 4 129 | OBSERVED 729 of 729 on the ice mage's connection in this form, 633 in the frame of their patch (note 3.6); 48 for its own effects, index 136 |
+//! | a damage modifier's cut | [`on_damage_modified`] | `ReceiveEffectRPC (i64 modifier, "OnDamageModified", int 261, "\0")` on its holder, field 4 129 | OBSERVED 103-463 capture 2026-11-14, 252 of 252 hits the Dreadnought's shields cut; the name INFERRED by its length and index |
 //! | modifiers | [`modifiers_update`] | 0x0E f1, the map of `ModData` by key: op 1 {f0 stat, f1 op, f2 amount, f3 label, f5 flags, each left out at its default, f4 source}, op 3; the count the map's size | OBSERVED 100 of the ice mage's on mobs (`stuneffect`, `icemagebasic`) and on the own player (iceward's four, the icicledrop cast slow): 52 {f0 to f4}, 26 {f0 f1 f3 f4}, 22 {f0 f1 f2 f4}; a mob's `npcmovement` slow {f0 to f5}, f4 −1 and f5 51 (s8-mob-motion section 3.3) |
 //! | an effect's hit | [`effect_damage_received`], [`set_hit_invincibility`] | `DamageReceived (0, attacker, rec+0x38, flags)`, rec+0x38 the attacker when the effect's caster holds it itself, else 0, and while it is 0 `SetHitInvincibility (uint 2)`, both field 4 1 | FACT the 0x138 path sets flags bit 0 and rec+0x38 (`FUN_1406699a0`, note 3.8); OBSERVED 61 such hits (0, P, 0, 1) of the ice mage, each with a `SetHitInvincibility` on its target in the frame; 66 `SetHitInvincibility` in the window, the other 5 in frames without the ice mage's effect hit on their target; (0, X, 0, 3) twice from the `damage_shield` mob affix on the own player (note 4.4) |
-//! | a mob's AI flags | [`mob_ai_flags`] | `WORLD_ENTITY_UPDATE {0: mob, 1: <0x56 {17: flags}>}`, in an update of its own | FACT `FUN_14079dda0` sets f17 bit 2 for a stun, replicated (0x56 f17 an int of flags 0xA0 in the component schema); OBSERVED f17 2 at 13 of 20 first hits of the iceshards stun, in the 0x56 delta of the hit's aggro (note 4.1) |
+//! | a mob's AI flags | [`mob_ai_flags`] | `WORLD_ENTITY_UPDATE {0: mob, 1: <0x56 {17: flags}>}`, in an update of its own: the word whole, 1 a key's `rotate_off`, 2 a stun, 8 a `norotate` prefab's | FACT `FUN_14079dda0` sets f17's 2 for a stun, replicated (0x56 f17 an int of flags 0xA0 in the component schema); OBSERVED f17 2 at 13 of 20 first hits of the iceshards stun, in the 0x56 delta of the hit's aggro (note 4.1); 1 and 0 at every Titan's `rotate_off` and `rotate_on` (the 103-463 capture of 2026-11-14) |
+//! | a mob's first use of a slot | [`slot_touch`] | `WORLD_ENTITY_UPDATE {0: mob, 1: <0x16 {0: slot i of 16: {0: the item changed in place: <its use's component {s1 group: {2: the item}}>}}>}` | OBSERVED s8-mob-attacks section 2.2: 8 of 8 first uses, 0 of 2 repeats, a 0x6C's f19 and an 0xBA's f11; the 103-463 capture of 2026-11-14, 93 of 93 first uses |
 //! | a hit that took nothing | [`nothing_dealt`] | `OnDamageDealt (target, 0)`, field 4 1, alone | FACT `DamageReceived` goes out only when health or energy was taken (note 3.8); OBSERVED 28 to the owner |
 //! | a player's bullet | [`super::bullet_spawn_of`] | form A with f6 the owner and f7 the draw; 0x2E {f0 origin, f1 velocity, f6 rotation}, 0xAE {f1 clock, f2 life}, 0x0C {f0 owner, f1 1}, 0x28 {f0 true} | OBSERVED 112 of 112 `iceshards_bullet` spawns; f7 by the value rule, the 54 draws above `i64::MAX` as wire 2 and the 58 below as wire 3 |
-//! | an ability entity | [`ability_entity_spawn`] | form A without f6 or f7: 0x2E {f0, f6}, 0xAE {f1} for what flies, 0x4A {f0} and 0x178 {f4, f5} for a model, 0x0C {f0 caster, f2 parent}, 0x0E f0 the inherited stats, 0x102 f1 the effects it holds at its birth; then an update {0x2E f4 scale, 0xAE f6 mask} where its spawner sets them | OBSERVED 108, 0x0C f0 the ice mage in all: 54 explosions, 27 icicles, 27 impact entities; each icicle's update in its spawn's frame, 0xAE f6 1 (27 of 27) |
+//! | an ability entity | [`ability_entity_spawn`] | form A without f6 or f7: 0x2E {f0, f6}, 0xAE {f1} for what flies, 0x4A {f0} and 0x178 {f4, f5} for a model, 0x0C {f0 caster, f2 parent}, 0x0E f0 the inherited stats, 0x102 the effects it holds at its birth, each in its map; then an update {0x2E f4 scale, 0xAE f6 mask} where its spawner sets them | OBSERVED 108, 0x0C f0 the ice mage in all: 54 explosions, 27 icicles, 27 impact entities; each icicle's update in its spawn's frame, 0xAE f6 1 (27 of 27); the 103-463 capture of 2026-11-14, the Hydrakken's 32 pools with one entry in f0 |
 //! | a trap's shot, flame or bomb | [`ability_entity_spawn`], [`AbilityEntitySpawn::trap`] | form A without f6 or f7: 0x2E {f0, f1, f6 but at turn 0}, 0xAE {f1 clock, f2 life, f6 mask} for what flies, 0x0C {f1} only for a team its prefab does not hold | OBSERVED in the 103-459 Boomeranger capture: 74 fireballs with 0xAE f2 3.0 and f6 0xB, no 0x0C but on the mortar's blasts |
 //! | its removal | [`super::object_despawn`] | `WORLD_ENTITY_POSITION {0, 1 to 3 the cell}` | OBSERVED 220 of 220 removals of the bullets and ability entities |
 //!
@@ -33,7 +35,9 @@
 //! one an applier (0x5C, 0x10E) builds in f1; what f2 holds is UNKNOWN. The caller names the map.
 
 use trove_codec::RawMessage;
-use trove_content::tables::{AREA_CAP_COMPONENT, EQUIPMENT_ABILITY_COMPONENT};
+use trove_content::tables::{
+    AREA_CAP_COMPONENT, DAMAGE_MODIFIER_COMPONENT, EQUIPMENT_ABILITY_COMPONENT,
+};
 use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
 use trove_world::GrownHit;
 use trove_world::stats::STAT_COUNT;
@@ -525,12 +529,18 @@ pub fn effects_update(holder: u64, maps: &[EffectMapChange<'_>]) -> Result<RawMe
 /// snare's 136 (note section 3.6).
 #[must_use]
 pub fn effect_refresh_rpc(holder: u64, effect: u64, component: u64) -> RawMessage {
+    effect_rpc(holder, effect, RESET_ACTIVATION_TIME, component)
+}
+
+/// `ReceiveEffectRPC {0: holder, 1: (i64 effect, rpc, int index, "\0"), 4: 129}`: the effect RPC
+/// `rpc` of `effect`, its effect component `component` (its index half its wire id).
+fn effect_rpc(holder: u64, effect: u64, rpc: &str, component: u64) -> RawMessage {
     action_event(
         holder,
         net_event::RECEIVE_EFFECT_RPC,
         &[
             Param::Int64(signed(effect)),
-            Param::text(RESET_ACTIVATION_TIME),
+            Param::text(rpc),
             Param::Int(signed(component / 2)),
             Param::text(EMPTY_RPC_PAYLOAD.to_vec()),
         ],
@@ -642,6 +652,32 @@ pub fn mob_ai_flags(mob: u64, flags: i64) -> RawMessage {
     entity_update(mob, &[run.bytes()])
 }
 
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x16 {0: slot `slot` of `slots`: {0: <item changed in
+/// place: component {s1 group: {2: item}}>}}>}`, with `(slot, slots)` and `(component, group)`:
+/// a mob's first use of a slot, its `ModDataGroup` taking the item's own id as its source (module
+/// docs). The 0x6C form is s8's bytes, `3e ae 10 <slot> 5e 12 01 00 6c 0e 1e ae 13 26 <item> 1e
+/// 1e 1e 08 1e` (OBSERVED, s8-mob-attacks section 2.2).
+#[must_use]
+pub fn slot_touch(
+    mob: u64,
+    (slot, slots): (u64, u64),
+    item: u64,
+    (component, group): (u64, u64),
+) -> RawMessage {
+    let mut used = Body::new(component).expect(IN_SCHEMA);
+    let source = Obj::new().with(2, Val::I64(signed(item)));
+    used.set_in(1, group, Val::Obj(source)).expect(IN_SCHEMA);
+    let changes = vec![(component, used.encode())];
+    let touched = Obj::new().with(0, Val::Patch { changes });
+    let mut items = Delta::new(wires::ABILITY_SLOTS).expect(IN_SCHEMA);
+    items
+        .set_index(0, slots, slot, Val::Obj(touched))
+        .expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&items);
+    entity_update(mob, &[run.bytes()])
+}
+
 /// `DamageReceived {0: target, 1: (int 0, i64 attacker, i64 named, int flags), 4: 1}`: a hit of
 /// an effect, a damage over time's start hit or tick, `named` the target when `names_holder` (the
 /// effect's caster holds it itself, or no one cast it), else 0. FACT: the 0x138 path
@@ -693,14 +729,20 @@ pub fn nothing_dealt(dealer: u64, target: u64) -> RawMessage {
     on_damage_dealt(dealer, target, 0)
 }
 
-/// `OnDamageModified {0: modifier, 1: (), 4: 261}`, to every client: the damage modifier (0x20A)
-/// `modifier`, an effect, scaled a hit on its holder, and the client plays its particles and sound
-/// (FACT `FUN_1406f89d0`, mode 3, and its handler `FUN_1406f85c0`; the effect as its actor
-/// INFERRED from the component's index).
+/// `ReceiveEffectRPC {0: holder, 1: (i64 modifier, "OnDamageModified", int 261, "\0"), 4: 129}`,
+/// to every client: the damage modifier (0x20A) `modifier`, an effect `holder` holds, scaled a hit
+/// on it, and the client plays its particles and sound (FACT `FUN_1406f89d0`, mode 3, and its
+/// handler `FUN_1406f85c0`). OBSERVED 103-463 capture 2026-11-14: one per hit the Dreadnought's
+/// shields cut, 252 of 252, in [`effect_refresh_rpc`]'s form; the name INFERRED by its length and
+/// the index.
 #[must_use]
-pub fn on_damage_modified(modifier: u64) -> RawMessage {
-    let component = net_event::DAMAGE_MODIFIER_COMPONENT;
-    action_event(modifier, net_event::ON_DAMAGE_MODIFIED, &[], component)
+pub fn on_damage_modified(holder: u64, modifier: u64) -> RawMessage {
+    effect_rpc(
+        holder,
+        modifier,
+        net_event::ON_DAMAGE_MODIFIED,
+        DAMAGE_MODIFIER_COMPONENT,
+    )
 }
 
 /// A model an ability entity shows: a blueprint and its parts' float (OBSERVED on every icicle,
@@ -760,9 +802,10 @@ pub struct AbilityEntitySpawn<'a> {
     /// The world clock of its birth, 0x162 f5, for one its prefab caps (OBSERVED: 14 cyclones);
     /// `None` leaves 0x162 out.
     pub capped_at: Option<f64>,
-    /// The effects it holds from its birth, in 0x102 f1 (OBSERVED: the impact entity's lava
-    /// converter, 27 of 27); empty leaves 0x102 out.
-    pub effects: &'a [EffectAdd<'a>],
+    /// The effects it holds from its birth, each in its map, 0x102 f0 or f1 (OBSERVED: the impact
+    /// entity's lava converter in f1, 27 of 27; the 103-463 capture of 2026-11-14, the
+    /// Hydrakken pool's converter in f0, 32 of 32); empty leaves 0x102 out.
+    pub effects: &'a [(EffectMap, EffectAdd<'a>)],
     /// Its scale, 0x2E f4 (default 1), which its spawner sets right after the spawn: the icicle
     /// takes its 0x16E's f19 (FACT, the authority's step 4 of note section 4.2). It goes in an
     /// update after the spawn, as [`ability_entity_spawn`] says; `None` leaves it at the prefab's.
@@ -799,7 +842,7 @@ fn inherited_stats(stats: InheritedStats<'_>) -> Result<Delta, BuildError> {
 /// - `WORLD_SPAWN_ENTITY {0: entity, 1: overrides, 2: prefab, 3/4/5: cell}`, form A without f6 or
 ///   f7 (OBSERVED: 108 of 108; note section 3.7), the overrides in the icicle's order: 0x2E {f0
 ///   position, f1 velocity, f6 rotation}, 0xAE {f1 the clock}, 0x4A {f0 blueprint}, 0x0C {f0
-///   caster, f1 team, f2 parent}, 0x02 {f22}, 0x178 {f4 blueprint, f5}, 0x162 {f5}, 0x0E f0, 0x102 f1. The
+///   caster, f1 team, f2 parent}, 0x02 {f22}, 0x178 {f4 blueprint, f5}, 0x162 {f5}, 0x0E f0, 0x102. The
 ///   client reads each body over its component whatever the order (FACT `FUN_1408c5f30`); the
 ///   official impact entity had 0x0E and 0x102 before 0x0C.
 /// - when [`AbilityEntitySpawn::scale`] or [`AbilityEntitySpawn::mask`] is set,
@@ -881,17 +924,18 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
         run.push_delta(&inherited_stats(stats)?);
     }
     if !spawn.effects.is_empty() {
-        let held = EffectMapChange {
-            map: EffectMap::F1,
-            changes: spawn
-                .effects
-                .iter()
-                .copied()
-                .map(EffectChange::Added)
-                .collect(),
-            size: spawn.effects.len() as u64,
-        };
-        run.push_delta(&effects_delta(&[held])?);
+        let held: Vec<EffectMapChange<'_>> = [EffectMap::F0, EffectMap::F1, EffectMap::F2]
+            .into_iter()
+            .filter_map(|map| {
+                let changes: Vec<EffectChange<'_>> = (spawn.effects.iter())
+                    .filter(|(of, _)| *of == map)
+                    .map(|&(_, add)| EffectChange::Added(add))
+                    .collect();
+                let size = changes.len() as u64;
+                (size > 0).then_some(EffectMapChange { map, changes, size })
+            })
+            .collect();
+        run.push_delta(&effects_delta(&held)?);
     }
     let mut out = vec![object_spawn(
         spawn.entity,

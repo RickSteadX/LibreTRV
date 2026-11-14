@@ -8,7 +8,8 @@
 //! f31 alone (ours, as a player's through the block tool's gates). A 0x6C's shape at its f20 bone
 //! too meets what it may hit at each moment, one hit set for both (FACT `FUN_14076e360`, Shadow
 //! Titans step WP3). A mob's 0x10E puts its f2 on itself at its begin, cast by itself (FACT
-//! `FUN_1407428b0`); its brain times its end. A mob's 0xBA ends at its shooting animation's
+//! `FUN_1407428b0`), told to no one (`Sim::apply_untold`; Shadow Titans step T6); its brain times
+//! its end. A mob's 0xBA ends at its shooting animation's
 //! `interruptible`, its f11 mods on its sheet under its ability from its begin to its end, or to
 //! the begin of a use that replaces it (FACT `FUN_14078ecd0`, `FUN_14078dfb0`; Shadow Titans step
 //! WP6b). A mob's 0x184 ticks from its start and each f7 after while it runs, each tick its shape
@@ -28,7 +29,6 @@ use trove_content::tables::{ChannelUse, DamageParameters, MeleeVolume, Modifier,
 use super::{Target, root_of};
 use crate::attack::{self, AttackReach};
 use crate::combat::{Anchor, MeleeReach, Sweep};
-use crate::effects::Via;
 use crate::events::{EntityId, Outgoing};
 use crate::instance::Sim;
 use crate::mobs::sheet::MobModifier;
@@ -187,7 +187,7 @@ impl Sim {
         if let Some(cast) = cast.filter(|_| fired == 0 && self.ents.brain.contains_key(&id)) {
             fired = 1;
             for effect in &cast.effects {
-                let applied = self.apply((id, id, None), effect, Via::Applier, now);
+                let applied = self.apply_untold(id, effect, now);
                 events.extend(applied.events);
                 events.extend(self.run_spawns(blocks, applied.spawns, now));
             }
@@ -195,7 +195,7 @@ impl Sim {
         let leaps = ability.filter(|ability| ability.leap.is_some());
         if let Some(ability) = leaps.filter(|_| fired == 0 && self.ents.brain.contains_key(&id)) {
             fired = 1;
-            events.extend(self.leap_begins(id, (item, ability), now));
+            events.extend(self.leap_begins(id, (item, ability)));
         }
         if let (Some(ability), Some(channel), Some(path)) = (ability, channel, path)
             && let Some((_, _, hit)) = ability.hits.first()

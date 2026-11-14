@@ -300,10 +300,11 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     let carol_health = t.registry.player_health(SessionId(3)).unwrap();
     assert_eq!(carol_health.now, carol_health.max);
 
-    // More hits until a death: Bob's health shows 0, and every player is told he died, from
-    // Alice's side (she stands west of him).
+    // More hits, each past the last one's hit window, until a death: Bob's health shows 0, and
+    // every player is told he died, from Alice's side (she stands west of him).
     let mut died_at = None;
-    for _ in 0..10 {
+    for k in 1..=10 {
+        let now = now + combat.hit_window * k;
         let hit = t
             .registry
             .strike(SessionId(1), Strike::Ability, None, now, &unseen)
@@ -315,13 +316,14 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
                 victim,
                 killer,
                 away,
+                raised,
             },
         ] = told[..]
         {
             assert_eq!(health_after, 0.0);
             assert_eq!(
-                (victim, killer, away),
-                (EntityId(2), EntityId(1), [1.0, 0.0, 0.0])
+                (victim, killer, away, raised),
+                (EntityId(2), EntityId(1), [1.0, 0.0, 0.0], false)
             );
             assert_eq!(to(&hit.events, 1), told);
             assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 0.0);
@@ -395,6 +397,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
             entity: EntityId(2),
             health: 1000.0,
             spawn,
+            raised: false,
         }]
     );
     assert!(!t.registry.is_dead(SessionId(2)));
@@ -601,8 +604,10 @@ fn with_deaths_off_a_hit_to_0_is_a_knockout() {
         .set_pvp(&mut t.store, server(), hub, true, None)
         .unwrap();
     t.registry.set_player_death(false);
-    let now = Instant::now();
-    for _ in 0..12 {
+    let start = Instant::now();
+    for k in 0..12 {
+        // Each past the last one's hit window.
+        let now = start + tuning().combat.hit_window * k;
         let hit = t
             .registry
             .strike(SessionId(1), Strike::Ability, None, now, &everyone)
@@ -675,14 +680,15 @@ fn a_lethal_hit_is_saved_from_half_health_or_after_10_s_and_else_kills() {
     // Under half, inside 10 s of it, the next kills him.
     assert_eq!(blow(&mut t, lethal, 1_000), killed);
     assert!(t.registry.is_dead(SessionId(2)));
-    // That forgot the save: back and under half, he is saved inside the first's 10 s.
+    // That forgot the save: back and under half, he is saved inside the first's 10 s, once the
+    // hit window of the blow that took him under half has passed.
     t.registry.tick(at(1_000) + tuning().combat.respawn_delay);
     t.registry.respawn(SessionId(2), at(5_000)).unwrap();
     blow(&mut t, 600, 5_000);
-    assert_eq!(blow(&mut t, lethal, 5_000), saved(5_000));
+    assert_eq!(blow(&mut t, lethal, 5_300), saved(5_300));
     // 10 s on he is saved again, and just short of the next 10 s he is not.
-    assert_eq!(blow(&mut t, lethal, 15_000), saved(15_000));
-    assert_eq!(blow(&mut t, lethal, 24_999), killed);
+    assert_eq!(blow(&mut t, lethal, 15_300), saved(15_300));
+    assert_eq!(blow(&mut t, lethal, 25_299), killed);
 }
 
 #[test]
@@ -716,9 +722,10 @@ fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
         .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
         .unwrap();
     assert!(!t.registry.is_dead(SessionId(2)));
+    let later = now + tuning().combat.hit_window;
     let hit = t
         .registry
-        .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
+        .strike(SessionId(1), Strike::Ability, Some(&blow), later, &everyone)
         .unwrap();
     let killed = matches!(
         to(&hit.events, 2)[..],
@@ -749,21 +756,16 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
         .set_pvp(&mut t.store, server(), hub, true, None)
         .unwrap();
     let max = t.registry.player_health(SessionId(2)).unwrap().max;
-    // Alice's second lethal hit kills Bob, her first being saved.
-    let died = Instant::now();
+    // Alice's second lethal hit, past the first's hit window, kills Bob, her first being saved.
+    let saved = Instant::now();
+    let died = saved + combat.hit_window;
     let lethal = DamageInfo {
         flat: 1_000_000,
         ..DamageInfo::DEFAULT
     };
-    for _ in 0..2 {
+    for at in [saved, died] {
         t.registry
-            .strike(
-                SessionId(1),
-                Strike::Ability,
-                Some(&lethal),
-                died,
-                &everyone,
-            )
+            .strike(SessionId(1), Strike::Ability, Some(&lethal), at, &everyone)
             .unwrap();
     }
     assert!(t.registry.is_dead(SessionId(2)));

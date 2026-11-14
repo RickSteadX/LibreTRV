@@ -3,9 +3,8 @@
 //! marked).
 //!
 //! - Its begin plays f13 until its jump and puts f4 on its MovementSpeed, labelled
-//!   [`CHARGE_LABEL`]; its players are told `SetPositionTarget (target, start)` on its ability, the
-//!   first its gate's finder finds (ours: the official server set its own copy's alone, but a
-//!   client's copy faces only what it is told).
+//!   [`CHARGE_LABEL`]; its players are told nothing of where it aims (OBSERVED 103-463 capture
+//!   2026-11-14: no `SetPositionTarget` in 4 of 4 leaps; Shadow Titans T5).
 //! - At that state's `leap` event the slow goes, and it takes the first its gate's finder finds
 //!   while its brain's target is a player in play (asm `0x14075ab83`), at its box centre, else
 //!   where it stands. Within [`NO_JUMP`] of it, it plays f15 and its use ends with no hit (asm
@@ -14,7 +13,8 @@
 //!   `FUN_1408865d0`), facing its target. With none, the point its last leap aimed at stands in
 //!   for it in the 1-block test and the facing, and it rises at f21 (FACT, exe reads row 12); with
 //!   none stored it faces as it did (ours: the exe's is (0, 0, 0)). Its players are told
-//!   `SetLeapVelocity` on its ability, then its move.
+//!   `SetLeapVelocity` on its ability, then its move, which turns it to its flight's heading
+//!   (OBSERVED the same capture, 4 of 4: both with `SetVelocity` in the jump's tick).
 //! - It flies as a thrown mob ([`Brain::leap`](super::Brain::leap)), playing f14, its mind
 //!   waiting, so that f14's `rotate_on` turns nothing. Falling, once its box would meet a block
 //!   within f23 (at least [`SWEEP_LEAST`]) seconds of its flight, it plays f15, whose `hit` hits
@@ -73,30 +73,18 @@ impl Leg {
 }
 
 impl Sim {
-    /// The mob `id`'s leap of `ability`, its item `item`, at its begin at `now` (module docs): what
-    /// its slow and its aim tell.
+    /// The mob `id`'s leap of `ability`, its item `item`, at its begin (module docs): what its slow
+    /// tells.
     pub(crate) fn leap_begins(
         &mut self,
         id: EntityId,
         (item, ability): (EntityId, &Prefab),
-        now: Instant,
     ) -> Vec<Outgoing> {
         let Some(leap) = &ability.leap else {
             return Vec::new();
         };
         let slow = sheet::slow(leap.slow, CHARGE_LABEL, Modifier::DEFAULT_FLAGS);
-        let mut events = self.casting(id, item, Some(&[slow]));
-        let target = self.leap_target(id, ability, now);
-        if let (Some(target), Some(start)) = (target, self.at(id, now)) {
-            let aim = WorldEvent::MobLeapAim {
-                mob: id,
-                item,
-                target,
-                start,
-            };
-            events.extend(self.to_all(&aim));
-        }
-        events
+        self.casting(id, item, Some(&[slow]))
     }
 
     /// The mob `id`'s leap of its `slot` at `now` over `blocks`, at its `leg` (module docs): at its

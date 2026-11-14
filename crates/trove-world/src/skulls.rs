@@ -9,10 +9,11 @@
 //!   on it, a strike's or the engine's (the client sends none, FACT; WIKI ST: "attacking it"),
 //!   starts its waves ([`Skulls`]): a tag 3's the room's floor type's mobs, then its mini bosses;
 //!   the tag 4's the Dream Monster, once every tag-3 quest of the room has ended; a Pinnacle's one
-//!   tag 4's its floor's Titan (step T13B; WIKI ST), born as `!titan` bears it, else the Dream
-//!   Monster, and not while neither can be. While its waves run its body's mask is 0, so no hit
-//!   meets it, and a wipe gives back its prefab's ([`armed_mask`]; OBSERVED, the official start's
-//!   0; INFERRED, the re-arm). A wave's mobs stand on the free cells nearest the totem within
+//!   tag 4's its floor's Titan (step T13B; WIKI ST), born as `!titan` bears it but fighting from
+//!   its birth's frame (`crate::mobs`; Shadow Titans B2), else the Dream Monster, and not while
+//!   neither can be. While its waves run its body's mask is 0, so no hit meets it, and a wipe
+//!   gives back its prefab's ([`armed_mask`]; OBSERVED, the official start's 0; INFERRED, the
+//!   re-arm). A wave's mobs stand on the free cells nearest the totem within
 //!   shadow_tower.yaml's `wave_reach` that a walk from it reaches, at the room's level, but a
 //!   Pinnacle's Titan, or its stand-in, on the spot itself, facing its way
 //!   ([`PlacedDungeon::boss_spot`], step T7); the next wave comes once they are all gone, killed
@@ -31,6 +32,16 @@
 //!   them cast, with no death or kill (`Sim::take_away`; WIKI ST: "start over again from just
 //!   before the totem is activated"), and its totem is armed again, its next start a new Titan.
 //!   Potions are not refilled (the owner's Q6).
+//! - A Pinnacle's wipe waits shadow_tower.yaml's `wipe_after` from the room's last death, and its
+//!   mobs' casts live out their times (OBSERVED 103-463 capture 2026-11-14, 2 of 2). The server
+//!   raises a Pinnacle's dead itself, with no request and no death screen: once no wave holds one
+//!   and `wipe_after` has passed since its death, it goes to the room's arrival
+//!   ([`WorldEvent::PlayerTaken`]; ours, as the arena's respawn point) and lives again
+//!   [`RAISE_AFTER`] later (OBSERVED, the wipe's dead; ours, a dead member when no wipe comes).
+//! - The run's clock starts at its first totem's first start, and a wipe does not reset it
+//!   (OBSERVED 103-463 capture 2026-11-14; ours, in a run of rooms the first room's totem). A
+//!   Titan's fall is looked at in the next tick, so the floor's clear comes with it (OBSERVED: in
+//!   its death's frame).
 //! - A room that sleeps arms its totems again; an ended quest stays ended while the world is
 //!   loaded.
 //! - Each totem names its quest, an entity of its own that no prefab holds, shown once the totem
@@ -38,12 +49,13 @@
 //!   only while that quest is there and not started (FACT, `FUN_14082d200`; OBSERVED, 21 of 21
 //!   official totems). Its changes follow the waves and their mobs' deaths, which the HUD's
 //!   quest line counts (FACT, `FUN_140820600`); after its end it stays, ended, until the room
-//!   sleeps, as the official one stayed (OBSERVED), and a player who comes is shown it so.
+//!   sleeps, as the official one stayed (OBSERVED), and a player who comes is shown it so. A
+//!   Pinnacle's quest carries its floor's text and region (shadow_tower.yaml's `quest`).
 //!
 //! The ranks are ours: Normal mobs, Elite mini bosses and Dream Monster; a Titan's is `!titan`'s.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
@@ -56,7 +68,11 @@ use crate::instance::Instance;
 use crate::loot_tags::Roll;
 use crate::mobs::{MobRank, MobSeed};
 use crate::pads::RoomRun;
-use crate::tower::{Difficulty, RoomKind, TowerData};
+use crate::tower::{Difficulty, FloorQuest, RoomKind, TowerData};
+
+/// How long after a Pinnacle's dead player was taken to its room's arrival it lives again
+/// (module docs; OBSERVED 103-463 capture 2026-11-14: 0.08 and 0.12 s).
+pub const RAISE_AFTER: Duration = Duration::from_millis(100);
 
 /// A wave: its mobs' prefabs, one a mob, their rank, what each player in its room rolls at the
 /// death of one, and a Pinnacle's floor.
@@ -86,6 +102,10 @@ pub struct Skulls {
     pub rewards: [f32; 3],
     /// The prefab born in a Titan's place when it cannot be: the Dream Monster's (ours).
     pub stand_in: String,
+    /// How long after a Pinnacle's last death its wipe comes.
+    pub wipe_after: Duration,
+    /// A Pinnacle's quest's text and region.
+    pub titan_quest: Option<FloorQuest>,
 }
 
 impl Skulls {
@@ -100,12 +120,14 @@ impl Skulls {
             loot: loot.to_vec(),
             titan,
         };
+        let mut titan_quest = None;
         let (quest, boss) = match kind {
             RoomKind::Pinnacle(floor) => {
                 let row = floor.checked_sub(1).and_then(|at| tower.floors.get(at));
                 let Some(row) = row else {
                     return Self::default();
                 };
+                titan_quest = Some(row.quest.clone());
                 let titan = wave(vec![row.titan.clone()], MobRank::Boss, &[], Some(floor));
                 (Vec::new(), vec![titan])
             }
@@ -128,7 +150,15 @@ impl Skulls {
             reach: tower.wave_reach,
             rewards: tower.rewards,
             stand_in: tower.dream_monster.clone(),
+            wipe_after: Duration::try_from_secs_f32(tower.wipe_after).unwrap_or_default(),
+            titan_quest,
         }
+    }
+
+    /// Whether its boss spot brings a Titan: a Pinnacle's.
+    #[must_use]
+    pub fn is_pinnacle(&self) -> bool {
+        self.boss.iter().any(|wave| wave.titan.is_some())
     }
 
     /// Where the quest of a totem at the spot `at` leaves its rewards (module docs).
@@ -235,6 +265,8 @@ pub(crate) struct Running {
     pub(crate) mobs: Vec<(EntityId, bool)>,
     /// Since when.
     pub(crate) since: Instant,
+    /// Whether it is a Pinnacle's Titan's.
+    pub(crate) titan: bool,
 }
 
 impl Running {
@@ -319,6 +351,7 @@ impl Instance {
             quest: totem.quest,
             at: totem.at,
             waves: waves.map(|wave| wave.mobs.clone()).collect(),
+            titan: room.skulls.titan_quest.clone().filter(|_| totem.boss),
         }];
         if let Some(wave) = &totem.wave {
             shown.push(changed(totem, wave.stage()));
@@ -420,38 +453,55 @@ impl Instance {
         };
         let mut born = Vec::new();
         for (mob, cell) in wave.mobs.iter().zip(places).take(room_left) {
-            let Some(seed) = self.wave_seed(room, wave, mob) else {
+            let Some((seed, fights)) = self.wave_seed(room, wave, mob) else {
                 continue;
             };
-            born.push(self.born(&seed, stand(cell), cell, yaw, now));
+            born.push((self.born(&seed, stand(cell), cell, yaw, now), fights));
         }
         if born.is_empty() && wave.titan.is_some() {
             // Else it would end at the next look and leave the vault for nothing.
             warn!(world = %self.id(), ?at, "a Pinnacle's Titan is not born; its skulls stay armed");
             return Vec::new();
         }
-        let mobs: Vec<EntityId> = born.iter().map(|view| view.entity).collect();
+        let mobs: Vec<EntityId> = born.iter().map(|(view, _)| view.entity).collect();
         debug!(world = %self.id(), ?at, index, mobs = mobs.len(), "a totem's wave");
         let mut change = None;
         if let Some(run) = self.runs.runs.get_mut(&origin) {
             run.mobs.extend(&mobs);
             if let Some(totem) = run.totems.iter_mut().find(|totem| totem.prop == prop) {
+                let titan = wave.titan.is_some();
                 let wave = Running {
                     index,
                     mobs: mobs.into_iter().map(|mob| (mob, false)).collect(),
                     since: now,
+                    titan,
                 };
                 change = Some(changed(totem, wave.stage()));
                 totem.wave = Some(wave);
             }
         }
+        self.runs.started.get_or_insert(now);
         self.arm(prop, false);
-        let due = now + crate::dungeon_runs::ACTIVATE_AFTER;
-        let activations = born.iter().map(|view| (due, view.entity));
-        self.runs.activations.extend(activations);
-        let mut told: Vec<Outgoing> = (born.iter())
-            .flat_map(|view| self.birth_told(view, now))
-            .collect();
+        let floor = wave.titan.and_then(|floor| floor.checked_sub(1));
+        let search = floor.and_then(|floor| TowerData::builtin().floors.get(floor)?.search);
+        let mut told = Vec::new();
+        for (view, fights) in &born {
+            told.extend(self.birth_told(view, now));
+            let (mob, mut due) = (view.entity, now + crate::dungeon_runs::ACTIVATE_AFTER);
+            let mut fighting = false;
+            if *fights {
+                // Born fighting, it takes its target in its birth's frame, and its activation
+                // comes at the next tick, before its first think (crate::mobs).
+                let target = self.sim.wake_fighting(mob, now);
+                told.extend(self.to_all(&WorldEvent::MobAwoke {
+                    mob,
+                    search,
+                    target,
+                }));
+                (due, fighting) = (now, target.is_some());
+            }
+            self.runs.activations.push((due, mob, fighting));
+        }
         told.extend(change.iter().flat_map(|event| self.to_all(event)));
         told
     }
@@ -468,18 +518,21 @@ impl Instance {
         }
     }
 
-    /// The seed of the mob `mob` of `wave` in `room` (module docs): a Titan as `!titan` seeds it at
-    /// the run's difficulty ([`crate::WorldContent::titan_seed`]), else its stand-in; any other at
-    /// the room's level and the wave's rank.
-    fn wave_seed(&self, room: &RoomRun, wave: &Wave, mob: &str) -> Option<MobSeed> {
+    /// The seed of the mob `mob` of `wave` in `room` (module docs), and whether it is born
+    /// fighting: a Titan as `!titan` seeds it at the run's difficulty
+    /// ([`crate::WorldContent::titan_seed`]) that wakes after tuning.yaml's `titan_wake_ms`, else
+    /// its stand-in; any other at the room's level and the wave's rank.
+    fn wave_seed(&self, room: &RoomRun, wave: &Wave, mob: &str) -> Option<(MobSeed, bool)> {
         let content = self.content();
-        let at_level =
-            |mob| Some(content.mob_seed(content.data.by_prefab(mob)?, room.level, wave.rank));
+        let at_level = |mob| {
+            let seed = content.mob_seed(content.data.by_prefab(mob)?, room.level, wave.rank);
+            Some((seed, false))
+        };
         let Some(floor) = wave.titan else {
             return at_level(mob);
         };
         let difficulty = self.pads().and_then(|pads| pads.difficulty());
-        let Some((_, seed)) =
+        let Some((_, mut seed)) =
             difficulty.and_then(|difficulty| content.titan_seed(floor, difficulty))
         else {
             warn!(
@@ -501,7 +554,8 @@ impl Instance {
             engine,
             "a Pinnacle's Titan, its sequences, those on the engine"
         );
-        Some(seed)
+        seed.ai.wake = content.data.tuning().ai.titan_wake;
+        Some((seed, true))
     }
 
     /// Where `count` mobs of a wave stand around the totem at `at` (module docs): the cells within
@@ -538,10 +592,11 @@ impl Instance {
     }
 
     /// The Cursed Skulls of the room woken at `origin`, looked at at `now` (module docs): a wipe
-    /// takes the waves' mobs away, with their casts and the mobs they own, and arms their totems
-    /// again; a wave whose mobs are all gone brings the next, and after the last its totem goes and
-    /// its quest has ended. The mobs gone since the last look are told of as died, and those killed
-    /// leave their wave's loot due.
+    /// takes the waves' mobs away, with their casts and the mobs they own (a Pinnacle's without
+    /// the casts, once its `wipe_after` passed), and arms their totems again; a wave whose mobs
+    /// are all gone brings the next, and after the last its totem goes and its quest has ended.
+    /// The mobs gone since the last look are told of as died, and those killed leave their wave's
+    /// loot due.
     pub(crate) fn tick_skulls(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let pads = self.pads().cloned();
         let Some(run) = self.runs.runs.get_mut(&origin) else {
@@ -551,20 +606,35 @@ impl Instance {
             return Vec::new();
         };
         let players = self.sim.players.values();
-        let mut living = players.filter(|player| player.death.is_none());
-        let wiped = !living.any(|player| pads.room_at(player.position.x) == Some(room));
+        let here: Vec<_> = players
+            .filter(|player| pads.room_at(player.position.x) == Some(room))
+            .map(|player| player.death.map(|death| death.at))
+            .collect();
+        let wiped = !here.iter().any(Option::is_none);
+        // A Pinnacle's wipe comes `wipe_after` after the room's last death.
+        let last_death = here.into_iter().flatten().max();
+        let wipe_after = pads.runs()[room].skulls.wipe_after;
+        let titan_wipe = last_death.map_or(now, |at| at + wipe_after);
         let ents = &self.sim.ents;
         let alive = |mob: &EntityId| ents.brain.contains_key(mob) && !ents.dead(*mob);
-        let mut gone = Vec::new();
+        let (mut gone, mut lifted) = (Vec::new(), Vec::new());
         let mut told = Vec::new();
         let mut next = Vec::new();
         let mut looted = Vec::new();
+        let mut look_at = None;
         for totem in &mut run.totems {
             let Some(wave) = &mut totem.wave else {
                 continue;
             };
-            if wiped {
-                gone.extend(wave.mobs.iter().map(|&(mob, _)| mob).filter(alive));
+            if wiped && wave.titan && now < titan_wipe {
+                look_at = Some(titan_wipe);
+            } else if wiped {
+                let mobs = wave.mobs.iter().map(|&(mob, _)| mob).filter(alive);
+                if wave.titan {
+                    lifted.extend(mobs);
+                } else {
+                    gone.extend(mobs);
+                }
                 next.push((totem.prop, None));
                 continue;
             }
@@ -596,8 +666,15 @@ impl Instance {
                 next.push((totem.prop, Some(index + 1)));
             }
         }
-        // A wipe's mobs go with the mobs they own and what all of them cast.
+        // A pending wipe is looked at when it is due.
+        if let Some(due) = look_at {
+            let next = self.runs.next_check.map_or(due, |next| next.min(due));
+            self.runs.next_check = Some(next);
+        }
+        // A wipe's mobs go with the mobs they own and what all of them cast; a Pinnacle's casts
+        // stay.
         let mut events = self.sim.take_away(gone, now);
+        events.extend(self.sim.take_away_leaving_casts(lifted, now));
         let players = self.sim.players.iter();
         let present = players.filter(|(_, player)| pads.room_at(player.position.x) == Some(room));
         let present: Vec<SessionId> = present.map(|(&session, _)| session).collect();
@@ -713,5 +790,56 @@ impl Instance {
             })
         });
         held.map(|(&session, _)| session).collect()
+    }
+
+    /// Whether the Titan of a running wave died or went since the last look (module docs).
+    pub(crate) fn titan_fell(&self) -> bool {
+        let ents = &self.sim.ents;
+        let runs = self.runs.runs.values();
+        let waves = runs.flat_map(|run| run.totems.iter().filter_map(|totem| totem.wave.as_ref()));
+        let mut titans = waves.filter(|wave| wave.titan).flat_map(|wave| &wave.mobs);
+        titans.any(|&(mob, told)| !told && (!ents.brain.contains_key(&mob) || ents.dead(mob)))
+    }
+
+    /// The dead a Pinnacle's server raises itself, at `now` (module docs): those taken
+    /// [`RAISE_AFTER`] ago live again where they went; then each dead player in a Pinnacle that
+    /// no wave holds goes to its room's arrival, its `wipe_after` after its death.
+    pub(crate) fn raise_dead(&mut self, now: Instant) -> Vec<Outgoing> {
+        let raising = std::mem::take(&mut self.runs.raising);
+        let (due, waiting): (Vec<_>, Vec<_>) = raising.into_iter().partition(|&(at, _)| at <= now);
+        self.runs.raising = waiting;
+        let mut events = Vec::new();
+        for (_, session) in due {
+            events.extend(self.live_again(session, None, now));
+        }
+        let Some(pads) = self.pads().cloned() else {
+            return events;
+        };
+        let held = self.held_by_waves();
+        let mut taken = Vec::new();
+        for (&session, player) in &mut self.sim.players {
+            let room = pads.run_at(player.position.x);
+            let (Some(death), Some(room)) = (player.death, room) else {
+                continue;
+            };
+            let waits = self
+                .runs
+                .raising
+                .iter()
+                .any(|&(_, raised)| raised == session);
+            let due = death.at + room.skulls.wipe_after;
+            if !room.skulls.is_pinnacle() || waits || held.contains(&session) || now < due {
+                continue;
+            }
+            let [x, y, z] = room.arrival;
+            player.position = crate::geom::Position::new(x, y, z);
+            taken.push((session, player.entity, player.position));
+        }
+        for (session, entity, spawn) in taken {
+            debug!(world = %self.id(), player = %entity, "a Pinnacle's dead is taken to be raised");
+            self.runs.raising.push((now + RAISE_AFTER, session));
+            events.extend(self.to_all(&WorldEvent::PlayerTaken { entity, spawn }));
+        }
+        events
     }
 }

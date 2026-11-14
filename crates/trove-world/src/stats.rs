@@ -408,6 +408,20 @@ impl StatSheet {
         let Some(&base) = self.base.get(stat) else {
             return 0.0;
         };
+        self.recompute(stat, base)
+    }
+
+    /// Stat `stat` recomputed over `base` as [`StatSheet::value`] does, in f64 and with no bound:
+    /// the server's own number, a mob's most health (ours; OBSERVED 103-463 capture 2026-11-14:
+    /// the Hard Dreadnought's 0x02 f22 was its MaxHealth × 3, 1,737,150,000, past the client's
+    /// bound).
+    #[must_use]
+    pub fn unbounded(&self, stat: usize, base: f64) -> f64 {
+        self.recompute(stat, base)
+    }
+
+    /// [`StatSheet::value`]'s steps over `base`, in the running number `T`.
+    fn recompute<T: Running>(&self, stat: usize, base: T) -> T {
         let stat_number = i64::try_from(stat).unwrap_or(i64::MAX);
         let counted: Vec<&Modifier> = self
             .modifiers
@@ -419,41 +433,40 @@ impl StatSheet {
             .filter(|m| m.op == op::NULLIFY)
             .map(|m| m.label.as_str())
             .collect();
-        let bound = |v: f32| v.clamp(-BOUND, BOUND);
-        let mut a = Stage::new(bound(base));
-        let mut b = Stage::new(0.0);
-        let mut floor: Option<f32> = None;
-        let mut ceiling: Option<f32> = None;
-        let mut set: Option<f32> = None;
+        let mut a = Stage::new(base.bound());
+        let mut b = Stage::new(T::of(0.0));
+        let mut floor: Option<T> = None;
+        let mut ceiling: Option<T> = None;
+        let mut set: Option<T> = None;
         for m in counted {
             if m.op != op::NULLIFY && nullified.contains(&m.label.as_str()) {
                 continue;
             }
-            let amount = m.amount + m.added;
+            let amount = T::of(m.amount + m.added);
             let stage = if m.flags & STAGE_B == 0 {
                 &mut a
             } else {
                 &mut b
             };
             match m.op {
-                op::ADD => stage.add = bound(stage.add + amount),
-                op::MULTIPLY => stage.mul = bound(stage.mul * amount),
-                op::MULTIPLY_SUM => stage.sum = bound(stage.sum + amount),
+                op::ADD => stage.add = (stage.add + amount).bound(),
+                op::MULTIPLY => stage.mul = (stage.mul * amount).bound(),
+                op::MULTIPLY_SUM => stage.sum = (stage.sum + amount).bound(),
                 op::SET => set = Some(set.map_or(amount, |s| s.min(amount))),
                 op::MINIMUM => floor = Some(floor.map_or(amount, |f| f.max(amount))),
                 op::MAXIMUM => ceiling = Some(ceiling.map_or(amount, |c| c.min(amount))),
                 _ => {}
             }
         }
-        let limit = |v: f32| {
+        let limit = |v: T| {
             let v = floor.map_or(v, |f| v.max(f));
             ceiling.map_or(v, |c| v.min(c))
         };
-        let mut v = limit(bound(a.add * a.mul * a.sum));
+        let mut v = limit((a.add * a.mul * a.sum).bound());
         if let Some(set) = set {
             v = set;
         }
-        limit(bound((v + b.add) * b.mul * b.sum))
+        limit(((v + b.add) * b.mul * b.sum).bound())
     }
 
     /// Whether an effect's modifiers ([`Source::Effect`]) bear on `stat` and hold it at 0 or below.
@@ -562,19 +575,58 @@ pub fn merged(modifiers: Vec<Modifier>) -> Vec<Modifier> {
 }
 
 /// One stage's running values: the first stage's add starts at the base.
-struct Stage {
-    add: f32,
-    mul: f32,
-    sum: f32,
+struct Stage<T> {
+    add: T,
+    mul: T,
+    sum: T,
 }
 
-impl Stage {
-    fn new(add: f32) -> Self {
+impl<T: Running> Stage<T> {
+    fn new(add: T) -> Self {
         Self {
             add,
-            mul: 1.0,
-            sum: 1.0,
+            mul: T::of(1.0),
+            sum: T::of(1.0),
         }
+    }
+}
+
+/// The number a recompute runs in: the client's f32, each running value within [`BOUND`]
+/// ([`StatSheet::value`]), or f64 with no bound ([`StatSheet::unbounded`]).
+trait Running: Copy + std::ops::Add<Output = Self> + std::ops::Mul<Output = Self> {
+    fn of(amount: f32) -> Self;
+    fn bound(self) -> Self;
+    fn min(self, other: Self) -> Self;
+    fn max(self, other: Self) -> Self;
+}
+
+impl Running for f32 {
+    fn of(amount: f32) -> Self {
+        amount
+    }
+    fn bound(self) -> Self {
+        self.clamp(-BOUND, BOUND)
+    }
+    fn min(self, other: Self) -> Self {
+        f32::min(self, other)
+    }
+    fn max(self, other: Self) -> Self {
+        f32::max(self, other)
+    }
+}
+
+impl Running for f64 {
+    fn of(amount: f32) -> Self {
+        f64::from(amount)
+    }
+    fn bound(self) -> Self {
+        self
+    }
+    fn min(self, other: Self) -> Self {
+        f64::min(self, other)
+    }
+    fn max(self, other: Self) -> Self {
+        f64::max(self, other)
     }
 }
 

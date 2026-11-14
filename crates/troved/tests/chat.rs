@@ -65,8 +65,9 @@ fn mob_named(name: &str) -> &'static Mob {
 
 /// A birth of `mob` read through trove-entity's reader: the eight components of the captured
 /// births in their order, the position, the ability `slot` in slot 0 with the id after the
-/// mob's, the home block under the mob, a yaw, the hub's tag and the mob's health
-/// (docs/refactor.md step 4.2); after the eight, for a mob whose prefab is of another team than
+/// mob's, the home block under the mob, a yaw, the hub's tag and the mob's health, or the health
+/// its own effects' mods in 0x0E f1 give it (docs/refactor.md step 4.2; Shadow Titans step B5);
+/// after the eight, for a mob whose prefab is of another team than
 /// the mobs', 0x0C with the mobs' team alone (docs/abilities-plan.md step 6a).
 fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
     let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
@@ -112,7 +113,9 @@ fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
     let born = matches!(&tags, Some(Val::List(tags)) if shown(tags));
     assert!(born, "{tags:?}");
     let health = Some(Val::F64(f64::from(mob.health)));
-    assert!(titan || get(wires::HEALTH, 22) == health);
+    let stats = view.component(wires::STATS).and_then(|c| c.patch(0, 1));
+    let own = stats.is_some_and(|mods| !mods.entries.is_empty());
+    assert!(titan || own || get(wires::HEALTH, 22) == health);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -613,11 +616,13 @@ fn slot_paths(birth: &Birth) -> Vec<(u64, String)> {
 /// Install-gated (`TROVE_INSTALL`), names and counts only: `!titan 1 hard` brings the Spike
 /// Walker beside the admin as a boss of floor 1's Hard level, which its birth tells (0x56 f10;
 /// Shadow Tower step T7B), its brain's seven abilities in its slots in the order they first
-/// appear, its floor set's world tag among its tags, its own name (no 0x56 f4) and floor 1's
-/// speed; a roster boss's slot 0 holds its first sequence's ability (Shadow Titans step W1).
+/// appear, its floor set's world tag among its tags, its own name (no 0x56 f4), and its Hard
+/// numbers in 0x0E f0 and 0x02 f22 (Shadow Titans step B1, OBSERVED 103-463 capture 2026-11-14):
+/// PhysicalDamage and SpellDamage 12, MaxHealth 209,925,000 (as an f32), Stability 21,621.88,
+/// MovementSpeed 68 and stat 12 907.5; a roster boss's slot 0 holds its first sequence's ability
+/// (Shadow Titans step W1).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
-    use trove_world::mobs::{MobRank, TierStats};
     let Some((harness, _)) = install_harness().await else {
         return;
     };
@@ -671,14 +676,28 @@ async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
     );
     assert_eq!(get(wires::AI, 4), None, "the prefab's name stands");
     assert_eq!(get(wires::AI, 10), Some(Val::Int(9)), "its level");
-    let boss = TierStats::of(Data::builtin(), 9, MobRank::Boss);
-    assert_eq!(get(wires::HEALTH, 22), Some(Val::F64(boss.max_health)));
+    assert_eq!(get(wires::HEALTH, 22), Some(Val::F64(209_925_000.0)));
     let stats = view
         .component(wires::STATS)
         .and_then(|c| c.patch(0, 0))
         .unwrap();
-    let speed = stats.entries.iter().find(|(stat, _)| *stat == 8);
-    assert_eq!(speed, Some(&(8, Change::Update(Val::F32(27.0)))));
+    let told =
+        |at| (stats.entries.iter()).find_map(|(stat, change)| (*stat == at).then_some(change));
+    let hard = [
+        (0, 12.0),
+        (1, 12.0),
+        (2, 209_925_000.0),
+        (6, 21_621.88),
+        (8, 68.0),
+        (12, 907.5),
+    ];
+    for (stat, value) in hard {
+        assert_eq!(
+            told(stat),
+            Some(&Change::Update(Val::F32(value))),
+            "stat {stat}"
+        );
+    }
 }
 
 /// The ids of the next update of the entity `service` (another message comes first only when
@@ -758,10 +777,12 @@ async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
     }
 }
 
-/// Install-gated (`TROVE_INSTALL`), shares of a Titan's health only (Shadow Titans step S3a): a
-/// Titan's own 0x140 goes on it at its birth. `!titan 5` brings a Dreadnought born with its tier's
-/// health and told 3 × that after its buff; `!titan 4 ultra` a Hydrakken told 3 ×, its buff asking
-/// for the Ultra floor set's tag; `!titan 4 hard` one left at its tier's.
+/// Install-gated (`TROVE_INSTALL`), shares of a Titan's health only (Shadow Titans steps S3a, B1
+/// and B5): a Titan's own 0x140 goes on it at its birth, its mods in its spawn's 0x0E f1 and the
+/// health they give in its 0x02, with nothing told after (OBSERVED 103-463 capture 2026-11-14, 3
+/// of 3 Dreadnoughts). `!titan 5` brings a Dreadnought of 3 × its numbers' MaxHealth, past the
+/// client's bound of 10⁹; `!titan 4 ultra` a Hydrakken of 3 ×, its buff asking for the Ultra floor
+/// set's tag; `!titan 4 hard` one left at its numbers'.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow() {
     let Some((harness, _)) = install_harness().await else {
@@ -769,19 +790,35 @@ async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow(
     };
     harness.allow_and_skip(ADMIN, "Admin").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
-    for (line, times) in [
-        ("!titan 5", vec![3.0]),
-        ("!titan 4 ultra", vec![3.0]),
-        ("!titan 4 hard", vec![]),
+    for (line, times, mods) in [
+        ("!titan 5", 3.0, 1),
+        ("!titan 4 ultra", 3.0, 1),
+        ("!titan 4 hard", 1.0, 0),
     ] {
         command(&mut admin.as_conn, line).await;
         let birth = expect_births(&mut admin.world, 1).await.remove(0);
         let view = UpdateView::parse(&birth.overrides).unwrap();
-        let Some(Val::F64(tier)) = view.component(wires::HEALTH).and_then(|c| c.get(0, 22)) else {
+        let Some(Val::F64(health)) = view.component(wires::HEALTH).and_then(|c| c.get(0, 22))
+        else {
             panic!("its health at birth");
         };
-        // Its health told up to its activation, read past the client's filter of mob updates.
-        let mut told = Vec::new();
+        let stats = view.component(wires::STATS).unwrap();
+        let most = stats
+            .patch(0, 0)
+            .unwrap()
+            .entries
+            .into_iter()
+            .find_map(|entry| match entry {
+                (2, Change::Update(Val::F32(most))) => Some(f64::from(most)),
+                _ => None,
+            });
+        let own = stats.patch(0, 1).map_or(0, |mods| mods.entries.len());
+        let share = health / most.expect("its MaxHealth");
+        assert!(
+            (share - times).abs() < 1e-6 && own == mods,
+            "{line}: {share} {own}"
+        );
+        // No health told up to its activation, read past the client's filter of mob updates.
         loop {
             let Some(Read::Message(message)) = admin.world.read(TIMEOUT).await else {
                 panic!("no activation");
@@ -789,14 +826,11 @@ async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow(
             if troved::reading::parse_object_activation(&message).is_some() {
                 break;
             }
-            let health = troved::reading::parse_health_update(&message);
-            told.extend(health.map(|(_, health)| health / tier));
+            assert!(
+                troved::reading::parse_health_update(&message).is_none(),
+                "{line}"
+            );
         }
-        assert_eq!(told.len(), times.len(), "{line}");
-        assert!(
-            told.iter().zip(&times).all(|(a, b)| (a - b).abs() < 1e-6),
-            "{line}"
-        );
         command(&mut admin.as_conn, "!despawn").await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         admin.world.drain().await;

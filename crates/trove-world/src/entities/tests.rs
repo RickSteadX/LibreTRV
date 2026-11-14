@@ -100,13 +100,19 @@ fn mob() -> (MobSeed, MobView) {
         position: [1.0, 2.0, 3.0],
         home: [1, 2, 3],
         yaw: 0.0,
+        velocity: [0.0; 3],
         max_health: seed.max_health,
+        health: seed.max_health,
+        mods: Vec::new(),
         slots: Vec::new(),
         speed: seed.ai.speed,
+        told: Vec::new(),
         tags: Vec::new(),
         name: None,
         level: None,
         owner: None,
+        from: None,
+        ai_flags: 0,
     };
     (seed, view)
 }

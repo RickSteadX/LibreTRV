@@ -2248,7 +2248,9 @@ pub struct ApplyEffects {
     /// Field 6: it ends once its holder begins an item without the tag `nointeractiondespawn`
     /// (FACT `FUN_140793400`).
     pub ends_at_begin: bool,
-    /// Field 10: how many seconds after its add it applies its list (FACT `FUN_140792c10`).
+    /// Field 10: how many seconds after its add it applies its list (FACT `FUN_140792c10`). The
+    /// official server applied the World Ender's at its base's end instead, 1 s, not this 1.5
+    /// (OBSERVED 103-463 capture 2026-11-14, 3 of 3), as troved does.
     pub delay: f64,
     /// Its base's HUD icon, s0 f16: a held one with an icon is told (INFERRED: Empowered Growth's
     /// is, the gatling's full spawner without one is not).

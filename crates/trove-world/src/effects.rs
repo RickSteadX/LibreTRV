@@ -14,25 +14,28 @@
 //! its children are then its own, which its end removes with s1.f3, and with s1.f6 it ends at the
 //! tick after its holder begins an item whose catalog tags lack `NO_INTERACTION_DESPAWN` (FACT
 //! `FUN_140793400`, which queues the removal; `kinds`); a mob's one-shot one (s1.f2 true) that
-//! holds a shape the players see (`TOLD_SHAPE`) is held and told for a tick, the parent of none
-//! (ours, a player's twin OBSERVED; Shadow Titans step DN2), and a mob's with a delay,
-//! s1.f10, is held, told so, to its delay's first tick, which applies its list and ends it
-//! (`periodic`; INFERRED, WIKI: the World Ender's bomb falls past its 1 s; step DN4). A 0x226
+//! holds a shape the players see (`TOLD_SHAPE`) is held and told for two ticks (`TOLD_HOLD`), the
+//! parent of none (Shadow Titans steps DN2 and T4), and a mob's with a delay, s1.f10, is held,
+//! told so, to its own end, its base's f4 × f25, whose tick applies its list and ends it
+//! (`periodic`; OBSERVED 103-463 capture 2026-11-14: the World Ender's bomb came 1.01 s after its
+//! delay's add, its base f4 1 and its s1.f10 1.5, 3 of 3; what s1.f10 times is UNKNOWN; steps DN4
+//! and T5). A 0x226
 //! applies one entry of its list, by weight on the dice, as a hit's effect goes on, with nothing
 //! asked again when CanApply refuses it, and is not held (FACT `FUN_140797330`). A 0x236 applies
 //! its s1.f0 to its holder once, cast and mapped as its s1 says, and does nothing more, so is not
 //! held (FACT `FUN_140703910`; not held, ours). A 0x11A asks for a spawn
-//! ([`Application::spawns`]) and is not held; a 0x220 sets its holder's removal once (FACT
-//! `FUN_1406ed7f0`), an ability entity's (`entities.rs`), and is not held. A copy of the same
-//! prefab from the same caster is refreshed; of a mob's cast, the first copy its base's
+//! ([`Application::spawns`]) and is not held, but a mob's whose prefab holds attachment effects
+//! (0x16A) is held and told for two ticks (`TOLD_HOLD`); a 0x220 sets its holder's removal once
+//! (FACT `FUN_1406ed7f0`), an ability entity's (`entities.rs`), and is not held. A copy of the
+//! same prefab from the same caster is refreshed; of a mob's cast, the first copy its base's
 //! [`trove_content::tables::Refreshes`] lets, and a 0x108's fire leaves a held copy that takes no
 //! refresh alone (FACT `FUN_1406bbd20`; the fire's INFERRED, the Dreadnought's C19; Shadow Titans
-//! step HK5). Otherwise the effect is added, in map f0 for a hit's
-//! f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with
-//! f20 false, refreshes a copy with the source 0 whatever item cast it (ours), so a client's item
-//! ids cannot stack copies; a worn item's refreshes none (FACT), nor a 0x158's by no one (FACT,
-//! `Sim::apply_area`). [`Application`] says what became of each prefab the apply reached, and
-//! `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
+//! step HK5), a mob's damage copy `COPY_HOLD` past its life. Otherwise the effect is added, in map
+//! f0 for a hit's f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast,
+//! a 0x10E with f20 false, refreshes a copy with the source 0 whatever item cast it (ours), so a
+//! client's item ids cannot stack copies; a worn item's refreshes none (FACT), nor a 0x158's by
+//! no one (FACT, `Sim::apply_area`). [`Application`] says what became of each prefab the apply
+//! reached, and `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
 //!
 //! A holder's tags are its own prefab's plus those of the effects it holds (INFERRED: a stun's
 //! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
@@ -40,8 +43,9 @@
 //! exe's test reads no bar, X7, but `boomeranger_ability` sits on a bar item alone and its cuts ran
 //! in 18 of 18 triples, OBSERVED). Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal
 //! (INFERRED). Not checked: f3's world flag, which no troved world sets. A mob's cooldown of a
-//! path is the one an add of an effect of base f9 starts on it, told to no one (INFERRED the
-//! writer, census section 33; Shadow Titans step DN1).
+//! path is the one an add of an effect of base f9 starts on it (INFERRED the writer, census
+//! section 33; Shadow Titans step DN1), its end told as its abilities' are, where its prefab holds
+//! 0x112 (`WorldEvent::MobCooled`; Shadow Titans T5).
 //!
 //! An effect lasts f4 × f25 seconds, × f7 on a player, and a negative one never ends. It ends at
 //! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
@@ -52,8 +56,9 @@
 //! casts or acid's touch gives puts its s1.f8 mods on its holder so, their source the effect,
 //! and each refresh grows its hits by s1.f11 (FACT `FUN_14066a110`, `FUN_140669c90`; Shadow
 //! Titans step LU3), a player's neither (ours). A mob's own 0x140 goes on it at its
-//! birth as an ability entity's does, cast by itself, what the engine runs whole of it alone
-//! (`Sim::mob_born`, Shadow Titans step S3a). A mob's cast ends at its prefab's 0x142 if that
+//! birth as an ability entity's does, cast by itself, what the engine runs whole of it alone,
+//! told in its spawn (`Sim::own_born`, Shadow Titans steps S3a and B5), and so is what a mob's
+//! 0x10E puts on it (`Sim::apply_untold`). A mob's cast ends at its prefab's 0x142 if that
 //! comes first, refreshed or not (FACT `FUN_1406ed5f0`; Shadow Titans step HK6). The
 //! stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which fires
 //! first at its add), the trigger (0x12C), the shaped hit (0x2FE) and the scale by health (0x2BC)
@@ -84,9 +89,10 @@
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
 //! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
-//! see (`TOLD_SHAPE`), nor of an inline effect, which no file names (ours), nor of a mob's cast on
-//! itself that its 0x142 ends before its base would (ours, OBSERVED the affix magnet's aura); a
-//! player who comes later is shown what is held. A mob's death or a
+//! see (`TOLD_SHAPE`), nor of an inline effect, which no file names (ours); a mob's cast on itself
+//! that its 0x142 ends is told too (OBSERVED 103-463 capture 2026-11-14: the Hydrakken's two
+//! magnet auras in f1 from its splitter's tick to their 3 s). A player who comes later is shown
+//! what is held. A mob's death or a
 //! holder's removal drops its effects silently. A player's death ends all its effects with their removals at the next tick, a leave drops them with the
 //! player, and a class switch ends those of its old bar's items. Times are on the instance's clock
 //! until troved encodes them.
@@ -108,9 +114,9 @@ use trove_content::tables::{
 use crate::ability_entities::{life_end, spawn_effects};
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Instance, Sim, Vitals};
-use crate::mobs::sheet::{MobModifier, MobSheet, SheetChange};
+use crate::mobs::sheet::{FIRST_EFFECT_KEY, MobModifier, MobSheet, SheetChange};
 use crate::motion::Blocks;
-use crate::stats::{MAX_HEALTH, POWER_RANK, Source, StatSheet};
+use crate::stats::{POWER_RANK, Source, StatSheet};
 
 /// The intercept's modes that catch an effect (FACT `FUN_1406e6a70`).
 pub(crate) const INTERCEPTING_MODES: [i64; 3] = [0, 1, 5];
@@ -144,6 +150,25 @@ pub(crate) const SERVER_ONLY: [u64; 8] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x27
 /// holds one, each of the Boomeranger's 4 untold none; `minibloom_spawner` told once in the capture
 /// of 103-459).
 pub(crate) const TOLD_SHAPE: [u64; 4] = [0x2C, 0x16A, 0x12, 0xD4];
+
+/// Attachment effects, which a mob's spawner (0x11A) must hold to be told (module docs): OBSERVED
+/// 103-463 capture 2026-11-14, the Hydrakken's spews 32 of 32 told and the Dreadnought's salvo
+/// pods 24 of 24, the spawners without one 0 of 9; FACT that among the Hydrakken's 0x11As only the
+/// spews hold one.
+const ATTACHMENTS: u64 = 0x16A;
+
+/// How long such a spawner, or a mob's one-shot 0x5C with a told shape, is held: two ticks, as it
+/// goes at the first tick past one and a half (OBSERVED 103-463 capture 2026-11-14: the spews went
+/// 0.079 to 0.083 s after their adds, 32 of 32, the Hydrakken's rampage splitter 0.076 s on and
+/// the Dreadnought's blast splitter 0.080 s on, both in f0; the margin ours).
+const TOLD_HOLD: Duration = Duration::from_millis(60);
+
+/// How long past its life a mob's fire holds the damage copy it leaves (module docs): about 0.1 s,
+/// so that the copy goes at the first tick at or past its life and 0.1 s (OBSERVED 103-463 capture
+/// 2026-11-14: the autocannon's 0.05 s copies held 0.162 s, the Sawblade's 0.1 s ones 0.20 s and
+/// added again at its next fire, 0.243 s apart, and the Dreadnought's 0.1 s fire copies on itself
+/// 0.2 s, about 50). 10 ms under, as the tick ends an effect only past its end (ours).
+const COPY_HOLD: Duration = Duration::from_millis(90);
 
 /// The team, 0x0C f1, of a player's entity, its bullets and its effects (OBSERVED: every official
 /// player entity, 112 of 112 `iceshards_bullet` spawns, every add of the ice mage's effects with a
@@ -761,19 +786,23 @@ impl Sim {
                 if !list.field_7.is_empty() {
                     debug!(prefab = %key, "a 0x5C's second list (s1.f7) is not run");
                 }
-                // A mob's with a shape the players see is held, and told, for a tick (module docs).
+                // A mob's with a shape the players see is held, and told, for two ticks (module
+                // docs).
                 let shown = TOLD_SHAPE.iter().any(|kind| found.has(*kind));
                 let by_mob = self.ents.brain.contains_key(&ask.caster);
-                let delay = Duration::try_from_secs_f64(list.delay).ok();
-                let delay = delay.filter(|delay| by_mob && !delay.is_zero());
-                if (shown || delay.is_some()) && by_mob {
+                let delays = list.delay > 0.0;
+                if (shown || delays) && by_mob {
                     let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                     if let Some(added) = self.effects.get_mut(id) {
-                        added.end = delay.is_none().then_some(now);
-                        added.state.next_fire = delay.and_then(|delay| now.checked_add(delay));
+                        // A delayed one's list goes on at its own end (module docs).
+                        (added.end, added.state.next_fire) = if delays {
+                            (None, added.end)
+                        } else {
+                            (Some(now + TOLD_HOLD), None)
+                        };
                     }
                     out.steps.push(step(Outcome::Added(id)));
-                    if delay.is_some() {
+                    if delays {
                         return;
                     }
                 } else {
@@ -805,6 +834,13 @@ impl Sim {
             }
             EffectDetail::Spawn(_) => {
                 out.steps.push(step(Outcome::Spawn));
+                // A mob's with attachment effects is held, and told, for two ticks (module docs).
+                if self.ents.brain.contains_key(&ask.caster) && found.has(ATTACHMENTS) {
+                    let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                    if let Some(added) = self.effects.get_mut(id) {
+                        added.end = Some(now + TOLD_HOLD);
+                    }
+                }
                 out.spawns.push(SpawnRequest {
                     prefab: key.clone(),
                     holder: ask.holder,
@@ -912,6 +948,14 @@ impl Sim {
         }
         let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
         out.steps.push(step(Outcome::Added(id)));
+        // A mob's fire: one a mob cast, or a ranked mob's own 0x108 cast by no one once its owner
+        // went (`Sim::cast_by`).
+        let fired_by = ask.parent.and_then(|fire| self.effects.get(fire));
+        let mob_fire =
+            by_mob || fired_by.is_some_and(|fire| self.ents.brain.contains_key(&fire.holder));
+        if keeps && mob_fire && matches!(effect.detail, EffectDetail::Damage(_)) {
+            self.hold_copy(id, &effect.base, now);
+        }
         match &effect.detail {
             EffectDetail::Apply(list) => {
                 // A held 0x5C: what it applies is its own (module docs).
@@ -985,12 +1029,32 @@ impl Sim {
     }
 
     /// Who casts what `applies` puts on for `holder`: its owner, or itself without one, else no
-    /// one (FACT `FUN_1406c22a0`; [`trove_content::tables::Applies::by_holder`]).
+    /// one (FACT `FUN_1406c22a0`; [`trove_content::tables::Applies::by_holder`]). A ranked mob,
+    /// which a mob's chain bears with its owner's stats, casts in its owner's name while the owner
+    /// is in the world, and no one's after (OBSERVED 103-463 capture 2026-11-14: the Sawblade's
+    /// touch named the Daughter in 6 of 6 hits while she was there and no one in the one after her
+    /// removal). A zone summon casts in its own (ours: no capture shows a Spikebot's touch).
     fn cast_by(&self, holder: EntityId, applies: &Applies) -> EntityId {
         if !applies.by_holder {
             return NO_CASTER;
         }
+        let ranked = self.ents.brain.get(&holder).filter(|mind| mind.ranked);
+        if let Some(owner) = ranked.and_then(|mind| mind.view.owner) {
+            let there = self.ents.brain.contains_key(&owner);
+            return if there { owner } else { NO_CASTER };
+        }
         self.ents.owner.get(&holder).copied().unwrap_or(holder)
+    }
+
+    /// Holds the damage copy `id` of `base` that a mob's fire added at `now` [`COPY_HOLD`] past
+    /// its life, its 0x142 still first (module docs).
+    fn hold_copy(&mut self, id: EntityId, base: &EffectBase, now: Instant) {
+        let Some(copy) = self.effects.get_mut(id) else {
+            return;
+        };
+        let on_player = self.ents.session.contains_key(&copy.holder);
+        let held = end_of(base, on_player, now).and_then(|end| end.checked_add(COPY_HOLD));
+        copy.end = held.into_iter().chain(copy.removal).min();
     }
 
     /// A 0x220's removal of `holder` `seconds` after `now` (module docs): only an ability entity's,
@@ -1155,11 +1219,7 @@ impl Sim {
         let by_mob = self.ents.brain.contains_key(&ask.caster);
         let removal = by_mob.then(|| life_end(found, now)).flatten();
         let lasts = end_of(&component.base, on_player, now);
-        // A mob's cast on itself that its 0x142 ends is not told (module docs).
-        let ends_own = ask.holder == ask.caster
-            && removal.is_some_and(|removal| lasts.is_none_or(|lasts| removal <= lasts));
         let told = !found.is_inline()
-            && !ends_own
             && (!SERVER_ONLY.contains(&component.component)
                 || TOLD_SHAPE.iter().any(|kind| found.has(*kind))
                 || matches!(&component.detail, EffectDetail::Apply(list) if list.held && !list.icon.is_empty()));
@@ -1545,12 +1605,89 @@ impl Sim {
         self.apply_asked(ask, prefab, Via::Hit, now)
     }
 
-    /// The mob `id`'s own effects at its birth (Shadow Titans step S3a): what its prefab's 0x140
-    /// applies, as an ability entity's does (FACT `FUN_1406be050`), cast by itself, then the
-    /// `attached` of its zone spawn's f14 cast by their caster (S3b, INFERRED), each that the
-    /// engine runs whole as a mob's ([`Readiness::mob_ready`], its 0x12C's f3 too) on it, once,
-    /// its health keeping its share of the most they leave it (ours). What the players are told
-    /// after its spawn: their adds and mods, and its health where it is not its spawn's.
+    /// The mob `id`'s own effects at its birth, before its spawn is told (Shadow Titans steps S3a
+    /// and B5): what its prefab's 0x140 applies, as an ability entity's does (FACT
+    /// `FUN_1406be050`), cast by itself, each that the engine runs whole as a mob's
+    /// ([`Readiness::mob_ready`], its 0x12C's f3 too) on it, once, its health keeping its share of
+    /// the most they leave it (ours). Their adds are told to no one, and their mods and that most
+    /// go in its spawn ([`MobView::mods`], [`MobView::health`]; OBSERVED 103-463 capture
+    /// 2026-11-14: the Dreadnought's MaxHealth × 3, 3 of 3, and the snakes' × 0.5, 17 of 17, in the
+    /// spawn's 0x0E f1 with the whole health in 0x02 and no 0x102 entry). What the players are
+    /// told after its spawn of the rest they did, and the spawns they asked for.
+    ///
+    /// [`MobView::mods`]: crate::MobView::mods
+    /// [`MobView::health`]: crate::MobView::health
+    pub(crate) fn own_born(&mut self, id: EntityId, now: Instant) -> Application {
+        let content = Arc::clone(&self.content);
+        let own = (self.ents.spawned.get(&id)).and_then(|own| content.prefabs.get(&own.prefab));
+        let ranked = self.ents.brain.get(&id).is_some_and(|mind| mind.ranked);
+        let at_spawn = own.and_then(|own| own.at_spawn.as_ref());
+        let paths = at_spawn.map(|at_spawn| spawn_effects(at_spawn, ranked));
+        let before = self.ents.vitals.get(&id).copied();
+        let mut out = Application::default();
+        for path in paths.unwrap_or_default() {
+            if !Readiness::of_chain(path, &content.prefabs).mob_ready() {
+                debug!(effect = %path, "a mob's own effect the engine does not run whole");
+                continue;
+            }
+            let applied = self.apply_untold(id, path, now);
+            // Its sheet's change goes in its spawn instead.
+            let in_spawn = |event: &WorldEvent| matches!(event, WorldEvent::MobSheetChanged { mob, .. } if *mob == id);
+            let told = applied
+                .events
+                .into_iter()
+                .filter(|out| !in_spawn(&out.event));
+            out.events.extend(told);
+            out.spawns.extend(applied.spawns);
+        }
+        let ents = &mut self.ents;
+        let (Some(mind), Some(vitals), Some(before)) =
+            (ents.brain.get_mut(&id), ents.vitals.get_mut(&id), before)
+        else {
+            return out;
+        };
+        if vitals.max != before.max {
+            let share = before.now() / before.max;
+            *vitals = Vitals::born(vitals.max * share, vitals.max).unwrap_or(*vitals);
+        }
+        mind.view.health = vitals.max;
+        let mods = mind.sheet.entries().range(FIRST_EFFECT_KEY..);
+        mind.view.mods = mods.map(|(key, entry)| (*key, entry.clone())).collect();
+        out
+    }
+
+    /// Applies `path` to the mob `id`, cast by itself, as an applier at `now`, as [`Sim::apply`]
+    /// does, but the effects it adds on `id` are told to no one, their adds, refreshes and ends
+    /// (module docs): its own 0x140's at its birth ([`Sim::own_born`]) and its 0x10E's f2
+    /// (OBSERVED 103-463 capture 2026-11-14: no 0x102 entry on the Daughter for her moonlight's
+    /// and her explosion's pillars, 0 of 2; INFERRED for every mob's 0x10E, the Spike Walker's
+    /// Spikebots instant showing none either). What they do to others is told as ever.
+    pub(crate) fn apply_untold(&mut self, id: EntityId, path: &str, now: Instant) -> Application {
+        let mut applied = self.apply((id, id, None), path, Via::Applier, now);
+        let added = applied.steps.iter().filter_map(|step| match step.outcome {
+            Outcome::Added(effect) => Some(effect),
+            _ => None,
+        });
+        let added: Vec<EntityId> = added.collect();
+        for &effect in &added {
+            if let Some(held) = self.effects.get_mut(effect).filter(|e| e.holder == id) {
+                held.told = false;
+            }
+        }
+        applied.events.retain(|out| {
+            !matches!(&out.event, WorldEvent::EffectAdded { holder, effect, .. }
+                if *holder == id && added.contains(effect))
+        });
+        applied
+    }
+
+    /// The `attached` of the mob `id`'s zone spawn's f14 at its birth, after its spawn (Shadow
+    /// Titans steps S3b and B5), each cast by their `caster` (INFERRED) that the engine runs whole
+    /// as a mob's on it, once, its health keeping its share of the most they leave it (ours):
+    /// what the players are told, their adds and mods in its birth's frame, and its health where
+    /// it is not its spawn's. Health those effects changed goes with its first transform update, a
+    /// transform period on ([`Sim::born_health`]; OBSERVED 103-463 capture 2026-11-14: the eyes'
+    /// MaxHealth × 0.2 told in 0x02 about 1.01 s on, 11 of 11).
     pub(crate) fn mob_born(
         &mut self,
         blocks: &Blocks,
@@ -1559,16 +1696,11 @@ impl Sim {
         now: Instant,
     ) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
-        let own = (self.ents.spawned.get(&id)).and_then(|own| content.prefabs.get(&own.prefab));
-        let ranked = self.ents.brain.get(&id).is_some_and(|mind| mind.ranked);
-        let at_spawn = own.and_then(|own| own.at_spawn.as_ref());
-        let paths = at_spawn.map(|at_spawn| spawn_effects(at_spawn, ranked));
-        let paths = paths.unwrap_or_default().into_iter().map(|path| (path, id));
         let before = self.ents.vitals.get(&id).copied();
         let mut events = Vec::new();
-        for (path, caster) in paths.chain(attached.iter().map(|path| (path, caster))) {
+        for path in attached {
             if !Readiness::of_chain(path, &content.prefabs).mob_ready() {
-                debug!(effect = %path, "a mob's own effect the engine does not run whole");
+                debug!(effect = %path, "a mob's zone spawn's effect the engine does not run whole");
                 continue;
             }
             let applied = self.apply((id, caster, None), path, Via::Applier, now);
@@ -1581,21 +1713,45 @@ impl Sim {
         else {
             return events;
         };
-        if vitals.max != before.max {
+        let changed = vitals.max != before.max;
+        if changed {
             let share = before.now() / before.max;
             *vitals = Vitals::born(vitals.max * share, vitals.max).unwrap_or(*vitals);
         }
-        let (health, spawned) = (vitals.now(), mind.view.max_health);
-        if health != spawned {
+        let health = vitals.now();
+        if health == mind.view.health {
+            return events;
+        }
+        if changed {
+            let told = now + content.data.tuning().ai.transform_period;
+            self.health_due.push((told, id));
+        } else {
             events.extend(self.to_all(&WorldEvent::MobHealth { mob: id, health }));
         }
         events
     }
 
+    /// The health of each live mob due to be told by `now` ([`Sim::mob_born`]), to every player
+    /// present.
+    pub(crate) fn born_health(&mut self, now: Instant) -> Vec<Outgoing> {
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.health_due)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.health_due = later;
+        let mut events = Vec::new();
+        for (_, mob) in due {
+            let vitals = self.ents.vitals.get(&mob).filter(|vitals| vitals.alive());
+            if let Some(health) = vitals.map(Vitals::now) {
+                events.extend(self.to_all(&WorldEvent::MobHealth { mob, health }));
+            }
+        }
+        events
+    }
+
     /// The mob `id`'s sheet with `mods` under `key`, an effect's or a timed use's
-    /// (`MobSheet::set_effect`): its speed and its most health follow the sheet, the most its
-    /// spawn's while the sheet leaves stat 2 as it is, its health within it (Shadow Titans step
-    /// S3a). What changed; `None` for no mob.
+    /// (`MobSheet::set_effect`): its speed and its most health follow the sheet, the most over
+    /// its spawn's ([`MobSheet::most`]), its health within it (Shadow Titans steps S3a and B1).
+    /// What changed; `None` for no mob.
     pub(crate) fn set_mob_mods(
         &mut self,
         id: EntityId,
@@ -1605,14 +1761,7 @@ impl Sim {
         let mind = self.ents.brain.get_mut(&id)?;
         let change = mind.sheet.set_effect(key, mods);
         mind.ai.set_speed_factor(mind.sheet.movement_factor());
-        let spawned = mind.view.max_health;
-        #[allow(clippy::cast_possible_truncation)]
-        let (base, most) = (spawned as f32, mind.sheet.value(MAX_HEALTH, spawned as f32));
-        let most = if most == base {
-            spawned
-        } else {
-            f64::from(most)
-        };
+        let most = mind.sheet.most(mind.view.max_health);
         if let Some(vitals) = self.ents.vitals.get_mut(&id) {
             vitals.follow(most);
         }
@@ -1641,5 +1790,5 @@ mod trigger;
 
 pub(crate) use dot::{EFFECT_HIT_FLAG, EffectHit, MAX_EFFECT_HITS};
 pub(crate) use shield::Incoming;
-pub(crate) use stun::ai_flags;
+pub(crate) use stun::STUN_AI_FLAG;
 pub(crate) use trigger::Heard;

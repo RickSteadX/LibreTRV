@@ -2,17 +2,20 @@
 //! and 6).
 //!
 //! A watering can's or the Insta-Grower's use is a hold, begun as a key's is
-//! (`crate::world::actions`, INFERRED; the gardening design's U5): troved answers its begin with
-//! nothing, and once its item's hold time (0x3AE or 0x1C6 s1 f0) and tuning.yaml's
+//! (`crate::world::actions`; the gardening design's U5): troved answers its begin with nothing,
+//! and once its item's hold time (0x3AE or 0x1C6 s1 f0) and tuning.yaml's
 //! `gardening.hold_slack_ms` have passed, or its client ends it after the hold time, the item does
 //! its work ([`trove_world::Registry::finish_hold`]) and one is taken when the can is used up
 //! (0x3AE s2 f6) or an Insta-Grower was used (ours: only when it watered or grew something, as the
 //! client begins a can's use only with a plant to water, FACT `FUN_140680440`; an Insta-Grower
-//! only when a sprout grew). An end more than a tick ([`TICK`]) before the hold time calls it off;
-//! one within it counts as done, as a vault key's does (ours: the client ends a use it completed
-//! when its channel does, and its End can come a little sooner than its Begin did). The slack lets
-//! the client's own channel finish before its item goes; the item's work goes out joined
-//! ([`WorldHost::route_joined`]), an Insta-Grower's upkeep entities with it.
+//! only when a sprout grew). OBSERVED once for a golden can (the 103-463 water capture): no
+//! answer to the begin, the water and the can taken about 3.0 s after the begin reached the
+//! server, and no End after the full hold, so the due timer is what finishes a completed hold.
+//! An End more than a tick ([`TICK`]) before the hold time calls it off (OBSERVED: one at 0.89 s
+//! watered nothing and took no can); one within it counts as done, as a vault key's does (ours).
+//! tuning.yaml puts the slack at 0, as the capture's timing gives (one sample): the client began
+//! half a round trip before troved hears of it, so its own channel is done first. The item's
+//! work goes out joined ([`WorldHost::route_joined`]), an Insta-Grower's upkeep entities with it.
 //!
 //! A ridden conveyance's riding abilities that hold a 0x3A4 water (s1 f4 false) or harvest (true)
 //! as their rider moves: each at most once its period (s1 f3, 0.5 s on the waterer and harvester

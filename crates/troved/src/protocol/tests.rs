@@ -1436,8 +1436,11 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
         event_parts(&on_player_resurrect(41)),
         ("OnPlayerResurrect".to_owned(), 41, None, vec![])
     );
+    // A Pinnacle's death, which the server raises, ends 4.0 (OBSERVED 103-463 capture 2026-11-14).
+    let raised = event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8], true)).3;
+    assert_eq!(raised[3], Param::F32(4.0));
     assert_eq!(
-        event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8])),
+        event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8], false)),
         (
             "PlayDyingEffects".to_owned(),
             41,
@@ -1493,18 +1496,17 @@ fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
     assert_eq!(round_trip(&later[0]), update);
 }
 
-/// Shadow Titans step DN5, made-up values: a mob's leap tells `SetPositionTarget (target, start)`
-/// and `SetLeapVelocity (velocity)` as item RPCs on its ability, on 0x78 in the ability slots'
-/// field 4, each payload in its event's sent kinds of the schema, then a zero. A player's dash
-/// (the neon ninja's step NN10) tells its `SetPositionTarget` the same, field 4 the bar's 202.
+/// Shadow Titans step DN5, made-up values: a mob's leap tells `SetLeapVelocity (velocity)` as an
+/// item RPC on its ability, on 0x78 in the ability slots' field 4, its payload in its event's sent
+/// kinds of the schema, then a zero. A player's dash (the neon ninja's step NN10) tells its
+/// `SetPositionTarget (target, position)` the same, field 4 the bar's 202.
 #[test]
-fn a_mobs_leap_tells_its_aim_and_velocity_in_the_schemas_kinds() {
+fn a_mobs_leap_tells_its_velocity_and_a_dash_its_aim_in_the_schemas_kinds() {
     use trove_codec::generated::exe_103_457::net_events::SIGNATURES;
     let ([target, start], velocity) = ([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [0.5, 10.0, -0.5]);
     let mob_slots = net_event::MOB_SLOTS_COMPONENT_ID;
     let aim_rpc = net_event::SET_POSITION_TARGET;
     let rpcs = [
-        (leap_aim(41, 9, target, start), aim_rpc, mob_slots),
         (
             leap_velocity(41, 9, velocity),
             net_event::SET_LEAP_VELOCITY,
@@ -1540,7 +1542,7 @@ fn a_mobs_leap_tells_its_aim_and_velocity_in_the_schemas_kinds() {
         told.push(params);
     }
     let aim = vec![Param::Vec3f(target), Param::Vec3f(start)];
-    assert_eq!(told, [aim.clone(), vec![Param::Vec3f(velocity)], aim]);
+    assert_eq!(told, [vec![Param::Vec3f(velocity)], aim]);
 }
 
 #[test]
@@ -1718,6 +1720,26 @@ fn a_shot_slows_its_mob_from_its_ability_as_the_official_server_sent_it() {
         stats(&mob_cast(9, ability, None, 0)),
         [0xce, 0x01, 0x2e, 0x16, 0x08, 0x1e]
     );
+}
+
+#[test]
+fn a_mobs_first_use_of_a_slot_touches_its_item_as_the_official_server_did() {
+    // Slot 2 of 16, its 0x6C's f19 group taking the item's own id: s8-mob-attacks section 2.2's
+    // bytes, the slot's token `24`.
+    let item: u64 = 0x0001_2345;
+    let run = run_of(&slot_touch(9, (2, 16), item, (0x6c, 19)));
+    let view = UpdateView::parse(&run).unwrap();
+    assert_eq!(view.wires().collect::<Vec<_>>(), [wires::ABILITY_SLOTS]);
+    let mut touch = vec![0x3e, 0xae, 0x10, 0x24, 0x5e, 0x12, 0x01, 0x00, 0x6c, 0x0e];
+    touch.extend([0x1e, 0xae, 0x13, 0x26]);
+    touch.extend(item.to_le_bytes());
+    touch.extend([0x1e, 0x1e, 0x1e, 0x08, 0x1e]);
+    let body = view
+        .component(wires::ABILITY_SLOTS)
+        .unwrap()
+        .body()
+        .to_vec();
+    assert_eq!(body, touch, "{}", hex(&body));
 }
 
 #[test]
@@ -2265,7 +2287,13 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     // and its waves, not started (s1 f1 left at the client's -1).
     let [mob, boss] = ["npc/zq_mob", "npc/zq_boss"].map(String::from);
     let waves = [vec![mob; 2], vec![boss]];
-    let quest = quest_spawn(quest_id, "quest_assault_trigger", [-1752, 134, 341], &waves);
+    let quest = quest_spawn(
+        quest_id,
+        "quest_assault_trigger",
+        [-1752, 134, 341],
+        &waves,
+        None,
+    );
     let quest = round_trip(&quest);
     let fields: Vec<u32> = quest.fields.iter().map(|f| f.num).collect();
     assert_eq!(fields, [0, 1, 3, 4, 5], "no prefab");
@@ -2376,12 +2404,42 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     use trove_world::skulls::Stage;
 
     let (totem, quest, cell) = (90_004u64, 90_005u64, [-1752, 134, 341]);
-    let spawn = round_trip(&quest_spawn(quest, "quest_assault_trigger", cell, &[]));
+    let spawn = round_trip(&quest_spawn(
+        quest,
+        "quest_assault_trigger",
+        cell,
+        &[],
+        None,
+    ));
     let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
     let entity = trove_entity::EntityView::parse(blob).unwrap();
     let region = entity.component(0xc0).unwrap().get(0, 9);
     let centre = Val::Floats(vec![-1752.0, 134.0, 341.0]);
     let region_of = Obj::new().with(2, Val::Int(2)).with(3, centre);
+    assert_eq!(region, Some(Val::Obj(region_of)));
+    // A Pinnacle's (OBSERVED 103-463 capture 2026-11-14): its floor's text, s1 f2 128, no circle,
+    // and a box of its floor's size over the arena, from the floor under the totem up.
+    let titan = trove_world::tower::FloorQuest {
+        text: "$Quest_zq".into(),
+        size: [55, 39, 55],
+    };
+    let spawn = round_trip(&quest_spawn(
+        quest,
+        "quest_assault_trigger",
+        cell,
+        &[],
+        Some(&titan),
+    ));
+    let blob = spawn.field(1).unwrap().value.as_bytes().unwrap();
+    let entity = trove_entity::EntityView::parse(blob).unwrap();
+    let pinnacle = entity.component(0xee).unwrap();
+    let texts = [2, 4, 8].map(|num| pinnacle.get(1, num));
+    let text = Some(Val::Str("$Quest_zq".into()));
+    assert_eq!(texts, [Some(Val::F32(128.0)), None, text]);
+    let corners = [[-1779, 133, 314], [-1724, 172, 369]].map(|cell| Val::Ints(cell.to_vec()));
+    let [low, high] = corners;
+    let region_of = Obj::new().with(0, low).with(1, high).with(2, Val::Int(5));
+    let region = entity.component(0xc0).unwrap().get(0, 9);
     assert_eq!(region, Some(Val::Obj(region_of)));
     // The 0xEE body of the quest's update in the frame of `stage`.
     let assault = |stage: Stage| {

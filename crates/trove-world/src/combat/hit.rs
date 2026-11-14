@@ -90,6 +90,15 @@ impl CombatStats {
         self
     }
 
+    /// These stats with stat `stat` at `value`; as they are past the array.
+    #[must_use]
+    pub fn with_stat(mut self, stat: usize, value: f32) -> Self {
+        if let Some(held) = self.values.get_mut(stat) {
+            *held = value;
+        }
+        self
+    }
+
     /// Stat `stat`; 0 past the array, as the client's getter has none.
     #[must_use]
     pub fn stat(&self, stat: usize) -> f32 {
@@ -277,7 +286,10 @@ pub const STABILITY: usize = 6;
 /// strength along the ground part of `away`'s unit, and up 5 × 0.33 × the strength, at most 0.66
 /// and at least f23; none when that ground part's square is at most 0.001 (INFERRED: of a unit in
 /// three dimensions), or neither the strength nor f23 is above 0. The exe takes a stability share
-/// off `stability` that no hit is given (f33 is never read), so none here (ours).
+/// off `stability` that no hit is given (f33 is never read), so none here (ours). The push adds
+/// the target's own `velocity` (OBSERVED 103-463 capture 2026-11-14: the player's pushes at rest
+/// are the formula's, and of 38 while moving most lie along its last reported velocity, 11 within
+/// 0.15 of the at-rest value with it taken off; which velocity the server reads is INFERRED).
 #[must_use]
 pub fn knockback(
     info: &DamageInfo,
@@ -285,6 +297,7 @@ pub fn knockback(
     most: f64,
     stability: f32,
     away: [f32; 3],
+    velocity: [f32; 3],
 ) -> Option<[f32; 3]> {
     #[allow(clippy::cast_precision_loss)]
     let from = info.knockback_from as f64;
@@ -307,7 +320,8 @@ pub fn knockback(
     }
     let (x, z) = (x / ground.sqrt(), z / ground.sqrt());
     let up = (0.33 * strength).min(0.66).max(info.knockup);
-    Some([5.0 * strength * x, 5.0 * up, 5.0 * strength * z])
+    let push = [5.0 * strength * x, 5.0 * up, 5.0 * strength * z];
+    Some(std::array::from_fn(|k| push[k] + velocity[k]))
 }
 
 // ----- docs/abilities-plan.md step 5: damage type 4 -----
@@ -589,7 +603,7 @@ mod tests {
                 knockback_factor: f10,
                 ..DamageInfo::DEFAULT
             };
-            knockback(&info, 10.0, 100.0, 0.0, [1.0, 0.0, 0.0]).map(|push| push[0])
+            knockback(&info, 10.0, 100.0, 0.0, [1.0, 0.0, 0.0], [0.0; 3]).map(|push| push[0])
         };
         // 5 × 1.25 × f10 × f9.
         assert_eq!(push(2.0, 0.5), Some(6.25));

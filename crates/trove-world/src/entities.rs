@@ -109,6 +109,9 @@ pub(crate) struct Spawned {
     /// Whether a mob's chain cast it, but for a mob's bullet: its hits are that mob's while it is
     /// in the world, and none after (`crate::ability_entities`).
     pub(crate) mob: bool,
+    /// The entity it came from, its 0x0C f2, which its impact names too
+    /// (`crate::ability_entities`).
+    pub(crate) parent: Option<EntityId>,
 }
 
 /// Where an entity is, 0x2E f0 and f6.

@@ -231,20 +231,10 @@ pub fn active_interactable(own: u64, picker: u64, path: &str) -> RawMessage {
     action_event(own, crate::world::shop::RECEIVE_ITEM_RPC, &params, bar)
 }
 
-/// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetPositionTarget", int 60, string (vec3f target, vec3f
-/// start)·00), 4: 11}`: the item RPC of a mob's leap 0x78 on its ability `item`, which its ability
-/// slots 0x16 hold (FACT the RPC; ours the form, a launcher's ([`aim_direction`]) with the mob's
-/// container; Shadow Titans step DN5).
-#[must_use]
-pub fn leap_aim(mob: u64, item: u64, target: [f32; 3], start: [f32; 3]) -> RawMessage {
-    let aim = [Param::Vec3f(target), Param::Vec3f(start)];
-    let slots = net_event::MOB_SLOTS_COMPONENT_ID;
-    leap_rpc((mob, slots), item, net_event::SET_POSITION_TARGET, &aim)
-}
-
-/// The same of a player's teleport 0x78 as the others see it, `(vec3f target, vec3f position)` as
-/// its client sent them, field 4 the bar 0x194 (FACT `FUN_14075cb10` relays them in mode 2;
-/// OBSERVED 10 in the goldens; ours the field 4, a launcher's ([`aim_direction`]); the neon
+/// `ReceiveItemRPC {0: player, 1: (i64 item, "SetPositionTarget", int 60, string (vec3f target,
+/// vec3f position)·00), 4: 202}`: a player's teleport 0x78 on its ability `item` as the others see
+/// it, the two as its client sent them, field 4 the bar 0x194 (FACT `FUN_14075cb10` relays them in
+/// mode 2; OBSERVED 10 in the goldens; ours the field 4, a launcher's ([`aim_direction`]); the neon
 /// ninja's step NN10).
 #[must_use]
 pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) -> RawMessage {
@@ -253,7 +243,10 @@ pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) ->
     leap_rpc((player, bar), item, net_event::SET_POSITION_TARGET, &aim)
 }
 
-/// The same of `SetLeapVelocity (vec3f velocity)` ([`leap_aim`]).
+/// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f velocity)·00),
+/// 4: 11}`: the item RPC of a mob's leap 0x78 on its ability `item`, which its ability slots 0x16
+/// hold (FACT the RPC; OBSERVED 103-463 capture 2026-11-14, the Dreadnought's 4 of 4 jumps in this
+/// form; Shadow Titans steps DN5 and T5).
 #[must_use]
 pub fn leap_velocity(mob: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     leap_rpc(
@@ -264,7 +257,7 @@ pub fn leap_velocity(mob: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     )
 }
 
-/// The item RPC `rpc` with `params` of a 0x78 ([`leap_aim`]) on `actor`, field 4 `container`.
+/// The item RPC `rpc` with `params` of a 0x78 ([`leap_velocity`]) on `actor`, field 4 `container`.
 fn leap_rpc((actor, container): (u64, u32), item: u64, rpc: &str, params: &[Param]) -> RawMessage {
     let mut payload = net_event::encode_params(params);
     payload.push(0x00);
@@ -718,9 +711,11 @@ pub fn parts_lost(
 /// `PlayDyingEffects {0: player, 1: (uint 2, vec3f away, f32 1.0, f32 2.0), 4: 32}` of a dying
 /// player: `away` the unit vector from its killer to it on the ground plane, and 2.0 where a
 /// mob's death has 4.0 (the PS4 server stub's death capture, INFERRED for PC,
-/// docs/research/ps4-stub.md section 4).
+/// docs/research/ps4-stub.md section 4); 4.0 for one the server raises, a Pinnacle's (OBSERVED
+/// 103-463 capture 2026-11-14, 2 of 2).
 #[must_use]
-pub fn player_dying_effects(player: u64, away: [f32; 3]) -> RawMessage {
+pub fn player_dying_effects(player: u64, away: [f32; 3], raised: bool) -> RawMessage {
+    let last = if raised { 4.0 } else { 2.0 };
     action_event(
         player,
         net_event::PLAY_DYING_EFFECTS,
@@ -728,9 +723,36 @@ pub fn player_dying_effects(player: u64, away: [f32; 3]) -> RawMessage {
             Param::Uint(2),
             Param::Vec3f(away),
             Param::F32(1.0),
-            Param::F32(2.0),
+            Param::F32(last),
         ],
         DYING_EFFECTS_COMPONENT_ID,
+    )
+}
+
+/// `OnFloorSetCompleted {0: own, 1: (int floor − 1, int difficulty, f32 seconds, list[int]), 4:
+/// 313}`: the player's run cleared floor `floor` (from 1) at `difficulty` in the run's `seconds`,
+/// with the floor's list (OBSERVED 103-463 capture 2026-11-14, 6 of 6; the list's meaning
+/// UNKNOWN). The client's 0x272 handler shows the boss's defeat (INFERRED, the protocol map).
+#[must_use]
+pub fn floor_set_completed(
+    own: u64,
+    floor: usize,
+    difficulty: i64,
+    seconds: f32,
+    list: &[i64],
+) -> RawMessage {
+    let floor = i64::try_from(floor.saturating_sub(1)).unwrap_or_default();
+    let list = list.iter().map(|&item| Param::Int(item)).collect();
+    action_event(
+        own,
+        net_event::ON_FLOOR_SET_COMPLETED,
+        &[
+            Param::Int(floor),
+            Param::Int(difficulty),
+            Param::F32(seconds),
+            Param::List(list),
+        ],
+        net_event::FLOOR_SET_COMPLETED_COMPONENT,
     )
 }
 

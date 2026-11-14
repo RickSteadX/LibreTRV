@@ -170,6 +170,12 @@ pub struct BossMoves {
 pub struct Ai {
     #[serde(rename = "wake_ms", deserialize_with = "millis")]
     pub wake: Duration,
+    /// A Pinnacle's Titan's `wake` (Shadow Titans B2).
+    #[serde(rename = "titan_wake_ms", deserialize_with = "millis")]
+    pub titan_wake: Duration,
+    /// A Titan's summon's `wake` (Shadow Titans B5).
+    #[serde(rename = "summon_wake_ms", deserialize_with = "millis")]
+    pub summon_wake: Duration,
     #[serde(rename = "wander_think_ms", deserialize_with = "millis")]
     pub wander_think: Duration,
     pub p_start: f32,
@@ -193,6 +199,9 @@ pub struct Ai {
     pub transform_period: Duration,
     #[serde(rename = "steer_period_ms", deserialize_with = "millis")]
     pub steer_period: Duration,
+    /// A Titan's `steer_period` (a `meleeBoss`'s; Shadow Titans B2).
+    #[serde(rename = "titan_steer_period_ms", deserialize_with = "millis")]
+    pub titan_steer_period: Duration,
     pub steer_angle: f32,
     pub surround_radius: f32,
     pub place_reached: f32,
@@ -310,6 +319,8 @@ pub struct Combat {
     pub regen_period: Duration,
     #[serde(rename = "respawn_delay_ms", deserialize_with = "millis")]
     pub respawn_delay: Duration,
+    #[serde(rename = "hit_window_ms", deserialize_with = "millis")]
+    pub hit_window: Duration,
 }
 
 /// A player's allies (tuning.yaml's `allies`).
@@ -416,6 +427,16 @@ pub struct Wear {
     pub object_max_health: u32,
     pub max_worn_blocks: usize,
     pub trample_power: u32,
+}
+
+/// The liquid a block converter lays (tuning.yaml's `liquids`, crate::converters).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Liquids {
+    #[serde(rename = "flow_ms", deserialize_with = "millis")]
+    pub flow: Duration,
+    pub flow_most: usize,
 }
 
 /// Crafting at a station (tuning.yaml's `crafting`, [`crate::crafting`]).
@@ -590,6 +611,7 @@ pub struct Tuning {
     pub xp: Xp,
     pub gear: Gear,
     pub wear: Wear,
+    pub liquids: Liquids,
     pub crafting: Crafting,
     pub cornerstones: Cornerstones,
     pub gardening: Gardening,
@@ -1010,8 +1032,9 @@ impl Data {
 }
 
 /// The first number of a file's `value`, at `key`, that is not above 0, but for the places
-/// (tuning.yaml's `admin_spawn.offsets` and `allies.beside`), which may be any, and the player's
-/// base stats, which may be 0 as the client's constructor array's are.
+/// (tuning.yaml's `admin_spawn.offsets` and `allies.beside`), which may be any, the player's
+/// base stats, which may be 0 as the client's constructor array's are, and the garden hold's
+/// slack and a Pinnacle's Titan's wake, which are 0 as the official server's are.
 fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<(), DataError> {
     use serde_norway::Value;
     match value {
@@ -1030,8 +1053,14 @@ fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<
             } else {
                 format!("{key}.{name}")
             };
-            if ["admin_spawn.offsets", "allies.beside", "player.base_stats"].contains(&key.as_str())
-            {
+            let any = [
+                "admin_spawn.offsets",
+                "allies.beside",
+                "player.base_stats",
+                "gardening.hold_slack_ms",
+                "ai.titan_wake_ms",
+            ];
+            if any.contains(&key.as_str()) {
                 Ok(())
             } else {
                 above_zero_all(file, &key, item)

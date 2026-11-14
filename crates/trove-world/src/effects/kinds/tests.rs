@@ -1,7 +1,8 @@
 //! Step 5's kinds on made-up prefabs built through trove-content's structs, in a hub of the
 //! registry with made-up players and mobs (docs/abilities-plan.md step 5): the stun on mobs and
 //! players, a root, the damage over time's start hit, ticks and end hit, damage type 4, the hits
-//! that take nothing, and the shield on every hit path. Every number is made up.
+//! that take nothing, a player's hit window, and the shield on every hit path. Every number is
+//! made up.
 
 use crate::data::Data;
 use std::collections::BTreeMap;
@@ -19,7 +20,7 @@ use crate::combat::{HitForm, HitKind};
 use crate::effects::dot::DotPart;
 use crate::effects::{Application, EffectMap, EffectStore, Outcome, SpawnRequest, Via};
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
-use crate::instance::Instance;
+use crate::instance::{Hit, Instance, Rolls};
 use crate::mobs::{MobAttack, MobSeed, firefly_attack, firefly_bullet};
 use crate::progress::Progress;
 use crate::registry::Registry;
@@ -957,9 +958,9 @@ fn with_deaths_off_an_effects_hit_knocks_its_player_out_between_ticks_and_in_a_w
         let alice = rig.join(1);
         let bob = rig.join(2);
         let carol = rig.join(3);
-        // The first start hit is saved, the second knocks him out.
+        // The first start hit is saved, the second, past its hit window, knocks him out.
         rig.apply(bob, carol, DOT, Via::Applier, 10);
-        let applied = now(rig.apply(bob, alice, DOT, Via::Applier, 10).events, 10);
+        let applied = now(rig.apply(bob, alice, DOT, Via::Applier, 310).events, 310);
         let told = timed(&applied, 2);
         assert!(
             told.iter().any(|(_, event)| matches!(
@@ -989,7 +990,7 @@ fn with_deaths_off_an_effects_hit_knocks_its_player_out_between_ticks_and_in_a_w
     let bob = rig.join(2);
     let carol = rig.join(3);
     rig.apply(bob, carol, DOT, Via::Applier, 10);
-    rig.apply(bob, alice, DOT, Via::Applier, 10);
+    rig.apply(bob, alice, DOT, Via::Applier, 310);
     assert!(rig.registry.is_dead(SessionId(2)));
 }
 
@@ -1010,10 +1011,11 @@ fn a_dead_players_damage_over_time_ends_with_no_end_hit_waiting_and_a_living_one
     rig.pvp();
     rig.apply(bob, alice, DOT, Via::Applier, 0);
     let carols = added(rig.apply(carol, alice, DOT, Via::Applier, 0).outcome());
-    // Carol steps out of reach; Alice's second strike kills Bob, her first being saved.
+    // Carol steps out of reach; Alice's second strike, past the first's hit window, kills Bob,
+    // her first being saved.
     rig.step(3, 20.0, 0.0);
     rig.strike(1, Strike::Ability, flat(1_000_000), 50);
-    let killed = rig.strike(1, Strike::Ability, flat(1_000_000), 50);
+    let killed = rig.strike(1, Strike::Ability, flat(1_000_000), 350);
     assert!(
         to(&killed, 1)
             .iter()
@@ -1021,7 +1023,7 @@ fn a_dead_players_damage_over_time_ends_with_no_end_hit_waiting_and_a_living_one
     );
     assert!(rig.effects().hits.is_empty());
     // His ends with the dead's, told, and leaves no end hit waiting.
-    let soon = rig.at(80);
+    let soon = rig.at(380);
     let ended = rig.instance().sim.tick_effects(soon);
     assert!(
         to(&ended, 1).iter().any(
@@ -1238,29 +1240,28 @@ fn todays_type_4_strikes_and_mob_swings_keep_their_type_as_it_is() {
             "{class:?}"
         );
     }
-    // A mob's type-4 swing lands as one of no type does.
-    let mut rig = Rig::new([], Some(1));
-    rig.join(1);
-    let swing = |damage_type| DamageInfo {
-        flat: 50,
-        damage_type,
-        factor: 1.0,
-        ..DamageInfo::DEFAULT
-    };
-    let typed = |rig: &mut Rig, damage_type| {
+    // A mob's type-4 swing lands as one of no type does, each in a hub of its own, so that
+    // neither falls in the hit window the other opens.
+    let first = |damage_type| {
+        let mut rig = Rig::new([], Some(1));
+        rig.join(1);
+        let swing = DamageInfo {
+            flat: 50,
+            damage_type,
+            factor: 1.0,
+            ..DamageInfo::DEFAULT
+        };
         let seed = MobSeed {
-            swing: swing(damage_type),
+            swing,
             ..MobSeed::new("testmob", Data::builtin(), 1e9)
         };
-        rig.mobs(1, seed, 1)[0]
+        let mob = rig.mobs(1, seed, 1)[0];
+        let fight = rig.run(0, 5_000);
+        assert!(nothing(&fight, 1).is_empty());
+        hurts(&fight, mob).first().map(|(_, amount, _)| *amount)
     };
-    let plain = typed(&mut rig, -1);
-    let preferring = typed(&mut rig, 4);
-    let fight = rig.run(0, 5_000);
-    let first = |mob| hurts(&fight, mob).first().map(|(_, amount, _)| *amount);
-    assert!(first(plain).is_some());
-    assert_eq!(first(preferring), first(plain));
-    assert!(nothing(&fight, 1).is_empty());
+    assert!(first(-1).is_some());
+    assert_eq!(first(4), first(-1));
 }
 
 #[test]
@@ -1337,6 +1338,47 @@ fn an_effects_hit_carries_its_flags_with_the_effect_paths_1_in_its_form() {
             HitKind::Ability
         )]
     );
+}
+
+// ----- the hit window -----
+
+#[test]
+fn a_player_takes_nothing_for_its_hit_window_after_a_hit_and_a_mob_has_none() {
+    let mut rig = Rig::new([], Some(1));
+    let alice = rig.join(1);
+    let mob = rig.mob(1, 1e9);
+    // The health its target has after each of `attacker`'s blows of 100 at `times`, when told.
+    let blows = |rig: &mut Rig, attacker, target, times: &[u64]| -> Vec<f64> {
+        let mut after = Vec::new();
+        for &ms in times {
+            let now = rig.at(ms);
+            let sim = &mut rig.instance().sim;
+            let dealer = sim.dealer_of(attacker, None, now).unwrap();
+            let blow = Hit {
+                dealer,
+                damage: flat(100),
+                form: HitForm::Direct,
+                tags: &[],
+            };
+            let landing = sim.land(target, &blow, now, Rolls::Never).unwrap();
+            after.extend(to(&landing.events, 1).into_iter().filter_map(|e| match e {
+                WorldEvent::PlayerHurt { health_after, .. }
+                | WorldEvent::MobHit { health_after, .. } => Some(*health_after),
+                _ => None,
+            }));
+        }
+        after
+    };
+    // The mob's second blow, 0.2 s on, lands in her window; a third at 0.3 s lands again.
+    let hurt = blows(&mut rig, mob, alice, &[0, 200, 300]);
+    let left = rig.registry.player_health(SessionId(1)).unwrap().now;
+    assert!(
+        hurt.len() == 2 && hurt[1] == left && left < hurt[0],
+        "{hurt:?}"
+    );
+    // Her blows 0.04 s apart both land on the mob.
+    let struck = blows(&mut rig, alice, mob, &[400, 440]);
+    assert!(struck.len() == 2 && struck[1] < struck[0], "{struck:?}");
 }
 
 // ----- the shield -----
@@ -1424,9 +1466,10 @@ fn a_hit_with_f24_passes_the_shield_halved_and_one_with_flag_bit_2_passes_whole(
         flags: crate::combat::NO_DAMAGE_FACTORS,
         ..flat(1_000)
     };
-    assert_eq!(taken(&mut rig, unfactored, 200), [1_000.0]);
+    // Past the first's hit window.
+    assert_eq!(taken(&mut rig, unfactored, 400), [1_000.0]);
     // After the ward's end, a plain hit lands whole.
-    rig.run(200, 6_040);
+    rig.run(400, 6_040);
     assert_eq!(taken(&mut rig, flat(1_000), 6_100), [1_000.0]);
 }
 
@@ -1468,9 +1511,10 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
     let bob = rig.join(2);
     rig.pvp();
     rig.apply(alice, alice, WARD, Via::Applier, 0);
-    // Bob shoots from 1, 4 and 8 blocks along +x: only the hit from 4 is clamped.
+    // Bob shoots from 1, 4 and 8 blocks along +x, each past the last one's hit window: only the
+    // hit from 4 is clamped.
     let mut away = 0.0;
-    for (distance, lands) in [(1.0, true), (4.0, false), (8.0, true)] {
+    for (distance, lands, ms) in [(1.0, true, 100), (4.0, false, 400), (8.0, true, 700)] {
         rig.step(2, distance - away, 0.0);
         away = distance;
         let from = rig.view().player(SessionId(2)).unwrap().position;
@@ -1478,7 +1522,7 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
             origin: [from.x, from.y + 1.0, from.z],
             direction: [-1.0, 0.0, 0.0],
         };
-        let struck = now(rig.strike(2, shot, flat(1_000), 100), 100);
+        let struck = now(rig.strike(2, shot, flat(1_000), ms), ms);
         assert_eq!(!hurts(&struck, bob).is_empty(), lands, "{distance}");
         assert_eq!(nothing(&struck, 2).is_empty(), lands, "{distance}");
     }
@@ -1493,8 +1537,8 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
     rig.apply(alice, alice, WARD, Via::Applier, 0);
     let small = now(rig.strike(2, Strike::Ability, flat(4_000), 100), 100);
     assert_eq!(hurts(&small, bob), [(alice, 4_000.0, HitForm::Direct)]);
-    let large = now(rig.strike(2, Strike::Ability, flat(6_000), 200), 200);
-    assert_eq!(nothing(&large, 2), [(200, bob, alice)]);
+    let large = now(rig.strike(2, Strike::Ability, flat(6_000), 400), 400);
+    assert_eq!(nothing(&large, 2), [(400, bob, alice)]);
 }
 
 // ----- the periodic spawner (the chloromancer's step C3) -----

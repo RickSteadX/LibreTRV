@@ -105,7 +105,7 @@ pub use abilities::{
     ModifierEntry, PLAYER_TEAM, ability_entity_spawn, cooldowns_delta, cooldowns_update,
     effect_damage_received, effect_refresh_rpc, effects_delta, effects_update, mob_ai_flags,
     modifier_entry, modifiers_delta, modifiers_update, nothing_dealt, on_damage_modified,
-    set_combat_energy_local, set_hit_invincibility,
+    set_combat_energy_local, set_hit_invincibility, slot_touch,
 };
 pub use abilities::{FuelEntry, fuel_body, fuel_update, on_fuel_changed};
 pub use auth::{
@@ -132,18 +132,19 @@ pub(crate) use entities::walk_slow;
 pub use entities::{
     ACTIVATION_DELAY, ALLY_TAG, BulletSpawn, CLASS_COMPONENT, COLLISION_MASK, CONVEYANCE_COMPONENT,
     CONVEYANCE_HIDE_REASON, DEAD_COLLISION_MASK, DEAD_HIDE_MASK, EQUIPMENT_COMPONENT,
-    HEALTH_COMPONENT, MOB_MOTION_COMPONENT, MOB_TEAM, MobState, ON_FOOT, QUICK_SLOT_COMPONENT,
-    RESPAWN_GROUND_KIND, TRANSFORM_COMPONENT, TURRET_IDLE, TURRET_SHOOT, WINGS_KIND, WINGS_SLOT,
-    alive_update, ally_activation, ally_pace, ally_spawn, build_mode_update, bullet_spawn_of,
-    cell_origin, conveyance_body, conveyance_component, conveyance_kind, conveyance_update,
-    death_save_update, death_update, entity_update, facing_update, ground_update, health_component,
-    health_update, hide_mask_component, hide_mask_update, input_update, liquid_update,
-    locomotion_state, minion_target, mob_cast, mob_locomotion, mob_motion_component, mob_pace,
-    mob_position, mob_state, mob_transform_component, object_activation, object_despawn,
-    object_spawn, placed_object_position, placed_object_spawn, placed_object_spawn_with,
-    placed_object_yaw, player_full_data_of, player_removed, predicted_spawn_of, prop_spawn,
-    respawn_gate_closed, respawn_gate_open, scale_update, slot_hide_component, slot_hide_update,
-    transform_component, transform_update, walker_state, yaw_quaternion, zlib_unfinished,
+    HEALTH_COMPONENT, MOB_MOTION_COMPONENT, MOB_STATES, MOB_TEAM, MobState, ON_FOOT,
+    QUICK_SLOT_COMPONENT, RESPAWN_GROUND_KIND, TRANSFORM_COMPONENT, TURRET_IDLE, TURRET_SHOOT,
+    WINGS_KIND, WINGS_SLOT, alive_update, ally_activation, ally_pace, ally_spawn,
+    build_mode_update, bullet_spawn_of, cell_origin, conveyance_body, conveyance_component,
+    conveyance_kind, conveyance_update, death_save_update, death_update, entity_update,
+    facing_update, ground_update, health_component, health_update, hide_mask_component,
+    hide_mask_update, input_update, liquid_update, locomotion_state, minion_target, mob_awoke,
+    mob_cast, mob_locomotion, mob_motion_component, mob_pace, mob_position, mob_state,
+    mob_state_of, mob_transform_component, object_activation, object_despawn, object_spawn,
+    placed_object_position, placed_object_spawn, placed_object_spawn_with, placed_object_yaw,
+    player_full_data_of, player_removed, predicted_spawn_of, prop_spawn, respawn_gate_closed,
+    respawn_gate_open, scale_update, slot_hide_component, slot_hide_update, transform_component,
+    transform_update, walker_state, yaw_quaternion, zlib_unfinished,
 };
 pub use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
 pub use events::add_external_velocity;
@@ -152,14 +153,14 @@ pub use events::{
     HEALTH_COMPONENT_ID, HitKind, MASTERY_NO_SOURCE, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
     ally_motion, apply_level_up_effects, begin_interaction, cancel_fishing, cancel_interaction,
     class_switch_reply, confirm_event, cooldown_complete, damage_received, end_interaction,
-    grant_experience, jump_begin_relay, jump_end_relay, mastery_experience, mastery_level_up,
-    mob_attack, mob_motion, net_event_message, on_damage_dealt, on_death_save, on_player_death,
-    on_player_resurrect, parts_lost, ping_answer, play_dying_effects, player_dying_effects,
-    privilege_event, queue_combat_text, rotation_local, set_health_local, set_velocity,
-    show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
+    floor_set_completed, grant_experience, jump_begin_relay, jump_end_relay, mastery_experience,
+    mastery_level_up, mob_attack, mob_motion, net_event_message, on_damage_dealt, on_death_save,
+    on_player_death, on_player_resurrect, parts_lost, ping_answer, play_dying_effects,
+    player_dying_effects, privilege_event, queue_combat_text, rotation_local, set_health_local,
+    set_velocity, show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
 };
 pub use events::{
-    COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, deconstruct_failed, leap_aim,
+    COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, deconstruct_failed,
     leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
 };
 pub use events::{active_interactable, aim_direction, dash_aim};

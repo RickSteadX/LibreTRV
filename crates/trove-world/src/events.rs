@@ -26,7 +26,7 @@
 //! | a claim ([`crate::Registry::claim_plot`]): a move's pick-up, then the claim | the pick-up's rows (below), then [`WorldEvent::CornerstonePlaced`], [`WorldEvent::ObjectPlaced`] per fixture and per garden plant's upkeep entity | every player present, the owner included; each spawn to those that hold its column |
 //! | the tick: a claim's layer steps (crate::cornerstone) | [`WorldEvent::BlocksChanged`] per step that changes a block (its client cannot know the saved content) | every player present, the owner included |
 //! | the tick: a standing garden's sweep (crate::garden) | per cornerstone [`WorldEvent::ObjectPlaced`] of each sprouted garden plant's upkeep entity, then one [`WorldEvent::BlocksChanged`] of the sprouts grown and one [`WorldEvent::PlantsChanged`] of the garden plants rolled or withered | the change to every player present, the rest to every player present that holds the lot's column |
-//! | [`crate::Registry::water`], [`crate::Registry::finish_hold`] (crate::garden) | one [`WorldEvent::PlantsChanged`] of the garden plants watered; the Insta-Grower's as the sweep's | every player present that holds the lot's column |
+//! | [`crate::Registry::water`], [`crate::Registry::finish_hold`] (crate::garden) | one [`WorldEvent::PlantsWatered`] of the garden plants watered; the Insta-Grower's as the sweep's | every player present that holds the lot's column |
 //! | [`crate::Registry::harvest`] (crate::garden) | one [`WorldEvent::PlantsHarvested`] of the garden plants harvested, then each one's loot as [`crate::Registry::drop_loot`]'s | every player present; the loot as a drop's |
 //! | the tick: the claim's plot turns ready, then the lot's chunks are relit | [`WorldEvent::CornerstoneReady`], then [`WorldEvent::CornerstoneLit`] per chunk | every player present that holds the plot's column |
 //! | a pick-up (leave, [`crate::Registry::remove_cornerstone`]), admin reset | [`WorldEvent::CornerstoneRemoved`], [`WorldEvent::ObjectRemoved`] per fixture and per garden plant's upkeep entity, then [`WorldEvent::BlocksChanged`] | every player present, the owner included |
@@ -35,17 +35,19 @@
 //! | admin stamp, taking it back | [`WorldEvent::BlocksChanged`] | every player present, the admin included |
 //! | object placed (by a player, an admin, a stamp) | [`WorldEvent::ObjectPlaced`] | every player present that holds its map column ([`crate::Instance::has_column`]), the one who acted included (its client does not spawn the object itself) |
 //! | object removed (by a player, an admin, an admin reset) | [`WorldEvent::ObjectRemoved`] | every player present |
-//! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob, then what its own effects did at its birth and [`WorldEvent::MobHealth`] where its health is not its spawn's | every player present, the spawner included |
+//! | mobs spawned ([`crate::Registry::spawn_mobs`]) | [`WorldEvent::MobSpawned`] per mob, its own effects' mods in it, then what they and its zone spawn's effects did at its birth and [`WorldEvent::MobHealth`] where its health is not its spawn's (where those zone spawn's effects changed it, a transform period on) | every player present, the spawner included |
 //! | a `WorldHealth` mob born or removed: after the births of a spawn, the removals of a despawn, and last at the tick | [`WorldEvent::WorldHealthMobs`] | every player present |
 //! | mobs activated ([`crate::Registry::activate_mobs`]) | [`WorldEvent::MobActivated`] per mob | the players told of their births who are still present |
+//! | a Pinnacle's Titan born ([`crate::skulls`]) | [`WorldEvent::MobSpawned`], [`WorldEvent::MobAwoke`]; at the next tick its [`WorldEvent::MobActivated`] before its first think | every player present |
 //! | a player who comes after mobs' births ([`crate::Registry::show_mobs`]) | per live mob [`WorldEvent::MobSpawned`], [`WorldEvent::MobActivated`], then [`WorldEvent::MobMoved`], [`WorldEvent::MobState`], a fighting shooter's [`WorldEvent::MobPace`] and [`WorldEvent::MobCast`], [`WorldEvent::MobHealth`] and [`WorldEvent::MobPartsLost`] where it moved, is not idle, has its slows on, its health is not its spawn's or it lost parts; last [`WorldEvent::WorldHealthMobs`] when it lists any | that player |
 //! | mobs despawned ([`crate::Registry::despawn_mobs`]) | [`WorldEvent::AbilityEntityGone`] per entity they cast, then [`WorldEvent::MobRemoved`] per mob | the players told of the entity's birth who are still present; every player present |
 //! | a strike ([`crate::Registry::strike`]) | [`WorldEvent::MobHit`] per mob hit, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it, or [`WorldEvent::Knockout`] with deaths off) per player hit, last [`WorldEvent::MobPartsLost`] per mob its hits took parts off | every player present, the attacker included |
-//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobPushed`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`]) in mob order, then per bullet they shoot [`WorldEvent::BulletFired`] and what its first sweep tells (the row "a shot fired"), [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
+//! | the tick ([`crate::Registry::tick`]): mobs | what the mobs do ([`WorldEvent::MobMoved`], [`WorldEvent::MobPosition`], [`WorldEvent::MobPlaced`], [`WorldEvent::MobPushed`], [`WorldEvent::MobTurned`], [`WorldEvent::MobState`], [`WorldEvent::MobAttack`], [`WorldEvent::MobPace`], [`WorldEvent::MobCast`], [`WorldEvent::MobHealed`], [`WorldEvent::MobCooled`]) in mob order, then what their played states' keys change of their pace and turn ([`WorldEvent::MobSheetChanged`], [`WorldEvent::MobAiFlags`]), then per bullet they shoot [`WorldEvent::BulletFired`] and what its first sweep tells (the row "a shot fired"), [`WorldEvent::MobRemoved`] for the dead ones due, then [`WorldEvent::PlayerHurt`] (and [`WorldEvent::PlayerDied`] after it) per swing that lands | every player present |
 //! | the tick: ability entities, after the mobs and before health and wear ([`crate::ability_entities`]) | the births of the spawns the damage over time's hits asked for, then each entity's part in id order, an entity born at this tick doing nothing until the next (the rows on ability entities below) | as below |
 //! | the tick: health and wear | [`WorldEvent::HealthRegenerated`] per player whose health came back, then [`WorldEvent::BlockRegrown`] per regrown block | every player present |
 //! | a strike's kill of a mob | [`WorldEvent::ExperienceGained`] for the killer after the kill's [`WorldEvent::MobHit`] | every player present |
-//! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose tuning.yaml's `combat.respawn_delay_ms` ran out | that player |
+//! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose tuning.yaml's `combat.respawn_delay_ms` ran out, but a Pinnacle's | that player |
+//! | the tick: a Pinnacle's dead ([`crate::skulls`]) | [`WorldEvent::PlayerTaken`] per dead player taken to its room's arrival, then its [`WorldEvent::PlayerRespawned`] when it is raised, a tick or more later | every player present |
 //! | the tick, last: the players' interactions ([`crate::abilities`]), player by player | the queue's and the cooldowns' events, as the rows on ability input below say | as below |
 //! | the tick, after the interactions: the parts the tick's hits took off a mob, a birth's below their shares or a death's (crate::mobs) | [`WorldEvent::MobPartsLost`] per mob | every player present |
 //! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`], then its worn items' effects ([`crate::Registry::wear`], the rows on effects) | every player present, the respawned one included |
@@ -84,7 +86,7 @@
 //! | a player who comes later ([`crate::effects`], the join and [`crate::Registry::show_mobs`]) | per effect a player present holds, [`WorldEvent::EffectAdded`] then its mods' [`WorldEvent::EffectStatsChanged`], after the players present and the cornerstones; per live mob, after its activation, [`WorldEvent::EffectAdded`] per effect, then one [`WorldEvent::MobSheetChanged`] with every effect entry | that player |
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
 //! | a hit a damage modifier that shows scaled ([`crate::effects`]) | [`WorldEvent::DamageModified`], before the hit's events | every player present |
-//! | a mob's leap ([`crate::mobs`]): its begin; its jump | [`WorldEvent::MobLeapAim`]; [`WorldEvent::MobLeapt`], then its [`WorldEvent::MobMoved`] | every player present |
+//! | a mob's leap ([`crate::mobs`]): its jump | [`WorldEvent::MobLeapt`], then its [`WorldEvent::MobMoved`] | every player present |
 //! | a stun's start and end on a mob ([`crate::effects`]); a later arrival's show of a stunned mob | [`WorldEvent::MobAiFlags`], beside the stun's [`WorldEvent::EffectAdded`] and [`WorldEvent::MobSheetChanged`] | every player present; the arrival |
 //! | an effect hit's landing ([`crate::effects`]): at the tick, after the effects' ends, a damage over time's ticks and end hits; at an apply, the start hits of the damage over time it adds; at the first of the two, a class switch's end hits; at both, the start hits of the effects their f16 adds | [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`] in the effect form, or [`WorldEvent::NothingDealt`]; [`WorldEvent::ExperienceGained`] for a kill; the effects their f16 applies; at the tick the births of the spawns their f16 asks for come after the mobs' events ([`WorldEvent::AbilityEntitySpawned`], the row "the tick: ability entities"), at an apply as its caller makes them (the rows below) | as for a strike |
 //! | a shot fired ([`crate::ability_entities`]): a player's, each shot an ability input ([`crate::Registry::ability_input`]) or the tick's queue lets through, as it is recorded ([`crate::abilities`]); a mob's, at the tick (above) | [`WorldEvent::BulletFired`], then what its first sweep tells (the hits, block contacts and a fall below y −10, below) | every player present (a player's shot: the owner included) |
@@ -303,6 +305,9 @@ pub enum WorldEvent {
     /// Garden plants' bodies changed in place (crate::garden), each with its state (R10) when
     /// that changed.
     PlantsChanged(Vec<(BlockPos, Option<u32>)>),
+    /// Garden plants were watered (crate::garden): their bodies changed, and their data words
+    /// with the state, which each has when it changed.
+    PlantsWatered(Vec<(BlockPos, Option<u32>)>),
     /// Garden plants were harvested (crate::garden): their cells, their data words changed with
     /// their bodies, each with its state since.
     PlantsHarvested(Vec<(BlockPos, Option<u32>)>),
@@ -433,6 +438,8 @@ pub enum WorldEvent {
         at: [i32; 3],
         /// Its waves' mobs' prefabs.
         waves: Vec<Vec<String>>,
+        /// A Pinnacle's: its floor's text and region size (shadow_tower.yaml's `quest`).
+        titan: Option<crate::tower::FloorQuest>,
     },
     /// A totem's quest changed ([`crate::skulls`]): a wave of it began, mobs of it died, a wipe
     /// armed it again, or it ended.
@@ -467,8 +474,8 @@ pub enum WorldEvent {
         floor: usize,
         /// Its difficulty.
         difficulty: crate::tower::Difficulty,
-        /// The run's time in seconds, from its first room's first wake (ours); `None` when that
-        /// room never woke.
+        /// The run's time in seconds, from its first totem's first start ([`crate::skulls`]);
+        /// `None` when none started.
         seconds: Option<f32>,
     },
     /// A dungeon's prop or a totem's quest went away.
@@ -484,6 +491,20 @@ pub enum WorldEvent {
     MobActivated {
         /// The mob.
         mob: EntityId,
+        /// Whether it took its target in its birth's frame ([`WorldEvent::MobAwoke`]): its
+        /// walking slow goes off, and it stays in its attack state.
+        fighting: bool,
+    },
+    /// A Pinnacle's Titan's first update, in its birth's frame (`crate::mobs`; Shadow Titans B2):
+    /// its floor's search radius, where the floor sets one, and the player it took, if any. Its
+    /// activation follows at the next tick.
+    MobAwoke {
+        /// The mob.
+        mob: EntityId,
+        /// Its 0x56 f6, shadow_tower.yaml's `search`.
+        search: Option<f32>,
+        /// The player it took.
+        target: Option<EntityId>,
     },
     /// The mob turned to `yaw` and moves at `velocity` from `position`, or stopped there (a zero
     /// velocity); for a player who comes later, where it is and how it moves now. A client that
@@ -512,6 +533,15 @@ pub enum WorldEvent {
         velocity: [f32; 3],
         /// The way it faces.
         yaw: f32,
+    },
+    /// Where a mob is now, its place alone: while its played state's root motion drives it, which
+    /// its client plays itself, and where that drive ends (crate::mobs's `played`, Shadow Titans
+    /// step T1). A client that misses it is put right by the mob's next move.
+    MobPlaced {
+        /// The mob.
+        mob: EntityId,
+        /// Where it is.
+        position: [f32; 3],
     },
     /// The mob's velocity changed on its way: each tick of a fall, its landing (vertical 0), a
     /// block that stopped an axis of its move (crate::mobs). A client that misses it carries the
@@ -568,18 +598,6 @@ pub enum WorldEvent {
         /// ([`crate::mobs::sheet`]): the map's count, as it stood when the change was told.
         size: usize,
     },
-    /// A mob's leap (0x78) began: its ability's copy on every client faces `target` and leaves
-    /// from `start` (`SetPositionTarget`; ours, Shadow Titans step DN5).
-    MobLeapAim {
-        /// The mob.
-        mob: EntityId,
-        /// Its leap's ability item.
-        item: EntityId,
-        /// Where it leaps to.
-        target: [f32; 3],
-        /// Where it leaps from.
-        start: [f32; 3],
-    },
     /// A mob's leap jumped at `velocity` (`SetLeapVelocity`, FACT `FUN_14075c980`; Shadow Titans
     /// step DN5).
     MobLeapt {
@@ -612,6 +630,23 @@ pub enum WorldEvent {
         target: EntityId,
         /// The ability slot it uses (0, its basic attack, but for a boss's moves).
         slot: u8,
+        /// What its first use of the slot touches of the slot's item (Shadow Titans B3).
+        touch: Option<crate::mobs::SlotTouch>,
+    },
+    /// A Titan's drawn ability cooled, in the walkers' form: `CooldownComplete`, the ability's
+    /// path with two empty strings, where its prefab holds 0x112 (Shadow Titans B3; OBSERVED
+    /// 103-463 capture 2026-11-14: the Spike Walker's Spikebots, the Hydrakken's snakes, 36 of the
+    /// Dreadnought's; its cleave's and its salvo's came not, UNKNOWN why). An effect's apply
+    /// cooldown on it ([`crate::effects`]) goes so too at its end, with the cooldown sound (the
+    /// same capture: the Dreadnought's `immunity_medium_spawn` 10.00 to 10.04 s after each of its
+    /// shields' adds, 9 of 9; Shadow Titans T5).
+    MobCooled {
+        /// The mob.
+        mob: EntityId,
+        /// The ability's prefab, or the effect's.
+        path: String,
+        /// Whether it is an effect's apply cooldown.
+        effect: bool,
     },
     /// The mob is home and whole again.
     MobHealed {
@@ -717,7 +752,8 @@ pub enum WorldEvent {
         /// How its `DamageReceived` names it: a swing's, a bullet's, or an effect's with
         /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
         form: crate::combat::HitForm,
-        /// The velocity a mob's hit pushes it with ([`crate::combat::knockback`]), when it does.
+        /// The velocity a mob's hit pushes it with, its own included
+        /// ([`crate::combat::knockback`]), when it does.
         push: Option<[f32; 3]>,
     },
     /// A hurt player's health came back by tuning.yaml's `combat.regen_share` of its maximum.
@@ -751,6 +787,8 @@ pub enum WorldEvent {
         /// The unit vector on the ground plane from the killer to it (+z when they stand on one
         /// spot).
         away: [f32; 3],
+        /// Whether it died in a Pinnacle, whose dead the server raises itself ([`crate::skulls`]).
+        raised: bool,
     },
     /// With deaths off ([`crate::Registry::set_player_death`]), a hit that would have killed a
     /// player knocks it out instead: it is whole again and goes to the world's spawn, in a run's
@@ -783,13 +821,24 @@ pub enum WorldEvent {
         /// The player entity.
         entity: EntityId,
     },
-    /// A dead player lives again ([`crate::Registry::respawn`]).
+    /// A dead player lives again ([`crate::Registry::respawn`]), or a Pinnacle's dead was raised
+    /// where it was taken ([`WorldEvent::PlayerTaken`]).
     PlayerRespawned {
         /// The player entity.
         entity: EntityId,
         /// Its health again, its most.
         health: f64,
         /// Where it lives again: the world's spawn.
+        spawn: Position,
+        /// Whether the server raised it, with no request.
+        raised: bool,
+    },
+    /// A Pinnacle's dead player was taken to its room's arrival, to be raised there
+    /// ([`crate::skulls`]).
+    PlayerTaken {
+        /// The player entity.
+        entity: EntityId,
+        /// Where it went.
         spawn: Position,
     },
     /// The liquid at a player's feet changed ([`crate::liquids`]): its 0x26 goes from `was` to
@@ -1251,9 +1300,9 @@ pub enum WorldEvent {
         /// What changed.
         change: StatChange,
     },
-    /// A mob's modifier sheet changed by an effect's mods ([`crate::mobs::sheet`]): its stats
-    /// component's delta, the added entries, the removed keys and the map's size after them, its
-    /// slows counted.
+    /// A mob's modifier sheet changed by an effect's mods or a key's slow ([`crate::mobs::sheet`]):
+    /// its stats component's delta, the added entries, the removed keys and the map's size after
+    /// them, its slows counted.
     MobSheetChanged {
         /// The mob.
         mob: EntityId,
@@ -1274,20 +1323,25 @@ pub enum WorldEvent {
         target: EntityId,
     },
     /// A damage modifier (0x20A) that shows it scaled a hit on its holder, before the hit's own
-    /// events: `OnDamageModified` on the modifier, to every client, which plays its particles and
-    /// sound (FACT `FUN_1406f89d0`, mode 3; Shadow Titans step DN1).
+    /// events: its effect RPC `OnDamageModified` on the holder, to every client, which plays its
+    /// particles and sound (FACT `FUN_1406f89d0`, mode 3; Shadow Titans steps DN1 and T5).
     DamageModified {
+        /// Its holder, whose hit it scaled.
+        holder: EntityId,
         /// The modifier, a held effect.
         effect: EntityId,
     },
     /// A mob's AI flags changed, at its first stun's start and its last one's end
-    /// ([`crate::effects`]): its AI's 0x56 f17 (+0x3a0) as it now stands, the stun's bit (the value
-    /// 2, `STUN_AI_FLAG`) set while a stun holds it, the only flag troved sets (FACT
-    /// `FUN_14079dda0`: `|= 2`, replicated; OBSERVED f17 2 at 13 of 20 first hits of the iceshards
-    /// stun, the note's section 4.1). For step 8: the official server sent that f17 in the same
-    /// 0x56 delta as the first hit's aggro (13 of 20), so where this comes in one frame with a
-    /// provoking [`WorldEvent::MobHit`]'s chase, the encoder merges the two into one 0x56 delta
-    /// rather than send two.
+    /// ([`crate::effects`]), and at its played state's `rotate_off` and `rotate_on`, its use's end
+    /// and the next use's begin (`crate::mobs`'s `played`): its AI's 0x56 f17 (+0x3a0) as it now
+    /// stands, a word of flags (`Brain::ai_flags`): bit 0 a key's `rotate_off`, bit 1 the stun
+    /// (FACT `FUN_14079dda0`: `|= 2`, replicated; OBSERVED f17 2 at 13 of 20 first hits of the
+    /// iceshards stun, 3 at one, the note's section 4.1), bit 3 a `norotate` prefab's, which its
+    /// birth tells (OBSERVED 103-463 capture 2026-11-14: 1 and 0 at the keys in every Titan's uses,
+    /// 8 in the Hydrakken's spawn; its 9 at activation UNKNOWN). For step 8: the official server
+    /// sent the stun's f17 in the same 0x56 delta as the first hit's aggro (13 of 20), so where
+    /// this comes in one frame with a provoking [`WorldEvent::MobHit`]'s chase, the encoder merges
+    /// the two into one 0x56 delta rather than send two.
     MobAiFlags {
         /// The mob.
         mob: EntityId,

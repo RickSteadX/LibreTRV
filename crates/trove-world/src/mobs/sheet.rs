@@ -2,12 +2,13 @@
 //! its players' clients hold them (docs/abilities-plan.md step 4; docs/research/abilities-icemage.md,
 //! "the note" below, section 3.6).
 //!
-//! The sheet holds two kinds of entries under one count, the map's size:
+//! The sheet holds slows and mods under one count, the map's size:
 //!
 //! | Entries | Keys | Form | Who changes them |
 //! |---|---|---|---|
-//! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a Titan's leash (its 0x56 f12), a provoking hit (off) |
+//! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`, off for one born fighting), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a Titan's leash (its 0x56 f12), a provoking hit (off) |
 //! | a shot's slow | [`CAST_SLOW_KEY`] | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
+//! | a key's slow | from `FIRST_EFFECT_KEY` up, fresh for each | {f0 8, f1 4, f2 N/100, left out at 0, f3 `KEY_SLOW_LABEL`, f4 the mob} | each `movespeed_N` key its played state fires, the one before removed; off once its pace is whole again, at `movespeed_100`, its use's end or the next use's begin (`crate::mobs`'s `played`; OBSERVED 103-463 capture 2026-11-14, every Titan's uses) |
 //! | an effect's mods | from `FIRST_EFFECT_KEY` up, fresh for each | the effect's 0x110 or 0x106 mods as its prefab has them, f4 the effect, or the holder when the effect's s1.f9 says so | the effect's add and its end ([`crate::effects`]) |
 //! | a timed use's mods | the same | its 0x164 s2 f1 mods, f4 its ability (Shadow Titans step S2b) | its channel's start and end (`crate::mobs`'s `played`) |
 //!
@@ -19,7 +20,8 @@
 //! change ([`SheetChange`]) the instance tells every player present
 //! ([`crate::WorldEvent::MobSheetChanged`]): its added entries, its removed keys and the map's size
 //! after it, the slows counted (OBSERVED form: the ice mage's `icemagebasic` and `stuneffect` in
-//! the mobs' 0x0E, note section 3.6).
+//! the mobs' 0x0E, note section 3.6). A key's slow changes it through `MobSheet::key_slow`, told
+//! the same way; the mind paces itself by its keys, so the speed's factor below leaves it out.
 //!
 //! Each event that changes the sheet carries the map's size after it, as it stood then: a
 //! [`SheetChange`]'s `size`, and the `size` the follow writes into the two slow events whose
@@ -72,6 +74,10 @@ pub(crate) const FIRST_EFFECT_KEY: u64 = 2;
 /// The walking slow's label (OBSERVED).
 pub(crate) const WALK_SLOW_LABEL: &str = "npcmovement";
 
+/// A key's slow's label: 9 characters, masked in the 103-463 capture (OBSERVED); INFERRED
+/// `movespeed`, which an attack's slow carried in the s8 capture (s8-mob-attacks section 2.2).
+pub(crate) const KEY_SLOW_LABEL: &str = "movespeed";
+
 /// The walking slow's f5 (OBSERVED: 51 in every one; meaning UNKNOWN).
 pub(crate) const WALK_SLOW_FLAGS: i64 = 51;
 
@@ -117,6 +123,8 @@ pub struct MobSheet {
     entries: BTreeMap<u64, MobModifier>,
     /// The keys each effect's mods hold.
     effects: BTreeMap<EntityId, Vec<u64>>,
+    /// The key its key's slow holds.
+    key_slow: Option<u64>,
     next_key: u64,
     /// The mob's walking slow and its stat 8 without modifiers ([`Ai`]).
     walk_slow: f32,
@@ -145,6 +153,7 @@ impl MobSheet {
         let mut sheet = Self {
             entries: BTreeMap::new(),
             effects: BTreeMap::new(),
+            key_slow: None,
             next_key: FIRST_EFFECT_KEY,
             walk_slow: ai.walk_slow,
             speed: ai.speed,
@@ -177,14 +186,42 @@ impl MobSheet {
         self.effects.get(&effect).map_or(&[], Vec::as_slice)
     }
 
-    /// How many entries it would hold with the effects' mods it holds and the slows `walking` and
-    /// `casting` on: the count a player who comes later is told with the slows, one by one
-    /// ([`crate::Registry::show_mobs`]).
+    /// How many entries it would hold with the effects' mods and the key's slow it holds and the
+    /// slows `walking` and `casting` on: the count a player who comes later is told with the
+    /// slows, one by one ([`crate::Registry::show_mobs`]).
     #[must_use]
     pub fn size_with(&self, walking: bool, casting: bool) -> usize {
         self.effects.values().map(Vec::len).sum::<usize>()
+            + usize::from(self.key_slow.is_some())
             + usize::from(walking)
             + usize::from(casting)
+    }
+
+    /// The key's slow of the mob `mob` at `factor` under a fresh key, the one before removed, or
+    /// off (module docs): what changed, with the map's size after it; `None` for nothing.
+    pub(crate) fn key_slow(&mut self, factor: Option<f32>, mob: EntityId) -> Option<SheetChange> {
+        let removed: Vec<u64> = self.key_slow.take().into_iter().collect();
+        for key in &removed {
+            self.entries.remove(key);
+        }
+        let added = factor.map(|factor| {
+            let key = self.next_key;
+            self.next_key += 1;
+            let entry = MobModifier {
+                modifier: slow(factor, KEY_SLOW_LABEL, Modifier::DEFAULT_FLAGS),
+                // The id's eight bytes as they are.
+                source: mob.0 as i64,
+            };
+            self.entries.insert(key, entry.clone());
+            self.key_slow = Some(key);
+            (key, entry)
+        });
+        let change = SheetChange {
+            added: added.into_iter().collect(),
+            removed,
+            size: self.entries.len(),
+        };
+        (!change.is_empty()).then_some(change)
     }
 
     /// The walking slow at `factor`, or off.
@@ -225,10 +262,11 @@ impl MobSheet {
     }
 
     /// Follows `event`, one the players are told about this mob, for the slows it changes (module
-    /// docs): a chase's state and a provoking hit take the walking slow off, a give-up's puts it
-    /// on at its walking slow, a pace and a shooter's shot set theirs, and these two take the
-    /// sheet's size after them into their `size`. Any other event changes nothing, and nothing is
-    /// told: the event itself carries the change to the players.
+    /// docs): a chase's state, a provoking hit and the activation of one born fighting take the
+    /// walking slow off, a give-up's puts it on at its walking slow, a pace and a shooter's shot
+    /// set theirs, and these two take the sheet's size after them into their `size`. Any other
+    /// event changes nothing, and nothing is told: the event itself carries the change to the
+    /// players.
     pub(crate) fn follow(&mut self, event: &mut WorldEvent) {
         match event {
             WorldEvent::MobState { state, .. } => match state {
@@ -236,7 +274,8 @@ impl MobSheet {
                 crate::mobs::MobState::GiveUp => self.walk(Some(self.walk_slow)),
                 crate::mobs::MobState::Idle | crate::mobs::MobState::Dead => {}
             },
-            WorldEvent::MobHit { provoked: true, .. } => self.walk(None),
+            WorldEvent::MobHit { provoked: true, .. }
+            | WorldEvent::MobActivated { fighting: true, .. } => self.walk(None),
             WorldEvent::MobPace { slow, size, .. } => {
                 self.walk(*slow);
                 *size = self.len();
@@ -301,6 +340,21 @@ impl MobSheet {
     pub fn value(&self, stat: usize, base: f32) -> f32 {
         let mut values = [0.0; STAT_COUNT];
         values[stat] = base;
+        self.effects_over(values).value(stat)
+    }
+
+    /// The mob's most health over `base`, its own, with the effects' entries alone: recomputed in
+    /// f64 with no bound ([`crate::stats::StatSheet::unbounded`]), to a whole point where they
+    /// change it (ours: the official health is whole, OBSERVED 103-463 capture 2026-11-14).
+    #[must_use]
+    pub fn most(&self, base: f64) -> f64 {
+        let sheet = self.effects_over([0.0; STAT_COUNT]);
+        let most = sheet.unbounded(crate::stats::MAX_HEALTH, base);
+        if most == base { base } else { most.round() }
+    }
+
+    /// A sheet of the stats `values` under the effects' entries alone.
+    fn effects_over(&self, values: [f32; STAT_COUNT]) -> StatSheet {
         let mut stats = StatSheet::new(values);
         for (effect, keys) in &self.effects {
             let mods = keys
@@ -310,7 +364,7 @@ impl MobSheet {
                 .collect();
             stats.set(Source::Effect(effect.0), mods);
         }
-        stats.value(stat)
+        stats
     }
 }
 

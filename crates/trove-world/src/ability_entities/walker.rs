@@ -60,6 +60,7 @@ use super::uses::Uses;
 use super::{EntitySpawn, distance};
 use crate::combat::Dice;
 use crate::content::WorldContent;
+use crate::cooldowns::COOLDOWN_COMPONENT;
 use crate::data::{Ai, Data};
 use crate::effects::mods_source;
 use crate::events::{EntityId, EntityIds, Outgoing, WorldEvent};
@@ -75,9 +76,6 @@ pub(crate) const SEARCH_MARGIN: f32 = 10.0;
 /// The share of the gap between reach² and near² inside reach where a melee brain holds (FACT
 /// `FUN_140613750`).
 pub(crate) const HOLD_SHARE: f32 = 0.3;
-
-/// What tells a cooled ability's `CooldownComplete` (FACT `FUN_14065c810`, note 1.1).
-const COOLDOWN_COMPONENT: u64 = 0x112;
 
 /// The stat effect of `path`, in `content`.
 fn stat_effect<'a>(content: &'a WorldContent, path: &str) -> Option<&'a StatEffect> {
@@ -452,6 +450,7 @@ fn told_act(id: EntityId, brain: &str, act: Act) -> Option<WorldEvent> {
             velocity,
             yaw,
         },
+        Act::Placed { position } => WorldEvent::MobPlaced { mob: id, position },
         Act::State(state) => WorldEvent::WalkerState {
             minion: id,
             brain: brain.to_owned(),
@@ -463,7 +462,8 @@ fn told_act(id: EntityId, brain: &str, act: Act) -> Option<WorldEvent> {
         | Act::Home
         | Act::Pace { .. }
         | Act::Cast { .. }
-        | Act::Shoot { .. } => {
+        | Act::Shoot { .. }
+        | Act::Cooled { .. } => {
             return None;
         }
     })

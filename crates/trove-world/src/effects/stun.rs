@@ -1,6 +1,6 @@
 //! The stun (0x1E4) on its holder (docs/abilities-plan.md step 5): its own mod, `stuneffect`, on
-//! the holder's stats or sheet, and on a mob its mind stopped ([`crate::mobs`]) with the AI's stun
-//! bit told.
+//! the holder's stats or sheet, and on a mob its mind stopped ([`crate::mobs`]) with its AI flags
+//! told, the stun's bit in them.
 
 use std::time::Instant;
 
@@ -42,7 +42,7 @@ fn stun_effect() -> StatEffect {
 
 impl Sim {
     /// The start of the stun `id` on `holder`, at `now`: `stuneffect` on it with the stun as its
-    /// source, and on a mob its mind stopped, the stun bit told when no stun held it before.
+    /// source, and on a mob its mind stopped, its AI flags told when no stun held it before.
     pub(super) fn start_stun(
         &mut self,
         id: EntityId,
@@ -54,20 +54,16 @@ impl Sim {
         let Some(mind) = self.ents.brain.get_mut(&holder) else {
             return;
         };
-        let was = mind.ai.stunned();
         mind.ai.stun(now);
-        if !was {
-            let event = WorldEvent::MobAiFlags {
-                mob: holder,
-                flags: ai_flags(true),
-            };
+        if let Some(flags) = mind.ai.flags_to_tell() {
+            let event = WorldEvent::MobAiFlags { mob: holder, flags };
             events.extend(self.to_all(&event));
         }
     }
 
     /// The end of the stun `effect`, already out of the store, told or silent: on a mob that holds
-    /// no other stun its mind goes on, the bit's clearing told with a told end. Its `stuneffect`
-    /// goes with the effect's mods (the parent's `end_effect`).
+    /// no other stun its mind goes on, its AI flags without the bit told with a told end. Its
+    /// `stuneffect` goes with the effect's mods (the parent's `end_effect`).
     pub(super) fn end_stun(&mut self, effect: &Effect, told: bool, events: &mut Vec<Outgoing>) {
         if self.effects.holds_stun(effect.holder) {
             return;
@@ -79,18 +75,12 @@ impl Sim {
             return;
         }
         mind.ai.release_stun();
-        if told {
+        if told && let Some(flags) = mind.ai.flags_to_tell() {
             let event = WorldEvent::MobAiFlags {
                 mob: effect.holder,
-                flags: ai_flags(false),
+                flags,
             };
             events.extend(self.to_all(&event));
         }
     }
-}
-
-/// A mob's 0x56 f17 as troved holds it: the stun's bit while `stunned`, else none (the only flag
-/// troved sets, [`WorldEvent::MobAiFlags`]).
-pub(crate) fn ai_flags(stunned: bool) -> i64 {
-    if stunned { STUN_AI_FLAG } else { 0 }
 }

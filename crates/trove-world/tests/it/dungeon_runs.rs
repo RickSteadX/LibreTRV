@@ -359,7 +359,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     let activated = later
         .iter()
         .filter(|event| {
-            matches!(event, WorldEvent::MobActivated { mob } if born.iter().any(|view| view.entity == *mob))
+            matches!(event, WorldEvent::MobActivated { mob, .. } if born.iter().any(|view| view.entity == *mob))
         })
         .count();
     assert_eq!(activated, 3);
@@ -592,6 +592,7 @@ fn a_dungeons_mobs_swing_as_the_roster_has_them_whatever_their_kinds_zone_plan()
         hold: 0.0,
         stays: false,
         returns: false,
+        from_end: false,
         still: false,
         throws: None,
         shoots: None,
@@ -1644,7 +1645,7 @@ fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of
         shot.extend(to(&t.registry.tick(later(ms)), 1));
     }
     assert_eq!(landed(shot), ["mob", "player", "chest 2"]);
-    // 2. Her ability reaches the three: the fae, then Bob, then the chest.
+    // 2. Her ability, past Bob's hit window, reaches the three: the fae, then Bob, then the chest.
     let poke = DamageInfo {
         flat: 100,
         damage_type: 0,
@@ -1656,7 +1657,7 @@ fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of
             SessionId(1),
             Strike::Ability,
             Some(&poke),
-            later(240),
+            later(600),
             &everyone,
         )
         .unwrap();

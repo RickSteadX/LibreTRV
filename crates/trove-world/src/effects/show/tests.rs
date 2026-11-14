@@ -321,7 +321,13 @@ fn a_fighting_shooters_effects_come_before_its_slows_whose_counts_take_them() {
     let shown = to(&shown, 3);
     let activated = shown
         .iter()
-        .position(|event| *event == &WorldEvent::MobActivated { mob: fly })
+        .position(|event| {
+            *event
+                == &WorldEvent::MobActivated {
+                    mob: fly,
+                    fighting: false,
+                }
+        })
         .unwrap();
     // Right after its activation, its snare and the snare's entry, counted with the walking slow.
     assert!(

@@ -9,6 +9,7 @@ party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
 flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
 wave_reach: 3                  # ours: a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
 rewards: [0.5, 0.0, -0.5]      # OBSERVED, 3 of 3 Cursed Skulls ends (S1, c1): QuestRewardsGranted and the chest at the totem's cell plus this; ours, in the world's axes
+wipe_after: 4.7                # OBSERVED 103-463 capture 2026-11-14 (4.65 and 4.78 s, 2 of 2): a Pinnacle's wipe comes this many seconds after its last death, and the server raises its dead
 # WIKI ST, WEB P831: by difficulty, the percent a member's damage gains when their class is alone in the run, then
 # when it is one of two; none for three or more, nor on Normal.
 class_bonus: [[], [50, 25], [50, 25]]
@@ -65,46 +66,109 @@ molds: {prefabs: [placeable/crafting/shadowtower_shadowkey_interactive, placeabl
 # WIKI: one Titan a floor, floors 1 to 6 in order. set: floor_sets' boss scenario. pinnacle: the Titan's room, a
 # kit folder without a .dungeon file and its root piece (OBSERVED: no trap or gate in them; INFERRED from the
 # names which Titan's). loot: the vault's item (FACT names). souls: by difficulty, what a member's first
-# opening of the week of the vault drops (WIKI; the owner's Q4). speed: the Titan's, in blocks a second. A
-# Titan's phases are its prefab's 0x270 (FACT).
+# opening of the week of the vault drops (WIKI; the owner's Q4). A Titan's phases are its prefab's 0x270 (FACT).
+# Every Titan walks at mobs.yaml's MovementSpeed 68, 6.8 blocks a second (OBSERVED 103-463 capture 2026-11-14: all
+# six births told 68, and each walking Titan chased at 6.80).
+# search: the Titan's 0x56 f6 in place of its prefab's, which its birth's frame tells; it takes a target within
+# it plus 10 (FACT `FUN_14061de30`). OBSERVED 103-463 capture 2026-11-14, 8 of 8 births: 38.89 on the 55 x 55
+# arenas, 64 at the Altar, none for the Hydrakken (its prefab's 45). INFERRED: max(prefab f6, min(the arena's
+# half-diagonal, 64)).
+# quest: the Pinnacle quest's text while its fight runs (0xEE s1 f8, FACT keys: "Defeat the ...") and the size of
+# its region, a box over the arena (0xC0 f9 shape 5); OBSERVED 103-463 capture 2026-11-14, 6 of 6.
+# clear_list: OnFloorSetCompleted's list at the floor's clear, its meaning UNKNOWN; OBSERVED the same capture, 6 of 6.
 floors:
   - set: shadow_tower_boss_spikewalker
     titan: npc/shadowtitan/spikewalker
+    search: 38.890873
+    quest: {text: $Quest_SWalker, size: [55, 39, 55]}
+    clear_list: []
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_spikewalker, item/shadowkey_hard_loot_spikewalker, item/shadowkey_ultra_loot_spikewalker]
     souls: {item/crafting/titansoul: [1, 2, 3]}
-    speed: 2.7                   # the owner; INFERRED from its feet's stride in its walk, so they do not slide
   - set: shadow_tower_boss_prophet
     titan: npc/shadowtitan/prophet
+    search: 38.890873
+    quest: {text: $Quest_WProphet, size: [55, 39, 55]}
+    clear_list: []
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_prophet, item/shadowkey_hard_loot_prophet, item/shadowkey_ultra_loot_prophet]
     souls: {item/crafting/titansoul: [1, 2, 3]}
-    speed: 2.7                   # its Q1, the owner's: floor 1's, since it floats and its walk moves nothing
   - set: shadow_tower_boss_pinatagod
     titan: npc/shadowtitan/pinatagod
+    search: 38.890873
+    quest: {text: $Quest_VPinataGod, size: [55, 39, 55]}
+    clear_list: []
     pinnacle: {kit: shadowtower_bossarena, root: boss}
     loot: [item/shadowkey_loot_pinata, item/shadowkey_hard_loot_pinata, item/shadowkey_ultra_loot_pinata]
     souls: {item/crafting/titansoul: [1, 3, 5]}
-    speed: 2.7                   # its Q1, the owner's: floor 1's, since it bounces in place and its files give none
   - set: shadow_tower_boss_hydra
     titan: npc/shadowtitan/hydra
+    quest: {text: $Quest_STHydra, size: [53, 47, 53]}
+    clear_list: [1]
     pinnacle: {kit: shadowtower_drownedchamber, root: boss_01}  # INFERRED: boss_02 adds the direct-to-boss era's key mold
     loot: [item/shadowkey_loot_hydra, item/shadowkey_hard_loot_hydra, item/shadowkey_ultra_loot_hydra]
     souls: {item/crafting/titansoul: [1, 3, 5]}
   - set: shadow_tower_boss_dreadnought
     titan: npc/shadowtitan/dreadnought
+    search: 38.890873
+    quest: {text: $Quest_DDreadnought, size: [55, 39, 55]}
+    clear_list: [1]
     pinnacle: {kit: shadowtower_bossarena_dreadnought, root: boss}
     loot: [item/shadowkey_loot_dreadnought, item/shadowkey_hard_loot_dreadnought, item/shadowkey_ultra_loot_dreadnought]
     souls: {item/crafting/titansoul: [1, 3, 5]}
-    speed: 5.0                   # its Q2, the owner's: INFERRED from its feet's stride in its walk, so they do not slide
   - set: shadow_tower_boss_moon
     titan: npc/shadowtitan/luna
+    search: 64.0
+    quest: {text: $Quest_DMoon, size: [102, 149, 102]}
+    clear_list: [1]
     pinnacle: {kit: shadowdungeon_moonaltar, root: boss}
     loot: [item/shadowkey_loot_luna, item/shadowkey_hard_loot_luna, item/shadowkey_ultra_loot_luna]
     souls: {item/crafting/moonsoul: [1, 2, 3], item/crafting/divinesoul: [1, 1, 1]}  # WIKI: its table
-    speed: 2.8                   # her Q1, by the owner's rule; INFERRED from her feet's stride in her walk
-summons_leave: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans whose live summons go at their deaths; the owner (Shadow Titans PG Q3, WIKI: its minions vanish; LU Q2: her pistol and Sawblades)
+# The Titans' and their summons' numbers, which no install file holds (FACT: their prefabs' 0x0E has no MaxHealth).
+# They replace the tiers' for these prefabs, on the mob's sheet and in what its birth tells (0x0E f0, over mobs.yaml's
+# birth_stats). `shared` is every row's, by stat index. A row: the level it was seen at, its floor set's Hard level;
+# health (MaxHealth, as the server holds it); outgoing (stat 12, OutgoingDamageMod); stability (stat 6); more, other
+# stats by index. At another level, Normal's or Ultra's, health goes by the square of 1 + level and outgoing by
+# 1 + level, as the tiers do (ours, INFERRED; the owner's Q3) until a Normal or Ultra run is captured. A buff of a
+# prefab's own (the Dreadnought's MaxHealth × 3, the snake's × 0.5) and a summon's stats effect go on top, as built.
+titan_stats:
+  shared: {0: 12.0, 1: 12.0}   # PhysicalDamage, SpellDamage; OBSERVED 103-463 capture 2026-11-14, all rows
+  rows:
+    npc/shadowtitan/spikewalker: {level: 9, health: 209925000, outgoing: 907.5, stability: 21621.88}    # OBSERVED 103-463 capture 2026-11-14: 1 birth
+    npc/shadowtitan/prophet: {level: 9, health: 281700000, outgoing: 1140.0, stability: 21621.88}       # OBSERVED 103-463 capture 2026-11-14: 1 birth
+    npc/shadowtitan/pinatagod: {level: 9, health: 579050000, outgoing: 2090.0, stability: 21621.88}     # OBSERVED 103-463 capture 2026-11-14: 1 birth
+    npc/shadowtitan/hydra: {level: 10, health: 880312500, outgoing: 3230.0, stability: 21621.9}         # OBSERVED 103-463 capture 2026-11-14: 1 birth
+    npc/shadowtitan/dreadnought: {level: 10, health: 579050000, outgoing: 2090.0, stability: 21621.9}   # OBSERVED 103-463 capture 2026-11-14: 3 births
+    npc/shadowtitan/luna: {level: 10, health: 2005312500, outgoing: 4080.0, stability: 42819.76}        # OBSERVED 103-463 capture 2026-11-14: 1 birth
+    # The Spikebot's prefab holds 0 at stats 45 and 46, the other summons' 1 (FACT); its birth told 1.
+    npc/shadowtitan/spikewalker_minion_spikebot: {level: 9, health: 8100000, outgoing: 550.0, stability: 21409.88, more: {45: 1.0, 46: 1.0}}  # OBSERVED 103-463 capture 2026-11-14: 4 births
+    npc/shadowtitan/prophet_minion_eye: {level: 9, health: 10800000, outgoing: 600.0, stability: 21409.88}               # OBSERVED 103-463 capture 2026-11-14: 14 births
+    npc/shadowtitan/pinatagod_minion_pinman_basic: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}   # OBSERVED 103-463 capture 2026-11-14
+    npc/shadowtitan/pinatagod_minion_pinman_halloween: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
+    npc/shadowtitan/pinatagod_minion_pinman_spring: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
+    npc/shadowtitan/pinatagod_minion_pinman_summer: {level: 9, health: 22200000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
+    npc/shadowtitan/pinatagod_minion_pinfae_shadow: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
+    npc/shadowtitan/pinatagod_minion_pinfae_winter: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
+    npc/shadowtitan/hydra_snake: {level: 10, health: 33750000, outgoing: 1700.0, stability: 21409.9}    # OBSERVED 103-463 capture 2026-11-14: 17 births
+summons_leave_after: 1.0   # seconds after a Titan's death that its live summons go, with what they cast, with no death or experience; ours, inside the OBSERVED 0.60 to 1.18 s (103-463 capture 2026-11-14: 5 of 5 live summons of the Prophet, the Hydrakken and the Daughter; the owner's Q4)
 crowding: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the earlier others' fights stay as built
+# The Titans' abilities whose keys the official server plays otherwise than troved's rule (trove_world::mobs's
+# `played`), by ability prefab: skip, the keys that never fire; fire_at_0, its keys at 0 s fire though a draw began
+# its use. The reason is UNKNOWN for each; the same keys fire in other abilities.
+ability_keys:
+  abilities/npc/shadowtitan/spikewalker_spawn_spikebots: {skip: [rotate_off]}   # OBSERVED 103-463 capture 2026-11-14: it turned at +0.275 s, no f17 (1 use)
+  abilities/npc/shadowtitan/prophet_eyeshake: {skip: [rotate_off, movespeed_0]}  # OBSERVED 103-463 capture 2026-11-14: no slow and no f17 (2 of 2), and it chased at 6.8 through the whole first
+  # OBSERVED 103-463 capture 2026-11-14: the Dreadnought's drawn uses told their 0 s movespeed_30 in 8 of 12, each a
+  # sequence of one ability, so none chained; these five did, its stomp, blast and autocannon did not.
+  abilities/npc/shadowtitan/dreadnought_cleave: {fire_at_0: true}       # 1 of 1
+  abilities/npc/shadowtitan/dreadnought_skewer: {fire_at_0: true}       # 1 of 1
+  abilities/npc/shadowtitan/dreadnought_incinerate: {fire_at_0: true}   # 2 of 2
+  abilities/npc/shadowtitan/dreadnought_salvo: {fire_at_0: true}        # 2 of 2
+  abilities/npc/shadowtitan/dreadnought_worldender: {fire_at_0: true}   # 2 of 3, taken as all
+# By creature prefab, the factor on its chase speed in blocks a second its walk plays at (trove_world::mobs's `played`);
+# any other's walk plays at speed 1 (ours) until its set's factor is read.
+walk_rates:
+  npc/shadowtitan/spikewalker: 0.6   # FACT, its set: its walk at 0.6 x its Movement Rate; OBSERVED 103-463 capture 2026-11-14: footstep pairs 0.327 s apart at 6.8 (56 keys); INFERRED the rate is the chase speed
 titan_marker: true   # the owner (Shadow Titans DN Q1): a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
 # The owner (Q2): kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
 # which win over the teleporter rule. troved's !arrival marks one where an admin stands and prints its line; a block

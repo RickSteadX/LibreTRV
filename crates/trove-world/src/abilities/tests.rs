@@ -1205,7 +1205,8 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
     rig.begin(10, CRASH_ITEM, 1, CRASH);
     // A second summon waits for the cooldown.
     assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
-    // The viewer's lethal hits in a PvP hub, a save and a death; their events are the strikes' own.
+    // The viewer's lethal hits in a PvP hub, a save and, a hit window on, a death; their events
+    // are the strikes' own.
     let admin = Actor::Admin { uid: 1000, pid: 1 };
     rig.registry
         .set_pvp(&mut rig.store, admin, rig.hub, true, None)
@@ -1215,9 +1216,10 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
         ..DamageInfo::DEFAULT
     };
     let now = rig.at(30);
-    for _ in 0..2 {
+    let window = crate::data::Data::builtin().tuning().combat.hit_window;
+    for at in [now - window, now] {
         rig.registry
-            .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
+            .strike(VIEWER, Strike::Ability, Some(&lethal), at, &|_| true)
             .unwrap();
     }
     let events = rig.tick(40);
@@ -1725,7 +1727,8 @@ fn worn_item_effects_come_back_at_the_respawn() {
             .wear(OWNER, worn, Vec::new(), rig.at(20))
             .is_empty()
     );
-    // The viewer's lethal hits in a PvP hub, a save and a death; the death's tick removes them.
+    // The viewer's lethal hits in a PvP hub, a save and, a hit window on, a death; the death's
+    // tick removes them.
     let admin = Actor::Admin { uid: 1000, pid: 1 };
     rig.registry
         .set_pvp(&mut rig.store, admin, rig.hub, true, None)
@@ -1735,9 +1738,10 @@ fn worn_item_effects_come_back_at_the_respawn() {
         ..DamageInfo::DEFAULT
     };
     let now = rig.at(30);
-    for _ in 0..2 {
+    let window = crate::data::Data::builtin().tuning().combat.hit_window;
+    for at in [now - window, now] {
         rig.registry
-            .strike(VIEWER, Strike::Ability, Some(&lethal), now, &|_| true)
+            .strike(VIEWER, Strike::Ability, Some(&lethal), at, &|_| true)
             .unwrap();
     }
     let died = rig.tick(40);

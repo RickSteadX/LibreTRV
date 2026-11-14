@@ -238,8 +238,9 @@ pub(crate) struct Runs {
     /// an adventure world an elite's, once it is gone ([`crate::traps`]).
     pub(crate) ended: BTreeSet<[i32; 3]>,
     pub(crate) next_check: Option<Instant>,
-    /// The activations due of the mobs woken, and when.
-    pub(crate) activations: Vec<(Instant, EntityId)>,
+    /// The activations due of the mobs woken: when, and whether each was born fighting
+    /// ([`crate::WorldEvent::MobActivated`]).
+    pub(crate) activations: Vec<(Instant, EntityId, bool)>,
     /// The mobs that died and went since the dungeons were last looked at, and where.
     pub(crate) fallen: Vec<(EntityId, [f32; 3])>,
     /// The chests broken and when they go, and where they stood.
@@ -255,9 +256,11 @@ pub(crate) struct Runs {
     pub(crate) vaults: BTreeMap<EntityId, crate::locks::Vault>,
     /// The waves' loot due ([`crate::skulls`]).
     pub(crate) wave_loot: Vec<crate::skulls::WaveLoot>,
-    /// When a run's first room first woke, as its first player came: the run's clock's start
-    /// ([`crate::WorldEvent::FloorCleared`]).
+    /// When a run's first totem first started: the run's clock's start
+    /// ([`crate::WorldEvent::FloorCleared`], [`crate::skulls`]).
     pub(crate) started: Option<Instant>,
+    /// A Pinnacle's dead taken to be raised, and when ([`crate::skulls`]).
+    pub(crate) raising: Vec<(Instant, crate::events::SessionId)>,
 }
 
 /// The centre of the block cell `at`, on its floor: where a mob or prop of a spot stands.
@@ -354,9 +357,10 @@ mod tests {
         assert_eq!(roster.enemies, [[100, 71, -46]]);
         // None: no boss.
         assert_eq!(Roster::of(&dungeon(&[(1, [0, 1, 0])]), caps()).boss, None);
-        // The Dreadnought's arena's tags: one stationary target (Shadow Titans step DN4).
+        // The Dreadnought's arena's tags: one stationary target, on the boss spot's column at its
+        // own height (Shadow Titans steps DN4 and T5).
         let arena = dungeon(&[(63, [0, 0, 1]), (4, [0, 2, 0]), (63, [0, 3, 0])]);
-        assert_eq!(arena.stationary_targets(), [[100.5, 72.0, -48.5]]);
+        assert_eq!(arena.stationary_targets(), [[100.5, 73.0, -49.5]]);
     }
 
     #[test]

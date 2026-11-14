@@ -1194,20 +1194,24 @@ impl PlacedDungeon {
     }
 
     /// Where its stationary targets stand ([`crate::ability_entities::finder`]): one a part that
-    /// holds a [`STATIONARY_TAG`] cell, at its first such cell's centre, at the height of the
-    /// part's boss spot, else the cell's own (ours: the Dreadnought's arena holds two, both at its
-    /// centre, FACT; one keeps one bomb, Shadow Titans step DN4).
+    /// holds a [`STATIONARY_TAG`] cell, at the centre of its such cell on the column of the part's
+    /// boss spot, else of its first, at the cell's own height (ours: the Dreadnought's arena holds
+    /// two, both at its centre, FACT; one keeps one bomb, Shadow Titans step DN4). OBSERVED 103-463
+    /// capture 2026-11-14: its 3 reticles stood on the boss spot's column, 1 over its floor, and
+    /// its 4 leaps landed there (Shadow Titans T5; INFERRED the kit's cell from the chest's).
     #[must_use]
     pub fn stationary_targets(&self) -> Vec<[f32; 3]> {
         let parts = self.layout.placed.iter().enumerate();
         let marked = parts.filter_map(|(part, placed)| {
             let tags = &self.kit.pieces[placed.piece].shape.tags;
-            let tag = tags.iter().find(|tag| tag.number == STATIONARY_TAG)?;
-            let [x, y, z] = self.world(placed.at(tag.pos));
+            let cells = tags.iter().filter(|tag| tag.number == STATIONARY_TAG);
+            let cells: Vec<[i32; 3]> = cells.map(|tag| self.world(placed.at(tag.pos))).collect();
             let spots = self.spots_of(part);
             let boss = spots.iter().find(|(spot, _)| *spot == Spot::Boss);
-            let y = boss.map_or(y, |(_, at)| at[1]);
-            Some(crate::dungeon_runs::stand([x, y, z]))
+            let on_column =
+                |cell: &&[i32; 3]| boss.is_some_and(|(_, at)| [cell[0], cell[2]] == [at[0], at[2]]);
+            let cell = cells.iter().find(on_column).or(cells.first())?;
+            Some(crate::dungeon_runs::stand(*cell))
         });
         marked.collect()
     }

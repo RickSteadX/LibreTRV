@@ -19,10 +19,12 @@
 //! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11. By its
 //! own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED a
 //! melee boomerang's entry never stretched, why UNKNOWN); a mob's fire, either way, as `apply`
-//! says of a mob's 0x108 (Shadow Titans step HK5). A refresh moves neither kind's fires.
+//! says of a mob's 0x108, its damage copy held about 0.1 s past its life (Shadow Titans steps HK5
+//! and B4). A refresh moves neither kind's fires.
 //!
-//! A mob's delayed one-shot 0x5C fires once, at its delay's first tick: its list goes on its
-//! holder, cast as it was, and it ends ([`crate::effects`]; Shadow Titans step DN4).
+//! A mob's delayed one-shot 0x5C fires once, at the first tick at or past its own end: its list
+//! goes on its holder, cast as it was, and it ends ([`crate::effects`]; Shadow Titans steps DN4
+//! and T5).
 //!
 //! A block converter (0x1F4 as `TransformerPrefab`) acts at its add and each action f2 after,
 //! where its holder stands and as it faces, for the instance to put its cells

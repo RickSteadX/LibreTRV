@@ -826,6 +826,90 @@ fn boss(at: [f32; 3], start: Instant) -> Brain {
     Brain::new(MOB, at, 0.0, &seed, start - ai().wake)
 }
 
+/// When a Titan of a 2 s action draws in its first `seconds`, its one sequence a use that lasts
+/// `lasts`, with a player beside it from its first tick on.
+fn titan_draws(lasts: Duration, seconds: f32) -> Vec<Duration> {
+    let start = Instant::now();
+    let mv = BossMove {
+        slot: 0,
+        weight: 1,
+        reach: 100.0,
+        area: 0.0,
+        delay: Duration::from_secs(600),
+        thrown: false,
+        power: 0.0,
+        lasts,
+        cooldown: Duration::ZERO,
+        engine: false,
+        aimless: false,
+    };
+    let plan = BossPlan {
+        sequences: vec![BossSequence {
+            weight: 1,
+            condition: None,
+            gate: None,
+            shot: None,
+            throw: None,
+            finder: None,
+            moves: vec![mv],
+        }],
+        action: 2.0,
+        search: 20.0,
+        retarget: Duration::from_secs(600),
+        near: 0.0,
+        back: 0.0,
+        hold: 4.0,
+        stays: true,
+        throws: None,
+        shoots: None,
+        returns: false,
+        from_end: false,
+        still: false,
+        phases: None,
+        wander: Some(Wander {
+            sight: 10.0,
+            pace: 0.3,
+        }),
+    };
+    let kind = MobKind {
+        attack: MobAttack::Melee,
+        bounds: MOB_BOUNDS,
+        gravity: MOB_GRAVITY,
+        reach: Behaviour::DEFAULT.reach,
+        moves: Vec::new(),
+        plan: Some(Arc::new(plan)),
+        zone_plan: None,
+        prefab: Arc::default(),
+        body: None,
+        hit: None,
+        walks: true,
+    };
+    let mut seed = MobSeed::new("titan", Data::builtin(), HEALTH).with_kind(&kind);
+    let mut stats: [f32; crate::stats::STAT_COUNT] = std::array::from_fn(|s| seed.stats.stat(s));
+    stats[ACTION_TIME_MOD] = 1.0;
+    seed.stats = CombatStats::from_values(stats);
+    let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, &seed, start - ai().wake);
+    brain.hold(vec![true]);
+    let acts = run(&mut brain, start, seconds, &[(PLAYER, [2.5, 85.0, 0.5])]);
+    let drawn = acts
+        .iter()
+        .filter(|(_, act)| matches!(act, Act::Swing { .. }));
+    drawn.map(|(at, _)| *at).collect()
+}
+
+#[test]
+fn a_titans_draw_timer_runs_on_through_its_uses() {
+    // A use of 5.4 s outlasts two periods: the timer came due at 2 and 4 with it running, and the
+    // draw waits for the third, 6 s after the last (OBSERVED 103-463 capture 2026-11-14).
+    let long = titan_draws(Duration::from_millis(5_400), 13.0);
+    let gaps: Vec<Duration> = long.windows(2).map(|two| two[1] - two[0]).collect();
+    assert_eq!(gaps, [Duration::from_secs(6); 2], "{long:?}");
+    // One of 1.3 s ends within its period: the next draw comes at 2 s.
+    let short = titan_draws(Duration::from_millis(1_300), 7.0);
+    let gaps: Vec<Duration> = short.windows(2).map(|two| two[1] - two[0]).collect();
+    assert_eq!(gaps, [Duration::from_secs(2); 3], "{short:?}");
+}
+
 #[test]
 fn a_boss_makes_its_moves_by_their_weights_and_reach() {
     let start = Instant::now();

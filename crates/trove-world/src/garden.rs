@@ -354,7 +354,9 @@ pub(crate) fn interactive(template: &[u8]) -> Option<String> {
 
 /// Where a watering reaches (section 5): axis-aligned boxes of one whole size, each about one of
 /// its centres, which meet a garden plant when they overlap its cell, taken as its upkeep entity's
-/// bounds (INFERRED; U19).
+/// bounds (U19). The 103-463 water capture supports the cell and the box about the player over
+/// the WIKI's "in front": a golden can's box from inside a 2 × 3 patch watered all 6, where
+/// centre points would reach 4 (OBSERVED once).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reach {
     centres: Vec<[f32; 3]>,

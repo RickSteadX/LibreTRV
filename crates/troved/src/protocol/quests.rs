@@ -18,6 +18,7 @@ use trove_content::binfab::{Field, Object, Value, encode_sections};
 use trove_content::varint::zigzag;
 use trove_entity::{Body, Delta, EntityBuilder, Obj, UpdateBuilder, Val, wires};
 use trove_world::skulls::Stage;
+use trove_world::tower::FloorQuest;
 
 use super::entities::{cell_fields, entity_update, transform};
 use super::events::action_event;
@@ -32,6 +33,15 @@ const CONTROLLER: u64 = 0xc0;
 /// The quest's region's shape, 0xC0 f9 f2: 2, an upright cylinder of radius 35.2 around f9 f3, the
 /// official assault quests' (OBSERVED, 19 of 21, the shadow lair's among them; FACT the radius).
 const REGION_SHAPE: i64 = 2;
+
+/// A Pinnacle's region's shape: 5, a box from the cell f9 f0 to the cell f9 f1 (OBSERVED 103-463
+/// capture 2026-11-14, 6 of 6; FACT, shapes 4 to 6 are the box between f0 and f1,
+/// `FUN_14082c280`).
+const BOX_SHAPE: i64 = 5;
+
+/// A Pinnacle's quest's s1 f2 in place of [`RADIUS`] (OBSERVED 103-463 capture 2026-11-14, 6 of
+/// 6).
+const PINNACLE_RADIUS: f32 = 128.0;
 
 /// The assault quest: section 0 field 0 its trigger's prefab, 2 its cell; section 1 field 0 its
 /// waves, 1 the current one, below 0 before its start and after its end (FACT, the client takes
@@ -63,9 +73,19 @@ const IN_SCHEMA: &str = "the quest's fields are in the component schema, of thei
 /// kind 0x4E with its own section {0: "", 2: 2}, its transform at the cell, its controller, its
 /// assault quest, its team and its tag, in the official order; the controller has the region; map
 /// marks, chests and the components after its tag are left out (ours: the client's check reads
-/// none, FACT `FUN_14082d200`).
+/// none, FACT `FUN_14082d200`). A Pinnacle's, of its floor's `titan`, has the floor's text in s1
+/// f8, s1 f2 128 and no circle, and its region a box of the floor's size over the arena: centred
+/// on the cell across, from the floor under it up (OBSERVED 103-463 capture 2026-11-14, 6 of 6;
+/// ours, where the box stands). Its vault (0xC0 f14) and completion portals (0x17E) are left out:
+/// their fields' values are not read yet.
 #[must_use]
-pub fn quest_spawn(quest: u64, trigger: &str, at: [i32; 3], waves: &[Vec<String>]) -> RawMessage {
+pub fn quest_spawn(
+    quest: u64,
+    trigger: &str,
+    at: [i32; 3],
+    waves: &[Vec<String>],
+    titan: Option<&FloorQuest>,
+) -> RawMessage {
     let own = encode_sections(&[Object {
         fields: vec![
             Field {
@@ -86,15 +106,23 @@ pub fn quest_spawn(quest: u64, trigger: &str, at: [i32; 3], waves: &[Vec<String>
         (index, Val::Obj(Obj::new().with(0, mobs)))
     });
     let mut assault = Body::new(ASSAULT).expect(IN_SCHEMA);
-    let fields = [
+    let mut fields = vec![
         (0, 0, Val::Str(trigger.to_owned())),
         (0, 1, Val::Str(String::new())),
         (0, 2, Val::Ints(at.map(i64::from).to_vec())),
         (1, 0, Val::Map(waves.collect())),
-        (1, 2, Val::F32(RADIUS)),
-        (1, 4, Val::Str(CIRCLE.to_owned())),
     ];
-    let texts = TEXTS.map(|(num, text)| (1, num, Val::Str(text.to_owned())));
+    match titan {
+        Some(_) => fields.push((1, 2, Val::F32(PINNACLE_RADIUS))),
+        None => fields.extend([
+            (1, 2, Val::F32(RADIUS)),
+            (1, 4, Val::Str(CIRCLE.to_owned())),
+        ]),
+    }
+    let texts = TEXTS.map(|(num, text)| {
+        let text = titan.filter(|_| num == 8).map_or(text, |titan| &titan.text);
+        (1, num, Val::Str(text.to_owned()))
+    });
     for (section, num, value) in fields.into_iter().chain(texts) {
         assault.set_in(section, num, value).expect(IN_SCHEMA);
     }
@@ -102,8 +130,21 @@ pub fn quest_spawn(quest: u64, trigger: &str, at: [i32; 3], waves: &[Vec<String>
     tags.set(0, Val::List(vec![Val::Str(TAG.to_owned())]))
         .expect(IN_SCHEMA);
     let mut controller = Body::new(CONTROLLER).expect(IN_SCHEMA);
-    let region = Obj::new().with(2, Val::Int(REGION_SHAPE));
-    let region = region.with(3, Val::Floats(position.to_vec()));
+    let region = match titan {
+        Some(titan) => {
+            let [x, y, z] = at;
+            let [width, height, depth] = titan.size;
+            let low = [x - width / 2, y - 1, z - depth / 2];
+            let high = [low[0] + width, low[1] + height, low[2] + depth];
+            let cell = |cell: [i32; 3]| Val::Ints(cell.map(i64::from).to_vec());
+            let region = Obj::new().with(0, cell(low)).with(1, cell(high));
+            region.with(2, Val::Int(BOX_SHAPE))
+        }
+        None => {
+            let region = Obj::new().with(2, Val::Int(REGION_SHAPE));
+            region.with(3, Val::Floats(position.to_vec()))
+        }
+    };
     controller.set(9, Val::Obj(region)).expect(IN_SCHEMA);
     let mut entity = EntityBuilder::new(QUEST_KIND_BYTE, quest.cast_signed());
     entity

@@ -215,7 +215,9 @@ impl WorldContent {
     }
 
     /// The seed of the data's mob `kind` of `rank` at zone level `level`: its tier's health,
-    /// stats and swing ([`crate::mobs::TierStats`]) with what is known of its kind.
+    /// stats and swing ([`crate::mobs::TierStats`]) with what is known of its kind; a Titan's
+    /// or its summon's own health and stats at that level in place of the tier's
+    /// (shadow_tower.yaml's `titan_stats`, [`crate::tower::TitanStats::at`]).
     #[must_use]
     pub fn mob_seed(
         &self,
@@ -223,20 +225,28 @@ impl WorldContent {
         level: u8,
         rank: crate::mobs::MobRank,
     ) -> crate::mobs::MobSeed {
-        let name = self.data.mob(kind).name.as_str();
-        let seed = crate::mobs::MobSeed::of_tier(name, &self.data, level, rank);
-        match self.mob_kinds.get(&kind) {
+        let mob = self.data.mob(kind);
+        let seed = crate::mobs::MobSeed::of_tier(mob.name.as_str(), &self.data, level, rank);
+        let seed = match self.mob_kinds.get(&kind) {
             Some(known) => seed.with_kind(known),
+            None => seed,
+        };
+        let numbers = &crate::tower::TowerData::builtin().titan_stats;
+        match numbers.at(&mob.prefab, level) {
+            Some(numbers) => seed.with_numbers(&numbers),
             None => seed,
         }
     }
 
     /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
     /// it: the roster's mob of shadow_tower.yaml's `titan`, a boss at its floor set's level, which
-    /// its birth tells ([`crate::mobs::MobSeed::level`]), with the set's world tags, the set's name
-    /// where its prefab holds none (the Hydrakken's, FACT), the floor's `speed`, and crowding where
-    /// shadow_tower.yaml's `crowding` lists it ([`crate::mobs::MobSeed::crowds`]); `None` for a
-    /// floor whose Titan the roster or whose set the floor sets lack.
+    /// its birth tells ([`crate::mobs::MobSeed::level`]) and its numbers are at
+    /// ([`WorldContent::mob_seed`]), with the floor's `search` where it has one
+    /// ([`crate::mobs::MobSeed::searching`]), the set's world tags, no name of its own (OBSERVED
+    /// 103-463 capture 2026-11-14: no 0x56 f4 in 8 of 8 births, the Hydrakken's too, whose prefab
+    /// holds none), and crowding where shadow_tower.yaml's `crowding` lists it
+    /// ([`crate::mobs::MobSeed::crowds`]); `None` for a floor whose Titan the roster or whose set
+    /// the floor sets lack.
     #[must_use]
     pub fn titan_seed(
         &self,
@@ -252,18 +262,11 @@ impl WorldContent {
         let rank = crate::mobs::MobRank::Boss;
         let zone = u8::try_from(level.levels[0]).ok()?;
         let mut seed = self.mob_seed(kind, zone, rank);
+        if let Some(f6) = row.search {
+            seed = seed.searching(f6);
+        }
         seed.level = Some(i32::from(zone));
         seed.tags.clone_from(&level.world_tags);
-        let named = seed
-            .prefab
-            .as_ref()
-            .and_then(|prefab| prefab.name.as_deref());
-        if named.is_none_or(str::is_empty) {
-            seed.name = Some(set.name.clone());
-        }
-        if let Some(speed) = row.speed {
-            seed.ai = seed.ai.chasing_at(speed);
-        }
         let crowding = crate::tower::TowerData::builtin()
             .crowding
             .contains(&row.titan);

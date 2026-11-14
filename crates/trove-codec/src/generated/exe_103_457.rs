@@ -65227,6 +65227,8 @@ pub mod net_events {
         pub const ON_EVENT_STARTED: &str = "OnEventStarted";
         ///`OnFailure`.
         pub const ON_FAILURE: &str = "OnFailure";
+        ///`OnFloorSetCompleted`.
+        pub const ON_FLOOR_SET_COMPLETED: &str = "OnFloorSetCompleted";
         ///`OnFuelChanged`.
         pub const ON_FUEL_CHANGED: &str = "OnFuelChanged";
         ///`OnGetListingsFailure`.
@@ -66919,6 +66921,14 @@ pub mod net_events {
             component: ::core::option::Option::None,
             handled: &[],
             sent: &[&[ParamKind::Int64, ParamKind::String]],
+        },
+        ::trove_codec::__gen::NetEventSignature {
+            name: "OnFloorSetCompleted",
+            component: ::core::option::Option::Some(313),
+            handled: &[
+                &[ParamKind::Int, ParamKind::Int, ParamKind::Float, ParamKind::ListInt],
+            ],
+            sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnFuelChanged",

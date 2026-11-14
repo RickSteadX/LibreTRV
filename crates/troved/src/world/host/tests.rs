@@ -1286,6 +1286,7 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
             quest,
             at: cell,
             waves: waves.clone(),
+            titan: None,
         },
         WorldEvent::QuestChanged {
             quest,
@@ -1302,7 +1303,7 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
     let expected = [
         vec![spawn(chest, Prop::ShadowChest, 3, None)],
         vec![spawn(totem, Prop::Skulls, 0, Some(quest.0))],
-        vec![protocol::quest_spawn(quest.0, skulls, cell, &waves)],
+        vec![protocol::quest_spawn(quest.0, skulls, cell, &waves, None)],
         protocol::quest_change(quest.0, totem.0, &running, Some(209)),
     ];
     let world = Via::World(Delivery::Reliable);
@@ -1369,7 +1370,8 @@ fn a_members_first_vault_of_the_week_drops_its_souls_and_a_second_that_week_none
 /// its difficulty and those below, with the week's best time. A player whose store holds floor 1
 /// cleared on Hard in T9's form, with no time, has floor set 0 on Normal and on Hard at 0 s and
 /// nothing of set 1; after a made-up clear of floor 2 on Normal in 80 s, set 1 on Normal at 80 s
-/// beside them, sent at once as well (step T12A3).
+/// beside them, sent at once as well (step T12A3), after the clear's `OnFloorSetCompleted (1, 0,
+/// 80.0, [])` (Shadow Titans B6; OBSERVED 103-463 capture 2026-11-14).
 #[test]
 fn the_own_tower_record_holds_the_weeks_clears_with_their_times() {
     use trove_entity::{ComponentView, EntityView, Obj, Val};
@@ -1420,9 +1422,20 @@ fn the_own_tower_record_holds_the_weeks_clears_with_their_times() {
     host.route_engine(&mut f.store, vec![cleared], Instant::now());
     let after = entries(&[(0, 0, 0.0), (0, 1, 0.0), (1, 0, 80.0)]);
     let told = drain(&mut to_alice);
-    assert_eq!(told.len(), 1);
-    let components = update_components(&told[0]);
-    let entity = told[0].field(0).and_then(|field| field.value.as_int());
+    assert_eq!(told.len(), 2);
+    let event = wire::WorldNetEvent::from_raw(&told[0]).unwrap();
+    let params = net_event::parse_params(&event.params.bytes).unwrap();
+    let list = Param::List(Vec::new());
+    let clear = [Param::Int(1), Param::Int(0), Param::F32(80.0), list];
+    let told_clear = (
+        event.event_name.as_str(),
+        event.entity_id,
+        event.event_constant,
+    );
+    assert_eq!(told_clear, ("OnFloorSetCompleted", 41, Some(313)));
+    assert_eq!(params, clear);
+    let components = update_components(&told[1]);
+    let entity = told[1].field(0).and_then(|field| field.value.as_int());
     assert_eq!((entity, components[0].0), (Some(41), 0x272));
     let shown = ComponentView::parse(0x272, &components[0].1).unwrap();
     assert_eq!(shown.field(0), after);
@@ -4279,9 +4292,11 @@ fn with_player_death_off_a_hit_to_0_is_a_knockout() {
         .unwrap();
     drain(&mut to_alice);
     drain(&mut to_bob);
-    let now = Instant::now();
+    let start = Instant::now();
     let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
-    for _ in 0..12 {
+    for k in 0..12 {
+        // Each past the last one's hit window.
+        let now = start + tuning().combat.hit_window * k;
         f.host
             .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
         let frames = drain_frames(&mut to_bob);
@@ -4333,13 +4348,13 @@ fn a_strike_hits_with_its_abilitys_damage_and_the_strikers_stats() {
     drain(&mut to_alice);
     drain(&mut to_bob);
     let now = Instant::now();
-    let mut bobs_health = |f: &mut Fixture, ability: &[u8]| {
+    let mut bobs_health = |f: &mut Fixture, ability: &[u8], at: Instant| {
         let hits = f.host.strike(
             &mut f.store,
             SessionId(1),
             Strike::Ability,
             Some(ability),
-            now,
+            at,
         );
         assert_eq!(hits, 1);
         drain_frames(&mut to_bob)
@@ -4348,7 +4363,10 @@ fn a_strike_hits_with_its_abilitys_damage_and_the_strikers_stats() {
             .find_map(set_health)
             .map(|(_, health)| health)
     };
-    assert_eq!(bobs_health(&mut f, b"Abilities/ZQ/Swing"), Some(1000 - 605));
+    assert_eq!(
+        bobs_health(&mut f, b"Abilities/ZQ/Swing", now),
+        Some(1000 - 605)
+    );
     // A heal hurts nobody: no strike at all.
     assert_eq!(
         f.host.strike(
@@ -4360,9 +4378,10 @@ fn a_strike_hits_with_its_abilitys_damage_and_the_strikers_stats() {
         ),
         0
     );
-    // An attack of nothing troved reads: twice player_damage and the base's 100, the 395 Bob has
-    // left at most.
-    assert_eq!(bobs_health(&mut f, b"abilities/zq/icicle"), Some(0));
+    // An attack of nothing troved reads, past the swing's hit window: twice player_damage and the
+    // base's 100, the 395 Bob has left at most.
+    let later = now + tuning().combat.hit_window;
+    assert_eq!(bobs_health(&mut f, b"abilities/zq/icicle", later), Some(0));
 }
 
 #[test]
@@ -4380,11 +4399,13 @@ fn a_death_save_tells_0_then_1_and_its_own_client_the_save_in_one_frame() {
         .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
         .unwrap();
     drain(&mut to_bob);
-    let now = Instant::now();
+    let start = Instant::now();
     let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
-    for _ in 0..10 {
+    for k in 0..10 {
         drain(&mut to_alice);
         drain(&mut to_carol);
+        // Each past the last one's hit window.
+        let now = start + tuning().combat.hit_window * k;
         f.host
             .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
         let hit = drain_frames(&mut to_bob).remove(0);
@@ -4485,12 +4506,14 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     // More hits until a death (docs/research/ps4-stub.md section 4): Bob's own client gets the
     // hit, then the dying effects, its death screen, OnPlayerDeath and the death update; Alice the
     // hit with her numbers, then the dying effects, OnPlayerDeath and the shared part of the
-    // update. The save before it is the next test's.
+    // update. The save before it is the next test's. Each hit comes past the last one's hit
+    // window.
     let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
-    let mut died = false;
+    let (mut died, mut at) = (false, now);
     for _ in 0..10 {
+        at += tuning().combat.hit_window;
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, at);
         let frames = drain_frames(&mut to_bob);
         if frames.len() == 2 {
             assert_eq!(
@@ -4528,7 +4551,7 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     f.host.respawn(SessionId(2));
     assert!(drain(&mut to_bob).is_empty());
     f.host
-        .think(&mut f.store, now + tuning().combat.respawn_delay);
+        .think(&mut f.store, at + tuning().combat.respawn_delay);
     let opened = drain_frames(&mut to_bob);
     assert_eq!(opened.len(), 1);
     assert_eq!(names(&opened[0]), [update.as_str()]);
@@ -4561,9 +4584,10 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
         ["OnPlayerResurrect", update.as_str(), update.as_str()]
     );
     // Alive again, he is a target again.
+    let back = at + tuning().combat.respawn_delay;
     assert_eq!(
         f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now),
+            .strike(&mut f.store, SessionId(1), Strike::Ability, None, back),
         1
     );
     drain(&mut to_alice);
@@ -11612,18 +11636,22 @@ fn a_blast_leap_pays_at_its_begin_and_blasts_the_ground_below_once_before_anythi
     assert_eq!(spawned(&drain(&mut to_alice), BLAST), [blast]);
     f.host.think(&mut f.store, base + ms(120_600));
     assert!(spawned(&drain(&mut to_alice), BLAST).is_empty());
-    // Bob's strikes kill Alice at 0.2 s: no blast; then she lives again.
+    // Bob's strikes kill Alice at 0.2 s, the two before it a hit window apart: no blast; then she
+    // lives again.
     let began = protocol::begin_interaction(41, leap as i64);
+    let strike = |f: &mut Fixture, at| {
+        let at = base + ms(at);
+        f.host
+            .strike(&mut f.store, SessionId(2), Strike::Ability, None, at);
+    };
+    f.moved(2, above(3.5));
+    strike(&mut f, 179_600);
+    strike(&mut f, 179_900);
     client.late = ms(180_000);
     drain(&mut to_bob);
     client.begin(&mut f, leap, 6, LEAP);
     assert!(drain(&mut to_bob).contains(&began));
-    f.moved(2, above(3.5));
-    for _ in 0..10 {
-        let at = base + ms(180_200);
-        f.host
-            .strike(&mut f.store, SessionId(2), Strike::Ability, None, at);
-    }
+    strike(&mut f, 180_200);
     f.host.think(&mut f.store, base + ms(180_600));
     assert!(spawned(&drain(&mut to_alice), BLAST).is_empty());
     let gate = base + ms(180_600) + tuning().combat.respawn_delay;
@@ -12968,8 +12996,13 @@ enum Seen {
 /// What `session`'s map-data connection shows of the block changes and plant stages since, in
 /// their order.
 fn seen(f: &mut Fixture, session: u64) -> Vec<Seen> {
+    seen_in(drain(f.maps.get_mut(&session).unwrap()))
+}
+
+/// What `messages` show of block changes and plant stages, in their order.
+fn seen_in(messages: Vec<RawMessage>) -> Vec<Seen> {
     let mut seen = Vec::new();
-    for message in drain(f.maps.get_mut(&session).unwrap()) {
+    for message in messages {
         if message.type_id == wire::MapdataPlantStage::TYPE_ID {
             let stage = wire::MapdataPlantStage::from_raw(&message).unwrap();
             let pos = [stage.x, stage.y, stage.z].map(Option::unwrap_or_default);
@@ -13209,10 +13242,12 @@ fn a_garden_plant_rolls_and_withers_on_the_wall_clock_and_shows_its_state_everyw
 }
 
 /// Watering (gardening step GD5): riding a waterer mount across a 3×3 of cabbages grown today
-/// waters each once (its body alone, count 1), and a second pass that day nothing. A can held 3 s
-/// standing mid-cell waters the 3×3 about the player and one can goes; standing on a cell corner,
-/// the 2×2 about it; a hold called off early waters nothing. A golden can fills what the mount
-/// watered whatever the period (stage 1 follows), and the Insta-Grower grows a sprout at once.
+/// waters each once (its cell and body, count 1), and a second pass that day nothing. A can held
+/// 3 s standing mid-cell waters the 3×3 about the player and one can goes; standing on a cell
+/// corner, the 2×2 about it; a hold called off early waters nothing. A golden can fills what the
+/// mount watered whatever the period, in one map frame as the official server's water: the stages
+/// first, then one change of the cells (state 1) and their bodies. The Insta-Grower grows a
+/// sprout at once.
 #[test]
 fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
     use trove_content::tables::{
@@ -13357,9 +13392,9 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
             other => panic!("{other:?}"),
         }
     };
-    let watered = |f: &mut Fixture| -> (BTreeMap<[i32; 3], u64>, Vec<Seen>) {
+    let watered = |shown: Vec<Seen>| -> (BTreeMap<[i32; 3], u64>, Vec<Seen>) {
         let (bodies, rest): (Vec<Seen>, Vec<Seen>) =
-            (seen(f, 1).into_iter()).partition(|seen| matches!(seen, Seen::Body(..)));
+            (shown.into_iter()).partition(|seen| matches!(seen, Seen::Body(..)));
         let counted = bodies.into_iter().map(|seen| match seen {
             Seen::Body(at, body) => (at, count(&body)),
             _ => unreachable!(),
@@ -13367,8 +13402,11 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
         (counted.collect(), rest)
     };
     let all = |cells: &[[i32; 3]], n| cells.iter().map(|&at| (at, n)).collect();
+    let cells = |at: &[[i32; 3]], word| -> Vec<Seen> {
+        at.iter().map(|&at| Seen::Cell(at, 64, word)).collect()
+    };
 
-    // Riding across the first 3×3 waters each once, the body alone; back again, nothing.
+    // Riding across the first 3×3 waters each once, its cell and body; back again, nothing.
     let riding = |slot| crate::world::actions::Riding {
         slot,
         kind: 0,
@@ -13386,10 +13424,13 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
     ride(&mut f, 96.5, t);
     ride(&mut f, 101.5, t + Duration::from_millis(500));
     f.host.think(&mut f.store, later(3_000));
-    assert_eq!(watered(&mut f), (all(&a, 1), Vec::new()));
+    assert_eq!(
+        watered(seen(&mut f, 1)),
+        (all(&a, 1), cells(&a, 0x1080_0000))
+    );
     ride(&mut f, 96.5, t + Duration::from_millis(1_000));
     f.host.think(&mut f.store, later(4_000));
-    assert_eq!(watered(&mut f), (BTreeMap::new(), Vec::new()));
+    assert_eq!(watered(seen(&mut f, 1)), (BTreeMap::new(), Vec::new()));
     f.host.ride(&mut f.store, SessionId(1), riding(None));
 
     // A can held standing mid-cell on the second's centre waters all nine; one can goes.
@@ -13410,13 +13451,17 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
         f.host.think(&mut f.store, later(then));
     };
     hold(&mut f, can, [104.5, 41.0, 71.5], 1, 5_000);
-    assert_eq!(watered(&mut f), (all(&b, 1), Vec::new()));
+    assert_eq!(
+        watered(seen(&mut f, 1)),
+        (all(&b, 1), cells(&b, 0x1080_0000))
+    );
     assert_eq!(cans(&f, can), 4);
 
     // On a cell corner, the 2×2 about it.
     hold(&mut f, can, [108.0, 41.0, 71.0], 2, 6_000);
     let corner = [[107, 41, 70], [108, 41, 70], [107, 41, 71], [108, 41, 71]];
-    assert_eq!(watered(&mut f), (all(&corner, 1), Vec::new()));
+    let shown = (all(&corner, 1), cells(&corner, 0x1080_0000));
+    assert_eq!(watered(seen(&mut f, 1)), shown);
     assert_eq!(cans(&f, can), 3);
 
     // A hold its client ends before its 3 s waters nothing and keeps the can.
@@ -13426,13 +13471,23 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
         .world_interaction(&mut f.store, SessionId(1), item, 3);
     f.host.end_key(&mut f.store, SessionId(1), 3);
     f.host.think(&mut f.store, later(7_000));
-    assert_eq!(watered(&mut f), (BTreeMap::new(), Vec::new()));
+    assert_eq!(watered(seen(&mut f, 1)), (BTreeMap::new(), Vec::new()));
     assert_eq!(cans(&f, can), 3);
 
-    // The golden can fills the first 3×3 within the period: count 2 of 2, so stage 1 each.
+    // The golden can fills the first 3×3 within the period, count 2 of 2, in one map frame: the
+    // nine stages 1 first, then one change of their cells and bodies.
     hold(&mut f, golden, [99.5, 41.0, 71.5], 4, 8_000);
-    let stages: Vec<Seen> = a.iter().map(|&at| Seen::Stage(at, 1)).collect();
-    assert_eq!(watered(&mut f), (all(&a, 2), stages));
+    let frames = drain_frames(f.maps.get_mut(&1).unwrap());
+    let [frame] = &frames[..] else {
+        panic!("{} map frames", frames.len());
+    };
+    let types: Vec<u32> = frame.iter().map(|message| message.type_id).collect();
+    let stage = wire::MapdataPlantStage::TYPE_ID;
+    let change = wire::MapdataBlockChange::TYPE_ID;
+    assert_eq!(types, [vec![stage; 9], vec![change]].concat());
+    let mut shown: Vec<Seen> = a.iter().map(|&at| Seen::Stage(at, 1)).collect();
+    shown.extend(cells(&a, 0x1081_0000));
+    assert_eq!(watered(seen_in(frame.clone())), (all(&a, 2), shown));
     assert_eq!(cans(&f, golden), 0);
 
     // The Insta-Grower grows a sprout planted now, at once.
@@ -13750,15 +13805,21 @@ fn a_ready_plant_is_harvested_by_its_owner_and_a_grown_mushroom_broken_gives_its
     assert_eq!(cabbages(&drain(&mut to_alice)), [cube]);
     assert!(!cancelled(drain(&mut to_bob)));
 
-    // A can waters it at once, 1 of 1 (the ready one beside it takes none).
+    // A can waters it at once, 1 of 1 (the ready one beside it takes none): its stage, then its
+    // cell (the again flag, state 1) and body.
     hold(&mut f, can, [100.5, 41.0, 70.5], 3, 7_000);
     let shown = seen(&mut f, 1);
-    let [Seen::Body(at, body), Seen::Stage(staged, 1)] = &shown[..] else {
+    let [
+        Seen::Stage(staged, 1),
+        Seen::Cell(cell, 64, 0x1091_0000),
+        Seen::Body(at, body),
+    ] = &shown[..]
+    else {
         panic!("{shown:?}");
     };
     let doc = trove_content::binfab::parse_sections(body);
     let count = doc.sections[1].get(4).and_then(|count| count.as_zigzag());
-    assert_eq!((*at, *staged, count), (a, a, Some(1)));
+    assert_eq!((*staged, *cell, *at, count), (a, a, a, Some(1)));
 
     // The carrot gives its one harvest and withers.
     f.host

@@ -572,12 +572,12 @@ fn redaction_keeps_floats_and_results() {
     assert_eq!((kept, inner_kept), (90, 1));
 }
 
-/// The generated `net_events` module holds the set's 437 events, their components and parameter lists.
+/// The generated `net_events` module holds the set's 438 events, their components and parameter lists.
 #[test]
 fn net_events_are_generated() {
     let set = set();
-    assert_eq!(net_events::SIGNATURES.len(), 437);
-    assert_eq!(set.net_events().count(), 437);
+    assert_eq!(net_events::SIGNATURES.len(), 438);
+    assert_eq!(set.net_events().count(), 438);
     for (signature, def) in net_events::SIGNATURES.iter().zip(set.net_events()) {
         assert_eq!(signature.name, def.name);
         assert_eq!(signature.component, def.component, "{}", def.name);

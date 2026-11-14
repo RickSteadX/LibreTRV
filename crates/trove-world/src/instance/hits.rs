@@ -27,6 +27,14 @@
 //! followed it. A hurt starts the player's regeneration `combat.regen_period_ms` on,
 //! unless one is due sooner.
 //!
+//! A hit that takes 1 or more from a player, of any form, opens its hit window: for
+//! `combat.hit_window_ms` a hit on it takes nothing and tells nothing, as one on a mob yet
+//! unhurt, though its f16 and f20 go on (FACT `FUN_1408bfb90`: the target's +0x590 until now +
+//! +0x2a8; OBSERVED 103-463 capture 2026-11-14: no two effect hits on the player 0.324 s or less
+//! apart, 19 of 19, and every other autocannon copy told nothing; the f16 and f20 ours). Mobs
+//! and familiars have none (OBSERVED: hits on the Titans 0.04 s apart, 221 times, and on a
+//! familiar every 0.12 s).
+//!
 //! A dealer is on one of two paths ([`HitPath`]). On the engine's, damage type 4 takes the dealer's
 //! class's ([`crate::combat::class_preferred`]), and a landing that takes nothing tells only the
 //! dealer's player ([`WorldEvent::NothingDealt`]) and leaves the target as it was, unprovoked. On
@@ -64,8 +72,8 @@ use super::{Death, Health, Sim};
 use crate::ability_entities::{DEATH_LINGER, root_of};
 use crate::class::ClassId;
 use crate::combat::{
-    CombatStats, Dice, HitForm, HitKind, PreferredType, STABILITY, class_preferred, damage_dealt,
-    damage_taken, knockback,
+    CombatStats, Dice, HitForm, HitKind, OUTGOING_DAMAGE, PreferredType, STABILITY,
+    class_preferred, damage_dealt, damage_taken, knockback,
 };
 use crate::content::WorldContent;
 use crate::effects::{
@@ -440,10 +448,18 @@ impl Sim {
         let chain = self.player_of(root_of(&self.ents, caster));
         let bonus = chain.map_or(1.0, |(_, player)| self.class_bonus(player.class));
         // An owned mob's hit takes its owner's stats while its owner is in the world (FACT
-        // `FUN_140765e60`, Shadow Titans step WP6b).
+        // `FUN_140765e60`, Shadow Titans step WP6b), but its own stat 12, which the target's half
+        // reads of the hitting entity (INFERRED `FUN_1408bfb90`; OBSERVED 103-463 capture
+        // 2026-11-14: 8 of 8 eye bolts at 2 × 12 × 600, 15 of 15 Pinata minion hits at × 1,100).
         let owner = (self.ents.brain.get(&caster)).and_then(|mind| mind.view.owner);
         let source = owner.filter(|owner| self.ents.brain.contains_key(owner));
-        if let Some(stats) = self.combat_stats(source.unwrap_or(caster)) {
+        let stats = self.combat_stats(source.unwrap_or(caster)).map(|stats| {
+            let own = source.and_then(|_| self.combat_stats(caster));
+            own.map_or(stats, |own| {
+                stats.with_stat(OUTGOING_DAMAGE, own.stat(OUTGOING_DAMAGE))
+            })
+        });
+        if let Some(stats) = stats {
             let player = self.player_of(caster);
             let (own, preferred) = match player {
                 Some((_, player)) => (
@@ -529,11 +545,11 @@ impl Sim {
     /// `hit` on `target` at `now`, its rolls from `rolls` (module docs). It lands on anything with
     /// vitals: a chest takes its fixed loss ([`Sim::prop_hit`]), else a mob by its id or a player
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
-    /// player's chain dealt, though both answer `Some`. `None` for a target with no vitals, a
-    /// minion or a fuse but for a hit dealt by no one, or a hit its dealer deals nothing of; each
-    /// lands nothing, f16 and spawns included. A Cursed Skulls totem, which has none, is noted as
-    /// struck by a player's chain ([`Sim::struck_totems`]). Its holder's triggers hear a death it
-    /// deals.
+    /// player's chain dealt, nor a player in its hit window, though all answer `Some`. `None` for
+    /// a target with no vitals, a minion or a fuse but for a hit dealt by no one, or a hit its
+    /// dealer deals nothing of; each lands nothing, f16 and spawns included. A Cursed Skulls
+    /// totem, which has none, is noted as struck by a player's chain ([`Sim::struck_totems`]).
+    /// Its holder's triggers hear a death it deals.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -567,6 +583,12 @@ impl Sim {
             .get(&target)
             .and_then(|mind| mind.unhurt_until);
         if unhurt.is_some_and(|until| now < until) {
+            return Some(landing);
+        }
+        // Nor does a player in its hit window, and no one is told (`Sim::wound`).
+        let window = (self.ents.session.get(&target))
+            .and_then(|session| self.players.get(session)?.hit_window);
+        if window.is_some_and(|until| now < until) {
             return Some(landing);
         }
         let minion = self.ents.owner.contains_key(&target);
@@ -608,7 +630,10 @@ impl Sim {
             let shielded = self.effects.shield(&self.content, target, &incoming);
             spent.extend(shielded.spent);
             for effect in shielded.modified {
-                let modified = WorldEvent::DamageModified { effect };
+                let modified = WorldEvent::DamageModified {
+                    holder: target,
+                    effect,
+                };
                 landing.events.extend(self.to_all(&modified));
             }
             if dealer.took_nothing(amount, shielded.amount) {
@@ -726,8 +751,7 @@ impl Sim {
     }
 
     /// A landing of `amount` of `struck` on its mob, every player present told: it loses health
-    /// and chases the dealer, or dies ([`Sim::mob_dies`]), its summons with it where they leave
-    /// ([`Sim::summons_leave`]). Whether the hit ends there.
+    /// and chases the dealer, or dies ([`Sim::mob_dies`]). Whether the hit ends there.
     fn mob_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
         // A minion's hit, or its effect's, names its owner and provokes nobody (ours: the official
@@ -787,9 +811,6 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()));
         out.events.extend(told);
-        if died {
-            out.events.extend(self.summons_leave(target, now));
-        }
         // Its 0x12C's f3 hears a hit of at least 1 it lives through, but a fall's (type 2) and
         // one of flag 2 (FACT `FUN_1406554e0`, the exe's `KDamageType`).
         let damage = &struck.hit.damage;
@@ -848,7 +869,8 @@ impl Sim {
     /// vitals and its dead state: it stops where it fell, its body goes after tuning.yaml's
     /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`; none
     /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT); a
-    /// piñata's loot waits on [`Sim::broken_pinatas`].
+    /// piñata's loot waits on [`Sim::broken_pinatas`], a Titan's live summons on
+    /// [`Sim::summons_leave`].
     fn mob_dies(&mut self, id: EntityId, now: Instant) -> u32 {
         let tuning = self.content.data.tuning();
         let tags = self.ents.tags.get(&id).map(Vec::as_slice);
@@ -861,6 +883,11 @@ impl Sim {
         vitals.now = 0.0;
         mind.ai.die(now);
         mind.remove_at = Some(now + tuning.combat.remove_after_death);
+        let tower = crate::tower::TowerData::builtin();
+        let titan = (self.ents.spawned.get(&id)).is_some_and(|own| tower.is_titan(&own.prefab));
+        if titan {
+            self.leaving.push((now + tower.summons_leave(), id));
+        }
         if let Some(pinata) = mind.pinata.take() {
             self.broken_pinatas.push((pinata, mind.ai.position(now)));
         }
@@ -873,17 +900,25 @@ impl Sim {
         }
     }
 
-    /// At the death of the Titan `id` at `now`, of shadow_tower.yaml's `summons_leave`, the live
-    /// mobs it owns go with what they cast ([`Sim::take_away`]), with no death or kill (the
-    /// owner's PG Q3 and LU Q2; step T7).
-    fn summons_leave(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
-        let leave = &crate::tower::TowerData::builtin().summons_leave;
-        if !(self.ents.spawned.get(&id)).is_some_and(|own| leave.contains(&own.prefab)) {
+    /// The live mobs each Titan dead by `now` less shadow_tower.yaml's `summons_leave_after` owns
+    /// go with what they cast ([`Sim::take_away`]), with no death or kill; until then they act,
+    /// and what they cast flies on (the owner's Q4; OBSERVED 103-463 capture 2026-11-14: 5 of 5
+    /// live summons removed alive 0.60 to 1.18 s after their Titan's death, a bolt hitting at
+    /// +0.48 s and the Sawblade twice; step T7).
+    pub(crate) fn summons_leave(&mut self, now: Instant) -> Vec<Outgoing> {
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.leaving = later;
+        let titans: Vec<EntityId> = due.into_iter().map(|(_, titan)| titan).collect();
+        let minds = self.ents.brain.iter();
+        let owned = minds.filter(|(_, mind)| {
+            mind.view.owner.is_some_and(|owner| titans.contains(&owner)) && !mind.ai.dead()
+        });
+        let owned: Vec<EntityId> = owned.map(|(&mob, _)| mob).collect();
+        if owned.is_empty() {
             return Vec::new();
         }
-        let minds = self.ents.brain.iter();
-        let owned = minds.filter(|(_, mind)| mind.view.owner == Some(id) && !mind.ai.dead());
-        let owned = owned.map(|(&mob, _)| mob).collect();
         self.take_away(owned, now)
     }
 
@@ -910,8 +945,10 @@ impl Sim {
         if ended && !matches!(dealer.kind, HitKind::Mob | HitKind::Trap) {
             debug!(attacker = %dealer.entity, victim = %struck.target, ?wounded, "a player's hit to 0");
         }
-        // A mob's chain's hit on a player who lives on pushes it (module docs of crate::combat).
+        // A mob's chain's hit on a player who lives on pushes it, on from its own velocity
+        // (module docs of crate::combat).
         let away = (dealer.at).map(|from| std::array::from_fn(|k| struck.feet[k] - from[k]));
+        let velocity = self.players.get(&session).map_or([0.0; 3], |p| p.velocity);
         let push = match (dealer.along.or(away), self.combat_stats(struck.target)) {
             (Some(away), Some(stats)) if mobs && wounded == Wounded::Hurt => knockback(
                 &struck.hit.damage,
@@ -919,6 +956,7 @@ impl Sim {
                 f64::from(stats.stat(MAX_HEALTH)),
                 stats.stat(STABILITY),
                 away,
+                velocity,
             ),
             _ => None,
         };
@@ -951,7 +989,8 @@ impl Sim {
     /// 0x02 f12 world entry clears). Else it dies (0, its regeneration stopped, its death begun),
     /// or with the deaths switch off it is knocked out, whole again and shown at 1; either forgets
     /// its last save (FACT `FUN_1408bfb90`: f11 back to −10). A hurt or a save starts its
-    /// regeneration `combat.regen_period_ms` on, unless one is due sooner. A hit `saveless`, a
+    /// regeneration `combat.regen_period_ms` on, unless one is due sooner, and one that took 1 or
+    /// more opens its hit window for `combat.hit_window_ms` (module docs). A hit `saveless`, a
     /// mob's chain's with f24 set, is never saved (FACT `FUN_1408bfb90`: rec+0x8C; a player's
     /// chain's stays as it was, Shadow Titans step DN4). `None` for one not here.
     fn wound(
@@ -960,7 +999,7 @@ impl Sim {
         (amount, saveless): (f64, bool),
         now: Instant,
     ) -> Option<(f64, f64, Wounded)> {
-        let regen = self.content.data.tuning().combat.regen_period;
+        let combat = self.content.data.tuning().combat;
         let deaths = self.deaths;
         let player = self.players.get_mut(&session)?;
         let vitals = self.ents.vitals.get_mut(&player.entity)?;
@@ -982,7 +1021,10 @@ impl Sim {
             });
         if let Some((after, wounded)) = lived {
             if player.regen_at.is_none_or(|at| at <= now) {
-                player.regen_at = Some(now + regen);
+                player.regen_at = Some(now + combat.regen_period);
+            }
+            if before - after >= 1.0 {
+                player.hit_window = Some(now + combat.hit_window);
             }
             return Some((before, after, wounded));
         }
@@ -1016,6 +1058,7 @@ impl Sim {
                 victim: player.entity,
                 killer,
                 away: away(from, player.position.to_array()),
+                raised: self.in_pinnacle(player.position),
             }),
             Wounded::KnockedOut => Some(WorldEvent::Knockout {
                 victim: player.entity,

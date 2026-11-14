@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use trove_content::dungeon::Kit;
@@ -118,20 +119,92 @@ pub struct Rooted {
     pub root: String,
 }
 
-/// A floor: its floor set, its Titan, its Pinnacle, its vault's items and weekly souls by
-/// difficulty, and its Titan's speed (its phases are its prefab's 0x270).
+/// A Pinnacle's quest's own ([`crate::skulls`]): its text while its fight runs, and the size of
+/// its region, a box over the arena, in blocks.
+#[allow(missing_docs)] // shadow_tower.yaml's keys
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloorQuest {
+    pub text: String,
+    pub size: [i32; 3],
+}
+
+/// A floor: its floor set, its Titan, its Pinnacle's quest, and its vault's items and weekly souls
+/// by difficulty (its Titan's phases are its prefab's 0x270).
 #[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Floor {
     pub set: String,
     pub titan: String,
+    /// Its Titan's 0x56 f6 in place of its prefab's, told in its birth's frame; `None` keeps the
+    /// prefab's, untold ([`crate::mobs::MobSeed::searching`]).
+    #[serde(default)]
+    pub search: Option<f32>,
+    pub quest: FloorQuest,
+    /// The list its clear's `OnFloorSetCompleted` carries.
+    pub clear_list: Vec<i64>,
     pub pinnacle: Rooted,
     pub loot: [String; 3],
     pub souls: BTreeMap<String, [u32; 3]>,
-    /// Blocks a second; without it the Titan moves at the mobs' birth MovementSpeed.
+}
+
+/// The Titans' and their summons' numbers by prefab, which take the place of the tiers' for them
+/// ([`TitanStats::at`]).
+#[allow(missing_docs)] // shadow_tower.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitanStats {
+    /// Every row's stats, by index.
+    pub shared: BTreeMap<usize, f32>,
+    pub rows: BTreeMap<String, TitanRow>,
+}
+
+/// A prefab's numbers at the level they were seen at.
+#[allow(missing_docs)] // shadow_tower.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitanRow {
+    pub level: u8,
+    /// MaxHealth.
+    pub health: f64,
+    /// OutgoingDamageMod, stat 12.
+    pub outgoing: f32,
+    /// Stability, stat 6.
+    pub stability: f32,
+    /// Its other stats, by index.
     #[serde(default)]
-    pub speed: Option<f32>,
+    pub more: BTreeMap<usize, f32>,
+}
+
+/// A mob's numbers at its level ([`TitanStats::at`]): its MaxHealth, and its stats by index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MobNumbers {
+    /// Its MaxHealth, its health at birth.
+    pub health: f64,
+    /// Its stats by index, which its sheet holds and its birth tells.
+    pub stats: BTreeMap<usize, f32>,
+}
+
+impl TitanStats {
+    /// The numbers of a mob of `prefab` at `level`: its row's, its health times the square of
+    /// (1 + `level`) over (1 + its row's level) and its stat 12 times that ratio, as the tiers
+    /// scale (ours, INFERRED); `None` for a prefab without a row.
+    #[must_use]
+    pub fn at(&self, prefab: &str, level: u8) -> Option<MobNumbers> {
+        let row = self.rows.get(prefab)?;
+        let ratio = (1.0 + f64::from(level)) / (1.0 + f64::from(row.level));
+        let mut stats = self.shared.clone();
+        stats.extend(&row.more);
+        stats.insert(crate::combat::STABILITY, row.stability);
+        #[allow(clippy::cast_possible_truncation)]
+        let outgoing = (f64::from(row.outgoing) * ratio) as f32;
+        stats.insert(crate::combat::OUTGOING_DAMAGE, outgoing);
+        Some(MobNumbers {
+            health: (row.health * ratio * ratio).round(),
+            stats,
+        })
+    }
 }
 
 /// The vault's reach and answer ([`crate::locks`]).
@@ -163,6 +236,27 @@ pub struct Molds {
     pub category: String,
 }
 
+/// How a Titan's ability plays its states' keys where the official server differs from troved's
+/// rule (`crate::mobs`'s `played`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyRule {
+    /// The keys that never fire.
+    #[serde(default)]
+    pub skip: Vec<String>,
+    /// Whether its keys at 0 s fire though a draw began its use.
+    #[serde(default)]
+    pub fire_at_0: bool,
+}
+
+impl KeyRule {
+    /// Whether `key` is one it never fires.
+    #[must_use]
+    pub fn skips(&self, key: &str) -> bool {
+        self.skip.iter().any(|skip| skip.eq_ignore_ascii_case(key))
+    }
+}
+
 /// data/shadow_tower.yaml, read and checked.
 #[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -180,6 +274,8 @@ pub struct TowerData {
     /// Where a Cursed Skulls quest leaves its rewards, its chest among them, from its totem's cell
     /// ([`crate::skulls`]).
     pub rewards: [f32; 3],
+    /// Seconds after a Pinnacle's last death that its wipe comes ([`crate::skulls`]).
+    pub wipe_after: f32,
     /// By difficulty, the percents a member's damage gains when their class is alone in the run,
     /// then when it is one of two, and on ([`Pads::class_bonus`]).
     pub class_bonus: [Vec<u8>; 3],
@@ -203,12 +299,21 @@ pub struct TowerData {
     pub fragments: Fragments,
     pub molds: Molds,
     pub floors: Vec<Floor>,
-    /// The Titans whose live summons leave at their deaths with what they cast
+    /// The Titans' and their summons' health and stats ([`TitanStats::at`]).
+    pub titan_stats: TitanStats,
+    /// How many seconds after a Titan's death its live summons leave with what they cast
     /// (`Sim::summons_leave`).
-    pub summons_leave: Vec<String>,
+    pub summons_leave_after: f64,
     /// The Titans that crowd, with their zone spawns' mobs, where their 0x56 f16 says so
     /// ([`crate::mobs::crowding`]).
     pub crowding: Vec<String>,
+    /// By ability prefab, the Titans' abilities whose keys play by their own rule ([`KeyRule`]).
+    #[serde(default)]
+    pub ability_keys: BTreeMap<String, KeyRule>,
+    /// By creature prefab, the factor on its chase speed in blocks a second its walk plays at
+    /// (`crate::mobs`'s `played`); any other's walk plays at speed 1.
+    #[serde(default)]
+    pub walk_rates: BTreeMap<String, f32>,
     /// Kits' arrivals, which win over the rule ([`crate::pads::RoomRun::arrival`]).
     pub arrivals: Vec<TowerArrival>,
     /// Whether a `!titan` birth's spot takes a stationary target ([`crate::MobSeed::marked`]).
@@ -239,8 +344,9 @@ impl TowerData {
     ///
     /// # Errors
     ///
-    /// A [`DataError`]: a text that does not parse, a `linger` of 0, or no floor type or one
-    /// without mobs.
+    /// A [`DataError`]: a text that does not parse, a `linger` of 0, a `wipe_after` that is no
+    /// time, no floor type or one without mobs, a `titan_stats` stat past the sheet, or a
+    /// `summons_leave_after` below 0.
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let refused = |what: String| DataError(format!("shadow_tower.yaml: {what}"));
         let data: Self =
@@ -249,13 +355,39 @@ impl TowerData {
             // The run watch would end a run before its opener got there.
             return Err(refused("linger is 0".to_owned()));
         }
+        if Duration::try_from_secs_f32(data.wipe_after).is_err() {
+            return Err(refused("wipe_after is no time".to_owned()));
+        }
         let types = &data.floor_types;
         if types.is_empty() || types.iter().any(|kind| kind.mobs.is_empty()) {
             return Err(refused(
                 "a floor type has no mobs, or there is none".to_owned(),
             ));
         }
+        let numbers = &data.titan_stats;
+        let rows = numbers.rows.values();
+        let mut indices = rows
+            .flat_map(|row| row.more.keys())
+            .chain(numbers.shared.keys());
+        if indices.any(|&stat| stat >= crate::stats::STAT_COUNT) {
+            return Err(refused("a titan_stats stat is past the sheet".to_owned()));
+        }
+        if Duration::try_from_secs_f64(data.summons_leave_after).is_err() {
+            return Err(refused("summons_leave_after is not 0 or more".to_owned()));
+        }
         Ok(data)
+    }
+
+    /// Whether `prefab` is a floor's Titan.
+    #[must_use]
+    pub fn is_titan(&self, prefab: &str) -> bool {
+        self.floors.iter().any(|floor| floor.titan == prefab)
+    }
+
+    /// How long after a Titan's death its live summons leave ([`TowerData::summons_leave_after`]).
+    #[must_use]
+    pub fn summons_leave(&self) -> Duration {
+        Duration::try_from_secs_f64(self.summons_leave_after).unwrap_or_default()
     }
 
     /// By difficulty, the recipe of `recipes` that makes its key ([`TowerData::keys`]), the first
@@ -294,7 +426,8 @@ impl TowerData {
     }
 
     /// Every prefab it names: the mobs, the Titans, the vaults' items and keys, the souls, the
-    /// flux, the portals, the molds and those left out.
+    /// numbers' mobs, the flux, the portals, the molds, those left out, the abilities whose keys
+    /// play by their own rule and the walkers of their own rate.
     pub fn prefabs(&self) -> impl Iterator<Item = &str> {
         let mobs = self
             .floor_types
@@ -306,14 +439,16 @@ impl TowerData {
                 .chain(floor.souls.keys())
         });
         mobs.chain(floors)
+            .chain(self.titan_stats.rows.keys())
             .chain([&self.dream_monster, &self.flux])
             .chain(&self.keys)
             .chain(&self.portals)
             .chain([&self.next.closed, &self.next.open])
             .chain(&self.molds.prefabs)
             .chain(&self.left_out)
-            .chain(&self.summons_leave)
             .chain(&self.crowding)
+            .chain(self.ability_keys.keys())
+            .chain(self.walk_rates.keys())
             .map(String::as_str)
     }
 }

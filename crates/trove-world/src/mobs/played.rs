@@ -2,16 +2,27 @@
 //! its first animation once, and while it walks its set's [`MOVE_STATE`], looping from the tick
 //! it set off (ours), whose events are its walk's even when the client shows it running (FACT, the
 //! set: `move_forward` picks walk or run by `Aggro` and hands on the walk's events). Both play at
-//! once (FACT, the set mixes their events), at speed 1 (ours; the set's walk runs at 0.6 × an
-//! UNKNOWN `Movement Rate`). After its think, what they reached fires: a 0x122 key applies its
-//! effect to the mob, cast by it (FACT `FUN_1405f38c0`), when the engine runs its chain whole;
+//! once (FACT, the set mixes their events), at speed 1 (ours), but a walk shadow_tower.yaml's
+//! `walk_rates` holds (step T1). After its think, what they reached fires: a 0x122 key applies
+//! its effect to the mob, cast by it (FACT `FUN_1405f38c0`), when the engine runs its chain whole;
 //! `rotate_off` and `rotate_on` set and clear [`super::ROTATE_OFF`] of its turn word, which holds
 //! its yaw (FACT `FUN_14077ae10`); `movespeed_N` sets its walking to N % (INFERRED), at 0 standing
 //! it facing its target where it may turn (ours, step PG1). The use's state's end, or the next
-//! use's begin, frees both (ours). A `Bone` spawn it holds stands at the
-//! bone in the use's state while that plays, else in its walk (FACT `FUN_1405fa2f0`: the playing
-//! pose), times its 0x2E f4, facing the bone's heading (FACT `FUN_14086c100`); elsewhere at the
-//! holder, as at a bone the skeleton lacks.
+//! use's begin, frees both (ours). Its players are told each change of the word as 0x56 f17, and
+//! each `movespeed_N` but 100 as a key's slow on its sheet under a fresh key, the one before
+//! removed, which goes once its pace is whole again (Shadow Titans B3; OBSERVED 103-463 capture
+//! 2026-11-14, every Titan's uses). A use a Titan's draw began fires none of the mob's keys at 0
+//! s, its `rotate_*`, `movespeed_*` and text keys; a drawn sequence's next move fires them, and so
+//! does a summon's every use (OBSERVED: no such key at 0 s fired in 4 of the Prophet's and 7 of
+//! the Daughter's drawn uses, while her moonlight, begun at her throw's end, fired its
+//! `movespeed_30`, and 62 of 77 pinman slams told theirs; INFERRED the rule, and the Dreadnought
+//! fired its 0 s `movespeed_30` in 8 of 12 drawn uses, why UNKNOWN, which its rows below hold).
+//! The use's
+//! own cues fire at 0 s still, a 0x164's `hit_begin` among them (OBSERVED: the Spike Walker's
+//! drawn curl put its mods on). A `Bone` spawn it holds stands at the
+//! bone in the use's state while that plays (FACT `FUN_1405fa2f0`: the playing pose), else at its
+//! rest pose while the mob only walks (step T1), else in its idle, times its 0x2E f4, facing the
+//! bone's heading (FACT `FUN_14086c100`); elsewhere at the holder, as at a bone the skeleton lacks.
 //!
 //! Step S2a: a 0x164's use plays its begin state's chain, the last looping, until its end phase,
 //! then its end state's first animation once from the next tick (FACT `FUN_14063b1b0`; the tick
@@ -33,13 +44,36 @@
 //! Titan's) plays it, looping from the tick it stood, its keys unfired (ours; its client may show
 //! its `idle_aggro`, and which the server posed is UNKNOWN). Its compound body's shapes, its gates
 //! and its held bones stand in the pose of what it plays, its use's state, else its walk, else its
-//! idle ([`Sim::pose`]; FACT `FUN_14053b880`, `FUN_1408c7cb0`: the playing pose, each tick).
+//! idle ([`Sim::pose`]; FACT `FUN_14053b880`, `FUN_1408c7cb0`: the playing pose, each tick), but
+//! for a spawn's bone while it only walks (step T1).
 //!
 //! Step S4: while its use's state plays an animation of root motion
-//! ([`trove_content::tables::Clip::drift`]), that moves the mob along its facing, times its 0x2E
-//! f4, whatever its mods, and its walk does not play (ours; the Spike Walker's roll, the design's
-//! 12.5 model units a second × 0.5). Its mind waits meanwhile, and a wall or a drop's edge stops
-//! it (ours).
+//! ([`trove_content::tables::Clip::drift`]), that moves the mob along its facing, whatever its
+//! mods, and its walk does not play (ours). Its mind waits meanwhile, and a wall or a drop's edge
+//! stops it (ours).
+//!
+//! Shadow Titans T1 (OBSERVED 103-463 capture 2026-11-14, the Spike Walker):
+//! - Its walk's clock starts at 0 as it sets off, stops while it stands and runs on through its
+//!   uses, at shadow_tower.yaml's `walk_rates` × its chase speed in blocks a second: its 0.6 at
+//!   6.8 gives footstep pairs every 0.327 s, the first 0.122 s after it set off (56 keys; FACT the
+//!   0.6, its set's walk on its `Movement Rate`; INFERRED from one speed that the rate is the chase
+//!   speed). Any other walk plays at speed 1 (ours) until its set's factor is read.
+//! - While it only walks, a `Bone` spawn stands at the bone's rest pose, not in its walk: its 56
+//!   walking footsteps stood at their feet's rest pose × 0.5 (INFERRED: the server poses no walk).
+//!   Its gates and body stay posed in the walk (ours, unseen).
+//! - Root motion moves it one block a second for each model unit, whatever its 0x2E f4: the roll
+//!   went about 23.5 blocks in 2 s against `charge_cycle`'s 12.5 a second.
+//! - Nothing of a drive is told but where it is: no `MobMoved`, `SetVelocity` or
+//!   `SetRotationLocal`, only its place at each transform period (1 roll; INFERRED: its client
+//!   plays the root motion itself). Where it ends is told too (ours).
+//!
+//! Shadow Titans T1, T2 and T5: an ability that shadow_tower.yaml's `ability_keys` names plays its
+//! keys by its row ([`KeyRule`]): the keys it skips never fire, and with `fire_at_0` its keys at 0
+//! s fire though a draw began its use. OBSERVED 103-463 capture 2026-11-14: the Spikebots'
+//! `instant` turned in its `rotate_off`'s span (1 use), and Eye Shake neither slowed nor held its
+//! turn (2 of 2), while the same keys fire in the Titans' other uses; the Dreadnought's cleave,
+//! skewer, incinerate, salvo and World Ender told their 0 s slow, a tick after their begin (8 of
+//! 9; troved's in the begin's tick), its stomp, blast and autocannon not (0 of 3).
 //!
 //! Step DN5: a leap's use plays its states by its legs (`super::leap`): its begin's on until its
 //! jump, its flight's on until it lands, its landing's once; the begin's `leap` and the landing's
@@ -71,6 +105,7 @@ use crate::effects::Via;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::motion::{Blocks, PLAYER_BOUNDS};
+use crate::tower::{KeyRule, TowerData};
 use crate::traps::lob;
 
 /// How many events one state fires at one tick at most (ours, as a minion's keys).
@@ -90,6 +125,8 @@ const SIGHT_LINE: (i64, i64) = (0x40, 0x40F);
 pub(crate) struct Playing {
     state: String,
     started: Instant,
+    /// How fast it plays: its walk's shadow_tower.yaml `walk_rates` × its chase speed, else 1.
+    rate: f32,
     fired: usize,
     /// How long its chain plays, in seconds; `None`, its first animation once.
     lasts: Option<f32>,
@@ -97,6 +134,10 @@ pub(crate) struct Playing {
     then: Option<String>,
     /// Whether its keys apply their effects: not in today's move.
     keyed: bool,
+    /// Whether a draw began its use: its keys at 0 s do not fire (module docs).
+    drawn: bool,
+    /// Its ability's own rule for its keys, shadow_tower.yaml's `ability_keys` (module docs).
+    rule: Option<&'static KeyRule>,
     /// A 0x164's slot on the engine, whose effect and mods its [`CHANNEL`] put on and take off.
     channel: Option<usize>,
     /// A leap's slot on the engine, and its leg (`super::leap`).
@@ -111,14 +152,33 @@ impl Playing {
         Self {
             state,
             started,
+            rate: 1.0,
             fired: 0,
             lasts: None,
             then: None,
             keyed: true,
+            drawn: false,
+            rule: None,
             channel: None,
             leap: None,
             throw: None,
         }
+    }
+
+    /// How far into its chain it is at `now`, in seconds of its animations.
+    fn elapsed(&self, now: Instant) -> f32 {
+        now.saturating_duration_since(self.started).as_secs_f32() * self.rate
+    }
+
+    /// Whether its ability's rule skips `key` (module docs).
+    fn skips(&self, key: &str) -> bool {
+        self.rule.is_some_and(|rule| rule.skips(key))
+    }
+
+    /// Whether its keys at `at` s fire: not at 0 s of a use a draw began, but by its ability's
+    /// rule (module docs).
+    fn fires_at(&self, at: f32) -> bool {
+        !self.drawn || at != 0.0 || self.rule.is_some_and(|rule| rule.fire_at_0)
     }
 
     /// A leap's state of `slot` playing its `leg` from `now` (module docs).
@@ -130,8 +190,13 @@ impl Playing {
         }
     }
 
-    /// What a use of `used` in `slot` plays from `now` (module docs).
-    fn of_use(used: &Prefab, slot: usize, now: Instant, keyed: bool) -> Option<Self> {
+    /// What a use of `used` in `slot` plays from `now`, `drawn` or not (module docs).
+    fn of_use(
+        used: &Prefab,
+        slot: usize,
+        now: Instant,
+        (keyed, drawn): (bool, bool),
+    ) -> Option<Self> {
         let playing = match (&used.timed, &used.swing) {
             (Some(timed), _) => Self {
                 lasts: Some(timed.lasts() as f32),
@@ -153,7 +218,12 @@ impl Playing {
                 (None, None, shooter, _) => Self::new(&shooter.as_ref()?.state, now),
             },
         };
-        Some(Self { keyed, ..playing })
+        Some(Self {
+            keyed,
+            drawn,
+            rule: TowerData::builtin().ability_keys.get(&used.path),
+            ..playing
+        })
     }
 }
 
@@ -205,7 +275,8 @@ impl Mind {
         let open = self.played.using.as_ref().and_then(|on| on.channel);
         self.played.closing.extend(open);
         let used = self.uses.ability(slot).and_then(|path| prefabs.get(path));
-        self.played.using = used.and_then(|used| Playing::of_use(used, slot, now, keyed));
+        let how = (keyed, self.ai.drawn_use());
+        self.played.using = used.and_then(|used| Playing::of_use(used, slot, now, how));
     }
 }
 
@@ -218,6 +289,7 @@ impl Sim {
         let mut channels: Vec<(EntityId, usize, Channel)> = Vec::new();
         let mut leaps: Vec<((EntityId, usize), Leg)> = Vec::new();
         let mut throws: Vec<(EntityId, usize)> = Vec::new();
+        let mut told: Vec<WorldEvent> = Vec::new();
         let (brains, spawned) = (&mut self.ents.brain, &self.ents.spawned);
         for (&id, mind) in brains.iter_mut().filter(|(_, mind)| !mind.ai.dead()) {
             let Some(creature) = spawned.get(&id).map(|spawned| spawned.prefab.as_str()) else {
@@ -233,7 +305,11 @@ impl Sim {
             if (vx == 0.0 && vz == 0.0) || mind.ai.driven() {
                 played.walk = None;
             } else if played.walk.is_none() && content.keys.get(creature, MOVE_STATE).is_some() {
-                played.walk = Some(Playing::new(MOVE_STATE, now));
+                let walks = TowerData::builtin().walk_rates.get(creature);
+                played.walk = Some(Playing {
+                    rate: walks.map_or(1.0, |rate| rate * mind.ai.chase_speed()),
+                    ..Playing::new(MOVE_STATE, now)
+                });
             }
             for (playing, once) in [(&mut played.using, true), (&mut played.walk, false)] {
                 let Some(on) = playing.as_mut() else {
@@ -243,30 +319,41 @@ impl Sim {
                     *playing = None;
                     continue;
                 };
-                let elapsed = now.saturating_duration_since(on.started).as_secs_f32();
+                let elapsed = on.elapsed(now);
                 let first = times.clips.first().map_or(0.0, |clip| clip.duration);
                 let end = on.lasts.unwrap_or(first);
                 let due = |at: f32| at <= elapsed && (!once || at < end);
                 let last = on.fired + MAX_EVENTS;
                 while on.fired < last
-                    && let Some((_, event)) = times.nth(on.fired).filter(|&(at, _)| due(at))
+                    && let Some((at, event)) = times.nth(on.fired).filter(|&(at, _)| due(at))
                 {
                     on.fired += 1;
+                    if on.skips(event) {
+                        // Its ability's rule skips it (module docs).
+                        continue;
+                    }
                     let pace = event.strip_prefix(MOVESPEED).map(str::parse::<f32>);
                     let opens = CHANNEL.iter().position(|channel| *channel == event);
                     if let (Some(slot), Some(opens)) = (on.channel, opens) {
                         let what = [Channel::Open, Channel::Drop][opens];
                         channels.push((id, slot, what));
-                    } else if let Some(off) = ROTATE.iter().position(|rotate| *rotate == event) {
-                        mind.ai.hold_turn(off == 0);
-                    } else if let Some(pace) = pace {
-                        mind.ai.pace = pace.map_or(1.0, |pace| pace / 100.0);
                     } else if let Some((slot, leg)) =
                         on.leap.filter(|&(_, leg)| leg.cue() == Some(event))
                     {
                         leaps.push(((id, slot), leg));
                     } else if let Some(slot) = on.throw.filter(|_| event == THROW_EVENTS[0]) {
                         throws.extend(on.keyed.then_some((id, slot)));
+                    } else if !on.fires_at(at) {
+                        // A drawn use's keys at 0 s do not fire (module docs).
+                    } else if let Some(off) = ROTATE.iter().position(|rotate| *rotate == event) {
+                        mind.ai.hold_turn(off == 0);
+                    } else if let Some(pace) = pace {
+                        mind.ai.pace = pace.map_or(1.0, |pace| pace / 100.0);
+                        let slowed = (mind.ai.pace != 1.0).then_some(mind.ai.pace);
+                        if let Some(change) = slowed.and_then(|f| mind.sheet.key_slow(Some(f), id))
+                        {
+                            told.push(WorldEvent::MobSheetChanged { mob: id, change });
+                        }
                     } else if on.keyed {
                         let entries = prefab.into_iter().flat_map(|prefab| &prefab.text_keys);
                         let keyed = entries.filter(|entry| entry.key.eq_ignore_ascii_case(event));
@@ -279,6 +366,7 @@ impl Sim {
                     if let Some(then) = on.then.take() {
                         *on = Playing {
                             keyed: on.keyed,
+                            rule: on.rule,
                             ..Playing::new(&then, ended)
                         };
                     } else {
@@ -287,6 +375,16 @@ impl Sim {
                         mind.ai.hold_turn(false);
                     }
                 }
+            }
+            // Its pace whole again, by a key, its use's end or the next use's begin: its key's
+            // slow goes; and its turn word as it now stands (module docs).
+            if mind.ai.pace == 1.0
+                && let Some(change) = mind.sheet.key_slow(None, id)
+            {
+                told.push(WorldEvent::MobSheetChanged { mob: id, change });
+            }
+            if let Some(flags) = mind.ai.flags_to_tell() {
+                told.push(WorldEvent::MobAiFlags { mob: id, flags });
             }
             let leap = played.using.as_ref().and_then(|on| on.leap);
             if let Some((slot, leg @ Leg::Flight(_))) = leap {
@@ -298,7 +396,8 @@ impl Sim {
                 played.idle = Some(Playing::new(IDLE_STATE, now));
             }
         }
-        let mut events = self.drive_mobs(now);
+        let mut events: Vec<Outgoing> = told.iter().flat_map(|event| self.to_all(event)).collect();
+        events.extend(self.drive_mobs(now));
         for (used, leg) in leaps {
             events.extend(self.leap_on(blocks, used, leg, now));
         }
@@ -320,8 +419,8 @@ impl Sim {
         events
     }
 
-    /// What the live mobs' use states' root motion moves them at from `now` (module docs): their
-    /// moves, told to every player.
+    /// What the live mobs' use states' root motion moves them at from `now` (module docs): where a
+    /// drive ended, told to every player.
     fn drive_mobs(&mut self, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
         let drives: Vec<(EntityId, Option<[f32; 2]>)> = (self.ents.brain.iter())
@@ -329,41 +428,24 @@ impl Sim {
             .filter_map(|(&id, mind)| {
                 let drift = mind.played.using.as_ref().and_then(|on| {
                     let creature = &self.ents.spawned.get(&id)?.prefab;
-                    let elapsed = now.saturating_duration_since(on.started).as_secs_f32();
-                    content.keys.get(creature, &on.state)?.drift(elapsed)
+                    content
+                        .keys
+                        .get(creature, &on.state)?
+                        .drift(on.elapsed(now))
                 });
                 (drift.is_some() || mind.ai.driven()).then_some((id, drift))
             })
             .collect();
         let mut events = Vec::new();
         for (id, drift) in drives {
-            let scale = self.scale_of(id);
             let Some(mind) = self.ents.brain.get_mut(&id) else {
                 continue;
             };
             let yaw = mind.ai.yaw();
-            let velocity = drift.map(|[x, z]| {
-                crate::ability_entities::cells::turned([x * scale, 0.0, z * scale], yaw)
-            });
-            let mut acts = Vec::new();
-            mind.ai.drive(now, velocity, &mut acts);
-            for act in acts {
-                if let Act::Move {
-                    position,
-                    yaw,
-                    look,
-                    velocity,
-                } = act
-                {
-                    let moved = WorldEvent::MobMoved {
-                        mob: id,
-                        position,
-                        yaw,
-                        look,
-                        velocity,
-                    };
-                    events.extend(self.to_all(&moved));
-                }
+            let velocity =
+                drift.map(|[x, z]| crate::ability_entities::cells::turned([x, 0.0, z], yaw));
+            if let Some(Act::Placed { position }) = mind.ai.drive(now, velocity) {
+                events.extend(self.to_all(&WorldEvent::MobPlaced { mob: id, position }));
             }
         }
         events
@@ -437,8 +519,24 @@ impl Sim {
         let creature = &self.ents.spawned.get(&id)?.prefab;
         let playing = (played.using.as_ref()).or(played.walk.as_ref());
         let on = playing.or(played.idle.as_ref())?;
-        let elapsed = now.saturating_duration_since(on.started).as_secs_f32();
-        Some((self.content.keys.get(creature, &on.state)?, elapsed))
+        Some((self.content.keys.get(creature, &on.state)?, on.elapsed(now)))
+    }
+
+    /// Where the mob `id` holds `bone` at `now` for a `Bone` spawn there, as [`Sim::posed`], but at
+    /// its skeleton's rest pose while it only walks (module docs, step T1).
+    pub(crate) fn spawn_posed(
+        &self,
+        id: EntityId,
+        bone: &str,
+        now: Instant,
+    ) -> Option<([f32; 3], f32, [f32; 4])> {
+        let mind = self.ents.brain.get(&id)?;
+        if mind.played.using.is_some() || mind.played.walk.is_none() {
+            return self.posed(id, bone, now);
+        }
+        let creature = &self.ents.spawned.get(&id)?.prefab;
+        let rest = self.content.keys.rest(creature, bone)?;
+        Some(self.framed((id, mind), rest, now))
     }
 
     /// Where the mob `id` holds `bone` at `now`, the bone's heading and its turn in the mob's frame
@@ -451,12 +549,23 @@ impl Sim {
     ) -> Option<([f32; 3], f32, [f32; 4])> {
         let mind = self.ents.brain.get(&id)?;
         let pose = self.pose(id, bone, now)?;
+        Some(self.framed((id, mind), pose, now))
+    }
+
+    /// Where `pose`, a bone's in the frame of the mob `id`, stands at `now`, with its heading and
+    /// its turn.
+    fn framed(
+        &self,
+        (id, mind): (EntityId, &Mind),
+        pose: SwingSample,
+        now: Instant,
+    ) -> ([f32; 3], f32, [f32; 4]) {
         let (yaw, scale) = (mind.ai.yaw(), self.scale_of(id));
         let offset = pose.position.map(|axis| axis * scale);
         let [dx, dy, dz] = crate::ability_entities::cells::turned(offset, yaw);
         let [x, y, z] = mind.ai.position(now);
         let turn = pose.orientation;
-        Some(([x + dx, y + dy, z + dz], yaw + heading(turn), turn))
+        ([x + dx, y + dy, z + dz], yaw + heading(turn), turn)
     }
 
     /// Whether a `Shoot` gate of `range` of the mob `id` finds its target at `now` over `blocks`

@@ -17,6 +17,8 @@ chest_rarity: [Uncommon, Uncommon, Uncommon, Rare, Rare, Epic, Epic, Legendary, 
 # mobs.yaml's birth stat 8, MovementSpeed, x 0.1 (68: 6.8 blocks a second).
 ai:
   wake_ms: 250                # does nothing this long after its birth; ours: its activation goes at 40
+  titan_wake_ms: 0            # a Pinnacle's Titan's; OBSERVED 103-463 capture 2026-11-14: it took its target in its birth frame and its first use came 0.0 to 0.054 s after, 7 of 8 births
+  summon_wake_ms: 80          # a Titan's summon's: it takes its target here and draws at the next tick; OBSERVED 103-463 capture 2026-11-14: activated at 40 ms, target at 73 to 80 ms, first use 0.11 to 0.12 s, eyes 14 of 14, the Pinata God's 47 of the 84 that attacked
   wander_think_ms: 1335       # a wanderer decides anew this often; OBSERVED, s8-mob-motion 4.2
   p_start: 0.2                # a think's chance that an idle mob sets off; OBSERVED 0.2
   p_turn: 0.1                 # that it only turns; OBSERVED 0.103
@@ -34,6 +36,7 @@ ai:
   hit_height: 3.0             # most a target stands above or below to be swung at or hit; ours
   transform_period_ms: 1050   # a moving mob's position goes out this often; OBSERVED, s8-mob-motion 9
   steer_period_ms: 120        # a chase is steered at most this often; ours: the official one every tick
+  titan_steer_period_ms: 526  # a Titan's chase (a meleeBoss's); OBSERVED 103-463 capture 2026-11-14: every walking Titan re-headed 0.526 to 0.529 s apart while it chased
   steer_angle: 0.15           # and only when off by more, in radians; ours
   surround_radius: 1.3        # how far from a player its chasers stand round it; ours
   place_reached: 0.3          # a chaser this near its place there stops; ours
@@ -91,6 +94,7 @@ combat:
   regen_share: 0.01           # of its maximum a hurt player gets back; OBSERVED 0.5 to 1 %
   regen_period_ms: 1054       # every this long; OBSERVED
   respawn_delay_ms: 3000      # a dead player may respawn this long after its death; ours
+  hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long; ours, inside the OBSERVED (240, 324] (103-463 capture 2026-11-14)
 
 # A player's scale, and troved's base stats of a player without a base-stats file (the file wins),
 # by stat index; the stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at
@@ -168,6 +172,11 @@ wear:
   max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours
   trample_power: 1000         # the power of a rider's block converter's hits, in 0xA0 f3; OBSERVED
 
+# The liquid a block converter lays (trove_world::converters): its patch flows while its holder lives.
+liquids:
+  flow_ms: 500                # a patch's sources spread flowing liquid round them this often from its first act; OBSERVED 103-463 capture 2026-11-14: the Hydrakken's acid flowed from about 0.5 s; the period ours
+  flow_most: 256              # most cells one patch holds; ours, past the 48 seen where two pools met
+
 # Crafting at a station (trove_world::crafting).
 crafting:
   station_reach: 12.0         # a player this near a station crafts at it, troved's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN (crafting U9); ours
@@ -184,7 +193,7 @@ gardening:
   see_through: [18, 39, 54, 56]  # kinds over a sprout that let the sky through besides air, liquids and plants: glass, fake air, stained and glowing glass; FACT kinds, ours the rule (D3)
   max_plants_per_lot: 1024    # most planted cells a cornerstone keeps, more refused; ours (D12)
   facing: 2                   # the facing a garden plant sprouts with, 0 to 3: 2 spawns its upkeep entity unturned (OBSERVED); ours
-  hold_slack_ms: 100          # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; ours, the recall's margin
+  hold_slack_ms: 0            # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; OBSERVED about 0 (a golden can's water 3.085 s after its begin, round trip 0.11 s)
   max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more; ours
   badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, which never pays on troved, its badges owned: taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule (D10)
   badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag; FACT

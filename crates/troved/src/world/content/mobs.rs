@@ -19,15 +19,20 @@
 //! checked against the component schema: the eight components of S1's two births of these mobs,
 //! the hub fae's and a spider's, in their order ([`BIRTH_COMPONENTS`]; OBSERVED,
 //! docs/research/s7-mob-assets.md section 5.4), with their values (s7-spawn-and-chat.md section
-//! 3.2): the position (0x2E f0); the prefab's 16 slots (0x16 f0, a delta) its brain's abilities
+//! 3.2): the position (0x2E f0, f1 a thrown one's launch, and f6 the facing of a Titan's summon
+//! not facing 0); the prefab's 16 slots (0x16 f0, a delta) its brain's abilities
 //! ([`MobPrefab::abilities`]; slot 0 the mob's attack, [`Mob::ability`], for a brain of none),
 //! each under the id given with the override 0x62 {f22 1}, and f1 1; the home block and yaw (0x56
-//! f15, f26), the name where the birth gives one (f4) and the level where it tells one (f10, a
-//! Titan's and its summons', Shadow Tower step T7B); the biome tag and the tags the birth
-//! adds (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth stats, MovementSpeed the mob's speed
-//! and MaxHealth its health (0x0E f0, a delta of 47); the health (0x02 f22); the
+//! f15, f26), the name where the birth gives one (f4), the level where it tells one (f10, a
+//! Titan's and its summons', Shadow Tower step T7B) and its AI flags where they are not 0 (f17, a
+//! `norotate` prefab's 8, Shadow Titans B3; OBSERVED in the Hydrakken's spawn); the biome tag and
+//! the tags the birth adds (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth stats under the
+//! mob's own told ones (a Titan's and its summons', [`trove_world::MobView::told`]), MovementSpeed
+//! the mob's speed and MaxHealth its health (0x0E f0, a delta of 47), its own effects' mods (f1,
+//! [`trove_world::MobView::mods`]); the health with them (0x02 f22); the
 //! behaviour host's 59, the registry index of 0x76 (0xDE f1); and 0x76's states 1 `idlewander`, 2
-//! the mob's attack state ([`Mob::attack_state`]), 3 `heal` and 6 `return`. A mob whose prefab
+//! the mob's attack state ([`Mob::attack_state`]), 3 `heal` and 6 `return`, a `meleeBoss`'s 1 and
+//! 6 `idlewander` and 2 `meleeattack` (`BOSS_STATES`). A mob whose prefab
 //! holds another team than [`protocol::MOB_TEAM`] also gets 0x0C f1 the mobs' team (ours: the
 //! greybox hoppet and howlug prefabs hold the players'). The rest is the prefab's; 0x16 and 0x0E
 //! go as deltas, since whole vectors would zero the prefab's other stats and rewrite its 15 empty
@@ -40,7 +45,10 @@
 //! s7-spawn-and-chat.md section 4.1): 0x58 section 0 f0 8 (standing), 0x26 f1 0, 0x0E f1 entry 0
 //! the `npcmovement` slow, and 0x76 section 0 f0 1 (`idlewander`). The client never writes the
 //! two section-0 fields (flag 0x1) and reads them in a mob's spawn and its updates (FACT,
-//! encoding.md section 3), so they go through [`Delta::set_observed`].
+//! encoding.md section 3), so they go through [`Delta::set_observed`]. A Pinnacle's Titan born
+//! fighting, whose birth's frame added the slow ([`protocol::mob_awoke`]), gets
+//! [`MobCatalog::fighting_activation`] at the next tick instead: the slow off and 0x76 in its
+//! attack state (OBSERVED 103-463 capture 2026-11-14, 7 of 8 Titans).
 //!
 //! A player's minion, a creature its ability spawns (`trove_world::ability_entities`), is born
 //! from these parts in the order of the official plants' births ([`minion_birth`]), and its
@@ -120,6 +128,11 @@ const BEHAVIOUR_INDEX: i64 = (wires::BEHAVIOUR / 2) as i64;
 /// ([`Mob::attack_state`]; OBSERVED).
 const STATES: [(u64, &str); 3] = [(1, "idlewander"), (3, "heal"), (6, "return")];
 
+/// A `meleeBoss`'s states, a Titan's, which a birth adds in place of [`STATES`] and the attack
+/// state (FACT `FUN_14074d7d0`; OBSERVED 103-463 capture 2026-11-14: 3 states of names 10, 11 and
+/// 10 characters long in 6 of 6 Titans' births).
+const BOSS_STATES: [(u64, &str); 3] = [(1, "idlewander"), (2, "meleeattack"), (6, "idlewander")];
+
 /// The key of the attack state in 0x76's map (OBSERVED: `meleeattack` or `shootattack`).
 const ATTACK_STATE: u64 = 2;
 
@@ -133,6 +146,10 @@ const GROUND_F1: i64 = 0;
 
 /// The activation's 0x76 state key: 1, `idlewander` (OBSERVED).
 const IDLE: i64 = 1;
+
+/// A born-fighting activation's 0x76 state key: 2, the attack state (OBSERVED 103-463 capture
+/// 2026-11-14, the Daughter's).
+const FIGHTING: i64 = ATTACK_STATE as i64;
 
 /// A birth and an activation fit the classes of the committed component schema (unit-tested).
 const FORMS: &str = "a mob's birth and activation fit the component schema";
@@ -204,6 +221,9 @@ pub struct MobPrefab {
     /// Its team, 0x0C f1, the client's default 0 when the prefab has none. A birth gives a mob
     /// whose team is not [`protocol::MOB_TEAM`] the mobs' team (module docs).
     pub team: i64,
+    /// Whether its brain is a `meleeBoss`'s, a Titan's, whose 0x76 map holds three states (module
+    /// docs).
+    pub boss: bool,
 }
 
 impl MobPrefab {
@@ -214,6 +234,7 @@ impl MobPrefab {
         stats: MOB_STATS,
         abilities: Vec::new(),
         team: protocol::MOB_TEAM,
+        boss: false,
     };
 
     /// What a birth needs of `prefab`, at `path` in the install, if one can be built over it
@@ -260,7 +281,20 @@ impl MobPrefab {
                 .map(prefab_key)
                 .collect(),
             team: prefab.team.unwrap_or(0),
+            boss: (prefab.behaviour.as_ref()).is_some_and(|brain| brain.is("meleeBoss")),
         })
+    }
+
+    /// The states of its 0x76 map, by key, its attack state `attack` where it is not a
+    /// `meleeBoss` (module docs).
+    fn states<'a>(&self, attack: &'a str) -> Vec<(u64, &'a str)> {
+        if self.boss {
+            return BOSS_STATES.to_vec();
+        }
+        let mut named = STATES.to_vec();
+        named.push((ATTACK_STATE, attack));
+        named.sort_by_key(|(key, _)| *key);
+        named
     }
 
     /// The override list of `data`'s `mob` born as `view` says, with the biome tag `tag` (module
@@ -279,6 +313,16 @@ impl MobPrefab {
         let mob = data.mob(mob);
         let mut transform = Body::new(wires::TRANSFORM)?;
         transform.set(0, Val::Floats(view.position.to_vec()))?;
+        // A Titan or its summon, one that tells its level, tells its facing here too where it is
+        // not 0 (OBSERVED 103-463 capture 2026-11-14: eyes 14 of 14, snakes 9 of 17, the
+        // Hydrakken's yaw π; the Spikebots and the other Titans at 0 without it).
+        if view.level.is_some() && view.yaw != 0.0 {
+            transform.set(6, Val::Floats(protocol::yaw_quaternion(view.yaw).to_vec()))?;
+        }
+        // A thrown one's launch (OBSERVED 103-463 capture 2026-11-14: the Pinata God's minions).
+        if view.velocity != [0.0; 3] {
+            transform.set(1, Val::Floats(view.velocity.to_vec()))?;
+        }
         let mut abilities = Delta::new(wires::ABILITY_SLOTS)?;
         let first = self.abilities.first().unwrap_or(&mob.ability);
         abilities.set_index(0, self.slots, 0, slot(first, view.ability.0)?)?;
@@ -302,6 +346,9 @@ impl MobPrefab {
         if let Some(level) = view.level {
             ai.set(10, Val::Int(level.into()))?;
         }
+        if view.ai_flags != 0 {
+            ai.set(17, Val::Int(view.ai_flags))?;
+        }
         let mut tags = Body::new(wires::TAGS)?;
         let added = view.tags.iter().map(|added| Val::Str(added.clone()));
         let biome = std::iter::once(Val::Str(tag.to_owned()));
@@ -309,20 +356,34 @@ impl MobPrefab {
         let mut stats = Delta::new(wires::STATS)?;
         let most = view.max_health;
         let mut base = data.birth_stats().clone();
+        base.extend(view.told.iter().map(|&(stat, value)| (stat as u64, value)));
         #[allow(clippy::cast_possible_truncation)]
         base.insert(MAX_HEALTH_STAT, most as f32);
         base.insert(MOVEMENT_SPEED_STAT, view.speed);
         for (index, value) in base {
             stats.set_index(0, self.stats, index, Val::F32(value))?;
         }
+        // Its own effects' mods, with the health they give it (trove_world::MobView::mods).
+        if !view.mods.is_empty() {
+            for (key, entry) in &view.mods {
+                let entry = protocol::ModifierEntry {
+                    key: *key,
+                    stat: entry.modifier.stat,
+                    op: entry.modifier.op,
+                    amount: entry.modifier.amount,
+                    label: &entry.modifier.label,
+                    source: entry.source,
+                    flags: entry.modifier.flags,
+                };
+                stats.insert_entry(1, *key, protocol::modifier_entry(&entry))?;
+            }
+            stats.map_count(1, view.mods.len() as u64)?;
+        }
         let mut health = Body::new(wires::HEALTH)?;
-        health.set(22, Val::F64(most))?;
+        health.set(22, Val::F64(view.health))?;
         let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
         host.set(1, Val::Int(BEHAVIOUR_INDEX))?;
-        let mut named = STATES.to_vec();
-        named.push((ATTACK_STATE, mob.attack_state.as_str()));
-        named.sort_by_key(|(key, _)| *key);
-        let states = states(wires::BEHAVIOUR, &named)?;
+        let states = states(wires::BEHAVIOUR, &self.states(&mob.attack_state))?;
         let mut run = UpdateBuilder::new();
         run.push(&transform)
             .push_delta(&slots)
@@ -333,12 +394,14 @@ impl MobPrefab {
             .push(&host)
             .push_delta(&states);
         if let Some(owner) = view.owner {
-            // A zone spawn's mob names its owner in f0 and f2 (OBSERVED, the affix summons); the
-            // id's eight bytes as they are.
+            // A zone spawn's mob names its owner in f0, and in f2 where it came from, else its
+            // owner (OBSERVED, the affix summons; the 103-463 capture of 2026-11-14, the
+            // Hydrakken's pool snakes their pool); the ids' eight bytes as they are.
+            let from = view.from.unwrap_or(owner);
             let mut team = Body::new(wires::TEAM)?;
             team.set(0, Val::I64(owner.0 as i64))?
                 .set(1, Val::I64(protocol::MOB_TEAM))?
-                .set(2, Val::I64(owner.0 as i64))?;
+                .set(2, Val::I64(from.0 as i64))?;
             run.push(&team);
         } else if self.team != protocol::MOB_TEAM {
             let mut team = Body::new(wires::TEAM)?;
@@ -470,22 +533,41 @@ impl MobCatalog {
     /// [`ACTIVATION_COMPONENTS`], built as the module docs say, its walking slow `data`'s.
     #[must_use]
     pub fn activation(data: &Data) -> Vec<u8> {
-        build_activation(Some(data.tuning().ai.walk_slow), wires::BEHAVIOUR).expect(FORMS)
+        let slow = Slow::On(data.tuning().ai.walk_slow);
+        build_activation(slow, wires::BEHAVIOUR).expect(FORMS)
+    }
+
+    /// The activation update's field 1 of a mob born fighting (module docs).
+    #[must_use]
+    pub fn fighting_activation() -> Vec<u8> {
+        build_activation(Slow::Off, wires::BEHAVIOUR).expect(FORMS)
     }
 
     /// A minion's activation update's field 1: the mobs' without 0x0E (OBSERVED, 12 of 12 plants
     /// in the chloromancer golden of 2026-10-31).
     #[must_use]
     pub fn minion_activation() -> Vec<u8> {
-        build_activation(None, wires::BEHAVIOUR).expect(FORMS)
+        build_activation(Slow::Untouched, wires::BEHAVIOUR).expect(FORMS)
+    }
+
+    /// How many states the 0x76 map of `mob`'s birth holds (module docs); a mob that cannot be
+    /// born has an ordinary mob's.
+    #[must_use]
+    pub fn state_count(&self, mob: MobId) -> u64 {
+        let boss = self.prefab(mob).is_ok_and(|prefab| prefab.boss);
+        if boss {
+            BOSS_STATES.len() as u64
+        } else {
+            STATES.len() as u64 + 1
+        }
     }
 
     /// A walking minion's activation update's field 1: a mob's, on the state component of the
     /// class `brain` ([`minion_states_wire`]; OBSERVED 24 of 24 in the new capture).
     #[must_use]
     pub fn walker_activation(data: &Data, brain: &str) -> Vec<u8> {
-        let walk_slow = Some(data.tuning().ai.walk_slow);
-        build_activation(walk_slow, minion_states_wire(brain)).expect(FORMS)
+        let slow = Slow::On(data.tuning().ai.walk_slow);
+        build_activation(slow, minion_states_wire(brain)).expect(FORMS)
     }
 }
 
@@ -507,13 +589,19 @@ fn plain_view(
         position,
         home,
         yaw,
+        velocity: [0.0; 3],
         max_health: f64::from(data.mob(mob).health),
+        health: f64::from(data.mob(mob).health),
+        mods: Vec::new(),
         slots: Vec::new(),
         speed: data.tuning().ai.speed,
+        told: Vec::new(),
         tags: Vec::new(),
         name: None,
         level: None,
         owner: None,
+        from: None,
+        ai_flags: 0,
     }
 }
 
@@ -758,10 +846,21 @@ fn prefab_path(mob: &Mob) -> String {
     format!("prefabs/{}.binfab", mob.prefab)
 }
 
-/// A mob's activation (module docs), its walking slow `walk_slow`, a plant's without one, its state
-/// on the component `states`; an ally's is these parts without 0x76
+/// What an activation does with a mob's walking slow ([`build_activation`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slow {
+    /// It puts it on, at its factor: a mob's.
+    On(f32),
+    /// It takes it off: a mob's born fighting, whose birth's frame put it on.
+    Off,
+    /// It leaves it be: a plant's, which has none.
+    Untouched,
+}
+
+/// A mob's activation (module docs), with `slow`, its state on the component `states`: its attack
+/// state for one born fighting, else idle. An ally's is these parts without 0x76
 /// (`protocol::ally_activation`), which must stay with them.
-fn build_activation(walk_slow: Option<f32>, states: u64) -> Result<Vec<u8>, BuildError> {
+fn build_activation(slow: Slow, states: u64) -> Result<Vec<u8>, BuildError> {
     let mut locomotion = Delta::new(wires::LOCOMOTION)?;
     // Never written by the client (flag 0x1); the official server sent it here and at every stop
     // of a mob, and the client reads it in a mob's updates (FACT, module docs).
@@ -770,13 +869,20 @@ fn build_activation(walk_slow: Option<f32>, states: u64) -> Result<Vec<u8>, Buil
     ground.set(1, Val::Int(GROUND_F1))?;
     let mut behaviour = Delta::new(states)?;
     // As the locomotion state: the state's key, in every state change of a mob too.
-    behaviour.set_observed(0, 0, Val::Int(IDLE))?;
+    let state = if slow == Slow::Off { FIGHTING } else { IDLE };
+    behaviour.set_observed(0, 0, Val::Int(state))?;
     let mut run = UpdateBuilder::new();
     run.push_delta(&locomotion).push(&ground);
     // The `npcmovement` slow, f2 the factor (OBSERVED, s7-spawn-and-chat.md section 4.1): a
     // chase removes it and a give-up adds it again (`protocol::mob_state`).
-    if let Some(slow) = walk_slow {
-        run.push_delta(&protocol::walk_slow(Some(slow)));
+    match slow {
+        Slow::On(factor) => {
+            run.push_delta(&protocol::walk_slow(Some(factor)));
+        }
+        Slow::Off => {
+            run.push_delta(&protocol::walk_slow(None));
+        }
+        Slow::Untouched => {}
     }
     run.push_delta(&behaviour);
     Ok(run.bytes())
@@ -1128,6 +1234,21 @@ mod tests {
             reading::parse_object_activation(&message),
             Some((70_000, 60))
         );
+        // A Pinnacle's Titan born fighting: its birth's frame tells its search and target, the
+        // slow on and its attack state; its activation takes the slow off and keeps that state.
+        let awoke = protocol::mob_awoke(70_000, Some(38.89), Some(4242), 0.3);
+        let awoke = UpdateView::parse(awoke.field(1).unwrap().value.as_bytes().unwrap()).unwrap();
+        let ai = awoke.component(wires::AI).unwrap();
+        let told = (ai.field(6), ai.field(8), ai.field(18));
+        let wanted = (Val::F32(38.89), Val::I64(4242), Val::Bool(true));
+        assert_eq!(told, (Some(wanted.0), Some(wanted.1), Some(wanted.2)));
+        let fighting = MobCatalog::fighting_activation();
+        for update in [awoke, UpdateView::parse(&fighting).unwrap()] {
+            let state = update.component(wires::BEHAVIOUR).unwrap().get(0, 0);
+            assert_eq!(state, Some(Val::Int(2)));
+        }
+        let message = protocol::object_activation(70_000, fighting);
+        assert!(reading::parse_object_activation(&message).is_some());
     }
 
     /// A made-up mob prefab of the shape of the roster's prefabs (s7-mob-assets.md section 5.4):
@@ -1340,12 +1461,13 @@ mod tests {
         // slots {f0 a null pointer, f1 an int}, 47 floats, a name and an attack list, and no state
         // machine. Counts only.
         for (id, mob) in Data::builtin().roster() {
-            // Its ability sequences (`boss_tests`) and its team
-            // (`every_mob_of_the_table_is_born_on_the_mobs_team`) aside.
+            // Its ability sequences (`boss_tests`), its team
+            // (`every_mob_of_the_table_is_born_on_the_mobs_team`) and its brain aside.
             assert_eq!(
                 catalog.prefab(id).map(|prefab| MobPrefab {
                     abilities: Vec::new(),
                     team: protocol::MOB_TEAM,
+                    boss: false,
                     ..prefab
                 }),
                 Ok(MobPrefab::OBSERVED),

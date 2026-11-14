@@ -1,10 +1,12 @@
 //! A mob's parts that come off as its health falls (0x1B2, Shadow Titans step PG2). Once a tick
 //! its whole health over its most, as the exe's f32s (FACT `FUN_140704660`), is set against each
 //! entry in list order: one still on whose share is above it comes off, and at the share nothing
-//! changes (FACT `FUN_140704790`). troved runs this after the tick's hits and at the end of a
-//! player's strike (ours), so a part goes in the frame of the hit that took the health below its
-//! share, a wave of that share at the next tick (OBSERVED on the shadow knight: 3 of 11 in the
-//! hit's frame, 8 at the next; both fit).
+//! changes (FACT `FUN_140704790`). troved runs this at the tick's start, just after the triggers'
+//! fires (INFERRED: the trigger first, then the parts), and tells what came off after the births
+//! of the waves those fires bear: at the mob's next update after the hit, the wave's births, then
+//! each `DetachPart`, then the part's update, in one frame (OBSERVED 103-463 capture 2026-11-14:
+//! the Pinata God's 12 of 12 waves with a part, 12 of 18 in the hit's frame and 6 in the next; the
+//! shadow knight's parts, 3 of 11 in the hit's frame and 8 in the next, fit too).
 //! It is a state, not an edge: a mob born below a share sheds those parts at its first tick, a dead
 //! one every part still on after its death (FACT rule; OBSERVED). A part takes its compound body's
 //! shape on that bone with it (FACT `FUN_1408c7330`), and every player present is told
@@ -70,8 +72,8 @@ impl Parts {
 }
 
 impl Sim {
-    /// The parts' pass of a tick or a strike (module docs): the parts each mob sheds, in spawn
-    /// order, each shape on a lost part's bone out of its body, every player present told.
+    /// The parts' pass of a tick (module docs): the parts each mob sheds, in spawn order, each
+    /// shape on a lost part's bone out of its body, every player present told.
     pub(crate) fn shed_parts(&mut self) -> Vec<Outgoing> {
         let mut told = Vec::new();
         for (&mob, mind) in &mut self.ents.brain {

@@ -73,6 +73,10 @@ use std::time::Duration;
 
 use crate::events::{EntityId, WorldEvent};
 
+/// The component whose `CooldownComplete` tells a cooled ability, a creature's that holds it (FACT
+/// `FUN_14065c810`, note section 1.1): a walker's, a Titan's.
+pub(crate) const COOLDOWN_COMPONENT: u64 = 0x112;
+
 /// The tick lowers a cooldown by stat 18 times this a second (FACT, `FUN_14065ce70`).
 pub(crate) const SPEED_SCALE: f32 = 0.01;
 

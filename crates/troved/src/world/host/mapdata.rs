@@ -52,6 +52,7 @@
 //! re-send, the way those go ([`WorldHost::column_requested`]); one it does not hold is
 //! streaming's.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use tracing::{debug, info, trace, warn};
@@ -85,6 +86,21 @@ pub(crate) struct MapStream {
     pub(crate) block_entities: columns::BlockEntities,
     /// The radius; `None` streams nothing past the entry's columns.
     pub(crate) settings: Option<MapStreamSettings>,
+}
+
+/// The forms trove-world's garden plant events go out in ([`WorldHost::plant_changes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlantForm {
+    /// A sweep's rolls and withers (`PlantsChanged`): the bodies alone, then the stages (ours,
+    /// the gardening design's U3).
+    Bodies,
+    /// A harvest (`PlantsHarvested`): the cells with their bodies, then the stages (the cell
+    /// ours, U3).
+    Harvest,
+    /// A water (`PlantsWatered`): per chunk the stages first, then one change of the cells with
+    /// their bodies, all in one map frame (OBSERVED once in the 103-463 water capture: 6 stages,
+    /// then one change of 6 cells and 6 bodies; per chunk INFERRED).
+    Water,
 }
 
 /// How many map columns `events` send, and whether the last of them go out opened, for the logs;
@@ -383,35 +399,50 @@ impl WorldHost {
         changes
     }
 
-    /// The changes that show the player of `to` the garden plants `plants` of `world`
-    /// (trove-world's `PlantsChanged`, and with `cells` its `PlantsHarvested`): their bodies in
-    /// list 4, alone or with their cells ([`WorldHost::cells_at`]), one change per chunk, then the
-    /// stage of each that names one in a column it holds (the gardening design's section 11; U3).
+    /// The changes that show the player of `to` the garden plants `plants` of `world` in the form
+    /// `form` names: their bodies in list 4, alone or with their cells ([`WorldHost::cells_at`]),
+    /// one change per chunk, and the stage of each that names one in a column it holds (the
+    /// gardening design's section 11).
     pub(super) fn plant_changes(
         &self,
         world: WorldId,
         plants: &[(BlockPos, Option<u32>)],
-        cells: bool,
+        form: PlantForm,
         to: SessionId,
     ) -> Vec<RawMessage> {
         let Some(instance) = self.registry.instance(world) else {
             return Vec::new();
         };
-        let body = |&(pos, _): &(BlockPos, _)| Some((pos.to_array(), instance.body_at(pos)?));
-        let positions: Vec<[i32; 3]> = if cells {
-            plants.iter().map(|(pos, _)| pos.to_array()).collect()
-        } else {
-            Vec::new()
+        let changes = |plants: &[(BlockPos, Option<u32>)]| {
+            let body = |&(pos, _): &(BlockPos, _)| Some((pos.to_array(), instance.body_at(pos)?));
+            let positions: Vec<[i32; 3]> = match form {
+                PlantForm::Bodies => Vec::new(),
+                PlantForm::Harvest | PlantForm::Water => {
+                    plants.iter().map(|(pos, _)| pos.to_array()).collect()
+                }
+            };
+            let cells = self.cells_at(world, &positions);
+            build::block_changes_with(cells, plants.iter().filter_map(body))
         };
-        let cells = self.cells_at(world, &positions);
-        let mut changes = build::block_changes_with(cells, plants.iter().filter_map(body));
-        let held = |pos: BlockPos| instance.has_column(to, pos);
         let stage = |&(pos, state): &(BlockPos, Option<u32>)| {
-            Some((pos.to_array(), state.filter(|_| held(pos))?))
+            let state = state.filter(|_| instance.has_column(to, pos))?;
+            Some(protocol::plant_stage(pos.to_array(), state))
         };
-        let stages = plants.iter().filter_map(stage);
-        changes.extend(stages.map(|(pos, state)| protocol::plant_stage(pos, state)));
-        changes
+        if form != PlantForm::Water {
+            let mut shown = changes(plants);
+            shown.extend(plants.iter().filter_map(stage));
+            return shown;
+        }
+        let mut chunks: BTreeMap<[i32; 3], Vec<(BlockPos, Option<u32>)>> = BTreeMap::new();
+        for &plant in plants {
+            let (corner, _) = build::chunk_cell(plant.0.to_array());
+            chunks.entry(corner).or_default().push(plant);
+        }
+        let chunk = |plants: &Vec<_>| {
+            let stages = plants.iter().filter_map(stage);
+            stages.chain(changes(plants)).collect::<Vec<_>>()
+        };
+        chunks.values().flat_map(chunk).collect()
     }
 
     /// Sends the players of `sessions` the block changes that show `positions` of `world` as the

@@ -860,7 +860,8 @@ fn seed_lists(event: &Value, side: &str) -> BTreeSet<Vec<&'static str>> {
         .collect()
 }
 
-/// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name), with
+/// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name), and
+/// `OnFloorSetCompleted`, which the seed lacks (OBSERVED from the server, the 103-463 capture), with
 /// the parameter lists of its handlers and senders; `component` where one component handles the event
 /// (its wire id halved, the registry index) or, for an event the client only sends, where the S7
 /// catalogue shows field 4 (OBSERVED); the owners of the others in the notes. Three have the exe's
@@ -877,7 +878,14 @@ fn net_events() {
         .and_then(Value::as_mapping)
         .expect("events");
     assert_eq!(events.len(), 437);
-    assert_eq!(set.net_events().count(), 437);
+    assert_eq!(set.net_events().count(), 438);
+    let clear = set.net_event("OnFloorSetCompleted").expect("by hand");
+    {
+        use trove_schema::ParamKind::{Float, Int, ListInt};
+        let read = vec![vec![Int, Int, Float, ListInt]];
+        assert_eq!((clear.component, &clear.params_handled), (Some(313), &read));
+        assert!(clear.params_sent.is_empty() && clear.notes.contains("OBSERVED"));
+    }
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut from_s7 = BTreeMap::new();
     for (name, event) in events {

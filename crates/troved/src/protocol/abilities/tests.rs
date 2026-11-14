@@ -340,6 +340,17 @@ fn a_refresh_patches_the_effect_in_place_and_names_it_in_its_rpc() {
             Param::text(vec![0x00]),
         ]
     );
+    // A shield's cut goes in the same form on its holder: 0x20A's index 261 (Shadow Titans T5).
+    let (name, actor, component, params) = event(&on_damage_modified(MOB, 0x0002_0001));
+    assert_eq!(
+        (name.as_str(), actor, component, &params[1..3]),
+        (
+            "ReceiveEffectRPC",
+            MOB,
+            Some(129),
+            &[Param::text("OnDamageModified"), Param::Int(261)][..]
+        )
+    );
 }
 
 #[test]
@@ -720,17 +731,20 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
     let health = view.component(wires::HEALTH).unwrap();
     assert_eq!(health.get(0, 22), Some(Val::F64(1000.0)));
     // An impact entity with an effect from its birth, in 0x102 f1, which came from the holder.
-    let held = [EffectAdd {
-        holder: 0x0003_0003,
-        component: 0x1f4,
-        transient: true,
-        caster: Some(Allegiance {
-            caster: OWN,
-            team: PLAYER_TEAM,
-            origin: 0x0003_0003,
-        }),
-        ..snare()
-    }];
+    let held = [(
+        EffectMap::F1,
+        EffectAdd {
+            holder: 0x0003_0003,
+            component: 0x1f4,
+            transient: true,
+            caster: Some(Allegiance {
+                caster: OWN,
+                team: PLAYER_TEAM,
+                origin: 0x0003_0003,
+            }),
+            ..snare()
+        },
+    )];
     let impact = AbilityEntitySpawn {
         entity: 0x0003_0003,
         prefab: "abilities/zq/made_up_impact",
@@ -773,6 +787,17 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
             Some(Val::I64(0x0003_0003))
         )
     );
+    // One put on as a hit's goes in f0 (the 103-463 capture's Hydrakken pools).
+    let in_f0 = [(EffectMap::F0, held[0].1)];
+    let pool = AbilityEntitySpawn {
+        effects: &in_f0,
+        ..impact
+    };
+    let (_, _, run) = spawn_parts(&ability_entity_spawn(&pool).unwrap()[0]);
+    let view = UpdateView::parse(&run).unwrap();
+    let effects = view.component(EFFECTS_COMPONENT).unwrap();
+    let count = |field| effects.patch(0, field).map(|patch| patch.count);
+    assert_eq!((count(0), count(1)), (Some(1), None));
     // A stat past the 47 is refused, and the entity goes as an object.
     let wrong = AbilityEntitySpawn {
         stats: Some(InheritedStats::Some(&[(47, 1.0)])),

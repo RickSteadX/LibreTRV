@@ -29,7 +29,9 @@ use trove_store::{Actor, Store, WorldId};
 use super::finder::{self, CHUNK, FRIENDLY, HOSTILE, HURTABLE, IS_OWNER, NONE, RANDOM, SET_ALL};
 use super::*;
 use crate::abilities::{AbilityInput, Aim, PickedBy, Prediction};
-use crate::combat::{DOUBLE_HIT_CHANCE, Dice, HitKind, PHYSICAL_DAMAGE, SPELL_DAMAGE, Strike};
+use crate::combat::{
+    DOUBLE_HIT_CHANCE, Dice, HitKind, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE, Strike,
+};
 use crate::content::WorldContent;
 use crate::effects::{EffectMap, Outcome, PLAYER_TEAM, Refusal};
 use crate::entities::Marked;
@@ -2082,11 +2084,12 @@ fn the_registrys_deaths_switch_decides_whether_a_bullet_kills_a_player_or_knocks
         let (alice, bob) = (rig.join(1), rig.join(2));
         rig.pvp();
         rig.place(2, 3.5, 0.5);
-        // The first bullet is saved; the second falls under half, inside 10 s.
+        // The first bullet is saved; the second, past its hit window, falls under half, inside
+        // 10 s.
         fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 0));
         rig.tick(40);
-        fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 2, 40));
-        let hit = rig.tick(80);
+        fired(&rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 2, 360));
+        let hit = rig.tick(400);
         let told = to(&hit, 1);
         assert!(
             told.iter().any(|event| matches!(
@@ -6191,9 +6194,11 @@ fn a_trap_s_flame_burns_the_player_in_it_at_each_pulse_and_spares_the_mob_in_it(
             _ => None,
         })
         .collect();
-    // One burn at each of its four pulses, each its start hit and two ticks.
+    // One burn at each of its four pulses (0.52, 0.8, 1.08 and 1.36 s), each its start hit and
+    // two ticks: of those 12 hits the 5 out of her hit window land, at 0.52, 1.04, 1.36, 1.8 and
+    // 2.36 s (step B4).
     assert_eq!(burns, [alice; 4]);
-    assert_eq!(hurts, [5.0; 12]);
+    assert_eq!(hurts, [5.0; 5]);
     assert!(mobs_hit(&told).is_empty(), "{told:?}");
     let at = rig.view().sim.at(mob, rig.at(3_200)).unwrap();
     let in_flame = (1.0..=6.0).contains(&at[0]) && (at[2] - 0.5).abs() < 0.5;
@@ -7926,7 +7931,8 @@ fn the_installs_chickens_hit_in_their_window_and_the_urns_picks_bring_their_coun
 /// the exe's 3 s path test, as the spew's does not out there. It never spits behind a wall 7 high,
 /// which blocks its low arc from its feet, where the gate stands, but not from its mouth's height,
 /// nor a tall one, and spits with it gone. Five applications of its spew at its key in
-/// `ability_shoot_cc` (0.433 s) throw five globs from its posed `VFX_mouth_CC` × 2 at its speed ×
+/// `ability_shoot_cc` (0.433 s), each told on it for two ticks (step B4), throw five globs from
+/// its posed `VFX_mouth_CC` × 2 at its speed ×
 /// k, at the low arc's pitch to her box centre, turned from its heading by a yaw, k and yaw the
 /// dice's next two draws in its f2 and f3 ([0.95, 1.05], ±15°), heading along it; the one of k 1
 /// lands by its own gravity, beyond the solve's. A sixth, as she runs from it, is led higher. The
@@ -7957,7 +7963,7 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     let content = Arc::clone(&rig.instance().sim.content);
     let (_, mut seed) = (content.titan_seed(4, crate::tower::Difficulty::Normal)).unwrap();
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 1.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (1.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -8018,6 +8024,20 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     let glob = npc("hydra_acidspit_projectile");
     let mut globs = born(&told);
     globs.retain(|view| view.prefab == glob);
+    // Each spew, which holds attachment effects, is told on the Titan in map f0 (step B4).
+    let spews: Vec<EntityId> = (to(&told, 1).into_iter())
+        .filter_map(|e| match e {
+            WorldEvent::EffectAdded {
+                holder,
+                effect,
+                prefab,
+                map: EffectMap::F0,
+                ..
+            } if *holder == hydra.entity && *prefab == prefab_key(&spew) => Some(*effect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spews.len(), 5);
     #[allow(clippy::cast_precision_loss)]
     let pose = shoot.pose("VFX_mouth_CC", spewed as f32 / 1_000.0);
     let mouth = cells::turned(pose.unwrap().position.map(|axis| axis * 2.0), yaw);
@@ -8064,13 +8084,19 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     }
     assert!(led > pitch + 0.01, "{led} {pitch}");
     assert!((led - lead).abs() < 1e-3, "{led} {lead}");
-    // The first, of k 1, flies at its own gravity, with Alice out of its way.
+    // The first, of k 1, flies at its own gravity, with Alice out of its way. The spews go two
+    // ticks on.
     rig.place(1, aim[0] + 12.0 * yaw.cos(), aim[2] - 12.0 * yaw.sin());
-    let (first, mut rest) = (globs[0].clone(), None);
+    let (first, mut rest, mut ended) = (globs[0].clone(), None, Vec::new());
     for ms in (at + 7..at + 3_000).step_by(40) {
         let told = rig.tick(ms);
         rest = rest.or(gone(&told).into_iter().find(|(id, _)| *id == first.entity));
+        let ends = to(&told, 1).into_iter().filter(
+            |e| matches!(e, WorldEvent::EffectRemoved { effect, .. } if spews.contains(effect)),
+        );
+        ended.extend(ends.map(|_| ms - at));
     }
+    assert_eq!(ended, [87; 5]);
     // How far it lands at `gravity`, falling as a flight steps (`Flight::at`).
     let landing = |gravity: f32| {
         let [vx, vy, vz] = first.velocity.unwrap();
@@ -8114,7 +8140,8 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
 /// draws nothing, its PhysicalDamage a made-up 10. Its glob, dropped onto the middle of a cell's top
 /// face beside a pit, rests there, and in that tick its pool turns the 3 × 3 cells over the ground
 /// round it to acid, value 0 with the no-item bit, but the one over the pit. It splashes Alice,
-/// 1 block off, for 5.5 × 10 then and 0.1 s on. In the first tick past 12 s it is gone, and by then
+/// 1 block off, for 5.5 × 10 then and 0.36 s on, the splashes between in her hit window (step
+/// B4). In the first tick past 12 s it is gone, and by then
 /// its cells are as they were, never to change again. The pit filled at 1 s, the cell over it
 /// turns to acid in that tick, at the pool's next act, and goes back 12 s on. A second pool, no one
 /// near and the dice on its 2-weight entry, bears a snake where it stands, the Titan's, tagged
@@ -8133,7 +8160,7 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
     let npc = |path: &str| prefab_key(&format!("abilities/npc/shadowtitan/{path}"));
     let (_, mut seed) = (content.titan_seed(4, crate::tower::Difficulty::Normal)).unwrap();
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 10.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for sequence in &mut plan.sequences {
@@ -8202,7 +8229,8 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
         );
         assert_eq!(cell.data & 0x00FF_FFFF, 0, "{pos:?}");
     }
-    // The splash, 5.5 × its PhysicalDamage, at once and 0.1 s on.
+    // The splash, 5.5 × its PhysicalDamage, at once and three fires (0.36 s) on: the two between
+    // come in her hit window.
     let splashes = |told: &[Outgoing]| {
         let hurt = to(told, 1).into_iter().filter_map(|event| match event {
             WorldEvent::PlayerHurt {
@@ -8216,7 +8244,7 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
         hurt.collect::<Vec<_>>()
     };
     let mut hurt = vec![(at, splashes(&told))];
-    for ms in (at + 20..=at + 100).step_by(20) {
+    for ms in (at + 40..=at + 400).step_by(40) {
         hurt.push((ms, splashes(&rig.tick(ms))));
     }
     hurt.retain(|(_, hits)| !hits.is_empty());
@@ -8230,7 +8258,7 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
         hurt,
         [
             (at, vec![(hydra, amount)]),
-            (at + 100, vec![(hydra, amount)])
+            (at + 360, vec![(hydra, amount)])
         ]
     );
     // Gone at 12 s, its cells back as they were by then, and nothing more; the pit filled at 1 s,
@@ -8239,7 +8267,7 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
     let (mut back, mut gone_at, mut over_pit) = (Vec::new(), None, Vec::new());
     let ground = crate::provisional::GROUND_BLOCK_PREFIXES;
     let (ground, pit) = (content.blocks.pick(ground), BlockPos::new(3, 32, 0));
-    for ms in (at + 120..=at + 13_000).step_by(40) {
+    for ms in (at + 440..=at + 13_000).step_by(40) {
         if ms == at + 1_000 {
             rig.blocks(&[[3, 31, 0]], ground.unwrap());
         }
@@ -8293,6 +8321,107 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
     assert!((x - 10.5).hypot(z - 8.5) < 0.5, "{snake:?}");
 }
 
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step T4): an isolated Shadow
+/// Hydrakken pool, its centre 0.01 into its cell along x as in the capture, no one near, lays its
+/// 12 cells of acid at its act; half a second on its patch grows by the ring along their sides, 14
+/// cells of flowing acid of data 0, and no further; 12 s after its act all 26 go back to air in
+/// one batch, as the pool goes.
+#[test]
+fn the_installs_hydrakken_pool_flows_a_ring_of_acid_that_goes_back_with_it() {
+    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+        eprintln!("TROVE_INSTALL is not set: skipped");
+        return;
+    };
+    let install = trove_content::Install::open(root).unwrap();
+    let real = WorldContent::from_install(&install, "en").unwrap();
+    let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
+    rig.join(1);
+    rig.place(1, 60.5, 60.5);
+    let content = Arc::clone(&rig.instance().sim.content);
+    let (_, mut seed) = (content.titan_seed(4, crate::tower::Difficulty::Normal)).unwrap();
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    for sequence in &mut plan.sequences {
+        sequence.weight = 0;
+    }
+    seed.plan = Some(Arc::new(plan));
+    let spawned = rig.registry.spawn_mobs(SessionId(1), seed, 1, rig.t0);
+    let hydra = spawned.unwrap().mobs[0].entity;
+    let area = prefab_key("abilities/npc/shadowtitan/hydra_acidspit_area");
+    let told = rig.outside(1_000, |instance, now| {
+        instance.sim.dice = Dice::landing_at(0.0);
+        let (sim, blocks) = instance.sim_and_blocks();
+        let spawn = EntitySpawn {
+            mob: true,
+            ..EntitySpawn::new(&area, [10.01, GROUND + 0.001, 8.5], hydra)
+        };
+        sim.spawn_at(&blocks, spawn, now, 0)
+    });
+    let pool = born(&told)
+        .iter()
+        .find(|view| view.prefab == area)
+        .unwrap()
+        .entity;
+    // Each tick's changed cells, with the kind and data each then holds.
+    let (mut seen, mut gone_at) = (Vec::new(), None);
+    for ms in (1_040..=14_000).step_by(40) {
+        let told = rig.tick(ms);
+        let changes = to(&told, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::BlocksChanged(changes) => Some(changes.iter().map(|change| change.pos)),
+            _ => None,
+        });
+        let cell = |pos| {
+            rig.view()
+                .cell_at(pos, true)
+                .map(|cell| (cell.kind, cell.data))
+        };
+        let changed: BTreeMap<BlockPos, Option<(u16, u32)>> =
+            changes.flatten().map(|pos| (pos, cell(pos))).collect();
+        if !changed.is_empty() {
+            seen.push((ms, changed));
+        }
+        if gone(&told).iter().any(|(entity, _)| *entity == pool) {
+            gone_at = Some(ms);
+        }
+    }
+    let [(laid_at, laid), (flowed_at, flowed), (back_at, back)] = &seen[..] else {
+        panic!("{seen:?}");
+    };
+    // 4 by 3 of acid at its act, the cells whose box lies within 1.25 of it.
+    let xs: BTreeSet<i32> = laid.keys().map(|pos| pos.x).collect();
+    let zs: BTreeSet<i32> = laid.keys().map(|pos| pos.z).collect();
+    assert_eq!((xs.len(), zs.len(), laid.len()), (4, 3, 12), "{laid:?}");
+    assert!(
+        laid.iter()
+            .all(|(pos, cell)| pos.y == 32 && cell.unwrap().0 == 83)
+    );
+    // Half a second on, flowing acid in the ring along their sides, and nothing more.
+    let beside = |pos: &BlockPos| {
+        [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(x, z)| BlockPos::new(pos.x + x, pos.y, pos.z + z))
+    };
+    let ring: BTreeSet<BlockPos> = laid
+        .keys()
+        .flat_map(beside)
+        .filter(|pos| !laid.contains_key(pos))
+        .collect();
+    assert_eq!(flowed.keys().copied().collect::<BTreeSet<_>>(), ring);
+    assert!(ring.len() == 14 && flowed.values().all(|cell| *cell == Some((84, 0))));
+    assert!(
+        (laid_at + 500..laid_at + 540).contains(flowed_at),
+        "{flowed_at}"
+    );
+    // All 26 back to air in one batch 12 s after its act, as the pool goes.
+    let patch: BTreeSet<BlockPos> = laid.keys().chain(&ring).copied().collect();
+    assert_eq!(back.keys().copied().collect::<BTreeSet<_>>(), patch);
+    assert!(
+        back.values()
+            .all(|cell| cell.is_none_or(|(kind, _)| kind == 0))
+    );
+    assert_eq!(
+        (*back_at, gone_at),
+        (laid_at + 12_000, Some(laid_at + 12_000))
+    );
+}
+
 /// Each event to session 1 in the ticks of `span`, with its time, onto `seen`.
 fn run(rig: &mut Rig, span: std::ops::Range<u64>, seen: &mut Vec<(u64, WorldEvent)>) {
     for ms in span.step_by(40) {
@@ -8304,9 +8433,11 @@ fn run(rig: &mut Rig, span: std::ops::Range<u64>, seen: &mut Vec<(u64, WorldEven
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step HK5): a Shadow Hydrakken at
 /// 35 % drawing its snake spray alone (sequence 27), its PhysicalDamage a made-up 100, Alice 15
 /// ahead. 0.4 s into the use five shots leave it, and where each comes to rest a Hydrasnek is
-/// born, the Titan's, untagged, at half a zone mob's health. Alice steps out of the spray's wedge
+/// born, the Titan's, untagged, its spawn at half a zone mob's health with its own ×0.5 (step
+/// B5) and nothing told of it after. Alice steps out of the spray's wedge
 /// and kills the first at its birth, for experience. Each bite lands 0.367 s into its use, for
-/// the Titan's PhysicalDamage (its owner's stats, WP6b) times 1 + 0.05 a debuff copy she holds;
+/// the Titan's PhysicalDamage (its owner's stats, WP6b) times the snake's own stat 12 (step B1)
+/// times 1 + 0.05 a debuff copy she holds;
 /// each debuff bite adds its own copy, never refreshed, gone 5 s on (H9). The rest go 120 s after
 /// their births. With the Titan's summons at the most, a shot that lands bears nothing.
 #[test]
@@ -8319,7 +8450,7 @@ fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
     let real = WorldContent::from_install(&install, "en").unwrap();
     let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
     let alice = rig.join_seeded(1, |mut seed| {
-        seed.base_stats[crate::stats::MAX_HEALTH] = 1e6;
+        seed.base_stats[crate::stats::MAX_HEALTH] = 1e9;
         seed
     });
     let content = Arc::clone(&rig.instance().sim.content);
@@ -8327,7 +8458,7 @@ fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
     let (_, mut seed) = (content.titan_seed(4, crate::tower::Difficulty::Normal)).unwrap();
     seed.health = Some(seed.max_health * 0.35);
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 100.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (100.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -8391,16 +8522,16 @@ fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
     assert!(to(&struck, 1).iter().any(died) && to(&struck, 1).iter().any(gained));
     place(&mut rig, 15.0, 20.0);
     run(&mut rig, ms..at + 20_000, &mut seen);
-    let (mut snakes, mut rests, mut halved) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut snakes, mut rests, mut health) = (Vec::new(), Vec::new(), Vec::new());
     let (mut began, mut held, mut copies, mut most) = (BTreeMap::new(), Vec::new(), Vec::new(), 0);
     let mut ended = BTreeMap::new();
     let bite = content.prefabs.get(&npc("hydra_snake_attack_melee"));
-    let damage = f64::from(100.0 * bite.unwrap().hits[0].2.hit.factor);
+    let dealt = (100.0 * bite.unwrap().hits[0].2.hit.factor).trunc();
     let half = |health: f64, snake: &MobView| (health / snake.max_health - 0.5).abs() < 1e-6;
     for (ms, event) in &seen {
         match event {
             WorldEvent::MobSpawned(snake) => snakes.push((*ms, snake.clone())),
-            WorldEvent::MobHealth { mob, health } => halved.push((*mob, *health)),
+            WorldEvent::MobHealth { mob, .. } => health.push(*mob),
             WorldEvent::AbilityEntityGone { entity, position } => rests.push((*entity, *position)),
             WorldEvent::MobAttack { mob, .. } => drop(began.insert(*mob, *ms)),
             WorldEvent::EffectAdded {
@@ -8421,6 +8552,11 @@ fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
             WorldEvent::PlayerHurt {
                 attacker, amount, ..
             } if began.contains_key(attacker) => {
+                let snake = snakes.iter().find(|(_, snake)| snake.entity == *attacker);
+                let told = snake.and_then(|(_, snake)| {
+                    snake.told.iter().find(|(stat, _)| *stat == OUTGOING_DAMAGE)
+                });
+                let damage = f64::from((dealt * told.unwrap().1).trunc());
                 #[allow(clippy::cast_precision_loss)]
                 let stacked = damage * (1.0 + 0.05 * held.len() as f64);
                 let after = ms - began[attacker];
@@ -8439,9 +8575,8 @@ fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
             .any(|r| shots.iter().any(|s| s.1 == r.0) && at_rest(&r.1));
         let untagged = !snake.tags.iter().any(|tag| tag == "nokillcredit");
         let owned = snake.kind == "hydrasnek" && snake.owner == Some(hydra.entity);
-        let halved = halved
-            .iter()
-            .any(|h| h.0 == snake.entity && half(h.1, snake));
+        let own = snake.mods.iter().any(|(_, m)| m.modifier.amount == 0.5);
+        let halved = half(snake.health, snake) && own && !health.contains(&snake.entity);
         assert!(owned && untagged && rested && halved, "{snake:?}");
     }
     // Each copy goes in the first tick past 5 s; those that end in time.
@@ -8490,14 +8625,16 @@ fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
     assert!(later == 0 && seen.iter().any(gone));
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (the Dreadnought's C19, Shadow Titans step HK5):
-/// a mob holding a made-up 0x108 whose finder takes Alice and fires the install's
-/// `spin_short_damage` (0.5 s, base f6 0) on her every 0.2 s gives her one copy at a time, the
-/// next at the first fire after the last went. Another's, by its shape, that fires
-/// `luna_moonlight_pillar_aoe_players_effect` (0.1 s, base f6 1, its ticks 0.5 s apart) at every
-/// tick keeps one copy on her, refreshed, which hurts her each 0.5 s. Of that pillar made up, one
-/// with a 0x142 of 1 s goes at it though refreshed (H10), one with an f8 of 2 takes two refreshes
-/// and then a new copy comes, and one with f18 that two mobs fire is held once for each.
+/// Install-gated (`TROVE_INSTALL`), events only (the Dreadnought's C19, Shadow Titans steps HK5
+/// and B4): a mob holding a made-up 0x108 whose finder takes Alice and fires the install's
+/// `spin_short_damage` (0.5 s, base f6 0), made up to deal nothing, on her every 0.2 s gives her
+/// one copy at a time, gone in the first tick at its life and 0.1 s, the next at the first fire
+/// once the last went (step T6).
+/// Another's, by its shape, that fires `luna_moonlight_pillar_aoe_players_effect` (0.1 s, base f6
+/// 1, its ticks 0.5 s apart) at every tick keeps one copy on her, refreshed, which hurts her each
+/// 0.5 s. Of that pillar made up to deal nothing, one with a 0x142 of 1 s goes at it though
+/// refreshed (H10), one with an f8 of 2 takes two refreshes and then a new copy comes, and one
+/// with f18 that two mobs fire is held once for each.
 #[test]
 fn the_installs_effects_a_mobs_periodic_spawner_fires_are_refreshed_as_their_base_says() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -8529,26 +8666,34 @@ fn the_installs_effects_a_mobs_periodic_spawner_fires_are_refreshed_as_their_bas
             ..effect(&path, 0x108, -1.0, &[], EffectDetail::Pulse(pulse))
         }
     };
-    // The pillar made up to end at a 0x142 of 1 s, to take 2 refreshes at most (f8), and to take
-    // its own caster's alone (f18), which two mobs fire.
-    let made = |path: &str, change: fn(&mut Prefab)| {
-        let mut made = real.prefabs.get(&pillar).unwrap().clone();
+    // `from` made up at `path` as `change` says, dealing nothing, so that only the pillar's hits
+    // open Alice's hit window (step B4).
+    let made = |from: &str, path: &str, change: fn(&mut Prefab)| {
+        let mut made = real.prefabs.get(from).unwrap().clone();
         made.path = format!("abilities/test/{path}");
         change(&mut made);
+        if let Some(EffectDetail::Damage(damage)) = made.effect.as_mut().map(|e| &mut e.detail) {
+            for part in [&mut damage.start, &mut damage.tick, &mut damage.end] {
+                part.hit = DamageInfo::DEFAULT;
+            }
+        }
         made
     };
-    let ends = made("ends", |made| made.lifetime = Some(1.0));
-    let most = made("most", |made| made.refreshes.most = 2);
-    let own = made("own", |made| made.refreshes.own_caster = true);
+    // The spin; the pillar made up to end at a 0x142 of 1 s, to take 2 refreshes at most (f8),
+    // and to take its own caster's alone (f18), which two mobs fire.
+    let spin = made(&spin, "spin", |_| {});
+    let ends = made(&pillar, "ends", |made| made.lifetime = Some(1.0));
+    let most = made(&pillar, "most", |made| made.refreshes.most = 2);
+    let own = made(&pillar, "own", |made| made.refreshes.own_caster = true);
     let auras = [
-        aura(&spin, 0.2, true),
+        aura(&spin.path, 0.2, true),
         aura(&pillar, 0.04, false),
         aura(&ends.path, 0.04, false),
         aura(&most.path, 0.04, false),
         aura(&own.path, 0.04, false),
         aura(&own.path, 0.04, false),
     ];
-    let made = [ends.clone(), most.clone(), own.clone()];
+    let made = [spin.clone(), ends.clone(), most.clone(), own.clone()];
     let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| {
         let prefabs = auras.iter().chain(&made).cloned();
         let prefabs = Prefabs::from_prefabs(prefabs.chain(real.prefabs.iter().cloned()));
@@ -8591,9 +8736,10 @@ fn the_installs_effects_a_mobs_periodic_spawner_fires_are_refreshed_as_their_bas
         let told = rig.tick(ms);
         note(ms, &told);
     }
-    // One spin at a time, each the first fire after the last went.
-    let copies = (0..5).flat_map(|k| [(600 * k, '+'), (600 * k + 520, '-')]);
-    assert_eq!(seen[&spin], copies.collect::<Vec<_>>());
+    // One spin at a time, gone in the first tick at 0.6 s, its life and 0.1 s, the next at the
+    // fire in that tick, after its removal.
+    let copies = (0..5).flat_map(|k| [(600 * k, '+'), (600 * k + 600, '-')]);
+    assert_eq!(seen[&spin.path], copies.take(9).collect::<Vec<_>>());
     // One pillar, refreshed at each fire, its hits at its add and in the first tick at or past each
     // 0.5 s on.
     let refreshed = (40..3_000).step_by(40).map(|ms| (ms, '~'));
@@ -8617,11 +8763,12 @@ fn the_installs_effects_a_mobs_periodic_spawner_fires_are_refreshed_as_their_bas
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step HK6): a Shadow Hydrakken at
 /// 15 % drawing its rampage alone (sequence 35), its PhysicalDamage a made-up 10, Alice 3 ahead,
 /// Bob 40 ahead and Carol 25 to its left. A tick into the use each gets the attract and the
-/// pulldown, cast by the Titan, gone 2 s on, and nothing pushes them meanwhile; the auras that cast
-/// them are told to no one. Held at its origin, Alice and Bob take the five stomps, born at its
+/// pulldown, cast by the Titan, gone 2 s on, and nothing pushes them meanwhile; on the Titan its
+/// splitter is told in f0 for two ticks and the two auras that cast them in f1 to their 3 s 0x142
+/// (step T4). Held at its origin, Alice and Bob take the five stomps, born at its
 /// posed feet, for flat + factor × PhysicalDamage each, and Carol none. Rampages come 16.6 s
-/// apart at least, and for 100 s each brings its six pulls alone: the auras end at their 0x142
-/// (H10), so none fires again.
+/// apart at least, and for 100 s each brings its six pulls and two auras alone: the auras end at
+/// their 0x142 (H10), so none fires again.
 #[test]
 fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -8641,7 +8788,7 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
     let (_, mut seed) = (content.titan_seed(4, crate::tower::Difficulty::Normal)).unwrap();
     seed.health = Some(seed.max_health * 0.15);
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 10.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -8671,18 +8818,30 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
         npc("hydra_magnet_attract_effect"),
         npc("hydra_magnet_pulldown_effect"),
     ];
-    // Its splitter, told on it for a tick (the Dreadnought's D11).
+    // Its splitter, told on it in f0 for two ticks, and its auras in f1 (step T4).
     let splitter = npc("hydra_magnet_splitter");
-    let (mut pulled, mut adds, mut split) = (BTreeMap::new(), 0, BTreeSet::new());
+    let (mut pulled, mut adds, mut split) = (BTreeMap::new(), 0, BTreeMap::new());
+    let mut auras = BTreeSet::new();
     for (ms, event) in &seen {
         match event {
             WorldEvent::EffectAdded {
                 holder,
                 effect,
                 prefab,
+                map,
                 ..
             } if *holder == hydra.entity && *prefab == splitter => {
-                split.insert(*effect);
+                assert!(*ms == at + 40 && *map == EffectMap::F0);
+                split.insert(*effect, *ms);
+            }
+            WorldEvent::EffectAdded {
+                holder,
+                effect,
+                map,
+                ..
+            } if *holder == hydra.entity => {
+                assert!(*ms == at + 40 && *map == EffectMap::F1);
+                auras.insert(*effect);
             }
             WorldEvent::EffectAdded {
                 holder,
@@ -8695,7 +8854,9 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
                 pulled.insert(*effect, *ms);
                 adds += 1;
             }
-            WorldEvent::EffectRemoved { effect, .. } if split.remove(effect) => {}
+            WorldEvent::EffectRemoved { effect, .. } if split.contains_key(effect) => {
+                assert_eq!(ms - split.remove(effect).unwrap(), 80);
+            }
             WorldEvent::EffectRemoved { effect, .. } => {
                 let lasted = ms - pulled.remove(effect).unwrap();
                 assert!((2_000..=2_040).contains(&lasted), "{lasted}");
@@ -8704,7 +8865,7 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
             _ => {}
         }
     }
-    assert!(adds == 6 && pulled.is_empty());
+    assert!(adds == 6 && pulled.is_empty() && split.is_empty() && auras.len() == 2);
     // Held at its origin, Alice and Bob; the stomps by the bones its keys name, as it plays.
     for n in [1, 2] {
         rig.place(n, feet[0], feet[2]);
@@ -8753,18 +8914,24 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
     }
     assert_eq!(feet_hit, [3, 2]);
     assert_eq!(hurt, BTreeMap::from([(players[0], 5), (players[1], 5)]));
-    // For 100 s past the first's pulls, each rampage brings its six alone, its auras never told.
+    // The auras go at their 0x142, 3 s after their add.
+    let ended = seen.iter().filter_map(|(ms, event)| match event {
+        WorldEvent::EffectRemoved { effect, .. } if auras.contains(effect) => Some(*ms),
+        _ => None,
+    });
+    assert_eq!(ended.collect::<Vec<_>>(), [at + 3_080; 2]);
+    // For 100 s past the first's pulls, each rampage brings its six and its two auras alone.
     let end = at + 100_200;
     seen.clear();
     run(&mut rig, at + 6_000..end, &mut seen);
-    let (mut begins, mut fired) = (vec![at], BTreeMap::new());
+    let (mut begins, mut fired, mut auras) = (vec![at], BTreeMap::new(), BTreeMap::new());
     for (ms, event) in &seen {
         match event {
             WorldEvent::MobAttack { mob, slot: 0, .. } if *mob == hydra.entity => begins.push(*ms),
             WorldEvent::EffectAdded { holder, prefab, .. }
                 if *holder == hydra.entity && *prefab == splitter => {}
             WorldEvent::EffectAdded { holder, .. } if *holder == hydra.entity => {
-                panic!("an aura told at {ms}")
+                *auras.entry(*ms).or_insert(0) += 1;
             }
             WorldEvent::EffectAdded { prefab, .. } if pulls.contains(prefab) => {
                 *fired.entry(*ms).or_insert(0) += 1;
@@ -8787,18 +8954,24 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
         begins.len() > 5 && fired == expected,
         "{begins:?} {fired:?}"
     );
+    let two = expected
+        .keys()
+        .map(|ms| (*ms, 2))
+        .collect::<BTreeMap<u64, i32>>();
+    assert_eq!(auras, two);
 }
 
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step DN1): a Dreadnought at 70 %
 /// drawing its salvo alone (sequence 7), its PhysicalDamage a made-up 10, Alice 4 ahead. At its
 /// shield key, the dice on the chooser's second entry, it holds a physical shield for 6 s. Alice's
-/// made-up physical blast then takes nothing, sends one `OnDamageModified` on the shield and still
-/// marks it; her spell blast takes what her physical one takes after the shield. Its spawn applied
-/// by hand 5 s after the shield adds none and 10.5 s after it one, on the same dice, under which
-/// her type-4 strike (today's path, which the shield reads as her class's physical) takes nothing
-/// too, and a physical blast with f24 all. Its 24 rockets leave its posed pods at their keys. Bob,
-/// put 2 off the last fire as it lands, takes its burst, then its pulse on each tick past every
-/// 0.5 s from the last, and the fire goes at 60 s.
+/// made-up physical blast then takes nothing, sends one `OnDamageModified` on the shield, named
+/// with its holder, and still marks it; her spell blast takes what her physical one takes after
+/// the shield. Its spawn applied by hand 5 s after the shield adds none, its cooldown's end is
+/// told 10 s after it (step T5), and 10.5 s after it one, on the same dice, under which her
+/// type-4 strike (today's path, which the shield reads as her class's physical) takes nothing
+/// too, and a physical blast with f24 all. Its 24 rockets leave its posed pods at their keys.
+/// Bob, put 2 off the last fire as it lands, takes its burst, then its pulse on each tick past
+/// every 0.5 s from the last, and the fire goes at 60 s.
 #[test]
 fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_burn() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -8836,7 +9009,7 @@ fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_
     let (_, mut seed) = (content.titan_seed(5, crate::tower::Difficulty::Normal)).unwrap();
     seed.health = Some(seed.max_health * 0.7);
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 10.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -8936,11 +9109,21 @@ fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_
         |e: &WorldEvent| matches!(e, WorldEvent::EffectRemoved { effect, .. } if *effect == shield);
     let removed = (6_240..=6_400).find(|&ms| tick(ms).any(ends));
     assert_eq!(removed, Some(6_320));
+    let cooled = |(ms, e): &(u64, WorldEvent)| match e {
+        WorldEvent::MobCooled {
+            mob,
+            path,
+            effect: true,
+        } if *mob == id => Some((*ms, path.clone())),
+        _ => None,
+    };
+    let cooled: Vec<(u64, String)> = seen.iter().filter_map(cooled).collect();
+    assert_eq!(cooled, [(10_280, spawn.clone())]);
     // Alice's physical blast under the first and her type-4 strike under the second take
     // nothing and show the shield, the blast marking it; her spell blast and her f24 one take what
     // her physical one takes after the shield.
     let shows = |e: &WorldEvent, shield: EntityId| match e {
-        WorldEvent::DamageModified { effect } => *effect == shield,
+        WorldEvent::DamageModified { holder, effect } => *holder == id && *effect == shield,
         _ => false,
     };
     let mark = prefab_key(MARK);
@@ -9045,8 +9228,9 @@ fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_
 /// key hits Alice in its gate and Bob 3 from its posed `AP_foot_FL` once each for 5 × PD in the
 /// direct form, Bob pushed away from its origin, and spares Carol 7 from the foot. At 50 % a
 /// skewer's key hits Alice 4.5 ahead on the ground, whom its wedge turned by its yaw alone would
-/// miss. At 70 % a blast's key tells its splitter on it for one tick, and Alice under its nose,
-/// in both wedges, takes two hits of 12 × PD.
+/// miss. At 70 % a blast's key tells its splitter on it for two ticks, and Alice under its nose,
+/// in both wedges, takes one hit of 12 × PD, the other in her hit window (step B4; OBSERVED
+/// 103-463 capture 2026-11-14: one wedge hit).
 #[test]
 fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -9095,7 +9279,7 @@ fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
         let (_, mut seed) = (content.titan_seed(5, crate::tower::Difficulty::Normal)).unwrap();
         seed.health = Some(seed.max_health * health);
         let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[PHYSICAL_DAMAGE] = 10.0;
+        (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
         seed.stats = crate::combat::CombatStats::from_values(stats);
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -9180,7 +9364,8 @@ fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
         reach.reaches_capsule(stood, Some(titan.yaw), body, Capsule::PLAYER.radius)
     };
     assert!(meets(pose.orientation) && !meets([0.0, 0.0, 0.0, 1.0]));
-    // The blast: its splitter told for a tick at its key, and both wedges on Alice.
+    // The blast: its splitter told for two ticks at its key (step T4), and one of its wedges on
+    // Alice.
     let (titan, _, seen) = fight(&mut rig, (0.7, 6), &[[0.0, 3.0], [0.0, -60.0]]);
     let ((shot, _), splitter) = (key("blast", "VFX_blast"), npc("blast_effect_splitter"));
     let on = |e: &WorldEvent| match e {
@@ -9195,19 +9380,20 @@ fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
     let (told, effect) = seen.iter().find_map(|(t, e)| Some((*t, on(e)?))).unwrap();
     let off = |e: &WorldEvent| matches!(e, WorldEvent::EffectRemoved { effect: gone, .. } if *gone == effect);
     let gone = seen.iter().find(|(_, e)| off(e)).map(|seen| seen.0);
-    assert_eq!((told, gone), (shot, Some(shot + 40)));
+    assert_eq!((told, gone), (shot, Some(shot + 80)));
     let alice = hurt(&seen, players[0]);
     let blast = |hit: &(u64, f64, _)| hit.0 == shot && deals("blast_effect_aoe_damage_l", hit.1);
-    assert!(alice.len() == 2 && alice.iter().all(blast));
+    assert!(alice.len() == 1 && alice.iter().all(blast));
 }
 
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step DN3): Dreadnoughts drawing one
 /// move each, their PhysicalDamage a made-up 10, Alice before them. Above 80 % the autocannon's
-/// cone, 16 long from its posed gun, sweeps across Alice 8 ahead: she is hit every other tick, one
-/// copy at a time, for 9.5 × PD each, from after its key to before its end; Bob 8 to its right
-/// never is. At 50 % the incinerate hits Alice 6 ahead at each of its six keys for 8.5 × PD, and
-/// its burn sets four patches 15 out at −22.5, −7.5, 7.5 and 22.5° off its facing, each gone 20 s
-/// on.
+/// cone, 16 long from its posed gun, sweeps across Alice 8 ahead: she holds a copy at a time, each
+/// 0.16 s, and every other one hits her, for 9.5 × PD, from after its key to before its end; Bob 8
+/// to its right never is hit. At 50 % the incinerate hits Alice 6 ahead at every other of its six
+/// keys for 8.5 × PD, the others in her hit window (step B4), and
+/// its burn sets four patches 15 out at −22.5, −7.5, 7.5 and 22.5° off its facing, each gone 30 s
+/// on, at its spawner's f8 over its 0x142's 20 (step T5).
 #[test]
 fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed_bones() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -9260,7 +9446,7 @@ fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed
         let (_, mut seed) = (content.titan_seed(5, crate::tower::Difficulty::Normal)).unwrap();
         seed.health = Some(seed.max_health * health);
         let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[PHYSICAL_DAMAGE] = 10.0;
+        (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
         seed.stats = crate::combat::CombatStats::from_values(stats);
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -9318,7 +9504,7 @@ fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed
         })
         .collect()
     };
-    // The autocannon: Alice hit every other tick, one copy at a time, while its cone sweeps across
+    // The autocannon: Alice hit by every other copy, 0.32 s apart, while its cone sweeps across
     // her, after its key and before its end. Not pinned: the gun's offset, in world axes.
     let (_, seen) = fight(&mut rig, (0.9, 4), [[0.0, 8.0], [-8.0, 0.0]], 7_400);
     let fired = keys("autocannon", "VFX_autocannon")[0];
@@ -9328,14 +9514,15 @@ fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed
     let hit: Vec<u64> = alice.iter().map(|hurt| hurt.0).collect();
     let (first, last) = (hit[0], hit[hit.len() - 1]);
     assert!(
-        hit.len() >= 4 && fired < first && last + 80 < lasts,
+        hit.len() >= 2 && fired < first && last + 80 < lasts,
         "{hit:?}"
     );
-    assert!(hit.windows(2).all(|w| w[1] - w[0] == 80), "{hit:?}");
+    assert!(hit.windows(2).all(|w| w[1] - w[0] == 320), "{hit:?}");
     let shot = |hurt: &(u64, f64)| deals("autocannon_effect_aoe_damage", hurt.1);
     assert!(alice.iter().all(shot) && hurt(&seen, players[1]).is_empty());
-    // The incinerate: a hit at each key, then four patches on an arc 15 out, each gone 20 s on.
-    let (_, seen) = fight(&mut rig, (0.5, 11), [[0.0, 6.0], [0.0, -60.0]], 23_600);
+    // The incinerate: a hit at every other key, then four patches on an arc 15 out, each gone 30 s
+    // on.
+    let (_, seen) = fight(&mut rig, (0.5, 11), [[0.0, 6.0], [0.0, -60.0]], 33_600);
     let used = content
         .prefabs
         .get(&npc("incinerate"))
@@ -9348,7 +9535,8 @@ fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed
     let flame = |hurt: &&(u64, f64)| deals("incinerate_effect_aoe_damage", hurt.1);
     assert!(alice.clone().all(|hurt| flame(&hurt)));
     let flames = keys("incinerate", "VFX_incinerate");
-    assert_eq!(alice.map(|hurt| hurt.0).collect::<Vec<_>>(), flames);
+    let landed: Vec<u64> = flames.into_iter().step_by(2).collect();
+    assert_eq!(alice.map(|hurt| hurt.0).collect::<Vec<_>>(), landed);
     let (burnt, patch) = (
         keys("incinerate", "VFX_burn")[0],
         npc("incinerate_effect_burn_target"),
@@ -9368,7 +9556,7 @@ fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed
         };
         let [dx, dy, dz] = [0, 1, 2].map(|k| view.position[k] - feet[k]);
         let out = (dx.hypot(dz) - 15.0).abs() < 1e-3 && dy.abs() < 1e-3;
-        assert!(view.prefab == patch && out && gone.get(&view.entity) == Some(&(burnt + 20_040)));
+        assert!(view.prefab == patch && out && gone.get(&view.entity) == Some(&(burnt + 30_040)));
         angles.push((dx.atan2(dz) - yaw).to_degrees());
     }
     let arc = [-22.5, -7.5, 7.5, 22.5];
@@ -9428,10 +9616,11 @@ fn logged<'l>(log: &'l [Logged], what: &str, who: Option<EntityId>) -> Vec<&'l L
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step DN4): a `!titan` Dreadnought at
 /// 30 % drawing its World Ender alone, its PhysicalDamage a made-up 10, its birth spot marked and
 /// no one told, the mark then moved 8 ahead; Alice 4 ahead, Bob 25 aside and Carol 33, both at a
-/// made-up 2,000 health, whole. At its target key the reticle stands at the mark for 1 s; at its
-/// bomb key the delay is told on it for 1.5 s, and its ring hits Alice for 8 × PD every 0.5 s and
-/// goes 10 s on. The bomb, born 19 over the mark as the delay ends, kills Bob under a 0x106 shield
-/// with its one hit, and spares Carol. Both entries are born at rest, heading 0. Once it is gone,
+/// made-up 2,000 health, whole. At its target key the reticle stands at the mark and stays (step
+/// T5); at its bomb key the delay is told on it for its base's 1 s (step T5), and its ring hits
+/// Alice for 8 × PD every 0.5 s and goes 10 s on. The bomb, born 19 over the mark as the delay
+/// ends, 4.6 s in, kills Bob under a 0x106 shield with its one hit. Both entries are born at rest,
+/// heading 0. Once it is gone,
 /// an unmarked one finds a mark on its box's edge, 1 over its feet, and not one 1.5 over them. The
 /// Daughter's backslash (slot 9) kills Carol from whole with its one hit.
 #[test]
@@ -9481,7 +9670,7 @@ fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and
         let (_, mut seed) = (content.titan_seed(floor, crate::tower::Difficulty::Normal)).unwrap();
         seed.health = Some(seed.max_health * 0.3);
         let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[PHYSICAL_DAMAGE] = 10.0;
+        (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
         seed.stats = crate::combat::CombatStats::from_values(stats);
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         for sequence in &mut plan.sequences {
@@ -9545,13 +9734,13 @@ fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and
     let seen = log(&seen, at);
     let born = |path: &str| logged(&seen, &npc(path), None);
     let gone = |id| logged(&seen, "gone", Some(id)).first().map(|gone| gone.0);
-    // The reticle at the mark for 1 s from its key.
+    // The reticle at the mark from its key, never removed.
     let [&(shown, _, reticle, spot, _)] = born("dreadnought_worldender_effect_vfx")[..] else {
         panic!("{seen:?}")
     };
     assert!((1_667..1_707).contains(&shown) && spot == mark);
-    assert_eq!(gone(reticle), Some(shown + 1_040));
-    // The delay told on the Titan for 1.5 s, the ring born with it and gone 10 s on, which hits
+    assert_eq!(gone(reticle), None);
+    // The delay told on the Titan for 1 s, the ring born with it and gone 10 s on, which hits
     // Alice for 8 × PD each 0.5 s (the install's 8).
     let pulse = 80.0;
     let delay = npc("dreadnought_worldender_projectile_delay");
@@ -9559,7 +9748,7 @@ fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and
         panic!("{seen:?}")
     };
     let removed = logged(&seen, "removed", Some(dreadnought.entity));
-    assert!((3_600..3_640).contains(&added) && removed[0].0 == added + 1_520);
+    assert!((3_600..3_640).contains(&added) && removed[0].0 == added + 1_000);
     let [&(ringed, _, ring, ..)] = born("dreadnought_worldender_aoe_area")[..] else {
         panic!("{seen:?}")
     };
@@ -9571,12 +9760,11 @@ fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and
     assert!(burns.len() >= 19 && burns.iter().all(|&burn| burn < added + 10_040));
     let mut gaps = burns.windows(2).map(|w| w[1] - w[0]);
     assert!(gaps.all(|gap| (480..=520).contains(&gap)));
-    // The bomb 19 over the mark as the delay ends; its blast kills Bob, his one hit, and spares
-    // Carol.
+    // The bomb 19 over the mark as the delay ends; its blast kills Bob, his one hit.
     let [&(dropped, _, _, bomb, _)] = born("dreadnought_worldender_projectile")[..] else {
         panic!("{seen:?}")
     };
-    assert!(dropped == added + 1_520 && bomb == [mark[0], mark[1] + 19.0, mark[2]]);
+    assert!(dropped == added + 1_000 && bomb == [mark[0], mark[1] + 19.0, mark[2]]);
     let fell = |seen, who| {
         [
             logged(seen, "hurt", Some(who)),
@@ -9586,7 +9774,6 @@ fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and
     let fell = |seen, who| fell(seen, who).map(|entries| entries.len());
     let died = logged(&seen, "died", Some(bob))[0].0;
     assert!(fell(&seen, bob) == [1, 1] && (dropped + 1_600..dropped + 1_800).contains(&died));
-    assert_eq!(fell(&seen, carol), [0, 0]);
     // Once it is gone, an unmarked one finds the mark on its box's edge, 1 over its feet, and not
     // the one 1.5 over them, nor its mark.
     let edges = [[0.0, 1.5, 0.0], [0.0, 1.0, 0.0]];
@@ -9610,9 +9797,10 @@ fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step DN5): a Dreadnought at 70 %
 /// drawing its leap alone (slot 6), its PhysicalDamage a made-up 10, a stationary target 15 ahead,
 /// Alice 4 ahead, Bob 6 and Carol 10 aside of the mark, and Dave 4 aside, whole at a made-up base
-/// health of 20. Its use tells its aim and puts its slow on; at its `leap` event, 2.133 s in, the
-/// slow goes and it jumps the high arc at 25 under its gravity onto the mark, its yaw held, two
-/// moves told a tick at the most, coming down within 1 of the point 0.5 short of it, and its
+/// health of 20. Its use puts its slow on, its aim told to no one (step T5); at its `leap` event,
+/// 2.133 s in, the slow goes and it jumps the high arc at 25 under its gravity onto the mark,
+/// turned to its flight's heading in its jump (step T5), its yaw held, two moves told a tick at
+/// the most, coming down within 1 of the point 0.5 short of it, and its
 /// landing's hit takes 6 × PD from Bob, pushed 15 up, leaves Dave at 1 by his death save and spares
 /// Carol. No leap within 15 s of its begin, none once the mark is gone. Its target dead before its
 /// jump, killed by a made-up blast of its own past the death save, it rises at 10 and lands where
@@ -9652,7 +9840,7 @@ fn the_installs_dreadnought_leaps_onto_its_mark_and_slams() {
         let (_, mut seed) = (content.titan_seed(5, crate::tower::Difficulty::Normal)).unwrap();
         seed.health = Some(seed.max_health * 0.7);
         let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[PHYSICAL_DAMAGE] = 10.0;
+        (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
         seed.stats = crate::combat::CombatStats::from_values(stats);
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         for sequence in &mut plan.sequences {
@@ -9691,14 +9879,12 @@ fn the_installs_dreadnought_leaps_onto_its_mark_and_slams() {
     let (view, mark, mut seen, began) = leaper(&mut rig, 0, &near);
     let id = view.entity;
     run(&mut rig, began + 40..began + 8_000, &mut seen);
-    // The slow and its aim at its begin; at its jump the slow gone, the high arc at 25 onto the mark.
+    // The slow at its begin; at its jump the slow gone, the high arc at 25 onto the mark.
     let told = |seen: &[(u64, WorldEvent)], ms: u64, what: fn(&WorldEvent) -> bool| {
         seen.iter().any(|(t, e)| *t == ms && what(e))
     };
     let sheet = |e: &WorldEvent| matches!(e, WorldEvent::MobSheetChanged { .. });
-    let aim =
-        |e: &WorldEvent| matches!(e, WorldEvent::MobLeapAim { start, .. } if *start != [0.0; 3]);
-    assert!(told(&seen, began, sheet) && told(&seen, began, aim));
+    assert!(told(&seen, began, sheet));
     let leapt = |seen: &[(u64, WorldEvent)]| {
         (seen.iter()).find_map(|(t, e)| match e {
             WorldEvent::MobLeapt { velocity, .. } => Some((*t, *velocity)),
@@ -9760,6 +9946,7 @@ fn the_installs_dreadnought_leaps_onto_its_mark_and_slams() {
     };
     let flown = moves(&seen, jumped..hit + 200, velocity);
     let landed = flown.last().unwrap().2;
+    assert!(crate::mobs::angle_between(flown[0].0, vx.atan2(vz)) < 1e-3);
     assert!(flown.iter().all(|&(yaw, ..)| yaw == flown[0].0));
     let motion = |e: &WorldEvent| match e {
         WorldEvent::MobMoved { mob, .. }
@@ -9808,11 +9995,16 @@ fn the_installs_dreadnought_leaps_onto_its_mark_and_slams() {
 /// 8 ahead, every player at a made-up 1,000,000 health. Her crest leaves her posed `VFX_L_hand`
 /// 0.733 s in, hits Alice for 5 × PD and bears a Sawblade where it stops, hers, of MaxHealth 5,
 /// telling level −1 (Shadow Tower step T7B).
-/// Alice in it holds one of its 5.5 % copies at a time, the next as the last goes. With Alice 5
+/// Alice in it holds one of its 5.5 % copies at a time, each 0.2 s, the next at its fire a tick
+/// later, 0.24 s on, and every other one hurts her (step B4), named for the Daughter (step T6).
+/// With Alice 5
 /// from it and Bob 20 it stands for 10 s, told moved or turned a few times at most; each of Bob's
-/// hits takes 1, the fifth, 10 s after the first, breaks it. A crest set down 40 from her bears
-/// nothing, two 20 from her, 1 apart, Sawblades that crowd apart, which her death takes with her
-/// (step T7), with no death or experience of their own; then a crest bears nothing.
+/// hits takes 1, the fifth, 10 s after the first, breaks it. A crest set down 40 from her bears a
+/// Sawblade that goes at the next tick (step T4), two 20 from her, 1 apart, Sawblades that crowd
+/// apart, which are still there 0.5 s
+/// after her death and go 1 s after it (the owner's Q4), with no death or experience of their
+/// own, Alice in one hurt by it in no one's name once she is gone; a crest set down at her death
+/// bears nothing.
 #[test]
 fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cuts_and_breaks() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -9832,7 +10024,7 @@ fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cut
     let npc = |path: &str| prefab_key(&format!("abilities/npc/shadowtitan/{path}"));
     let (_, mut seed) = (content.titan_seed(6, crate::tower::Difficulty::Normal)).unwrap();
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 10.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for sequence in &mut plan.sequences {
@@ -9892,15 +10084,33 @@ fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cut
     };
     let rested = (0..3).all(|k| (rest[k] - landed[k]).abs() < 1e-2);
     assert!(disks.len() == 1 && max == 5.0 && rested && seen.iter().any(hers));
-    // Alice, in it, holds one of its 5.5 % copies at a time, the next as the last goes.
+    // Alice, in it, holds one of its 5.5 % copies at a time, each 0.2 s, the next at its fire a
+    // tick later; every other one hurts her, the rest in her hit window (step B4), in her name.
     let touch = prefab_key("abilities/npc/affixes/sawblade_damage_effect");
     let mut adds = times(&told, &touch, Some(alice));
     adds.retain(|ms| *ms <= born + 1_000);
     let removed = times(&told, "removed", Some(alice));
     let cut = |e: &&&Logged| e.0 <= born + 1_000 && (e.4 / whole.unwrap() - 0.055).abs() < 1e-6;
-    assert_eq!(hurt[1..].iter().filter(cut).count(), adds.len());
-    let next = |w: &[u64]| w[1] - w[0] == 120 && removed.contains(&w[1]);
-    assert!(adds.len() >= 6 && adds.windows(2).all(next), "{adds:?}");
+    let cuts: Vec<u64> = hurt[1..].iter().filter(cut).map(|e| e.0).collect();
+    let next = |w: &[u64]| w[1] - w[0] == 240 && removed.contains(&(w[0] + 200));
+    assert!(adds.len() >= 4 && adds.windows(2).all(next), "{adds:?}");
+    let other = |w: &[u64]| w[1] - w[0] == 480;
+    assert!(
+        cuts.len() >= 2 && cuts.windows(2).all(other),
+        "{cuts:?} {adds:?}"
+    );
+    let named = |seen: &[(u64, WorldEvent)], ms: u64| {
+        seen.iter().find_map(|(at, e)| match e {
+            WorldEvent::PlayerHurt {
+                victim, attacker, ..
+            } if *at == ms && *victim == alice => Some(*attacker),
+            _ => None,
+        })
+    };
+    assert!(
+        cuts.iter().all(|ms| named(&seen, *ms) == Some(her)),
+        "{cuts:?}"
+    );
     // Bob hits it once. With Alice 5 from it and Bob 20, it stands where it landed.
     let strike = |rig: &mut Rig, s, flat, ms| {
         let mut blow = DamageInfo::DEFAULT;
@@ -9939,7 +10149,8 @@ fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cut
     }
     let took = |k| (["struck", "killed"][usize::from(k == 4)].to_owned(), 1.0);
     assert_eq!(hits, (0..5).map(took).collect::<Vec<_>>());
-    // Crests set down 40 and 20 from her, and 20 and 1 aside: two Sawblades, which crowd apart.
+    // Crests set down 40 and 20 from her, and 20 and 1 aside: one Sawblade gone at the next
+    // tick, its 0x210's 30 passed, and two, which crowd apart.
     let ms = born + 12_000;
     let drop = |rig: &mut Rig, [x, z]: [f32; 2], ms| {
         let mut down = EntitySpawn::new(&crest, [x, GROUND + 3.0, z], her);
@@ -9954,7 +10165,15 @@ fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cut
     seen.clear();
     run(&mut rig, ms + 40..ms + 2_000, &mut seen);
     let told = log(&seen, 0);
-    let disks = logged(&told, "moon_disk", None);
+    let mut disks = logged(&told, "moon_disk", None);
+    let [fx, fz] = spot([x0, y0, z0], 0.0, -40.0);
+    let far = |e: &&Logged| (e.3[0] - fx).hypot(e.3[2] - fz) < 0.5;
+    let (first_far, _) = disks.iter().copied().partition::<Vec<_>, _>(far);
+    disks.retain(|e| !far(e));
+    let [(went, _, far, _, _)] = &first_far[..] else {
+        panic!("{first_far:?}");
+    };
+    assert_eq!(times(&told, "mob gone", Some(*far)), [went + 40]);
     let ((_, _, second, at, _), [sx, sz]) = (disks[0].clone(), spot([x0, y0, z0], 0.0, -20.0));
     assert!(disks.len() == 2 && (at[0] - sx).hypot(at[2] - sz) < 0.5);
     let pushed = |id| {
@@ -9963,17 +10182,33 @@ fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cut
         seen.iter().any(pushed)
     };
     assert!(pushed(second) && pushed(disks[1].2));
-    // Her death takes them with her, with no death or experience of their own; then a crest
-    // bears nothing.
+    // They go 1 s after her death, with no death or experience of their own; a crest set down
+    // then bears nothing. Alice in one is hurt by it in no one's name once she is gone, 80 ms
+    // after her death.
     put(&mut rig, 3, spot([x0, y0, z0], 0.0, 1.0));
     let killed = strike(&mut rig, 3, 1_000_000_000_000, ms + 2_000);
     assert_eq!(times(&killed, "killed", Some(her)).len(), 1);
-    assert_eq!(times(&killed, "mob gone", Some(second)), [ms + 2_000]);
+    assert!(times(&killed, "mob gone", Some(second)).is_empty());
     drop(&mut rig, spot([x0, y0, z0], 0.0, -10.0), ms + 2_000);
+    rig.place(1, at[0], at[2]);
     seen.clear();
     run(&mut rig, ms + 2_040..ms + 4_000, &mut seen);
     let told = log(&seen, 0);
+    let late: Vec<u64> = logged(&told, "hurt", Some(alice))
+        .iter()
+        .map(|e| e.0)
+        .collect();
+    let removal = ms + 2_120;
+    let gone = |at: &u64| *at > removal;
+    assert!(late.iter().any(gone), "{late:?}");
+    assert!(
+        late.iter()
+            .filter(|ms| gone(ms))
+            .all(|ms| named(&seen, *ms) == Some(EntityId(0)))
+    );
     let of_it = |what| times(&told, what, Some(second));
+    assert_eq!(of_it("mob gone"), [ms + 3_000]);
+    assert_eq!(times(&told, "mob gone", Some(disks[1].2)), [ms + 3_000]);
     let hit = of_it("struck").len() + of_it("killed").len();
     assert!(hit == 0 && times(&told, "moon_disk", None).is_empty());
     let learnt = |e: &(u64, WorldEvent)| matches!(e.1, WorldEvent::ExperienceGained { .. });
@@ -9993,7 +10228,7 @@ fn daughter_at_59(real: &WorldContent, walled: bool) -> (Rig, crate::mobs::MobVi
     let _ = (rig.join_seeded(2, most), rig.join_seeded(3, most));
     let (_, mut seed) = (real.titan_seed(6, crate::tower::Difficulty::Normal)).unwrap();
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 10.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (10.0, 1.0);
     let stats = crate::combat::CombatStats::from_values(stats);
     (seed.stats, seed.ai) = (stats, seed.ai.chasing_at(0.0));
     seed.health = Some(seed.max_health * 0.59);
@@ -10020,11 +10255,13 @@ fn daughter_at_59(real: &WorldContent, walled: bool) -> (Rig, crate::mobs::MobVi
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step LU2): `daughter_at_59`'s fight.
 /// After her sheathe she throws, the dice at 0.25: 1.033 s in her pistol leaves her posed
 /// `VFX_spawn` at 20 under −20, facing her, on the second lob to Alice's box centre. Where it stops
-/// the Moon Pistol is born, hers; its birth burst hits Alice for 1 × PD, it shoots her within 2 s,
+/// the Moon Pistol is born, hers; its birth burst falls in the hit window the throw's hit on Alice
+/// opened (step B4), it shoots her within 2 s,
 /// then 1.33 s apart, each bolt at 25 for 0.7 s, and a hit on it takes 0 and leaves it. With no one
 /// within 24, Alice going about, it neither moves, turns nor shoots from 3 s on. At 2.067 s her
-/// moonlight comes with its pillar, 5.2 s on a phase 4 move. The dice at 0.75 take the first
-/// lob; Alice killed at 1.5 s, the moonlight still comes, then for Bob a phase 4 move, one pistol
+/// moonlight comes, its pillar told to no one (step T6), 5.2 s on a phase 4 move. The dice at
+/// 0.75 take the first lob; Alice killed at 1.5 s, the moonlight still comes, then for Bob a phase
+/// 4 move, one pistol
 /// thrown. Behind the wall it flies from her feet to Alice's. A flowerball's inline 0x11A stays
 /// unread.
 #[test]
@@ -10109,11 +10346,17 @@ fn the_installs_daughter_throws_her_pistol_on_a_lob_where_it_stands_and_shoots()
         matches!(&e.1, WorldEvent::MobSpawned(v)
             if v.entity == pistol && v.owner == Some(her))
     };
-    let burst = |e: &&(u64, WorldEvent)| {
+    // Its burst comes a tick after the throw hit Alice, in her hit window (step B4): what of it
+    // hurts her first is a bolt.
+    let thrown_hit = |e: &(u64, WorldEvent)| {
+        e.0 == born && matches!(e.1, WorldEvent::PlayerHurt { victim, .. } if victim == alice)
+    };
+    let by_it = |e: &&(u64, WorldEvent)| {
         matches!(e.1, WorldEvent::PlayerHurt { attacker, amount, .. }
             if attacker == pistol && amount == 10.0)
     };
-    assert!(seen.iter().any(hers) && seen.iter().find(burst).unwrap().0 == born + 40);
+    let first = seen.iter().find(by_it).unwrap().0;
+    assert!(seen.iter().any(hers) && seen.iter().any(thrown_hit) && first > born + 40);
     let shots = fired(&seen, pistol);
     let bolt = |s: &Fired| {
         let speed = s.3.iter().map(|k| k * k).sum::<f32>().sqrt();
@@ -10124,7 +10367,8 @@ fn the_installs_daughter_throws_her_pistol_on_a_lob_where_it_stands_and_shoots()
     let used = &logged(&told, "used", Some(her))[1..];
     let lit = logged(&told, &npc("luna_moonlight_pillar_aoe_players"), Some(her));
     assert!(used[1].4 == 8.0 && (2_067..2_107).contains(&(used[1].0 - began)));
-    assert!(lit.len() == 1 && lit[0].0 == used[1].0 && used[2].0 >= used[1].0 + 5_200);
+    // Its pillar is told to no one (step T6).
+    assert!(lit.is_empty() && used[2].0 >= used[1].0 + 5_200);
     assert!(phase_4.contains(&used[2].4) && logged(&told, "mob gone", Some(pistol)).is_empty());
     rig.place(2, at[0], at[2] + 1.0);
     let mut blow = DamageInfo::DEFAULT;
@@ -10228,7 +10472,7 @@ fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_comin
     let (alice, bob) = (rig.join_seeded(1, most), rig.join_seeded(2, most));
     let share = 0.02 * rig.registry.player_health(SessionId(1)).unwrap().max;
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 100.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (100.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     plan.sequences.iter_mut().for_each(|s| s.weight = 0);
@@ -10327,12 +10571,14 @@ fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_comin
 
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step LU4): a Daughter put in phase 5
 /// (a made-up way on), standing, her PD a made-up 100, her phase 6 moves once each (a made-up
-/// cooldown), Alice 3 ahead, all at a made-up 1,000,000 health. Her explosion's pillar lasts
-/// 3.25 s, its sword burst at her posed `VFX_hilt` hits Alice for 1 × PD, then she uses a phase 6
-/// move. From 6.567 s, every 4 s, a meteor of hers stands on a cell's floor 1 to 8 from her; 1 s on
-/// its burst, hers, carrying its geyser, hits Bob beside it for 1.25 × PD + 10 and wears the floor;
-/// from 1 s after it Bob holds her moonlight, its hits hers and growing. The burst goes 24 s on.
-/// Killed at a meteor's birth, she drops no more, and that meteor's burst is never born.
+/// cooldown), Alice 8 ahead, then 3, all at a made-up 1,000,000 health. Her explosion's pillar
+/// lasts 3.25 s, told to no one (step T6), its sword burst at her posed `VFX_hilt` hits Alice for
+/// 1 × PD, then she uses a
+/// phase 6 move. From 6.567 s, every 4 s, a meteor of hers stands on a cell's floor 1 to 8 from
+/// her; 1 s on its burst, hers, carrying its geyser, hits Bob beside it for 1.25 × PD + 10 and
+/// wears the floor; from 1 s after it Bob holds her moonlight, its hits hers and growing. The
+/// burst goes 24 s on. Killed at a meteor's birth, she drops no more, and that meteor's burst is
+/// never born.
 #[test]
 fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave_geysers() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -10353,7 +10599,7 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
     let content = Arc::clone(&rig.instance().sim.content);
     let npc = |path: &str| prefab_key(&format!("abilities/npc/shadowtitan/luna_{path}"));
     let mut stats: [f32; STAT_COUNT] = std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[PHYSICAL_DAMAGE] = 100.0;
+    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (100.0, 1.0);
     seed.stats = crate::combat::CombatStats::from_values(stats);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     let always = Some(Condition::Always);
@@ -10378,11 +10624,13 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
         let [x, _, z] = cells::turned([aside, 0.0, ahead], yaw);
         [feet[0] + x, feet[2] + z]
     };
-    for (session, at) in [(1, [0.0, 3.0]), (2, [60.0, -60.0]), (3, [-60.0, -60.0])] {
+    for (session, at) in [(1, [0.0, 8.0]), (2, [60.0, -60.0]), (3, [-60.0, -60.0])] {
         let [x, z] = spot(at);
         rig.place(session, x, z);
     }
-    // Bob goes 1 aside of the first meteor at its birth; Carol kills her at a meteor's past 32 s.
+    // Alice steps under her 1.68 s into her explosion, so that its pillar's ticks on her leave
+    // its burst out of her hit window (step B4). Bob goes 1 aside of the first meteor at its
+    // birth; Carol kills her at a meteor's past 32 s.
     use WorldEvent as E;
     let meteor = npc("spawn_meteor_effect");
     let views = |seen: &[(u64, WorldEvent)], of: &str| -> Vec<(u64, AbilityEntityView)> {
@@ -10392,11 +10640,21 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
         });
         views.collect()
     };
-    let (mut seen, mut first, mut killed) = (Vec::new(), None, None);
+    let (mut seen, mut first, mut killed, mut began) = (Vec::new(), None, None, None);
+    let (explode, mut held) = (npc("moonlight_pillar_explode_aoe_players"), Vec::new());
     for ms in (40..40_000).step_by(40) {
         let told = rig.tick(ms);
+        if rig.view().sim.effects.on(her).any(|e| e.prefab == explode) {
+            held.push(ms);
+        }
         let told: Vec<(u64, WorldEvent)> =
             to(&told, 1).into_iter().map(|e| (ms, e.clone())).collect();
+        let uses = |e: &(u64, WorldEvent)| matches!(e.1, E::MobAttack { mob, .. } if mob == her);
+        began = began.or(told.iter().any(uses).then_some(ms));
+        if began.is_some_and(|began| ms == began + 1_680) {
+            let [x, z] = spot([0.0, 3.0]);
+            rig.place(1, x, z);
+        }
         let at = views(&told, &meteor).first().map(|(_, v)| v.position);
         if let (None, Some([x, _, z])) = (first, at) {
             first = at;
@@ -10424,9 +10682,9 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
     let uses = logged(&told, "used", Some(her));
     let begin = uses[0].0;
     assert!(uses[0].4 == 11.0 && (12.0..=14.0).contains(&uses[1].4) && uses[1].0 >= begin + 3_533);
-    let pillar = times(&npc("moonlight_pillar_explode_aoe_players"), Some(her));
-    let ended = |t: &u64| (begin + 3_250..begin + 3_330).contains(t);
-    assert!(pillar == [begin] && times("removed", Some(her)).iter().any(ended));
+    let pillar = times(&explode, Some(her));
+    let lasted: Vec<u64> = (begin..begin + 3_280).step_by(40).collect();
+    assert!(pillar.is_empty() && held == lasted, "{held:?}");
     let sword = logged(&told, &npc("moonlight_pillar_explode_explosion"), None);
     let state = content.keys.get(&path, "1h_transition_to_unarmed").unwrap();
     let into = Duration::from_millis(sword[0].0 - begin).as_secs_f32();

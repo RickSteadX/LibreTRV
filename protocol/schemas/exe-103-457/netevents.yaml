@@ -1187,6 +1187,16 @@ OnFailure:
   params_sent:
     - [int64, string]
 
+OnFloorSetCompleted:
+  component: 313
+  params_handled:
+    - [int, int, float, "list[int]"]
+  notes: >-
+    Missing from the seed's extraction; the 0x272 handler FUN_14029fa30 names it beside
+    $ShadowTower_BossDefeated (FACT, docs/research/protocol-map/components.md). OBSERVED from the server at
+    each floor's clear, (int floor - 1, int difficulty, float seconds, list[int]) with field 4 = 313, 6 of 6
+    (the 103-463 capture of 2026-11-14).
+
 OnFuelChanged:
   params_sent:
     - [uint, float]

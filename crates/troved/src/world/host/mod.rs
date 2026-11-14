@@ -1016,9 +1016,9 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         | WorldEvent::PlayerDied { victim, .. }
         | WorldEvent::Knockout { victim, .. } => Some(victim.0),
         WorldEvent::Healed { target, .. } => Some(target.0),
-        WorldEvent::RespawnAllowed { entity } | WorldEvent::PlayerRespawned { entity, .. } => {
-            Some(entity.0)
-        }
+        WorldEvent::RespawnAllowed { entity }
+        | WorldEvent::PlayerRespawned { entity, .. }
+        | WorldEvent::PlayerTaken { entity, .. } => Some(entity.0),
         WorldEvent::LiquidChanged { player, .. }
         | WorldEvent::InventoryChanged { player, .. }
         | WorldEvent::EquipmentChanged { player, .. }
@@ -1052,6 +1052,7 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::ClassChanged { .. } => "class changed",
         WorldEvent::BlocksChanged(_) => "blocks changed",
         WorldEvent::PlantsChanged(_) => "plants changed",
+        WorldEvent::PlantsWatered(_) => "plants watered",
         WorldEvent::PlantsHarvested(_) => "plants harvested",
         WorldEvent::CornerstonePlaced { .. } => "cornerstone placed",
         WorldEvent::CornerstoneRemoved { .. } => "cornerstone removed",
@@ -1061,6 +1062,7 @@ fn event_kind(event: &WorldEvent) -> &'static str {
         WorldEvent::PlayerDied { .. } => "player died",
         WorldEvent::RespawnAllowed { .. } => "respawn allowed",
         WorldEvent::PlayerRespawned { .. } => "player respawned",
+        WorldEvent::PlayerTaken { .. } => "player taken",
         WorldEvent::InventoryChanged { .. } => "inventory changed",
         WorldEvent::LootCollected(_) => "loot collected",
         WorldEvent::LootSpawned(_) => "loot spawned",
@@ -4705,8 +4707,9 @@ impl WorldHost {
     }
 
     /// Keeps each floor that `events` tell a player it cleared (step T9), at the wall clock, and
-    /// its time (step T12A1); its own 0x272 goes again, for the Pinnacle's tower window (step
-    /// T12A3).
+    /// its time (step T12A1); its own client is told the clear (`OnFloorSetCompleted`, with its
+    /// floor's `clear_list`) and its own 0x272 goes again after it, for the Pinnacle's tower
+    /// window (step T12A3).
     fn keep_clears(&mut self, store: &mut Store, events: &[Outgoing]) {
         for outgoing in events {
             let WorldEvent::FloorCleared {
@@ -4737,10 +4740,19 @@ impl WorldHost {
                 }
                 Err(error) => warn!(account = %account, %error, "a floor's clear was not stored"),
             }
+            let tower = self.tower.as_ref().map(|(tower, _)| tower.data());
+            let floors = &tower.unwrap_or(TowerData::builtin()).floors;
+            let row = floor.checked_sub(1).and_then(|at| floors.get(at));
+            let list = row.map_or(&[][..], |row| &row.clear_list);
+            let seconds = seconds.unwrap_or_default();
+            let clear =
+                protocol::floor_set_completed(entity.0, floor, difficulty as i64, seconds, list);
+            let mut frame = vec![clear];
             match tower_update(entity.0, &self.tower_shown(store, account)) {
-                Ok(update) => self.deliver_frame(outgoing.to, vec![update], Delivery::Reliable),
+                Ok(update) => frame.push(update),
                 Err(error) => error!(%error, "a player's tower record could not be built"),
             }
+            self.deliver_frame(outgoing.to, frame, Delivery::Reliable);
         }
     }
 

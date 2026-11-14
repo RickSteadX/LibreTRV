@@ -33,9 +33,11 @@
 //! takes nothing tells only the attacker's player ([`crate::WorldEvent::NothingDealt`]) and
 //! provokes no one; and they roll the instance's dice, not the registry's. Strikes and mobs'
 //! swings and bullets keep today's path: type 4 as it is, and a hit of 0 lands as a hit. A double
-//! hit lands as two hits. Hit invincibility is not modelled. A mob's hit on a player who lives on
-//! pushes it by the exe's formula ([`knockback`]; none on a save, OBSERVED); nothing pushes a mob,
-//! nor a player's hit in a PvP world (ours).
+//! hit lands as two hits. A hit that takes 1 or more from a player opens its hit window, in which
+//! nothing lands on it for tuning.yaml's `combat.hit_window_ms`; mobs have none
+//! (`instance/hits.rs`). A mob's hit on a player who lives on pushes it by the exe's formula, on
+//! from the player's own velocity ([`knockback`]; none on a save, OBSERVED); nothing pushes a
+//! mob, nor a player's hit in a PvP world (ours).
 //!
 //! The dice for critical and double hits are xorshift64s with a fixed seed, one per registry and
 //! one per instance, so the same hits roll the same way in every run.

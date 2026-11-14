@@ -27,9 +27,9 @@ pub(crate) enum Birth<'a> {
     /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet,
     /// the players told of it and its `held_end`. It reads the prefab's tags, 0x140, 0xAE with its
     /// gravity, 0xB2 and 0x142 and, with neither a flight nor a blast that removes it, a thrown
-    /// one's gravity and its spawner's f8 where it comes first, whether a mob's chain casts it,
-    /// never its team (which goes out with its birth alone), AI, sequences or body, nor but for a
-    /// fuse its health or stats.
+    /// one's gravity and its spawner's f8 where that is set, over its 0x142, whether a mob's chain
+    /// casts it, never its team (which goes out with its birth alone), AI, sequences or body, nor
+    /// but for a fuse its health or stats.
     Ability {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
@@ -105,6 +105,7 @@ impl Entities {
                         trap: false,
                         mask: None,
                         mob: false,
+                        parent: None,
                     };
                     self.spawned.insert(id, spawned);
                     let tags = [&prefab.tags[..], &seed.tags].concat();
@@ -178,6 +179,7 @@ impl Entities {
                         trap,
                         mask,
                         mob: false,
+                        parent: spawn.parent,
                     },
                 );
                 let (at, yaw) = (spawn.position, spawn.yaw);
@@ -219,6 +221,7 @@ impl Entities {
                         trap,
                         mask,
                         mob,
+                        parent: spawn.parent,
                     },
                 );
                 let (at, yaw) = (spawn.position, spawn.yaw);
@@ -245,9 +248,11 @@ impl Entities {
                 } else if spawn.velocity != [0.0; 3] {
                     self.fall.insert(id, Fall::new(prefab, spawn));
                 }
-                // One that neither flies nor blasts goes at the first of its 0x142 and its
-                // spawner's f8 (FACT, the first timer wins), else a mob's chain's at its held end,
-                // a blast that stays among them.
+                // One that neither flies nor blasts goes at its spawner's f8 where that is set, in
+                // place of its 0x142 (OBSERVED 103-463 capture 2026-11-14: the Dreadnought's burns
+                // at their f8's 30 s against their 0x142's 20, 8 of 8, its ring at its f8's 10
+                // against 15, 3 of 3; the first-timer reading of the exe does not hold, why
+                // UNKNOWN), else a mob's chain's at its held end, a blast that stays among them.
                 let removes = prefab.explosion.as_ref().is_none_or(|blast| blast.removes);
                 let blasts = self.blast.contains_key(&id) && (removes || !mob);
                 let still = !self.projectile.contains_key(&id) && !blasts;
@@ -255,7 +260,7 @@ impl Entities {
                 let lasts = lasts
                     .and_then(|secs| born.checked_add(Duration::try_from_secs_f64(secs).ok()?));
                 let held = held.filter(|_| still && mob);
-                let own = life_end(prefab, born).into_iter().chain(lasts).min();
+                let own = lasts.or_else(|| life_end(prefab, born));
                 if let Some(at) = own.or(held) {
                     self.lifetime.insert(id, at);
                 }

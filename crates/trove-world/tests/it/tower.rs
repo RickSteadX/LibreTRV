@@ -34,9 +34,8 @@ fn count(room: &Room, spot: Spot) -> usize {
 #[test]
 fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its_pinnacle() {
     let data = TowerData::builtin();
-    // A `!titan` birth's spot takes a stationary target (Shadow Titans step DN4), and floor 5's
-    // Titan walks at the owner's 5.0 (its Q2).
-    assert!(data.titan_marker && data.floors[4].speed == Some(5.0));
+    // A `!titan` birth's spot takes a stationary target (Shadow Titans step DN4).
+    assert!(data.titan_marker);
     let Some(root) = crate::common::install_root() else {
         return;
     };
@@ -46,6 +45,12 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         assert!(install.entry(&path).is_some(), "{prefab}");
     }
     let sets = FloorSets::load(&install).unwrap();
+    // Each Titan's numbers were seen at its floor set's Hard level (Shadow Titans step B1).
+    for floor in &data.floors {
+        let hard = &sets.set(&floor.set).unwrap().levels[Difficulty::Hard as usize];
+        let seen = data.titan_stats.rows[&floor.titan].level;
+        assert_eq!(i64::from(seen), hard.levels[0], "{}", floor.titan);
+    }
     let hydrakken = &data.floors[3];
     let hard = &sets.set(&hydrakken.set).unwrap().levels[Difficulty::Hard as usize];
     assert_eq!((hard.flux, hard.levels), (2_500, [10, 10]));
@@ -557,12 +562,27 @@ fn stand_at(registry: &mut Registry, session: u64, at: Position) {
     moved.unwrap();
 }
 
-/// Bob's 20 strikes at `now` in a PvP world: what session 1 is told.
-fn bob_strikes(registry: &mut Registry, now: Instant) -> Vec<WorldEvent> {
-    let strikes =
-        (0..20).map(|_| registry.strike(SessionId(2), Strike::Ability, None, now, &|_| true));
-    let strikes: Vec<_> = strikes.map(|hits| hits.unwrap().events).collect();
-    to(&strikes.concat(), 1)
+/// Bob's strikes in a PvP world from `now` on, each a hit window after the last, until one kills
+/// or knocks out Alice, at most 20: what session 1 is told; `now` is the last one's time.
+fn bob_strikes(registry: &mut Registry, now: &mut Instant) -> Vec<WorldEvent> {
+    let mut told = Vec::new();
+    for _ in 0..20 {
+        let hits = registry.strike(SessionId(2), Strike::Ability, None, *now, &|_| true);
+        let events = to(&hits.unwrap().events, 1);
+        let ended = |e: &WorldEvent| {
+            matches!(
+                e,
+                WorldEvent::PlayerDied { .. } | WorldEvent::Knockout { .. }
+            )
+        };
+        let over = events.iter().any(ended);
+        told.extend(events);
+        if over {
+            break;
+        }
+        *now += tuning().combat.hit_window;
+    }
+    told
 }
 
 /// The mobs born that `events` tell session 1 of: their kinds and most health.
@@ -677,7 +697,7 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     );
 
     stand_at(registry, 1, skulls_at[0]);
-    let (cleared, now) = run_skulls(registry, start);
+    let (cleared, mut now) = run_skulls(registry, start);
     let floor = |seconds| WorldEvent::FloorCleared {
         floor: 3,
         difficulty: Difficulty::Hard,
@@ -722,7 +742,7 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     assert_eq!(pvp.ok(), Some(true));
     for deaths in [false, true] {
         registry.set_player_death(deaths);
-        let knockout = bob_strikes(registry, now)
+        let knockout = bob_strikes(registry, &mut now)
             .into_iter()
             .find_map(|event| match event {
                 WorldEvent::Knockout { spawn, .. } => Some(spawn),
@@ -899,7 +919,12 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         quests.collect::<Vec<_>>()
     };
     let data = TowerData::builtin();
-    let shown = |quest, at, waves| WorldEvent::QuestShown { quest, at, waves };
+    let shown = |quest, at, waves| WorldEvent::QuestShown {
+        quest,
+        at,
+        waves,
+        titan: None,
+    };
     let quest_waves = data.floor_types[0].waves().to_vec();
     let first_shown = shown(first_quest, cells[0], quest_waves);
     assert_eq!(quests(&woke, 1), std::slice::from_ref(&first_shown));
@@ -976,7 +1001,7 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
         registry.set_pvp(store, server(), world, true, None).ok(),
         Some(true)
     );
-    bob_strikes(registry, now);
+    bob_strikes(registry, &mut now);
     assert!(registry.is_dead(SessionId(1)));
     now += tuning().combat.respawn_delay + Duration::from_secs(1);
     registry.tick(now);
@@ -1180,11 +1205,12 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
 /// A floor's Pinnacle (Shadow Tower step T13B), floor 1's run on Normal made up ([`pads_with`]),
 /// its second room the Pinnacle, the content's floor set of floor 1 made up: it wakes with one
 /// Cursed Skulls, at its boss spot, whose quest names the floor's Titan. The Loot key there brings
-/// it as `!titan` does, a boss at the set's level with the set's tags; its death ends the quest at
-/// the next look, and the room's clear leaves the vault at the quest's rewards, locked, and clears
-/// the floor. Without the floor set the Dream Monster comes, a boss at the room's level. In a world
-/// at its `max_mobs` none is born and the skulls stay armed: nothing is told, the next look leaves
-/// no vault, and once `!despawn` made room they bring it.
+/// it as `!titan` does, a boss at the set's level with the set's tags and its numbers at that level
+/// (shadow_tower.yaml's `titan_stats`); its death ends the quest at the next look, and the room's
+/// clear leaves the vault at the quest's rewards, locked, and clears the floor. Without the floor
+/// set the Dream Monster comes, a boss at the room's level. In a world at its `max_mobs` none is
+/// born and the skulls stay armed: nothing is told, the next look leaves no vault, and once
+/// `!despawn` made room they bring it.
 #[test]
 fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_clears_the_floor() {
     use trove_content::tables::{FloorLevel, FloorSet};
@@ -1238,7 +1264,8 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
         _ => None,
     });
     let titan = titan.unwrap();
-    let boss = tier(5, MobRank::Boss).max_health;
+    let numbers = &data.titan_stats;
+    let boss = numbers.at(&data.floors[0].titan, 5).unwrap().health;
     let titan_born = (titan.kind.as_str(), titan.max_health, &titan.tags);
     assert_eq!(titan_born, ("spike_walker", boss, &tags));
     let [x, y, z] = titan.position;
@@ -1307,6 +1334,61 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
     assert_eq!(born(&summoned), [dream]);
 }
 
+/// A Titan's death tells its floor's clear in the next tick, before the dungeons' next look, in the
+/// run's seconds since its first totem's start (Shadow Titans B6; OBSERVED 103-463 capture
+/// 2026-11-14): floor 1's run on Normal made up ([`pads_with`]), Alice's Loot key at its
+/// Pinnacle's skulls 2 s after room 1 woke, its Titan killed 3 s later.
+#[test]
+fn a_titans_death_tells_its_floors_clear_in_the_runs_seconds() {
+    use trove_content::tables::{FloorLevel, FloorSet};
+
+    let data = TowerData::builtin();
+    let level = FloorLevel {
+        flux: 0,
+        levels: [5, 5],
+        world_tags: Vec::new(),
+    };
+    let mut content = Arc::unwrap_or_clone(crate::common::content());
+    content.floor_sets.sets.push(FloorSet {
+        boss: data.floors[0].set.clone(),
+        name: "$zq_titan".into(),
+        levels: vec![level; 3],
+    });
+    let pads = pads_with(false, false, data, RoomKind::Pinnacle(1)).0;
+    let pads = pads.of_floor(1, Difficulty::Normal, data);
+    let (mut t, world) = run_with(pads, Arc::new(content));
+    let near = at(&t, world, 1, BOSS);
+    let woke = Instant::now();
+    t.registry.tick(woke);
+    stand_at(&mut t.registry, 1, near);
+    let start = woke + Duration::from_secs(2);
+    t.registry.tick(start);
+    let titan = summon(&mut t.registry, start).remove(0);
+    let [x, y, z] = titan.position;
+    stand_at(&mut t.registry, 1, Position::new(x, y, z));
+    // A look at the dungeons, the next half a second away; then the blow.
+    let killed = start + Duration::from_secs(3);
+    t.registry.tick(killed);
+    let blow = DamageInfo {
+        flat: 100_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let struck = t
+        .registry
+        .strike(SessionId(1), Strike::Ability, Some(&blow), killed, &|_| {
+            true
+        });
+    assert_eq!(struck.unwrap().hits, 1);
+    let next = killed + trove_world::mobs::TICK;
+    let cleared = WorldEvent::FloorCleared {
+        floor: 1,
+        difficulty: Difficulty::Normal,
+        seconds: Some((next - start).as_secs_f32()),
+    };
+    let told = to(&t.registry.tick(next), 1);
+    assert!(told.contains(&cleared), "{told:?}");
+}
+
 /// Install-gated (`TROVE_INSTALL`; `None` without it): floor 1's Pinnacle on Normal
 /// ([`pads_with`]) with the install's content and floor sets, its boss spot off the room's centre
 /// at [`BOSS_TURNS`], its Spike Walker drawing only its Spikebots (sequence 5, at any health; made
@@ -1351,35 +1433,45 @@ fn summon(registry: &mut Registry, now: Instant) -> Vec<MobView> {
     born.collect()
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Tower step T7A): a wipe at
-/// [`spikebots_pinnacle`]. The Loot key brings the Titan on the spot, facing the spot's turns plus
-/// the room's. Alice, the room's one player, steps to its far corner; the Titan walks at her, its
-/// footsteps standing, and its Spikebots kill her. In the tick that wipes, the Titan, its
-/// Spikebots and their casts go, with no death and no experience, and the quest waits again. The
-/// next Loot key brings a new Titan, whole, on the same spot, facing the same way.
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Tower step T7A; Shadow Titans B6): a wipe
+/// at [`spikebots_pinnacle`]. The Loot key brings the Titan on the spot, facing the spot's turns
+/// plus the room's. Alice, the room's one player, steps between its two far corners each second;
+/// the Titan walks after her, its footsteps standing, and its Spikebots kill her, a death the
+/// server raises. The wipe comes shadow_tower.yaml's `wipe_after` later, at the first tick past
+/// it: the Titan and its Spikebots go, with no death and no experience, the quest waits again,
+/// and Alice is taken to the room's arrival, where she lives again `RAISE_AFTER` later. The next
+/// Loot key brings a new Titan, whole, on the same spot, facing the same way.
 #[test]
-fn a_pinnacle_wipe_takes_its_titan_with_its_summons_and_casts_and_the_next_stands_on_its_spot() {
+fn a_pinnacle_wipe_after_its_last_death_takes_its_titan_and_raises_the_dead() {
     use trove_world::EntityId;
-    use trove_world::skulls::Stage;
+    use trove_world::mobs::TICK;
+    use trove_world::skulls::{RAISE_AFTER, Stage};
 
     let Some((mut t, world, spot, near, mut now)) = spikebots_pinnacle() else {
         return;
     };
+    let alice = t.instance(world).player(SessionId(1)).unwrap().entity;
+    let arrival = t.instance(world).pads().unwrap().runs()[1].arrival;
+    let arrival = Position::new(arrival[0], arrival[1], arrival[2]);
     let titan = summon(&mut t.registry, now).remove(0);
     let facing = f32::from((BOSS_TURNS + TURNS) & 3) * std::f32::consts::FRAC_PI_2;
     assert_eq!(
         (titan.position, titan.yaw),
         (stand(spot.to_array()), facing)
     );
-    let far = at(&t, world, 1, [8, 1, 8]);
-    stand_at(&mut t.registry, 1, far);
+    let far = [[8, 1, 8], [0, 1, 8]].map(|cell| at(&t, world, 1, cell));
 
-    // Their mobs and their casts standing, tick by tick, until the tick that wipes.
-    let (mut ours, mut casts) = (vec![titan.entity], BTreeSet::new());
-    let start = now;
+    // Their mobs and Alice's death, tick by tick, until the tick that wipes.
+    let (mut ours, mut died) = (vec![titan.entity], None);
+    let (start, mut stood) = (now, None);
     let wiped = loop {
         assert!(now - start < Duration::from_secs(90), "no wipe");
-        now += trove_world::mobs::TICK;
+        let corner = usize::from((now - start).as_secs() % 2 == 1);
+        if died.is_none() && stood != Some(corner) {
+            stood = Some(corner);
+            stand_at(&mut t.registry, 1, far[corner]);
+        }
+        now += TICK;
         let events = to(&t.registry.tick(now), 1);
         let waits = events.iter().any(|event| {
             matches!(
@@ -1398,23 +1490,23 @@ fn a_pinnacle_wipe_takes_its_titan_with_its_summons_and_casts_and_the_next_stand
                 WorldEvent::MobSpawned(mob) if mob.owner == Some(titan.entity) => {
                     ours.push(mob.entity);
                 }
-                WorldEvent::AbilityEntitySpawned(cast) if ours.contains(&cast.caster) => {
-                    casts.insert(cast.entity);
-                }
-                WorldEvent::BulletFired { bullet, owner, .. } if ours.contains(owner) => {
-                    casts.insert(*bullet);
-                }
-                WorldEvent::AbilityEntityGone { entity, .. } => {
-                    casts.remove(entity);
+                WorldEvent::PlayerDied { victim, raised, .. } if *victim == alice => {
+                    assert!(raised, "a Pinnacle's death");
+                    died = Some(now);
                 }
                 _ => {}
             }
         }
     };
+    let after = now - died.expect("Alice died");
+    let wipe_after = Duration::from_secs_f32(TowerData::builtin().wipe_after);
+    assert!(
+        after >= wipe_after && after < wipe_after + TICK,
+        "{after:?}"
+    );
     let removed: BTreeSet<EntityId> = (wiped.iter())
         .filter_map(|event| match event {
             WorldEvent::MobRemoved { mob, .. } => Some(*mob),
-            WorldEvent::AbilityEntityGone { entity, .. } => Some(*entity),
             _ => None,
         })
         .collect();
@@ -1423,16 +1515,26 @@ fn a_pinnacle_wipe_takes_its_titan_with_its_summons_and_casts_and_the_next_stand
         WorldEvent::ExperienceGained { .. } => true,
         _ => false,
     };
-    assert!(ours.len() > 1 && !casts.is_empty(), "{ours:?} {casts:?}");
-    let gone = ours
-        .iter()
-        .chain(&casts)
-        .all(|entity| removed.contains(entity));
+    assert!(ours.len() > 1, "{ours:?}");
+    let gone = ours.iter().all(|entity| removed.contains(entity));
     assert!(gone && !wiped.iter().any(killed), "{wiped:?}");
+    let taken = WorldEvent::PlayerTaken {
+        entity: alice,
+        spawn: arrival,
+    };
+    assert!(wiped.contains(&taken), "{wiped:?}");
 
-    now += tuning().combat.respawn_delay;
-    t.registry.tick(now);
-    t.registry.respawn(SessionId(1), now).unwrap();
+    now += RAISE_AFTER;
+    let raised = to(&t.registry.tick(now), 1);
+    let health = t.registry.player_health(SessionId(1)).unwrap().max;
+    let back = WorldEvent::PlayerRespawned {
+        entity: alice,
+        health,
+        spawn: arrival,
+        raised: true,
+    };
+    assert!(raised.contains(&back), "{raised:?}");
+    assert!(!t.registry.is_dead(SessionId(1)));
     stand_at(&mut t.registry, 1, near);
     let again = summon(&mut t.registry, now).remove(0);
     let anew = (again.position, again.yaw, again.max_health);
@@ -1440,10 +1542,45 @@ fn a_pinnacle_wipe_takes_its_titan_with_its_summons_and_casts_and_the_next_stand
     assert_ne!(again.entity, titan.entity);
 }
 
+/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans B2): at [`spikebots_pinnacle`], the
+/// Loot key brings the Spike Walker born fighting. In its birth's frame it takes Alice, beside its
+/// spot, and tells its floor's search; at its first tick its activation, the fighting one, comes
+/// before its first use.
+#[test]
+fn a_pinnacles_titan_takes_its_target_at_birth_and_uses_at_its_first_tick() {
+    let Some((mut t, world, _, _, now)) = spikebots_pinnacle() else {
+        return;
+    };
+    let alice = t.instance(world).player(SessionId(1)).unwrap().entity;
+    let born = to(&t.registry.use_skulls(SessionId(1), None, now).unwrap(), 1);
+    let titan = born.iter().find_map(|event| match event {
+        WorldEvent::MobSpawned(mob) => Some(mob.entity),
+        _ => None,
+    });
+    let titan = titan.unwrap();
+    let awoke = WorldEvent::MobAwoke {
+        mob: titan,
+        search: TowerData::builtin().floors[0].search,
+        target: Some(alice),
+    };
+    assert!(born.contains(&awoke), "{born:?}");
+    let first = to(&t.registry.tick(now + trove_world::mobs::TICK), 1);
+    let at = |wanted: &dyn Fn(&WorldEvent) -> bool| first.iter().position(wanted);
+    let activated = at(&|event| {
+        *event
+            == WorldEvent::MobActivated {
+                mob: titan,
+                fighting: true,
+            }
+    });
+    let used = at(&|event| matches!(event, WorldEvent::MobAttack { mob, .. } if *mob == titan));
+    assert!(activated.is_some() && activated < used, "{first:?}");
+}
+
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Tower step T7B): at
 /// [`spikebots_pinnacle`], the Spike Walker's birth tells its floor set's Normal level, the
-/// install's, and so does the first Spikebot it bears, born at that level's health, not at the
-/// run world's level.
+/// install's, and so does the first Spikebot it bears, born at that level's health
+/// (shadow_tower.yaml's `titan_stats`), not at the run world's level.
 #[test]
 fn a_pinnacles_titan_and_its_spikebots_are_born_at_its_floors_level_and_tell_it() {
     let Some((mut t, _, _, _, mut now)) = spikebots_pinnacle() else {
@@ -1467,9 +1604,11 @@ fn a_pinnacles_titan_and_its_spikebots_are_born_at_its_floors_level_and_tell_it(
             break bot;
         }
     };
-    let tier = TierStats::of(&content.data, u8::try_from(level).unwrap(), MobRank::Normal);
+    let level = u8::try_from(level).unwrap();
+    let numbers = &TowerData::builtin().titan_stats;
+    let health = numbers.at("npc/shadowtitan/spikewalker_minion_spikebot", level);
     let born = (bot.kind.as_str(), bot.level, bot.max_health);
-    assert_eq!(born, ("spikebot", titan.level, tier.max_health));
+    assert_eq!(born, ("spikebot", titan.level, health.unwrap().health));
 }
 
 /// Hits at a room's Cursed Skulls (Shadow Tower step T13C, [`pads`]): Alice's engine bullet, of a

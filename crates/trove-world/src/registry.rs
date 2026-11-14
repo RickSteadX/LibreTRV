@@ -3730,8 +3730,9 @@ impl Registry {
     }
 
     /// `session`'s player waters at `now` with `source` (a can's item or a riding ability) what
-    /// `reach` meets of its own lot's garden plants (crate::garden): their bodies changed, to
-    /// every player present. Empty when none took the water.
+    /// `reach` meets of its own lot's garden plants (crate::garden): a
+    /// [`crate::WorldEvent::PlantsWatered`] to the players that hold its column. Empty when none
+    /// took the water.
     pub fn water(
         &mut self,
         session: SessionId,
@@ -4948,8 +4949,8 @@ mod tests {
         registry.tick(at(2));
         let player = registry.player_mut(SessionId(1)).unwrap();
         assert_eq!(player.energy(at(3)).integer(), 14);
-        // Dead, killed by a second player's hits, a save and a death, nothing comes back, whatever
-        // stat 5 is.
+        // Dead, killed by a second player's hits, a save and, a hit window on, a death, nothing
+        // comes back, whatever stat 5 is.
         player.stats = with_regen(&seed, 40.0);
         let bob = allowed(&mut store, "test-glyph-0004", "Bob");
         registry
@@ -4964,9 +4965,10 @@ mod tests {
             ..DamageInfo::DEFAULT
         };
         let now = at(3);
-        for _ in 0..2 {
+        let window = crate::data::Data::builtin().tuning().combat.hit_window;
+        for at in [now - window, now] {
             registry
-                .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
+                .strike(SessionId(2), Strike::Ability, Some(&lethal), at, &|_| true)
                 .unwrap();
         }
         registry.tick(at(4));

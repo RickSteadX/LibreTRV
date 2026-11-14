@@ -1128,8 +1128,9 @@ pub enum MobState {
 
 /// The number of states in a mob's behaviour map (0x76 section 1 f0): idlewander, meleeattack,
 /// heal and return, the count of every AI state patch (OBSERVED, s8-mob-motion section 3.3; the
-/// four entries of the births, s7-spawn-and-chat section 3.2).
-const MOB_STATES: u64 = 4;
+/// four entries of the births, s7-spawn-and-chat section 3.2); a Titan's map holds three
+/// ([`mob_state_of`]).
+pub const MOB_STATES: u64 = 4;
 
 /// The mob AI (0x56) naming its aggro target in f8, an int64 (0 for none), and in f18 whether it
 /// has one; f18 is left out at death (OBSERVED: `86 01 <i64> a0 02 <0 or 2> 1e`, s8-mob-motion
@@ -1209,10 +1210,10 @@ fn cast_slow(ability: u64, factor: Option<f32>) -> Delta {
 }
 
 /// The mob's behaviour (`wire`, 0x76 but for a phoenix's) in the state `key` (section 0's f0), with
-/// the entries `patched` of the states map (section 1's f0) touched with an empty f1, as the
-/// official server sent them (OBSERVED, s8-mob-motion section 3.3; what the touch changes is
-/// UNKNOWN).
-fn behaviour(wire: u64, key: i64, patched: &[u64]) -> Delta {
+/// the entries `patched` of its map of `states` states (section 1's f0) touched with an empty f1,
+/// as the official server sent them (OBSERVED, s8-mob-motion section 3.3; what the touch changes
+/// is UNKNOWN).
+fn behaviour(wire: u64, key: i64, patched: &[u64], states: u64) -> Delta {
     let mut behaviour = Delta::new(wire).expect(IN_SCHEMA);
     // F2 of docs/refactor.md: the client never writes the state's key (flag 0x1), and the official
     // server sent it in every state change (OBSERVED, above); the client's reader takes it in a
@@ -1228,7 +1229,7 @@ fn behaviour(wire: u64, key: i64, patched: &[u64]) -> Delta {
     }
     if !patched.is_empty() {
         // The map keeps the states the patch does not name: the count is the map's size.
-        behaviour.map_count(0, MOB_STATES).expect(IN_SCHEMA);
+        behaviour.map_count(0, states).expect(IN_SCHEMA);
     }
     behaviour
 }
@@ -1244,7 +1245,14 @@ fn behaviour(wire: u64, key: i64, patched: &[u64]) -> Delta {
 /// | dead | 0x56 cleared, 0x76 state 4, a key outside the map, entry 2 touched |
 #[must_use]
 pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
-    walker_state(entity, wires::BEHAVIOUR, state)
+    brain_state(entity, wires::BEHAVIOUR, MOB_STATES, state)
+}
+
+/// [`mob_state`] of a mob whose map holds `states` states: a Titan's three
+/// (`MobCatalog::state_count`).
+#[must_use]
+pub fn mob_state_of(entity: u64, states: u64, state: MobState) -> RawMessage {
+    brain_state(entity, wires::BEHAVIOUR, states, state)
 }
 
 /// [`mob_state`] on the state component `wire`, a walking minion's brain's. A `minionMelee`'s map
@@ -1252,24 +1260,54 @@ pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
 /// clears 0x56 as a give-up does.
 #[must_use]
 pub fn walker_state(entity: u64, wire: u64, state: MobState) -> RawMessage {
+    brain_state(entity, wire, MOB_STATES, state)
+}
+
+/// [`walker_state`] with a map of `states` states.
+fn brain_state(entity: u64, wire: u64, states: u64, state: MobState) -> RawMessage {
     let mut run = UpdateBuilder::new();
     match state {
         MobState::Idle if wire == wires::MINION_BEHAVIOUR => run
             .push(&brain(0, Some(false)))
-            .push_delta(&behaviour(wire, 1, &[])),
-        MobState::Idle => run.push_delta(&behaviour(wire, 1, &[])),
+            .push_delta(&behaviour(wire, 1, &[], states)),
+        MobState::Idle => run.push_delta(&behaviour(wire, 1, &[], states)),
         MobState::Chase { target } => run
             .push(&brain(target, Some(true)))
             .push_delta(&walk_slow(None))
-            .push_delta(&behaviour(wire, 2, &[2])),
+            .push_delta(&behaviour(wire, 2, &[2], states)),
         MobState::GiveUp { slow } => run
             .push(&brain(0, Some(false)))
             .push_delta(&walk_slow(Some(slow)))
-            .push_delta(&behaviour(wire, 6, &[2, 6])),
+            .push_delta(&behaviour(wire, 6, &[2, 6], states)),
         MobState::Dead => run
             .push(&brain(0, None))
-            .push_delta(&behaviour(wire, 4, &[2])),
+            .push_delta(&behaviour(wire, 4, &[2], states)),
     };
+    entity_update(entity, &[run.bytes()])
+}
+
+/// `WORLD_ENTITY_UPDATE {0: mob, 1: ...}`: a Pinnacle's Titan's first update, in its birth's frame
+/// (OBSERVED 103-463 capture 2026-11-14, 8 of 8 births): 0x56 {f6 its floor's `search` where the
+/// floor sets one, f8 the player it took, f18 whether it took one}; with one, the `npcmovement`
+/// slow at `slow` and 0x76 in its attack state, the slow taken off by its activation at the next
+/// tick (`MobCatalog::fighting_activation`).
+#[must_use]
+pub fn mob_awoke(entity: u64, search: Option<f32>, target: Option<u64>, slow: f32) -> RawMessage {
+    let mut ai = Body::new(wires::AI).expect(IN_SCHEMA);
+    if let Some(search) = search {
+        ai.set(6, Val::F32(search)).expect(IN_SCHEMA);
+    }
+    if let Some(target) = target {
+        // The id's eight bytes as they are.
+        ai.set(8, Val::I64(target as i64)).expect(IN_SCHEMA);
+    }
+    ai.set(18, Val::Bool(target.is_some())).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push(&ai);
+    if target.is_some() {
+        run.push_delta(&walk_slow(Some(slow)))
+            .push_delta(&behaviour(wires::BEHAVIOUR, 2, &[], MOB_STATES));
+    }
     entity_update(entity, &[run.bytes()])
 }
 
@@ -1292,7 +1330,12 @@ pub fn minion_target(entity: u64, target: Option<u64>) -> RawMessage {
     };
     let mut run = UpdateBuilder::new();
     run.push(&brain(target.unwrap_or(0), Some(target.is_some())))
-        .push_delta(&behaviour(wires::BEHAVIOUR, state.cast_signed(), &[]));
+        .push_delta(&behaviour(
+            wires::BEHAVIOUR,
+            state.cast_signed(),
+            &[],
+            MOB_STATES,
+        ));
     entity_update(entity, &[run.bytes()])
 }
 

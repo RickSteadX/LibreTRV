@@ -209,11 +209,9 @@ pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
 /// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
 pub const CANCEL_FISHING: &str = "CancelFishing";
-/// A hit a damage modifier (0x20A) scaled, `()`, on the modifier, to every client (FACT
-/// `FUN_1406f89d0`, mode 3; Shadow Titans step DN1).
+/// A hit a damage modifier (0x20A) scaled, its effect RPC on its holder, to every client (FACT
+/// `FUN_1406f89d0`, mode 3; Shadow Titans steps DN1 and T5).
 pub const ON_DAMAGE_MODIFIED: &str = "OnDamageModified";
-/// Field 4 of `OnDamageModified`: 261, the damage modifier 0x20A, the set's component of it.
-pub const DAMAGE_MODIFIER_COMPONENT: u32 = component(ON_DAMAGE_MODIFIED);
 /// A knockback, `(vec3f velocity)` added to the entity's, on the transform component (FACT,
 /// `FUN_1408f8d60`; OBSERVED, s8-mob-attacks section 4.1).
 pub const ADD_EXTERNAL_VELOCITY_LOCAL: &str = "AddExternalVelocityLocal";
@@ -276,6 +274,12 @@ pub const OPEN_PORTAL_COMPONENT: u32 = component(OPEN_PORTAL);
 /// The client's use of a block, `(vec3i cell)`, without field 4: at a station the client opens
 /// its tower window itself (FACT, `FUN_1408cf860`).
 pub const INTERACT_WITH_BLOCK: &str = "InteractWithBlock";
+/// A floor's clear, `(int floor − 1, int difficulty, f32 seconds, list[int])`, on the own player
+/// (OBSERVED 103-463 capture 2026-11-14, 6 of 6; FACT, the 0x272 handler `FUN_14029fa30` names
+/// it beside `$ShadowTower_BossDefeated`).
+pub const ON_FLOOR_SET_COMPLETED: &str = "OnFloorSetCompleted";
+/// Its field 4: 313, the Shadow Tower record 0x272 (OBSERVED).
+pub const FLOOR_SET_COMPLETED_COMPONENT: u32 = component(ON_FLOOR_SET_COMPLETED);
 
 /// A quest's end, `(vec3f)` where its rewards are: the client plays the completion's sound and a
 /// particle there for its players inside the quest's region (FACT, QuestController client slots

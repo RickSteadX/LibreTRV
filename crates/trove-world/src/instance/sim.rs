@@ -76,6 +76,11 @@ pub(crate) struct Sim {
     pub(crate) converting: Vec<crate::converters::Conversion>,
     /// The mobs zone spawns bore since the last tick, whose activations the instance queues.
     pub(crate) zone_born: Vec<EntityId>,
+    /// The dead Titans whose live summons leave, each with when (`Sim::summons_leave`).
+    pub(crate) leaving: Vec<(Instant, EntityId)>,
+    /// The mobs whose health their zone spawn's effects changed at their births, each with when
+    /// it is told (`Sim::mob_born`).
+    pub(crate) health_due: Vec<(Instant, EntityId)>,
     /// The piñatas broken, where they fell, whose loot waits for the registry's dice
     /// ([`crate::lootbox`]).
     pub(crate) broken_pinatas: Vec<(crate::lootbox::Pinata, [f32; 3])>,
@@ -115,6 +120,8 @@ impl Sim {
             pickups: Vec::new(),
             converting: Vec::new(),
             zone_born: Vec::new(),
+            leaving: Vec::new(),
+            health_due: Vec::new(),
             broken_pinatas: Vec::new(),
             soaks: Vec::new(),
             fuel: crate::fuel::Fuel::default(),
@@ -129,6 +136,12 @@ impl Sim {
             let [x, y, z] = room.arrival;
             Position::new(x, y, z)
         })
+    }
+
+    /// Whether `at` lies in a run's Pinnacle, whose dead the server raises ([`crate::skulls`]).
+    pub(crate) fn in_pinnacle(&self, at: Position) -> bool {
+        let room = self.pads.as_ref().and_then(|pads| pads.run_at(at.x));
+        room.is_some_and(|room| room.skulls.is_pinnacle())
     }
 
     /// `event` to every player present.
@@ -273,9 +286,31 @@ impl Sim {
 
     /// Takes the mobs `mobs` away at `now` as a `!despawn` does, with the mobs they own (0x0C f0),
     /// theirs too, and first what all of them cast, so nothing in flight lands later: no death
-    /// and no kill, every player present told of each removal (step T7: a Pinnacle's wipe and a
-    /// `summons_leave` Titan's death, one removal per entity).
-    pub(crate) fn take_away(&mut self, mut mobs: Vec<EntityId>, now: Instant) -> Vec<Outgoing> {
+    /// and no kill, every player present told of each removal (step T7: a room's wipe and a
+    /// dead Titan's live summons, one removal per entity).
+    pub(crate) fn take_away(&mut self, mobs: Vec<EntityId>, now: Instant) -> Vec<Outgoing> {
+        let mobs = self.and_owned(mobs);
+        let mut events = Vec::new();
+        for &mob in &mobs {
+            events.extend(self.drop_ability_entities_of(mob));
+        }
+        events.extend(self.removed(mobs, now));
+        events
+    }
+
+    /// [`Sim::take_away`], but what the mobs cast lives out its time, dealing nothing once its
+    /// caster is gone (a Pinnacle's wipe, [`crate::skulls`]).
+    pub(crate) fn take_away_leaving_casts(
+        &mut self,
+        mobs: Vec<EntityId>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let mobs = self.and_owned(mobs);
+        self.removed(mobs, now)
+    }
+
+    /// `mobs` with the mobs they own (0x0C f0), theirs too.
+    fn and_owned(&self, mut mobs: Vec<EntityId>) -> Vec<EntityId> {
         let mut looked = 0;
         while let Some(&owner) = mobs.get(looked) {
             let minds = self.ents.brain.iter();
@@ -285,10 +320,12 @@ impl Sim {
             mobs.extend(owned);
             looked += 1;
         }
+        mobs
+    }
+
+    /// Removes `mobs` at `now`, every player present told of each removal.
+    fn removed(&mut self, mobs: Vec<EntityId>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        for &mob in &mobs {
-            events.extend(self.drop_ability_entities_of(mob));
-        }
         for mob in mobs {
             if let Some(position) = self.remove_mob(mob, now) {
                 events.extend(self.to_all(&WorldEvent::MobRemoved { mob, position }));

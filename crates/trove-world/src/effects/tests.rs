@@ -1598,7 +1598,7 @@ fn a_players_death_ends_its_effects_with_their_removals() {
         )
         .outcome(),
     );
-    // The second player's lethal hits in a PvP hub at 50 ms, a save and a death.
+    // The second player's lethal hits in a PvP hub, a save and, a hit window on, a death at 50 ms.
     let admin = Actor::Admin { uid: 1000, pid: 1 };
     rig.registry
         .set_pvp(&mut rig.store, admin, rig.world, true, None)
@@ -1608,9 +1608,10 @@ fn a_players_death_ends_its_effects_with_their_removals() {
         ..DamageInfo::DEFAULT
     };
     let now = rig.at(50);
-    for _ in 0..2 {
+    let window = Data::builtin().tuning().combat.hit_window;
+    for at in [now - window, now] {
         rig.registry
-            .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
+            .strike(SessionId(2), Strike::Ability, Some(&lethal), at, &|_| true)
             .unwrap();
     }
     let ended = rig.tick_effects(80);

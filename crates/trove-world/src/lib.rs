@@ -319,7 +319,9 @@ pub use inventory::{
     Slot,
 };
 pub use loot::{ItemStack, LootCube, LootDrop, LootOutcome, LootPick};
-pub use mobs::{BossMove, MobAttack, MobKind, MobSeed, MobState, MobView, Ranged, ShooterBasic};
+pub use mobs::{
+    BossMove, MobAttack, MobKind, MobSeed, MobState, MobView, Ranged, ShooterBasic, SlotTouch,
+};
 pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use progress::Progress;
