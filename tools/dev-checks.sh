@@ -22,23 +22,26 @@ case ${1-} in
 esac
 
 step() { printf '==> %s\n' "$*"; }
+# Each cargo takes nice 19 for itself: a priority daemon (CachyOS's ananicy-cpp) sets any bash back
+# to its own value (-4) within seconds, so a renice of this shell does not hold. nice adds 39 and stops at 19.
+low=(nice -n 39)
 
 step fmt
-cargo fmt --all -- --check
+"${low[@]}" cargo fmt --all -- --check
 step clippy
-cargo clippy --quiet --workspace --all-targets -- -D warnings
+"${low[@]}" cargo clippy --quiet --workspace --all-targets -- -D warnings
 step doc
-RUSTDOCFLAGS='-D warnings' cargo doc --quiet --workspace --no-deps
+RUSTDOCFLAGS='-D warnings' "${low[@]}" cargo doc --quiet --workspace --no-deps
 step gen-proto
-cargo xtask gen-proto --check
+"${low[@]}" cargo xtask gen-proto --check
 step test
-cargo test --quiet --workspace
+"${low[@]}" cargo test --quiet --workspace
 if ((quick)); then
 	step 'quick checks passed'
 	exit 0
 fi
 step release
-cargo build --quiet --release -p trove-tools -p troved -p trovectl -p trove-hc -p trove-admin-gui
+"${low[@]}" cargo build --quiet --release -p trove-tools -p troved -p trovectl -p trove-hc -p trove-admin-gui
 step ops-selftest
 tools/ops-selftest.sh
 step 'all checks passed'
