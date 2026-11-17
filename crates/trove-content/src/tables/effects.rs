@@ -13,15 +13,16 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
-//! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`] |
+//! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`], [`Prefab::on_mob_side`] |
 //! | 0x172 lock | 12 its keys, f0 of each | [`Prefab::keys`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
 //! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, a box or a compound's shapes, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
 //! | 0x56 brain, 0xDE behaviour host | 19 sequences; 0 the behaviour | [`Sequence`], [`Behaviour`] |
+//! | 0x19A attached | 0 the owner's bone | [`Prefab::attached`], [`Prefab::familiar_form`] |
 //! | 0xBA shooter use, 0x6C melee, 0x11E brain use, 0x10E self-cast | s1; its volume; 0's class, s1 1; s1 | [`super::Shooter`], [`super::MeleeVolume`], [`Prefab::brain_use`], [`Prefab::brain_shape`], [`super::SelfCast`] |
 //! | 0x164 timed state | s1 0, 4, 5, 7, 8, 11; s2 1, 2 its inline 0x108 (whose s1 follows in s2, its s2 in s3), 6 (in s4) | [`super::TimedUse`] |
 //!
@@ -152,6 +153,11 @@ pub const SCALE_COMPONENT: u64 = 0x2BC;
 pub const ANIMATION_COMPONENT: u64 = 0x2BA;
 /// The hide of a slot type (FACT `FUN_1406cf2d0`, xreads X5), held as an effect.
 pub const SLOT_HIDE_COMPONENT: u64 = 0x298;
+/// The polymorph (index 213; FACT `FUN_14072afc0`, the Dracolyte's step DR7): [`Polymorph`].
+pub const POLYMORPH_COMPONENT: u64 = 0x1AA;
+/// The drain (index 303; FACT `FUN_140674200`, census exe section 11; the Dracolyte's step DR10):
+/// [`Drain`].
+pub const DRAIN_COMPONENT: u64 = 0x25E;
 /// The same hide for its holder's life, beside what else its holder is (FACT `FUN_1406cee90`, X5):
 /// not one of [`EFFECT_COMPONENTS`], and run on a 0x5C that is not held alone, which lives for no
 /// time.
@@ -285,7 +291,8 @@ impl Prefabs {
 
     /// The prefabs reached from `start` (each start included), breadth first through
     /// [`Prefab::reaches`], but a creature a zone spawn ([`NPC_ZONE`]) or a zone impact (0x146 f1
-    /// 2) bears, which is a mob of its own; the paths among them that do not parse
+    /// 2) bears, which is a mob of its own, and a prefab never applied ([`Prefab::out_of_scope`]),
+    /// whose own reach is not followed; the paths among them that do not parse
     /// ([`Prefabs::unreadable`]); and those the table has not otherwise: the ones the install
     /// lacks and the ones never read.
     #[must_use]
@@ -319,6 +326,7 @@ impl Prefabs {
                 Some(prefab) if prefab.kind == CREATURE && zoned.contains(&path) => {
                     reach.borne.push(prefab);
                 }
+                Some(prefab) if prefab.out_of_scope() => reach.cut.push(prefab),
                 Some(prefab) => {
                     if let Some(EffectDetail::Spawn(spawn)) =
                         prefab.effect.as_ref().map(|e| &e.detail)
@@ -405,6 +413,8 @@ pub struct Reach<'a> {
     pub prefabs: Vec<&'a Prefab>,
     /// The creatures it stops at, mobs of their own ([`Prefabs::reach`]).
     pub borne: Vec<&'a Prefab>,
+    /// The prefabs it stops at, never applied ([`Prefab::out_of_scope`]).
+    pub cut: Vec<&'a Prefab>,
     /// The paths reached whose files do not parse as entity prefabs.
     pub unreadable: Vec<String>,
     /// The other paths reached that the table has not.
@@ -474,7 +484,7 @@ pub struct Prefab {
     pub health: Option<f64>,
     /// 0x02 f15, f24 and f25: what a hit takes of it.
     pub clamp: Option<HitClamp>,
-    /// 0x210 f0 and f3: whether its birth keeps it by its owner.
+    /// 0x210 f0 to f3: whether its owner keeps it.
     pub owner_check: Option<OwnerCheck>,
     /// A creature's 0x0 s1 f1 is `WorldHealth` (4): the world's health bar may show it once its
     /// id is in the 0x2CE list (FACT `FUN_14077ca60`, `FUN_1407c99a0`).
@@ -512,6 +522,9 @@ pub struct Prefab {
     pub name: Option<String>,
     /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
     pub rig: Option<(String, String)>,
+    /// 0x19A f0: the owner's bone the client puts it on every frame (FACT `FUN_1406d3080`; the
+    /// Dracolyte's step DR4).
+    pub attached: Option<String>,
     /// 0x1B2 f0: its parts that come off as its health falls, with their rig pieces.
     pub parts: Vec<super::PartEntry>,
     /// How many pieces its rig 0x50 f1 holds.
@@ -558,7 +571,7 @@ pub struct Prefab {
 }
 
 /// The requirements 0x1DE (FACT `FUN_1407354b0`): conditions tested against an actor, all of
-/// which must hold (INFERRED: `setany` and `setnone` are classes of their own).
+/// which must hold (INFERRED: `setany` and `setnone` are classes of their own, [`Condition`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Requirements {
     /// Fields 0 and 1: its conditions.
@@ -572,11 +585,7 @@ impl Requirements {
         let conditions = [0, 1]
             .into_iter()
             .flat_map(|number| object.items(number).unwrap_or_default())
-            .map(|item| {
-                item.as_sections()
-                    .and_then(<[_]>::first)
-                    .map_or(Condition::Other(String::new()), Condition::read)
-            })
+            .map(Condition::held)
             .collect();
         Self {
             conditions,
@@ -632,6 +641,11 @@ pub enum Condition {
     Phase(i64),
     /// `none`: it always holds (INFERRED: the lasher bulb's empty brain sequence).
     Always,
+    /// `setnone`: none of f0's conditions holds (INFERRED from its name and the Spit Fire nova's
+    /// "not on cooldown" gate, as troved reads an item's `setnone` requirement,
+    /// `trove_world::requirements`; the Dracolyte's step DR5). Read when all of them are
+    /// ([`Condition::is_read`]); one over a class not read never holds (ours).
+    SetNone(Vec<Condition>),
     /// Any other class, not read: it never holds (ours).
     Other(String),
 }
@@ -658,8 +672,31 @@ impl Condition {
             Self::Phase(whole(&own, 0).unwrap_or(0))
         } else if class.eq_ignore_ascii_case("none") {
             Self::Always
+        } else if class.eq_ignore_ascii_case("setnone") {
+            let inner = own.items(0).unwrap_or_default();
+            Self::SetNone(inner.iter().map(Self::held).collect())
         } else {
             Self::Other(class)
+        }
+    }
+
+    /// The condition a list holds as `item`, a `polymorphicobject`'s sections.
+    fn held(item: &Value<'_>) -> Self {
+        let first = item.as_sections().and_then(<[_]>::first);
+        first.map_or(Self::Other(String::new()), Self::read)
+    }
+
+    /// Whether it reads whole: not an [`Condition::Other`], a power rank or health share of a
+    /// mode outside 0 to 2, nor a [`Condition::SetNone`] over one.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        match self {
+            Self::Other(_) => false,
+            Self::PowerRank { mode, .. } | Self::HealthPercent { mode, .. } => {
+                (0..=2).contains(mode)
+            }
+            Self::SetNone(inner) => inner.iter().all(Self::is_read),
+            Self::Tags(_) | Self::Phase(_) | Self::Always => true,
         }
     }
 }
@@ -968,6 +1005,7 @@ impl Prefab {
             }),
             owner_check: first_of(OWNER_CHECK).map(|object| OwnerCheck {
                 range: float(&object, 0).unwrap_or(0.0),
+                class: boolean(&object, 1, false).then(|| whole(&object, 2).unwrap_or(-1)),
                 with_owner: boolean(&object, 3, false),
             }),
             world_health: entity.kind == CREATURE
@@ -998,6 +1036,7 @@ impl Prefab {
             rig: first_of(RIG)
                 .zip(first_of(ANIMATION_SET))
                 .map(|(rig, set)| (text(&rig, 0), text(&set, 0))),
+            attached: first_of(ATTACHED_COMPONENT).map(|object| text(&object, 0)),
             parts: entries,
             pieces,
             behaviour: first_of(BEHAVIOUR_HOST)
@@ -1055,6 +1094,39 @@ impl Prefab {
     #[must_use]
     pub fn has(&self, kind: u64) -> bool {
         self.components.contains(&kind)
+    }
+
+    /// Whether its 0x1DE asks for a tag only an out-of-scope root gives
+    /// ([`super::OUT_OF_SCOPE_TAGS`]): no player holds it, so the effect store never applies it
+    /// (FACT `FUN_1407354b0` needs all its conditions; the Dracolyte's step DR5).
+    #[must_use]
+    pub fn out_of_scope(&self) -> bool {
+        let conditions = self.requirements.iter().flat_map(|r| &r.conditions);
+        let mut tags = conditions.flat_map(|condition| match condition {
+            Condition::Tags(tags) => &tags[..],
+            _ => &[],
+        });
+        let out = |tag: &String| {
+            super::OUT_OF_SCOPE_TAGS
+                .iter()
+                .any(|(out, _)| out.eq_ignore_ascii_case(tag))
+        };
+        tags.any(out)
+    }
+
+    /// Its form as a familiar's NPC (the Dracolyte's step DR4): a creature with a brain follows
+    /// its player (the fairy), one with 0x19A and neither a brain nor health rides its player's
+    /// bone; `None` for neither.
+    #[must_use]
+    pub fn familiar_form(&self) -> Option<FamiliarForm> {
+        let brained = self.has(BRAIN);
+        if self.kind == CREATURE && brained {
+            Some(FamiliarForm::Follower)
+        } else if self.attached.is_some() && !brained && !self.has(HEALTH) {
+            Some(FamiliarForm::Attached)
+        } else {
+            None
+        }
     }
 
     /// The states a brain's use of it plays: its 0x6C's, its 0x164's, its 0x10E's, its 0x184's,
@@ -1135,6 +1207,15 @@ impl Prefab {
         }
     }
 
+    /// Its 0x1AA, when it is a polymorph.
+    #[must_use]
+    pub fn polymorph(&self) -> Option<&Polymorph> {
+        match &self.effect.as_ref()?.detail {
+            EffectDetail::Polymorph(form) => Some(form),
+            _ => None,
+        }
+    }
+
     /// Its 0x1CE, when it is fuel tiers.
     #[must_use]
     pub fn fuel_tiers(&self) -> Option<&FuelTiers> {
@@ -1156,6 +1237,14 @@ impl Prefab {
                 .clone()
                 .any(|detail| matches!(detail, EffectDetail::Periodic(_)))
             && inline.any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.on_death))
+    }
+
+    /// Whether a spawn of it is a fuse on the mob side: a fuse whose 0x0C f1 is 2, the mob team,
+    /// where every other fuse writes 1 (FACT, the install: the Dracolyte's idols alone; ours, what
+    /// troved makes of it, `trove_world::ability_entities`).
+    #[must_use]
+    pub fn on_mob_side(&self) -> bool {
+        self.team == Some(2) && self.is_fuse()
     }
 
     /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
@@ -1217,6 +1306,19 @@ impl Prefab {
         out.extend(cast.map(String::as_str));
         out.retain(|path| !path.is_empty());
         out
+    }
+
+    /// The conditions it holds, which its holder or its mind tests: its requirements', its brain's
+    /// sequences' and its phases' ways', in that order.
+    pub fn conditions(&self) -> impl Iterator<Item = &Condition> {
+        let requirements = self.requirements.iter().flat_map(|r| &r.conditions);
+        let sequences = self.sequences.iter().filter_map(|s| s.condition.as_ref());
+        let ways = self.phases.iter().flatten().flatten();
+        let phases = ways.filter_map(|way| match &way.rule {
+            PhaseRule::Requirement(condition) => Some(condition),
+            PhaseRule::Interaction(_) | PhaseRule::Other(_) => None,
+        });
+        requirements.chain(sequences).chain(phases)
     }
 
     /// The abilities of its brain's sequences, each once, in the order they first appear: slot `i`
@@ -1357,8 +1459,21 @@ pub(super) const BRAIN: u64 = 0x56;
 pub(super) const BEHAVIOUR_HOST: u64 = 0xDE;
 const RIG: u64 = 0x50;
 const ANIMATION_SET: u64 = 0x52;
+/// The attachment to its owner's bone (FACT `FUN_1406d3080`, `FUN_14024b270`).
+pub const ATTACHED_COMPONENT: u64 = 0x19A;
 const PHASES: u64 = 0x270;
 const OWNER_CHECK: u64 = 0x210;
+
+/// How a familiar's NPC is with its player ([`Prefab::familiar_form`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FamiliarForm {
+    /// It walks after its player, an ally's way.
+    #[default]
+    Follower,
+    /// The client puts it on its player's bone itself: never moved, never sent anything after
+    /// its birth (OBSERVED, 9 lives of the Dracolyte's dragon and 1 of the pirate's parrot).
+    Attached,
+}
 
 /// What a hit takes of its holder, 0x02's clamp (FACT `FUN_1408c1350`, past the damage-taken
 /// factor, skipped for a hit of flag bit 2): with `share` (f15) at 0 or above that share of its
@@ -1392,13 +1507,18 @@ impl HitClamp {
 }
 
 /// 0x210's check at its holder's birth (FACT `FUN_1407363f0`, `FUN_140735cb0`): it goes at once
-/// where its owner is not in the world, farther than `range` (f0, when above 0) from it, or with
-/// `with_owner` (f3) dead. Its f1, f4 and f7 to f10, unset in every Titan's chain, are not read,
-/// nor f11, whose check passes for an owner without a hotbar, a mob.
+/// where its owner is not in the world, farther than `range` (f0, when above 0) from it, of
+/// another class than `class`, or with `with_owner` (f3) dead. With `class` set the check also
+/// runs after the birth (FACT: its further listener). Its f4 and f7 to f10, unset in every
+/// Titan's and class's spawn, are not read, nor f11, whose check passes for an owner without a
+/// hotbar, a mob.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OwnerCheck {
     /// f0 (default 0).
     pub range: f32,
+    /// f2 when f1 is set: the class its owner must be, by the client's number for it (the exe's
+    /// class enum, FACT `FUN_1406454f0`).
+    pub class: Option<i64>,
     /// f3 (default false).
     pub with_owner: bool,
 }
@@ -1539,6 +1659,8 @@ impl Effect {
                 except: wholes(section(1), 6),
             }),
             PLAYER_KEYS_COMPONENT => EffectDetail::Keys(TextKey::read_list(section(1))),
+            POLYMORPH_COMPONENT => EffectDetail::Polymorph(Polymorph::read(section(1))),
+            DRAIN_COMPONENT => EffectDetail::Drain(Drain::read(section(1))),
             SLOT_HIDE_COMPONENT => EffectDetail::SlotHide(SlotHide {
                 slot: whole(section(1), 2).unwrap_or(0),
                 reason: whole(section(1), 3).unwrap_or(0),
@@ -1693,6 +1815,8 @@ impl Effect {
             | EffectDetail::Animation(_)
             | EffectDetail::CooldownChange(_)
             | EffectDetail::SlotHide(_)
+            | EffectDetail::Polymorph(_)
+            | EffectDetail::Drain(_)
             | EffectDetail::Swap(_)
             | EffectDetail::SlotSwap(_)
             | EffectDetail::Fuel { .. }
@@ -1810,6 +1934,10 @@ pub enum EffectDetail {
     Keys(Vec<TextKey>),
     /// 0x298: the slot type it hides while held.
     SlotHide(SlotHide),
+    /// 0x1AA.
+    Polymorph(Polymorph),
+    /// 0x25E.
+    Drain(Drain),
     /// 0x226: one of its entries, by weight.
     Random(RandomEffect),
     /// 0x236: what it applies to its holder at its add.
@@ -1932,6 +2060,105 @@ pub struct SlotHide {
     pub reason: i64,
     /// Field 4: what its start sets them to.
     pub hides: bool,
+}
+
+/// The slot types a polymorph with f5 hides, the hat and the face, and the reason bit it sets in
+/// their 0x84 f2 elements (FACT, the start's `FUN_1407c1db0` calls at `0x14072b29d`).
+pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
+
+/// The 0x1AA (s1; FACT `FUN_14072afc0`, `FUN_14072b450`; the Dracolyte's step DR7): while held,
+/// its player wears this rig and animation set, its footsteps' kind, and with f5 its hat and face
+/// hidden ([`POLYMORPH_HIDES`]); its end gives the class's back and ends the use in progress.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Polymorph {
+    /// Field 1: the animation set, under `models/`.
+    pub animations: String,
+    /// Field 2: the skeleton, under `models/`.
+    pub skeleton: String,
+    /// Field 5: whether it hides the hat and the face.
+    pub hides: bool,
+    /// Field 8: the footsteps' kind, 0xB8 f0.
+    pub footsteps: i64,
+    /// Not run: an empty skeleton or set, f15 or f16 (a look copied from another prefab) set, f17
+    /// (the weapon hidden too) true, or f18 (parts of its own) listed.
+    pub unread: bool,
+}
+
+impl Polymorph {
+    fn read(s1: &Object<'_>) -> Self {
+        let (animations, skeleton) = (text(s1, 1), text(s1, 2));
+        let copies = !text(s1, 15).is_empty() || !text(s1, 16).is_empty();
+        let parts = s1.items(18).is_some_and(|parts| !parts.is_empty());
+        let unread = animations.is_empty() || skeleton.is_empty() || copies || parts;
+        Self {
+            unread: unread || boolean(s1, 17, false),
+            hides: boolean(s1, 5, false),
+            footsteps: whole(s1, 8).unwrap_or(0),
+            animations,
+            skeleton,
+        }
+    }
+
+    /// The slot types it hides while held, each with its reason bit.
+    pub fn slot_hides(&self) -> impl Iterator<Item = SlotHide> + '_ {
+        let (slots, reason) = POLYMORPH_HIDES;
+        let slots = slots.into_iter().filter(|_| self.hides);
+        slots.map(move |slot| SlotHide {
+            slot,
+            reason,
+            hides: true,
+        })
+    }
+}
+
+/// The tag that keeps its holder from a [`Drain`] (FACT `FUN_140674200`).
+pub const NO_DRAIN: &str = "nodrain";
+
+/// The 0x25E (s1; FACT `FUN_140674200`, `FUN_1406745d0`, census exe section 11; the Dracolyte's
+/// step DR10): every f1 seconds from one period after its start, unless its holder is tagged
+/// [`NO_DRAIN`], its holder loses f2 + f7 × its most health, killed (`FUN_1408c0b30 (4, 7)`) when
+/// that would leave it under 1, and f3 + f8 × its most energy; with f4 it ends at no health, with
+/// f5 at no energy. Its four handlers are not read (nothing sends them, INFERRED).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Drain {
+    /// Field 1 (default 1): seconds between its ticks.
+    pub period: f32,
+    /// Field 2: health a tick.
+    pub health: i64,
+    /// Field 7: the share of its holder's most health a tick.
+    pub health_share: f32,
+    /// Fields 3 and 8: energy a tick, and the share of the most; field 5: it ends at no energy.
+    pub energy: (i64, f32, bool),
+}
+
+impl Drain {
+    fn read(s1: &Object<'_>) -> Self {
+        Self {
+            period: float(s1, 1).unwrap_or(1.0),
+            health: whole(s1, 2).unwrap_or(0),
+            health_share: float(s1, 7).unwrap_or(0.0),
+            energy: (
+                whole(s1, 3).unwrap_or(0),
+                float(s1, 8).unwrap_or(0.0),
+                boolean(s1, 5, false),
+            ),
+        }
+    }
+
+    /// Whether it touches energy, which troved keeps for players alone, whom no drain runs on
+    /// (ours: its users there are discovery batteries, the hookshot and battle royale, FACT).
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.energy != (0, 0.0, false)
+    }
+
+    /// What a tick takes of a holder of `most` health.
+    #[must_use]
+    pub fn taken(&self, most: f64) -> f64 {
+        #[allow(clippy::cast_precision_loss)]
+        let flat = self.health as f64;
+        flat + f64::from(self.health_share) * most
+    }
 }
 
 /// The 0x1C8 (s1; FACT `FUN_140734f40`, `FUN_1406c0560`): at its start, on the authority alone,
@@ -2344,9 +2571,9 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f1, f2, f10, f14, f15 and f28, and f14's removals f20 and f21.
-const UNRUN_EVENTS: [u64; 18] = [
-    0, 3, 8, 9, 11, 12, 13, 17, 18, 20, 21, 26, 32, 35, 36, 37, 38, 39,
+/// f1, f2, f10, f14, f15 and f28, and f14's removal f21.
+const UNRUN_EVENTS: [u64; 17] = [
+    0, 3, 8, 9, 11, 12, 13, 17, 18, 21, 26, 32, 35, 36, 37, 38, 39,
 ];
 
 /// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
@@ -2381,6 +2608,9 @@ pub struct Trigger {
     pub health_share: f64,
     /// Field 14 (default −1): the slot type whose item its holder begins.
     pub on_begin: i64,
+    /// Field 20: what it applied ends at any end of its holder's use of that item, as the 0x6A
+    /// end calls its listener slots 4 and 5 at each (FACT `FUN_1407647e0`, `FUN_140654e70`).
+    pub removes_at_end: bool,
     /// Field 5 (default 1): the chance, which a draw in [0, 1) must not pass.
     pub chance: f64,
     /// Field 4 (default 0): its holder's cooldown in seconds, keyed by the effect's path.
@@ -2389,7 +2619,7 @@ pub struct Trigger {
     /// the victim of a hit, the healer of a heal.
     pub on_holder: bool,
     /// Its fields set away from their defaults that the engine does not run: every other event,
-    /// f14's removals f20 and f21, the every-Nth f23 and the tag gate f22.
+    /// f14's removal f21, the every-Nth f23 and the tag gate f22.
     pub unread: Vec<u64>,
 }
 
@@ -2423,6 +2653,7 @@ impl Trigger {
             on_healed: boolean(s2, 15, false),
             health_share: double(s2, 7).unwrap_or(0.0),
             on_begin: whole(s2, 14).unwrap_or(-1),
+            removes_at_end: boolean(s2, 20, false),
             chance: double(s2, 5).unwrap_or(1.0),
             cooldown: double(s2, 4).unwrap_or(0.0),
             on_holder: boolean(s2, 6, true),

@@ -13,8 +13,9 @@
 //! | 0x2A bounds | 0 size | the official players' collision box ([`PLAYER_BOUNDS`]) |
 //! | 0x22 character motion | 2 | 2, as the official players had it ([`MOTION_MODE`]) |
 //! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
-//! | 0x50 model rig | 0 skeleton, 1 parts | the class prefab's skeleton and the skin of its level ([`trove_content::tables::class_look`], [`trove_content::tables::skin`]) |
-//! | 0x52 animation player | 0 animation set | the class prefab's field 5 |
+//! | 0x50 model rig | 0 skeleton, 1 parts | the class prefab's skeleton and the skin of its level ([`trove_content::tables::class_look`], [`trove_content::tables::skin`]); in a polymorph its skeleton and that skin's parts for it ([`PlayerProfile::form`]) |
+//! | 0x52 animation player | 0 animation set | the class prefab's field 5, a polymorph's f1 |
+//! | 0xB8 footsteps | 0 their kind | a polymorph's f8, else the default |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
 //! | 0x14 class progression | 0 level per class, 1 its experience, 2 active class, 3 starter class chosen, 4 owned per class, 9 Paragon levels per class, 10 experience at the cap | troved's records (`trove_world::progress`) |
 //! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes; the recipes (f1): 0 those every player knows, then those it unlocked | the install's collectables (their 0x82 slot type) and recipe registry, and troved's records of the choices and unlocks |
@@ -28,7 +29,7 @@
 //! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
-//! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots |
+//! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots; a polymorph's hides ([`trove_content::tables::POLYMORPH_HIDES`]) |
 //!
 //! Every other component goes out with all its fields at the client's defaults: an END per
 //! section. The head (0xDC) in particular takes the client's default head, hair and eyes (FACT,
@@ -71,7 +72,7 @@ use std::sync::Arc;
 
 use trove_content::Install;
 use trove_content::tables::{
-    self, ClassLook, EffectMappings, ParticleMapping, Skin, SkinPart, slot_type,
+    self, ClassLook, EffectMappings, ParticleMapping, Polymorph, Skin, SkinPart, slot_type,
 };
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val, wires};
 use trove_store::Wallet;
@@ -1990,10 +1991,18 @@ impl PlayerBuilder {
             }
             changes.own.push((0x14, progress));
         }
-        if switched && let Some(body) = self.classes.get(&class) {
+        let formed = before.form != after.form;
+        if (switched || formed)
+            && let Some(set) = self.animation_set(after)
+        {
             let mut animation = Body::new(0x52)?;
-            animation.set(0, Val::Str(body.look.animation_set.clone()))?;
+            animation.set(0, Val::Str(set.to_owned()))?;
             changes.both(0x52, animation.encode());
+        }
+        if footsteps(before) != footsteps(after) {
+            let mut steps = Delta::new(FOOTSTEPS)?;
+            steps.set(0, Val::Int(footsteps(after)))?;
+            changes.both(FOOTSTEPS, steps.encode());
         }
         let (mut bar, mut seen_bar) = (Delta::new(0x194)?, Delta::new(0x194)?);
         let mut placed = Vec::new();
@@ -2185,6 +2194,14 @@ impl PlayerBuilder {
         Ok(())
     }
 
+    /// The animation set `profile`'s player plays: its polymorph's, else its class's; `None` for
+    /// a class the builder lacks.
+    fn animation_set<'a>(&'a self, profile: &'a PlayerProfile) -> Option<&'a str> {
+        let class = self.classes.get(&profile.active_class)?;
+        let form = profile.form.as_ref().map(|form| form.animations.as_str());
+        Some(form.unwrap_or(&class.look.animation_set))
+    }
+
     /// The components the player's class decides (module docs).
     fn class_bodies(
         &self,
@@ -2196,13 +2213,18 @@ impl PlayerBuilder {
         if let Some(look) = &look {
             bodies.push(look.rig()?);
         }
-        if let Some(class) = self.classes.get(&profile.active_class) {
+        if let Some(set) = self.animation_set(profile) {
             let mut animation = Body::new(0x52)?;
-            animation.set(0, Val::Str(class.look.animation_set.clone()))?;
+            animation.set(0, Val::Str(set.to_owned()))?;
             bodies.push(animation);
             if let Some(attachments) = self.attachments(profile)? {
                 bodies.push(attachments);
             }
+        }
+        if profile.form.is_some() {
+            let mut steps = Body::new(FOOTSTEPS)?;
+            steps.set(0, Val::Int(footsteps(profile)))?;
+            bodies.push(steps);
         }
         bodies.push(ability_bar(layout, &profile.picks)?);
         bodies.push(equipment(
@@ -2262,7 +2284,9 @@ impl PlayerBuilder {
 
     /// The look of `profile`'s player (`super::look`): on its class's skeleton, the parts of its
     /// gear and of the skin it wears (its costume, else the skin of its level), the head's hat and
-    /// face and the face a helmet hides; `None` for a class the builder lacks.
+    /// face and the face a helmet hides; `None` for a class the builder lacks. In a polymorph
+    /// ([`PlayerProfile::form`]) its rig is the form's skeleton with the parts that skin hangs on
+    /// it alone, the head and the face's hide as they were (the Dracolyte's design, D23).
     #[must_use]
     pub fn look(&self, profile: &PlayerProfile) -> Option<Look> {
         let body = self.classes.get(&profile.active_class)?;
@@ -2273,10 +2297,19 @@ impl PlayerBuilder {
             .map(|skin| skin.parts.iter().map(skin_part).collect())
             .unwrap_or_default();
         let head_scale = skin.and_then(|skin| skin.head_scale).unwrap_or(1.0);
-        Some(
-            self.looks
-                .look(profile, &body.look.skeleton, &parts, head_scale),
-        )
+        let look = self
+            .looks
+            .look(profile, &body.look.skeleton, &parts, head_scale);
+        let Some(form) = &profile.form else {
+            return Some(look);
+        };
+        let dressed = skin.and_then(|skin| skin.creature_parts(&form.skeleton));
+        let parts = dressed.into_iter().flatten().map(skin_part);
+        Some(Look {
+            skeleton: form.skeleton.clone(),
+            parts: (0..).zip(parts).collect(),
+            ..look
+        })
     }
 
     /// The parts the skin `profile`'s player wears in its class hangs on a creature of
@@ -2344,6 +2377,20 @@ fn skin_part(part: &SkinPart) -> Part {
 /// name, each an `ObjectiveCompletion {0: when, a Unix time in milliseconds}`, OBSERVED: 171 and
 /// 172 of them in the goldens' own players, each with its time).
 pub const OBJECTIVES_COMPONENT: u64 = 0x23a;
+
+/// The footsteps component, its f0 the steps' kind (FACT, the polymorph's start writes it).
+const FOOTSTEPS: u64 = 0xb8;
+/// The steps' kind of a player out of a polymorph: 0xB8 f0's default, which the built player keeps
+/// (FACT, the schema; the polymorph's end gives back what its start found).
+const PLAYER_FOOTSTEPS: i64 = 1;
+
+/// The steps' kind of `profile`'s player: its polymorph's f8, else [`PLAYER_FOOTSTEPS`].
+fn footsteps(profile: &PlayerProfile) -> i64 {
+    profile
+        .form
+        .as_ref()
+        .map_or(PLAYER_FOOTSTEPS, |form| form.footsteps)
+}
 
 /// The objective that, done, lets a player use the recall (`ability_homeworld`): the item's
 /// interaction requirements (0x1DE) are any of this personal objective done and a Trove mastery
@@ -2744,10 +2791,19 @@ fn equipment(
         0,
         Val::List(bindings.iter().map(|b| Val::Int(*b)).collect()),
     )?;
-    let mut hidden = vec![Val::Int(0); SLOT_TYPES];
-    hidden[0] = Val::Int(profile.weapon_hidden);
-    hidden[slot_type::FACE.unsigned_abs() as usize] = Val::Int(face_hide);
-    body.set(2, Val::List(hidden))?;
+    let mut hidden = vec![0; SLOT_TYPES];
+    hidden[0] = profile.weapon_hidden;
+    hidden[slot_type::FACE.unsigned_abs() as usize] = face_hide;
+    let form = profile.form.iter().flat_map(Polymorph::slot_hides);
+    for hide in form {
+        if let Some(flags) = usize::try_from(hide.slot)
+            .ok()
+            .and_then(|t| hidden.get_mut(t))
+        {
+            *flags |= hide.reason;
+        }
+    }
+    body.set(2, Val::List(hidden.into_iter().map(Val::Int).collect()))?;
     Ok(body)
 }
 

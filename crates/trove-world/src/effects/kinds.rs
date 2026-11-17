@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
-    EffectDetail, FuelTiers, Prefab, SLOT_SWAP_COMPONENT, SlotHide, TextKey, prefab_key,
+    EffectDetail, FuelTiers, Polymorph, Prefab, SLOT_SWAP_COMPONENT, SlotHide, TextKey, prefab_key,
 };
 
 use super::{Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Via};
@@ -18,8 +18,8 @@ use crate::instance::Sim;
 impl KindState {
     /// The state of an effect of kind `detail` added at `start`: a damage over time's first tick
     /// ([`super::dot::first_tick`]), a stun holding, a shield registered with no hit counted, a
-    /// periodic self-apply's, spawner's or converter's first fire ([`super::periodic`]), a scale by
-    /// health's factor (`super::scale`).
+    /// periodic self-apply's, spawner's or converter's first fire ([`super::periodic`]) or a
+    /// drain's first tick ([`super::drain`]), a scale by health's factor (`super::scale`).
     #[must_use]
     pub(crate) fn starting(detail: &EffectDetail, start: Instant) -> Self {
         match detail {
@@ -41,6 +41,10 @@ impl KindState {
             },
             EffectDetail::Pulse(pulse) => Self {
                 next_fire: super::periodic::first_pulse(pulse, start),
+                ..Self::default()
+            },
+            EffectDetail::Drain(drain) => Self {
+                next_fire: super::drain::first_tick(drain, start),
                 ..Self::default()
             },
             EffectDetail::Convert(_) => Self {
@@ -74,36 +78,44 @@ impl Sim {
             .collect()
     }
 
-    /// The reason bits `holder`'s held 0x298s set in its slot type `slot`'s hide flags.
+    /// The reason bits `holder`'s held 0x298s and polymorphs set in its slot type `slot`'s hide
+    /// flags.
     pub(crate) fn hide_mask(&self, holder: EntityId, slot: i64) -> i64 {
         self.effects
             .on(holder)
-            .filter_map(|effect| self.slot_hide(effect))
+            .flat_map(|effect| self.slot_hides(effect))
             .filter(|hide| hide.slot == slot)
             .fold(0, |mask, hide| mask | hide.reason)
     }
 
-    /// The hide `effect` is, if it is one.
-    fn slot_hide(&self, effect: &Effect) -> Option<SlotHide> {
-        match self
-            .content
-            .prefabs
-            .get(&effect.prefab)?
-            .effect
-            .as_ref()?
-            .detail
-        {
-            EffectDetail::SlotHide(hide) => Some(hide),
-            _ => None,
+    /// The hides `effect` holds: a 0x298's, or a polymorph's ([`Polymorph::slot_hides`]).
+    fn slot_hides(&self, effect: &Effect) -> Vec<SlotHide> {
+        let prefab = self.content.prefabs.get(&effect.prefab);
+        match prefab.and_then(|prefab| Some(&prefab.effect.as_ref()?.detail)) {
+            Some(EffectDetail::SlotHide(hide)) => vec![*hide],
+            Some(EffectDetail::Polymorph(form)) => form.slot_hides().collect(),
+            _ => Vec::new(),
         }
     }
 
-    /// Tells every player the hide flags that the 0x298 `effect` just changed on its player.
+    /// The polymorph `holder` wears, its newest held one the engine runs (FACT `FUN_14072afc0`
+    /// writes its rig over the last).
+    #[must_use]
+    pub(crate) fn form(&self, holder: EntityId) -> Option<&Polymorph> {
+        let forms = self.effects.on(holder).filter_map(|effect| {
+            let form = self.content.prefabs.get(&effect.prefab)?.polymorph()?;
+            Some(form).filter(|form| !form.unread)
+        });
+        forms.last()
+    }
+
+    /// Tells every player the hide flags that the 0x298 or polymorph `effect` just changed on its
+    /// player.
     fn tell_slot_hide(&self, effect: &Effect, events: &mut Vec<Outgoing>) {
-        let Some(hide) = self.slot_hide(effect) else {
+        if !self.ents.session.contains_key(&effect.holder) {
             return;
-        };
-        if self.ents.session.contains_key(&effect.holder) {
+        }
+        for hide in self.slot_hides(effect) {
             let event = WorldEvent::SlotHidden {
                 player: effect.holder,
                 slot: hide.slot,

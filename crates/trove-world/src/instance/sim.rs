@@ -53,6 +53,10 @@ pub(crate) struct Sim {
     /// ([`crate::Registry::set_player_death`]), which it sets on every instance it holds and on
     /// each it opens ([`Instance::set_deaths`]), for every hit on a player.
     pub(crate) deaths: bool,
+    /// The client's number of each class, which a 0x210's class check reads
+    /// ([`Sim::class_number`]): the registry's ([`crate::Registry::set_class_blocks`]), which it
+    /// sets on every instance it holds and on each it opens.
+    pub(crate) class_numbers: BTreeMap<ClassId, usize>,
     /// Its players, in session order: the player store (module docs).
     pub(crate) players: BTreeMap<SessionId, Player>,
     /// The effects its players, mobs and ability entities hold ([`crate::effects`]).
@@ -111,6 +115,7 @@ impl Sim {
             pads: super::pads_of(generator).cloned(),
             pvp,
             deaths: true,
+            class_numbers: BTreeMap::new(),
             players: BTreeMap::new(),
             effects: EffectStore::new(),
             ents: Entities::default(),
@@ -179,6 +184,14 @@ impl Sim {
     pub(crate) fn player_of(&self, id: EntityId) -> Option<(SessionId, &Player)> {
         let session = *self.ents.session.get(&id)?;
         self.players.get(&session).map(|player| (session, player))
+    }
+
+    /// The client's number of the class of the player whose entity is `id`; `None` for no player
+    /// or a class [`Sim::class_numbers`] does not number, such as an `_ultimate` variant.
+    pub(crate) fn class_number(&self, id: EntityId) -> Option<i64> {
+        let class = self.player_of(id)?.1.class;
+        let number = self.class_numbers.get(&class)?;
+        i64::try_from(*number).ok()
     }
 
     /// Where `id`, a player, a mob, an ability entity, a prop or an ally of the instance, stands at

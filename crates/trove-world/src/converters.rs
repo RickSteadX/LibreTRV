@@ -1,19 +1,19 @@
 //! What a block converter in its `TransformerPrefab` mode does to the world's cells (Shadow Titans
 //! step S1b; `trove_content::tables::converter`). Each act the effects queued ([`crate::effects`])
 //! puts its block in each cell its shape meets about its holder (`cells::overlaps`) that its
-//! `Supported` filter takes ([`block_kinds::supported`]) and its kinds let in (FACT
-//! `FUN_140624200`), while its holder lives and its end has not come (ours: the holder's removal
-//! comes first in the tick of its end, so that it puts nothing after; Shadow Titans step HK3): the
-//! block's kind, the cell's flags with its own set and cleared, value 0, the quarter turn of its
-//! caster's facing (FACT, exe 103-457 `FUN_1406279d0`, `FUN_1408f9540`; INFERRED that the caster
-//! is its holder, the effect entity whose 0x140 applies it, born facing its bone's heading), lit
-//! as a placed block's (ours), in a world type it does not refuse ([`world_type`]), in one block
-//! change to every player present, who then touch what they stand on ([`crate::traps`]). The cells
-//! go in the world's transient layer, never saved, and with `lasts` go back that much later unless
-//! they changed (FACT: a change of kind cancels it, `FUN_1409268a0`), in one block change per
-//! tick. A cell an edit, a cornerstone or a placed object holds, or a protected area, is not taken
-//! (ours: the transient layer lies under them, and a block is never placed in an object's cell; the
-//! exe skips protected cells).
+//! `Supported` filter takes, when it holds one ([`block_kinds::supported`]), its kinds let in (FACT
+//! `FUN_140624200`) and whose stored flags hold none its `Flags` refuses, while its holder lives
+//! and its end has not come (ours: the holder's removal comes first in the tick of its end, so that
+//! it puts nothing after; Shadow Titans step HK3): the block's kind, the cell's flags with its own
+//! set and cleared, value 0, the quarter turn of its caster's facing (FACT, exe 103-457
+//! `FUN_1406279d0`, `FUN_1408f9540`; INFERRED that the caster is its holder, the effect entity
+//! whose 0x140 applies it, born facing its bone's heading), lit as a placed block's (ours), in a
+//! world type it does not refuse ([`world_type`]), in one block change to every player present, who
+//! then touch what they stand on ([`crate::traps`]). The cells go in the world's transient layer,
+//! never saved, and with `lasts` go back that much later unless they changed (FACT: a change of
+//! kind cancels it, `FUN_1409268a0`), in one block change per tick. A cell an edit, a cornerstone
+//! or a placed object holds, or a protected area, is not taken (ours: the transient layer lies
+//! under them, and a block is never placed in an object's cell; the exe skips protected cells).
 //!
 //! What a converter with `lasts` lays of a liquid that flows ([`FLOWS`]: acid) is a patch
 //! ([`Flow`]) that spreads while its holder lives, every tuning.yaml `liquids.flow_ms` from its
@@ -188,7 +188,9 @@ impl Instance {
             let takes = (transformer.air || cell.is_solid())
                 && (let_in.is_empty() || let_in.contains(&cell.kind))
                 && !refused.contains(&cell.kind)
-                && block_kinds::supported(cell.kind, under.kind, pos.y - 1);
+                && cell.data >> 29 & transformer.refused_flags == 0
+                && (!transformer.supported
+                    || block_kinds::supported(cell.kind, under.kind, pos.y - 1));
             if !takes {
                 continue;
             }

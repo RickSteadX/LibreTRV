@@ -10,7 +10,7 @@ use trove_content::Install;
 
 use trove_content::tables::FuelDefs;
 use trove_content::tables::{
-    self, AbilityUses, BlockAttacks, Claims, ClassGear, CreatureKeys, CreatureShots,
+    self, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys, CreatureShots,
     CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
     ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, Plants, PowerRankTable, Prefabs,
     Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
@@ -88,6 +88,9 @@ pub struct WorldContent {
     /// When the walking creatures of [`WorldContent::prefabs`] swing ([`CreatureSwings`]); empty
     /// unless read, when a walker's use hits nothing.
     pub swings: CreatureSwings,
+    /// The class bars' held channels posed on each rig they play on ([`ClassChannels`], the
+    /// Dracolyte's step DR1); empty unless read, when a player's channel never ticks.
+    pub channels: ClassChannels,
     /// When the animations a 0x2BA plays on a creature of [`WorldContent::prefabs`] reach its text
     /// keys ([`CreatureKeys`]); empty unless read, when a played animation fires no key.
     pub keys: CreatureKeys,
@@ -162,6 +165,7 @@ impl WorldContent {
             throw_points: ThrowPoints::default(),
             shots: CreatureShots::default(),
             swings: CreatureSwings::default(),
+            channels: ClassChannels::default(),
             keys: CreatureKeys::default(),
             shot_keys: ShotKeys::default(),
             data: Arc::clone(crate::data::Data::builtin()),
@@ -434,6 +438,7 @@ impl WorldContent {
             .chain(borne.map(|creature| creature.path.as_str()))
             .collect();
         let swings = CreatureSwings::load(install, &abilities, &prefabs, &swung);
+        let channels = ClassChannels::load(install, &abilities, &prefabs)?;
         let keys = CreatureKeys::load(install, &prefabs, &swung);
         let shots = CreatureShots::load(install, &prefabs);
         let mob_kinds =
@@ -500,6 +505,7 @@ impl WorldContent {
             throw_points,
             shots,
             swings,
+            channels,
             keys,
             shot_keys,
             data,

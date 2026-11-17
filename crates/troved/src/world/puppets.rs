@@ -63,7 +63,7 @@ use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_content::tables::{
-    CHARGED_USE, FAN_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key,
+    BREATH_USE, CHARGED_USE, FAN_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key,
 };
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
@@ -134,6 +134,10 @@ const SHOT_HEIGHT: f32 = 1.5;
 
 /// A summon used by path without an aim aims this far ahead of the puppet, in blocks; ours.
 const AIM_AHEAD: f32 = 5.0;
+
+/// How long a puppet holds a channel's key (0x184) used by path before its End; ours, clear of the
+/// Dracolyte's flame ticks at either rate (0.25 s and 0.2 s from 0.2 s, its step DR11).
+const CHANNEL_HOLD: Duration = Duration::from_millis(1_100);
 
 /// The barrel of a shooter's `SetProjectileOrigin` (OBSERVED: 2 in 116 of 116 of the ice mage's,
 /// docs/research/abilities-icemage.md section 3.3).
@@ -1146,6 +1150,15 @@ enum UseRpc {
         direction: [f32; 3],
         hold: Duration,
     },
+    /// A channel's (0x184): none, its key held `hold` before the End (FACT, no 0x184 function
+    /// sends; the Dracolyte's step DR11).
+    Held { hold: Duration },
+    /// A familiar breath's (0x198): `SetProjectileOriginAndFire (vec3f origin, vec3f direction)`
+    /// (FACT `FUN_140658dc0`, the Dracolyte's step DR11).
+    Breath {
+        origin: [f32; 3],
+        direction: [f32; 3],
+    },
 }
 
 /// What a picker plays, as the bar's 0x144 tells a client ([`WorldHost::picked_item`]).
@@ -1312,38 +1325,45 @@ fn use_events(
             &slot,
         ));
     }
-    if let Some(rpc) = rpc {
-        let (name, component, params) = match rpc {
-            UseRpc::Shot { origin, direction } | UseRpc::Fan { origin, direction } => (
-                net_event::SET_PROJECTILE_ORIGIN,
-                match rpc {
-                    UseRpc::Fan { .. } => FAN_USE,
-                    _ => SHOOTER_USE,
-                } / 2,
-                vec![
-                    Param::Vec3f(origin),
-                    Param::Vec3f(direction),
-                    Param::Int(BARREL),
-                ],
-            ),
-            UseRpc::Charged {
-                origin, direction, ..
-            } => (
-                net_event::SET_PROJECTILE_ORIGIN,
-                CHARGED_USE / 2,
-                vec![Param::Vec3f(origin), Param::Vec3f(direction)],
-            ),
-            UseRpc::Aim { direction, target } => (
-                net_event::SET_DIRECTION,
-                SUMMON_USE / 2,
-                vec![Param::Vec3f(direction), Param::Vec3f(target)],
-            ),
-            UseRpc::Throw { direction } => (
-                net_event::SET_AIM_DIRECTION_AND_FIRE,
-                THROWER_USE / 2,
-                vec![Param::Vec3f(direction)],
-            ),
-        };
+    // A hold sends nothing between its Begin and End.
+    let sent = rpc.and_then(|rpc| match rpc {
+        UseRpc::Shot { origin, direction } | UseRpc::Fan { origin, direction } => Some((
+            net_event::SET_PROJECTILE_ORIGIN,
+            match rpc {
+                UseRpc::Fan { .. } => FAN_USE,
+                _ => SHOOTER_USE,
+            } / 2,
+            vec![
+                Param::Vec3f(origin),
+                Param::Vec3f(direction),
+                Param::Int(BARREL),
+            ],
+        )),
+        UseRpc::Charged {
+            origin, direction, ..
+        } => Some((
+            net_event::SET_PROJECTILE_ORIGIN,
+            CHARGED_USE / 2,
+            vec![Param::Vec3f(origin), Param::Vec3f(direction)],
+        )),
+        UseRpc::Aim { direction, target } => Some((
+            net_event::SET_DIRECTION,
+            SUMMON_USE / 2,
+            vec![Param::Vec3f(direction), Param::Vec3f(target)],
+        )),
+        UseRpc::Throw { direction } => Some((
+            net_event::SET_AIM_DIRECTION_AND_FIRE,
+            THROWER_USE / 2,
+            vec![Param::Vec3f(direction)],
+        )),
+        UseRpc::Breath { origin, direction } => Some((
+            net_event::SET_PROJECTILE_ORIGIN_AND_FIRE,
+            BREATH_USE / 2,
+            vec![Param::Vec3f(origin), Param::Vec3f(direction)],
+        )),
+        UseRpc::Held { .. } => None,
+    });
+    if let Some((name, component, params)) = sent {
         let component = i64::try_from(component).unwrap_or(0);
         let item = played.map_or(item, |played| played.item as i64);
         events.push(item_rpc(item, name, component, &params));
@@ -1357,10 +1377,11 @@ fn use_events(
 }
 
 /// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
-/// shooter's, a fan's or a charged shooter's shot from [`SHOT_HEIGHT`], the last held to its full
-/// charge and one [`DRIVE`] more, along its facing or towards `aim`, and a
-/// thrower's throw the same way; a summon's aim, its facing or the way to `aim` on the ground plane, at `aim` or
-/// [`AIM_AHEAD`] blocks ahead at its feet's height; none for another use.
+/// shooter's, a fan's, a charged shooter's or a breath's shot from [`SHOT_HEIGHT`], the charged
+/// one held to its full charge and one [`DRIVE`] more, along its facing or towards `aim`, and a
+/// thrower's throw the same way; a summon's aim, its facing or the way to `aim` on the ground
+/// plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height; a channel's hold of
+/// [`CHANNEL_HOLD`]; none for another use.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
@@ -1385,6 +1406,11 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             direction: towards_aim,
             hold: Duration::try_from_secs_f32(charged.full).unwrap_or(Duration::ZERO) + DRIVE,
         }),
+        UseKind::Breath(_) => Some(UseRpc::Breath {
+            origin,
+            direction: towards_aim,
+        }),
+        UseKind::Channel(_) => Some(UseRpc::Held { hold: CHANNEL_HOLD }),
         UseKind::Summon(_) => {
             let direction = aim
                 .and_then(|[ax, _, az]| normalized([ax - x, 0.0, az - z]))
@@ -1675,9 +1701,9 @@ impl Puppet {
     /// `ability <path>`: the inputs of the ability `path` of its bar, or of what that picker plays
     /// on its weapon ([`Played`]), aimed at `aim` or ahead ([`use_rpc`]), facing where it does,
     /// through the game connection's routing ([`Routing`]), each carried out before the next, as a
-    /// melee pick's end needs its begin's swings, a charged shot after its hold ([`Puppet::hold`]);
-    /// its own frames read as its client reads them. A note of the interaction, or why it was
-    /// refused.
+    /// melee pick's end needs its begin's swings, a charged shot or a channel's end after its hold
+    /// ([`Puppet::hold`]); its own frames read as its client reads them. A note of the
+    /// interaction, or why it was refused.
     async fn use_ability(
         &mut self,
         path: &str,
@@ -1709,9 +1735,10 @@ impl Puppet {
             .use_ability(&self.bar, path, played.as_ref(), rpc)?;
         // The others see the use as the routing shows it, not as one shown before.
         self.end_shown();
-        // A charged use's RPC, the one before the end, waits for its hold.
+        // A charged use's RPC, the one before the end, and a held one's end wait for its hold.
         let hold_at = match rpc {
             Some(UseRpc::Charged { hold, .. }) => Some((events.len() - 2, hold)),
+            Some(UseRpc::Held { hold }) => Some((events.len() - 1, hold)),
             _ => None,
         };
         let mut now = now;

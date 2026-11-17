@@ -60,7 +60,7 @@
 //! | loot given that waits (gear, gems, no room) | [`WorldEvent::LootSpawned`] per cube | every player present, the owner included |
 //! | a chest's, a wave's or a vault's loot whose rolls name a find ([`crate::loot_tags`]) | after its loot, [`WorldEvent::ItemFound`] per find | the owner |
 //! | a dungeon chest broken ([`crate::Registry::tick`] and the hits) | after its loot, [`WorldEvent::ChestBroken`] | the player whose chain broke it |
-//! | a player's ally chosen or taken away ([`crate::Registry::set_ally`]), its player's leaving | [`WorldEvent::AllyGone`] of the old one, [`WorldEvent::AllySpawned`] of the new | every player present |
+//! | a player's ally chosen or taken away ([`crate::Registry::set_ally`]), its player's leaving; an attached familiar's at a class switch ([`crate::Registry::switch_familiar`]) | [`WorldEvent::AllyGone`] of the old one, [`WorldEvent::AllySpawned`] of the new | every player present |
 //! | an ally follows its player (the tick) | [`WorldEvent::AllyMoved`] at each start, turn, change of pace, stop and catch-up | every player present |
 //! | a player's `Loot` ([`crate::Registry::loot`]) | [`WorldEvent::LootPickedUp`] per cube looted, then [`WorldEvent::InventoryChanged`] as for loot given | every player present; the change as for loot given |
 //! | a loot cube's flight is over, or a waiting cube's lifetime or its owner's presence (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
@@ -82,7 +82,7 @@
 //! | a fuel pool's change ([`crate::fuel`]): a 0x20C's start, a hit's landing, a shot, the tick's, a class switch's resets | [`WorldEvent::FuelChanged`] | every player present |
 //! | a class switch's cooldowns ([`crate::Registry::switch_cooldowns`]) | [`WorldEvent::CooldownCompleted`] per pending one, then [`WorldEvent::CooldownStarted`] per slot | the owner |
 //! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it) |
-//! | an effect's end: its expiry or its holder's death at the tick, a held 0x5C's with s1.f6 at the tick after its holder's begin, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
+//! | an effect's end: its expiry or its holder's death at the tick, a held 0x5C's with s1.f6 at the tick after its holder's begin, a trigger's with f20 at any end of the use it heard begin, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
 //! | a player who comes later ([`crate::effects`], the join and [`crate::Registry::show_mobs`]) | per effect a player present holds, [`WorldEvent::EffectAdded`] then its mods' [`WorldEvent::EffectStatsChanged`], after the players present and the cornerstones; per live mob, after its activation, [`WorldEvent::EffectAdded`] per effect, then one [`WorldEvent::MobSheetChanged`] with every effect entry | that player |
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
 //! | a hit a damage modifier that shows scaled ([`crate::effects`]) | [`WorldEvent::DamageModified`], before the hit's events | every player present |
@@ -655,7 +655,8 @@ pub enum WorldEvent {
         /// Its health now, its most.
         health: f64,
     },
-    /// For a player who comes after a mob was hurt: its health now.
+    /// For a player who comes after a mob was hurt, or at a drain's tick on a minion: its health
+    /// now.
     MobHealth {
         /// The mob.
         mob: EntityId,
@@ -951,7 +952,7 @@ pub enum WorldEvent {
         /// Its changed slots.
         change: crate::inventory::InventoryChange,
     },
-    /// A player's ally came into being beside it ([`crate::allies`]).
+    /// A player's ally came into being beside it, or a familiar on its bone ([`crate::allies`]).
     AllySpawned(crate::allies::AllyView),
     /// An ally set off, turned, changed its pace, stopped or was put back beside its player at
     /// `position`: at each start, turn, change of pace, stop and catch-up.
@@ -976,7 +977,8 @@ pub enum WorldEvent {
         /// Where it was.
         position: [f32; 3],
     },
-    /// A held 0x298 came or went: `player`'s slot type `slot` has the hide flags `mask` now.
+    /// A held 0x298 or polymorph came or went: `player`'s slot type `slot` has the hide flags
+    /// `mask` now.
     SlotHidden {
         /// The player.
         player: EntityId,

@@ -27,23 +27,24 @@
 //! When its mind would swing it uses a sequence of its brain's: a draw by f2's weight among those
 //! not cooling, as a boss's (ours, the exe's pick is not in the client, `FUN_1406126c0` calling a
 //! slot empty there), each ability in turn from the end of the last, in its slot of
-//! [`Prefab::brain_abilities`]; losing its target ends the sequence (ours, the exe is silent).
-//! A use goes out as a mob's, without the 0x16 first-use touch (as a mob's and a turret's). It plays
+//! [`Prefab::brain_abilities`]; losing its target ends the sequence (ours, the exe is silent). A
+//! use goes out as a mob's, without the 0x16 first-use touch (as a mob's and a turret's). It plays
 //! its 0x6C's state: from the use to the animation's end its f19 slows it (OBSERVED: on at the use,
-//! off 1.3 s on, the chicken's 1.33 s), and in each hit window, or at a single hit, its 0x6C's shape,
-//! at the bone or else its feet, or off a bone at its own place and facing, takes what is hostile
-//! with its 0x6C's hit, from the minion and with its stats, and wears the blocks in it as an
-//! explosion's (FACT, as a player's 0x6C, `crate::combat`'s melee; OBSERVED 149 hits, 121 within
-//! 0.4 s of a use, none past 1.0 s, the chicken's window 0.33 to 1 s). What it hit stays out until a
-//! window opens or a use begins, so `hit`s of one use take a target once (FACT `FUN_14076f7f0`,
+//! off 1.3 s on, the chicken's 1.33 s), and in each hit window, or at a single hit, its 0x6C's
+//! shape, at the bone or else its feet, or off a bone at its own place and facing, takes what is
+//! hostile with its 0x6C's hit, from the minion and with its stats, and wears the blocks in it as
+//! an explosion's (FACT, as a player's 0x6C, `crate::combat`'s melee; OBSERVED 149 hits, 121 within
+//! 0.4 s of a use, none past 1.0 s, the chicken's window 0.33 to 1 s). What it hit stays out until
+//! a window opens or a use begins, so `hit`s of one use take a target once (FACT `FUN_14076f7f0`,
 //! `FUN_14076e410`). A use of a 0xBA fires one bullet at each shot event, as a mob's, by a turret's
-//! volley at its target (INFERRED, a creature's never seen). The f23 of a 0x6C holds that ability
-//! from its use, and at its end its 0x112 tells `CooldownComplete` with two empty strings (OBSERVED
-//! 5 of 5 on phoenixes). What its mind asks waits for the last use's end or a cooled ability while it
-//! has a target (ours; OBSERVED, a phoenix's next use in the frame of that `CooldownComplete`). Left
-//! out: the animation's `movespeed_` and `rotate_off` events, and the `redirectaggro` tag that wins
-//! a pick at once (FACT `FUN_14077a140`), held only by player-side minions such as decoys, so it
-//! matters only in PvP.
+//! volley at its target (INFERRED, a creature's never seen), and a use of a 0x184 channels as a
+//! mob's does (`uses`), its f14 mods left out (ours; the Dracolyte's step DR10). The f23 of a 0x6C,
+//! or the f17 of a 0x184, holds that ability from its use, and at its end its 0x112 tells
+//! `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on phoenixes). What its mind asks
+//! waits for the last use's end or a cooled ability while it has a target (ours; OBSERVED, a
+//! phoenix's next use in the frame of that `CooldownComplete`). Left out: the animation's
+//! `movespeed_` and `rotate_off` events, and the `redirectaggro` tag that wins a pick at once (FACT
+//! `FUN_14077a140`), held only by player-side minions such as decoys, so it matters only in PvP.
 //!
 //! The stat effects of its spawn's 0x11A f14 go on its sheet, unended, told in its birth's frame as a
 //! mob's sheet's above its slows' keys, each effect under an id of its own; no 0x102 names them
@@ -355,9 +356,14 @@ impl Sim {
                 walker.uses.begin(slot, now);
                 slow = ability.and_then(|ability| ability.swing.as_ref()?.slow);
             }
-            let cooldown = ability
-                .and_then(|ability| ability.swing.as_ref())
-                .map(|s| s.cooldown);
+            let cooldown = ability.and_then(|ability| {
+                let channel = ability.channel.as_ref().map(|channel| channel.cooldown);
+                ability
+                    .swing
+                    .as_ref()
+                    .map(|swing| swing.cooldown)
+                    .or(channel)
+            });
             let cooldown = cooldown.and_then(|secs| Duration::try_from_secs_f64(secs).ok());
             if let Some(cooldown) = cooldown.filter(|cooldown| !cooldown.is_zero()) {
                 walker.cooling.insert(slot, now + cooldown);

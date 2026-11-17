@@ -83,7 +83,8 @@
 //! [`crate::Registry::slot_swaps`]) and ends it at the next tick (ours: the exe ends it after
 //! that item's cancel). A held 0x278 names what the text keys of its player's animation apply
 //! (`Sim::worn_keys`), and a held 0x298 hides a slot type of its player (`Sim::hide_mask`), a
-//! familiar's with it (`crate::allies`), and a held block converter acts as `periodic` says. Any
+//! familiar's with it (`crate::allies`), a held block converter acts as `periodic` says, and a
+//! held drain (0x25E) takes its minion's health as `drain` says. Any
 //! other kind is held and does nothing more; a held ability swap (0x282) puts its pairs on its
 //! player's bar ([`crate::Registry::swaps`]).
 //!
@@ -296,7 +297,8 @@ pub struct Effect {
     pub transient: bool,
     /// Its tags: its prefab's 0xD4, with `TRANSIENT` when an applier added it.
     pub tags: Vec<String>,
-    /// The held 0x5C that applied it, whose end may remove it.
+    /// The held 0x5C that applied it, whose end may remove it, the 0x108 whose fire did, or the
+    /// 0x12C with f20 whose fire did (`trigger`).
     pub parent: Option<EntityId>,
     /// Whether the players are told of it (module docs).
     pub told: bool,
@@ -563,7 +565,8 @@ impl Sim {
     /// integer (FACT `FUN_1408146d0`), a player's sheet's or the stats an entity holds, else 0, and
     /// a mode but the three FACT ones never holds (ours); its health share is its vitals' (FACT
     /// `FUN_140858730`) and its phase its mind's; its tags are its own and its effects'
-    /// ([`Sim::holds_tag`]) and its bar's (module docs).
+    /// ([`Sim::holds_tag`]) and its bar's (module docs); a `setnone` holds where none of its own
+    /// does.
     pub(crate) fn meets(&self, actor: EntityId, condition: &Condition) -> bool {
         match condition {
             Condition::PowerRank { low, high, mode } => {
@@ -603,6 +606,10 @@ impl Sim {
                 tags.iter().all(|tag| {
                     self.holds_tag(actor, tag) || bar.is_some_and(|bar| has_tag(bar, tag))
                 })
+            }
+            // Fails closed over a class not read, which would hold under it.
+            Condition::SetNone(inner) => {
+                (inner.iter()).all(|inner| inner.is_read() && !self.meets(actor, inner))
             }
             Condition::Always => true,
             Condition::Other(_) => false,
@@ -1359,11 +1366,12 @@ impl Sim {
             events.extend(self.to_all(&event));
         }
         // A held 0x5C's children go with it when its s1.f3 says so (FACT `FUN_140792900`), a
-        // pulse's with its s1.f11 (FACT `FUN_1405fcd40`).
+        // pulse's with its s1.f11 (FACT `FUN_1405fcd40`), a trigger's with its f20 (`trigger`).
         let found = self.content.prefabs.get(&effect.prefab);
         let ends_children = match found.and_then(|found| Some(&found.effect.as_ref()?.detail)) {
             Some(EffectDetail::Apply(list)) => list.ends_children,
             Some(EffectDetail::Pulse(pulse)) => pulse.applies.removed_at_end,
+            Some(EffectDetail::Trigger(trigger)) => trigger.removes_at_end,
             _ => false,
         };
         if ends_children {
@@ -1776,6 +1784,7 @@ mod tests;
 
 // ----- docs/abilities-plan.md step 5: the stun, the damage over time and the shield -----
 mod dot;
+mod drain;
 mod kinds;
 mod periodic;
 mod pickups;

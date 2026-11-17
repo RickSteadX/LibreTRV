@@ -16,10 +16,11 @@
 //! at its bone posed then, turned by the bone, hitting the players in it, up to f25, and wearing
 //! its blocks; it ends at its release, its f14 mods on its sheet as a 0xBA's (FACT
 //! `FUN_1406d9120`, `FUN_1406d84c0`; [`trove_content::tables::ChannelUse`], Shadow Titans step
-//! PG1). A tick due at or past its release does not run (ours). A mob's 0x6C's f19 slow is on its
-//! sheet from its begin to its end, as a 0xBA's mods (Shadow Titans step PG3, as a walker's
-//! `swing_slow`). A mob's 0x78 slows it and tells its aim at its begin; its states run the rest
-//! (`crate::mobs`'s `leap`, Shadow Titans step DN5).
+//! PG1). A tick due at or past its release does not run (ours). A player's held 0x184 ticks
+//! through the same `Sim::shape_hits`, its shape at its class rig's bone (the Dracolyte's step
+//! DR2). A mob's 0x6C's f19 slow is on its sheet from its begin to its end, as a 0xBA's mods
+//! (Shadow Titans step PG3, as a walker's `swing_slow`). A mob's 0x78 slows it and tells its aim at
+//! its begin; its states run the rest (`crate::mobs`'s `leap`, Shadow Titans step DN5).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -308,25 +309,44 @@ impl Sim {
         now: Instant,
     ) -> Vec<Outgoing> {
         let mut events = Vec::new();
-        let (Some(start), Some(volume)) = (channel.start(path), channel.volume.as_ref()) else {
+        let Some(start) = channel.start(path) else {
             return events;
         };
         let release = channel.release(path);
         #[allow(clippy::cast_precision_loss)]
         let due = |n: usize| start + channel.period * n as f32;
         while channel.period > 0.0 && due(*ticked) <= elapsed && due(*ticked) < release {
-            let reach = self.swing_reach(id, volume, [Some(path), None], due(*ticked));
+            let moment = due(*ticked);
             *ticked += 1;
-            let mut targets = self.swung_at(id, &reach, &[], now);
-            targets.truncate(channel.most);
-            events.extend(self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0));
-            events.extend(self.swung_blocks(blocks, id, &reach, hit, &mut Vec::new(), now));
+            events.extend(self.shape_hits(blocks, id, (channel, path, hit), moment, now));
         }
         events
     }
 
+    /// One tick of the channel of `id`, a creature or a player, its `path` and its `hit`, at
+    /// `moment` seconds into its path (module docs; the Dracolyte's step DR2): its shape posed
+    /// then, its hits on up to f25 hostiles in it, then each block in it worn by f31.
+    pub(crate) fn shape_hits(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        (channel, path, hit): (&ChannelUse, &SwingPath, &DamageParameters),
+        moment: f32,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(volume) = channel.volume.as_ref() else {
+            return Vec::new();
+        };
+        let reach = self.swing_reach(id, volume, [Some(path), None], moment);
+        let mut targets = self.swung_at(id, &reach, &[], now);
+        targets.truncate(channel.most);
+        let mut events = self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0);
+        events.extend(self.swung_blocks(blocks, id, &reach, hit, &mut Vec::new(), now));
+        events
+    }
+
     /// What `moment` seconds into the `paths` of `volume`, its bone's and its second bone's, the
-    /// creature `id` reaches (module docs).
+    /// creature or player `id` reaches (module docs).
     fn swing_reach(
         &self,
         id: EntityId,
@@ -345,7 +365,8 @@ impl Sim {
         MeleeReach::of(volume).with_sweep(Sweep::new(anchors).map(Arc::new))
     }
 
-    /// The blocks of `reach` not yet `worn` that the creature `id`'s `hit` wears (module docs).
+    /// The blocks of `reach` not yet `worn` that the creature or player `id`'s `hit` wears (module
+    /// docs).
     fn swung_blocks(
         &mut self,
         blocks: &Blocks,
@@ -382,8 +403,8 @@ impl Sim {
         events
     }
 
-    /// The hostile targets in `reach` of the creature `id`, but those `struck` (module docs); a
-    /// mob's, players alone, as its bullet's.
+    /// The hostile targets in `reach` of the creature or player `id`, but those `struck` (module
+    /// docs); a mob's, players alone, as its bullet's.
     fn swung_at(
         &self,
         id: EntityId,

@@ -1219,3 +1219,287 @@ async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodge
     assert!(dodged.elapsed() < Duration::from_millis(1_500));
     assert!(!gone(&log, steady_id));
 }
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_dracolyte`. A level 5 puppet of the install's Dracolyte, listed since step DR11, with
+/// a plain staff, dealing a thousandth so that a fae lives through each use, away from the
+/// watcher, shows the dragon in form A on its shoulder. Its flame held 1.1 s on a fae hits 4
+/// times, fills Dragonpower to 4 and slows it ×0.6 while held; Spit Fire then empties the pool and
+/// fires the fireball, which explodes. Burnt Offering's idol, flamed, explodes after the flame's
+/// second tick, where its fuse would take 2 s, and the throw tells it its energy. Avatar of Flame
+/// tells its dragon form, the same hold in it hits 5 times, and the class's set comes back about
+/// 15 s on. A switch to the ice mage takes the dragon and the switch back brings a new one, each
+/// before the class is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_dragon() {
+    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
+    use trove_entity::wires::{STATS, TAGS, TEAM, TRANSFORM};
+    use trove_entity::{Change, UpdateView, Val};
+    use trove_world::stats::op::MULTIPLY;
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    use troved::world::net_event::{BEGIN_INTERACTION, END_INTERACTION};
+    const DRACO: &str = "abilities/dracolyte";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
+    let players = PlayerBuilder::load(&install, base)
+        .expect("the classes load")
+        .with_world(&content);
+    let (dracolyte, ice_mage) = (3, 6);
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(dracolyte)).unwrap(),
+        )),
+        mobs: Some(std::sync::Arc::new(MobCatalog::of(
+            &content.prefabs,
+            &content.data,
+        ))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let me = puppet.entity;
+    let spawned = |m: &RawMessage, name: &str| {
+        let shown = reading::parse_object_spawn(m)?;
+        (shown.asset_path?.ends_with(name)).then_some(shown.entity)
+    };
+    // Its dragon, whose 0x0C names it, not the watcher's, a Dracolyte too, in form A: its place,
+    // its rig and parts, its owner and its tags.
+    let its_dragon = |m: &RawMessage| {
+        let dragon = spawned(m, "dragon_familiar_npc")?;
+        let spawn = wire::WorldSpawnEntity::from_raw(m).ok()?;
+        let view = UpdateView::parse_lenient(&spawn.entity).ok()?;
+        let owner = view.component(TEAM)?.field(0)?;
+        matches!(owner, Val::I64(owner) | Val::Int(owner) if owner as u64 == me).then_some(())?;
+        let wires: Vec<u64> = view.wires().collect();
+        assert_eq!(wires, [TRANSFORM, 0x50, 0x178, TEAM, TAGS]);
+        Some(dragon)
+    };
+    let class_told =
+        |class: i64| move |m: &RawMessage| reading::parse_class_update(m) == Some((me, class));
+    let switch = async |class: &str| {
+        let class = ClassName::new(class).unwrap();
+        act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    };
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 5,
+        class: None,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    switch("dracolyte").await;
+    // The dragon on its shoulder, shown with it.
+    let (_, dragon) = until_found(&mut player.world, its_dragon).await;
+    // A plain staff: the flame wants a weapon.
+    let prefab = PrefabPath::new("equipment/adventure/weapon_staff_clubits_01").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(prefab.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: Some(0),
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    act(
+        &harness,
+        puppet.id,
+        PuppetAction::Teleport { x: x + 24.0, y, z },
+    )
+    .await;
+
+    let event = |m: &RawMessage| {
+        let is_event = m.type_id == wire::WorldNetEvent::TYPE_ID;
+        is_event
+            .then(|| server_event(m))
+            .filter(|(who, ..)| *who == me)
+    };
+    let named = |name: &'static str| move |m: &RawMessage| event(m).is_some_and(|e| e.1 == name);
+    let power = |m: &RawMessage| match event(m)?.2.as_slice() {
+        [Param::Uint(1), Param::F32(old), Param::F32(new)] => Some((*old, *new)),
+        _ => None,
+    };
+    // Its modifiers' changes: the ids added with (stat, operation, amount), and those removed.
+    let modifiers = |m: &RawMessage| {
+        let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
+        (update.entity_or_container_id as u64 == me).then_some(())?;
+        let view = UpdateView::parse_lenient(&update.state).ok()?;
+        let patch = view.component(STATS)?.patch(0, 1)?;
+        let added = patch.entries.iter().filter_map(|(id, change)| {
+            let Change::Replace(Val::Obj(modifier)) = change else {
+                return None;
+            };
+            match (modifier.get(0, 0), modifier.get(0, 1), modifier.get(0, 2)) {
+                (Some(Val::Int(stat)), Some(Val::Int(op)), Some(Val::F32(amount))) => {
+                    Some((*id, (*stat, *op, *amount)))
+                }
+                _ => None,
+            }
+        });
+        Some((added.collect::<Vec<_>>(), patch.removed.clone()))
+    };
+    let stats = |m: &RawMessage| modifiers(m).is_some();
+    let at = |log: &[RawMessage], found: &dyn Fn(&RawMessage) -> bool| log.iter().position(found);
+    let path = |name: &str| Some(PrefabPath::new(format!("{DRACO}/{name}")).unwrap());
+    let flame = PuppetAction::Ability {
+        path: path("basic_attack"),
+        aim: None,
+    };
+    // One hold of the flame: its messages up to its end, and its hits.
+    let hold = async |world: &mut Client| {
+        let before = status(&harness, puppet.id).await.hits_dealt;
+        act(&harness, puppet.id, flame.clone()).await;
+        let log = until_all(world, |log| {
+            at(log, &named(BEGIN_INTERACTION)) < at(log, &named(END_INTERACTION))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let hits = status(&harness, puppet.id).await.hits_dealt - before;
+        (log, hits)
+    };
+
+    // The flame: 4 hits in its hold, Dragonpower 1 a hit, the slow on at its begin and off after.
+    let fae = mob_beside(&harness, puppet.id).await;
+    let (log, hits) = hold(&mut player.world).await;
+    assert_eq!(hits, 4);
+    let log = [
+        log,
+        until_all(&mut player.world, |log| log.iter().any(stats)).await,
+    ]
+    .concat();
+    let (begun, filled) = (
+        at(&log, &named(BEGIN_INTERACTION)),
+        at(&log, &|m| power(m).is_some()),
+    );
+    let changes: Vec<(f32, f32)> = log.iter().filter_map(power).collect();
+    assert_eq!(changes.last().map(|change| change.1), Some(4.0));
+    // The slow, a ×0.6 of the move speed (stat 8), added and then removed.
+    let slowed = log.iter().enumerate().find_map(|(i, m)| {
+        let (added, _) = modifiers(m)?;
+        let slow = added
+            .iter()
+            .find(|(_, modifier)| *modifier == (8, MULTIPLY, 0.6));
+        slow.map(|(id, _)| (i, *id))
+    });
+    let (on, slow) = slowed.expect("the slow on");
+    assert!(
+        Some(on) > begun && Some(on) < filled,
+        "the slow on in its hold"
+    );
+    let last_fill = log.iter().rposition(|m| power(m).is_some());
+    let off = log
+        .iter()
+        .rposition(|m| modifiers(m).is_some_and(|(_, gone)| gone.contains(&slow)));
+    assert!(off > last_fill, "the slow off");
+
+    // Spit Fire at 4: the pool emptied before the fireball, and its explosion.
+    let [fx, fy, fz] = fae.position;
+    let spit = PuppetAction::Ability {
+        path: path("dragon"),
+        aim: Some([fx, fy + 1.0, fz]),
+    };
+    act(&harness, puppet.id, spit).await;
+    let log = until_all(&mut player.world, |log| {
+        log.iter()
+            .any(|m| spawned(m, "dragon_effect_explosion_2").is_some())
+    })
+    .await;
+    let emptied = at(&log, &|m| power(m) == Some((4.0, 0.0)));
+    let fired = at(&log, &|m| spawned(m, "dragon_effect_shot_2").is_some());
+    assert!(
+        emptied.is_some() && emptied < fired,
+        "{emptied:?} {fired:?}"
+    );
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+
+    // Burnt Offering by a fae, then the flame: the idol explodes within the flame's hold.
+    let fae = mob_beside(&harness, puppet.id).await;
+    let energy = energy_told(&harness, puppet.id).await;
+    let throw = PuppetAction::Ability {
+        path: path("idol_bomb"),
+        aim: Some(fae.position),
+    };
+    act(&harness, puppet.id, throw).await;
+    until_found(&mut player.world, |m| spawned(m, "idol_bomb_effect_idol")).await;
+    let (log, _) = hold(&mut player.world).await;
+    let blast = at(&log, &|m| {
+        spawned(m, "idol_bomb_effect_explosion").is_some()
+    });
+    // Two flame ticks, at 0.2 and 0.45 s, each tell the fae's and the idol's Dragonpower; the
+    // blast comes before the third.
+    let fills: Vec<usize> = (0..log.len())
+        .filter(|&i| power(&log[i]).is_some())
+        .collect();
+    assert!(at(&log, &named(BEGIN_INTERACTION)) < blast);
+    assert!(
+        fills.len() > 4 && Some(fills[3]) < blast && blast < Some(fills[4]),
+        "{fills:?} {blast:?}"
+    );
+    assert!(
+        energy_told(&harness, puppet.id).await > energy,
+        "the throw's energy told"
+    );
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+
+    // Avatar of Flame: the dragon's set told, 5 hits in the same hold, the class's set at 15 s.
+    let set = |m: &RawMessage| {
+        let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
+        (update.entity_or_container_id as u64 == me).then_some(())?;
+        let view = UpdateView::parse_lenient(&update.state).ok()?;
+        match view.component(0x52)?.field(0)? {
+            Val::Str(set) => Some(set),
+            _ => None,
+        }
+    };
+    let avatar = PuppetAction::Ability {
+        path: path("dragonman"),
+        aim: None,
+    };
+    act(&harness, puppet.id, avatar).await;
+    let (_, formed) = until_found(&mut player.world, set).await;
+    let became = std::time::Instant::now();
+    assert!(formed.contains("dracolyte_ultimate"), "{formed}");
+    mob_beside(&harness, puppet.id).await;
+    let (_, hits) = hold(&mut player.world).await;
+    assert_eq!(hits, 5);
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+    let (_, back) = until_found(&mut player.world, set).await;
+    assert!(!back.contains("ultimate"), "{back}");
+    assert!(became.elapsed() > Duration::from_secs(14));
+
+    // A switch away takes the dragon and the switch back brings it, each before the class is
+    // told.
+    let familiar = |log: &[RawMessage]| log.iter().find_map(its_dragon);
+    switch("icemage").await;
+    let (left, ()) =
+        until_found(&mut player.world, |m| class_told(ice_mage)(m).then_some(())).await;
+    switch("dracolyte").await;
+    let (back, ()) = until_found(&mut player.world, |m| {
+        class_told(dracolyte)(m).then_some(())
+    })
+    .await;
+    assert!(familiar(&left).is_none() && familiar(&back).is_some());
+    assert!(
+        left.iter()
+            .any(|m| reading::parse_object_despawn(m) == Some(dragon))
+    );
+}

@@ -24,10 +24,13 @@
 //! step T5). A fuse ([`Prefab::is_fuse`]) stands where its projectile
 //! rests with its prefab's health and stats, its 0x13C's effect ends it, cast by no one, nothing
 //! else hits it (ours), its 0x12C spawns what follows at the next tick, and it goes a tick after
-//! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). A minion is
-//! activated at its first tick, and a turret or a walker acts from the next; a state a minion plays
-//! fires its text keys. Any other entity stands until it is removed, or falls first when a spawn
-//! threw it.
+//! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). One on the mob side
+//! ([`Prefab::on_mob_side`]) that a player's chain casts shows its prefab's team and is a side of
+//! its own: every player's chain takes it, its thrower's and their minions' too, no mob's or
+//! trap's, each hit within its 0x02 clamp, and its death is no kill (ours, INFERRED from the
+//! Dracolyte's idols' team 2; dracolyte step DR8). A minion is activated at its first tick, and a
+//! turret or a walker acts from the next; a state a minion plays fires its text keys. Any other
+//! entity stands until it is removed, or falls first when a spawn threw it.
 //!
 //! A 0x22A flies as a 0xAE and turns back once (`Flight::turn`): past its s1.f0 blocks from its
 //! start, or at what its f11 turns on (`contact`), then flies straight at where its owner's body
@@ -75,10 +78,13 @@
 //! chain's ranked one's (f1 1), of its own 0x0E's MaxHealth and MovementSpeed (one of
 //! 0 never walking, home neither: [`MobSeed::ranked`]) and its caster's f7 stats (LU1), its
 //! 0x140's inline 0x11A applied at its birth (LU2,
-//! [`RANKED_INLINE_CLASS`]), with no world tags. A mob's chain's 0x210 holder is not born out of
-//! its owner's check (`Sim::owner_keeps`), but a mob whose owner is in the world, which is born
-//! and goes at the next tick (T4), nor is a dead Titan's summon (LU1; B5: its live ones leave
-//! after it, `Sim::summons_leave`).
+//! [`RANKED_INLINE_CLASS`]), with no world tags. A mob's or a player's 0x210 holder is not born
+//! out of its owner's check (`Sim::owner_keeps`), but a mob whose owner is in the world, which is
+//! born and goes at the next tick (T4), nor is a dead Titan's summon (LU1; B5: its live ones
+//! leave after it, `Sim::summons_leave`); a player's holder with a class goes, as at the end of
+//! its life, at the first tick its owner fails the check, of another class the client numbers or
+//! with f3 dead (`Sim::owner_fails`; INFERRED the moments of the exe's further listener, the
+//! Dracolyte's step DR9).
 //! Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`, the traps' entities
 //! counted apart. A `Bone` place's launch throws its spawns at f0 times a factor, turned by the
 //! bone's world turn, or with its f2 by the heading alone, then by a yaw about the up axis, each
@@ -98,7 +104,10 @@
 //! player's throw's creature whose tags name a piñata's rolls is born so too, of no owner
 //! ([`crate::lootbox`]), as is such a creature of a 0x11A of a player's chain (a Bobble Pod's).
 //! A 0x1A0, a thrown sponge's, asks its thrower's world at its first tick to take the liquid about
-//! it (`crate::instance::Soak`) and goes a tick later, as an explosion does.
+//! it (`crate::instance::Soak`) and goes a tick later, as an explosion does. A breath's
+//! (0x198) is the f3 of the tier its owner's pool met at its RPC ([`crate::abilities`]) at f6 for
+//! that bullet's own life, its mask 0x40F, from the client's origin unless that is past √10 from
+//! the owner's place (FACT `FUN_140658390`).
 //!
 //! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
@@ -199,7 +208,8 @@ pub(crate) const SHOTS_PER_SPACING: usize = 3;
 pub(crate) const SHOT_MASK: i64 = 0x40F;
 
 /// The exe replaces a shot's origin farther than this from the server's bone point, in blocks:
-/// √10 (FACT `FUN_14078e3e0`, on the authority only; the note's sections 1.1 and 4.1).
+/// √10 (FACT `FUN_14078e3e0`, on the authority only; the note's sections 1.1 and 4.1), and a
+/// breath's from its owner's place (FACT `FUN_140658390`).
 pub(crate) const ORIGIN_REACH: f32 = 3.162_278;
 
 /// The exe replaces a launcher's origin farther than this from its f8 bone, in blocks: a distance
@@ -793,9 +803,9 @@ pub(crate) fn root_of(ents: &Entities, entity: EntityId) -> EntityId {
 impl Sim {
     /// The live entities `caster` may take at `now` (module docs): the live mobs in id order, then
     /// the players alive and done loading in session order (rule 2 of `entities.rs`), then the
-    /// live minions by id, then for a player's chain the props its hits take by id
-    /// ([`Sim::takes_hits`]), never the caster or the root of its chain, each marked hostile to it
-    /// ([`Sim::hostile`]), else on its side, with its body.
+    /// live minions by id, then for a player's chain the live fuses on the mob side and the props
+    /// its hits take by id ([`Sim::takes_hits`]), never the caster or the root of its chain, each
+    /// marked hostile to it ([`Sim::hostile`]), else on its side, with its body.
     pub(crate) fn targets(&self, caster: EntityId, now: Instant) -> Vec<Target> {
         self.chain_targets(caster, false, now)
     }
@@ -824,15 +834,20 @@ impl Sim {
             .keys()
             .filter(|&&id| !self.ents.dead(id) && other(id))
             .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
-        // A prop is no one's friend: listed for a player's chain alone.
+        // A prop and a fuse on the mob side are no one's friends: listed for a player's chain
+        // alone.
         let player_chain = self.ents.session.contains_key(&root);
+        let sided = (self.ents.sided.keys())
+            .filter(|&&id| player_chain && !self.ents.dead(id) && other(id))
+            .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
         let props = self
             .ents
             .prop
             .keys()
             .filter(|&&id| player_chain && self.takes_hits(id))
             .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
-        mobs.chain(players).chain(minions).chain(props).collect()
+        let things = sided.chain(props);
+        mobs.chain(players).chain(minions).chain(things).collect()
     }
 
     /// Whether a player's hit takes the prop `id` (`crate::dungeon_runs`, `crate::skulls`): a chest
@@ -902,10 +917,14 @@ impl Sim {
     /// player is team 1. A dungeon prop is hurt by a player's chain alone, a mob's by no mob's, a
     /// player's by a player's only in a PvP world, a chain cast by no one, a trap's, hurts players'
     /// alone (ours); any other pair is hostile, but for one chain's own entities, a player's
-    /// minions among them (FACT `FUN_140784200`: the caster's own entity is a friend).
+    /// minions among them (FACT `FUN_140784200`: the caster's own entity is a friend). A fuse on
+    /// the mob side is hurt by every player's chain alone, its own thrower's too (module docs).
     fn hostile(&self, (root, mob): (EntityId, bool), target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
             return self.ents.session.contains_key(&root);
+        }
+        if self.ents.sided.contains_key(&target) {
+            return !mob && self.ents.session.contains_key(&root);
         }
         let target = root_of(&self.ents, target);
         if target == root {
@@ -1035,14 +1054,14 @@ impl Sim {
         }
         let feet = player.position.to_array();
         let bone = [feet[0], feet[1] + BONE_HEIGHT, feet[2]];
-        // The client's origin, or the stand-in for one farther than `reach` from it.
-        let origin_within = |reach: f32| {
+        // The client's origin, or `about` for one farther than `reach` from it.
+        let origin_within = |about: [f32; 3], reach: f32| {
             let near =
-                origin.iter().all(|axis| axis.is_finite()) && distance(origin, bone) <= reach;
+                origin.iter().all(|axis| axis.is_finite()) && distance(origin, about) <= reach;
             if !near {
                 debug!(owner = %owner, "a shot's origin far from its owner; the owner's stands in");
             }
-            if near { origin } else { bone }
+            if near { origin } else { about }
         };
         let kind = self
             .content
@@ -1057,7 +1076,7 @@ impl Sim {
                     bullet: shooter.bullets.get(turn).map(String::as_str),
                     speed: shooter.speed * player.stats.value(PROJECTILE_SPEED),
                     way: unit(direction),
-                    origin: origin_within(ORIGIN_REACH + ORIGIN_ALLOWANCE),
+                    origin: origin_within(bone, ORIGIN_REACH + ORIGIN_ALLOWANCE),
                     gravity: None,
                     life: Some(shooter.life),
                     mask: Some(SHOT_MASK),
@@ -1072,7 +1091,7 @@ impl Sim {
                     speed: tier.map_or(0.0, |tier| tier.speed)
                         * player.stats.value(PROJECTILE_SPEED),
                     way: unit(direction),
-                    origin: origin_within(ORIGIN_REACH + ORIGIN_ALLOWANCE),
+                    origin: origin_within(bone, ORIGIN_REACH + ORIGIN_ALLOWANCE),
                     gravity: None,
                     life: None,
                     mask: Some(if charged.meets_bodies {
@@ -1083,11 +1102,27 @@ impl Sim {
                     pierce: Some(charged.pierce()),
                 }
             }
+            // The tier the breath fired, at its f6 with no stat, its mask 0x40F, from its owner's
+            // place for an origin farther than √10 from it, the familiar's f5 empty (FACT
+            // `FUN_140658390`).
+            Some(UseKind::Breath(breath)) => {
+                let tier = breath.tiers.get(&u64::from(*shot));
+                Launch {
+                    bullet: tier.map(|tier| tier.shot.as_str()),
+                    speed: tier.map_or(0.0, |tier| tier.speed),
+                    way: unit(direction),
+                    origin: origin_within(feet, ORIGIN_REACH),
+                    gravity: None,
+                    life: None,
+                    mask: Some(SHOT_MASK),
+                    pierce: None,
+                }
+            }
             Some(UseKind::Launcher(launcher)) => Launch {
                 bullet: Some(launcher.bullet.as_str()),
                 speed: launcher.speed,
                 way: lifted(direction, launcher.lift),
-                origin: origin_within(LAUNCH_REACH + ORIGIN_ALLOWANCE),
+                origin: origin_within(bone, LAUNCH_REACH + ORIGIN_ALLOWANCE),
                 gravity: Some(launcher.gravity),
                 life: launcher.life,
                 mask: Some(SHOT_MASK),
@@ -1251,6 +1286,7 @@ impl Sim {
         if ents.stopped.contains_key(&id)
             || gone(ents.lifetime.get(&id))
             || gone(ents.removal.get(&id))
+            || self.owner_fails(id, now)
         {
             return self.despawn(id);
         }
@@ -1999,8 +2035,10 @@ impl Sim {
         seed.stats = crate::combat::CombatStats::from_values(values);
     }
 
-    /// Whether 0x210's birth check keeps `prefab` born at `at` by the mob `owner` at `now`
-    /// ([`trove_content::tables::OwnerCheck`]; Shadow Titans step LU1).
+    /// Whether 0x210's check keeps `prefab` at `at` by the mob or player `owner` at `now`
+    /// ([`trove_content::tables::OwnerCheck`]; Shadow Titans step LU1): its class against a
+    /// player's of a client's number alone (ours: a mob's chain's, unset in every Titan's, stays
+    /// unread).
     fn owner_keeps(&self, prefab: &Prefab, owner: EntityId, at: [f32; 3], now: Instant) -> bool {
         let Some(check) = prefab.owner_check else {
             return true;
@@ -2009,7 +2047,31 @@ impl Sim {
             return false;
         };
         let far = check.range > 0.0 && crate::mobs::distance_3d(at, there) > check.range;
-        !far && !(check.with_owner && self.ents.dead(owner))
+        let own = self.class_number(owner);
+        let other = check
+            .class
+            .is_some_and(|class| own.is_some_and(|own| own != class));
+        !far && !other && !(check.with_owner && self.ents.dead(owner))
+    }
+
+    /// Whether the ability entity `id`, a holder of 0x210's class check cast by a player, fails
+    /// it at `now` (module docs).
+    fn owner_fails(&self, id: EntityId, now: Instant) -> bool {
+        let ents = &self.ents;
+        let (Some(spawned), Some(&owner)) = (ents.spawned.get(&id), ents.owner.get(&id)) else {
+            return false;
+        };
+        if !ents.session.contains_key(&owner) {
+            return false;
+        }
+        let Some(prefab) = self.content.prefabs.get(&spawned.prefab) else {
+            return false;
+        };
+        if prefab.owner_check.is_none_or(|check| check.class.is_none()) {
+            return false;
+        }
+        let at = self.at(id, now).unwrap_or_default();
+        !self.owner_keeps(prefab, owner, at, now)
     }
 
     /// Where an entry of a `RandomInRadius` place of `scatter` about `at` stands over `blocks`
@@ -2132,10 +2194,12 @@ impl Sim {
             debug!(prefab = %spawn.prefab, depth, "too many ability entities; not spawned");
             return Vec::new();
         }
-        // A mob's chain's holder of 0x210 goes at its birth as its check says (step LU1).
+        // A mob's or a player's holder of 0x210 goes at its birth as its check says (steps LU1
+        // and the Dracolyte's DR9).
         let mob = self.ents.of_mob(&spawn);
-        if mob && !self.owner_keeps(prefab, spawn.caster, spawn.position, now) {
-            debug!(prefab = %spawn.prefab, "a mob's 0x210 refused its birth");
+        let player = self.ents.session.contains_key(&spawn.caster);
+        if (mob || player) && !self.owner_keeps(prefab, spawn.caster, spawn.position, now) {
+            debug!(prefab = %spawn.prefab, "a 0x210 refused its birth");
             return Vec::new();
         }
         if prefab.is_minion() {
@@ -2177,6 +2241,8 @@ impl Sim {
                 .flatten(),
         };
         self.ents.spawn(id, birth);
+        // A fuse on the mob side shows its prefab's team (module docs).
+        let team = (prefab.team.filter(|_| self.ents.sided.contains_key(&id))).unwrap_or(team);
         // The flight's life when it flies, as `Entities::spawn` clamped it.
         let life = self.ents.projectile.get(&id).map(|flight| flight.life);
         let flies = life.is_some();

@@ -21,12 +21,15 @@
 //! type its f5 lets in (any when empty) and f3 does not refuse, on the cells its Shape's `KShape`
 //! meets about its holder plus its offset, air too with the Shape's f2: f0's block, flags f1 set and
 //! f2 cleared, for f3 seconds or, negative, for good. The Shape's fields follow its class name and
-//! parameters or the selector; the action is in section 2 or 3 (FACT, the install). Read only with
-//! the `Supported` filter, alone (the Spike Walker's four, FACT) or in an `All`, which takes a cell
-//! every clause takes, beside one `BlockType`: f0 the kinds it lets in, any when empty or left
-//! out, f1 those it refuses (FACT `FUN_140623ee0`, `FUN_140624200`; the Hydrakken's acid). Not one that lets in
-//! kind 179, which the exe judges by an inner kind troved does not keep, nor with what the engine
-//! does not run: a cap (the Shape's f3), f4, f5 false, f6 true.
+//! parameters or the selector; the action is in section 2 or 3 (FACT, the install). Read with the
+//! `Supported` filter alone (the Spike Walker's four, FACT) or an `All`, which takes a cell every
+//! clause takes, of `Supported`, one `BlockType` (f0 the kinds it lets in, any when empty or left
+//! out, f1 those it refuses; FACT `FUN_140623ee0`, `FUN_140624200`; the Hydrakken's acid) and one
+//! `Flags` as the `Destroyer`'s (Fireborn's ice, without `Supported`; the Dracolyte's step DR3),
+//! each class name in any case (28 other transformers write `blocktype` or `Blocktype`, FACT the
+//! install; INFERRED that the exe's factory ignores case). Not one that lets in kind 179, which the
+//! exe judges by an inner kind troved does not keep, nor with what the engine does not run: a cap
+//! (the Shape's f3), f4, f5 false, f6 true.
 
 use super::catalog::{float, text};
 use super::effects::{whole, wholes};
@@ -62,6 +65,10 @@ pub struct BlockTransformer {
     pub air: bool,
     /// Its `BlockType`'s f0 and f1: the kinds a cell it takes holds, any when empty, and not.
     pub kinds: [Vec<u16>; 2],
+    /// Its filter holds `Supported`: it takes only a replaceable cell over a solid one.
+    pub supported: bool,
+    /// Its `Flags`' f1: the flags a cell it takes must not hold, its stored bits 0 to 2.
+    pub refused_flags: u32,
     /// f0: the placeable whose block it puts in a cell.
     pub block: String,
     /// f1 and f2: the flags it sets and clears in a cell, its stored bits 0 to 2 (wire 29 to 31).
@@ -107,11 +114,7 @@ pub(super) fn read(doc: &Document<'_>) -> Option<BlockConverter> {
                 let bound = |value: &Value<'_>| u32::try_from(value.as_zigzag()?).ok();
                 hardness = Some([bound(low)?, bound(high)?]);
             }
-            "Flags" if low.as_items()?.is_empty() => {
-                for flag in high.as_items()? {
-                    refused_flags |= u32::try_from(flag.as_zigzag()?).ok()?;
-                }
-            }
+            "Flags" => refused_flags |= refused(low, high)?,
             _ => return None,
         }
     }
@@ -130,21 +133,34 @@ pub(super) fn read(doc: &Document<'_>) -> Option<BlockConverter> {
     )
 }
 
-/// The kinds a transformer's `filter` lets in and refuses (module docs); `None` for a filter not
-/// read.
-fn filter_kinds(filter: &Object<'_>) -> Option<[Vec<u16>; 2]> {
-    let clauses = match text(filter, 0).as_str() {
-        "Supported" => vec![filter],
-        "All" => (after_class(filter, 0)?.as_items()?.iter())
+/// The flags a `Flags` clause of fields `low` and `high` refuses (module docs); `None` for one
+/// that asks for a flag.
+fn refused(low: &Value<'_>, high: &Value<'_>) -> Option<u32> {
+    if !low.as_items()?.is_empty() {
+        return None;
+    }
+    (high.as_items()?.iter()).try_fold(0, |all, flag| {
+        Some(all | u32::try_from(flag.as_zigzag()?).ok()?)
+    })
+}
+
+/// What a transformer's `filter` takes (module docs): the kinds it lets in and refuses, whether it
+/// holds `Supported`, and the flags it refuses; `None` for a filter not read.
+fn filter_of(filter: &Object<'_>) -> Option<([Vec<u16>; 2], bool, u32)> {
+    let class = |object: &Object<'_>| text(object, 0).to_ascii_lowercase();
+    let clauses = match class(filter).as_str() {
+        "supported" => vec![filter],
+        "all" => (after_class(filter, 0)?.as_items()?.iter())
             .map(|clause| clause.as_sections()?.first())
             .collect::<Option<Vec<_>>>()?,
         _ => return None,
     };
-    let (mut kinds, mut supported, mut typed) = ([Vec::new(), Vec::new()], false, false);
+    let mut kinds = [Vec::new(), Vec::new()];
+    let (mut supported, mut typed, mut flags) = (false, false, None);
     for clause in clauses {
-        match text(clause, 0).as_str() {
-            "Supported" => supported = true,
-            "BlockType" if !typed => {
+        match class(clause).as_str() {
+            "supported" => supported = true,
+            "blocktype" if !typed => {
                 typed = true;
                 for (into, number) in kinds.iter_mut().zip([0, 1]) {
                     let listed = after_class(clause, number).and_then(Value::as_items);
@@ -153,10 +169,13 @@ fn filter_kinds(filter: &Object<'_>) -> Option<[Vec<u16>; 2]> {
                     }
                 }
             }
+            "flags" if flags.is_none() => {
+                flags = Some(refused(after_class(clause, 0)?, after_class(clause, 1)?)?);
+            }
             _ => return None,
         }
     }
-    (supported && !kinds[0].contains(&179)).then_some(kinds)
+    (!kinds[0].contains(&179)).then_some((kinds, supported, flags.unwrap_or(0)))
 }
 
 /// The transformer a prefab's 0x1F4 sections hold (module docs); `None` for another mode or
@@ -165,7 +184,7 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
     let target = doc.sections.get(1)?;
     let selector = target.get(0)?.as_object()?;
     let filter = selector.get(1)?.as_object()?.get(0)?.as_object()?;
-    let kinds = filter_kinds(filter)?;
+    let (kinds, supported, refused_flags) = filter_of(filter)?;
     if text(selector, 0) != "Shape" {
         return None;
     }
@@ -198,6 +217,8 @@ pub(super) fn transformer(doc: &Document<'_>) -> Option<BlockTransformer> {
         offset: [x.as_f32()?, y.as_f32()?, z.as_f32()?],
         air: whole_of(own(2))? != 0,
         kinds,
+        supported,
+        refused_flags,
         block: text(params, 0),
         flags: [flag(1)?, flag(2)?],
         lasts: (lasts >= 0.0).then_some(lasts),

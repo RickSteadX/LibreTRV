@@ -404,6 +404,7 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
         on_healed: false,
         health_share: 0.0,
         on_begin,
+        removes_at_end: false,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,

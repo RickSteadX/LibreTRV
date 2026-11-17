@@ -387,6 +387,12 @@ pub const LAUNCHER_COMPONENT: i64 = 273;
 /// The charged shooter 0xBE's index, on which its `SetProjectileOrigin` comes (FACT, its slot 8
 /// returns 0x5F).
 pub const CHARGED_COMPONENT: i64 = 95;
+/// The item RPC of a familiar breath's press, `(vec3f origin, vec3f direction)` in its payload, on
+/// 0x198, whose index [`BREATH_COMPONENT`] is (FACT `FUN_140658dc0`, `FUN_140658c50`; the schema
+/// lists one vec3f, an extraction gap).
+pub const SET_PROJECTILE_ORIGIN_AND_FIRE: &str = "SetProjectileOriginAndFire";
+/// The familiar breath 0x198's index (FACT, the Dracolyte design's section 1).
+pub const BREATH_COMPONENT: i64 = 204;
 /// The fan 0x2FC's index, on which its `SetProjectileOrigin` comes (FACT `FUN_140697970`; OBSERVED
 /// 21 of 21).
 pub const FAN_COMPONENT: i64 = 382;

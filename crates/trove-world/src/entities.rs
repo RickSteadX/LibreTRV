@@ -27,7 +27,9 @@
 //! - `brain`, 0x56, 0xDE and 0x6C: a mob's AI, swing, sheet, birth record and removal time;
 //!   `minion`, 0x56 and 0xDE: a minion's brain ([`crate::ability_entities`]), never a mob's;
 //! - `session`: a player's session, its key in the player store; `prop`: a dungeon prop's own
-//!   ([`crate::dungeon_runs`]); `ally`: an ally's follow state; `marker`: a stationary target's.
+//!   ([`crate::dungeon_runs`]); `ally`: an ally's follow state; `marker`: a stationary target's;
+//! - `sided`, 0x0C f1 and 0x02's clamp: a player's chain's fuse on the mob side, with its clamp
+//!   ([`trove_content::tables::Prefab::on_mob_side`], `crate::ability_entities`).
 //!
 //! Four rules:
 //! 1. A system that emits events walks one id list once and branches on presence.
@@ -46,6 +48,8 @@
 
 use std::collections::BTreeMap;
 use std::time::Instant;
+
+use trove_content::tables::HitClamp;
 
 use crate::ability_entities::sweep::Body;
 use crate::ability_entities::{Blast, Fall, Flight, Minion};
@@ -86,6 +90,7 @@ pub(crate) struct Entities {
     pub(crate) prop: BTreeMap<EntityId, RunProp>,
     pub(crate) ally: BTreeMap<EntityId, Follow>,
     pub(crate) marker: BTreeMap<EntityId, Marked>,
+    pub(crate) sided: BTreeMap<EntityId, Option<HitClamp>>,
 }
 
 /// What a stationary target goes with: the woken dungeon at this origin, or this mob.
@@ -162,6 +167,7 @@ impl Entities {
             prop,
             ally,
             marker,
+            sided,
         } = self;
         let cast = owner.remove(&id).is_some();
         spawned.remove(&id);
@@ -186,6 +192,7 @@ impl Entities {
         prop.remove(&id);
         ally.remove(&id);
         marker.remove(&id);
+        sided.remove(&id);
         let at = stop.or(last);
         // Every cast is placed at its birth, so no despawn tells the origin for want of a place.
         debug_assert!(!cast || at.is_some(), "{id} had no place");

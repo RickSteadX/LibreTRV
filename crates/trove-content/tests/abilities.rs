@@ -757,7 +757,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         let readiness = uses.readiness(&path).expect("held");
         assert!(readiness.is_ready(), "{name}: {readiness:?}");
     }
-    // The ice mage's abilities the mods' swap adds are read but not ready: a summon of 0x184.
+    // The ice mage's abilities the mods' swap adds are read but not ready: a channel 0x184 that
+    // spends health a tick (f23).
     let mods = uses
         .get("abilities/mods_02/icemage/primaryability_aoe_ability")
         .expect("swapped onto the ice mage's bar");
@@ -846,6 +847,250 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert!(matches!(read, Some(UseKind::BlastLeap(leap)) if !leap.unknown()));
     assert!(uses.get(bounce).is_none());
     assert!(uses.len() > 100, "{} abilities", uses.len());
+    // A player's held channel (the Dracolyte's step DR1): both flames are ready and start at their
+    // state's `start_fire` on their own rig, the buffed one on the dragon's; the listed classes hold
+    // no ready one, and the other classes' it turns ready are printed.
+    let channels = tables::ClassChannels::load(install, uses, effects).expect("channels");
+    for (name, set) in [
+        ("basic_attack_normal", "dracolyte.gsf"),
+        ("basic_attack_buffed", "dracolyte_ultimate.gsf"),
+    ] {
+        let path = format!("abilities/dracolyte/{name}");
+        let Some(UseKind::Channel(channel)) = uses.get(&path).map(|held| &held.kind) else {
+            panic!("{path}: no 0x184")
+        };
+        assert!(uses.engine_ready(&path), "{path}");
+        let posed = channels.get(&path, set).expect("posed");
+        let start = channel.start(posed);
+        eprintln!(
+            "{name} on {set}: {} bone {:?}, {:.3} s, start_fire at {start:?}, events {:?}",
+            posed.animation, posed.bone, posed.duration, posed.events
+        );
+        assert!(start.is_some(), "{name}: no start event on {set}");
+    }
+    for (rig, why) in &channels.skipped {
+        eprintln!("a channel not posed: {} on {}: {why}", rig.ability, rig.set);
+    }
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+    ];
+    let held: Vec<&str> = (uses.iter())
+        .filter(|held| matches!(held.kind, UseKind::Channel(_)) && uses.engine_ready(&held.path))
+        .map(|held| held.path.as_str())
+        .collect();
+    let of = |class: &str| uses.class_abilities(class).collect::<BTreeSet<_>>();
+    let listed_held: Vec<&&str> = (held.iter())
+        .filter(|path| listed.iter().any(|class| of(class).contains(**path)))
+        .collect();
+    assert!(listed_held.is_empty(), "{listed_held:?}");
+    let others: Vec<&&str> = (held.iter())
+        .filter(|path| !path.starts_with("abilities/dracolyte/"))
+        .collect();
+    eprintln!("held channels ready beside the Dracolyte's: {others:?}");
+    let unready = (uses.iter()).filter(|held| matches!(held.kind, UseKind::Channel(_)));
+    for held in unready.filter(|held| !uses.engine_ready(&held.path)) {
+        let ready = uses.readiness(&held.path).expect("held");
+        let unknown: Vec<String> = ready.unknown().map(|kind| format!("{kind:#x}")).collect();
+        eprintln!(
+            "a held channel not ready: {}: kinds {unknown:?}, unread {:?}, classes {:?}",
+            held.path, ready.unread, ready.unknown_classes
+        );
+    }
+    // Fireborn (the Dracolyte's step DR3): its triggers' f20 reads, so it is ready, and the
+    // converter they apply reads its filter; no listed class reaches a trigger with f20, and the
+    // abilities f20 turns ready are printed.
+    let passive = "abilities/dracolyte/passive_master_buff";
+    assert!(uses.engine_ready(passive), "{:?}", uses.readiness(passive));
+    let ice = effects.get("abilities/dracolyte/passive_effect_convert_ice");
+    let Some(EffectDetail::Convert(ice)) = ice.and_then(|ice| Some(&ice.effect.as_ref()?.detail))
+    else {
+        panic!("the converter does not read")
+    };
+    let read = (&ice.kinds, ice.supported, ice.refused_flags, ice.lasts);
+    assert_eq!(read, (&[vec![102], vec![]], false, 2, Some(20.0)));
+    let removes = |path: &str| {
+        let reach = effects
+            .reach(uses.get(path).expect("held").reaches())
+            .prefabs;
+        let mut details = reach.into_iter().flat_map(|prefab| {
+            let own = prefab.effect.iter().map(|effect| &effect.detail);
+            own.chain(prefab.inline_details())
+        });
+        details.any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.removes_at_end))
+    };
+    let listed_removing: Vec<&str> = (listed.iter())
+        .flat_map(|class| uses.class_abilities(class))
+        .filter(|path| removes(path))
+        .collect();
+    assert!(listed_removing.is_empty(), "{listed_removing:?}");
+    let turned: Vec<&str> = (uses.iter())
+        .filter(|held| removes(&held.path) && uses.engine_ready(&held.path))
+        .map(|held| held.path.as_str())
+        .collect();
+    assert!(turned.contains(&passive), "{turned:?}");
+    eprintln!("abilities ready with a trigger's f20: {turned:?}");
+    // Spit Fire (the Dracolyte's step DR5): its breath reads two tiers and is ready, its shot's
+    // prestige nova cut from its chain by its tag; no listed class reaches a `setnone` or a cut,
+    // and the abilities they turn ready are printed.
+    let spit = uses.get("abilities/dracolyte/dragon").expect("Spit Fire");
+    let UseKind::Breath(breath) = &spit.kind else {
+        panic!("{}: no 0x198", spit.path)
+    };
+    let tiers = breath.tiers.iter();
+    let tiers: Vec<_> = tiers
+        .map(|(key, t)| (*key, t.need, t.shot.as_str(), t.speed))
+        .collect();
+    let shot = "abilities/dracolyte/dragon_effect_shot_2";
+    assert_eq!(tiers, [(0, 0.0, "", 0.0), (1, 3.0, shot, 60.0)]);
+    assert_eq!((breath.fuel_type, breath.spend), (1, -1.0));
+    assert!(
+        uses.engine_ready(&spit.path),
+        "{:?}",
+        uses.readiness(&spit.path)
+    );
+    let cut: Vec<&str> = (effects.reach(spit.reaches()).cut.iter())
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    assert_eq!(cut, ["abilities/mods_02/dracolyte/primaryability_nova"]);
+    let gated = |path: &str| {
+        let reach = effects.reach(uses.get(path).expect("held").reaches());
+        reach.prefabs.iter().any(|prefab| sets_none(prefab)) || !reach.cut.is_empty()
+    };
+    let listed_gated: Vec<&str> = (listed.iter())
+        .flat_map(|class| uses.class_abilities(class))
+        .filter(|path| gated(path))
+        .collect();
+    assert!(listed_gated.is_empty(), "{listed_gated:?}");
+    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
+        .filter(|held| gated(&held.path))
+        .map(|held| held.path.as_str())
+        .partition(|path| uses.engine_ready(path));
+    eprintln!("behind a `setnone` or a cut, ready {ready:?}, not ready {unready:?}");
+    // Spit Fire and the prestige ring's copy, which only that ring's swap puts on a bar, are the
+    // install's breaths.
+    let nova = "abilities/mods_02/dracolyte/primaryability_nova_ability";
+    assert_eq!(ready, [spit.path.as_str(), nova]);
+    let breaths: Vec<&str> = (uses.iter())
+        .filter(|held| matches!(held.kind, UseKind::Breath(_)))
+        .map(|held| held.path.as_str())
+        .collect();
+    assert_eq!(breaths, ready);
+    // Avatar of Flame (the Dracolyte's step DR7): its polymorph reads, so it is ready; the
+    // install's only polymorph the engine runs is its own, which no listed class reaches, and the
+    // abilities and the mobs' brain uses that reach it are printed.
+    let avatar = "abilities/dracolyte/dragonman";
+    assert!(uses.engine_ready(avatar), "{:?}", uses.readiness(avatar));
+    let runs = |prefab: &&Prefab| prefab.polymorph().is_some_and(|form| !form.unread);
+    let forms: Vec<&Prefab> = effects.iter().filter(runs).collect();
+    let form = forms
+        .iter()
+        .map(|prefab| (prefab.path.as_str(), prefab.polymorph()));
+    let dragon = tables::Polymorph {
+        animations: "dracolyte_ultimate.gsf".to_owned(),
+        skeleton: "dracolyte_ultimate.skeleton.gr2".to_owned(),
+        hides: true,
+        footsteps: 3,
+        unread: false,
+    };
+    let own = "abilities/dracolyte/dragonman_effect_polymorph";
+    assert_eq!(form.collect::<Vec<_>>(), [(own, Some(&dragon))]);
+    let reaching = |path: &str| {
+        let reach = effects.reach(uses.get(path).expect("held").reaches());
+        reach.prefabs.iter().any(|prefab| prefab.path == own)
+    };
+    let listed_forms: Vec<&str> = (listed.iter())
+        .flat_map(|class| uses.class_abilities(class))
+        .filter(|path| reaching(path))
+        .collect();
+    assert!(listed_forms.is_empty(), "{listed_forms:?}");
+    let formed: Vec<&str> = (uses.iter())
+        .filter(|held| reaching(&held.path))
+        .map(|held| held.path.as_str())
+        .collect();
+    eprintln!("abilities that reach the polymorph the engine runs: {formed:?}");
+    let brain_uses: BTreeSet<&str> = (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect();
+    let mob_formed: Vec<&&str> = (brain_uses.iter())
+        .filter(|path| {
+            effects
+                .reach(vec![**path])
+                .prefabs
+                .iter()
+                .any(|p| p.path == own)
+        })
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
+        .collect();
+    eprintln!("brain uses that reach the polymorph, ready {mob_formed:?}");
+    // The gem's minion (the Dracolyte's step DR10): its walker's channel and its drain run, so
+    // `idol_bomb2` is ready, and its flame starts at its state's `start_fire` on the dragon rig; no
+    // listed class reaches a drain or a walker's channel, and the abilities and the mobs' brain
+    // uses they turn ready are printed.
+    let gem = "abilities/dracolyte/idol_bomb2";
+    assert!(uses.engine_ready(gem), "{:?}", uses.readiness(gem));
+    let minion = "abilities/dracolyte/idol_bomb2_effect_minion";
+    let flame = "abilities/dracolyte/idol_bomb2_effect_minion_flamethrower";
+    let swings = tables::CreatureSwings::load(install, uses, effects, &[]);
+    let posed = swings.get(minion, flame).expect("the minion's flame posed");
+    let channel = (effects.get(flame).and_then(|flame| flame.channel.clone())).expect("0x184");
+    let start = channel.start(posed);
+    eprintln!(
+        "the minion's flame: {} bone {:?}, {:.3} s, start_fire at {start:?}, released at {:.3} s, \
+         events {:?}",
+        posed.animation,
+        posed.bone,
+        posed.duration,
+        channel.release(posed),
+        posed.events
+    );
+    assert!(start.is_some_and(|start| start < channel.release(posed)));
+    let drain = effects.get("abilities/dracolyte/idol_bomb2_effect_minion_lifetime_short");
+    let drain = drain.and_then(|drain| Some(&drain.effect.as_ref()?.detail));
+    let Some(EffectDetail::Drain(drain)) = drain else {
+        panic!("no drain: {drain:?}")
+    };
+    assert_eq!(
+        (drain.period, drain.taken(100.0), drain.unread()),
+        (1.0, 8.0, false)
+    );
+    let drains_or_channels = |start: Vec<&str>| {
+        let reach = effects.reach(start).prefabs;
+        reach.iter().any(|prefab| {
+            let walks = prefab
+                .behaviour
+                .as_ref()
+                .is_some_and(tables::Behaviour::walks);
+            let channels = (prefab.sequences.iter().flat_map(|s| &s.abilities))
+                .any(|used| effects.get(used).is_some_and(|used| used.channel.is_some()));
+            matches!(&prefab.effect, Some(e) if matches!(e.detail, EffectDetail::Drain(_)))
+                || (walks && channels)
+        })
+    };
+    let listed_drains: Vec<&str> = (listed.iter())
+        .flat_map(|class| uses.class_abilities(class))
+        .filter(|path| drains_or_channels(uses.get(path).expect("held").reaches()))
+        .collect();
+    assert!(listed_drains.is_empty(), "{listed_drains:?}");
+    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
+        .filter(|held| drains_or_channels(held.reaches()))
+        .map(|held| held.path.as_str())
+        .partition(|path| uses.engine_ready(path));
+    eprintln!("abilities reaching a drain or a walker's channel: ready {ready:?}, not {unready:?}");
+    let mob_ready: Vec<&&str> = (brain_uses.iter())
+        .filter(|path| drains_or_channels(vec![**path]))
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
+        .collect();
+    eprintln!("brain uses reaching a drain or a walker's channel, ready {mob_ready:?}");
+}
+
+/// Whether `prefab` holds a `setnone` in its requirements, its brain's sequences or its phases.
+fn sets_none(prefab: &Prefab) -> bool {
+    (prefab.conditions()).any(|condition| matches!(condition, Condition::SetNone(_)))
 }
 
 /// Dungeon traps, read from the install: the four prefabs trap cells spawn (data/traps.yaml) run
@@ -942,6 +1187,30 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
         (stock("bomb_bow"), stock("bomb_melee")),
         ((1, Some(1)), (5, Some(1)))
     );
+    // The fuses on the mob side that an ability reaches are the Dracolyte's two idols alone, each
+    // taking 1 a hit (the Dracolyte's step DR8); those none reaches are printed (the Fae
+    // Trickster subclass's bombs and an event's, on 103-457).
+    let reached: BTreeSet<&str> = (uses.iter())
+        .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
+        .filter(|prefab| prefab.on_mob_side())
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    let idols = [
+        "abilities/dracolyte/idol_bomb2_effect_idol",
+        "abilities/dracolyte/idol_bomb_effect_idol",
+    ];
+    assert_eq!(reached, BTreeSet::from(idols));
+    let clamps = idols.map(|path| prefabs.get(path).and_then(|idol| idol.clamp));
+    assert!(
+        clamps
+            .iter()
+            .all(|clamp| clamp.is_some_and(|c| c.most == 1))
+    );
+    let unreached: Vec<&str> = (prefabs.iter())
+        .filter(|prefab| prefab.on_mob_side() && !reached.contains(prefab.path.as_str()))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    eprintln!("fuses on the mob side no ability reaches: {unreached:?}");
 }
 
 /// The Boomeranger's two bullets are 0x22A by their data (Boomeranger step A4).

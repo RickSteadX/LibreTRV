@@ -132,7 +132,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info, trace, warn};
 use trove_admin::results::{OutboxRow, ThinkPhases, WorldMetrics, WorldTraffic};
 use trove_codec::RawMessage;
-use trove_content::tables::{BlockConverter, EffectMappings, ItemDef, Picker, UseKind, prefab_key};
+use trove_content::tables::{
+    BlockConverter, EffectMappings, ItemDef, Picker, Polymorph, UseKind, prefab_key,
+};
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, Wallet, World, WorldId, WorldKind,
 };
@@ -700,6 +702,8 @@ struct Member {
     /// The slot swaps its player held when its bar was last told
     /// ([`WorldHost::follow_slot_swaps`]).
     slot_swaps: Vec<HeldSwap>,
+    /// The polymorph its player wore when its look was last told ([`WorldHost::follow_form`]).
+    form: Option<Polymorph>,
     /// What its fuel pickers were last told to play, by key, none when absent
     /// ([`WorldHost::follow_fuel_picks`]).
     fuel_picks: BTreeMap<String, String>,
@@ -1255,6 +1259,21 @@ impl WorldHost {
                 .filter_map(|(wire, class)| Some((class, usize::try_from(wire).ok()?)))
                 .collect(),
         );
+        // A 0x210's class check names a class by its wire number (the Dracolyte's step DR9).
+        let unnumbered: Vec<&str> = (registry.content().prefabs.iter())
+            .filter(|prefab| {
+                let class = prefab.owner_check.and_then(|check| check.class);
+                class.is_some_and(|wire| classes.class(wire).is_none())
+            })
+            .map(|prefab| prefab.path.as_str())
+            .collect();
+        if !unnumbered.is_empty() {
+            warn!(
+                ?unnumbered,
+                "0x210 class checks name a class the class numbering lacks: their holders are \
+                 refused at their birth"
+            );
+        }
         let host = Self {
             registry,
             classes,
@@ -1572,6 +1591,7 @@ impl WorldHost {
                 swaps,
                 picks,
                 slot_swaps: Vec::new(),
+                form: None,
                 fuel_picks: BTreeMap::new(),
                 picked: None,
                 shown_name: join.shown_name,
@@ -1773,7 +1793,8 @@ impl WorldHost {
                         .get(&session)
                         .map(|member| member.boat.clone())
                         .unwrap_or_default(),
-                ),
+                )
+                .with_form(self.registry.polymorph(session)),
         )
     }
 
@@ -2262,6 +2283,7 @@ impl WorldHost {
     /// ([`WorldHost::follow_gems`]).
     fn follow_swaps(&mut self, store: &mut Store, session: SessionId) {
         self.follow_slot_swaps(store, session);
+        self.follow_form(store, session);
         let Some(member) = self.members.get(&session) else {
             return;
         };
@@ -2356,6 +2378,40 @@ impl WorldHost {
             let events = self.registry.ability_input(session, cancel, Instant::now());
             self.route(events, None);
         }
+    }
+
+    /// After the engine added or ended an effect on `session`'s player: when that changed the
+    /// polymorph it wears ([`Member::form`]; the Dracolyte's step DR7), its look changes in place
+    /// for the player and the others ([`HubEntry::changes`]: 0x52, 0x50 whole, 0xB8; its hides go
+    /// with the effect, `trove_world`'s `SlotHidden`), and the end of the one it wore ends its use
+    /// in progress, as troved's cancel (FACT `FUN_14072b450`), but a charged shooter's, whose
+    /// client's own end sends its shot ([`WorldHost::follow_slot_swaps`]).
+    fn follow_form(&mut self, store: &mut Store, session: SessionId) {
+        let form = self.registry.polymorph(session);
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
+        if member.form == form {
+            return;
+        }
+        let (entity, kept) = (member.entity, std::mem::replace(&mut member.form, form));
+        if let Some(after) = self.player_profile(store, session) {
+            let before = after.clone().with_form(kept.clone());
+            self.send_changes(session, &before, &self.own_ids(entity), &after);
+        }
+        self.keep_look(session);
+        let live = kept.and(self.registry.cut_counter(session));
+        let Some((counter, member)) = live.zip(self.members.get_mut(&session)) else {
+            return;
+        };
+        if let Some(use_) = member.picked.take_if(|use_| use_.counter == counter)
+            && use_.melee
+        {
+            member.inbox.stop_swings(counter);
+        }
+        let cancel = AbilityInput::Cancel { counter };
+        let events = self.registry.ability_input(session, cancel, Instant::now());
+        self.route(events, None);
     }
 
     /// The slot swaps `session`'s player holds ([`Registry::slot_swaps`]), for a class in
@@ -2991,11 +3047,11 @@ impl WorldHost {
 
     /// The input the begin of `item`, the picker `path`, makes: the item it plays, under that
     /// item's id and path ([`AbilityInput::Picked`]), a melee one's swings run by the game
-    /// connection ([`WorldHost::picked_swings`]). `None`, which
-    /// cancels it, when the picker is not on the bar, it plays an item the engine cannot run, or a
-    /// shooter or a charged shooter with no weapon (FACT `FUN_14078d4f0`, `FUN_1406420b0`, for a
-    /// picked one alone: the client refuses first; a bomb or a swing runs on the last pick,
-    /// INFERRED), a bare picker's in 0x84 slot 0.
+    /// connection ([`WorldHost::picked_swings`]). `None`, which cancels it, when the picker is not
+    /// on the bar, it plays an item the engine cannot run, or a shooter, a charged shooter or a
+    /// channel with no weapon (FACT `FUN_14078d4f0`, `FUN_1406420b0`, `FUN_1406d82b0`, for a picked
+    /// one alone: the client refuses first; a bomb or a swing runs on the last pick, INFERRED), a
+    /// bare picker's in 0x84 slot 0.
     fn picked_begin(
         &mut self,
         session: SessionId,
@@ -3018,7 +3074,7 @@ impl WorldHost {
             || !(melee || engine_begins(ability))
             || (matches!(
                 ability.kind,
-                UseKind::Shooter(_) | UseKind::Fan(_) | UseKind::Charged(_)
+                UseKind::Shooter(_) | UseKind::Fan(_) | UseKind::Charged(_) | UseKind::Channel(_)
             ) && !armed)
         {
             return None;
@@ -3352,7 +3408,8 @@ impl WorldHost {
     /// others get the same changes as their view of them, the switcher its own in
     /// [`ClassSwitch::own`]. When the class changed, the owner also gets the switch's cooldowns
     /// ([`Registry::switch_cooldowns`]), and every player the change of its worn items' effects
-    /// ([`Registry::wear`]) with the new bar's ids.
+    /// ([`Registry::wear`]) with the new bar's ids. An attached familiar goes and comes in the
+    /// frame of the fuel resets, before the update ([`Registry::switch_familiar`]).
     fn switch_to(
         &mut self,
         store: &mut Store,
@@ -3376,13 +3433,19 @@ impl WorldHost {
         let before_ids = self.own_ids(entity);
         let events = self.registry.switch_class(store, session, class)?;
         // Its fuel resets go before its update, as in the official switch frame, where both share
-        // one frame (OBSERVED; the ninja design's D5); the separate frame is ours.
+        // one frame (OBSERVED; the ninja design's D5); the separate frame is ours. An attached
+        // familiar goes or comes after them in that frame (OBSERVED; the Dracolyte's step DR4).
         let (fuel, events) = events
             .into_iter()
             .partition(|out| matches!(out.event, WorldEvent::FuelChanged { .. }));
         self.end_pass();
         self.pass = Some(BTreeMap::new());
         self.route(fuel, None);
+        let worn = self.worn(session);
+        let familiar = self
+            .registry
+            .switch_familiar(session, &worn, Instant::now());
+        self.route(familiar, None);
         self.end_pass();
         let changed = had != Some(class);
         let mut own = Vec::new();
@@ -3400,9 +3463,9 @@ impl WorldHost {
         let after = self.player_profile(store, session);
         let swaps = after.as_ref().map(|after| after.swaps.clone());
         // The switch's update tells its pickers whole; the swaps it ended cancel nothing more.
-        let held = self.held_swaps(session);
+        let (held, form) = (self.held_swaps(session), self.registry.polymorph(session));
         if let Some(member) = self.members.get_mut(&session) {
-            member.slot_swaps = held;
+            (member.slot_swaps, member.form) = (held, form);
         }
         let mut others = Vec::new();
         match (changed, before, after) {
@@ -3670,7 +3733,9 @@ impl WorldHost {
                 self.deliver_frame(session, vec![cancel], Delivery::Reliable);
                 continue;
             }
-            if let AbilityInput::FanShot { item, path, .. } = &mut input {
+            if let AbilityInput::FanShot { item, path, .. }
+            | AbilityInput::Breath { item, path, .. } = &mut input
+            {
                 *path = self.bar_path(session, *item).unwrap_or_default();
             }
             if let AbilityInput::Other {

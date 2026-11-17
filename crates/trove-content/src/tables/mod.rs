@@ -51,6 +51,7 @@ pub use abilities::{
     UseKind,
 };
 pub use abilities::{BLAST_LEAP_USE, BlastLeap, CHARGED_USE, ChargeTier, Charged};
+pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
 pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
 pub use abilities::{Dash, LEAP_MOVEMENT, LeapUse, TELEPORT_MOVEMENT};
@@ -94,6 +95,7 @@ pub use effects::{
 };
 pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace};
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
+pub use effects::{ATTACHED_COMPONENT, FamiliarForm, HitClamp, OwnerCheck};
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
 pub use effects::{CANDIDATE_TYPES, HAS_TAG, SERVER_ENTITY};
 pub use effects::{
@@ -103,8 +105,9 @@ pub use effects::{
     SlotHide, SlotSwap,
 };
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
+pub use effects::{DRAIN_COMPONENT, Drain, NO_DRAIN};
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
-pub use effects::{HitClamp, OwnerCheck};
+pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{REMOVE_COMPONENT, Remove};
 pub use enums::{
@@ -155,7 +158,8 @@ pub use stations::{
     ProfessionTier, Professions, STATION_COMPONENT, Station, StationBook,
 };
 pub use swing::{
-    CreatureSwings, MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle, SwingPath, SwingSample, Swings,
+    ChannelRig, ClassChannels, CreatureSwings, MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle,
+    SwingPath, SwingSample, Swings,
 };
 pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,

@@ -806,25 +806,7 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
             .set(12, Val::Int(player.group))?;
         run.push(&body);
     }
-    if rigged {
-        let mut rig = Delta::new(super::look::RIG)?;
-        for (key, part) in (0..).zip(birth.parts) {
-            rig.insert_entry(1, key, part.inserted())?;
-        }
-        if !birth.parts.is_empty() {
-            rig.map_count(1, birth.parts.len() as u64)?;
-        }
-        rig.set(3, Val::F32(RIG_SCALE))?;
-        run.push_delta(&rig);
-    }
-    if !birth.parts.is_empty() {
-        let mut attached = Body::new(ATTACHMENTS)?;
-        attached.set(
-            1,
-            Val::List(birth.parts.iter().map(Part::inserted).collect()),
-        )?;
-        run.push(&attached);
-    }
+    dressed(&mut run, birth.parts, rigged)?;
     let (wire, named) = minion_states(birth.brain).unwrap_or((wires::BEHAVIOUR, &[]));
     let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
     host.set(1, Val::Int((wire / 2) as i64))?;
@@ -837,6 +819,60 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
     if !named.is_empty() {
         run.push_delta(&states(wire, named)?);
     }
+    Ok(run.bytes())
+}
+
+/// The parts its owner's skin hangs on a creature, as a birth carries them: the rig 0x50 with
+/// `parts` inserted from key 0 and its scale, for one `rigged`, then 0x178 f1 for one dressed
+/// ([`MinionBirth::parts`]).
+fn dressed(run: &mut UpdateBuilder, parts: &[Part], rigged: bool) -> Result<(), BuildError> {
+    if rigged {
+        let mut rig = Delta::new(super::look::RIG)?;
+        for (key, part) in (0..).zip(parts) {
+            rig.insert_entry(1, key, part.inserted())?;
+        }
+        if !parts.is_empty() {
+            rig.map_count(1, parts.len() as u64)?;
+        }
+        rig.set(3, Val::F32(RIG_SCALE))?;
+        run.push_delta(&rig);
+    }
+    if !parts.is_empty() {
+        let mut attached = Body::new(ATTACHMENTS)?;
+        attached.set(1, Val::List(parts.iter().map(Part::inserted).collect()))?;
+        run.push(&attached);
+    }
+    Ok(())
+}
+
+/// The override list of an attached familiar's form-A `WORLD_SPAWN_ENTITY`
+/// ([`trove_content::tables::FamiliarForm::Attached`]), the official's and nothing more
+/// (OBSERVED, 5 of 5 of the Dracolyte's dragon; its step DR4): 0x2E {f0 `position`}, no facing;
+/// the rig 0x50 and 0x178 f1 with the `parts` its owner's skin hangs on its skeleton, as a
+/// minion's ([`MinionBirth::parts`]); 0x0C {f0 its `owner`, f1 the players' team}; 0xD4 {f1 [the
+/// ally tag]}. Left out: the skin's sound mappings in 0x178 f3, which troved does not send a
+/// minion either.
+#[must_use]
+pub fn familiar_birth(position: [f32; 3], owner: u64, parts: &[Part]) -> Vec<u8> {
+    build_familiar_birth(position, owner, parts).expect(FORMS)
+}
+
+fn build_familiar_birth(
+    position: [f32; 3],
+    owner: u64,
+    parts: &[Part],
+) -> Result<Vec<u8>, BuildError> {
+    let mut run = UpdateBuilder::new();
+    let mut transform = Delta::new(wires::TRANSFORM)?;
+    transform.set(0, Val::Floats(position.to_vec()))?;
+    run.push_delta(&transform);
+    dressed(&mut run, parts, true)?;
+    let mut team = Delta::new(wires::TEAM)?;
+    team.set(0, Val::I64(i64::try_from(owner).unwrap_or(i64::MAX)))?
+        .set(1, Val::I64(trove_world::PLAYER_TEAM))?;
+    let mut tags = Delta::new(wires::TAGS)?;
+    tags.set(1, Val::List(vec![Val::Str(protocol::ALLY_TAG.to_owned())]))?;
+    run.push_delta(&team).push_delta(&tags);
     Ok(run.bytes())
 }
 

@@ -25,7 +25,11 @@
 //! is `npcdeath_explosion_spawner`, a `Basic` one whose gem has killed enemies explode). Once it
 //! is added, refreshed, run as a 0x5C not held or asks for a spawn (INFERRED: the exe asks whether
 //! its target holds it; Final Fairy's 200 s is on such a 0x5C), a player holder's cooldown of f4
-//! seconds starts, keyed by the effect's path, its owner told.
+//! seconds starts, keyed by the effect's path, its owner told. With s2.f20, what it applied is its
+//! own, and any end of its holder's use of an item it heard begin ends it, told, and drops its
+//! fires still queued, as a begin and its end may come in one tick (the Dracolyte's design, D16;
+//! `Sim::hear_end`); its own end takes it with it too (ours: an effect that never ends stays
+//! nowhere without its trigger).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -215,8 +219,9 @@ impl Sim {
                 }
                 continue;
             }
-            let who = (target, caster, None);
-            let applied = self.apply_queued(who, path, Via::of(&trigger.applies), now);
+            let (who, parent) = ((target, caster, None), trigger.removes_at_end);
+            let parent = parent.then_some(fire.trigger);
+            let applied = self.apply_under(who, parent, path, Via::of(&trigger.applies), now);
             let took = matches!(
                 applied.outcome(),
                 Some(Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Ran | Outcome::Spawn)
@@ -245,6 +250,34 @@ impl Sim {
             }
         }
         landed
+    }
+
+    /// The end of `holder`'s use of an item of the slot type `slot_type` (module docs): what each of
+    /// its triggers with f20 that hears that slot type applied ends, told, and their queued fires
+    /// go.
+    pub(crate) fn hear_end(&mut self, holder: EntityId, slot_type: i64) -> Vec<Outgoing> {
+        let content = &self.content;
+        let removing: Vec<EntityId> = (self.effects.on(holder))
+            .filter(|held| {
+                let found = content.prefabs.get(&held.prefab);
+                let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
+                matches!(detail, Some(EffectDetail::Trigger(trigger))
+                    if trigger.removes_at_end && trigger.on_begin == slot_type)
+            })
+            .map(|held| held.id)
+            .collect();
+        if removing.is_empty() {
+            return Vec::new();
+        }
+        self.effects
+            .fires
+            .retain(|fire| !removing.contains(&fire.trigger));
+        let applied = self
+            .effects
+            .iter()
+            .filter(|effect| (effect.parent).is_some_and(|parent| removing.contains(&parent)));
+        let applied = applied.map(|effect| effect.id).collect();
+        self.end_effects(applied, true)
     }
 
     /// The player `holder`'s cooldown of `seconds` for `path`, its owner told; nothing for a holder

@@ -20,7 +20,9 @@
 //! effects ([`crate::Registry::class_gems`]). The slot swaps a player holds are
 //! [`crate::Registry::slot_swaps`].
 
-use trove_content::tables::{EffectDetail, Gem, GemSlot, GemTier, Modifier, PowerRankTable, Swap};
+use trove_content::tables::{
+    EffectDetail, Gem, GemSlot, GemTier, Modifier, Polymorph, PowerRankTable, Swap,
+};
 
 use crate::WorldContent;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
@@ -392,6 +394,15 @@ impl Registry {
             })
         })
         .collect()
+    }
+
+    /// The polymorph `session`'s player wears ([`trove_content::tables::Polymorph`], the
+    /// Dracolyte's step DR7), whose look troved tells; none for a player in no world.
+    #[must_use]
+    pub fn polymorph(&self, session: SessionId) -> Option<Polymorph> {
+        let (_, instance) = self.located(session).ok()?;
+        let player = instance.player_state(session)?;
+        instance.sim.form(player.entity).cloned()
     }
 
     /// The class gems socketed in `session`'s player's active class's slots, those bound to it

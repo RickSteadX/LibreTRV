@@ -93,7 +93,8 @@ pub use self::look::{
 };
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_SLOTS, MOB_STATS,
-    MinionBirth, MobCatalog, MobPrefab, MobRefusal, minion_birth, minion_states_wire,
+    MinionBirth, MobCatalog, MobPrefab, MobRefusal, familiar_birth, minion_birth,
+    minion_states_wire,
 };
 pub use self::player::{MasteryShown, OwnIds, PlayerProfile};
 pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};

@@ -3374,6 +3374,12 @@ impl Instance {
         self.sim.deaths = on;
     }
 
+    /// Sets the client's number of each class ([`crate::Registry::set_class_blocks`]), which a
+    /// 0x210's class check reads ([`crate::ability_entities`]).
+    pub(crate) fn set_class_numbers(&mut self, numbers: BTreeMap<ClassId, usize>) {
+        self.sim.class_numbers = numbers;
+    }
+
     /// A strike of the player of `session` at `now` with the attack `damage` (crate::combat): the
     /// live mobs it reaches lose health, chase the attacker or die, each in id order with the
     /// rolls of `dice` for a critical and a double hit; in a PvP world the other players it

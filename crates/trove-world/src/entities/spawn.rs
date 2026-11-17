@@ -29,7 +29,8 @@ pub(crate) enum Birth<'a> {
     /// gravity, 0xB2 and 0x142 and, with neither a flight nor a blast that removes it, a thrown
     /// one's gravity and its spawner's f8 where that is set, over its 0x142, whether a mob's chain
     /// casts it, never its team (which goes out with its birth alone), AI, sequences or body, nor
-    /// but for a fuse its health or stats.
+    /// but for a fuse its health or stats; a player's chain's fuse on the mob side takes its mark,
+    /// its 0x02 clamp and its body (`crate::ability_entities`).
     Ability {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
@@ -233,6 +234,12 @@ impl Entities {
                 if let Some(sheet) = sheet {
                     self.vitals.insert(id, Vitals::full(f64::from(sheet[2])));
                     self.stats.insert(id, CombatStats::from_values(sheet));
+                }
+                let players = self.session.contains_key(&root_of(self, spawn.caster));
+                if players && prefab.on_mob_side() {
+                    self.sided.insert(id, prefab.clamp);
+                    let body = prefab.rigid_body.as_ref().and_then(Body::of);
+                    self.body.extend(body.map(|body| (id, body)));
                 }
                 if !prefab.tags.is_empty() {
                     self.tags.insert(id, prefab.tags.clone());

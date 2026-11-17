@@ -8306,6 +8306,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             on_healed: false,
             health_share: 0.0,
             on_begin: 1,
+            removes_at_end: false,
             chance: 1.0,
             cooldown: 40.0,
             on_holder: true,
@@ -10567,6 +10568,16 @@ fn bare_picker_kit(
     more: Vec<trove_content::tables::AbilityUse>,
     prefabs: Vec<trove_content::tables::Prefab>,
 ) -> (Fixture, OutboxReader, OutboxReader) {
+    bare_picker_kit_with(listed, more, prefabs, |_| {})
+}
+
+/// [`bare_picker_kit`] with `tweak` made to its content.
+fn bare_picker_kit_with(
+    listed: bool,
+    more: Vec<trove_content::tables::AbilityUse>,
+    prefabs: Vec<trove_content::tables::Prefab>,
+    tweak: impl FnOnce(&mut trove_world::WorldContent),
+) -> (Fixture, OutboxReader, OutboxReader) {
     use crate::world::content::PlayerBuilder;
     use crate::world::content::testing::{built, entry};
     use trove_content::tables::{
@@ -10577,6 +10588,15 @@ fn bare_picker_kit(
     let mut class = built::knight();
     let on_bar = |path: &str, slot| (1, built::item(path, Some(slot)));
     class.abilities = vec![on_bar(BARE_PICKER, 17), on_bar(BARE_SWORD, 18)];
+    // Its skin dresses a pet's skeleton, as a dracolyte skin its dragon's (step DR4).
+    for skin in class.skins.values_mut() {
+        let part = trove_content::tables::SkinPart {
+            model: "C_P_zq_pet_wing".to_owned(),
+            attach_point: "AP_wing".to_owned(),
+            ..skin.parts[0].clone()
+        };
+        skin.creatures = vec![(PET_SKELETON.to_owned(), vec![part])];
+    }
     for ability in more.iter().filter(|ability| ability.slot_type != Some(24)) {
         let slot = usize::try_from(ability.slot_type.unwrap()).unwrap();
         class.abilities.push(on_bar(&ability.path, slot));
@@ -10671,6 +10691,7 @@ fn bare_picker_kit(
         ..ClassGear::default()
     };
     content.class_gear = [("bard".to_owned(), gear)].into();
+    tweak(&mut content);
     let players = players.with_tiers(&content.abilities);
     let hub = Arc::new(entry::hub(players));
     let mut f = Fixture::start_with_content(None, hub, Some(16), FIRST_ID, Arc::new(content));
@@ -11371,6 +11392,7 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
         on_healed: false,
         health_share: 0.0,
         on_begin: 19,
+        removes_at_end: false,
         chance: 1.0,
         cooldown: 5.0,
         on_holder: true,
@@ -11670,6 +11692,721 @@ fn a_blast_leap_pays_at_its_begin_and_blasts_the_ground_below_once_before_anythi
     client.shoot(&mut f, gun, 8);
     let bullet = &spawned(&drain(&mut to_alice), "abilities/zq/wearing_bullet")[0];
     assert_eq!(bullet.1, next());
+}
+
+/// The Dracolyte's step DR2. A listed bare picker at 1 plays a made-up channel at 19 {f7 0.25,
+/// `start_fire` 0.1 s into its state, a capsule r 1 length 5 on the feet, f14 MovementSpeed ×0.6,
+/// a hit of 10 that fills fuel 1 by 1 and wears 1}: held from its begin to an End at 1 s, it hits
+/// the mob 3 blocks ahead at 0.1, 0.35, 0.6 and 0.85 s, the last at the End, and not the one 3
+/// behind at the first, fills the pool by 1 a landing and wears each cell under it 4 times; Bob
+/// sees the begin, the mod on and off, the pool's changes and one end, and nothing comes after. A
+/// class switch mid-hold ends it, its mod off; unarmed, the begin is cancelled to Alice.
+#[test]
+fn a_held_channel_ticks_from_its_start_event_until_its_end_and_hits_what_its_shape_covers() {
+    use trove_content::tables::{
+        AbilityUse, CHANNEL_USE, ChannelUse, ClassChannels, DamageInfo, DamageParameters, FuelDef,
+        FuelDefs, FuelMode, MeleeShape, MeleeVolume, Modifier, SwingPath, UseKind,
+        VARIANT_COMPONENT, prefab_key,
+    };
+    const PICK: &str = "abilities/zq/flame_pick";
+    const FLAME: &str = "abilities/zq/flame";
+    let slow = Modifier {
+        stat: 8,
+        op: 4,
+        amount: 0.6,
+        ..Modifier::read(&Default::default())
+    };
+    let channel = ChannelUse {
+        state: "flame_begin".to_owned(),
+        volume: Some(MeleeVolume {
+            shape: MeleeShape::Lengthwise {
+                radius: 1.0,
+                length: 5.0,
+            },
+            bone: None,
+        }),
+        period: 0.25,
+        mods: vec![slow],
+        cooldown: 0.0,
+        at_event: true,
+        most: 50,
+        unread: false,
+    };
+    let hit = DamageInfo {
+        flat: 10,
+        damage_type: 0,
+        power: Some(200),
+        block_damage: 1,
+        fuel_type: 1,
+        fuel_amount: 1.0,
+        ..DamageInfo::DEFAULT
+    };
+    let hit = DamageParameters {
+        hit,
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(PICK),
+            components: vec![VARIANT_COMPONENT],
+            slot_type: Some(1),
+            kind: UseKind::Other(VARIANT_COMPONENT),
+            plays: Some(19),
+            ..AbilityUse::default()
+        },
+        AbilityUse {
+            path: prefab_key(FLAME),
+            components: vec![CHANNEL_USE],
+            slot_type: Some(19),
+            kind: UseKind::Channel(channel),
+            hits: vec![(CHANNEL_USE, 6, hit)],
+            ..AbilityUse::default()
+        },
+    ];
+    let path = SwingPath {
+        ability: prefab_key(FLAME),
+        state: "flame_begin".to_owned(),
+        variant: "flame_begin".to_owned(),
+        animation: "models/zq@flame_begin.gr2".to_owned(),
+        bone: String::new(),
+        duration: 0.667,
+        at_attack_speed: false,
+        events: vec![(0.1, "start_fire".to_owned())],
+        samples: Vec::new(),
+    };
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit_with(true, more, Vec::new(), |c| {
+        c.channels = ClassChannels::from_iter([((FLAME.to_owned(), "zq.gsf".to_owned()), path)])
+            .with_set("bard", "zq.gsf");
+        let dragonpower = FuelDef {
+            max: 6.0,
+            mode: FuelMode::Keep,
+            rate: 0.0,
+            flags: Vec::new(),
+        };
+        c.fuels = FuelDefs::from_defs([(1, dragonpower)]);
+    });
+    let mut client = PickerClient::new(&f);
+    let picker = bar_id(&f, PICK);
+    // Alice facing +x between a mob 3 behind and one 3 ahead, Bob 11 aside.
+    let alice = f.host.members[&SessionId(1)].account;
+    let start = f.spawn;
+    let (behind, _) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    let at = [start[0] + 6.0, start[1], start[2]];
+    f.moved(1, at);
+    let (ahead, _) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    f.moved(2, [at[0], at[1], at[2] + 11.0]);
+    f.host.face(SessionId(1), std::f32::consts::FRAC_PI_2);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    damaged(&mut f, 1);
+    let hits = |told: &[RawMessage], mob: u64| {
+        let health = told.iter().filter_map(set_health);
+        health.filter(|(id, _)| *id == mob).count()
+    };
+    let (ms, base) = (Duration::from_millis, client.base);
+    client.begin(&mut f, picker, 1, PICK);
+    client.verify(&mut f, picker, 1, 19);
+    let seen = drain(&mut to_bob);
+    assert!(seen.contains(&protocol::begin_interaction(41, picker as i64)));
+    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1, "the mod on");
+    f.host.think(&mut f.store, base + ms(90));
+    assert_eq!(
+        hits(&drain(&mut to_alice), ahead),
+        0,
+        "before its start event"
+    );
+    // The first tick, before the mob behind can walk into the shape.
+    f.host.think(&mut f.store, base + ms(110));
+    let mut told = drain(&mut to_alice);
+    assert_eq!((hits(&told, ahead), hits(&told, behind)), (1, 0));
+    for at in [360, 610] {
+        f.host.think(&mut f.store, base + ms(at));
+        told.extend(drain(&mut to_alice));
+    }
+    assert_eq!(hits(&told, ahead), 3);
+    client.late = ms(1000);
+    client.end(&mut f, 1);
+    told.extend(drain(&mut to_alice));
+    f.host.think(&mut f.store, base + ms(1500));
+    told.extend(drain(&mut to_alice));
+    // Each landing fills 1, the mob behind's once it walked into the shape too.
+    assert_eq!(hits(&told, ahead), 4);
+    #[allow(clippy::cast_precision_loss)]
+    let landed = (hits(&told, ahead) + hits(&told, behind)) as f32;
+    let mut worn: BTreeMap<[i32; 3], usize> = BTreeMap::new();
+    for (pos, ..) in damaged(&mut f, 1) {
+        *worn.entry(pos).or_default() += 1;
+    }
+    // The ground under the shape, each cell once a tick, the one under the mob ahead among them.
+    let under = [at[0] as i32 + 3, at[1] as i32 - 1, at[2] as i32];
+    assert!(worn.contains_key(&under) && worn.values().all(|&times| times == 4));
+    let seen = drain(&mut to_bob);
+    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1, "the mod off");
+    let ends = seen.iter().filter(|m| **m == protocol::end_interaction(41));
+    assert_eq!(ends.count(), 1);
+    let pool = fuel_told(&seen)
+        .last()
+        .map(|&(holder, (kind, _, new), _)| (holder, kind, new));
+    assert_eq!(pool, Some((41, 1, landed.min(6.0))));
+    // A class switch after the next's first tick ends it: the mod off, no wear after it.
+    client.late = ms(5000);
+    client.begin(&mut f, picker, 2, PICK);
+    client.verify(&mut f, picker, 2, 19);
+    f.host.think(&mut f.store, base + ms(5110));
+    assert_eq!(damaged(&mut f, 1).len(), worn.len());
+    drain(&mut to_bob);
+    f.host
+        .purchase_class(&mut f.store, SessionId(1), "knight")
+        .unwrap();
+    assert!(!deltas(&drain(&mut to_bob), 41, 0x0E).is_empty());
+    f.host.think(&mut f.store, base + ms(6000));
+    assert!(damaged(&mut f, 1).is_empty());
+    // Unarmed, in the class again: cancelled to Alice.
+    f.host.switch_class(&mut f.store, SessionId(1), 16).unwrap();
+    let weapon_slot = 700 + 16 * 6 + 3;
+    let unequip = EquipRequest::Unequip;
+    f.host
+        .equip_request(&mut f.store, SessionId(1), weapon_slot, unequip)
+        .unwrap();
+    drain(&mut to_alice);
+    client.late = ms(60_000);
+    client.begin(&mut f, picker, 3, PICK);
+    assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 3)));
+}
+
+/// The pet skeleton the class of [`bare_picker_kit`] dresses.
+const PET_SKELETON: &str = "zq_pet.skeleton.gr2";
+
+/// The Dracolyte's step DR4. A listed class's familiar at 28 whose NPC rides its player's bone
+/// (0x19A, no brain, no health) goes for Bob in the frame of a switch away, before its update, and
+/// comes back in the frame of the switch to the class, before its update, in form A alone: 0x2E
+/// f0 1 block behind Alice's facing at her height, the rig and 0x178 with the part her skin hangs
+/// on its skeleton, 0x0C {Alice, 1} and the ally tag. Nothing of it is sent as she walks 10
+/// blocks, dies and lives again.
+#[test]
+fn an_attached_familiar_comes_and_goes_in_the_switchs_frame_and_is_told_nothing_else() {
+    use trove_content::tables::{ATTACHED_COMPONENT, AbilityUse, Prefab, UseKind, prefab_key};
+    use trove_entity::wires::{TAGS, TEAM, TRANSFORM};
+    use trove_entity::{UpdateView, Val};
+    const DRAGON: &str = "abilities/zq/dragon";
+    const DRAGON_NPC: &str = "abilities/zq/dragon_npc";
+    let familiar = AbilityUse {
+        path: prefab_key(DRAGON),
+        components: vec![0x9A],
+        slot_type: Some(28),
+        kind: UseKind::Other(0x9A),
+        familiar: Some(prefab_key(DRAGON_NPC)),
+        ..AbilityUse::default()
+    };
+    let npc = Prefab {
+        path: prefab_key(DRAGON_NPC),
+        kind: 0x4E,
+        components: vec![0x2E, 0x50, 0x52, ATTACHED_COMPONENT, 0x178, 0x0C, 0xD4],
+        attached: Some("AP_pet".to_owned()),
+        rig: Some((PET_SKELETON.to_owned(), "zq_pet.gsf".to_owned())),
+        ..Prefab::default()
+    };
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, vec![familiar], vec![npc]);
+    let alice = SessionId(1);
+    let at = [f.spawn[0] + 4.0, f.spawn[1], f.spawn[2]];
+    f.moved(1, at);
+    f.moved(2, [at[0] + 1.0, at[1], at[2]]);
+    f.host.face(alice, std::f32::consts::FRAC_PI_2);
+    // Bob's messages of the familiar `id`, and where in them its first spawn, its removal and
+    // Alice's bar update come.
+    let about = |told: &[RawMessage], id: u64| -> usize {
+        let of = |m: &&RawMessage| match wire::WorldSpawnEntity::from_raw(m) {
+            Ok(spawn) => spawn.entity_id == Some(id),
+            Err(_) => m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(id)),
+        };
+        told.iter().filter(of).count()
+    };
+    let first =
+        |told: &[RawMessage], pick: &dyn Fn(&RawMessage) -> bool| told.iter().position(pick);
+    let bar = |m: &RawMessage| !deltas(std::slice::from_ref(m), 41, 0x194).is_empty();
+    let spawned = |m: &RawMessage| {
+        wire::WorldSpawnEntity::from_raw(m)
+            .is_ok_and(|spawn| spawn.asset_path.as_deref() == Some(DRAGON_NPC))
+    };
+    f.host.think(&mut f.store, Instant::now());
+    let told = drain(&mut to_bob);
+    let dragon = told.iter().find(|m| spawned(m)).map(|m| {
+        let spawn = wire::WorldSpawnEntity::from_raw(m).unwrap();
+        spawn.entity_id.unwrap()
+    });
+    let dragon = dragon.expect("Alice's familiar at the tick after her join");
+    // A switch away: it goes in the switch's frame, before the update.
+    f.host
+        .purchase_class(&mut f.store, alice, "knight")
+        .unwrap();
+    let told = drain(&mut to_bob);
+    let gone = |m: &RawMessage| {
+        m.type_id == wire::WorldEntityPosition::TYPE_ID
+            && m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(dragon))
+    };
+    let (gone, update) = (first(&told, &gone), first(&told, &bar));
+    assert!(gone.is_some() && gone < update, "{gone:?} {update:?}");
+    // The switch to the class: it comes in form A alone, before the update.
+    f.host.switch_class(&mut f.store, alice, 16).unwrap();
+    let told = drain(&mut to_bob);
+    let (came, update) = (first(&told, &spawned), first(&told, &bar));
+    assert!(came.is_some() && came < update, "{came:?} {update:?}");
+    let spawn = wire::WorldSpawnEntity::from_raw(&told[came.unwrap()]).unwrap();
+    let dragon = spawn.entity_id.unwrap();
+    let view = UpdateView::parse(&spawn.entity).unwrap();
+    let wires: Vec<u64> = view.wires().collect();
+    assert_eq!(wires, [TRANSFORM, 0x50, 0x178, TEAM, TAGS]);
+    let transform = view.component(TRANSFORM).unwrap();
+    assert_eq!(transform.fields(0), [0]);
+    let Some(Val::Floats(place)) = transform.field(0) else {
+        panic!("its place");
+    };
+    let behind = [at[0] - 1.0, at[1], at[2]];
+    assert!(
+        place.iter().zip(behind).all(|(a, b)| (a - b).abs() < 1e-4),
+        "{place:?}"
+    );
+    let wing = Val::Obj(
+        trove_entity::Obj::new()
+            .with(0, Val::Str("C_P_zq_pet_wing".into()))
+            .with(1, Val::Str("AP_wing".into())),
+    );
+    let attachments = view.component(0x178).unwrap();
+    assert_eq!(attachments.get(0, 1), Some(Val::List(vec![wing])));
+    let team = view.component(TEAM).unwrap();
+    assert_eq!(
+        (team.field(0), team.field(1)),
+        (Some(Val::I64(41)), Some(Val::I64(1)))
+    );
+    let tag = Val::List(vec![Val::Str(protocol::ALLY_TAG.into())]);
+    assert_eq!(view.component(TAGS).unwrap().field(1), Some(tag));
+    // Alice walks 10 blocks: nothing of it.
+    f.moved(1, [at[0] + 10.0, at[1], at[2]]);
+    f.host.think(&mut f.store, Instant::now());
+    assert_eq!(about(&drain(&mut to_bob), dragon), 0);
+    // Bob's hits kill her and she lives again: nothing of it.
+    f.moved(2, [at[0] + 10.5, at[1], at[2]]);
+    let mut hit = Instant::now();
+    let mut told = Vec::new();
+    for _ in 0..20 {
+        hit += tuning().combat.hit_window;
+        f.host
+            .strike(&mut f.store, SessionId(2), Strike::Ability, None, hit);
+        told.extend(drain(&mut to_bob));
+        if names(&told).iter().any(|name| name == "OnPlayerDeath") {
+            break;
+        }
+    }
+    assert!(names(&told).iter().any(|name| name == "OnPlayerDeath"));
+    f.host
+        .think(&mut f.store, hit + tuning().combat.respawn_delay);
+    f.host.respawn(alice);
+    f.host
+        .think(&mut f.store, hit + tuning().combat.respawn_delay);
+    told.extend(drain(&mut to_bob));
+    assert!(names(&told).iter().any(|name| name == "OnPlayerResurrect"));
+    assert_eq!(about(&told, dragon), 0);
+    drain(&mut to_alice);
+}
+
+/// The Dracolyte's step DR6. A listed class's made-up breath at 1 {key 0: need 0, no shot; key 1:
+/// need 3, S at 60; fuel 1, spend −1}, and a self-cast at 2 that adds 1 to that fuel. At pool 0 its
+/// `SetProjectileOriginAndFire` fires, spends and draws nothing, and Bob is told the use ended
+/// there; its End tells nothing more. At pool 4 S leaves along +z at 60 with a seeded copy's first
+/// draw, after the pool's reset to 0 is told, and a repeat of that RPC fires nothing. At pool 3,
+/// sent from 5 blocks off, S leaves from Alice's place. A Begin and End with no RPC fire nothing.
+/// An RPC ahead of its begin, which the queue drops, spends and draws as it arrives.
+#[test]
+fn a_breath_fires_the_tier_its_pool_meets_at_its_rpc_and_ends_there() {
+    use trove_content::tables::{
+        AbilityUse, BREATH_USE, Breath, BreathTier, Effect, EffectBase, EffectDetail,
+        FUEL_CHANGE_COMPONENT, FuelDef, FuelDefs, FuelMode, Prefab, UseKind, prefab_key,
+    };
+    use trove_entity::{UpdateView, Val, wires::TRANSFORM};
+    use trove_world::abilities::Prediction;
+    const BREATH: &str = "abilities/zq/breath";
+    const CHARGE: &str = "abilities/zq/charge";
+    const SHOT: &str = "abilities/zq/breath_shot";
+    let tier = |need, shot: &str, speed| BreathTier {
+        need,
+        shot: shot.to_owned(),
+        speed,
+    };
+    let breath = Breath {
+        tiers: [(0, tier(0.0, "", 0.0)), (1, tier(3.0, SHOT, 60.0))].into(),
+        bone: String::new(),
+        health_cost: 0.0,
+        fuel_type: 1,
+        spend: -1.0,
+    };
+    let mut cast = AbilityUse {
+        slot_type: Some(2),
+        ..engine_cast(CHARGE)
+    };
+    if let UseKind::SelfCast(cast) = &mut cast.kind {
+        (cast.effects, cast.cost, cast.cooldown) = (vec![prefab_key("zq/charge")], 0, 0.0);
+    }
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(BREATH),
+            components: vec![BREATH_USE],
+            slot_type: Some(1),
+            kind: UseKind::Breath(breath),
+            ..AbilityUse::default()
+        },
+        cast,
+    ];
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        factor: 1.0,
+    };
+    let detail = EffectDetail::Fuel {
+        kind: 1,
+        amount: 1.0,
+    };
+    let prefabs = vec![
+        Prefab {
+            path: prefab_key("zq/charge"),
+            components: vec![FUEL_CHANGE_COMPONENT],
+            effect: Some(Effect {
+                component: FUEL_CHANGE_COMPONENT,
+                base,
+                detail,
+            }),
+            ..Prefab::default()
+        },
+        Prefab {
+            path: prefab_key(SHOT),
+            ..wearing_bullet()
+        },
+    ];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit_with(true, more, prefabs, |c| {
+        let dragonpower = FuelDef {
+            max: 6.0,
+            mode: FuelMode::Keep,
+            rate: 0.0,
+            flags: Vec::new(),
+        };
+        c.fuels = FuelDefs::from_defs([(1, dragonpower)]);
+    });
+    let mut client = PickerClient::new(&f);
+    let (breath, charge) = (bar_id(&f, BREATH), bar_id(&f, CHARGE));
+    let at = [f.spawn[0] + 4.0, f.spawn[1], f.spawn[2]];
+    f.moved(1, at);
+    f.moved(2, [at[0], at[1], at[2] - 11.0]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // The breath's bullets Alice is told of: each's draw, place and velocity.
+    let fired = |told: &[RawMessage]| {
+        let spawns = told
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        let spawns = spawns.filter(|spawn| spawn.asset_path.as_deref() == Some(SHOT));
+        let fired = spawns.map(|spawn| {
+            let view = UpdateView::parse(&spawn.entity).unwrap();
+            let transform = view.component(TRANSFORM).unwrap();
+            let (place, velocity) = (transform.field(0), transform.field(1));
+            (spawn.unknown_7, place, velocity)
+        });
+        fired.collect::<Vec<_>>()
+    };
+    let fill = |f: &mut Fixture, client: &mut PickerClient, counters: std::ops::Range<i64>| {
+        for counter in counters {
+            client.begin(f, charge, counter, CHARGE);
+            client.end(f, counter);
+        }
+    };
+    let press = |f: &mut Fixture, client: &mut PickerClient, counter, origin| {
+        client.begin(f, breath, counter, BREATH);
+        let fire = [Param::Vec3f(origin), Param::Vec3f([0.0, 0.0, 1.0])];
+        let on = net_event::BREATH_COMPONENT;
+        client.rpc(f, "SetProjectileOriginAndFire", on, breath, counter, &fire);
+    };
+    let mut draws = Prediction::new(41);
+    let ms = Duration::from_millis;
+    let near = [at[0], at[1] + 1.5, at[2]];
+    // Pool 0: nothing fired, spent or drawn, and the end told to Bob at the RPC alone.
+    press(&mut f, &mut client, 1, near);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert!(fired(&told).is_empty() && fuel_told(&told).is_empty());
+    assert!(seen.contains(&protocol::begin_interaction(41, breath as i64)));
+    assert!(seen.contains(&protocol::end_interaction(41)));
+    client.end(&mut f, 1);
+    assert!(drain(&mut to_alice).is_empty() && drain(&mut to_bob).is_empty());
+    // Pool 4: S along +z at 60 with the first draw, after the reset; its repeat fires nothing.
+    fill(&mut f, &mut client, 10..14);
+    drain(&mut to_alice);
+    client.late = ms(1000);
+    press(&mut f, &mut client, 2, near);
+    let told = drain(&mut to_alice);
+    let first = (
+        Some(draws.next_u64() as i64),
+        Some(Val::Floats(near.to_vec())),
+        Some(Val::Floats(vec![0.0, 0.0, 60.0])),
+    );
+    assert_eq!(fired(&told), [first]);
+    let reset = fuel_told(&told).last().map(|t| (t.0, t.1));
+    assert_eq!(reset, Some((41, (1, 4.0, 0.0))));
+    let spawn = |m: &RawMessage| wire::WorldSpawnEntity::from_raw(m).is_ok();
+    let changed = |m: &RawMessage| !fuel_told(std::slice::from_ref(m)).is_empty();
+    assert!(told.iter().position(changed) < told.iter().position(spawn));
+    let fire = [Param::Vec3f(near), Param::Vec3f([0.0, 0.0, 1.0])];
+    let on = net_event::BREATH_COMPONENT;
+    client.rpc(&mut f, "SetProjectileOriginAndFire", on, breath, 2, &fire);
+    client.end(&mut f, 2);
+    assert!(fired(&drain(&mut to_alice)).is_empty());
+    // Pool 3, sent from 5 blocks off: S leaves from Alice's place.
+    fill(&mut f, &mut client, 20..23);
+    client.late = ms(2000);
+    press(&mut f, &mut client, 3, [at[0] + 5.0, at[1], at[2]]);
+    client.end(&mut f, 3);
+    let place = fired(&drain(&mut to_alice))
+        .pop()
+        .and_then(|(_, place, _)| place);
+    assert_eq!(place, Some(Val::Floats(at.to_vec())));
+    // A Begin and End with no RPC fire nothing, and the use ends.
+    drain(&mut to_bob);
+    client.late = ms(3000);
+    client.begin(&mut f, breath, 4, BREATH);
+    client.end(&mut f, 4);
+    assert!(fired(&drain(&mut to_alice)).is_empty());
+    let seen = drain(&mut to_bob);
+    let ends = seen.iter().filter(|m| **m == protocol::end_interaction(41));
+    assert_eq!(ends.count(), 1);
+    // An RPC ahead of its begin, which the queue drops, takes its draw and spend as it arrives:
+    // the next press's S carries the draw after it.
+    fill(&mut f, &mut client, 30..33);
+    client.late = ms(4000);
+    client.rpc(&mut f, "SetProjectileOriginAndFire", on, breath, 5, &fire);
+    let spent = fuel_told(&drain(&mut to_alice)).last().map(|t| t.1);
+    assert_eq!(spent, Some((1, 3.0, 0.0)));
+    f.host.think(&mut f.store, client.base + client.late);
+    fill(&mut f, &mut client, 40..43);
+    client.late = ms(5000);
+    press(&mut f, &mut client, 6, near);
+    // The pool-3 press's draw, then the dropped RPC's.
+    let _ = (draws.next_u64(), draws.next_u64());
+    let draw = fired(&drain(&mut to_alice))
+        .pop()
+        .and_then(|(draw, ..)| draw);
+    assert_eq!(draw, Some(draws.next_u64() as i64));
+}
+
+/// The Dracolyte's step DR7. A listed class's self-cast at 3 puts on a made-up polymorph {the set
+/// `zq_form.gsf`, the pet's skeleton, f5, f8 3, 15 s} and a slot swap {17 → 19, 15 s, f16}: Alice
+/// and Bob get one update of her animation set, of her rig on that skeleton with the part her skin
+/// hangs on it alone, and of steps of kind 3, and her hat and face hidden by 2; her press then
+/// plays the channel at 19, whose path is on that set alone, and it hits. At 15 s, mid-hold, her
+/// class's set, rig and steps come back, the hides go, and the channel ends with one cancel. A
+/// class switch in the form tells its own update alone, with no second rig.
+#[test]
+fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
+    use trove_content::tables::{
+        AbilityUse, CHANNEL_USE, ChannelUse, ClassChannels, DamageInfo, DamageParameters, Effect,
+        EffectBase, EffectDetail, MeleeShape, MeleeVolume, POLYMORPH_COMPONENT, Polymorph, Prefab,
+        SLOT_SWAP_COMPONENT, SlotSwap, SwingPath, UseKind, prefab_key,
+    };
+    use trove_entity::{ComponentView, Val};
+    const AVATAR: &str = "abilities/zq/avatar";
+    const BUFFED: &str = "abilities/zq/buffed_flame";
+    const FORM: &str = "abilities/zq/avatar_form";
+    const SWAP: &str = "abilities/zq/avatar_swap";
+    const FORM_SET: &str = "zq_form.gsf";
+    let effect = |path: &str, component, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration: 15.0,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let form = Polymorph {
+        animations: FORM_SET.to_owned(),
+        skeleton: PET_SKELETON.to_owned(),
+        hides: true,
+        footsteps: 3,
+        unread: false,
+    };
+    let swap = SlotSwap {
+        plays: 19,
+        picker: 17,
+        ends_at_begin: false,
+        ends_mid_use: true,
+    };
+    let prefabs = vec![
+        effect(FORM, POLYMORPH_COMPONENT, EffectDetail::Polymorph(form)),
+        effect(SWAP, SLOT_SWAP_COMPONENT, EffectDetail::SlotSwap(swap)),
+    ];
+    let mut cast = AbilityUse {
+        slot_type: Some(3),
+        ..engine_cast(AVATAR)
+    };
+    if let UseKind::SelfCast(cast) = &mut cast.kind {
+        (cast.cost, cast.cooldown) = (0, 0.0);
+        cast.effects = vec![prefab_key(FORM), prefab_key(SWAP)];
+    }
+    let channel = ChannelUse {
+        state: "flame_begin".to_owned(),
+        volume: Some(MeleeVolume {
+            shape: MeleeShape::Lengthwise {
+                radius: 1.0,
+                length: 5.0,
+            },
+            bone: None,
+        }),
+        period: 0.25,
+        mods: Vec::new(),
+        cooldown: 0.0,
+        at_event: true,
+        most: 50,
+        unread: false,
+    };
+    let hit = DamageParameters {
+        hit: DamageInfo {
+            flat: 10,
+            damage_type: 0,
+            ..DamageInfo::DEFAULT
+        },
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    let more = vec![
+        cast,
+        AbilityUse {
+            path: prefab_key(BUFFED),
+            components: vec![CHANNEL_USE],
+            slot_type: Some(19),
+            kind: UseKind::Channel(channel),
+            hits: vec![(CHANNEL_USE, 6, hit)],
+            ..AbilityUse::default()
+        },
+    ];
+    let path = SwingPath {
+        ability: prefab_key(BUFFED),
+        state: "flame_begin".to_owned(),
+        variant: "flame_begin".to_owned(),
+        animation: "models/zq_form@flame_begin.gr2".to_owned(),
+        bone: String::new(),
+        duration: 0.667,
+        at_attack_speed: false,
+        events: vec![(0.1, "start_fire".to_owned())],
+        samples: Vec::new(),
+    };
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit_with(true, more, prefabs, |c| {
+        c.channels = ClassChannels::from_iter([((BUFFED.to_owned(), FORM_SET.to_owned()), path)])
+            .with_set("bard", "zq_medium.gsf");
+    });
+    assert!(f.host.registry.content().abilities.engine_ready(AVATAR));
+    let mut client = PickerClient::new(&f);
+    let (picker, avatar) = (bar_id(&f, BARE_PICKER), bar_id(&f, AVATAR));
+    let alice = f.host.members[&SessionId(1)].account;
+    let at = [f.spawn[0] + 6.0, f.spawn[1], f.spawn[2]];
+    f.moved(1, at);
+    let (ahead, _) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    f.moved(2, [at[0], at[1], at[2] + 11.0]);
+    f.host.face(SessionId(1), std::f32::consts::FRAC_PI_2);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // The one update of the look each side gets: its set, its rig's skeleton and parts, its steps.
+    let look = |told: &[RawMessage]| {
+        let of_alice = |message: &&RawMessage| {
+            wire::WorldEntityUpdate::from_raw(message)
+                .is_ok_and(|update| update.entity_or_container_id == 41)
+        };
+        let looks: Vec<_> = told
+            .iter()
+            .filter(of_alice)
+            .map(update_components)
+            .filter(|parts| parts.iter().any(|(wire, _)| *wire == 0x52))
+            .collect();
+        assert_eq!(looks.len(), 1, "one update of the look");
+        let body = |wire| &looks[0].iter().find(|(own, _)| *own == wire).unwrap().1;
+        let set = ComponentView::parse(0x52, body(0x52)).unwrap().field(0);
+        let rig = ComponentView::parse(0x50, body(0x50)).unwrap();
+        let Some(Val::Map(parts)) = rig.field(1) else {
+            panic!("the rig's parts");
+        };
+        let blueprints = parts.into_iter().filter_map(|(_, part)| match part {
+            Val::Obj(part) => part.get(0, 0).cloned(),
+            _ => None,
+        });
+        let steps = ComponentView::parse_delta(0xb8, body(0xb8)).unwrap();
+        let steps = steps.fields(0).contains(&0).then(|| steps.field(0));
+        (set, rig.field(0), blueprints.collect::<Vec<_>>(), steps)
+    };
+    let str = |text: &str| Some(Val::Str(text.to_owned()));
+    let plays = |slot: u8| vec![vec![(0x144, vec![0x1e, 0x00, slot * 2, 0x1e])]];
+    let hides = |mask| [4, 5].map(|slot| protocol::slot_hide_update(41, slot, mask));
+    let (ms, base) = (Duration::from_millis, client.base);
+    client.begin(&mut f, avatar, 1, AVATAR);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let wing = vec![Val::Str("C_P_zq_pet_wing".into())];
+    let formed = (
+        str(FORM_SET),
+        str(PET_SKELETON),
+        wing,
+        Some(Some(Val::Int(3))),
+    );
+    assert_eq!(look(&seen), formed);
+    assert_eq!(look(&told), formed);
+    assert!(hides(2).iter().all(|hide| seen.contains(hide)));
+    assert_eq!(bar_patches(&told), plays(19));
+    // A press plays the channel at 19, posed on the form's set.
+    client.late = ms(1000);
+    client.begin(&mut f, picker, 2, BARE_PICKER);
+    client.verify(&mut f, picker, 2, 19);
+    f.host.think(&mut f.store, base + ms(1110));
+    let health = |told: &[RawMessage]| {
+        told.iter()
+            .filter_map(set_health)
+            .any(|(id, _)| id == ahead)
+    };
+    assert!(
+        health(&drain(&mut to_alice)),
+        "a tick posed on the form's set"
+    );
+    drain(&mut to_bob);
+    // At 15 s, mid-hold.
+    f.host.think(&mut f.store, base + ms(15_100));
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let (set, skeleton, parts, steps) = look(&seen);
+    let class = (str("zq_medium.gsf"), str("zq_medium.skeleton.gr2"));
+    assert_eq!((set, skeleton), class);
+    assert!(
+        parts.contains(&Val::Str("C_P_zq_torso".into())),
+        "{parts:?}"
+    );
+    assert_eq!(steps, Some(Some(Val::Int(1))));
+    assert!(hides(0).iter().all(|hide| seen.contains(hide)));
+    assert_eq!(bar_patches(&told), plays(18));
+    let cancel = protocol::cancel_interaction(41, 2);
+    assert_eq!(seen.iter().filter(|m| **m == cancel).count(), 1);
+    assert!(!seen.contains(&protocol::end_interaction(41)));
+    // A switch in the form: its own update, the rig in it once.
+    client.late = ms(20_000);
+    client.begin(&mut f, avatar, 3, AVATAR);
+    drain(&mut to_bob);
+    f.host
+        .purchase_class(&mut f.store, SessionId(1), "knight")
+        .unwrap();
+    f.host.think(&mut f.store, base + ms(21_000));
+    let seen = drain(&mut to_bob);
+    assert_eq!(deltas(&seen, 41, 0x50).len(), 1, "no second rig");
+    assert_eq!(deltas(&seen, 41, 0xb8).len(), 1);
 }
 
 /// The ids of the items on the bar of player 41, in slot order, as a newcomer sees them.

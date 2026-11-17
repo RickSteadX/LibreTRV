@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use trove_content::tables::EffectMappings;
+use trove_content::tables::{EffectMappings, Polymorph};
 use trove_store::Wallet;
 use trove_world::deconstruct::DeconstructRecord;
 use trove_world::inventory::Inventory;
@@ -118,6 +118,9 @@ pub struct PlayerProfile {
     /// Its fuel pools as its 0x1CC holds them (`trove_world::fuel`), which the others' view of it
     /// shows (the ninja design's D26).
     pub fuel: Vec<crate::protocol::FuelEntry>,
+    /// The polymorph it wears (`trove_world::Registry::polymorph`): its rig, animation set,
+    /// footsteps and hidden slots while held (the Dracolyte's step DR7).
+    pub form: Option<Polymorph>,
 }
 
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
@@ -177,6 +180,7 @@ impl PlayerProfile {
             entitlements: BTreeSet::new(),
             flash: false,
             fuel: Vec::new(),
+            form: None,
         }
     }
 
@@ -198,6 +202,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_picks(mut self, picks: BTreeMap<String, super::Pick>) -> Self {
         self.picks = picks;
+        self
+    }
+
+    /// This profile wearing `form` (see [`PlayerProfile::form`]).
+    #[must_use]
+    pub fn with_form(mut self, form: Option<Polymorph>) -> Self {
+        self.form = form;
         self
     }
 
@@ -445,6 +456,7 @@ impl fmt::Debug for PlayerProfile {
             .field("recipes", &self.recipes.len())
             .field("launcher", &self.launcher.as_ref().map(|item| &item.path))
             .field("boat", &self.boat.particles.len())
+            .field("form", &self.form.as_ref().map(|form| &form.skeleton))
             .field("items", &self.inventory.items().count())
             .field(
                 "modifiers",

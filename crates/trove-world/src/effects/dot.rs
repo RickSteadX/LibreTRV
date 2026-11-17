@@ -186,7 +186,19 @@ impl Sim {
     /// the hits its effects queue itself, after the hit (`crate::instance`'s hit application).
     pub(crate) fn apply_queued(
         &mut self,
+        who: (EntityId, EntityId, Option<i64>),
+        prefab: &str,
+        via: Via,
+        now: Instant,
+    ) -> Application {
+        self.apply_under(who, None, prefab, via, now)
+    }
+
+    /// [`Sim::apply_queued`], what it adds the child of the held effect `parent`.
+    pub(crate) fn apply_under(
+        &mut self,
         (holder, caster, source): (EntityId, EntityId, Option<i64>),
+        parent: Option<EntityId>,
         prefab: &str,
         via: Via,
         now: Instant,
@@ -197,7 +209,7 @@ impl Sim {
             caster,
             source,
             refresh: Refresh::Caster,
-            parent: None,
+            parent,
         };
         self.apply_step(ask, prefab, via, now, 0, &mut application);
         application

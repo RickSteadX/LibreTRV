@@ -126,6 +126,7 @@ allies:
   speed_step: 0.5             # blocks a second: a slower player counts as standing, a bigger change starts a new leg; ours
   catch_up: 24.0              # one farther than this is put back beside it; OBSERVED p50 24
   beside: [1.0, 0.0]          # where it is put, off its player on the ground plane, inside start_after; ours
+  behind: 1.0                 # an attached familiar is born this far behind its player's facing, at its height; OBSERVED 4 of 4
   turn: 0.35                  # a smaller turn keeps its heading, in radians; ours
   ground_drop: 64.0           # how far below an ally its ground is looked for; ours
   grounded_within: 1.5        # a player this near the ground under it stands on it, so its ally may be put beside it; ours

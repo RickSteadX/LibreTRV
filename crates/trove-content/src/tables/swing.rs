@@ -21,14 +21,14 @@
 //! `Movement/Ability`, `Upper AimAt IK` nodes); the path here is the ability animation alone on
 //! the class skeleton, standing still.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::binfab;
 use crate::granny::{self, Animation, GrannyFile, Skeleton};
 use crate::{Error, Install};
 
 use super::attacks::MELEE_COMPONENT;
-use super::{AbilityUses, MELEE_BONE_FIELD, Prefabs, class_look, prefab_key};
+use super::{AbilityUses, CLASS_DIR, MELEE_BONE_FIELD, Prefabs, UseKind, class_look, prefab_key};
 
 /// The melee component's field naming the animation state it plays (OBSERVED: `melee_swing` in
 /// every class basic melee, `melee_special` in the lancer's `two_hit_combo`, `whirlwind` in the
@@ -439,29 +439,9 @@ impl CreatureSwings {
             };
             for (ability, (state, volume, second)) in swings {
                 let bone = volume.and_then(|volume| volume.bone.clone());
-                let bone = bone.unwrap_or_default();
-                let files = granny::gsf::state_files(&rig.sources, state);
-                let Some((variant, file)) = files.into_iter().next() else {
-                    continue;
-                };
-                let Ok((animation, samples, _)) = swing(install, &rig.skeleton, &file, &bone)
+                let Ok(path) = first_swing(install, &rig, ability, state, bone.unwrap_or_default())
                 else {
                     continue;
-                };
-                let path = SwingPath {
-                    ability: prefab_key(ability),
-                    state: state.clone(),
-                    variant,
-                    animation: file,
-                    bone,
-                    duration: animation.duration,
-                    at_attack_speed: false,
-                    events: animation
-                        .events
-                        .into_iter()
-                        .map(|event| (event.time, event.text))
-                        .collect(),
-                    samples,
                 };
                 let key = (creature.path.clone(), prefab_key(ability));
                 let second = second.and_then(|bone| {
@@ -495,6 +475,191 @@ impl FromIterator<((String, String), SwingPath)> for CreatureSwings {
             seconds: BTreeMap::new(),
         }
     }
+}
+
+/// The held channels ([`super::ChannelUse`]) of the class bars, posed as swings by (ability,
+/// animation set) (the Dracolyte's step DR1): each engine-ready channel a class's bar holds, on the
+/// class's own rig and on each rig a polymorph puts its holder in ([`super::Prefab::polymorph`])
+/// that a self-cast of the same bar reaches (Avatar of Flame's dragon), its state's first animation
+/// and its bone's path as [`CreatureSwings`] reads a creature's. Each class keeps its own: the class
+/// prefab `dracolyte_ultimate` names the Dracolyte's items on its own rig (FACT, the install), and
+/// the buffed flame's bone `VFX_flame` is on that rig alone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ClassChannels {
+    by: BTreeMap<(String, String), SwingPath>,
+    sets: BTreeMap<String, String>,
+    /// The rigs whose channel could not be read, with why.
+    pub skipped: Vec<(ChannelRig, String)>,
+}
+
+/// One rig a class channel is posed on ([`ClassChannels::rigs`]), each path folded.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ChannelRig {
+    /// The channel item ([`prefab_key`]).
+    pub ability: String,
+    /// The skeleton, under `models/`.
+    pub skeleton: String,
+    /// The animation set, under `models/`.
+    pub set: String,
+}
+
+impl ClassChannels {
+    /// The channel `ability` posed on the animation set `set`, if read.
+    #[must_use]
+    pub fn get(&self, ability: &str, set: &str) -> Option<&SwingPath> {
+        let key = (prefab_key(ability), set.to_ascii_lowercase());
+        self.by.get(&key)
+    }
+
+    /// The animation set of the class of file stem `stem`, folded.
+    #[must_use]
+    pub fn class_set(&self, stem: &str) -> Option<&str> {
+        self.sets.get(stem).map(String::as_str)
+    }
+
+    /// This table with `set` the animation set of the class of file stem `stem`, for tests and
+    /// fixtures.
+    #[must_use]
+    pub fn with_set(mut self, stem: &str, set: &str) -> Self {
+        self.sets.insert(stem.to_owned(), set.to_ascii_lowercase());
+        self
+    }
+
+    /// Every rig each class channel is posed on (type docs), in order, and each class's animation
+    /// set by file stem.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when an archive entry cannot be read.
+    pub fn rigs(
+        install: &Install,
+        abilities: &AbilityUses,
+        prefabs: &Prefabs,
+    ) -> Result<(Vec<ChannelRig>, BTreeMap<String, String>), Error> {
+        let (mut rigs, mut sets) = (BTreeSet::new(), BTreeMap::new());
+        let classes = install.entries_in_dir(CLASS_DIR);
+        let classes = classes.filter(|entry| entry.extension() == Some("binfab"));
+        for (entry, data) in install.scan(classes) {
+            let Some(look) = class_look(&data?) else {
+                continue;
+            };
+            let stem = entry.name().strip_suffix(".binfab").unwrap_or(entry.name());
+            sets.insert(stem.to_owned(), look.animation_set.to_ascii_lowercase());
+            let bar: Vec<_> = (abilities.class_abilities(stem))
+                .filter_map(|path| abilities.get(path))
+                .collect();
+            let channels: Vec<&str> = (bar.iter())
+                .filter(|a| {
+                    matches!(a.kind, UseKind::Channel(_)) && abilities.engine_ready(&a.path)
+                })
+                .map(|a| a.path.as_str())
+                .collect();
+            let casts = bar
+                .iter()
+                .filter(|a| matches!(a.kind, UseKind::SelfCast(_)));
+            let forms = casts.flat_map(|cast| prefabs.reach(cast.reaches()).prefabs);
+            let forms = forms.filter_map(|form| form.polymorph().filter(|form| !form.unread));
+            let forms = forms.map(|form| (form.skeleton.clone(), form.animations.clone()));
+            for (skeleton, set) in std::iter::once((look.skeleton, look.animation_set)).chain(forms)
+            {
+                rigs.extend(channels.iter().map(|ability| ChannelRig {
+                    ability: (*ability).to_owned(),
+                    skeleton: skeleton.to_ascii_lowercase(),
+                    set: set.to_ascii_lowercase(),
+                }));
+            }
+        }
+        Ok((rigs.into_iter().collect(), sets))
+    }
+
+    /// Reads the class channels' paths on their rigs ([`ClassChannels::rigs`]); a rig or an
+    /// animation that cannot be read is listed in [`ClassChannels::skipped`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when an archive entry cannot be read.
+    pub fn load(
+        install: &Install,
+        abilities: &AbilityUses,
+        prefabs: &Prefabs,
+    ) -> Result<Self, Error> {
+        let (rigs, sets) = Self::rigs(install, abilities, prefabs)?;
+        let mut table = Self {
+            sets,
+            ..Self::default()
+        };
+        let mut read: BTreeMap<(String, String), Result<Rig, String>> = BTreeMap::new();
+        for rig in rigs {
+            let Some(UseKind::Channel(channel)) = abilities.get(&rig.ability).map(|a| &a.kind)
+            else {
+                continue;
+            };
+            let key = (rig.skeleton.clone(), rig.set.clone());
+            let posed = read
+                .entry(key)
+                .or_insert_with(|| class_rig(install, &rig.skeleton, &rig.set));
+            let bone = (channel.volume.as_ref()).and_then(|volume| volume.bone.clone());
+            let path = posed.as_ref().map_err(Clone::clone).and_then(|posed| {
+                first_swing(
+                    install,
+                    posed,
+                    &rig.ability,
+                    &channel.state,
+                    bone.unwrap_or_default(),
+                )
+            });
+            match path {
+                Ok(path) => {
+                    table
+                        .by
+                        .insert((rig.ability.clone(), rig.set.clone()), path);
+                }
+                Err(why) => table.skipped.push((rig, why)),
+            }
+        }
+        Ok(table)
+    }
+}
+
+impl FromIterator<((String, String), SwingPath)> for ClassChannels {
+    /// The table of these, by (ability, animation set), each folded, for tests and fixtures.
+    fn from_iter<I: IntoIterator<Item = ((String, String), SwingPath)>>(paths: I) -> Self {
+        let by = paths
+            .into_iter()
+            .map(|((ability, set), path)| ((prefab_key(&ability), set.to_ascii_lowercase()), path));
+        Self {
+            by: by.collect(),
+            ..Self::default()
+        }
+    }
+}
+
+/// The first animation of `state` on `rig` and `bone`'s path through it, as `ability`'s swing at
+/// speed 1 ([`CreatureSwings`], [`ClassChannels`]).
+fn first_swing(
+    install: &Install,
+    rig: &Rig,
+    ability: &str,
+    state: &str,
+    bone: String,
+) -> Result<SwingPath, String> {
+    let files = granny::gsf::state_files(&rig.sources, state);
+    let (variant, file) =
+        (files.into_iter().next()).ok_or_else(|| format!("no animation for state {state:?}"))?;
+    let (animation, samples, _) = swing(install, &rig.skeleton, &file, &bone)?;
+    Ok(SwingPath {
+        ability: prefab_key(ability),
+        state: state.to_owned(),
+        variant,
+        animation: file,
+        bone,
+        duration: animation.duration,
+        at_attack_speed: false,
+        events: (animation.events.into_iter())
+            .map(|event| (event.time, event.text))
+            .collect(),
+        samples,
+    })
 }
 
 /// The bone (field 15, empty for none) and the state (field 7) of a prefab's melee component,

@@ -1887,6 +1887,32 @@ fn adds_at(ms: u64, events: &[Outgoing]) -> Vec<(u64, EntityId, String, EffectMa
         .collect()
 }
 
+/// The Dracolyte's step DR5: a `setnone` gate holds on a holder without its tag and not on one
+/// with it; one over a class not read never holds.
+#[test]
+fn a_setnone_gate_holds_while_its_holder_lacks_its_tag_and_never_over_a_class_not_read() {
+    let gated = |path: &str, inner: Condition| {
+        let mut gated = bare(path, 5.0);
+        gated.requirements = Some(Requirements {
+            conditions: vec![Condition::SetNone(vec![inner])],
+            of_controller: false,
+        });
+        gated
+    };
+    let cooldown = tagged(bare("abilities/test/cd", 5.0), &["zq_cd"]);
+    let nova = gated("abilities/test/nova", Condition::Tags(vec!["zq_cd".into()]));
+    let blind = gated("abilities/test/blind", Condition::Other("ZoneTag".into()));
+    let mut rig = Rig::new([cooldown, nova, blind]);
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let mut apply = |prefab: &str, ms| rig.apply(alice, mob, None, prefab, Via::Hit, ms);
+    let refused = Some(&Outcome::Refused(Refusal::Requirements));
+    assert_eq!(apply("abilities/test/blind", 0).outcome(), refused);
+    added(apply("abilities/test/nova", 0).outcome());
+    added(apply("abilities/test/cd", 10).outcome());
+    assert_eq!(apply("abilities/test/nova", 20).outcome(), refused);
+}
+
 #[test]
 fn a_heal_timer_fires_a_period_after_the_tick_it_fired_on_by_the_band_its_holders_rank_meets() {
     const TIMER: &str = "abilities/test/timer";
@@ -2066,6 +2092,7 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
         on_healed: false,
         health_share: 0.0,
         on_begin: -1,
+        removes_at_end: false,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,

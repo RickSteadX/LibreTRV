@@ -26,7 +26,12 @@
 //! player's bar (FACT `FUN_140753be0`), which [`crate::Registry::wear`] names: it comes at the tick
 //! after that, its 0.04 s fitting the official 0.1 s (OBSERVED 4 of 4), and goes at the tick after
 //! its slot type is hidden by a held 0x298, back at the tick after that ends (INFERRED: the exe's
-//! hide flags remove no NPC in what was read, xreads X5; the 200 s fit).
+//! hide flags remove no NPC in what was read, xreads X5; the 200 s fit). A familiar whose NPC
+//! prefab rides its player's bone ([`FamiliarForm::Attached`], the Dracolyte's dragon and the
+//! pirate's parrot) is born `behind` its player's facing at its height, never moves and is told
+//! nothing after its birth, its place following its player's for newcomers; a class switch brings
+//! it or takes it in its own frame ([`crate::Registry::switch_familiar`]), and it stays through its
+//! player's death (OBSERVED, 9 lives; the death INFERRED, the Dracolyte's step DR4).
 //!
 //! An ally lives on its instance's component stores (`entities.rs`, the ally birth): its place,
 //! where its leg began and its facing; its team, its NPC prefab's, else the players' 1; and its
@@ -37,6 +42,8 @@
 
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
+
+use trove_content::tables::FamiliarForm;
 
 use crate::data::Data;
 use crate::entities::{Birth, Place};
@@ -82,6 +89,8 @@ pub struct AllyView {
     pub velocity: [f32; 3],
     /// The way it faces, a yaw in radians (0 faces +z, growing towards +x).
     pub yaw: f32,
+    /// Whether it follows or rides its player.
+    pub form: FamiliarForm,
 }
 
 /// An ally's follow state, its ally store entry (module docs): its leg began at its place.
@@ -95,6 +104,8 @@ pub(crate) struct Follow {
     pub(crate) since: Instant,
     /// Its leg's pace.
     pub(crate) pace: Pace,
+    /// Whether it follows or rides its player.
+    pub(crate) form: FamiliarForm,
 }
 
 impl Follow {
@@ -134,6 +145,11 @@ fn beside(at: [f32; 3], by: [f32; 2]) -> [f32; 3] {
     [at[0] + by[0], at[1], at[2] + by[1]]
 }
 
+/// Where an attached familiar is born: `by` behind a player at `at` facing `yaw`, at its height.
+fn behind(at: [f32; 3], yaw: f32, by: f32) -> [f32; 3] {
+    [at[0] - yaw.sin() * by, at[1], at[2] - yaw.cos() * by]
+}
+
 /// The height of the ground at `at`: the top of the highest block with room above it, from a
 /// step above `at` down to `drop` below it; `None` for none, inside a wall or over a void, where
 /// an ally keeps its height (ours: allies have no body, and pass walls as before).
@@ -166,15 +182,20 @@ impl crate::instance::Player {
 
 impl Sim {
     /// A follower `id` of `npc`'s NPC prefab comes beside the player `owner` standing at
-    /// `standing`, at `now`.
+    /// `standing` facing `yaw`, at `now`; one of `form` attached comes behind it.
     fn follower_born(
         &mut self,
         (id, npc): (EntityId, String),
         owner: EntityId,
-        standing: [f32; 3],
+        (standing, yaw): ([f32; 3], f32),
+        form: FamiliarForm,
         now: Instant,
     ) -> WorldEvent {
-        let at = beside(standing, self.content.data.tuning().allies.beside);
+        let tuning = self.content.data.tuning().allies;
+        let at = match form {
+            FamiliarForm::Follower => beside(standing, tuning.beside),
+            FamiliarForm::Attached => behind(standing, yaw, tuning.behind),
+        };
         let view = AllyView {
             ally: id,
             owner,
@@ -182,6 +203,7 @@ impl Sim {
             position: at,
             velocity: [0.0; 3],
             yaw: 0.0,
+            form,
         };
         let prefab = self.content.prefabs.get(&npc);
         let follow = Follow {
@@ -189,6 +211,7 @@ impl Sim {
             velocity: [0.0; 3],
             since: now,
             pace: SPAWN_PACE,
+            form,
         };
         self.ents.spawn(id, Birth::Ally { prefab, at, follow });
         WorldEvent::AllySpawned(view)
@@ -197,32 +220,57 @@ impl Sim {
     /// Each player's familiar in line with what its bar asks and its hides at `now` (module docs),
     /// in session order.
     fn keep_familiars(&mut self, now: Instant) -> Vec<WorldEvent> {
-        let mut events = Vec::new();
-        let asked: Vec<_> = self
+        let asked: Vec<SessionId> = self
             .players
             .iter()
             .filter(|(_, p)| p.familiar.wanted.is_some() || p.familiar.standing.is_some())
-            .map(|(session, p)| (*session, p.entity, p.familiar.wanted.clone()))
+            .map(|(session, _)| *session)
             .collect();
-        for (session, owner, wanted) in asked {
-            let wanted = wanted
-                .filter(|(slot, _)| self.hide_mask(owner, *slot) == 0)
-                .map(|(_, npc)| npc);
-            let Some(player) = self.players.get_mut(&session) else {
-                continue;
-            };
-            let stands = player.familiar.standing.as_ref().map(|(_, npc)| npc);
-            if stands == wanted.as_ref() {
-                continue;
-            }
-            let standing = player.position.to_array();
-            let old = player.familiar.standing.take();
-            let new = wanted.map(|npc| (self.ids.next(), npc));
-            player.familiar.standing.clone_from(&new);
-            events.extend(old.and_then(|(old, _)| self.ally_gone(old, Some(now))));
-            events.extend(new.map(|new| self.follower_born(new, owner, standing, now)));
+        let each = asked.into_iter();
+        each.flat_map(|session| self.keep_familiar(session, false, now))
+            .collect()
+    }
+
+    /// `session`'s player's familiar in line with what its bar asks and its hides at `now`: the
+    /// one that stands goes, then the asked one comes. With `attached_only`, only when either
+    /// rides its player ([`FamiliarForm::Attached`]).
+    fn keep_familiar(
+        &mut self,
+        session: SessionId,
+        attached_only: bool,
+        now: Instant,
+    ) -> Vec<WorldEvent> {
+        let Some(player) = self.players.get(&session) else {
+            return Vec::new();
+        };
+        let owner = player.entity;
+        let wanted = (player.familiar.wanted.clone())
+            .filter(|(slot, _)| self.hide_mask(owner, *slot) == 0)
+            .map(|(_, npc)| npc);
+        let stands = player.familiar.standing.clone();
+        if stands.as_ref().map(|(_, npc)| npc) == wanted.as_ref() {
+            return Vec::new();
         }
-        events
+        let form = |npc: &str| {
+            let prefab = self.content.prefabs.get(npc);
+            prefab
+                .and_then(|prefab| prefab.familiar_form())
+                .unwrap_or_default()
+        };
+        let rides = |npc: &str| form(npc) == FamiliarForm::Attached;
+        let mut either = stands.iter().map(|(_, npc)| npc).chain(&wanted);
+        if attached_only && !either.any(|npc| rides(npc)) {
+            return Vec::new();
+        }
+        let new = wanted.map(|npc| ((self.ids.next(), npc.clone()), form(&npc)));
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        let standing = (player.position.to_array(), player.rotation.yaw);
+        player.familiar.standing = new.as_ref().map(|(new, _)| new.clone());
+        let gone = stands.and_then(|(old, _)| self.ally_gone(old, Some(now)));
+        let born = new.map(|(new, form)| self.follower_born(new, owner, standing, form, now));
+        gone.into_iter().chain(born).collect()
     }
 
     /// `session`'s ally becomes `ally` (`None`: none), its id drawn by the caller, at `now`: the
@@ -237,11 +285,13 @@ impl Sim {
         let Some(player) = self.players.get_mut(&session) else {
             return Vec::new();
         };
-        let (owner, standing) = (player.entity, player.position.to_array());
+        let owner = player.entity;
+        let standing = (player.position.to_array(), player.rotation.yaw);
         let old = std::mem::replace(&mut player.ally, ally.as_ref().map(|(id, _)| *id));
         let gone = old.and_then(|old| self.ally_gone(old, Some(now)));
         let mut events: Vec<WorldEvent> = gone.into_iter().collect();
-        events.extend(ally.map(|ally| self.follower_born(ally, owner, standing, now)));
+        let follower = FamiliarForm::Follower;
+        events.extend(ally.map(|ally| self.follower_born(ally, owner, standing, follower, now)));
         events
     }
 
@@ -279,6 +329,11 @@ impl Sim {
                 continue;
             };
             let target = player.position.to_array();
+            // One on its player's bone keeps its player's place, told to nobody.
+            if follow.form == FamiliarForm::Attached {
+                place.at = target;
+                continue;
+            }
             let here = follow.at(place.at, now);
             let (dx, dz) = (target[0] - here[0], target[2] - here[2]);
             let away = dx.hypot(dz);
@@ -353,6 +408,7 @@ impl Sim {
             position: follow.at(place.at, now),
             velocity: follow.velocity,
             yaw: place.yaw.unwrap_or_default(),
+            form: follow.form,
         })
     }
 
@@ -430,5 +486,31 @@ impl crate::Registry {
     pub fn ally_of(&self, session: SessionId, now: Instant) -> Option<AllyView> {
         let world = self.world_of(session)?;
         self.instance(world)?.sim.ally_of(session, now)
+    }
+
+    /// At a class switch of `session`'s player, before its update (troved: in the switch's own
+    /// frame, OBSERVED): what its new bar `worn` asks of a familiar ([`crate::Registry::wear`]'s
+    /// rule), and, when the one that stands or the asked one rides its player, the old one gone
+    /// and the new one born at `now`, told to every player of its world (module docs). A follower
+    /// alone waits for the next tick, its OBSERVED delay.
+    pub fn switch_familiar(
+        &mut self,
+        session: SessionId,
+        worn: &[(u64, String)],
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Ok(instance) = self.located_mut(session) else {
+            return Vec::new();
+        };
+        let wanted = crate::abilities::familiar_of(&instance.content().abilities, worn);
+        let Some(player) = instance.player_mut(session) else {
+            return Vec::new();
+        };
+        player.familiar.wanted = wanted;
+        let events = instance.sim.keep_familiar(session, true, now);
+        events
+            .iter()
+            .flat_map(|event| instance.to_all(event))
+            .collect()
     }
 }

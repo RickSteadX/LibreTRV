@@ -32,6 +32,8 @@
 //! | 0x6C melee | its slow; troved's swings run the rest | [`UseKind::Melee`] |
 //! | 0x1D0 fuel picker (s1) | 0 fuel type, 1 tiers, 2 cooldown, 3 | [`FuelPick`] |
 //! | 0x78 dash of movement 16 = 1, a teleport (s1) | 1 hit, 4 slow, 5 cost, 24 cooldown | [`Dash`] |
+//! | 0x184 channel, held (s1) | 0 state, 3 bone, 7 period, 14 its user's mods, 15 shape, 17 cooldown, 22 heal, 23 health a tick, 24 start event, 25 most | [`ChannelUse`] |
+//! | 0x198 familiar breath (s1) | 0 the tiers by key (0 the fuel needed, 3 shot, 6 speed), 5 the familiar's bone, 6 health cost, 7 fuel type, 8 spend | [`Breath`] |
 //! | 0x9A familiar (s0) | 0 its NPC | [`AbilityUse::familiar`] |
 //! | any other | its number alone | [`UseKind::Other`] |
 //!
@@ -45,8 +47,9 @@
 //! f3 through `cooldown` (`FUN_1407b7520`): (base + add) × mul × mul, or an override value
 //! ([`SelfCast::cost_with`], [`SelfCast::cooldown_with`]; which op is which is INFERRED), as 0x72
 //! does its f11 and f16 (`FUN_1407a98b0`, `FUN_1407a9b70`); 0x16E and 0xBA pass their raw fields. What it reaches ([`AbilityUse::reaches`], then
-//! [`super::Prefabs`]): the shooter's bullets, the spawner's prefab, the self-cast's effects, the
-//! item effects and its hits' f16 and f20; a 0x12E slot swap names slot types and adds none.
+//! [`super::Prefabs`]): the shooter's bullets, a breath's shots, the spawner's prefab, the
+//! self-cast's effects, the item effects and its hits' f16 and f20; a 0x12E slot swap names slot
+//! types and adds none.
 //!
 //! [`AbilityUses::engine_ready`]: the engine runs an ability only when it can run all of it
 //! ([`Readiness::is_ready`]): its use is one it runs ([`RUN_USES`]); every component kind of the
@@ -55,13 +58,14 @@
 //! unparsed prefab, each finder and explosion has a shape, its finders', inline effects',
 //! 0x11A places', brains', brain uses' and conditions' classes are ones it runs
 //! ([`FINDER_CLASSES`], [`INLINE_EFFECT_CLASSES`], [`SPAWN_PLACES`], [`BRAIN_CLASSES`],
-//! [`BRAIN_USES`], [`NEVER_HOLDING`]), no prefab holds a field it
-//! does not run ([`Readiness::unread`]), a thrower's client predicts its throw (f12) without
-//! f22 (UNKNOWN), fuel or a mask in f25 ([`Thrower::runs_all`]), a launcher has no cost or
-//! mask ([`Launcher::runs_all`]), a melee use reaches nothing, since a swing only strikes, and a
-//! fan's transforms are yaws and identities ([`Fan::unread`]). A mob's brain ability runs as its
-//! use when it swings whole ([`Readiness::of_brain_use`]). A creature a zone spawn
-//! bears is a mob of its own, judged at its birth, so a chain stops there ([`Prefabs::reach`]).
+//! [`BRAIN_USES`], [`NEVER_HOLDING`]; a chain stops at what [`OUT_OF_SCOPE_TAGS`] gate), no
+//! prefab holds a field it does not run ([`Readiness::unread`]), a thrower's client predicts its
+//! throw (f12) without f22 (UNKNOWN), fuel or a mask in f25 ([`Thrower::runs_all`]), a launcher
+//! has no cost or mask ([`Launcher::runs_all`]), a melee use reaches nothing, since a swing only
+//! strikes, and a fan's transforms are yaws and identities ([`Fan::unread`]). A mob's brain
+//! ability runs as its use when it swings whole ([`Readiness::of_brain_use`]). A creature a zone
+//! spawn bears is a mob of its own, judged at its birth, so a chain stops there
+//! ([`Prefabs::reach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,8 +107,10 @@ pub const FUEL_PICK_USE: u64 = 0x1D0;
 pub const LAUNCHER_USE: u64 = 0x222;
 /// The timed state, an NPC's use alone (FACT, the install: 87 prefabs; [`TimedUse`]).
 pub const TIMED_USE: u64 = 0x164;
-/// The channel, a mob's use alone on the engine (FACT `FUN_1406d8fe0`; [`ChannelUse`]).
+/// The channel, a mob's use or a player's held one (FACT `FUN_1406d8fe0`; [`ChannelUse`]).
 pub const CHANNEL_USE: u64 = 0x184;
+/// The familiar breath (index 204; FACT `FUN_140658dc0`, `FUN_140658390`; [`Breath`]).
+pub const BREATH_USE: u64 = 0x198;
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -139,8 +145,10 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// movement is a kind its own chain does not run. An ability whose use is none of them is not
 /// engine-ready, whatever its chain. The gunslinger's step GS2 adds the charged shooter 0xBE
 /// ([`Charged`]), a use alone, so not in [`RUN`] either, and its step GS6 the blast leap 0xC8
-/// ([`BlastLeap`]).
-pub const RUN_USES: [u64; 14] = [
+/// ([`BlastLeap`]); the Dracolyte's step DR1 a player's held channel 0x184 ([`ChannelUse`]), a use
+/// alone too, since a 0x184 further down a chain is a minion's, and its step DR5 the familiar
+/// breath 0x198 ([`Breath`]), a use alone.
+pub const RUN_USES: [u64; 16] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -155,6 +163,8 @@ pub const RUN_USES: [u64; 14] = [
     DASH_COMPONENT,
     CHARGED_USE,
     BLAST_LEAP_USE,
+    CHANNEL_USE,
+    BREATH_USE,
 ];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
@@ -182,8 +192,9 @@ pub const RUN_USES: [u64; 14] = [
 /// step NN6 the fuel picker 0x1D0 (as it checks its tiers), its step NN8 the fuel tiers 0x1CE, its
 /// step NN11 the renew 0x1C8; the gunslinger's step GS1 the slow fall 0x1F8, held and told, its
 /// holder's own client slowing its fall, its step GS4 the removal 0x2F6; gardening's step GD8 the
-/// sponge's pick-up 0x1A0.
-pub const RUN: [u64; 63] = [
+/// sponge's pick-up 0x1A0; the Dracolyte's step DR7 the polymorph 0x1AA, its look told by troved,
+/// and its step DR10 the drain 0x25E, on a minion alone (`drained`).
+pub const RUN: [u64; 65] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -247,6 +258,8 @@ pub const RUN: [u64; 63] = [
     super::SLOW_FALL_COMPONENT,
     super::REMOVE_COMPONENT,
     super::SPONGE_COMPONENT,
+    super::POLYMORPH_COMPONENT,
+    super::DRAIN_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -268,7 +281,7 @@ pub const IGNORED: [(u64, &str); 2] = [
 /// Components with no behaviour for the server, each with why and its mark (their data is read
 /// where the engine needs it). An ability that reaches one runs; the census reports which ready
 /// abilities rest on an INFERRED reason.
-pub const PASSIVE: [(u64, &str); 40] = [
+pub const PASSIVE: [(u64, &str); 41] = [
     (
         0x276,
         "the third swing's hit parameters (FACT, census exe 12: hits of the item of its s1.f3): \
@@ -319,8 +332,9 @@ pub const PASSIVE: [(u64, &str); 40] = [
     (
         0x210,
         "an owner check at its holder's birth (FACT `FUN_140735cb0`), which troved runs on a \
-         mob-owned one (tables::OwnerCheck; Shadow Titans step LU1); the shield's code \
-         `FUN_14078c120` does not read it",
+         mob-owned or player-owned one, and with a class after it too (tables::OwnerCheck; \
+         Shadow Titans step LU1, the Dracolyte's step DR9); the shield's code `FUN_14078c120` \
+         does not read it",
     ),
     (
         0x178,
@@ -453,6 +467,11 @@ pub const PASSIVE: [(u64, &str); 40] = [
         "a gem's tier, colours, class and rolls, which the socket's check and the gem stats \
          read (FACT `FUN_140691180`, `FUN_140690ef0`; tables::Gem)",
     ),
+    (
+        super::ATTACHED_COMPONENT,
+        "the client places it on the owner's bone every frame; troved sends it nothing after its \
+         birth (FACT `FUN_1406d3080`; OBSERVED, the Dracolyte's step DR4)",
+    ),
 ];
 
 /// The finder classes the engine runs (plan step 6): the source `Chunk`, the filters `Hostile`,
@@ -482,6 +501,13 @@ pub const NEVER_HOLDING: [(&str, &str); 3] = [
         "the subclass tiers' gate: the subclass wire is out of scope",
     ),
 ];
+
+/// The tags only an out-of-scope root gives, each with its reason: a prefab whose 0x1DE asks for
+/// one is never applied, so a chain stops at it ([`Prefab::out_of_scope`], [`Prefabs::reach`]).
+pub const OUT_OF_SCOPE_TAGS: [(&str, &str); 1] = [(
+    "mods02_primaryability_nova",
+    "the Dracolyte's prestige ring gives it (Spit Fire's nova); prestige is out of scope",
+)];
 
 /// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, which applies its
 /// list as 0x5C does (INFERRED from its fields, the note's section 4.2), and a fuse's 0x12C and
@@ -598,8 +624,8 @@ fn swings_whole(used: &Prefab) -> bool {
 }
 
 /// The abilities a walker's brain uses, by their prefab keys; `None` for anything else: another
-/// brain, a condition that may not hold, or an ability that neither swings whole nor shoots as a
-/// brain's use (`walker`, trove-world).
+/// brain, a condition that may not hold, or an ability that neither swings whole, shoots as a
+/// brain's use nor channels whole (`walker`, trove-world; the Dracolyte's step DR10).
 fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     if !prefab.behaviour.as_ref()?.walks() || prefab.sequences.is_empty() {
         return None;
@@ -624,7 +650,8 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
                     .brain_use
                     .as_deref()
                     .is_some_and(|class| class.eq_ignore_ascii_case("Shoot"));
-            if !(whole || shoots) {
+            let channels = used.channel.as_ref().is_some_and(ChannelUse::runs_whole);
+            if !(whole || shoots || channels) {
                 return None;
             }
             uses.push(prefab_key(ability));
@@ -1101,30 +1128,34 @@ pub struct Readiness {
     /// run.
     pub unknown_classes: Vec<String>,
     /// The prefabs of the chain with a field the engine does not run: a 0x5C with a second list,
-    /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C), a 0x12C with an event or gate it does not
-    /// run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
+    /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C), a 0x12C with an event or gate it does not run
+    /// ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
     /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
     /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
     /// ([`super::PickupDrop::unread`]) or a sponge's, a 0x156 but one a pickup puts on its taker, a
     /// player, and on its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, a
     /// `ThrowTarget` place or a `Throw` gate it does not run ([`super::ThrowTarget::runs`]), one of
     /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers
-    /// or zone mobs, a zone spawn's f17 or f13 for a creature,
-    /// a walker whose brain uses anything but whole swings and plain shots (`walker_uses`), or an
-    /// `AreaPhysics` on another. The item too, as a thrower its client does not predict, with f22,
-    /// or with fuel or a mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a
-    /// 0x11E whose class the table does not hold, or a launcher with a cost or a mask
-    /// ([`Launcher::runs_all`]), or whose chain holds a pull ([`super::PULL_COMPONENT`]), a damage
-    /// modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]) that lands on a player, a zone impact's
-    /// creature, a 0x108 without a finder whose shape sits aside ([`super::Pulse::sits_aside`]), an
-    /// `Arc`, `Target` or `RandomInRadius` place; or a damage modifier with a capacity
+    /// or zone mobs, a zone spawn's f17 or f13 for a creature, a walker whose brain uses anything
+    /// but whole swings, plain shots and whole channels (`walker_uses`), or an `AreaPhysics` on
+    /// another. The item too, as a thrower its client does not predict, with f22, or with fuel or a
+    /// mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a 0x11E whose class
+    /// the table does not hold, or a launcher with a cost or a mask ([`Launcher::runs_all`]), or
+    /// whose chain holds a pull ([`super::PULL_COMPONENT`]), a damage modifier
+    /// ([`super::DAMAGE_MODIFIER_COMPONENT`]) that lands on a player, a zone impact's creature, a
+    /// 0x108 without a finder whose shape sits aside ([`super::Pulse::sits_aside`]), an `Arc`,
+    /// `Target` or `RandomInRadius` place; or a damage modifier with a capacity
     /// ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its f31,
     /// [`super::ShapedHit`]), a hit whose fuel amount is below 0
-    /// ([`super::DamageInfo::fuel_gain`]), a slot swap whose expiry waits on its use with no f2
-    /// or whose item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`])
-    /// anywhere, or a fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
+    /// ([`super::DamageInfo::fuel_gain`]), a slot swap whose expiry waits on its use with no f2 or
+    /// whose item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`]) anywhere, or
+    /// a fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
     /// ([`super::Renew::by_source`]), or a charged shooter with no tier at key 0 ([`Charged`]), or
-    /// a blast leap with f18, a negative f8 or f15 beside an f6 above 0 ([`BlastLeap`]).
+    /// a blast leap with f18, a negative f8 or f15 beside an f6 above 0 ([`BlastLeap`]), or a
+    /// channel not run whole ([`ChannelUse::runs_whole`]), or a familiar whose NPC prefab neither
+    /// follows nor rides its player ([`super::Prefab::familiar_form`]), or a polymorph not run
+    /// ([`super::Polymorph::unread`]), or a drain not on a minion or with energy
+    /// ([`super::Drain::unread`]).
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -1162,7 +1193,12 @@ impl Readiness {
         let found = reach.prefabs.iter().filter_map(|p| p.finder.as_ref());
         let mut classes = ability.finder.iter().chain(found).flat_map(Finder::filters);
         let mob_only = mob_only || classes.any(|class| class == super::HAS_TAG);
-        if ready.kinds.contains_key(&super::PULL_COMPONENT) || modifies || bears || mob_only {
+        // A familiar's NPC is not among what it reaches; its form is judged where the install
+        // holds it (the Dracolyte's step DR4).
+        let npc = ability.familiar.as_deref().and_then(|npc| effects.get(npc));
+        let formless = npc.is_some_and(|npc| npc.familiar_form().is_none());
+        let unrun = modifies || bears || mob_only || formless;
+        if ready.kinds.contains_key(&super::PULL_COMPONENT) || unrun {
             ready.unread.push(ability.path.clone());
         }
         ready
@@ -1172,11 +1208,10 @@ impl Readiness {
     /// S3b, ours): a swing whole as a walker's (`walker_uses`), its slow on the mob's sheet (step
     /// PG3), a timed state read whole ([`TimedUse::unread`]) or a self-cast with no finder
     /// that runs whole ([`SelfCast::runs_on_mob`]) or a `Shoot` shooter, one pass a use (FACT
-    /// `FUN_14078ecd0`; Shadow Titans step WP6b), or a channel a mob runs whole
-    /// ([`ChannelUse::runs_on_mob`], step PG1; a player's stays off, as 0x184 is in no list), or a
-    /// leap read whole ([`LeapUse::unread`], step DN5), or a throw a mob runs whole
-    /// ([`BrainThrow::runs_on_mob`], step LU2), and the chain from it, its use run;
-    /// [`Readiness::chain_ready`] answers.
+    /// `FUN_14078ecd0`; Shadow Titans step WP6b), or a channel run whole
+    /// ([`ChannelUse::runs_whole`], step PG1), or a leap read whole ([`LeapUse::unread`], step
+    /// DN5), or a throw a mob runs whole ([`BrainThrow::runs_on_mob`], step LU2), and the chain
+    /// from it, its use run; [`Readiness::chain_ready`] answers.
     #[must_use]
     pub fn of_brain_use(path: &str, effects: &Prefabs) -> Self {
         let item = AbilityUse {
@@ -1192,7 +1227,7 @@ impl Readiness {
             let class = used.brain_use.as_deref();
             used.shooter.is_some() && class.is_some_and(|class| class.eq_ignore_ascii_case("Shoot"))
         };
-        let channels = |used: &Prefab| used.channel.as_ref().is_some_and(ChannelUse::runs_on_mob);
+        let channels = |used: &Prefab| used.channel.as_ref().is_some_and(ChannelUse::runs_whole);
         let leaps = |used: &Prefab| used.leap.as_ref().is_some_and(|leap| !leap.unread);
         let throws = |used: &Prefab| used.thrower.as_ref().is_some_and(BrainThrow::runs_on_mob);
         let whole = effects.get(path).is_some_and(|used| {
@@ -1235,13 +1270,15 @@ impl Readiness {
             .iter()
             .copied()
             .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
-            // A melee's, a teleport's, a charged shooter's or a blast leap's own use is no kind of
-            // its chain.
+            // A melee's, a teleport's, a charged shooter's, a blast leap's, a channel's or a
+            // breath's own use is no kind of its chain.
             .filter(|kind| match ability.kind {
                 UseKind::Melee(_) => *kind != super::MELEE_COMPONENT,
                 UseKind::Dash(_) => *kind != DASH_COMPONENT,
                 UseKind::Charged(_) => *kind != CHARGED_USE,
                 UseKind::BlastLeap(_) => *kind != BLAST_LEAP_USE,
+                UseKind::Channel(_) => *kind != CHANNEL_USE,
+                UseKind::Breath(_) => *kind != BREATH_USE,
                 _ => true,
             })
             .collect();
@@ -1259,6 +1296,8 @@ impl Readiness {
             || matches!(&ability.kind, UseKind::FuelPick(pick) if pick.field_3)
             || matches!(&ability.kind, UseKind::Charged(charged) if !charged.tiers.contains_key(&0))
             || matches!(&ability.kind, UseKind::BlastLeap(leap) if leap.unknown())
+            || matches!(&ability.kind, UseKind::Channel(channel) if !channel.runs_whole())
+            || matches!(&ability.kind, UseKind::Breath(breath) if breath.unread())
         {
             unread.push(ability.path.clone());
         }
@@ -1294,6 +1333,17 @@ impl Readiness {
             .prefabs
             .iter()
             .flat_map(|prefab| prefab.pickup_effects.iter().map(String::as_str))
+            .collect();
+        // A drain runs on a minion alone, as its 0x140 puts it on (the Dracolyte's step DR10).
+        let drained: BTreeSet<&str> = (reach.prefabs.iter())
+            .filter(|prefab| prefab.is_minion())
+            .flat_map(|prefab| {
+                prefab
+                    .at_spawn
+                    .iter()
+                    .flat_map(|at_spawn| &at_spawn.effects)
+            })
+            .map(String::as_str)
             .collect();
         for prefab in &reach.prefabs {
             let runs_swing = swung.contains(&prefab.path);
@@ -1376,6 +1426,10 @@ impl Readiness {
                 }
                 Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
+                Some(EffectDetail::Polymorph(form)) => form.unread,
+                Some(EffectDetail::Drain(drain)) => {
+                    drain.unread() || !drained.contains(prefab.path.as_str())
+                }
                 Some(EffectDetail::Spawn(spawn)) => {
                     named.push((spawn.place.as_str(), &SPAWN_PLACES[..]));
                     // A zone spawn's mob takes neither its caster's stats nor its prefab (f17, f13).
@@ -1445,12 +1499,19 @@ impl Readiness {
             let sequences = prefab.sequences.iter().filter_map(|s| s.condition.as_ref());
             let requirements = prefab.requirements.iter().flat_map(|r| &r.conditions);
             for condition in sequences.chain(requirements) {
-                if let Condition::Other(class) = condition
-                    && !NEVER_HOLDING
-                        .iter()
-                        .any(|(never, _)| never.eq_ignore_ascii_case(class))
-                {
-                    named.push((class.as_str(), &[]));
+                match condition {
+                    Condition::Other(class)
+                        if !NEVER_HOLDING
+                            .iter()
+                            .any(|(never, _)| never.eq_ignore_ascii_case(class)) =>
+                    {
+                        named.push((class.as_str(), &[]));
+                    }
+                    // Under a `setnone` one never holding would hold: none is let through.
+                    Condition::SetNone(_) if !condition.is_read() => {
+                        named.push(("setnone", &[]));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1615,6 +1676,8 @@ impl AbilityUse {
             {
                 UseKind::Dash(Dash::read(&section(DASH_COMPONENT, 1)))
             }
+            Some(CHANNEL_USE) => UseKind::Channel(ChannelUse::read(&section(CHANNEL_USE, 1))),
+            Some(BREATH_USE) => UseKind::Breath(Breath::read(&section(BREATH_USE, 1))),
             Some(other) => UseKind::Other(other),
             None => UseKind::None,
         };
@@ -1680,6 +1743,7 @@ impl AbilityUse {
                 shooter.bullets.iter().map(String::as_str).collect()
             }
             UseKind::Charged(charge) => charge.tiers.values().map(|t| t.bullet.as_str()).collect(),
+            UseKind::Breath(breath) => breath.tiers.values().map(|t| t.shot.as_str()).collect(),
             UseKind::BlastLeap(leap) => {
                 let effects = leap.effects.iter().map(String::as_str);
                 std::iter::once(leap.explosion.as_str())
@@ -1690,11 +1754,12 @@ impl AbilityUse {
             UseKind::ItemEffects(items) => items.effects.iter().map(String::as_str).collect(),
             UseKind::Thrower(throw) => vec![throw.bullet.as_str()],
             UseKind::Launcher(launcher) => vec![launcher.bullet.as_str()],
-            // A dash's hit is among its hits.
+            // A dash's and a channel's hit is among its hits.
             UseKind::Summon(_)
             | UseKind::Melee(_)
             | UseKind::FuelPick(_)
             | UseKind::Dash(_)
+            | UseKind::Channel(_)
             | UseKind::Other(_)
             | UseKind::None => Vec::new(),
         };
@@ -1739,6 +1804,10 @@ pub enum UseKind {
     FuelPick(FuelPick),
     /// 0x78 of [`TELEPORT_MOVEMENT`]; another 0x78 is an [`UseKind::Other`].
     Dash(Dash),
+    /// 0x184.
+    Channel(ChannelUse),
+    /// 0x198.
+    Breath(Breath),
     /// A use not read in detail: its component.
     Other(u64),
     /// No use component.
@@ -1763,6 +1832,8 @@ impl UseKind {
             Self::Melee(_) => Some(super::MELEE_COMPONENT),
             Self::FuelPick(_) => Some(FUEL_PICK_USE),
             Self::Dash(_) => Some(DASH_COMPONENT),
+            Self::Channel(_) => Some(CHANNEL_USE),
+            Self::Breath(_) => Some(BREATH_USE),
             Self::Other(kind) => Some(*kind),
             Self::None => None,
         }
@@ -1981,6 +2052,79 @@ impl Charged {
     #[must_use]
     pub fn pierce(&self) -> i64 {
         pierce(self.pierces_bodies, self.pierces_terrain)
+    }
+}
+
+/// The familiar breath 0x198 (s1; FACT `FUN_140658dc0`, `FUN_140658870`, `FUN_140658390`; the
+/// Dracolyte's step DR5): a tap whose client sends `SetProjectileOriginAndFire` at once; the tier
+/// its holder's fuel of f7 reaches fires its shot, if it has one, and spends f8 of that fuel. Each
+/// field at the schema's default when left out; f1 and f3, the tiers' f1, f2, f4, f5 and f7 (the
+/// familiar's glow, animation, effects and sounds) and f9 are its client's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Breath {
+    /// f0: its tiers (`FamiliarInfo`) by key.
+    pub tiers: BTreeMap<u64, BreathTier>,
+    /// f5: the familiar's bone its shot's origin stands off by; empty, none.
+    pub bone: String,
+    /// f6: the health a fire costs (FACT `FUN_140658280`), which the engine does not run.
+    pub health_cost: f32,
+    /// f7: the fuel type its tiers read.
+    pub fuel_type: i64,
+    /// f8: the fuel a shot spends; −1 empties the pool.
+    pub spend: f32,
+}
+
+/// A tier of a [`Breath`], a `FamiliarInfo`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BreathTier {
+    /// f0: the fuel it needs.
+    pub need: f32,
+    /// f3: its shot ([`prefab_key`]); empty, none.
+    pub shot: String,
+    /// f6: its shot's speed.
+    pub speed: f32,
+}
+
+impl Breath {
+    fn read(object: &Object<'_>) -> Self {
+        let entries = match object.get(0) {
+            Some(Value::Map { entries, .. } | Value::IntMap { entries, .. }) => entries.as_slice(),
+            _ => &[],
+        };
+        let tiers = entries.iter().filter_map(|(key, tier)| {
+            let tier = tier.as_object().or_else(|| tier.as_sections()?.first())?;
+            let tier = BreathTier {
+                need: float(tier, 0).unwrap_or(0.0),
+                shot: prefab_key(&text(tier, 3)),
+                speed: float(tier, 6).unwrap_or(0.0),
+            };
+            Some((*key, tier))
+        });
+        Self {
+            tiers: tiers.collect(),
+            bone: text(object, 5),
+            health_cost: float(object, 6).unwrap_or(0.0),
+            fuel_type: whole(object, 7).unwrap_or(0),
+            spend: float(object, 8).unwrap_or(0.0),
+        }
+    }
+
+    /// The tier a pool of `fuel` fires, with its key: the last whose need it meets (FACT
+    /// `FUN_140658870`).
+    #[must_use]
+    pub fn tier(&self, fuel: f32) -> Option<(u64, &BreathTier)> {
+        let tier = self.tiers.iter().rfind(|(_, tier)| tier.need <= fuel);
+        tier.map(|(key, tier)| (*key, tier))
+    }
+
+    /// Whether it holds what the engine does not run: a health cost, an origin at a familiar's
+    /// bone, a fuel type no pool has, or no tier an empty pool fires, which its client plays and
+    /// troved cannot tell (ours).
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        let lowest = self.tiers.values().any(|tier| tier.need == 0.0);
+        let no_pool = u32::try_from(self.fuel_type).is_err();
+        self.health_cost != 0.0 || !self.bone.is_empty() || no_pool || !lowest
     }
 }
 
@@ -2380,12 +2524,13 @@ pub const CHANNEL_EVENTS: [&str; 2] = ["start_fire", "stop_fire"];
 /// A creature's channel releases this long after its start at the latest (FACT `FUN_1406d8b60`).
 pub const CHANNEL_LONGEST: f32 = 3.5;
 
-/// The channel 0x184, a brain's use (s1; FACT `FUN_1406d8fe0`, `FUN_1406d9120`, `FUN_1406d84c0`,
-/// `FUN_1406d8490`, `FUN_1406d8b60`; Shadow Titans step PG1): its begin plays f0 and puts f14's
-/// mods on its user; it starts ([`ChannelUse::start`]) and ticks then and each f7 after, each
-/// tick its f15 shape at its f3 bone posed, turned by the bone, hitting up to f25 hostiles with
-/// its f6 (the item's hit); it releases ([`ChannelUse::release`]), and its end takes the mods
-/// off. Each field at the schema's default when left out; f1, f2 and f18 to f21 are its client's.
+/// The channel 0x184, a brain's use or a player's held one (s1; FACT `FUN_1406d8fe0`,
+/// `FUN_1406d9120`, `FUN_1406d84c0`, `FUN_1406d8490`, `FUN_1406d8b60`; Shadow Titans step PG1, the
+/// Dracolyte's step DR1): its begin plays f0 and puts f14's mods on its user; it starts
+/// ([`ChannelUse::start`]) and ticks then and each f7 after, each tick its f15 shape at its f3
+/// bone posed, turned by the bone, hitting up to f25 hostiles with its f6 (the item's hit); it
+/// releases ([`ChannelUse::release`]), and its end takes the mods off. Each field at the schema's
+/// default when left out; f1, f2 and f18 to f21 are its client's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChannelUse {
     /// f0: the state its begin plays.
@@ -2402,8 +2547,8 @@ pub struct ChannelUse {
     pub at_event: bool,
     /// f25 (default 100): the most hostiles a tick hits.
     pub most: usize,
-    /// Whether it holds what a mob's use does not run: energy spent a tick (f23) or a heal of its
-    /// user's own minions (f22).
+    /// Whether it holds what the engine does not run: health spent a tick (f23, FACT
+    /// `FUN_1406d83d0`) or a heal of its user's own minions (f22).
     pub unread: bool,
 }
 
@@ -2425,9 +2570,10 @@ impl ChannelUse {
         }
     }
 
-    /// Whether a mob runs it whole: it holds nothing unread, a shape, and ticks apart (ours).
+    /// Whether the engine runs it whole, a mob's or a player's: it holds nothing unread, a shape,
+    /// and ticks apart (ours).
     #[must_use]
-    pub fn runs_on_mob(&self) -> bool {
+    pub fn runs_whole(&self) -> bool {
         !self.unread && self.volume.is_some() && self.period > 0.0
     }
 
@@ -2836,12 +2982,13 @@ fn class_abilities(data: &[u8]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::archive::tests::write_install;
-    use crate::binfab::Element;
+    use crate::binfab::{Element, Field};
     use crate::tables::effects;
     use crate::tables::effects::tests::{
         base, body, field, hit, int, ints_of, long, object, objects_of, prefab, real, sphere,
         string, strings_of,
     };
+    use crate::tables::{ChannelRig, ClassChannels};
     use crate::{InstallOptions, tables};
 
     /// An ability item: the identity, the item, the equippable, then `uses`.
@@ -3344,6 +3491,125 @@ mod tests {
         assert_eq!(unready.unread, ["abilities/zq/use"]);
     }
 
+    /// The Dracolyte's step DR5: Spit Fire's breath reads its tiers and reaches its shot, whose
+    /// prestige nova sits behind a tag out of scope, so its chain stops there, and a `setnone`
+    /// reads.
+    #[test]
+    fn a_breath_reads_its_tiers_and_its_chain_stops_at_a_tag_out_of_scope() {
+        let tier = |need: f32, shot: &'static str, speed: f32| {
+            object(vec![real(0, need), string(3, shot), real(6, speed)])
+        };
+        let breath = |needs: [f32; 2]| {
+            let tiers = Value::Map {
+                entries: vec![
+                    (0, tier(needs[0], "", 0.0)),
+                    (1, tier(needs[1], "abilities/zq/Shot", 60.0)),
+                ],
+                element: Element::Composite(2),
+                header_extra: 0,
+            };
+            let fields = vec![field(0, tiers), int(7, 1), real(8, -1.0)];
+            AbilityUses::from_uses([read(vec![(BREATH_USE, body(vec![vec![], fields]))])])
+        };
+        // A condition as the tree reads it: its class and base, then its own fields.
+        let condition = |class: &'static str, own: Field<'static>| {
+            let fields = vec![string(0, class), field(1, object(vec![])), own];
+            Value::Sections(vec![Object { fields }, Object::default()])
+        };
+        let tags = |tag: &'static str| condition("tags", strings_of(0, &[tag]));
+        let nova = |tag: &'static str| {
+            let gate = vec![
+                condition("setnone", objects_of(0, vec![tags("zq_cd")])),
+                tags(tag),
+            ];
+            let arc = vec![
+                field(15, object(vec![string(0, "Arc")])),
+                strings_of(16, &["abilities/zq/bolt"]),
+            ];
+            let nova = prefab(vec![
+                (tables::SPAWN_PREFABS_COMPONENT, body(vec![base(0.0), arc])),
+                (
+                    REQUIREMENTS_COMPONENT,
+                    body(vec![vec![objects_of(0, gate)]]),
+                ),
+            ]);
+            tables::Prefab::read("abilities/zq/nova", &nova).unwrap()
+        };
+        let second = object(vec![int(2, 150), string(20, "abilities/zq/apply")]);
+        let shot = prefab(vec![(
+            tables::PROJECTILE_COMPONENT,
+            body(vec![vec![field(3, second)]]),
+        )]);
+        let list = &["abilities/zq/nova", "abilities/zq/cd"];
+        let apply = prefab(vec![(
+            tables::APPLY_EFFECTS_COMPONENT,
+            body(vec![base(-1.0), vec![strings_of(0, list)]]),
+        )]);
+        let cooldown = prefab(vec![(tables::BARE_EFFECT_COMPONENT, body(vec![base(7.5)]))]);
+        let bolt = prefab(vec![(tables::PROJECTILE_COMPONENT, body(vec![vec![]]))]);
+        let chain = |tag| {
+            let read = |path: &str, data: &[u8]| tables::Prefab::read(path, data).unwrap();
+            Prefabs::from_prefabs([
+                read("abilities/zq/shot", &shot),
+                read("abilities/zq/apply", &apply),
+                read("abilities/zq/cd", &cooldown),
+                read("abilities/zq/bolt", &bolt),
+                nova(tag),
+            ])
+        };
+        let uses = breath([0.0, 3.0]);
+        let used = uses.get("abilities/zq/use").unwrap();
+        let UseKind::Breath(fields) = &used.kind else {
+            panic!("{:?}", used.kind)
+        };
+        let tiers = fields.tiers.iter();
+        let tiers: Vec<_> = tiers
+            .map(|(key, t)| (*key, t.need, t.shot.as_str(), t.speed))
+            .collect();
+        assert_eq!(
+            tiers,
+            [(0, 0.0, "", 0.0), (1, 3.0, "abilities/zq/shot", 60.0)]
+        );
+        assert_eq!((fields.fuel_type, fields.spend), (1, -1.0));
+        let shots = [2.0, 3.0, 6.0].map(|fuel| fields.tier(fuel).map(|(_, t)| t.shot.as_str()));
+        assert_eq!(
+            shots,
+            [
+                Some(""),
+                Some("abilities/zq/shot"),
+                Some("abilities/zq/shot")
+            ]
+        );
+        assert_eq!(used.kind.component(), Some(BREATH_USE));
+        assert_eq!(used.reaches(), ["abilities/zq/shot"]);
+        // The nova's tag is out of scope: the chain holds the cooldown, not the nova's spawns.
+        let effects = chain(OUT_OF_SCOPE_TAGS[0].0);
+        let reach = effects.reach(used.reaches());
+        let reached: Vec<&str> = reach.prefabs.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(
+            reached,
+            ["abilities/zq/shot", "abilities/zq/apply", "abilities/zq/cd"]
+        );
+        assert_eq!(reach.cut.len(), 1);
+        assert!(readiness_of(&uses, &effects).is_ready());
+        // Behind any other tag the nova is judged, and a player's chain does not run its arc.
+        let judged = readiness_of(&uses, &chain("zq_prestige"));
+        assert_eq!(judged.unread, ["abilities/zq/use"]);
+        assert!(
+            judged.unknown_classes.is_empty(),
+            "{:?}",
+            judged.unknown_classes
+        );
+        // No tier an empty pool fires.
+        let unready = readiness_of(&breath([1.0, 3.0]), &effects);
+        assert_eq!(unready.unread, ["abilities/zq/use"]);
+        // The gate reads `setnone` over what it holds; over a class not read it is not read.
+        let gate = &nova("zq_prestige").requirements.unwrap().conditions[0];
+        let cd = Condition::Tags(vec!["zq_cd".into()]);
+        assert_eq!(gate, &Condition::SetNone(vec![cd]));
+        assert!(!Condition::SetNone(vec![Condition::Other("ZoneTag".into())]).is_read());
+    }
+
     #[test]
     fn a_melee_use_reads_past_tags_and_a_model_and_its_hits_count() {
         // Tags and a model come first, then a melee whose hit puts an effect on the target.
@@ -3477,13 +3743,15 @@ mod tests {
                 "{kind:#x}: {why}"
             );
         }
-        // The uses it runs are kinds it runs, but a melee's, a teleport's, a charged shooter's and
-        // a blast leap's own (`RUN_USES`); so are both swaps.
+        // The uses it runs are kinds it runs, but a melee's, a teleport's, a charged shooter's, a
+        // blast leap's, a channel's and a breath's own (`RUN_USES`); so are both swaps.
         let own = [
             tables::MELEE_COMPONENT,
             DASH_COMPONENT,
             CHARGED_USE,
             BLAST_LEAP_USE,
+            CHANNEL_USE,
+            BREATH_USE,
         ];
         assert!(
             RUN_USES
@@ -4013,6 +4281,139 @@ mod tests {
             named(AbilityUse::COOLDOWN, NamedModifier::SET, 3.0),
         ];
         assert_eq!(cast.cooldown_with(&set), 3.0);
+    }
+
+    /// The Dracolyte's step DR1: a class bar's held channel is a use the engine reads whole, posed on
+    /// its class's rig, on the rig a self-cast of the bar's polymorph puts it in, and on a second
+    /// class's own rig; one spending health a tick is not.
+    #[test]
+    fn a_held_channel_is_engine_ready_and_posed_on_each_rig_its_classes_play_it_on() {
+        let slow = object(vec![int(0, 8), int(1, 4), real(2, 0.6)]);
+        let channel = |health: f32| {
+            item(vec![(
+                CHANNEL_USE,
+                body(vec![
+                    vec![],
+                    vec![
+                        string(0, "s"),
+                        string(3, "b"),
+                        field(6, hit(10, 0.0, "")),
+                        real(7, 0.25),
+                        field(14, object(vec![objects_of(0, vec![slow.clone()])])),
+                        field(15, object(vec![int(0, 4), real(1, 1.0), real(2, 5.0)])),
+                        real(23, health),
+                        int(24, 1),
+                    ],
+                ]),
+            )])
+        };
+        let class = |skeleton: &'static str, set: &'static str, bar: &[&'static str]| {
+            let level = object(vec![strings_of(1, bar)]);
+            crate::binfab::encode_sections(&[Object {
+                fields: vec![
+                    string(4, skeleton),
+                    string(5, set),
+                    field(
+                        7,
+                        Value::Map {
+                            entries: vec![(1, level)],
+                            element: Element::Composite(2),
+                            header_extra: 0,
+                        },
+                    ),
+                ],
+            }])
+        };
+        let form = prefab(vec![(
+            0x1AA,
+            body(vec![
+                base(15.0),
+                vec![string(1, "zq_form.gsf"), string(2, "zq_form.skeleton.gr2")],
+            ]),
+        )]);
+        let bar = [
+            "abilities/zq/flame",
+            "abilities/zq/form",
+            "abilities/zq/costly",
+        ];
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_install(
+            dir.path(),
+            &[
+                (
+                    "prefabs/class/zq.binfab",
+                    class("zq.skeleton.gr2", "Zq.gsf", &bar),
+                ),
+                (
+                    "prefabs/class/zq_ultimate.binfab",
+                    class("zq_big.skeleton.gr2", "zq_big.gsf", &bar[..1]),
+                ),
+                ("prefabs/abilities/zq/flame.binfab", channel(0.0)),
+                ("prefabs/abilities/zq/costly.binfab", channel(5.0)),
+                (
+                    "prefabs/abilities/zq/form.binfab",
+                    item(vec![(
+                        SELF_CAST_USE,
+                        body(vec![
+                            vec![],
+                            vec![strings_of(2, &["abilities/zq/form_effect"])],
+                        ]),
+                    )]),
+                ),
+                ("prefabs/abilities/zq/form_effect.binfab", form),
+            ],
+        );
+        let options = InstallOptions {
+            cache_budget_bytes: 0,
+            verify_hashes: true,
+        };
+        let install = crate::Install::open_with(dir.path(), options).expect("open");
+        let catalog = ItemCatalog::load(&install).expect("catalog");
+        let (uses, effects) = AbilityUses::load(&install, &catalog, Vec::new()).expect("load");
+        let flame = uses.get("abilities/zq/flame").expect("held");
+        let UseKind::Channel(held) = &flame.kind else {
+            panic!("{:?}", flame.kind)
+        };
+        assert_eq!(
+            (held.state.as_str(), held.period, held.at_event),
+            ("s", 0.25, true)
+        );
+        assert_eq!(
+            held.mods
+                .iter()
+                .map(|m| (m.stat, m.amount))
+                .collect::<Vec<_>>(),
+            [(8, 0.6)]
+        );
+        assert!(uses.engine_ready(&flame.path));
+        let costly = uses.readiness("abilities/zq/costly").expect("held");
+        assert!(!costly.is_ready() && costly.unread == ["abilities/zq/costly"]);
+        let (rigs, sets) = ClassChannels::rigs(&install, &uses, &effects).expect("rigs");
+        let rig = |skeleton: &str, set: &str| ChannelRig {
+            ability: flame.path.clone(),
+            skeleton: skeleton.to_owned(),
+            set: set.to_owned(),
+        };
+        assert_eq!(
+            rigs,
+            [
+                rig("zq.skeleton.gr2", "zq.gsf"),
+                rig("zq_big.skeleton.gr2", "zq_big.gsf"),
+                rig("zq_form.skeleton.gr2", "zq_form.gsf"),
+            ]
+        );
+        assert_eq!(sets.get("zq").map(String::as_str), Some("zq.gsf"));
+        assert_eq!(
+            sets.get("zq_ultimate").map(String::as_str),
+            Some("zq_big.gsf")
+        );
+        // The made-up install holds no rig, so each is skipped with its reason.
+        let table = ClassChannels::load(&install, &uses, &effects).expect("load");
+        assert_eq!(
+            (table.skipped.len(), table.class_set("zq")),
+            (3, Some("zq.gsf"))
+        );
+        assert!(table.get(&flame.path, "zq.gsf").is_none());
     }
 
     #[test]

@@ -203,6 +203,9 @@ const MOB_LEAST: f64 = 0.0;
 /// The least health a player lives at: a hit that leaves it below 1 is saved, kills it or knocks
 /// it out.
 const PLAYER_LEAST: f64 = 1.0;
+/// The least health a drain leaves its minion at: one it would leave below dies (FACT
+/// `FUN_140674200`).
+const DRAIN_LEAST: f64 = 1.0;
 /// A death save comes this long after the last, whatever the health (FACT `FUN_1408c2750`).
 const SAVE_GAP: Duration = Duration::from_secs(10);
 /// A death save comes at any time from at least this share of the most (FACT `FUN_1408c2750`).
@@ -210,9 +213,10 @@ const SAVE_SHARE: f64 = 0.5;
 
 /// The health of what can be hit, 0x02 f22 and 0x0E stat 2: now and most; alive while `now` is
 /// above 0. `now` is written only here: a birth sets it (`full`, `arriving`, `fixed`), a hit lowers
-/// it, the four death tails (`Sim::mob_dies`, `Sim::wound`, `Sim::prop_hit`, `Sim::minion_hurt`)
-/// write 0, a knockout and a respawn make it the most, `heal`, `restore` and `regen` raise it and
-/// `follow` clamps it. `max` is written by the birth, `follow` and the respawn alone.
+/// it, as does a minion's drain (`Sim::drain_minion`), the death tails (`Sim::mob_dies`,
+/// `Sim::wound`, `Sim::prop_hit`, `Sim::minion_falls`) write 0, a knockout and a respawn make it
+/// the most, `heal`, `restore` and `regen` raise it and `follow` clamps it. `max` is written by the
+/// birth, `follow` and the respawn alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Vitals {
     now: f64,
@@ -546,8 +550,9 @@ impl Sim {
     /// vitals: a chest takes its fixed loss ([`Sim::prop_hit`]), else a mob by its id or a player
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
     /// player's chain dealt, nor a player in its hit window, though all answer `Some`. `None` for
-    /// a target with no vitals, a minion or a fuse but for a hit dealt by no one, or a hit its
-    /// dealer deals nothing of; each lands nothing, f16 and spawns included. A Cursed Skulls
+    /// a target with no vitals, a minion or a fuse but for a hit dealt by no one (or on a fuse on
+    /// the mob side, by a player's chain), or a hit its dealer deals nothing of; each lands
+    /// nothing, f16 and spawns included. A Cursed Skulls
     /// totem, which has none, is noted as struck by a player's chain ([`Sim::struck_totems`]).
     /// Its holder's triggers hear a death it deals.
     pub(crate) fn land(
@@ -575,7 +580,8 @@ impl Sim {
             return Some(landing);
         }
         // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
-        // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's.
+        // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's,
+        // and a player's chain's on a fuse on the mob side (ours).
         // Nor does a zone spawn's mob yet unhurt.
         let unhurt = self
             .ents
@@ -592,7 +598,8 @@ impl Sim {
             return Some(landing);
         }
         let minion = self.ents.owner.contains_key(&target);
-        if minion && dealer.entity != NO_CASTER {
+        let sided = self.ents.sided.contains_key(&target) && self.player_of(root).is_some();
+        if minion && dealer.entity != NO_CASTER && !sided {
             return None;
         }
         // A mob or a minion first, as the engine's hits always asked (`None` below means one);
@@ -830,20 +837,20 @@ impl Sim {
     }
 
     /// A landing of `amount` of `struck` on its minion, those who see it told: it loses health,
-    /// or at 0 dies with a mob's death tail, unprovoked, and goes at the first tick past
-    /// [`DEATH_LINGER`] on (OBSERVED S1: the bloom's removal 0.08 s after its death). Whether the
-    /// hit ends there.
+    /// within a fuse on the mob side's clamp as a mob's, or at 0 dies with a mob's death tail,
+    /// unprovoked and no kill, and goes at the first tick past [`DEATH_LINGER`] on (OBSERVED S1:
+    /// the bloom's removal 0.08 s after its death). Whether the hit ends there.
     fn minion_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
+        let clamp = self.ents.sided.get(&target).copied().flatten();
         let Some(vitals) = self.ents.vitals.get_mut(&target) else {
             return true;
         };
+        let clamp = clamp.filter(|_| struck.hit.damage.flags & 2 == 0);
+        let amount = clamp.map_or(amount, |clamp| clamp.taken(amount, vitals.max));
         let left = vitals.lower(amount, MOB_LEAST);
         if left.is_none() {
-            vitals.now = 0.0;
-            let gone = now + DEATH_LINGER;
-            let removal = self.ents.removal.entry(target).or_insert(gone);
-            *removal = (*removal).min(gone);
+            self.minion_falls(target, now);
         }
         let event = WorldEvent::MobHit {
             mob: target,
@@ -863,6 +870,64 @@ impl Sim {
         };
         out.events.extend(self.to_viewers(target, &event));
         left.is_none()
+    }
+
+    /// A drain's tick of `amount` on the minion `target` at `now` ([`crate::effects`]): it loses
+    /// it, its health told to those who see it, or, left under 1, it dies a minion's death, heard
+    /// by its triggers and told as its own death's hit, the kill of no one (FACT `FUN_140674200`;
+    /// how the exe's kill of cause 4/7 shows is UNKNOWN).
+    pub(crate) fn drain_minion(
+        &mut self,
+        target: EntityId,
+        amount: f64,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let yaw = self.yaw(target).unwrap_or(0.0);
+        let Some(vitals) = (self.ents.vitals.get_mut(&target)).filter(|vitals| vitals.alive())
+        else {
+            return Vec::new();
+        };
+        let event = match vitals.lower(amount, DRAIN_LEAST) {
+            Some(health) => WorldEvent::MobHealth {
+                mob: target,
+                health,
+            },
+            None => {
+                self.minion_falls(target, now);
+                self.hear(target, Heard::Died { killer: NO_CASTER });
+                WorldEvent::MobHit {
+                    mob: target,
+                    attacker: NO_CASTER,
+                    kind: HitKind::Mob,
+                    health_after: 0.0,
+                    died: true,
+                    provoked: false,
+                    amount,
+                    critical: false,
+                    text: 0,
+                    yaw,
+                    stopped: None,
+                    form: HitForm::Effect {
+                        names_holder: true,
+                        flags: 0,
+                    },
+                    owner: None,
+                    creature: true,
+                }
+            }
+        };
+        self.to_viewers(target, &event)
+    }
+
+    /// The death of the minion `target` at `now` ([`Sim::minion_hurt`], [`Sim::drain_minion`]): its
+    /// health 0, and its removal at the first tick past [`DEATH_LINGER`] on.
+    fn minion_falls(&mut self, target: EntityId, now: Instant) {
+        if let Some(vitals) = self.ents.vitals.get_mut(&target) {
+            vitals.now = 0.0;
+        }
+        let gone = now + DEATH_LINGER;
+        let removal = self.ents.removal.entry(target).or_insert(gone);
+        *removal = (*removal).min(gone);
     }
 
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0

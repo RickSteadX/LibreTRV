@@ -1142,10 +1142,14 @@ impl Registry {
 
     /// `session`'s player, when it is in a world.
     /// Each class's number as the client numbers classes, which places its block of the class
-    /// inventory (`class × 6`, [`crate::inventory::class_slot`]) and of the gem inventory (troved:
-    /// its wire numbers, set before any player joins). A class missing here takes its
-    /// [`ClassId`], as it does before a call.
+    /// inventory (`class × 6`, [`crate::inventory::class_slot`]) and of the gem inventory, and
+    /// which a 0x210's class check names (troved: its wire numbers, set before any player joins).
+    /// A class missing here takes its [`ClassId`] for its blocks, as it does before a call, and
+    /// passes every class check ([`crate::ability_entities`]).
     pub fn set_class_blocks(&mut self, blocks: BTreeMap<ClassId, usize>) {
+        for instance in self.instances.values_mut() {
+            instance.set_class_numbers(blocks.clone());
+        }
         self.class_blocks = blocks;
     }
 
@@ -1714,6 +1718,7 @@ impl Registry {
             self.ids.clone(),
         )?;
         instance.set_deaths(self.deaths);
+        instance.set_class_numbers(self.class_blocks.clone());
         // Its community chests' storage, which their spawns show (crate::chests).
         let chests: Vec<ObjectId> = instance
             .objects()

@@ -76,9 +76,9 @@ impl Sim {
     }
 
     /// The periodic kinds' part of the tick at `now`, after the effects' ends: each held 0x13C or
-    /// 0x108, or a mob's delayed 0x5C, whose next fire `now` reached fires, in id order (module
-    /// docs); what the players are told and the spawns asked for. The damage over time's hits
-    /// these queue land with the tick's own ([`Sim::tick_damage`]).
+    /// 0x108, a mob's delayed 0x5C, or a drain ([`super::drain`]), whose next fire `now` reached
+    /// fires, in id order (module docs); what the players are told and the spawns asked for. The
+    /// damage over time's hits these queue land with the tick's own ([`Sim::tick_damage`]).
     pub(crate) fn tick_periodic(&mut self, now: Instant) -> Landed {
         let mut landed = Landed::default();
         let due: Vec<EntityId> = self
@@ -108,6 +108,10 @@ impl Sim {
                 }
                 Some(EffectDetail::Convert(transformer)) => {
                     self.convert(id, transformer, now);
+                    continue;
+                }
+                Some(EffectDetail::Drain(drain)) => {
+                    landed.events.extend(self.drain(id, drain, now));
                     continue;
                 }
                 Some(EffectDetail::Apply(list)) => {

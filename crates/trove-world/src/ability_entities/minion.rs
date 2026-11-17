@@ -1,9 +1,10 @@
 //! A player's minions: the creatures its abilities spawn, the chloromancer's plants among them. A
 //! spawn of a prefab that holds a brain (0xDE) and health (0x02) is a minion's, chosen by those
 //! components and never by name (`Sim::spawn_at`). A minion is an ability entity, cast by its
-//! spawn's caster and gone as one goes (its 0x142, a 0x220, its owner's leave; never its owner's
-//! death or class switch, ours), with a creature's stores beside: vitals at its 0x02 f22 of the
-//! MaxHealth of the 0x0E its birth sends, which is its prefab's with its spawner's listed stats
+//! spawn's caster and gone as one goes (its 0x142, a 0x220, its owner's leave, its 0x210's class
+//! check, or dead of its drain, `crate::effects`; else never its owner's death or class switch,
+//! ours), with a creature's stores beside: vitals at its 0x02 f22 of the MaxHealth of the 0x0E its
+//! birth sends, which is its prefab's with its spawner's listed stats
 //! its caster's (OBSERVED: a plant starts at 1 of 100), whole for a −1, which its birth tells
 //! (OBSERVED: chickens, and the neon ninja's decoys at 1); those stats; its 0x0A's body, unscaled
 //! as a mob's; and the minion store's brain. It stands on the first block at or below where its

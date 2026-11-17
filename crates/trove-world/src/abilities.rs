@@ -10,7 +10,8 @@
 //! since troved serves it on today's path. Begins are keyed by their ability's
 //! path ([`trove_content::tables::prefab_key`]). Each Shot draws the owner's next [`Prediction`]
 //! value as it arrives, before anything queues or drops it: the client draws one per shot (FACT),
-//! a fan's FanShot one per transform of its data, and a charged shooter's once per counter.
+//! a fan's FanShot one per transform of its data, a charged shooter's once per counter, and a
+//! breath's once per counter when the tier its pool meets has a shot, which spends the pool there.
 //!
 //! The queue is the authority's (FACT). A begin starts at once when the queue is empty and its
 //! check passes, is refused past `QUEUE_HELD_LIMIT` entries, and otherwise waits for its check
@@ -28,22 +29,30 @@
 //! Throw, spending its f11 and starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per
 //! throw); from its begin until then its thrower carries its slow (`THROWN_LABEL`). A shooter's f11
 //! and a picked melee's f19 are its modifiers from its begin to its end, and a shot plays its
-//! state's next text key on its owner (`Handed::Shot`). A launcher
-//! runs a shooter's loop, since its authority fires each owed shot a `SetProjectileOrigin` meets
-//! as a 0xBA does (FACT `FUN_14065a7b0` → `FUN_140819d80`; f13 owes one each f6 while held,
-//! `FUN_14065af60`), and starts its f6 cooldown at each shot (FACT `FUN_140659d10`). A charged
-//! shooter (0xBE) carries its f10 from its begin and fires once, at its counter's first Shot before
-//! its end, the tier its hold reached on troved's clock
-//! ([`trove_content::tables::Charged::tier_at`]), spending that tier's f3 and starting its f14;
-//! its end runs there, so the others are told it ended whether or not an End follows, as its
-//! client often ends it alone (the gunslinger design's D4, D5 and D26). Its Shot draws once per
-//! counter ([`AbilityInput::ChargedShot`]). A blast leap (0xC8) spends its f8, starts its f16 and
-//! puts its f13 on its user at its begin, its f12 until its end, and blasts once, ended or not:
-//! at the top of its player's first input or tick past its start + f6, or at once before any
-//! later begin, as its client begins nothing before its own blast (FACT; the gunslinger design's
-//! D11). The blast draws and spawns its f4 on the first solid top at most `LEAP_RAY` blocks below
-//! the player, nothing and no draw over no ground (FACT `FUN_14061f7b0`); death, a class switch,
-//! a world change, its item leaving the bar or troved's take-back of its counter drops it.
+//! state's next text key on its owner (`Handed::Shot`). A launcher runs a shooter's loop, since its
+//! authority fires each owed shot a `SetProjectileOrigin` meets as a 0xBA does (FACT
+//! `FUN_14065a7b0` → `FUN_140819d80`; f13 owes one each f6 while held, `FUN_14065af60`), and starts
+//! its f6 cooldown at each shot (FACT `FUN_140659d10`). A charged shooter (0xBE) carries its f10
+//! from its begin and fires once, at its counter's first Shot before its end, the tier its hold
+//! reached on troved's clock ([`trove_content::tables::Charged::tier_at`]), spending that tier's f3
+//! and starting its f14; its end runs there, so the others are told it ended whether or not an End
+//! follows, as its client often ends it alone (the gunslinger design's D4, D5 and D26). Its Shot
+//! draws once per counter ([`AbilityInput::ChargedShot`]). A blast leap (0xC8) spends its f8,
+//! starts its f16 and puts its f13 on its user at its begin, its f12 until its end, and blasts
+//! once, ended or not: at the top of its player's first input or tick past its start + f6, or at
+//! once before any later begin, as its client begins nothing before its own blast (FACT; the
+//! gunslinger design's D11). The blast draws and spawns its f4 on the first solid top at most
+//! `LEAP_RAY` blocks below the player, nothing and no draw over no ground (FACT `FUN_14061f7b0`);
+//! death, a class switch, a world change, its item leaving the bar or troved's take-back of its
+//! counter drops it. A channel (0x184) carries its f14 from its begin to its end and starts its f17
+//! at its begin; from its begin plus its state's start event on its player's rig
+//! ([`trove_content::tables::ClassChannels`]; the rig of its held polymorph, if any, step DR7) it
+//! ticks each f7 on troved's clock until any end, no `stop_fire` nor 3.5 s for a player, each tick
+//! its shape's hits and wear (`Sim::shape_hits`), the ticks due before an input running ahead of it
+//! (the Dracolyte's step DR2, its design's D1). A familiar breath (0x198) costs and starts nothing
+//! and ends at its counter's first `SetProjectileOriginAndFire` ([`AbilityInput::Breath`]), which
+//! fires the tier its owner's pool met at its arrival (the Dracolyte's step DR6, its design's D7 to
+//! D9).
 //!
 //! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
@@ -52,11 +61,12 @@
 //! on the finder's targets there, as an applier with source −1 (`Instance::cast`).
 //!
 //! What runs outside the player's part is handed off once the player is released
-//! (`Instance::hand_off`), in the order the inputs and the queue made it. The stun and CanApply
-//! read the whole instance, so they are asked before the player is borrowed. A world change or a
-//! class switch drops the interaction and its cast modifiers, and a class switch ends the effects
-//! of its self-casts' and leaps' items ([`Interaction::items`]). An item a gem's swap takes off
-//! the bar cancels its live ability, sending nothing, and its queued begins to the owner
+//! (`Instance::hand_off`), in the order the inputs and the queue made it, any end of a live use
+//! whose begin its owner's triggers heard among it, for their f20 (`Sim::hear_end`). The stun and
+//! CanApply read the whole instance, so they are asked before the player is borrowed. A world
+//! change or a class switch drops the interaction and its cast modifiers, and a class switch ends
+//! the effects of its self-casts' and leaps' items ([`Interaction::items`]). An item a gem's swap
+//! takes off the bar cancels its live ability, sending nothing, and its queued begins to the owner
 //! ([`Registry::cancel_gone`]). A picked begin ([`AbilityInput::Picked`]) runs the item a picker
 //! plays, shown under the picker's id and waiting on the picker's cooldown too; a melee pick only
 //! holds the interaction and its slow ([`RunningKind::Swings`]), since troved swings it. A pick
@@ -76,7 +86,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, Fan, Modifier, TextKey, Thrower, UseKind, prefab_key,
+    AbilityUse, AbilityUses, CHANNEL_USE, Fan, Modifier, TextKey, Thrower, UseKind, prefab_key,
 };
 
 use crate::ability_entities::{EntitySpawn, ShotHit};
@@ -230,6 +240,23 @@ pub enum AbilityInput {
         /// Its direction.
         direction: [f32; 3],
     },
+    /// The item RPC `SetProjectileOriginAndFire` of a familiar breath (204), sent at every press
+    /// (FACT `FUN_140658dc0`): as a Shot, it takes its tier, spend and draw as it arrives, from
+    /// the pool its owner holds then, when that tier has a shot (FACT `FUN_140658870`,
+    /// `FUN_140658390`); a repeat of its counter draws and fires nothing.
+    Breath {
+        /// The item's entity id, as the RPC names it.
+        item: u64,
+        /// The ability of that item on its owner's bar, which troved fills in; it draws nothing
+        /// when that is no breath.
+        path: String,
+        /// The RPC's counter.
+        counter: i64,
+        /// Where its shot leaves.
+        origin: [f32; 3],
+        /// Its direction.
+        direction: [f32; 3],
+    },
     /// The item RPC `SetProjectileOrigin` of a fan: as a Shot, with one draw and one bullet per
     /// transform of `path`'s data.
     FanShot {
@@ -353,6 +380,9 @@ pub struct Running {
     /// Whether its end ran (the exe's +0xf1): an ended ability is no longer live, so no begin
     /// cancels or interrupts it.
     pub ended: bool,
+    /// The slot type its begin was heard at, above 0 (`Handed::Began`), where its end is heard
+    /// too (`Handed::Ended`).
+    pub heard: Option<i64>,
     /// Its use kind and that kind's state.
     pub kind: RunningKind,
 }
@@ -411,6 +441,16 @@ pub enum RunningKind {
         /// Whether it blasted, which it does once, ended or not.
         blasted: bool,
     },
+    /// A 0x184's hold (module docs).
+    Channel {
+        /// How many of its ticks ran.
+        ticked: u32,
+    },
+    /// A 0x198's breath (module docs).
+    Breath {
+        /// Whether it fired, which it does once.
+        fired: bool,
+    },
 }
 
 /// An item RPC in the queue.
@@ -436,6 +476,19 @@ pub enum ItemRpc {
         /// Each bullet's draw and direction, in its transforms' order.
         bullets: Vec<(u64, [f32; 3])>,
         /// When it arrived ([`ItemRpc::Shot`]).
+        arrived: Instant,
+    },
+    /// `SetProjectileOriginAndFire`, with the tier it took at its arrival, and when it arrived
+    /// ([`ItemRpc::Shot`]).
+    Breath {
+        /// Where its shot leaves.
+        origin: [f32; 3],
+        /// Its direction.
+        direction: [f32; 3],
+        /// The key of the tier with a shot its owner's pool met, and its draw of the owner's
+        /// [`Prediction`]; `None` for a tier with no shot.
+        fires: Option<(u64, u64)>,
+        /// When it arrived.
         arrived: Instant,
     },
     /// `SetDirection`.
@@ -514,6 +567,8 @@ pub struct Interaction {
     items: BTreeSet<u64>,
     /// The counter of the last [`AbilityInput::ChargedShot`] that drew.
     charged: Option<i64>,
+    /// The counter of the last [`AbilityInput::Breath`] taken.
+    breathed: Option<i64>,
 }
 
 impl Interaction {
@@ -701,6 +756,13 @@ pub(crate) enum Handed {
     },
     /// A blast leap's blast over ground: its explosion's spawn, carrying its draw (module docs).
     Blast(Box<EntitySpawn>),
+    /// A breath's spend of its owner's pool of its fuel type at its arrival (module docs).
+    Spend {
+        /// The player's entity.
+        owner: EntityId,
+        /// The fuel type and the spend, f7 and f8.
+        spend: (u32, f32),
+    },
     /// A begin of an item, which the owner's held 0x5C with s1.f6 follow, and of an item of a bar
     /// slot type above 0, an engine's or an Other's, its triggers hear
     /// ([`crate::effects::Heard::Began`]) and its slot swaps follow ([`crate::effects`]).
@@ -711,6 +773,14 @@ pub(crate) enum Handed {
         item: String,
         /// The engine's item's slot type, 0x82 f0, or an Other's on the bar.
         slot_type: Option<i64>,
+    },
+    /// Any end of a live ability whose begin its owner's triggers heard at `slot_type`, which their
+    /// f20 hears (`Sim::hear_end`; the Dracolyte's step DR3).
+    Ended {
+        /// The player's entity.
+        owner: EntityId,
+        /// The slot type its begin was heard at.
+        slot_type: i64,
     },
 }
 
@@ -742,6 +812,8 @@ struct Asked {
     /// Where the owner's leap would spawn its explosion if it blasted now
     /// ([`Instance::leap_ground`]).
     ground: Option<[f32; 3]>,
+    /// The arriving breath's tier with a shot by key, and its spend ([`Instance::breath_tier`]).
+    breath: Option<(u64, (u32, f32))>,
 }
 
 /// What one input or one player's tick works with and makes.
@@ -816,10 +888,10 @@ impl<'a> Scene<'a> {
 
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
 /// shooter, a 0x2FC fan, a 0xBE charged shooter, a 0x72 thrower, a 0x222 launcher, a 0x78
-/// teleport, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and,
-/// with a finder, f20 true. Not a self-cast with f9 true, since when its effects apply is UNKNOWN
-/// (note section 4.3), nor one with a finder and f20 false, whose refresh key is unread
-/// (`FUN_1406c0560` → `FUN_1406bd950`).
+/// teleport, a 0x184 channel, a 0x198 breath, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a
+/// 0x10E self-cast with f9 false and, with a finder, f20 true. Not a self-cast with f9 true, since
+/// when its effects apply is UNKNOWN (note section 4.3), nor one with a finder and f20 false, whose
+/// refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
         UseKind::Shooter(_)
@@ -828,7 +900,9 @@ pub fn engine_begins(ability: &AbilityUse) -> bool {
         | UseKind::BlastLeap(_)
         | UseKind::Thrower(_)
         | UseKind::Launcher(_)
-        | UseKind::Dash(_) => true,
+        | UseKind::Dash(_)
+        | UseKind::Channel(_)
+        | UseKind::Breath(_) => true,
         UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
         UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
         UseKind::ItemEffects(_)
@@ -992,6 +1066,31 @@ impl Player {
                     direction,
                 };
                 self.ability_input(scene, shot);
+            }
+            AbilityInput::Breath {
+                counter,
+                origin,
+                direction,
+                ..
+            } => {
+                if counter > 0 && self.interaction().breathed == Some(counter) {
+                    trace!(session = %scene.owner, "a breath's repeat; no draw");
+                    return;
+                }
+                self.interaction_mut().breathed = Some(counter);
+                // Its spend and draw as a Shot's, before anything queues or drops it (module docs).
+                let owner = self.entity;
+                let fires = scene.asked.breath.map(|(key, spend)| {
+                    scene.handed.push(Handed::Spend { owner, spend });
+                    (key, self.prediction().next_u64())
+                });
+                let breath = ItemRpc::Breath {
+                    origin,
+                    direction,
+                    fires,
+                    arrived: scene.now,
+                };
+                self.rpc_arrived(scene, counter, breath);
             }
             AbilityInput::Aim {
                 counter,
@@ -1185,7 +1284,11 @@ impl Player {
             UseKind::Dash(dash) => self
                 .energy(now)
                 .may_begin(dash.cost as f32, EnergyRule::AboveZero),
-            UseKind::Launcher(_) | UseKind::Melee(_) => true,
+            // A channel's f23 health a tick is not run (`ChannelUse::runs_whole`), and a breath
+            // costs nothing (FACT, no field).
+            UseKind::Launcher(_) | UseKind::Melee(_) | UseKind::Channel(_) | UseKind::Breath(_) => {
+                true
+            }
             UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => {
                 false
             }
@@ -1250,6 +1353,7 @@ impl Player {
             item,
             slot_type,
         });
+        let heard = slot_type.filter(|&t| t > 0);
         let kind = match &ability.kind {
             UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. }) => {
                 let max = charges(shooter.charges);
@@ -1349,6 +1453,15 @@ impl Player {
                 self.start_cooldown(scene, path, dash.cooldown, ("", ""), 1);
                 RunningKind::Dash { target: None }
             }
+            // Its f14 until its end and its f17 from its begin (FACT `FUN_1406d8fe0`); it ticks
+            // at the instance (`Instance::channel_due`).
+            UseKind::Channel(channel) => {
+                self.set_cast(scene, begin.item, channel.mods.clone());
+                self.start_cooldown(scene, path, channel.cooldown, ("", ""), 1);
+                RunningKind::Channel { ticked: 0 }
+            }
+            // No cost and no cooldown (FACT, no field); it waits for its RPC.
+            UseKind::Breath(_) => RunningKind::Breath { fired: false },
             UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => {
                 return;
             }
@@ -1360,6 +1473,7 @@ impl Player {
             counter: begin.counter,
             start: now,
             ended: false,
+            heard,
             kind,
         };
         let interaction = self.interaction_mut();
@@ -1411,14 +1525,24 @@ impl Player {
     }
 
     /// Cancels the live ability through its kind's OnCancel, sending no cancel (module docs):
-    /// its counter when one was live, its cast modifiers or slow removed. An ended ability stays.
+    /// its counter when one was live, its cast modifiers or slow removed, its end heard. An ended
+    /// ability stays.
     fn cancel_live(&mut self, scene: &mut Scene<'_>) -> Option<i64> {
         let running = self
             .interaction_mut()
             .running
             .take_if(|running| running.is_live())?;
         self.set_cast(scene, running.item, Vec::new());
+        self.heard_end(scene, running.heard);
         Some(running.counter)
+    }
+
+    /// The end of a live ability heard at `heard`, handed off ([`Handed::Ended`]).
+    fn heard_end(&self, scene: &mut Scene<'_>, heard: Option<i64>) {
+        if let Some(slot_type) = heard {
+            let owner = self.entity;
+            scene.handed.push(Handed::Ended { owner, slot_type });
+        }
     }
 
     /// What of the interaction names an item not in `kept` goes (module docs): the live ability
@@ -1489,7 +1613,7 @@ impl Player {
             return;
         };
         running.ended = true;
-        let (item, path) = (running.item, running.path.clone());
+        let (item, path, heard) = (running.item, running.path.clone(), running.heard);
         let (aim, dash) = match running.kind {
             RunningKind::Summon { aim } => (Some(aim), None),
             RunningKind::Dash { target } => (None, target),
@@ -1498,12 +1622,15 @@ impl Player {
             | RunningKind::Throw { .. }
             | RunningKind::Charge { .. }
             | RunningKind::BlastLeap { .. }
+            | RunningKind::Channel { .. }
+            | RunningKind::Breath { .. }
             | RunningKind::Swings => (None, None),
         };
         trace!(session = %scene.owner, "an ability ended");
         scene.tell_others(&WorldEvent::InteractionEnded {
             player: self.entity,
         });
+        self.heard_end(scene, heard);
         // A summon the engine runs releases at its end (RELEASE_ON_END).
         if let Some(aim) = aim {
             let owner = self.entity;
@@ -1772,6 +1899,33 @@ impl Player {
                 scene.handed.push(Handed::Fire(fire));
                 self.end_now(scene, counter);
             }
+            // Its tier's shot, if it has one, then its end (module docs).
+            (
+                ItemRpc::Breath {
+                    origin,
+                    direction,
+                    fires,
+                    arrived,
+                },
+                RunningKind::Breath { fired },
+            ) if !running.ended && !*fired => {
+                *fired = true;
+                if let Some((key, draw)) = fires {
+                    let fire = Fire {
+                        owner: player,
+                        item: running.item,
+                        path: running.path.clone(),
+                        draw,
+                        origin,
+                        direction,
+                        arrived,
+                        shot: u32::try_from(key).unwrap_or(u32::MAX),
+                        hit: ShotHit::Full,
+                    };
+                    scene.handed.push(Handed::Fire(fire));
+                }
+                self.end_now(scene, counter);
+            }
             _ => trace!(session = %scene.owner, "an item RPC of another kind; dropped"),
         }
     }
@@ -1982,7 +2136,21 @@ impl Instance {
             held: self.sim.effects.holds_stun(holder) || self.sim.tiers_hold(holder),
             pinatas: begins.iter().filter_map(bears).collect(),
             ground: self.leap_ground(holder),
+            breath: None,
         }
+    }
+
+    /// The tier with a shot by key that `holder`'s pool of the breath `path`'s fuel type meets
+    /// now, the authority's own pick (FACT `FUN_140658870`), with its spend, f8; `None` for a
+    /// tier with no shot or no breath.
+    fn breath_tier(&self, holder: EntityId, path: &str) -> Option<(u64, (u32, f32))> {
+        let kind = self.content().abilities.get(path).map(|use_| &use_.kind);
+        let Some(UseKind::Breath(breath)) = kind else {
+            return None;
+        };
+        let fuel = u32::try_from(breath.fuel_type).ok()?;
+        let (key, tier) = breath.tier(self.sim.fuel.amount(holder, fuel))?;
+        (!tier.shot.is_empty()).then_some((key, (fuel, breath.spend)))
     }
 
     /// Where the leap `holder` runs, not yet blasted, would spawn its explosion now (module docs):
@@ -2112,9 +2280,9 @@ impl Instance {
     /// Hands off what one player's part recorded at `now`, in the order it recorded it (module
     /// docs): each shot it let through fires its bullet ([`Instance::fire`], which may fire none),
     /// each release summons ([`Instance::summon`]), each cast puts its effects on its finder's
-    /// targets ([`Instance::cast`]), each blast spawns its explosion, and each begin's item goes to
-    /// the owner's held 0x5C with s1.f6 and its slot type to the owner's triggers and slot swaps.
-    /// What they tell, in order.
+    /// targets ([`Instance::cast`]), each blast spawns its explosion, each breath's spend spends
+    /// its pool, and each begin's item goes to the owner's held 0x5C with s1.f6 and its
+    /// slot type to the owner's triggers and slot swaps. What they tell, in order.
     fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for handed in handed {
@@ -2150,6 +2318,9 @@ impl Instance {
                     let (sim, blocks) = self.sim_and_blocks();
                     events.extend(sim.spawn_at(&blocks, *spawn, now, 0));
                 }
+                Handed::Spend { owner, spend } => {
+                    events.extend(self.sim.spend_fuel(owner, spend, now));
+                }
                 Handed::Began {
                     owner,
                     item,
@@ -2161,6 +2332,9 @@ impl Instance {
                         self.sim.hear(owner, Heard::Began(slot_type));
                         self.sim.give_back_swaps(owner, slot_type);
                     }
+                }
+                Handed::Ended { owner, slot_type } => {
+                    events.extend(self.sim.hear_end(owner, slot_type));
                 }
             }
         }
@@ -2181,13 +2355,17 @@ impl Instance {
         let Some(holder) = self.player_state(session).map(|player| player.entity) else {
             return Vec::new();
         };
+        let mut events = self.channel_due(session, now);
         let arriving = match &input {
             AbilityInput::Begin { path, .. } | AbilityInput::Picked { path, .. } => {
                 Some(path.as_str())
             }
             _ => None,
         };
-        let asked = self.asked(holder, arriving, now);
+        let mut asked = self.asked(holder, arriving, now);
+        if let AbilityInput::Breath { path, .. } = &input {
+            asked.breath = self.breath_tier(holder, path);
+        }
         let content = Arc::clone(self.content());
         let sessions: Vec<SessionId> = self.sessions().collect();
         let Some(player) = self.player_mut(session) else {
@@ -2196,11 +2374,12 @@ impl Instance {
         let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
         player.ability_input(&mut scene, input);
         let Scene {
-            mut events,
+            events: made,
             handed,
             applies,
             ..
         } = scene;
+        events.extend(made);
         events.extend(self.hand_off(handed, now));
         events.extend(self.apply_casts(session, applies, now));
         events.extend(self.skulls_struck(now));
@@ -2218,6 +2397,7 @@ impl Instance {
         let sessions: Vec<SessionId> = self.sessions().collect();
         let mut events = Vec::new();
         for &session in &sessions {
+            events.extend(self.channel_due(session, now));
             while let Some(player) = self.player_state(session) {
                 let begins = player.interaction().queued_begins();
                 let asked = self.asked(player.entity, begins, now);
@@ -2243,28 +2423,87 @@ impl Instance {
         events
     }
 
+    /// The ticks of `session`'s live channel due by `now`, its player alive (module docs): each its
+    /// shape posed that far into its state's path on the player's rig, its polymorph's while it
+    /// wears one, else its class's ([`Sim::shape_hits`]), what they tell. None with no path there
+    /// or no start in it.
+    fn channel_due(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let player = self.player_state(session).filter(|p| p.death.is_none());
+        let Some((player, running)) = player.and_then(|p| Some((p, p.interaction().live()?)))
+        else {
+            return Vec::new();
+        };
+        let (RunningKind::Channel { ticked }, Some(ability)) =
+            (&running.kind, content.abilities.get(&running.path))
+        else {
+            return Vec::new();
+        };
+        let class = content.classes.get(player.class);
+        let form = self
+            .sim
+            .form(player.entity)
+            .map(|form| form.animations.as_str());
+        let set = form.or_else(|| class.and_then(|class| content.channels.class_set(&class.key)));
+        let path = set.and_then(|set| content.channels.get(&ability.path, set));
+        let hit = ability.hits.iter().find(|(on, ..)| *on == CHANNEL_USE);
+        let (UseKind::Channel(channel), Some(path), Some((.., hit))) = (&ability.kind, path, hit)
+        else {
+            return Vec::new();
+        };
+        let Some(start) = channel.start(path).filter(|_| channel.period > 0.0) else {
+            return Vec::new();
+        };
+        let held = now.saturating_duration_since(running.start).as_secs_f32();
+        #[allow(clippy::cast_precision_loss)]
+        let due = |n: u32| start + channel.period * n as f32;
+        let moments: Vec<f32> = (*ticked..).map(due).take_while(|&at| at <= held).collect();
+        let entity = player.entity;
+        let ran = u32::try_from(moments.len()).unwrap_or(u32::MAX);
+        let running = self
+            .player_mut(session)
+            .and_then(|p| p.interaction_mut().running.as_mut());
+        if let Some(RunningKind::Channel { ticked }) = running.map(|running| &mut running.kind) {
+            *ticked = ticked.saturating_add(ran);
+        }
+        let (sim, blocks) = self.sim_and_blocks();
+        let hits = moments
+            .into_iter()
+            .flat_map(|at| sim.shape_hits(&blocks, entity, (channel, path, hit), at, now));
+        hits.collect()
+    }
+
     /// Drops the interaction of `session`'s player ([`Player::drop_interaction`]): the change of
-    /// its stats to every player present, when there was one.
+    /// its stats to every player present, when there was one, then what its live ability's end
+    /// tells ([`Handed::Ended`]).
     pub(crate) fn drop_interaction(&mut self, session: SessionId) -> Vec<Outgoing> {
         let sessions: Vec<SessionId> = self.sessions().collect();
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
+        let (entity, live) = (player.entity, player.interaction().live());
+        let heard = live.and_then(|running| running.heard);
         let change = player.drop_interaction();
-        if change.is_empty() {
-            return Vec::new();
+        let mut events = Vec::new();
+        if !change.is_empty() {
+            let event = WorldEvent::StatsChanged {
+                player: entity,
+                change,
+            };
+            events.extend(
+                sessions
+                    .into_iter()
+                    .map(|to| Outgoing::new(to, event.clone())),
+            );
         }
-        let event = WorldEvent::StatsChanged {
-            player: player.entity,
-            change,
-        };
-        sessions
-            .into_iter()
-            .map(|to| Outgoing::new(to, event.clone()))
-            .collect()
+        if let Some(slot_type) = heard {
+            events.extend(self.sim.hear_end(entity, slot_type));
+        }
+        events
     }
 
-    /// [`Registry::cancel_gone`] for `session`'s player, a player of the instance.
+    /// [`Registry::cancel_gone`] for `session`'s player, a player of the instance, what it records
+    /// handed off after it ([`Instance::hand_off`]: a cancelled use's end heard).
     pub(crate) fn cancel_gone(
         &mut self,
         session: SessionId,
@@ -2279,7 +2518,11 @@ impl Instance {
         let asked = Asked::default();
         let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
         player.cancel_gone(&mut scene, kept);
-        scene.events
+        let Scene {
+            mut events, handed, ..
+        } = scene;
+        events.extend(self.hand_off(handed, now));
+        events
     }
 
     /// A class switch of `session`'s player (module docs): its interaction dropped
@@ -2326,10 +2569,7 @@ impl Instance {
     ) -> Vec<Outgoing> {
         // A 0x9A's asks for its familiar; only a 0x12A's item is kept.
         let content = self.content();
-        let familiar = worn.iter().find_map(|(_, path)| {
-            let ability = content.abilities.get(path)?;
-            Some((ability.slot_type?, ability.familiar.clone()?))
-        });
+        let familiar = familiar_of(&content.abilities, &worn);
         worn.retain(|(_, path)| {
             let kind = content.abilities.get(path).map(|ability| &ability.kind);
             matches!(kind, Some(UseKind::ItemEffects(_)))
@@ -2462,6 +2702,17 @@ impl Registry {
         player.is_some_and(|player| player.interaction().awaits_throw(counter))
     }
 
+    /// The counter of `session`'s player's live ability, if one runs and is no charged shooter's,
+    /// whose client's own end sends its shot: troved cancels it when a held polymorph ends
+    /// ([`trove_content::tables::Polymorph`]). `None` for a player in no world.
+    #[must_use]
+    pub fn cut_counter(&self, session: SessionId) -> Option<i64> {
+        let player = self.player(session)?;
+        let live = player.interaction().live();
+        let uncharged = live.filter(|running| !matches!(running.kind, RunningKind::Charge { .. }));
+        uncharged.map(|running| running.counter)
+    }
+
     /// Drops the interaction of `session`'s player (a class switch, a world change; module docs):
     /// the change of its stats to every player of its world, when there was one.
     pub(crate) fn drop_interaction(&mut self, session: SessionId) -> Vec<Outgoing> {
@@ -2567,6 +2818,18 @@ impl Registry {
     }
 }
 
+/// The slot type and the NPC prefab of the first of `worn` that asks for a familiar, a 0x9A's
+/// ([`Registry::wear`]).
+pub(crate) fn familiar_of(
+    abilities: &AbilityUses,
+    worn: &[(u64, String)],
+) -> Option<(i64, String)> {
+    worn.iter().find_map(|(_, path)| {
+        let ability = abilities.get(path)?;
+        Some((ability.slot_type?, ability.familiar.clone()?))
+    })
+}
+
 /// An ability's own cooldown as a class switch starts it: a 0xBA's or a 0x2FC's f19, a 0x16E's
 /// f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24
 /// (INFERRED for the 0x72 and the 0x222 from what their uses start, `FUN_1407a9b70`,
@@ -2586,6 +2849,8 @@ fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
         | UseKind::Melee(_)
         | UseKind::Charged(_)
         | UseKind::BlastLeap(_)
+        | UseKind::Channel(_)
+        | UseKind::Breath(_)
         | UseKind::Other(_) => Some(0.0),
         UseKind::None => None,
     }

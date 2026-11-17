@@ -21,7 +21,7 @@
 //! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -34,7 +34,7 @@
 //! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
-//! since NN9 and the gunslinger's since GS7.
+//! since NN9, the gunslinger's since GS7 and the Dracolyte's since DR11.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -160,14 +160,15 @@ const DRAWING_COMPONENTS: [i64; 4] = [
 /// `FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
 const THROWER_RPC_COMPONENT: i64 = 57;
 
-/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x198's
-/// and the 0x27C's draws are unread; the 0x2F8's throws (`FUN_1407a9b70`) and the 0xC8
-/// (`FUN_14061f7b0`) spawn through the combat input's drawing slot +0x100 (FACT), on no RPC troved
-/// draws for. The 0x72's throw draws there too, and troved follows it ([`Actions::throw_rpc`],
-/// strike step B2), as it follows a listed class's 0xC8 at its blast (the gunslinger's since its
-/// step GS7). An unlisted class whose own bar holds one keeps today's strike for its basic shot
-/// ([`EngineAbilities`]), since a draw troved misses makes the client drop its next bullet spawn
-/// (FACT `FUN_1404ebb50`).
+/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x27C's
+/// draws are unread; the 0x2F8's throws (`FUN_1407a9b70`), the 0xC8 (`FUN_14061f7b0`) and the
+/// 0x198 (`FUN_140658390`) spawn through the combat input's drawing slot +0x100 (FACT), on no RPC
+/// troved draws for. The 0x72's throw draws there too, and troved follows it
+/// ([`Actions::throw_rpc`], strike step B2), as it follows a listed class's 0xC8 at its blast (the
+/// gunslinger's since its step GS7) and a listed class's 0x198 at its fire
+/// ([`AbilityInput::Breath`], step DR6; the Dracolyte's since DR11). An unlisted class whose own
+/// bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]), since a draw
+/// troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
 const UNFOLLOWED_DRAWS: [u64; 4] = [0x198, 0x27C, 0x2F8, 0xC8];
 
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
@@ -198,14 +199,16 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// The classes whose abilities go to trove-world's engine, by class file stem: the ice mage since
 /// step 9 (docs/abilities-plan.md, "Rules for every step" and step 9) and the chloromancer since
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
-/// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7. Every class
-/// not listed keeps today's path, but for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 5] = [
+/// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
+/// since its step DR11. Every class not listed keeps today's path, but for a basic shot
+/// [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 6] = [
     "icemage",
     "chloromancer",
     "adventurer",
     "neonninja",
     "gunslinger",
+    "dracolyte",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -1692,7 +1695,8 @@ impl Actions {
     /// is how that ability hits. A `SetProjectileOrigin` or a `SetDirection (vec3f direction,
     /// vec3f target)` of an ability the engine runs ([`Actions::engine_item`]) goes to the inbox
     /// instead, as a shot or an aim, and never strikes, as does its teleport's `SetPositionTarget
-    /// (vec3f target, vec3f position)` on 0x78 (60). Any other `SetProjectileOrigin` on one of
+    /// (vec3f target, vec3f position)` on 0x78 (60) and its breath's `SetProjectileOriginAndFire
+    /// (vec3f origin, vec3f direction)` on 0x198 (204). Any other `SetProjectileOrigin` on one of
     /// [`DRAWING_COMPONENTS`] also goes to the inbox as a shot, past the cap and outside an ability
     /// too, for the draw the client made ([`Answer::draws`]), and a launcher's (273) does nothing
     /// more. Every other RPC gets nothing, its name logged once.
@@ -1731,6 +1735,22 @@ impl Actions {
                     target,
                     position,
                 });
+            return input.map_or_else(Answer::default, Answer::for_inbox);
+        }
+        if rpc[..] == *net_event::SET_PROJECTILE_ORIGIN_AND_FIRE.as_bytes()
+            && component.as_i64() == Some(net_event::BREATH_COMPONENT)
+            && let Some(item) = item.as_i64()
+            && let Some(counter) = counter.as_i64()
+            && self.engine_item(Some(item), counter)
+        {
+            let input = two_vectors(payload).map(|(origin, direction)| AbilityInput::Breath {
+                // The id's eight bytes as they are.
+                item: item as u64,
+                path: String::new(),
+                counter,
+                origin,
+                direction,
+            });
             return input.map_or_else(Answer::default, Answer::for_inbox);
         }
         let shot = rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes();
@@ -2591,6 +2611,7 @@ mod tests {
 
     use super::*;
     use crate::reading;
+    use trove_content::tables::FamiliarForm;
 
     /// A three-byte entity id, as the real client's, for the official sizes.
     const ENTITY: u64 = 70_000;
@@ -3521,10 +3542,17 @@ rings:
     /// Boomeranger's fairy beside it, and the neon ninja's Shadow Flip and three shuriken tiers,
     /// its passive worn and what it cannot run yet pinned, each with why (neon ninja step NN9),
     /// Stasis Blade and the class gem's three big tiers since step NN10, Final Technique and its
-    /// swords since step NN11, and the gunslinger's seven, its passive worn, since step GS7. None
-    /// but the gunslinger's reaches a hit's f20, the slow fall, a charged shooter, a trigger's f28
-    /// or f30, the removal 0x2F6, a slot swap without f16 or a blast leap, nor has a trigger that
-    /// hears an Other, and the mobs' uses those turn are printed (gunslinger steps GS1 to GS7).
+    /// swords since step NN11, the gunslinger's seven, its passive worn, since step GS7, and the
+    /// Dracolyte's six and the prestige ring's Spit Fire since step DR11, Fireborn and the dragon
+    /// worn and none unready (counted over the classes with a wire number; `dracolyte_ultimate`
+    /// names the same items). None but the gunslinger's and Spit Fire's shot (its f20
+    /// `nova_apply`, the nova cut) reaches a hit's f20, the slow fall, a charged shooter or a blast
+    /// leap; none but Lucky Shot and Fireborn, whose burn reads f30, a trigger's f28 or f30, the
+    /// removal 0x2F6 or a slot swap without f16; none but Lucky Shot has a trigger that hears an
+    /// Other; and the mobs' uses those turn are printed (gunslinger steps GS1 to GS7).
+    /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
+    /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
+    /// and the breaths run since step DR11.
     /// The other `Full` ones are the bag throwers (strike step B2); the class throws equip, and
     /// the rest are unpredicted or not engine-ready. A `DamageOnly` one would be another class's
     /// basic shot: on its own bar at slot type 17 and a 0xBA, so no melee class's basic attack,
@@ -3550,9 +3578,14 @@ rings:
             AbilityUses::load(&install, &catalog, mobs).expect("the abilities load");
         let listed = ENGINE_CLASSES;
         let engine = EngineAbilities::of(&abilities, &prefabs, &catalog, &listed);
+        // A class a player can be has a wire number; the Dracolyte's dragon form and the dino
+        // tamer's mount are class prefabs too, naming their class's items (step DR11).
+        use crate::world::classes::CLASS_NUMBERS;
+        let numbered = |class: &&str| CLASS_NUMBERS.iter().any(|(_, stem)| stem == class);
         let paths = |of_listed: bool| -> BTreeSet<String> {
             abilities
                 .classes()
+                .filter(numbered)
                 .filter(|class| listed.contains(class) == of_listed)
                 .flat_map(|class| abilities.class_abilities(class))
                 .map(prefab_key)
@@ -3575,12 +3608,15 @@ rings:
             "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
             "chloromancer/spawn_random_seedlings",
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
+            "dracolyte/basic_attack_buffed dracolyte/basic_attack_normal dracolyte/dragon",
+            "dracolyte/dragonman dracolyte/idol_bomb dracolyte/idol_bomb2",
             "gunslinger/revamp/always_charge gunslinger/revamp/basic_shoot",
             "gunslinger/revamp/basic_shoot_always_charge gunslinger/revamp/blast_jump",
             "gunslinger/revamp/charge_shot_full_charge gunslinger/revamp/charge_shot_normal",
             "gunslinger/revamp/fast_attack",
             "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
             "icemage/icicledrop",
+            "mods_02/dracolyte/primaryability_nova_ability",
             "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
             "neonninja/shadow_flip neonninja/shadow_flip_effect_shoot_1",
             "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
@@ -3592,12 +3628,23 @@ rings:
         .map(|name| format!("abilities/{name}"))
         .collect();
         assert_eq!(full, kit.iter().collect::<Vec<_>>());
+        // A breath begins since the Dracolyte's step DR6: the install's, Spit Fire and its
+        // prestige ring's copy, both run since the Dracolyte is listed (step DR11).
+        let breaths: Vec<&str> = (abilities.iter())
+            .filter(|ability| matches!(ability.kind, UseKind::Breath(_)))
+            .map(|ability| ability.path.as_str())
+            .collect();
+        eprintln!("breaths, begun once their class is listed {breaths:?}");
+        assert!(!breaths.is_empty() && breaths.iter().all(|path| engine.runs.contains_key(*path)));
         // A hit's f20, the slow fall, a charged shooter and a blast leap (gunslinger steps GS1,
-        // GS2 and GS6) reach the listed gunslinger's ready abilities alone; the brain uses they
-        // turn are printed, none on 103-457.
+        // GS2 and GS6) reach the listed gunslinger's ready abilities alone, and the f20 Spit
+        // Fire's and its ring copy's shot (the Dracolyte's step DR11); the brain uses they turn
+        // are printed, none on 103-457.
         let f20_fall_charge_or_leap = |path: &str, ready: &trove_content::tables::Readiness| {
             use trove_content::tables::{BLAST_LEAP_USE, CHARGED_USE};
-            let reach = prefabs.reach([path]);
+            // Its prefab's reach and its use's, a breath's tier shots among them (step DR11).
+            let uses = abilities.get(path).map(AbilityUse::reaches);
+            let reach = prefabs.reach(std::iter::once(path).chain(uses.into_iter().flatten()));
             let mut hits = reach.prefabs.iter().flat_map(|prefab| &prefab.hits);
             let own = abilities.get(path).map(|ability| &ability.kind);
             let charge_or_leap = matches!(own, Some(UseKind::Charged(_) | UseKind::BlastLeap(_)))
@@ -3612,16 +3659,18 @@ rings:
         let kit_reaching: Vec<&str> = (kits.iter())
             .filter(|path| abilities.engine_ready(path))
             .filter(|path| f20_fall_charge_or_leap(path, abilities.readiness(path).expect("held")))
-            .map(|path| path.trim_start_matches("abilities/gunslinger/revamp/"))
+            .map(|path| path.trim_start_matches("abilities/"))
             .collect();
         assert_eq!(
             kit_reaching,
             [
-                "basic_shoot",
-                "basic_shoot_always_charge",
-                "blast_jump",
-                "charge_shot_full_charge",
-                "charge_shot_normal",
+                "dracolyte/dragon",
+                "gunslinger/revamp/basic_shoot",
+                "gunslinger/revamp/basic_shoot_always_charge",
+                "gunslinger/revamp/blast_jump",
+                "gunslinger/revamp/charge_shot_full_charge",
+                "gunslinger/revamp/charge_shot_normal",
+                "mods_02/dracolyte/primaryability_nova_ability",
             ]
         );
         let brains = prefabs.iter().flat_map(|prefab| &prefab.sequences);
@@ -3645,11 +3694,10 @@ rings:
         );
         assert!(turned.is_empty(), "{turned:?}");
         // A trigger's f28 and f30, the removal 0x2F6 and a slot swap without f16 (gunslinger steps
-        // GS4 and GS5) reach no listed class's ready ability but Lucky Shot nor what its class gems
-        // wear, and their triggers hear begins of what the engine begins alone, never an Other's
-        // but Lucky Shot's dodge; the brain uses they turn ready, or whose triggers hear a begin,
+        // GS4 and GS5) reach no listed class's ready ability but Lucky Shot and Fireborn's f30 burn
+        // (step DR11) nor what its class gems wear, and their triggers hear begins of what the
+        // engine begins alone, never an Other's but Lucky Shot's dodge; the brain uses they turn ready, or whose triggers hear a begin,
         // are printed.
-        use crate::world::classes::CLASS_NUMBERS;
         use trove_content::tables::{EffectDetail, REMOVE_COMPONENT, Trigger};
         let triggers = |path: &str| -> Vec<Trigger> {
             let reach = prefabs.reach([path]);
@@ -3663,16 +3711,27 @@ rings:
             });
             triggers.collect()
         };
+        // A use and, a worn one's, what it wears (the Dracolyte's Fireborn, step DR11).
+        let and_worn = |path: &str| -> Vec<String> {
+            let worn = match abilities.get(path).map(|ability| &ability.kind) {
+                Some(UseKind::ItemEffects(worn)) => &worn.effects[..],
+                _ => &[],
+            };
+            std::iter::once(path.to_owned())
+                .chain(worn.iter().cloned())
+                .collect()
+        };
         let lucky = |path: &str, ready: &trove_content::tables::Readiness| {
             let gated =
                 |trigger: &Trigger| trigger.on_low_victim || !trigger.blocked_tags.is_empty();
-            let reach = prefabs.reach([path]).prefabs;
+            let worn = and_worn(path);
+            let reach = prefabs.reach(worn.iter().map(String::as_str)).prefabs;
             let mut swaps = reach.iter().filter_map(|prefab| prefab.slot_swap());
             ready.kinds.contains_key(&REMOVE_COMPONENT)
-                || triggers(path).iter().any(gated)
+                || (worn.iter().flat_map(|path| triggers(path))).any(|trigger| gated(&trigger))
                 || swaps.any(|swap| !swap.ends_mid_use)
         };
-        let (mut gems_worn, mut lucky_kit) = (0, Vec::new());
+        let (mut gems_worn, mut lucky_kit, mut listed_gems) = (0, Vec::new(), Vec::new());
         for class in listed {
             let kit: Vec<String> = abilities.class_abilities(class).map(prefab_key).collect();
             let run = kit.iter().filter(|path| engine.runs.contains_key(*path));
@@ -3682,11 +3741,7 @@ rings:
             for path in kit.iter().filter(|path| abilities.engine_ready(path)) {
                 let ready = abilities.readiness(path).expect("held");
                 // Its triggers and, a worn one's, those of what it wears.
-                let worn = match abilities.get(path).map(|ability| &ability.kind) {
-                    Some(UseKind::ItemEffects(worn)) => &worn.effects[..],
-                    _ => &[],
-                };
-                let unheard: Vec<i64> = (std::iter::once(path).chain(worn))
+                let unheard: Vec<i64> = (and_worn(path).iter())
                     .flat_map(|path| triggers(path))
                     .filter(|trigger| !heard(trigger))
                     .map(|trigger| trigger.on_begin)
@@ -3701,8 +3756,9 @@ rings:
                 let gem = item.gem.as_ref().map(|gem| gem.class);
                 gem.is_some_and(|gem| wire.is_some_and(|(wire, _)| *wire == gem))
             };
-            let gems = catalog.items.iter().filter(bound);
-            for gem in gems.filter_map(|item| abilities.get(&item.path)) {
+            let gems: Vec<_> = catalog.items.iter().filter(bound).collect();
+            listed_gems.extend(gems.iter().map(|item| &item.path));
+            for gem in gems.iter().filter_map(|item| abilities.get(&item.path)) {
                 let UseKind::ItemEffects(worn) = &gem.kind else {
                     continue;
                 };
@@ -3718,8 +3774,16 @@ rings:
         }
         assert!(gems_worn > 0);
         let passive = "abilities/gunslinger/revamp/passive_instant_charge_shot";
-        // Lucky Shot, whose dodge trigger hears slot type 20, which none of the class's begins is.
-        assert_eq!(lucky_kit, [(passive.to_owned(), vec![20])]);
+        let fireborn = "abilities/dracolyte/passive_master_buff";
+        // Lucky Shot, whose dodge trigger hears slot type 20, which none of the class's begins is,
+        // and Fireborn, whose burn reads f30 (the Dracolyte's step DR11).
+        assert_eq!(
+            lucky_kit,
+            [
+                (passive.to_owned(), vec![20]),
+                (fireborn.to_owned(), vec![])
+            ]
+        );
         let turned: Vec<&&String> = (uses.iter())
             .filter(|path| {
                 let ready = trove_content::tables::Readiness::of_brain_use(path, &prefabs);
@@ -3732,6 +3796,128 @@ rings:
              {turned:?}"
         );
         assert!(turned.is_empty());
+        // The block converters whose filter reads, by the Dracolyte's step DR3 a `Flags` clause, a
+        // class name in any case and no `Supported` too, with what reaches each of the engine's
+        // runs, the kits, the listed classes' gems, the brain uses, the traps and the creatures
+        // with a brain or text keys (whose keys apply what the boss moves do).
+        let traps = [
+            "fireball_bullet",
+            "flamethrower",
+            "aimed_bomb_projectile",
+            "falling",
+        ];
+        let traps = traps.map(|name| format!("abilities/environment/trap_{name}"));
+        let engine_run = (engine.runs.keys()).chain(&engine.launchers);
+        let keyed = |prefab: &&trove_content::tables::Prefab| {
+            !prefab.sequences.is_empty() || !prefab.text_keys.is_empty()
+        };
+        let creatures = prefabs.iter().filter(keyed).map(|prefab| &prefab.path);
+        let worn_of = |path: &String| match abilities.get(path).map(|ability| &ability.kind) {
+            Some(UseKind::ItemEffects(worn)) => &worn.effects[..],
+            _ => &[],
+        };
+        let worn = kits.iter().flat_map(worn_of);
+        let roots: Vec<&String> = engine_run
+            .chain(&kits)
+            .chain(worn)
+            .chain(listed_gems.iter().copied())
+            .chain(uses.iter().copied())
+            .chain(&traps)
+            .chain(creatures)
+            .collect();
+        let mut reached: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for root in &roots {
+            for prefab in prefabs.reach([root.as_str()]).prefabs {
+                let own = prefab.effect.iter().map(|effect| &effect.detail);
+                let mut details = own.chain(prefab.inline_details());
+                if details.any(|detail| matches!(detail, EffectDetail::Convert(_))) {
+                    reached.entry(&prefab.path).or_default().insert(root);
+                }
+            }
+        }
+        eprintln!("block converters that read, with what reaches them {reached:#?}");
+        // The Spike Walker's two, the Hydrakken's acid and the depths hydra egg's, read before; and
+        // new, Luna Cassandra's shrinky dink, a creature no ability brings, and the Death Knight's
+        // spike bomb, whose chains stay unread, so no mob, trap or listed class converts a cell it
+        // did not before; but for the listed Dracolyte's ice to black metal, which Fireborn's two
+        // triggers put on (step DR11).
+        let converters: Vec<&str> = reached.keys().copied().collect();
+        let npc = |name: &str| format!("abilities/npc/{name}_convertblocks");
+        let titan = |name: &str| npc(&format!("shadowtitan/{name}"));
+        assert_eq!(
+            converters,
+            [
+                "abilities/delve/boss/hydra_depths/spawn_acid_convertblocks".to_owned(),
+                "abilities/dracolyte/passive_effect_convert_ice".to_owned(),
+                npc("rampage/shrinky_dink_effect"),
+                titan("hydra_acidspit"),
+                titan("spikewalker_spikefootstep"),
+                titan("spikewalker_spikestamp"),
+                npc("spike_bomb"),
+            ]
+        );
+        let shrinky = "abilities/npc/rampage/shrinky_dink_effect_target";
+        let unread = trove_content::tables::Readiness::of_chain(shrinky, &prefabs);
+        assert!(!unread.chain_ready());
+        let spikes = "abilities/NPC/spike_bomb";
+        let ready = trove_content::tables::Readiness::of_brain_use(spikes, &prefabs);
+        assert!(!ready.chain_ready());
+        // A `setnone` reads since the Dracolyte's step DR5, and a chain stops at a prefab gated by
+        // a tag out of scope: what holds one, in its requirements, its brain's sequences or its
+        // phases, which a mind tests as it thinks, with what reaches it from the same roots.
+        let sets_none = |prefab: &trove_content::tables::Prefab| {
+            let mut conditions = prefab.conditions();
+            conditions.any(|c| matches!(c, trove_content::tables::Condition::SetNone(_)))
+        };
+        let mut gated: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for root in &roots {
+            let reach = prefabs.reach([root.as_str()]);
+            let holding = reach.prefabs.iter().filter(|prefab| sets_none(prefab));
+            for prefab in holding.chain(&reach.cut) {
+                gated.entry(&prefab.path).or_default().insert(root);
+            }
+        }
+        eprintln!("behind a `setnone` or a cut, with what reaches them {gated:#?}");
+        // The environment's lava and balefire on mobs but delve bosses, and two creatures'
+        // sequences: none of them a mob troved serves (the roster's, the Titans' and what they
+        // bear), its brain's use, a listed class's or its gem's or a trap's, so no mob plays
+        // otherwise.
+        let titans = trove_world::tower::TowerData::builtin().floors.iter();
+        let titans: Vec<String> = titans.map(|floor| floor.titan.clone()).collect();
+        let borne = prefabs.reach_mob(titans.iter().map(String::as_str)).borne;
+        let roster = trove_world::data::Data::builtin().roster();
+        let served: BTreeSet<String> = (roster.map(|(_, mob)| prefab_key(&mob.prefab)))
+            .chain(titans.iter().map(|titan| prefab_key(titan)))
+            .chain(borne.iter().map(|creature| creature.path.clone()))
+            .collect();
+        let served_uses = (served.iter().filter_map(|path| prefabs.get(path)))
+            .flat_map(|creature| creature.brain_abilities())
+            .map(prefab_key);
+        let served: BTreeSet<String> = (served.iter().cloned())
+            .chain(served_uses)
+            .chain(engine.runs.keys().chain(&engine.launchers).cloned())
+            .chain(kits.iter().cloned())
+            .chain(listed_gems.iter().map(|gem| prefab_key(gem)))
+            .chain(traps.iter().cloned())
+            .collect();
+        let roots: Vec<&&str> = gated.values().flatten().collect();
+        assert!(
+            roots.iter().all(|root| !served.contains(&prefab_key(root))),
+            "{roots:?}"
+        );
+        let environment = |name: &str| format!("abilities/environment/{name}_damage_npc");
+        let nautilus = "abilities/npc/prophet_cat/nautilus_minion".to_owned();
+        let hellbug = "npc/giantlands/hellbug_ashen".to_owned();
+        let holders: Vec<&str> = gated.keys().copied().collect();
+        assert_eq!(
+            holders,
+            [
+                environment("balefire"),
+                environment("lava"),
+                nautilus,
+                hellbug
+            ]
+        );
         // The launchers the conveyances attach, a dragon's under abilities/ among them, and the two
         // tortoise cannons since their explosion's 0x2F6 runs (gunslinger step GS4).
         let (launched, thrown): (Vec<&String>, Vec<&String>) = thrown
@@ -3831,8 +4017,9 @@ rings:
             .and_then(|peck| peck.swing.as_ref()?.slow);
         assert_eq!(slow, Some(0.5));
         // The Boomeranger's three, the ninja's sword picker and its shuriken's two fuel pickers,
-        // the class gem's big one since step NN10, and the gunslinger's right mouse since GS7.
-        assert_eq!(engine.pickers.len(), 7);
+        // the class gem's big one since step NN10, the gunslinger's right mouse since GS7 and the
+        // Dracolyte's left mouse since DR11.
+        assert_eq!(engine.pickers.len(), 8);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -3877,6 +4064,9 @@ rings:
         assert_eq!(worn("chloromancer"), ["abilities/chloromancer/passive"]);
         assert_eq!(worn("neonninja"), ["abilities/neonninja/shuriken"]);
         assert_eq!(worn("gunslinger"), [passive]);
+        let draco = |name: &str| format!("abilities/dracolyte/{name}");
+        let draco_worn = [draco("passive_master_buff"), draco("dragon_familiar")];
+        assert_eq!(worn("dracolyte"), draco_worn);
         assert_eq!(
             worn("adventurer"),
             [
@@ -3884,6 +4074,37 @@ rings:
                 "abilities/adventurer/revamp/fairy_familiar",
             ]
         );
+        // Every familiar with its NPC's form, and whether it is ready (the Dracolyte's step DR4):
+        // the fairy follows, the dragon and the parrot ride their player's bone.
+        let forms: Vec<(&str, Option<FamiliarForm>, bool)> = abilities
+            .iter()
+            .filter_map(|ability| {
+                let npc = prefabs.get(ability.familiar.as_deref()?)?;
+                let ready = abilities.engine_ready(&ability.path);
+                Some((ability.path.as_str(), npc.familiar_form(), ready))
+            })
+            .collect();
+        // 0x19A among the passive kinds turns nothing: no ability's chain reaches an NPC with it.
+        let riders: Vec<&str> = abilities
+            .iter()
+            .filter(|ability| {
+                let reach = prefabs.reach(ability.reaches()).prefabs;
+                reach
+                    .iter()
+                    .any(|p| p.has(trove_content::tables::ATTACHED_COMPONENT))
+            })
+            .map(|ability| ability.path.as_str())
+            .collect();
+        eprintln!("familiars: {forms:?}; chains reaching a 0x19A: {riders:?}");
+        assert!(riders.is_empty());
+        let (follows, rides) = (FamiliarForm::Follower, FamiliarForm::Attached);
+        for (path, form) in [
+            ("abilities/adventurer/revamp/fairy_familiar", follows),
+            ("abilities/dracolyte/dragon_familiar", rides),
+            ("abilities/piratelord/parrot_familiar", rides),
+        ] {
+            assert!(forms.contains(&(path, Some(form), true)), "{path}");
+        }
         // What a listed class's engine cannot run, each with why (neon ninja step NN9): the
         // ninja's nothing since Final Technique's swords' 0x1C8 runs (NN11), the gunslinger's only
         // the proximity mine the prestige ring Mine Time swaps in, out of its design's scope, for
@@ -3902,8 +4123,11 @@ rings:
                 })
                 .collect()
         };
+        let draco_refused = refused("dracolyte");
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
+        eprintln!("unready: the Dracolyte's {draco_refused:?}");
+        assert!(draco_refused.is_empty(), "{draco_refused:?}");
         assert!(ninja_refused.is_empty(), "{ninja_refused:?}");
         assert_eq!(
             refused,
@@ -3937,7 +4161,8 @@ rings:
             .any(|path| path == big);
         assert!(abilities.engine_ready(big) && of_class);
         let (mut taken, mut held) = (BTreeMap::new(), Vec::new());
-        for class in abilities.classes().filter(|class| !listed.contains(class)) {
+        let unlisted = abilities.classes().filter(numbered);
+        for class in unlisted.filter(|class| !listed.contains(class)) {
             let bar = own_bar(&abilities, class);
             if unfollowed(&bar) {
                 let kinds = bar.iter().flat_map(|ability| &ability.components);
@@ -3970,6 +4195,60 @@ rings:
         let step_8 = EngineAbilities::of(&abilities, &prefabs, &catalog, &[]);
         let ice = step_8.runs.get("abilities/icemage/basic_attack");
         assert_eq!(ice, Some(&ShotHit::DamageOnly));
+        // The spawns a numbered class's bar reaches whose 0x210 names a class (the Dracolyte's
+        // step DR9): each names its own class by the client's number, so it goes at a switch away.
+        let mut classed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for class in abilities.classes() {
+            let Some((own, _)) = CLASS_NUMBERS.iter().find(|(_, stem)| *stem == class) else {
+                continue;
+            };
+            let held = abilities
+                .class_abilities(class)
+                .filter_map(|path| abilities.get(path));
+            for prefab in held.flat_map(|held| prefabs.reach(held.reaches()).prefabs) {
+                let Some(wire) = prefab.owner_check.and_then(|check| check.class) else {
+                    continue;
+                };
+                if prefab.effect.is_none() {
+                    assert_eq!(wire, *own, "{}", prefab.path);
+                    classed.entry(class).or_default().insert(&prefab.path);
+                }
+            }
+        }
+        eprintln!("spawns a class's bar reaches that go when it leaves the class {classed:#?}");
+        let of = |class: &str| -> Vec<String> {
+            let paths = classed.get(class).into_iter().flatten();
+            paths
+                .map(|path| path.replace(&format!("abilities/{class}/"), ""))
+                .collect()
+        };
+        let idols = [
+            "idol_bomb2_effect_idol",
+            "idol_bomb2_effect_minion",
+            "idol_bomb_effect_idol",
+        ];
+        assert_eq!(of("dracolyte"), idols);
+        // Of the listed classes', the Boomeranger's chickens and the chloromancer's plants.
+        let chickens = [
+            "random_throw_effect_minion",
+            "revamp/bawk_bomb_effect_minion_bow",
+            "revamp/random_throw_effect_minion",
+            "revamp/random_throw_effect_minion_big_chicken",
+            "revamp/random_throw_effect_minion_chuck_pinzo",
+            "revamp/random_throw_effect_minion_phoenix",
+            "abilities/mods_01/adventurer/chickenpack_minion",
+        ];
+        let plants = [
+            "chloromancer_gatling_plant",
+            "seedling_effect_flower",
+            "seedling_lasher_effect_bulb",
+            "ultimate/big_chloromancer_gatling_plant",
+            "ultimate/big_seedling_lasher_effect_bulb",
+        ];
+        assert_eq!(of("adventurer"), chickens);
+        assert_eq!(of("chloromancer"), plants);
+        let others = ["icemage", "neonninja", "gunslinger"];
+        assert!(others.iter().all(|class| of(class).is_empty()));
         eprintln!(
             "full: {} of the listed classes', {} bag throwers; the other throwers: {why:?}; \
              damage only: {taken:?}; held out by their bars' unfollowed draws: {held:x?}",

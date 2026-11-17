@@ -3176,6 +3176,7 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         on_healed: false,
         health_share: 0.0,
         on_begin: -1,
+        removes_at_end: false,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,
@@ -3344,6 +3345,483 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
             "{x} {y} {z} of {worn:?}"
         );
     }
+}
+
+/// A fuse whose prefab writes the mob team is on the mob side: every player's bullet takes 1 of
+/// it, its thrower's too, filling the shooter's fuel; its death is no kill and its explosion takes
+/// its thrower's side; a mob's blast passes it, and its own timer takes 1 a period, so it goes at
+/// its second; a team-1 fuse takes nothing but its timer (the Dracolyte's step DR8).
+#[test]
+fn a_fuse_on_the_mob_side_takes_every_players_hits_within_its_clamp_and_its_death_is_no_kill() {
+    const IDOL: &str = "abilities/test/idol";
+    const FRIEND: &str = "abilities/test/friend_fuse";
+    const TIMER: &str = "abilities/test/idol_trigger";
+    const LIT: &str = "abilities/test/idol_spawn_explosion";
+    const BURST: &str = "abilities/test/idol_explosion";
+    const MOB_BLAST: &str = "abilities/test/mob_blast";
+    let held = |at: usize, class: &str, component: u64, detail: EffectDetail| InlineEffect {
+        class: class.to_owned(),
+        effects: Vec::new(),
+        prefab: Some(Box::new(effect(
+            &format!("{IDOL}#{at}"),
+            component,
+            -1.0,
+            &[],
+            detail,
+        ))),
+    };
+    let applies = |effect: &str, by_holder: bool| Applies {
+        effect: prefab_key(effect),
+        by_holder,
+        ..Applies::default()
+    };
+    let dying = EffectDetail::Trigger(Trigger {
+        applies: applies(LIT, true),
+        on_dealt: false,
+        on_death: true,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        removes_at_end: false,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    });
+    let timed = EffectDetail::Periodic(Periodic {
+        applies: applies(TIMER, false),
+        period: 1.0,
+        always: true,
+        at_once: false,
+    });
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 2.0;
+    stats[crate::combat::INCOMING_DAMAGE] = 1.0;
+    let idol = Prefab {
+        path: prefab_key(IDOL),
+        health: Some(-1.0),
+        clamp: Some(trove_content::tables::HitClamp {
+            share: -1.0,
+            most: 1,
+            least: 0,
+        }),
+        team: Some(2),
+        stats: Some(stats),
+        lifetime: Some(20.0),
+        rigid_body: Some(RigidBody {
+            mask: 208,
+            group: 4,
+            aabb: None,
+            capsule: Some(BodyCapsule {
+                radius: 0.5,
+                height: 0.5,
+            }),
+            parts: Vec::new(),
+        }),
+        at_spawn: Some(AtSpawn {
+            inline: vec![
+                held(0, "combateventeffectspawner", 0x12C, dying),
+                held(1, "periodiceffectspawner", 0x13C, timed),
+            ],
+            effects: Vec::new(),
+        }),
+        ..Prefab::default()
+    };
+    let friend = Prefab {
+        path: prefab_key(FRIEND),
+        team: Some(1),
+        ..idol.clone()
+    };
+    let mut start = hit(0, "");
+    start.hit.health_share = 100.0;
+    let damage = DamageOverTime {
+        start,
+        end: hit(0, ""),
+        tick: hit(0, ""),
+        interval: 1.0,
+        modifiers: Vec::new(),
+        growth: 0.0,
+    };
+    let timer = effect(
+        TIMER,
+        0x138,
+        0.1,
+        &[],
+        EffectDetail::Damage(Box::new(damage)),
+    );
+    let lit = effect(
+        LIT,
+        0x11A,
+        -1.0,
+        &[],
+        EffectDetail::Spawn(SpawnPrefabs {
+            place: BASIC_PLACE.into(),
+            prefabs: vec![prefab_key(BURST)],
+            flags: [true, true, true, false, false, false],
+            ..SpawnPrefabs::default()
+        }),
+    );
+    let mut shot = bullet(0.25, "");
+    if let Some(flight) = &mut shot.projectile {
+        (flight.hit.hit.fuel_type, flight.hit.hit.fuel_amount) = (1, 1.0);
+    }
+    let prefabs = vec![
+        shot,
+        idol,
+        friend,
+        timer,
+        lit,
+        blast(BURST, 3.0, 10),
+        blast(MOB_BLAST, 2.0, 10),
+    ];
+    let fuel = trove_content::tables::FuelDef {
+        max: 6.0,
+        mode: trove_content::tables::FuelMode::Keep,
+        rate: 0.0,
+        flags: Vec::new(),
+    };
+    let fuels = trove_content::tables::FuelDefs::from_defs([(1, fuel)]);
+    let mut rig = Rig::with_content(vec![shooter(30.0, 1.0)], prefabs, |content| {
+        content.with_fuels(fuels)
+    });
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let mob = rig.mob_at(testmob(), 2.5, 4.5);
+    rig.place(1, 0.5, 2.5);
+    rig.place(2, 0.5, -1.5);
+    let ground = |x: f32, z: f32| [x, GROUND, z];
+    let mut timeline = Vec::new();
+    let mut spawned = Vec::new();
+    for (path, x, z) in [
+        (IDOL, 0.5, 4.5),
+        (IDOL, 0.5, -4.5),
+        (IDOL, 6.5, -6.5),
+        (FRIEND, -2.5, 2.5),
+        // Nearer the mob than either player, out of the first one's blast.
+        (IDOL, 4.5, 5.5),
+    ] {
+        let events = rig.spawn(EntitySpawn::new(path, ground(x, z), alice), 0);
+        spawned.push(born(&events)[0].clone());
+        timeline.push((0, events));
+    }
+    let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|k| spawned[k].entity);
+    // Each shows its prefab's team, the mob side's 2 and the team-1 fuse's 1.
+    let teams: Vec<i64> = spawned.iter().map(|view| view.team).collect();
+    assert_eq!(teams, [2, 2, 2, 1, 2]);
+    let up = |x: f32, z: f32| [x, GROUND + 0.5, z];
+    timeline.push((0, rig.fire(alice, up(0.5, 3.0), [0.0, 0.0, 1.0], 1, 0)));
+    timeline.push((0, rig.fire(alice, up(0.0, 2.5), [-1.0, 0.0, 0.0], 2, 0)));
+    timeline.push((0, rig.fire(bob, up(0.5, -2.0), [0.0, 0.0, -1.0], 1, 0)));
+    // Bob stands by the first idol for its blast.
+    rig.place(2, -0.5, 4.5);
+    timeline.push((40, rig.tick(40)));
+    timeline.push((80, rig.fire(alice, up(0.5, 3.0), [0.0, 0.0, 1.0], 3, 80)));
+    for ms in (120..=160).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    let over_b = EntitySpawn::new(MOB_BLAST, ground(0.5, -4.5), mob);
+    timeline.push((200, rig.spawn(over_b, 200)));
+    for ms in (240..=2200).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    let told = |ms: u64| {
+        let events = timeline.iter().filter(move |(at, _)| *at == ms);
+        events.flat_map(|(_, events)| to(events, 1))
+    };
+    let hits_on = |fuse: EntityId| -> Vec<(u64, EntityId, f64, bool)> {
+        let all = timeline
+            .iter()
+            .flat_map(|(ms, events)| to(events, 1).into_iter().map(move |event| (*ms, event)));
+        all.filter_map(|(ms, event)| match event {
+            WorldEvent::MobHit {
+                mob,
+                attacker,
+                health_after,
+                died,
+                creature: false,
+                ..
+            } if *mob == fuse => Some((ms, *attacker, *health_after, *died)),
+            _ => None,
+        })
+        .collect()
+    };
+    // The thrower's bullets take 1 of its 2 each, and at the second it dies, no creature; the
+    // other player's takes 1; the mob's blast takes nothing, and the timer the last.
+    assert_eq!(hits_on(a), [(0, alice, 1.0, false), (80, alice, 0.0, true)]);
+    assert_eq!(
+        hits_on(b),
+        [(40, bob, 1.0, false), (1000, NO_CASTER, 0.0, true)]
+    );
+    // Left alone, its timer takes 1 a period: it goes at its second, not its first.
+    assert_eq!(
+        hits_on(c),
+        [(1000, NO_CASTER, 1.0, false), (2000, NO_CASTER, 0.0, true)]
+    );
+    assert_eq!(hits_on(e), hits_on(c));
+    // A team-1 fuse lets the bullet by and goes at its timer's first period.
+    assert_eq!(hits_on(d), [(1000, NO_CASTER, 0.0, true)]);
+    // Each landing filled its shooter's fuel.
+    let fuel_of = |who: EntityId| -> Vec<(u64, f32)> {
+        let all = timeline
+            .iter()
+            .flat_map(|(ms, events)| to(events, 1).into_iter().map(move |event| (*ms, event)));
+        all.filter_map(|(ms, event)| match event {
+            WorldEvent::FuelChanged {
+                entity,
+                kind: 1,
+                new,
+                ..
+            } if *entity == who => Some((ms, *new)),
+            _ => None,
+        })
+        .collect()
+    };
+    assert_eq!(fuel_of(alice), [(0, 1.0), (80, 2.0)]);
+    assert_eq!(fuel_of(bob), [(40, 1.0)]);
+    // A tick after its death its explosion, the thrower's, hits the mob and neither player.
+    let burst = timeline.iter().flat_map(|(_, events)| born(events));
+    let burst: Vec<_> = burst
+        .filter(|view| view.prefab == prefab_key(BURST))
+        .collect();
+    let first = burst.first().expect("no explosion");
+    assert_eq!((first.caster, first.parent), (alice, Some(a)));
+    let blasted: Vec<&WorldEvent> = told(160).collect();
+    assert!(
+        blasted
+            .iter()
+            .any(|event| matches!(event, WorldEvent::MobHit { mob: hit, .. } if *hit == mob)),
+        "{blasted:?}"
+    );
+    let all: Vec<&WorldEvent> = (timeline.iter())
+        .flat_map(|(_, events)| to(events, 1))
+        .collect();
+    let hurt = |event: &&WorldEvent| match event {
+        WorldEvent::PlayerHurt { attacker, .. } => *attacker != mob,
+        _ => false,
+    };
+    assert!(!all.iter().any(hurt), "{all:?}");
+    // The mob passes the idol beside it: it swings at the players alone.
+    let swings: Vec<EntityId> = (all.iter())
+        .filter_map(|event| match event {
+            WorldEvent::MobAttack {
+                mob: by, target, ..
+            } if *by == mob => Some(*target),
+            _ => None,
+        })
+        .collect();
+    assert!(!swings.is_empty(), "{all:?}");
+    assert!(
+        swings.iter().all(|target| [alice, bob].contains(target)),
+        "{swings:?}"
+    );
+    // No death of a fuse gives experience.
+    let xp = |event: &&WorldEvent| matches!(event, WorldEvent::ExperienceGained { .. });
+    assert!(!all.iter().any(xp));
+}
+
+/// A player's fuse and minion whose 0x210 names their class by its client number go, as at the
+/// end of their lives, at the first tick after their owner switches away or dies: no death, no
+/// explosion, no kill; one of another class is not born, and one checked at its birth alone, as
+/// the familiar's, stays (the Dracolyte's step DR9).
+#[test]
+fn a_players_spawns_go_quietly_when_their_owner_leaves_their_class_or_dies() {
+    use trove_content::tables::OwnerCheck;
+    const FUSE: &str = "abilities/test/classed_fuse";
+    const OTHER: &str = "abilities/test/other_fuse";
+    const KEPT: &str = "abilities/test/kept_fuse";
+    const MINION: &str = "abilities/test/classed_minion";
+    const OTHER_MINION: &str = "abilities/test/other_minion";
+    const TIMER: &str = "abilities/test/fuse_timer";
+    const LIT: &str = "abilities/test/fuse_lit";
+    const BURST: &str = "abilities/test/fuse_burst";
+    let (knight, mage) = (3, 7);
+    let check = |class: Option<i64>| {
+        Some(OwnerCheck {
+            range: 0.0,
+            class,
+            with_owner: true,
+        })
+    };
+    let held = |path: &str, at: usize, class: &str, component: u64, detail| InlineEffect {
+        class: class.to_owned(),
+        effects: Vec::new(),
+        prefab: Some(Box::new(effect(
+            &format!("{path}#{at}"),
+            component,
+            -1.0,
+            &[],
+            detail,
+        ))),
+    };
+    let applies = |effect: &str, by_holder| Applies {
+        effect: prefab_key(effect),
+        by_holder,
+        ..Applies::default()
+    };
+    let fuse = |path: &str, class: Option<i64>| {
+        let dying = EffectDetail::Trigger(Trigger {
+            applies: applies(LIT, true),
+            on_dealt: false,
+            on_death: true,
+            on_fell: false,
+            fell_unheard_effects: false,
+            on_saved: false,
+            on_low_victim: false,
+            dealt_tag: String::new(),
+            blocked_tags: Vec::new(),
+            on_healed: false,
+            health_share: 0.0,
+            on_begin: -1,
+            removes_at_end: false,
+            chance: 1.0,
+            cooldown: 0.0,
+            on_holder: true,
+            unread: Vec::new(),
+        });
+        let timed = EffectDetail::Periodic(Periodic {
+            applies: applies(TIMER, false),
+            period: 10.0,
+            always: true,
+            at_once: false,
+        });
+        let mut stats = vec![0.0; STAT_COUNT];
+        stats[2] = 2.0;
+        Prefab {
+            path: prefab_key(path),
+            health: Some(-1.0),
+            team: Some(1),
+            stats: Some(stats),
+            lifetime: Some(20.0),
+            owner_check: check(class),
+            at_spawn: Some(AtSpawn {
+                inline: vec![
+                    held(path, 0, "combateventeffectspawner", 0x12C, dying),
+                    held(path, 1, "periodiceffectspawner", 0x13C, timed),
+                ],
+                effects: Vec::new(),
+            }),
+            ..Prefab::default()
+        }
+    };
+    let minion = |path: &str, class| Prefab {
+        path: prefab_key(path),
+        lifetime: Some(20.0),
+        owner_check: check(Some(class)),
+        ..chicken()
+    };
+    let lit = effect(
+        LIT,
+        0x11A,
+        -1.0,
+        &[],
+        EffectDetail::Spawn(SpawnPrefabs {
+            place: BASIC_PLACE.into(),
+            prefabs: vec![prefab_key(BURST)],
+            flags: [true, true, true, false, false, false],
+            ..SpawnPrefabs::default()
+        }),
+    );
+    let prefabs = vec![
+        fuse(FUSE, Some(knight)),
+        fuse(OTHER, Some(mage)),
+        fuse(KEPT, None),
+        minion(MINION, knight),
+        minion(OTHER_MINION, mage),
+        bare(TIMER, 1.0),
+        lit,
+        blast(BURST, 3.0, 10),
+    ];
+    let class = |id: &str| ClassInfo {
+        id: id.into(),
+        display_key: None,
+        display_name: None,
+        is_variant: false,
+    };
+    let classes = ClassCatalog::from_classes(&[class("knight"), class("mage")]).unwrap();
+    let mut rig = Rig::with_content(Vec::new(), prefabs, |mut content| {
+        content.classes = classes;
+        content
+    });
+    let ids: Vec<crate::ClassId> = rig
+        .registry
+        .content()
+        .classes
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    rig.registry
+        .set_class_blocks(ids.iter().copied().zip([3, 7]).collect());
+    let alice = rig.join(1);
+    let at = [0.5, GROUND, 4.5];
+    let mut timeline = Vec::new();
+    let spawn = |rig: &mut Rig, timeline: &mut Vec<_>, path: &str, ms| {
+        let events = rig.spawn(EntitySpawn::new(path, at, alice), ms);
+        let fuse = born(&events).first().map(|view| view.entity);
+        let entity = fuse.or(sown(&events).first().map(|view| view.entity));
+        timeline.push((ms, events));
+        entity
+    };
+    let fuse = spawn(&mut rig, &mut timeline, FUSE, 0);
+    let kept = spawn(&mut rig, &mut timeline, KEPT, 0);
+    let mine = spawn(&mut rig, &mut timeline, MINION, 0);
+    for ms in (40..=80).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    rig.registry
+        .switch_class(&mut rig.store, SessionId(1), ids[1])
+        .unwrap();
+    for ms in (120..=160).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    // After the switch the knight's are refused at their birth, the mage's born.
+    let refused = spawn(&mut rig, &mut timeline, FUSE, 180);
+    let other = spawn(&mut rig, &mut timeline, OTHER, 180);
+    let theirs = spawn(&mut rig, &mut timeline, OTHER_MINION, 180);
+    for ms in (200..=280).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    // Two spikes past the hit window: the first saved, the second a death.
+    for ms in [300, 700] {
+        let spiked = rig.outside(ms, |instance, now| instance.sim.spiked(alice, 100.0, now));
+        timeline.push((ms, spiked));
+    }
+    for ms in (720..=1200).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    let all = || {
+        timeline
+            .iter()
+            .flat_map(|(ms, events)| to(events, 1).into_iter().map(move |e| (*ms, e)))
+    };
+    let died =
+        all().find(|(_, e)| matches!(e, WorldEvent::PlayerDied { victim, .. } if *victim == alice));
+    assert_eq!(died.map(|(ms, _)| ms), Some(700));
+    assert_eq!(refused, None);
+    let gone: Vec<(u64, EntityId)> = all()
+        .filter_map(|(ms, event)| match event {
+            WorldEvent::AbilityEntityGone { entity, .. } => Some((ms, *entity)),
+            _ => None,
+        })
+        .collect();
+    let [fuse, mine, other, theirs] = [fuse, mine, other, theirs].map(Option::unwrap);
+    assert_eq!(
+        gone,
+        [(120, fuse), (120, mine), (720, other), (720, theirs)]
+    );
+    assert!(kept.is_some());
+    // Removals, not deaths: no hit kills them, no explosion is born, no kill is credited.
+    let quiet = |event: &WorldEvent| match event {
+        WorldEvent::MobHit { died, .. } => *died,
+        WorldEvent::AbilityEntitySpawned(view) => view.prefab == prefab_key(BURST),
+        WorldEvent::ExperienceGained { .. } => true,
+        _ => false,
+    };
+    assert!(!all().any(|(_, event)| quiet(event)));
 }
 
 /// A forward capsule and its offset turn with the explosion (strike step B4).
@@ -4206,6 +4684,7 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
         on_healed: true,
         health_share: 1.0,
         on_begin: -1,
+        removes_at_end: false,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,
@@ -4625,6 +5104,7 @@ fn bloom_rig() -> Rig {
         on_healed: false,
         health_share: 0.0,
         on_begin: -1,
+        removes_at_end: false,
         chance: 1.0,
         cooldown: 1.0,
         on_holder: false,
@@ -7217,6 +7697,187 @@ fn a_cooling_ability_holds_the_creature_and_a_type_4_hit_lands_as_its_owners_cla
         "{:?}",
         run.cooled
     );
+}
+
+// ----- a walker's channel and its drain (the Dracolyte's step DR10) -----
+
+use trove_content::tables::{ChannelUse, Drain};
+
+const FLAME: &str = "abilities/test/minion_flame";
+const DRAIN: &str = "abilities/test/minion_drain";
+
+/// A `minionMelee` of reach 2 and 100 health, tagged `tags`, whose one use is a channel ticking
+/// every 0.25 s from its state's `start_fire` at 0.1 s, its state 10 s long, whose 0x140 puts on a
+/// drain of 8 a second, thrown beside its owner, and a mob 4 blocks from its owner, if `mob`: the
+/// rig and the minion.
+fn flaming_creature(tags: &[&str], mob: bool) -> (Rig, EntityId) {
+    let hit = DamageParameters {
+        hit: DamageInfo {
+            damage_type: 0,
+            factor: 0.1,
+            ..DamageInfo::DEFAULT
+        },
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    let flame = Prefab {
+        path: prefab_key(FLAME),
+        components: vec![0x184],
+        hits: vec![(0x184, 6, hit)],
+        channel: Some(ChannelUse {
+            state: "melee".into(),
+            volume: Some(MeleeVolume {
+                shape: MeleeShape::Sphere { radius: 3.0 },
+                bone: None,
+            }),
+            period: 0.25,
+            mods: Vec::new(),
+            cooldown: 0.0,
+            at_event: true,
+            most: 50,
+            unread: false,
+        }),
+        ..Prefab::default()
+    };
+    let drain = Drain {
+        period: 1.0,
+        health: 8,
+        ..Drain::default()
+    };
+    let drain = effect(DRAIN, 0x25E, -1.0, &[], EffectDetail::Drain(drain));
+    let base = chicken();
+    let creature = Prefab {
+        components: [base.components.as_slice(), &[0x140]].concat(),
+        behaviour: Some(Behaviour {
+            class: "minionMelee".into(),
+            reach: 2.0,
+            give_up: 1.0,
+            ..Behaviour::DEFAULT
+        }),
+        sequences: vec![brain_sequence(&[FLAME], 1)],
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: vec![prefab_key(DRAIN)],
+        }),
+        tags: [&[NO_AGGRO][..], tags]
+            .concat()
+            .iter()
+            .map(|&t| t.into())
+            .collect(),
+        ..base
+    };
+    let path = swing_path(FLAME, 10.0, &[(0.1, "start_fire")]);
+    let ring = Ring {
+        radius: 1.0,
+        velocity: [0.0; 3],
+        offset: [0.0; 3],
+    };
+    let (mut rig, alice) = wearing_ring_in(
+        (ring, 1),
+        (creature, 30.0),
+        (&[], vec![flame, drain]),
+        (&[], |mut content: WorldContent| {
+            content.swings = [((prefab_key(THROWN), prefab_key(FLAME)), path)]
+                .into_iter()
+                .collect();
+            content
+        }),
+    );
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    if mob {
+        rig.mob_at(standing_mob(), 4.5, 0.5);
+    }
+    let told = ring_key(&mut rig, alice, 10);
+    let id = sown(&told)[0].entity;
+    (rig, id)
+}
+
+/// A walker whose use is a channel, ready, begins it when its mind would swing at its reach and
+/// hits the mob from its start event every 0.25 s, at most 3.5 s a use. Its drain takes 8 a second,
+/// from one second after its birth, so it has 4 at 12 s and dies of it at 13 s, told once, and
+/// goes; tagged `nodrain` it lives on, and on a player the drain takes nothing (the Dracolyte's
+/// step DR10).
+#[test]
+fn a_walkers_channel_flames_within_its_reach_and_its_drain_ends_it_at_13_s() {
+    let (mut rig, id) = flaming_creature(&[], true);
+    assert!(rig.view().content().abilities.engine_ready(CHARM));
+    let (mut used, mut hits, mut health, mut deaths, mut gone) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
+    for tick in 1..340u64 {
+        let ms = 10 + tick * 40;
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::MinionUsed { minion, .. } if *minion == id => used.push(ms),
+                WorldEvent::MobHit { attacker, .. } if *attacker == id => hits.push(ms),
+                WorldEvent::MobHealth { mob, health: now } if *mob == id => {
+                    health.push((ms, *now));
+                }
+                WorldEvent::MobHit { mob, died, .. } if *mob == id => deaths.push((ms, *died)),
+                WorldEvent::AbilityEntityGone { entity, .. } if *entity == id => {
+                    gone.get_or_insert(ms);
+                }
+                WorldEvent::ExperienceGained { .. } => panic!("a kill at {ms}"),
+                _ => {}
+            }
+        }
+    }
+    // The channel: 14 ticks of its first use, 0.25 s apart from 0.1 s in, none from 3.6 s on.
+    assert!(used.len() >= 2, "{used:?}");
+    let first: Vec<u64> = (hits.iter())
+        .map(|&ms| ms - used[0])
+        .filter(|&since| since < used[1] - used[0])
+        .collect();
+    assert_eq!(first.len(), 14, "{first:?}");
+    assert!((100..140).contains(&first[0]), "{first:?}");
+    assert!(
+        first
+            .windows(2)
+            .all(|pair| (210..=290).contains(&(pair[1] - pair[0])))
+    );
+    assert!(used[1] - used[0] >= 3_600, "{used:?}");
+    // The drain: 92 at 1 s down to 4 at 12 s, then its death at 13 s, told once.
+    let born = 10;
+    let expected: Vec<(u64, f64)> = (1..=12)
+        .map(|n: u32| (born + 1_000 * u64::from(n), 100.0 - 8.0 * f64::from(n)))
+        .collect();
+    assert_eq!(health, expected);
+    assert_eq!(deaths, [(born + 13_000, true)]);
+    assert_eq!(gone, Some(born + 13_080));
+    // Tagged `nodrain`, it is untouched at 20 s.
+    let (mut rig, id) = flaming_creature(&["nodrain"], false);
+    for tick in 1..510u64 {
+        for event in to(&rig.tick(10 + tick * 40), 1) {
+            let drained = matches!(event, WorldEvent::MobHealth { mob, .. }
+                | WorldEvent::MobHit { mob, .. } if *mob == id);
+            assert!(!drained, "{event:?}");
+        }
+    }
+    assert!(
+        rig.view()
+            .sim
+            .ents
+            .vitals
+            .get(&id)
+            .is_some_and(|v| v.alive())
+    );
+    // On a player the same drain takes nothing.
+    let player = rig.registry.player(SessionId(1)).unwrap().entity;
+    let applied = rig.outside(20_410, |instance, now| {
+        instance
+            .sim
+            .apply((player, player, None), DRAIN, Via::Applier, now)
+    });
+    assert!(!applied.events.is_empty(), "held and told");
+    for tick in 0..100u64 {
+        for event in to(&rig.tick(20_450 + tick * 40), 1) {
+            let hurt = matches!(
+                event,
+                WorldEvent::PlayerHurt { .. } | WorldEvent::MobHealth { .. }
+            );
+            assert!(!hurt, "{event:?}");
+        }
+    }
 }
 
 // ----- the urn's pick (Boomeranger step A12a) -----
@@ -11499,4 +12160,161 @@ fn lucky_shots_triggers_skip_a_blocked_hit_execute_a_low_victim_once_and_a_dodge
         (vec![], vec![lucky, glide])
     );
     assert_eq!(other(7, "ability_dodge", Some(20), 880), (vec![], vec![]));
+}
+
+/// The Dracolyte's step DR3, events only: Alice wears a trigger with f20 of her begins at slot type
+/// 18 that puts a converter on her, of a filter without `Supported` that refuses flag 2, and begins
+/// her shooter there. At the next tick the converter is held, told to Bob, and turns the stone
+/// cells ahead to black glass but the one whose stored flags hold 2; her End takes it off, told,
+/// and nothing is put after; the cells go back 20 s after their act. A begin and its end before a
+/// tick put nothing on and change no cell, and troved's take-back of a begin and its item leaving
+/// the bar take the converter off as its End does.
+#[test]
+fn a_triggers_f20_takes_off_what_its_begin_put_on_at_any_end_of_that_use() {
+    const TRIGGER: &str = "abilities/test/ice_trigger";
+    const CONVERT: &str = "abilities/test/convert_ice";
+    let flame = AbilityUse {
+        slot_type: Some(18),
+        ..shooter(30.0, 1.0)
+    };
+    let trigger = Trigger {
+        applies: Applies {
+            effect: prefab_key(CONVERT),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_dealt: false,
+        on_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: 18,
+        removes_at_end: true,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    };
+    // The three cells ahead of her feet, (0, 31, 1) to (0, 31, 3), stone (kind 3).
+    let convert = trove_content::tables::BlockTransformer {
+        shape: MeleeShape::Box {
+            size: [0.5, 0.5, 2.5],
+        },
+        offset: [0.0, -0.5, 2.0],
+        air: false,
+        kinds: [vec![3], Vec::new()],
+        supported: false,
+        refused_flags: 2,
+        block: "placeable/block/glass/black_01".to_owned(),
+        flags: [1, 0],
+        lasts: Some(20.0),
+        period: 0.1,
+        refused: Vec::new(),
+        allowed: Vec::new(),
+    };
+    let prefabs = vec![
+        bullet(0.25, ""),
+        effect(TRIGGER, 0x12C, -1.0, &[], EffectDetail::Trigger(trigger)),
+        effect(CONVERT, 0x1F4, -1.0, &[], EffectDetail::Convert(convert)),
+    ];
+    let mut rig = Rig::new(vec![flame], prefabs);
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let ahead = [1, 2, 3].map(|z| BlockPos::new(0, 31, z));
+    let protected = ahead[1];
+    rig.outside(0, |instance, now| {
+        let mut cell = instance.cell_at(protected, true).expect("stone");
+        assert_eq!(cell.kind, 3);
+        cell.data |= 2 << 29;
+        instance.transient.set(protected, cell);
+        instance
+            .sim
+            .apply((alice, alice, None), TRIGGER, Via::Hit, now);
+    });
+    let begin = |counter| AbilityInput::Begin {
+        item: 77,
+        counter,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    let end = |counter| AbilityInput::End {
+        counter,
+        path: SHOOTER.into(),
+    };
+    let convert = prefab_key(CONVERT);
+    let added = |told: &[Outgoing]| -> Vec<EntityId> {
+        let added = to(told, 2).into_iter().filter_map(|event| match event {
+            WorldEvent::EffectAdded {
+                holder,
+                effect,
+                prefab,
+                ..
+            } if *holder == alice && *prefab == convert => Some(*effect),
+            _ => None,
+        });
+        added.collect()
+    };
+    let removed = |told: &[Outgoing]| -> Vec<EntityId> {
+        let removed = to(told, 2).into_iter().filter_map(|event| match event {
+            WorldEvent::EffectRemoved { holder, effect, .. } if *holder == alice => Some(*effect),
+            _ => None,
+        });
+        removed.collect()
+    };
+    let changed = |told: &[Outgoing]| -> Vec<(BlockPos, Block)> {
+        let changes = to(told, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::BlocksChanged(changes) => Some(changes.iter().map(|c| (c.pos, c.block))),
+            _ => None,
+        });
+        changes.flatten().collect()
+    };
+    let glass = Block::Palette(BlockId(2));
+    // Begin, then the tick: held and told, two cells of glass.
+    rig.input(1, 10, begin(1));
+    let told = rig.tick(40);
+    let [ice] = added(&told)[..] else {
+        panic!("{told:?}");
+    };
+    let put = changed(&told);
+    assert_eq!(put, [(ahead[0], glass), (ahead[2], glass)]);
+    // The End takes it off, told; nothing is put after, and the cells go back 20 s after.
+    let ended = rig.input(1, 100, end(1));
+    assert_eq!(removed(&ended), [ice]);
+    let later: Vec<Outgoing> = [140, 1_000, 19_000]
+        .into_iter()
+        .flat_map(|ms| rig.tick(ms))
+        .collect();
+    assert!(changed(&later).is_empty(), "{later:?}");
+    let back = changed(&rig.tick(20_080));
+    assert_eq!(
+        back.iter().map(|(pos, _)| *pos).collect::<Vec<_>>(),
+        [ahead[0], ahead[2]]
+    );
+    assert!(
+        back.iter()
+            .all(|(_, block)| *block == Block::Palette(STONE))
+    );
+    // A begin and its end before a tick: nothing put on, no cell changed.
+    let mut told = rig.input(1, 20_100, begin(2));
+    told.extend(rig.input(1, 20_110, end(2)));
+    told.extend(rig.tick(20_120));
+    assert_eq!((added(&told), changed(&told)), (vec![], vec![]));
+    // troved's take-back of a third begin takes it off as an End.
+    rig.input(1, 20_200, begin(3));
+    let [again] = added(&rig.tick(20_240))[..] else {
+        panic!("no converter");
+    };
+    let taken = rig.input(1, 20_260, AbilityInput::Cancel { counter: 3 });
+    assert_eq!(removed(&taken), [again]);
+    // Its item leaving the bar mid-use takes a fourth begin's off as an End.
+    rig.input(1, 20_300, begin(4));
+    let [last] = added(&rig.tick(20_340))[..] else {
+        panic!("no converter");
+    };
+    let gone = rig.registry.cancel_gone(SessionId(1), &[], rig.at(20_360));
+    assert_eq!(removed(&gone), [last]);
 }

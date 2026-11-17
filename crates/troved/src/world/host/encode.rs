@@ -28,9 +28,10 @@ use std::sync::Arc;
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::{Category, FuelDef, SLOT_SWAP_COMPONENT};
+use trove_content::tables::{Category, FamiliarForm, FuelDef, SLOT_SWAP_COMPONENT, slot_type};
 use trove_entity::{Body, UpdateBuilder, Val};
 use trove_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
+use trove_world::allies::AllyView;
 use trove_world::mobs::sheet::MobModifier;
 use trove_world::stats::Source;
 use trove_world::tower::{Portal, TowerData};
@@ -52,8 +53,8 @@ pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
 use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
-    HUB_TAG, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, PlayerProfile, minion_birth,
-    minion_states_wire,
+    HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, PlayerProfile, familiar_birth,
+    minion_birth, minion_states_wire,
 };
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
@@ -432,7 +433,7 @@ impl WorldHost {
     /// | `LootItemSpawned` | its form-A spawn with its transform and its owner in 0x0C f0 and f1 ([`protocol::loot_item_spawn`]) | world, reliable | OBSERVED (boom, 1 of 1) |
     /// | `LootCollected` | in one frame, the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 at where the loot fell ([`protocol::loot_cube_spawn`]), its toss `SetVelocity` ([`protocol::set_velocity`]) and its collection by its owner, a `WORLD_ENTITY_UPDATE` of its own section's collector and flight time ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED forms (every cube of a mined ore in the capture of 2026-10-26; docs/research/gear-inventory.md section 5.5); one toss where the official server streamed a few, ours |
     /// | `ChestChanged` | `WORLD_ENTITY_UPDATE` of the chest with its FlatInventory's (0x16) changed slots ([`protocol::chest_update`]) | world, reliable | ours (no golden holds a community chest; the slot form is a player container's, OBSERVED) |
-    /// | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C, the ally tag and a mob's stats ([`protocol::ally_spawn`]), then its activation ([`protocol::ally_activation`]), in one frame | world, reliable | OBSERVED forms (S1's 94 form-A ally spawns, 78 with the activation in their frame; the tag STUB); the official activation's 0x9E left out, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`) |
+    /// | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C, the ally tag and a mob's stats ([`protocol::ally_spawn`]), then its activation ([`protocol::ally_activation`]), in one frame; an attached familiar's form A alone, its owner's skin's parts on it ([`familiar_birth`]) | world, reliable | OBSERVED forms (S1's 94 form-A ally spawns, 78 with the activation in their frame; the tag STUB; the dragon's 5 of 5); the official activation's 0x9E left out, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`) |
     /// | `AllyMoved` | a mob's start or stop with the change of its pace's modifiers ([`protocol::ally_motion`]) | world, reliable | OBSERVED (S1's and the hub-world golden's allies, gear-items.md section 6.3) |
     /// | `SlotHidden` | `WORLD_ENTITY_UPDATE` of the player with its slot's 0x84 f2 ([`protocol::slot_hide_update`]) | world, reliable | FACT form (`FUN_1407c1db0`), never seen for a slot of 28 |
     /// | `AllyGone` | `WORLD_ENTITY_POSITION` with its cell ([`protocol::object_despawn`]) | world, reliable | INFERRED (a mob's removal) |
@@ -1072,7 +1073,10 @@ impl WorldHost {
                 vec![(frame, world)]
             }
             // An ally comes from its NPC prefab beside its player, moves as mobs move at its pace
-            // and goes from where it is.
+            // and goes from where it is; an attached familiar comes in its own form alone.
+            WorldEvent::AllySpawned(ally) if ally.form == FamiliarForm::Attached => {
+                one(self.familiar_birth(ally), world)
+            }
             WorldEvent::AllySpawned(ally) => vec![(
                 vec![
                     protocol::ally_spawn(
@@ -1107,10 +1111,18 @@ impl WorldHost {
                 ),
                 world,
             )],
-            WorldEvent::SlotHidden { player, slot, mask } => one(
-                protocol::slot_hide_update(player.0, u64::try_from(*slot).unwrap_or(0), *mask),
-                world,
-            ),
+            // The face's element also holds a helmet's hide, which the look keeps.
+            WorldEvent::SlotHidden { player, slot, mask } => {
+                let helmet = (*slot == slot_type::FACE)
+                    .then(|| self.member_of(*player)?.look.as_ref().map(Look::face_hide))
+                    .flatten()
+                    .unwrap_or(0);
+                let slot = u64::try_from(*slot).unwrap_or(0);
+                one(
+                    protocol::slot_hide_update(player.0, slot, *mask | helmet),
+                    world,
+                )
+            }
             WorldEvent::AllyGone { ally, position } => {
                 one(protocol::object_despawn(ally.0, *position), world)
             }
@@ -1543,6 +1555,7 @@ impl WorldHost {
                     .map(|session| self.fuel_shown(session))
                     .unwrap_or_default(),
             )
+            .with_form(session.and_then(|session| self.registry.polymorph(session)))
     }
 
     /// The pools of `session`'s player as its spawn shows them, their times in its world's clock.
@@ -2164,6 +2177,23 @@ impl WorldHost {
         protocol::ability_entity_spawn(&spawn)
             .inspect_err(|error| error!(%error, "an ability entity's birth could not be built"))
             .ok()
+    }
+
+    /// The form-A spawn of the attached familiar `ally` ([`familiar_birth`]), dressed by its
+    /// owner's skin as a minion is ([`WorldHost::minion_birth`]).
+    fn familiar_birth(&self, ally: &AllyView) -> RawMessage {
+        let prefabs = &self.registry.content().prefabs;
+        let skeleton = prefabs.get(&ally.npc).and_then(|npc| npc.rig.as_ref());
+        let parts = skeleton
+            .and_then(|(skeleton, _)| {
+                let owner = self.view_of(ally.owner)?;
+                let class = self.classes.wire(owner.class)?;
+                let profile = self.shown_profile(&owner, class);
+                Some(self.entry.players().creature_parts(&profile, skeleton))
+            })
+            .unwrap_or_default();
+        let birth = familiar_birth(ally.position, ally.owner.0, &parts);
+        protocol::object_spawn(ally.ally.0, &ally.npc, birth, ally.position)
     }
 
     /// The birth of the minion `view`, as `to` is told it ([`crate::world::content::minion_birth`]).

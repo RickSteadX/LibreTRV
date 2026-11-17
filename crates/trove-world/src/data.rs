@@ -334,6 +334,7 @@ pub struct Allies {
     pub speed_step: f32,
     pub catch_up: f32,
     pub beside: [f32; 2],
+    pub behind: f32,
     pub turn: f32,
     pub ground_drop: f32,
     pub grounded_within: f32,
