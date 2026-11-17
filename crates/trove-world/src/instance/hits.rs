@@ -50,30 +50,40 @@
 //! not read), also when the hit took nothing, as a hit's ([`crate::effects::Via::Hit`], no
 //! source). What that leads to comes with the landing ([`Landed`]): its events, the damage over
 //! time's hits, landed after it, and the spawns for `Instance::run_spawns`. A landing on a mob or
-//! a player, a killing one too, fills its dealer's fuel by the hit's, after its events
-//! ([`crate::fuel`]). Its f20 goes on the hit's owner after its f16, cast by that owner as a hit's
-//! (FACT `FUN_140765e60`; at an effect's hit INFERRED), when it lands on a live mob, player or
-//! minion, a kill too ([`Sim::second_holder`]); a hit on a prop (a chest, a totem) gives none
-//! (the gunslinger design's D1: creatures only), nor a block (INFERRED from the exe's team check).
-//! A bullet's, a blast's or a shaped hit's that lands on several gives it once (ours, beside D1:
-//! the exe casts it for each, the official server touched it once a hit frame, OBSERVED).
+//! a player, a killing one too, fills its dealer's fuel by the hit's, or spends it by one below 0,
+//! after its events ([`crate::fuel`]; knight step KN2). Its f20 goes on the hit's owner after its
+//! f16, cast by that owner as a hit's (FACT `FUN_140765e60`; at an effect's hit INFERRED), when it
+//! lands on a live mob, player or minion, a kill too ([`Sim::second_holder`]); a hit on a prop (a
+//! chest, a totem) gives none (the gunslinger design's D1: creatures only), nor a block (INFERRED
+//! from the exe's team check). A bullet's, a blast's, a shaped hit's or an engine-run melee
+//! strike's that lands on several gives it once (ours, beside D1: the exe casts it for each, the
+//! official server touched it once a hit frame, OBSERVED); a strike lands on today's path and then
+//! puts its melee's f16 and f20 on as these do (`Sim::land_all`, knight step KN1). A hit override
+//! (0x276) its striker holds for the melee item's slot type swaps that whole hit, resolved once
+//! before the first landing, so every target of the swing takes it ([`Sim::hit_override`]; INFERRED
+//! from the exe's queued removal, `FUN_1408c4f70`; knight step KN2). A damage share (0x32C) its
+//! target holds moves, after its shields, a part of each landing to the share's caster as a hit
+//! of the same attacker, through the caster's own IncomingDamageMod and shields, unscaled by the
+//! attacker, never shared again and whatever the caster's hit window, opening none
+//! ([`Sim::share_out`]; FACT `FUN_14069ae20`, the window ours; knight step KN7).
 //!
 //! A heal ([`Sim::heal`]) raises anything with vitals that lives by its `HealingParameters`, up to
 //! its most (FACT `FUN_140765970`, role 0 only); its callers put its effects on first. The target's
-//! triggers hear each heal, and the dealer's each landing that took health ([`Heard`]).
+//! triggers hear each heal, and the dealer's each landing that took health ([`Heard`]), and the
+//! target's each one of at least 1 it lives through ([`Hit::heard`]; knight step KN5).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::debug;
-use trove_content::tables::{DamageInfo, DamageParameters, HealingParameters};
+use trove_content::tables::{DamageInfo, DamageParameters, EffectDetail, HealingParameters};
 
 use super::{Death, Health, Sim};
 use crate::ability_entities::{DEATH_LINGER, root_of};
 use crate::class::ClassId;
 use crate::combat::{
-    CombatStats, Dice, HitForm, HitKind, OUTGOING_DAMAGE, PreferredType, STABILITY,
-    class_preferred, damage_dealt, damage_taken, knockback,
+    CLASS_PREFERRED, CombatStats, Dealt, Dice, HitForm, HitKind, OUTGOING_DAMAGE, PreferredType,
+    STABILITY, class_preferred, damage_dealt, damage_taken, knockback,
 };
 use crate::content::WorldContent;
 use crate::effects::{
@@ -343,6 +353,17 @@ pub(crate) struct Hit<'a> {
     pub(crate) form: HitForm,
     /// An effect's hit's: its prefab's tags ([`Heard::Dealt`]).
     pub(crate) tags: &'a [String],
+    /// A spike's ([`Sim::spiked`]), which its target's triggers do not hear taken (ours: the
+    /// exe's record kind 2, which only the spike sets, FACT `FUN_14056c2c0`; knight step KN5).
+    pub(crate) spike: bool,
+}
+
+impl Hit<'_> {
+    /// Whether its target's 0x12C hears it, f0 and f3 alike: not a fall's (type 2), a spike's or
+    /// one of flag 2 (FACT `FUN_1406554e0`, the exe's `KDamageType`).
+    fn heard(&self) -> bool {
+        !self.spike && self.damage.damage_type != 2 && self.damage.flags & 2 == 0
+    }
 }
 
 /// Whose dice a hit's critical and double rolls come from (module docs).
@@ -398,6 +419,8 @@ struct Struck<'h> {
     sessions: Vec<SessionId>,
     /// When it came.
     now: Instant,
+    /// Whether it is a share a damage share moved ([`Sim::share_out`]).
+    moved: bool,
 }
 
 /// What a hit did to a player ([`Sim::wound`]).
@@ -528,6 +551,29 @@ impl Sim {
         (creature && !ents.dead(target) && self.live(owner)).then_some(owner)
     }
 
+    /// The hit `holder`'s newest held hit override of `slot_type` deals in place of `own`, a
+    /// strike's (module docs): its own `DamageParameters`, keeping `own`'s damage type where its
+    /// is 4 (FACT `FUN_1406f51d0`); `None` when it holds none.
+    pub(crate) fn hit_override(
+        &self,
+        holder: EntityId,
+        slot_type: i64,
+        own: &DamageInfo,
+    ) -> Option<DamageParameters> {
+        let mut hit = (self.effects.on(holder))
+            .filter_map(|effect| self.content.prefabs.get(&effect.prefab)?.effect.as_ref())
+            .filter_map(|effect| match &effect.detail {
+                EffectDetail::HitOverride(over) if over.slot_type == slot_type => Some(&over.hit),
+                _ => None,
+            })
+            .last()?
+            .clone();
+        if hit.hit.damage_type == CLASS_PREFERRED {
+            hit.hit.damage_type = own.damage_type;
+        }
+        Some(hit)
+    }
+
     /// [`WorldEvent::NothingDealt`] of `dealer` on `target`, to its player alone; nothing for a
     /// mob's.
     fn nothing_dealt(dealer: &Dealer, target: EntityId) -> Vec<Outgoing> {
@@ -560,7 +606,22 @@ impl Sim {
         target: EntityId,
         hit: &Hit,
         now: Instant,
+        rolls: Rolls<'_>,
+    ) -> Option<Landing> {
+        self.landing(target, hit, now, rolls, None)
+    }
+
+    /// [`Sim::land`], or with `moved` the share of `hit` a damage share moved to `target`, its
+    /// caster ([`Sim::share_out`]): dealt as it is, whatever the target's hit window, opening none,
+    /// with no push, no fuel, no share of its own and no dealing heard (ours: the blow is heard
+    /// dealt once).
+    fn landing(
+        &mut self,
+        target: EntityId,
+        hit: &Hit,
+        now: Instant,
         mut rolls: Rolls<'_>,
+        moved: Option<i64>,
     ) -> Option<Landing> {
         let root = root_of(&self.ents, hit.dealer.entity);
         let struck = self.is_totem(target) && self.player_of(root).is_some();
@@ -594,7 +655,7 @@ impl Sim {
         // Nor does a player in its hit window, and no one is told (`Sim::wound`).
         let window = (self.ents.session.get(&target))
             .and_then(|session| self.players.get(session)?.hit_window);
-        if window.is_some_and(|until| now < until) {
+        if moved.is_none() && window.is_some_and(|until| now < until) {
             return Some(landing);
         }
         let minion = self.ents.owner.contains_key(&target);
@@ -615,10 +676,21 @@ impl Sim {
         };
         // The hit through the client's formula with the dealer's stats and the target's (seam 3).
         let attacker = Some(&dealer.stats);
+        // A share is the copy's: all of it unscaled by the attacker, no roll (FACT
+        // `FUN_14069ae20`).
         #[allow(clippy::cast_possible_truncation)]
-        let dealt = damage_dealt(attacker, damage, max as i64, &mut || {
-            rolls.unit(&mut self.dice)
-        });
+        let dealt = match moved {
+            Some(amount) => Dealt {
+                share: amount,
+                amount,
+                critical: false,
+                double: false,
+                flags: damage.flags,
+            },
+            None => damage_dealt(attacker, damage, max as i64, &mut || {
+                rolls.unit(&mut self.dice)
+            }),
+        };
         let amount = damage_taken(&dealt, attacker, Some(&stats));
         let sessions = self.players.keys().copied().collect();
         let struck = Struck {
@@ -628,6 +700,7 @@ impl Sim {
             feet,
             sessions,
             now,
+            moved: moved.is_some(),
         };
         let mut spent = Vec::new();
         // The damage modifiers read a type 4 as its dealer's class has it, on either path.
@@ -652,8 +725,13 @@ impl Sim {
             if self.ents.dead(target) {
                 break;
             }
+            let kept = if moved.is_some() {
+                shielded.amount
+            } else {
+                self.share_out(&struck, (shielded.amount, shielded.shares), &mut landing)
+            };
             #[allow(clippy::cast_precision_loss)]
-            let amount = shielded.amount as f64;
+            let amount = kept as f64;
             let ended = match player {
                 Some(session) => self.player_hurt(session, &struck, amount, &mut landing),
                 None if minion => self.minion_hurt(&struck, amount, &mut landing),
@@ -667,7 +745,19 @@ impl Sim {
                 health,
                 max,
             };
-            self.hear(dealer.entity, dealt);
+            if moved.is_none() {
+                self.hear(dealer.entity, dealt);
+            }
+            // Its own triggers hear a landing of at least 1 it lives through (knight step KN5).
+            if !ended && amount >= 1.0 && hit.heard() {
+                let taken = Heard::Taken {
+                    attacker: dealer.entity,
+                    by: dealer.by,
+                    tags: hit.tags,
+                    effect: hit.damage.flags & EFFECT_HIT_FLAG != 0,
+                };
+                self.hear(target, taken);
+            }
             if ended {
                 if self.ents.dead(target) {
                     self.hear(
@@ -682,6 +772,7 @@ impl Sim {
         }
         landing.events.extend(self.end_spent_shields(spent));
         if dealer.entity != NO_CASTER
+            && moved.is_none()
             && let Some((kind, amount)) = damage.fuel_gain()
         {
             let gained = self.change_fuel(dealer.entity, kind, amount, now);
@@ -710,9 +801,43 @@ impl Sim {
                 flags: 0,
             },
             tags: &[],
+            spike: true,
         };
         let landing = self.land(target, &hit, now, Rolls::Never);
         landing.map(|landing| landing.events).unwrap_or_default()
+    }
+
+    /// What a landing of `amount` of `struck` leaves its target after the damage shares `shares` it
+    /// holds (0x32C), in id order, the shield pass's (module docs; FACT `FUN_14069ae20`): each
+    /// moves round(what is left × its share) to its caster's root, present, alive and not the
+    /// target, a mob or a player, as a fresh landing of that, whose events come first
+    /// ([`Sim::landing`]).
+    fn share_out(
+        &mut self,
+        struck: &Struck<'_>,
+        (amount, shares): (i64, Vec<(EntityId, f32)>),
+        out: &mut Landing,
+    ) -> i64 {
+        let mut kept = amount;
+        for (caster, share) in shares {
+            let receiver = root_of(&self.ents, caster);
+            let creature = self.ents.session.contains_key(&receiver)
+                || self.ents.brain.contains_key(&receiver);
+            let vitals = self.ents.vitals.get(&receiver);
+            let alive = vitals.is_some_and(Vitals::alive);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            let moved = ((kept as f64 * f64::from(share)).round() as i64).min(kept);
+            if receiver == struck.target || !creature || !alive || moved < 1 {
+                continue;
+            }
+            kept -= moved;
+            let share = self.landing(receiver, struck.hit, struck.now, Rolls::Never, Some(moved));
+            if let Some(landing) = share {
+                out.events.extend(landing.events);
+                out.kills += landing.kills;
+            }
+        }
+        kept
     }
 
     /// The hit of `dealer` on the dungeon chest `target` at `now` (module docs): it takes `loss`,
@@ -818,11 +943,10 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()));
         out.events.extend(told);
-        // Its 0x12C's f3 hears a hit of at least 1 it lives through, but a fall's (type 2) and
-        // one of flag 2 (FACT `FUN_1406554e0`, the exe's `KDamageType`).
-        let damage = &struck.hit.damage;
-        if !died && amount >= 1.0 && damage.damage_type != 2 && damage.flags & 2 == 0 {
-            let (by, effect) = (dealer.entity, damage.flags & EFFECT_HIT_FLAG != 0);
+        // Its 0x12C's f3 hears a hit of at least 1 it lives through ([`Hit::heard`]).
+        if !died && amount >= 1.0 && struck.hit.heard() {
+            let effect = struck.hit.damage.flags & EFFECT_HIT_FLAG != 0;
+            let by = dealer.entity;
             let after = health_after;
             let fell = Heard::Fell {
                 by,
@@ -1001,8 +1125,8 @@ impl Sim {
         let root = root_of(&self.ents, dealer.entity);
         let mobs = self.ents.brain.contains_key(&root);
         let saveless = mobs && struck.hit.damage.passes_shields;
-        let Some((before, after, wounded)) = self.wound(session, (amount, saveless), struck.now)
-        else {
+        let blow = (amount, saveless, struck.moved);
+        let Some((before, after, wounded)) = self.wound(session, blow, struck.now) else {
             return true;
         };
         let saved = wounded == Wounded::Saved;
@@ -1015,14 +1139,16 @@ impl Sim {
         let away = (dealer.at).map(|from| std::array::from_fn(|k| struck.feet[k] - from[k]));
         let velocity = self.players.get(&session).map_or([0.0; 3], |p| p.velocity);
         let push = match (dealer.along.or(away), self.combat_stats(struck.target)) {
-            (Some(away), Some(stats)) if mobs && wounded == Wounded::Hurt => knockback(
-                &struck.hit.damage,
-                before - after,
-                f64::from(stats.stat(MAX_HEALTH)),
-                stats.stat(STABILITY),
-                away,
-                velocity,
-            ),
+            (Some(away), Some(stats)) if mobs && !struck.moved && wounded == Wounded::Hurt => {
+                knockback(
+                    &struck.hit.damage,
+                    before - after,
+                    f64::from(stats.stat(MAX_HEALTH)),
+                    stats.stat(STABILITY),
+                    away,
+                    velocity,
+                )
+            }
             _ => None,
         };
         let hurt = WorldEvent::PlayerHurt {
@@ -1055,13 +1181,14 @@ impl Sim {
     /// or with the deaths switch off it is knocked out, whole again and shown at 1; either forgets
     /// its last save (FACT `FUN_1408bfb90`: f11 back to −10). A hurt or a save starts its
     /// regeneration `combat.regen_period_ms` on, unless one is due sooner, and one that took 1 or
-    /// more opens its hit window for `combat.hit_window_ms` (module docs). A hit `saveless`, a
-    /// mob's chain's with f24 set, is never saved (FACT `FUN_1408bfb90`: rec+0x8C; a player's
-    /// chain's stays as it was, Shadow Titans step DN4). `None` for one not here.
+    /// more opens its hit window for `combat.hit_window_ms` (module docs), unless a damage share
+    /// `moved` it (knight step KN7). A hit `saveless`, a mob's chain's with f24 set, is never saved
+    /// (FACT `FUN_1408bfb90`: rec+0x8C; a player's chain's stays as it was, Shadow Titans step
+    /// DN4). `None` for one not here.
     fn wound(
         &mut self,
         session: SessionId,
-        (amount, saveless): (f64, bool),
+        (amount, saveless, moved): (f64, bool, bool),
         now: Instant,
     ) -> Option<(f64, f64, Wounded)> {
         let combat = self.content.data.tuning().combat;
@@ -1088,7 +1215,7 @@ impl Sim {
             if player.regen_at.is_none_or(|at| at <= now) {
                 player.regen_at = Some(now + combat.regen_period);
             }
-            if before - after >= 1.0 {
+            if before - after >= 1.0 && !moved {
                 player.hit_window = Some(now + combat.hit_window);
             }
             return Some((before, after, wounded));
@@ -1300,6 +1427,7 @@ impl Sim {
             damage: info,
             form,
             tags,
+            spike: false,
         };
         let rolls = if dealer.kind == HitKind::Trap {
             Rolls::Never

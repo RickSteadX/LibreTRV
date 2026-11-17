@@ -34,7 +34,7 @@ use trove_store::{
 use crate::block::{Block, BlockCatalog};
 use crate::class::ClassId;
 use crate::columns::COLUMN_EDGE;
-use crate::combat::{Dice, HitKind, RespawnRefusal, Strike, StrikeOutcome};
+use crate::combat::{Dice, EngineMelee, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 use crate::content::WorldContent;
 use crate::cornerstone::{self, Content, CornerstoneSettings, LOT_DIMS, PlacedCornerstone, Saving};
 use crate::cornerstone_file::LotBuild;
@@ -2349,8 +2349,8 @@ impl Registry {
     /// others are told; if the store fails nothing changes. The switch drops the player's
     /// interaction and ends, with their removals, the effects that come from an item of a
     /// self-cast the engine began on it ([`crate::abilities`]), and resets the fuel pools a switch
-    /// resets ([`crate::fuel`]). The caller then calls [`Registry::switch_cooldowns`] and
-    /// [`Registry::wear`].
+    /// resets and drops the others of 0x1CC's f1 map ([`crate::fuel`]). The caller then calls
+    /// [`Registry::switch_cooldowns`] and [`Registry::wear`].
     pub fn switch_class(
         &mut self,
         store: &mut Store,
@@ -2839,6 +2839,25 @@ impl Registry {
         now: Instant,
         sees: &dyn Fn(EntityId) -> bool,
     ) -> Result<StrikeOutcome, WorldError> {
+        self.strike_with(session, strike, (damage, None), now, sees)
+    }
+
+    /// [`Registry::strike`] of an engine-run melee `melee`: each mob and player it lands on takes
+    /// its hit's f16 and the attacker its f20 once, as an engine's hit
+    /// ([`crate::ability_entities`]), and a hit override the attacker holds for its slot type
+    /// deals its own hit in place of the item's (knight step KN2).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a player in no world.
+    pub fn strike_with(
+        &mut self,
+        session: SessionId,
+        strike: Strike,
+        (damage, melee): (Option<&DamageInfo>, Option<EngineMelee<'_>>),
+        now: Instant,
+        sees: &dyn Fn(EntityId) -> bool,
+    ) -> Result<StrikeOutcome, WorldError> {
         let damage = damage.copied().unwrap_or_else(|| {
             let combat = &self.content.data.tuning().combat;
             crate::combat::unknown_attack(HitKind::of(&strike), combat)
@@ -2850,7 +2869,8 @@ impl Registry {
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownSession(session))?;
-        let mut outcome = instance.strike(session, strike, &damage, now, &mut self.dice, sees)?;
+        let damage = (&damage, melee);
+        let mut outcome = instance.strike(session, strike, damage, now, &mut self.dice, sees)?;
         let restat = self.restat_levels(session, &outcome.events);
         outcome.events.extend(restat);
         let dropped = self.drop_broken_chests(world, now);

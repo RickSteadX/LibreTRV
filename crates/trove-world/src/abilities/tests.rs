@@ -393,6 +393,7 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
             by_holder: true,
             ..Default::default()
         },
+        on_taken: false,
         on_dealt,
         on_death: false,
         on_fell: false,

@@ -1,14 +1,15 @@
 //! Where the kinds' own rules meet the store (docs/abilities-plan.md step 5): the state each kind
 //! keeps on a held effect, and the start and end of a stun ([`super::stun`]) and of a damage over
-//! time ([`super::dot`]) at the store's add and end, and of fuel tiers, which follow their pool's
-//! changes too. A shield ([`super::shield`]) needs no start of its own beyond its state: it acts in
-//! the instance's hit application.
+//! time ([`super::dot`]) at the store's add and end, a taunt's end ([`super::taunt`]), and those
+//! of fuel tiers, which follow their pool's changes too. A shield ([`super::shield`]) needs no
+//! start of its own beyond its state: it acts in the instance's hit application.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
-    EffectDetail, FuelTiers, Polymorph, Prefab, SLOT_SWAP_COMPONENT, SlotHide, TextKey, prefab_key,
+    EffectDetail, FuelTiers, Polymorph, Prefab, SLOT_SWAP_COMPONENT, SlotHide, Taunt, TextKey,
+    prefab_key,
 };
 
 use super::{Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Via};
@@ -29,6 +30,10 @@ impl KindState {
             },
             EffectDetail::Stun(_) => Self {
                 stunned: true,
+                ..Self::default()
+            },
+            EffectDetail::Taunt(taunt) => Self {
+                taunts: taunt.taunter == Taunt::OWNER,
                 ..Self::default()
             },
             EffectDetail::Shield { .. } => Self {
@@ -311,6 +316,9 @@ impl Sim {
     pub(super) fn kind_ended(&mut self, effect: &Effect, told: bool, events: &mut Vec<Outgoing>) {
         if effect.state.stunned {
             self.end_stun(effect, told, events);
+        }
+        if effect.state.taunts {
+            self.end_taunt(effect);
         }
         if effect.component == super::dot::DAMAGE_OVER_TIME {
             self.end_damage(effect, told);

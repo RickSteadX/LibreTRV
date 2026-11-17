@@ -448,6 +448,7 @@ impl WorldHost {
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
     /// | `FuelChanged` | `OnFuelChanged (type, old, new)` ([`protocol::on_fuel_changed`]); after a route's events, one 0x1CC update of each holder's pools they changed ([`protocol::fuel_update`], `WorldHost::route`) | world, reliable | FACT, OBSERVED (the ninja design's section 2.5) |
+    /// | `FuelDropped` | no event; its pool's entry at 0 in that 0x1CC update | world, reliable | OBSERVED 3 of 3 (the knight design's D5); op 2 ours, the goldens op 1 (docs/refactor.md) |
     /// | `CooldownChanged` | 0x112 op 2 with f5, f6 at a wrap or a spend, to the owner | world, reliable | OBSERVED (the owner's sync; Boomeranger design section 2.5) |
     /// | `CooldownStarted`, `CooldownCompleted` | 0x112 op 1 with the whole entry ([`protocol::cooldowns_update`]); `CooldownComplete (path, vfx, sound)` then op 3, in one frame; to the owner, the count what its client was told ([`Told`]) | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.5); op 3 with the completion, ours |
     /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told, a slot swap's s1.f10 the pick before it (neon ninja step NN4); a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client, and a damage over time's grown s1 hits (Shadow Titans LU3) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
@@ -1857,6 +1858,7 @@ impl WorldHost {
                 ..
             } => one(protocol::on_fuel_changed(entity.0, *kind, *old, *new)),
             WorldEvent::EnergySet { .. }
+            | WorldEvent::FuelDropped { .. }
             | WorldEvent::CooldownStarted { .. }
             | WorldEvent::CooldownChanged { .. }
             | WorldEvent::CooldownCompleted { .. } => Vec::new(),

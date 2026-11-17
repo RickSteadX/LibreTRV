@@ -973,6 +973,30 @@ impl PlayerBuilder {
         self
     }
 
+    /// This builder with the swings too of what swaps put on the listed classes' bars
+    /// (`ENGINE_CLASSES`, `world/actions.rs`), `abilities`' class lists beyond the class
+    /// prefabs' own, read from `install`: the knight's horse shot then hits 0.17 s into its
+    /// animation, not at the 0.3 s of an unread one (knight step KN9, the design's D17). An
+    /// unlisted class's swapped melee keeps the fixed delay.
+    #[must_use]
+    pub fn with_swapped_swings(
+        mut self,
+        install: &Install,
+        abilities: &tables::AbilityUses,
+    ) -> Self {
+        let bar: BTreeSet<&str> = abilities.bar().collect();
+        let mut more = tables::Swings::default();
+        for class in crate::world::actions::ENGINE_CLASSES {
+            let swapped = abilities.class_abilities(class);
+            more = more.with_more(install, class, swapped.filter(|path| !bar.contains(path)));
+        }
+        for (ability, why) in &more.skipped {
+            tracing::debug!(ability, why, "a swapped melee ability's swing not read");
+        }
+        self.swings.extend(swing_sets(&more));
+        self
+    }
+
     /// This builder with `swings` as its melee abilities' swings, for tests.
     #[must_use]
     pub fn with_swings(mut self, swings: &tables::Swings) -> Self {

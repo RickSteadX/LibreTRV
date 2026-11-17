@@ -8,16 +8,17 @@
 //! | add | min(old + n, max), its time always written | `FUN_1406db9a0` |
 //! | spend | −1 resets to 0; any other n max(old − n, 0); its time written when the amount changed | `FUN_1406dbbc0`, `FUN_1406dbb10` |
 //! | a 0x20C's start | an amount below 0 spends its negation, any other adds | `FUN_1406de0e0` |
-//! | a hit's landing on a mob or a player | its dealer's pool adds f17's type by f15, above 0 alone ([`trove_content::tables::DamageInfo::fuel_gain`]) | OBSERVED, the meaning INFERRED |
+//! | a hit's landing on a mob or a player | its dealer's pool adds f17's type by f15, or spends by one below 0 ([`trove_content::tables::DamageInfo::fuel_gain`]) | OBSERVED, the meaning INFERRED; the spend `FUN_1406dc000` |
 //! | a shot | its shooter's spends f15's type by f16 after its bullet ([`trove_content::tables::Shooter::fuel_spend`]) | `FUN_14078d6f0` |
 //! | the tick | above 0: mode 1 spends rate × dt, mode 2 resets once rate seconds passed since the last change | `FUN_1406dc2f0` |
 //! | a class switch | resets each type whose definition's f4 holds 1 | `FUN_1406469c0` |
+//! | a class switch | drops each pool of the 0x1CC f1 map without that 1, told by no event ([`WorldEvent::FuelDropped`]) | OBSERVED 3 of 3 for type 4, the other types INFERRED (the knight design's D5) |
 //!
-//! Every call tells every player present ([`WorldEvent::FuelChanged`]), one that changed nothing
-//! too (FACT `FUN_1406dc030`, mode 3; OBSERVED 3 to 3, and 0 to 0 at every switch), and then its
-//! holder's fuel tiers follow it ([`crate::effects`]), their spawns made at the next tick (ours: a
-//! pool changes where no blocks are at hand). A death keeps the pools, nothing saves them, and
-//! they go with their holder (ours, the design's D2 and D3).
+//! Every other call tells every player present ([`WorldEvent::FuelChanged`]), one that changed
+//! nothing too (FACT `FUN_1406dc030`, mode 3; OBSERVED 3 to 3, and 0 to 0 at every switch), and
+//! then its holder's fuel tiers follow it ([`crate::effects`]), as they follow a drop, their spawns
+//! made at the next tick (ours: a pool changes where no blocks are at hand). A death keeps the
+//! pools, nothing saves them, and they go with their holder (ours, the design's D2 and D3).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -103,17 +104,22 @@ impl Sim {
     /// loops).
     fn tell_fuel(&mut self, event: &WorldEvent, now: Instant) -> Vec<Outgoing> {
         let mut events = self.to_all(event);
-        if let &WorldEvent::FuelChanged {
-            entity,
-            kind,
-            old,
-            new,
-            ..
-        } = event
+        let change = match *event {
+            WorldEvent::FuelChanged {
+                entity,
+                kind,
+                old,
+                new,
+                ..
+            } => Some(((entity, kind), (old, new))),
+            WorldEvent::FuelDropped { entity, kind, old } => Some(((entity, kind), (old, 0.0))),
+            _ => None,
+        };
+        if let Some((pool, change)) = change
             && self.fuel.following < MAX_DEPTH
         {
             self.fuel.following += 1;
-            events.extend(self.follow_tiers((entity, kind), (old, new), now));
+            events.extend(self.follow_tiers(pool, change, now));
             self.fuel.following -= 1;
         }
         events
@@ -155,18 +161,34 @@ impl Sim {
         self.tell_fuel(&event, now)
     }
 
-    /// A class switch's resets of `holder`'s pools (module docs), by rising type.
+    /// A class switch's resets of `holder`'s pools, then its drops (module docs), by rising type.
     pub(crate) fn switch_fuel(&mut self, holder: EntityId, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
         let reset = content
             .fuels
             .iter()
             .filter(|(_, def)| def.resets_at_switch());
-        let resets: Vec<WorldEvent> = reset
+        let mut told: Vec<WorldEvent> = reset
             .map(|(kind, _)| self.fuel.spend((holder, kind), -1.0, now))
             .collect();
+        let dropped = |kind: &u32| {
+            let def = content.fuels.get(*kind);
+            def.is_some_and(|def| !def.resets_at_switch() && def.map() == 1)
+        };
+        let drops: Vec<u32> = self.fuel.of(holder).map(|(kind, _)| kind).collect();
+        // A dropped pool goes: the official map keeps its key at the defaults, named at no later
+        // switch (OBSERVED, golden `s1`).
+        for kind in drops.into_iter().filter(dropped) {
+            if let Some(pool) = self.fuel.pools.remove(&(holder, kind)) {
+                told.push(WorldEvent::FuelDropped {
+                    entity: holder,
+                    kind,
+                    old: pool.amount,
+                });
+            }
+        }
         let mut events = Vec::new();
-        for event in &resets {
+        for event in &told {
             events.extend(self.tell_fuel(event, now));
         }
         events

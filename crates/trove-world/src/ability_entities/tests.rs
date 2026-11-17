@@ -3165,6 +3165,7 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
     };
     let dying = EffectDetail::Trigger(Trigger {
         applies: applies(LIT, true),
+        on_taken: false,
         on_dealt: false,
         on_death: true,
         on_fell: false,
@@ -3377,6 +3378,7 @@ fn a_fuse_on_the_mob_side_takes_every_players_hits_within_its_clamp_and_its_deat
     };
     let dying = EffectDetail::Trigger(Trigger {
         applies: applies(LIT, true),
+        on_taken: false,
         on_dealt: false,
         on_death: true,
         on_fell: false,
@@ -3666,6 +3668,7 @@ fn a_players_spawns_go_quietly_when_their_owner_leaves_their_class_or_dies() {
     let fuse = |path: &str, class: Option<i64>| {
         let dying = EffectDetail::Trigger(Trigger {
             applies: applies(LIT, true),
+            on_taken: false,
             on_dealt: false,
             on_death: true,
             on_fell: false,
@@ -4673,6 +4676,7 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
             by_holder: true,
             ..Applies::default()
         },
+        on_taken: false,
         on_dealt: false,
         on_death: false,
         on_fell: false,
@@ -5093,6 +5097,7 @@ fn bloom_rig() -> Rig {
             by_holder: true,
             ..Applies::default()
         },
+        on_taken: false,
         on_dealt: true,
         on_death: false,
         on_fell: false,
@@ -6357,6 +6362,7 @@ fn a_picked_melee_slows_from_begin_to_end_and_a_key_applies_what_is_worn() {
         slot_type: Some(19),
         kind: UseKind::Melee(Melee {
             cast_modifiers: vec![cast_slow()],
+            ..Melee::default()
         }),
         ..AbilityUse::default()
     };
@@ -11453,26 +11459,12 @@ const STEALTH: &str = "abilities/test/stealth";
 const DECOY_SPAWNER: &str = "abilities/test/decoy_spawner";
 const DECOY: &str = "abilities/test/decoy";
 
-/// A rig whose self-cast [`FLIP`] puts on a held 0x5C of 2.5 s {f3, f6} holding a `noaggro`
-/// 0x1D2, then a 0x11A spawning [`DECOY`], an immobile minion of health −1 and 1 s that lures,
-/// as the neon ninja's Shadow Flip; the flip is tagged `nointeractiondespawn`, as the install's.
-fn flip_rig() -> Rig {
-    use trove_content::tables::{ItemCatalog, ItemDef, REDIRECT_AGGRO_EFFECT};
-    let mut flip = item_burst(CLOAK);
-    flip.path = prefab_key(FLIP);
-    if let UseKind::SelfCast(cast) = &mut flip.kind {
-        cast.effects.push(prefab_key(DECOY_SPAWNER));
-    }
-    let cloak = EffectDetail::Apply(ApplyEffects {
-        effects: vec![prefab_key(STEALTH)],
-        held: true,
-        ends_children: true,
-        ends_at_begin: true,
-        ..ApplyEffects::default()
-    });
+/// [`DECOY`], an immobile minion of health −1 and 1 s that lures.
+fn decoy() -> Prefab {
+    use trove_content::tables::REDIRECT_AGGRO_EFFECT;
     let mut stats = vec![0.0; STAT_COUNT];
     stats[2] = 1.0;
-    let decoy = Prefab {
+    Prefab {
         path: prefab_key(DECOY),
         kind: 0x58,
         components: vec![0x02, 0x0A, 0x0E, 0x2E, 0x56, 0x140, 0x142, 0xDE],
@@ -11493,7 +11485,26 @@ fn flip_rig() -> Rig {
         }),
         lifetime: Some(1.0),
         ..Prefab::default()
-    };
+    }
+}
+
+/// A rig whose self-cast [`FLIP`] puts on a held 0x5C of 2.5 s {f3, f6} holding a `noaggro`
+/// 0x1D2, then a 0x11A spawning [`decoy`], as the neon ninja's Shadow Flip; the flip is tagged
+/// `nointeractiondespawn`, as the install's.
+fn flip_rig() -> Rig {
+    use trove_content::tables::{ItemCatalog, ItemDef};
+    let mut flip = item_burst(CLOAK);
+    flip.path = prefab_key(FLIP);
+    if let UseKind::SelfCast(cast) = &mut flip.kind {
+        cast.effects.push(prefab_key(DECOY_SPAWNER));
+    }
+    let cloak = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(STEALTH)],
+        held: true,
+        ends_children: true,
+        ends_at_begin: true,
+        ..ApplyEffects::default()
+    });
     let prefabs = vec![
         effect(CLOAK, 0x5C, 2.5, &[], cloak),
         Prefab {
@@ -11501,7 +11512,7 @@ fn flip_rig() -> Rig {
             ..bare(STEALTH, -1.0)
         },
         spawner(DECOY_SPAWNER, DECOY, &[]),
-        decoy,
+        decoy(),
     ];
     let tagged = ItemDef {
         tags: vec!["nointeractiondespawn".into()],
@@ -11570,6 +11581,116 @@ fn a_flip_turns_a_near_chaser_to_the_decoy_and_stealth_keeps_mobs_off_until_it_e
     // The far mob drops her at once and never turns to the decoy.
     assert_eq!(seen_far.first(), Some(&(360, MobState::GiveUp)));
     assert!(!seen_far.iter().any(|(_, state)| *state == chase(decoy)));
+}
+
+// ----- a taunt (the knight's step KN6) -----
+
+const TAUNT: &str = "abilities/test/taunt";
+const PARENTS_TAUNT: &str = "abilities/test/parents_taunt";
+
+/// Knight step KN6. Alice's hit puts a taunt of 3 s on the mob chasing Bob: it chases her from the
+/// next tick, told. Bob's hit and her own lure in its search leave it on her, and her second hit at
+/// 2 s refreshes the taunt, so it is still on her 4 s in with Bob beside it; as the taunt ends 3 s
+/// after that hit, it takes the nearest, Bob. A taunt on Bob moves nothing, nor one from Alice
+/// dead. A taunt of its parent is not ready.
+#[test]
+fn a_taunted_mob_chases_its_taunter_through_hits_and_lures_until_its_end_then_picks_anew() {
+    use trove_content::tables::{TAUNT_COMPONENT, Taunt};
+    let taunt = |path, taunter| {
+        let detail = EffectDetail::Taunt(Taunt { taunter });
+        effect(path, TAUNT_COMPONENT, 3.0, &[], detail)
+    };
+    let mut parents = item_burst(PARENTS_TAUNT);
+    parents.path = prefab_key("abilities/test/parents");
+    let prefabs = vec![
+        taunt(TAUNT, Taunt::OWNER),
+        taunt(PARENTS_TAUNT, 1),
+        spawner(DECOY_SPAWNER, DECOY, &[]),
+        decoy(),
+    ];
+    let mut rig = Rig::new(vec![item_burst(DECOY_SPAWNER), parents], prefabs);
+    let abilities = &rig.view().content().abilities;
+    assert!(abilities.engine_ready(BURST) && !abilities.engine_ready("abilities/test/parents"));
+    let alice = rig.join(1);
+    let bob = rig.join(2);
+    let mob = rig.mob_at(testmob(), 3.5, 0.5);
+    rig.place(2, 5.5, 0.5);
+    let states = |events: &[Outgoing]| -> Vec<MobState> {
+        let states = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::MobState { mob: of, state } if *of == mob => Some(*state),
+            _ => None,
+        });
+        states.collect()
+    };
+    let chase = |target| MobState::Chase { target };
+    // A strike at `ms` by `session`'s player of 1, putting on `on_hit`.
+    let strike = |rig: &mut Rig, session, ms, on_hit| {
+        let hit = hit(1, on_hit);
+        let melee = Some(crate::EngineMelee {
+            hit: &hit,
+            slot_type: Some(1),
+        });
+        let now = rig.at(ms);
+        let damage = (Some(&hit.hit), melee);
+        let struck =
+            (rig.registry).strike_with(SessionId(session), Strike::Ability, damage, now, &|_| true);
+        struck.unwrap().events
+    };
+    assert_eq!(states(&rig.tick(280)), [chase(bob)]);
+    let on_mob = |event: &&WorldEvent| match event {
+        WorldEvent::EffectAdded { holder, .. } => *holder == mob,
+        WorldEvent::MobHit { mob: hit, .. } => *hit == mob,
+        _ => false,
+    };
+    let told = |events: &[Outgoing]| to(events, 2).into_iter().filter(on_mob).count();
+    assert_eq!(told(&strike(&mut rig, 1, 320, TAUNT)), 2);
+    assert_eq!(states(&rig.tick(360)), [chase(alice)]);
+    assert_eq!(told(&strike(&mut rig, 2, 400, "")), 1);
+    // Her own lure would pull a mob that chases her but for the taunt.
+    assert_eq!(sown(&burst(&mut rig, 1, 400)).len(), 1);
+    // The mob's states told at each tick of `span`.
+    let run = |rig: &mut Rig, span: std::ops::RangeInclusive<u64>| -> Vec<(u64, MobState)> {
+        let ticks = span.step_by(40).map(|ms| (ms, states(&rig.tick(ms))));
+        let ticks: Vec<_> = ticks.collect();
+        (ticks.into_iter())
+            .flat_map(|(ms, told)| told.into_iter().map(move |state| (ms, state)))
+            .collect()
+    };
+    let mut seen = run(&mut rig, 440..=2_280);
+    strike(&mut rig, 1, 2_320, TAUNT);
+    // Bob beside the mob, on its far side from Alice, before the first hit's taunt would end.
+    let at = rig.outside(3_000, |instance, now| {
+        instance.sim.ents.brain[&mob].ai.position(now)
+    });
+    rig.place(2, at[0] + 0.4, at[2]);
+    seen.extend(run(&mut rig, 3_000..=5_280));
+    assert!(seen.is_empty(), "{seen:?}");
+    let seen = run(&mut rig, 5_320..=5_600);
+    let [(ended, state)] = seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert!(
+        state == chase(bob) && (5_320..=5_400).contains(&ended),
+        "{seen:?}"
+    );
+    // On Bob it moves nothing; Alice dead (two spikes past her hit window, the first saved), hers
+    // turns no one.
+    let taunts = |rig: &mut Rig, holder, ms| {
+        rig.outside(ms, |instance, now| {
+            let put = instance
+                .sim
+                .apply((holder, alice, None), TAUNT, Via::Hit, now);
+            assert!(matches!(put.outcome(), Some(Outcome::Added(_))));
+        });
+    };
+    let spike = |rig: &mut Rig, ms| rig.outside(ms, |i, now| i.sim.spiked(alice, 2.0, now));
+    taunts(&mut rig, bob, 5_600);
+    spike(&mut rig, 5_600);
+    let mut seen = run(&mut rig, 5_640..=5_960);
+    spike(&mut rig, 6_000);
+    taunts(&mut rig, mob, 6_000);
+    seen.extend(run(&mut rig, 6_040..=6_800));
+    assert!(seen.is_empty(), "{seen:?}");
 }
 
 // ----- a teleport (the neon ninja's step NN10) -----
@@ -11721,6 +11842,164 @@ fn a_dash_clamped_to_15_hits_each_mob_on_its_way_once_roots_all_but_a_noroot_one
         )
     };
     assert!(!to(&bare_end, 1).iter().any(acted));
+}
+
+// ----- a charge (the knight's step KN8) -----
+
+const RUSH: &str = "abilities/test/rush";
+
+/// Knight step KN8. A charge's begin slows its player ×0.5, labelled `charge`, and its client aims
+/// 14 ahead, which the other player is told; its end pays 40, takes the slow off and tells the
+/// others it ended. As its client reports positions 2 blocks apart, each of three mobs on its way
+/// takes the path hit once; a position no closer stops it, the mob in its sphere then taking the
+/// end hit too, and a later one hits nothing. A flight with no position stops at 5 s, not at a
+/// tick before, with the end hit; an aim within a block pays nothing and hits nothing; a later
+/// begin stops a flight with its end hit before it starts; and a position whose squared distance
+/// to its aim is below f3 × 0.5 stops it, one above not.
+#[test]
+fn a_charge_hits_each_mob_on_its_way_once_and_where_it_stops_by_its_three_rules() {
+    use trove_content::tables::{DASH_COMPONENT, Rush};
+    let (path, end) = (hit(30, ""), hit(70, ""));
+    let rush = AbilityUse {
+        path: prefab_key(RUSH),
+        components: vec![DASH_COMPONENT],
+        kind: UseKind::Rush(Rush {
+            end: end.clone(),
+            path: path.clone(),
+            radius: 1.5,
+            slow: 0.5,
+            cost: 40,
+            cooldown: 0.0,
+        }),
+        hits: vec![(DASH_COMPONENT, 1, end), (DASH_COMPONENT, 12, path)],
+        ..AbilityUse::default()
+    };
+    let mut rig = Rig::new(vec![rush], Vec::new());
+    assert!(rig.view().content().abilities.engine_ready(RUSH));
+    // No mob fights them, so the mobs stand.
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[MAX_ENERGY] = 200.0;
+        seed.with_loading(true)
+    });
+    rig.join_seeded(2, |seed| seed.with_loading(true));
+    let [a, b, c] = [3.5, 8.5, 13.5].map(|x| rig.mob_at(testmob(), x, 0.5));
+    rig.place(1, 0.5, 0.5);
+    let step = |rig: &mut Rig, x: f32, ms| {
+        let at = Position::new(x, GROUND, 0.5);
+        let still = (Rotation::default(), [0.0; 3]);
+        let moved = rig
+            .registry
+            .move_player_at(SessionId(1), at, still.0, still.1, rig.at(ms));
+        hurt(&moved.unwrap())
+    };
+    let charge = |rig: &mut Rig, counter, x: f32, ms| {
+        let begin = AbilityInput::Begin {
+            item: DASH_ITEM,
+            counter,
+            path: RUSH.into(),
+            hit: ShotHit::Full,
+        };
+        let begun = rig.input(1, ms, begin);
+        let (target, position) = ([x, 32.5, 0.5], [0.5, 32.0, 0.5]);
+        let aim = AbilityInput::PositionTarget {
+            counter,
+            target,
+            position,
+        };
+        let aimed = rig.input(1, ms + 10, aim);
+        let end = AbilityInput::End {
+            counter,
+            path: RUSH.into(),
+        };
+        (begun, aimed, rig.input(1, ms + 20, end))
+    };
+    let (begun, aimed, ended) = charge(&mut rig, 1, 14.5, 10);
+    let relayed = WorldEvent::DashAimed {
+        player: alice,
+        item: DASH_ITEM,
+        target: [14.5, 32.5, 0.5],
+        position: [0.5, 32.0, 0.5],
+    };
+    assert_eq!(to(&aimed, 2), [&relayed]);
+    let paid = WorldEvent::EnergySet {
+        player: alice,
+        energy: 160,
+    };
+    assert!(to(&ended, 1).contains(&&paid));
+    assert!(to(&ended, 2).contains(&&WorldEvent::InteractionEnded { player: alice }));
+    let changes = |events: &[Outgoing]| -> Vec<StatChange> {
+        let hers = |event: &WorldEvent| match event {
+            WorldEvent::StatsChanged { player, change } if *player == alice => Some(change.clone()),
+            _ => None,
+        };
+        to(events, 2).into_iter().filter_map(hers).collect()
+    };
+    let slowed = changes(&begun);
+    let [StatChange { added, .. }] = &slowed[..] else {
+        panic!("{slowed:?}");
+    };
+    let [(key, slow)] = &added[..] else {
+        panic!("{added:?}");
+    };
+    assert_eq!(
+        (slow.stat, slow.amount, slow.label.as_str()),
+        (8, 0.5, "charge")
+    );
+    assert!(
+        changes(&ended)
+            .iter()
+            .any(|change| change.removed == [*key])
+    );
+    // Its way, each mob once; then a position no closer, the end hit on the third; then nothing.
+    let way: Vec<(EntityId, i64)> = (1..=6u16)
+        .flat_map(|k| step(&mut rig, 0.5 + 2.0 * f32::from(k), 60 + 50 * u64::from(k)))
+        .collect();
+    assert_eq!(way, [(a, 30), (b, 30), (c, 30)]);
+    assert_eq!(step(&mut rig, 12.5, 400), [(c, 70)]);
+    assert!(step(&mut rig, 14.5, 450).is_empty());
+    // With no position, its stop at 5 s from its jump at 620, with the end hit on the first.
+    step(&mut rig, 2.5, 500);
+    charge(&mut rig, 2, -10.5, 600);
+    let ticked = [1_600, 5_600].map(|ms| hurt(&rig.tick(ms)));
+    assert_eq!(ticked, [vec![], vec![]]);
+    assert_eq!(hurt(&rig.tick(5_640)), [(a, 70)]);
+    // An aim within a block: nothing paid, and its way hits nothing.
+    let (_, _, ended) = charge(&mut rig, 3, 3.0, 5_700);
+    let pays = |event: &&WorldEvent| matches!(event, WorldEvent::EnergySet { .. });
+    assert!(!to(&ended, 1).iter().any(pays));
+    assert!(step(&mut rig, 4.5, 5_800).is_empty());
+    // A later begin in flight: the end hit, then the begin.
+    charge(&mut rig, 4, 14.5, 5_900);
+    let begin = AbilityInput::Begin {
+        item: DASH_ITEM,
+        counter: 5,
+        path: RUSH.into(),
+        hit: ShotHit::Full,
+    };
+    let begun = rig.input(1, 6_000, begin);
+    assert_eq!(hurt(&begun), [(a, 70)]);
+    let seen = to(&begun, 2);
+    let first = |hit: fn(&&WorldEvent) -> bool| seen.iter().position(hit);
+    let started = first(|event| matches!(event, WorldEvent::InteractionStarted { .. }));
+    let landed = first(|event| matches!(event, WorldEvent::MobHit { .. }));
+    assert!(landed.is_some() && landed < started);
+    // Its aim at x 14.0 lies 0.48 above the feet: a position at 13.15, d² 0.96, flies on past the
+    // three mobs; one at 13.35, d² 0.66, below 1.5 × 0.5 though not (1.5 × 0.5)², stops it.
+    step(&mut rig, 0.5, 6_050);
+    charge(&mut rig, 6, 14.5, 6_100);
+    let way = step(&mut rig, 13.15, 6_200);
+    assert_eq!(way, [(a, 30), (b, 30), (c, 30)]);
+    assert_eq!(step(&mut rig, 13.35, 6_250), [(c, 70)]);
+}
+
+/// The mobs hit among `events` to session 1, with how much.
+fn hurt(events: &[Outgoing]) -> Vec<(EntityId, i64)> {
+    let hit = |event: &&WorldEvent| match event {
+        #[allow(clippy::cast_possible_truncation)]
+        WorldEvent::MobHit { mob, amount, .. } => Some((*mob, *amount as i64)),
+        _ => None,
+    };
+    to(events, 1).iter().filter_map(hit).collect()
 }
 
 // ----- a renew and a swept sphere (the neon ninja's step NN11) -----
@@ -12183,6 +12462,7 @@ fn a_triggers_f20_takes_off_what_its_begin_put_on_at_any_end_of_that_use() {
             by_holder: true,
             ..Applies::default()
         },
+        on_taken: false,
         on_dealt: false,
         on_death: false,
         on_fell: false,

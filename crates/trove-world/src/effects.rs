@@ -84,7 +84,8 @@
 //! that item's cancel). A held 0x278 names what the text keys of its player's animation apply
 //! (`Sim::worn_keys`), and a held 0x298 hides a slot type of its player (`Sim::hide_mask`), a
 //! familiar's with it (`crate::allies`), a held block converter acts as `periodic` says, and a
-//! held drain (0x25E) takes its minion's health as `drain` says. Any
+//! held drain (0x25E) takes its minion's health as `drain` says, and a held taunt (0x296) turns
+//! its mob to its caster as `taunt` says. Any
 //! other kind is held and does nothing more; a held ability swap (0x282) puts its pairs on its
 //! player's bar ([`crate::Registry::swaps`]).
 //!
@@ -250,6 +251,8 @@ pub struct KindState {
     pub next_tick: Option<Instant>,
     /// Whether a stun (0x1E4) holds its holder: every stun, from its add to its end.
     pub stunned: bool,
+    /// Whether a taunt (0x296) of its caster holds its holder (`taunt`): from its add to its end.
+    pub taunts: bool,
     /// A shield's (0x106 s2) hits counted so far, while it is registered with its holder: from
     /// its add to its end; `None` for any other kind.
     pub shield_hits: Option<u32>,
@@ -1795,6 +1798,7 @@ mod scale;
 mod shaped;
 mod shield;
 mod stun;
+mod taunt;
 mod trigger;
 
 pub(crate) use dot::{EFFECT_HIT_FLAG, EffectHit, MAX_EFFECT_HITS};

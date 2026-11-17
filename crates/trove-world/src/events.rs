@@ -73,13 +73,14 @@
 //! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
 //! | an equip, an unequip ([`crate::gear`]) or an inventory change of the active class's gear slots | [`WorldEvent::EquipmentChanged`], in place of [`WorldEvent::InventoryChanged`] | every player present: the player every changed slot, the others the containers they are shown |
 //! | a player's power rank changes | [`WorldEvent::PowerRankChanged`], after the [`WorldEvent::StatsChanged`] that changed it | that player |
-//! | an ability input ([`crate::Registry::ability_input`]) or the tick's queue ([`crate::abilities`]): an ability starts or ends; a teleport's target | [`WorldEvent::InteractionStarted`], [`WorldEvent::InteractionEnded`]; [`WorldEvent::DashAimed`] | every other player present |
+//! | an ability input ([`crate::Registry::ability_input`]) or the tick's queue ([`crate::abilities`]): an ability starts or ends; a teleport's or a charge's target | [`WorldEvent::InteractionStarted`], [`WorldEvent::InteractionEnded`]; [`WorldEvent::DashAimed`] | every other player present |
 //! | an ability input or the tick's interactions: a cancel, a refusal, or a queued begin cleared (an Other, the owner's death) | [`WorldEvent::InteractionCancelled`] | the owner alone, or every player present, as its `to` says |
 //! | an ability input or the tick's queue: a spend, a cooldown's start | [`WorldEvent::EnergySet`], [`WorldEvent::CooldownStarted`], or [`WorldEvent::CooldownChanged`] for a charge spent on a live entry | the owner |
 //! | an ability input or the tick's queue: a summon's cast modifiers added or removed | [`WorldEvent::StatsChanged`] | every player present, that player included |
 //! | the tick: cooldowns, after the queue | [`WorldEvent::CooldownCompleted`] per completion, [`WorldEvent::CooldownChanged`] per wrap of what a change left at 0 | the owner |
 //! | an effect's 0x22C ([`crate::effects`]) | [`WorldEvent::CooldownChanged`] per entry with time left | the owner |
 //! | a fuel pool's change ([`crate::fuel`]): a 0x20C's start, a hit's landing, a shot, the tick's, a class switch's resets | [`WorldEvent::FuelChanged`] | every player present |
+//! | a fuel pool's quiet drop at a class switch ([`crate::fuel`]) | [`WorldEvent::FuelDropped`] | every player present |
 //! | a class switch's cooldowns ([`crate::Registry::switch_cooldowns`]) | [`WorldEvent::CooldownCompleted`] per pending one, then [`WorldEvent::CooldownStarted`] per slot | the owner |
 //! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it) |
 //! | an effect's end: its expiry or its holder's death at the tick, a held 0x5C's with s1.f6 at the tick after its holder's begin, a trigger's with f20 at any end of the use it heard begin, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
@@ -1147,8 +1148,8 @@ pub enum WorldEvent {
         /// The player entity.
         player: EntityId,
     },
-    /// A player's teleport 0x78 was aimed: the others' copies of its item go to `target` from
-    /// `position`, as its client sent them (`SetPositionTarget`; FACT `FUN_14075cb10`, mode 2).
+    /// A player's teleport or charge 0x78 was aimed: the others' copies of its item go to `target`
+    /// from `position`, as its client sent them (`SetPositionTarget`; FACT `FUN_14075cb10`, mode 2).
     DashAimed {
         /// The player entity.
         player: EntityId,
@@ -1190,6 +1191,16 @@ pub enum WorldEvent {
         new: f32,
         /// When the call wrote the pool's time, if it did.
         at: Option<Instant>,
+    },
+    /// A fuel pool a class switch dropped with no event ([`crate::fuel`]): its 0x1CC entry back to
+    /// 0, to every player present (OBSERVED, the knight design's D5).
+    FuelDropped {
+        /// The pool's holder.
+        entity: EntityId,
+        /// The fuel type.
+        kind: u32,
+        /// The amount it held.
+        old: f32,
     },
     /// A cooldown of a player's made its entry ([`crate::cooldowns`]): the whole entry, a 0x112 op
     /// 1, to its owner.

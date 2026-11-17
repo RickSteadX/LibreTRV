@@ -291,7 +291,7 @@ pub use columns::{
     SKY_LIGHT, SOLID_LIGHT, ShellTemplate, block_cell, column_index, column_origin, marked_cell,
     material_cell, open_cell,
 };
-pub use combat::{HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
+pub use combat::{EngineMelee, HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::{Shown, WorldContent};
 pub use cornerstone::{
     BAND_ABOVE, BAND_BELOW, CornerstoneSettings, CornerstoneView, LOT_DIMS, LOT_EDGE, PlotSpec,

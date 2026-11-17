@@ -53,10 +53,13 @@ impl Inbox {
         lock(&self.0).inputs.drain(..).collect()
     }
 
-    /// The world host took back the swings of the interaction `counter`; past
+    /// The world host took back the swings of the interaction `counter`, once while it waits; past
     /// [`INBOX_CAPACITY`] waiting the oldest goes, as a puppet's inbox has no connection to read it.
     pub(crate) fn stop_swings(&self, counter: i64) {
         let mut waiting = lock(&self.0);
+        if waiting.stopped.contains(&counter) {
+            return;
+        }
         if waiting.stopped.len() >= INBOX_CAPACITY {
             waiting.stopped.remove(0);
         }

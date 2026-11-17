@@ -45,6 +45,7 @@ impl Sim {
             damage: shaped.hit.hit,
             form: HitForm::Direct,
             tags: &[],
+            spike: false,
         };
         let (mut kills, mut second) = (0u32, None);
         for target in finder::find(self, caster, &shaped.finder, now) {

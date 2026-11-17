@@ -283,17 +283,41 @@ impl Swings {
     ///
     /// [`Error`] when an archive entry cannot be read.
     pub fn load(install: &Install) -> Result<Self, Error> {
-        let mut table = Self::default();
+        let mut classes = Vec::new();
         for (_, data) in install.scan(install.entries("prefabs/class/*.binfab")?) {
             let Some(look) = class_look(&data?) else {
                 continue;
             };
-            let mut abilities: Vec<String> = look
-                .abilities
-                .values()
-                .flatten()
-                .map(|a| a.to_ascii_lowercase())
-                .collect();
+            let abilities = look.abilities.values().flatten().cloned().collect();
+            classes.push((look, abilities));
+        }
+        Ok(Self::default().read(install, classes))
+    }
+
+    /// This table with the swings too of `abilities` as the class `stem` plays them, abilities
+    /// its class prefab does not name (what a swap puts on its bar: the knight's horse shot, step
+    /// KN9); a class the install lacks reads nothing.
+    #[must_use]
+    pub fn with_more<'a>(
+        self,
+        install: &Install,
+        stem: &str,
+        abilities: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        let data = install.read(&format!("prefabs/class/{stem}.binfab"));
+        let Some(look) = data.ok().as_deref().and_then(class_look) else {
+            return self;
+        };
+        let abilities = abilities.into_iter().map(str::to_owned).collect();
+        self.read(install, vec![(look, abilities)])
+    }
+
+    /// This table with the swings of each class's abilities on its rig, those not read already.
+    fn read(self, install: &Install, classes: Vec<(super::ClassLook, Vec<String>)>) -> Self {
+        let mut table = self;
+        for (look, abilities) in classes {
+            let mut abilities: Vec<String> =
+                abilities.iter().map(|a| a.to_ascii_lowercase()).collect();
             abilities.sort();
             abilities.dedup();
             let mut class: Option<Result<Rig, String>> = None;
@@ -364,7 +388,7 @@ impl Swings {
                 }
             }
         }
-        Ok(table)
+        table
     }
 }
 
@@ -967,6 +991,22 @@ mod tests {
         assert!(smash[0].bone.is_empty());
         assert_eq!(smash[0].hits().count(), 1);
         assert!(smash[0].hits().all(|at| (at - 0.8).abs() < 1e-3));
+        // The class gem's horse shot, which a swap puts on the knight's bar, hits once 0.17 s into
+        // `charge_instant` at speed 1, read when its class is listed (FACT, its animation's `hit`
+        // event; the knight's step KN9, D17).
+        assert!(swings.get("abilities/knight/horse_shot").is_empty());
+        let more = Swings::default().with_more(&install, "knight", ["abilities/knight/horse_shot"]);
+        let horse = more.get("abilities/knight/horse_shot");
+        assert_eq!(
+            (horse.len(), horse[0].state.as_str()),
+            (1, "charge_instant")
+        );
+        let hits: Vec<f32> = horse[0].hits().collect();
+        assert!(
+            matches!(hits[..], [at] if (at - 1.0 / 6.0).abs() < 1e-3),
+            "{hits:?}"
+        );
+        assert!(!horse[0].at_attack_speed && more.skipped.is_empty());
         // The swings play at the attack speed, the slam at speed 1 (FACT, its graph has no
         // `Time shift`).
         assert!(!smash[0].at_attack_speed);

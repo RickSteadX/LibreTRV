@@ -28,7 +28,7 @@
 //! bullets' rate cap bounds a client's shots. A thrower fires the first Shot of its counter, a
 //! Throw, spending its f11 and starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per
 //! throw); from its begin until then its thrower carries its slow (`THROWN_LABEL`). A shooter's f11
-//! and a picked melee's f19 are its modifiers from its begin to its end, and a shot plays its
+//! and a melee's f19 are its modifiers from its begin to its end, and a shot plays its
 //! state's next text key on its owner (`Handed::Shot`). A launcher runs a shooter's loop, since its
 //! authority fires each owed shot a `SetProjectileOrigin` meets as a 0xBA does (FACT
 //! `FUN_14065a7b0` → `FUN_140819d80`; f13 owes one each f6 while held, `FUN_14065af60`), and starts
@@ -68,14 +68,20 @@
 //! the effects of its self-casts' and leaps' items ([`Interaction::items`]). An item a gem's swap
 //! takes off the bar cancels its live ability, sending nothing, and its queued begins to the owner
 //! ([`Registry::cancel_gone`]). A picked begin ([`AbilityInput::Picked`]) runs the item a picker
-//! plays, shown under the picker's id and waiting on the picker's cooldown too; a melee pick only
-//! holds the interaction and its slow ([`RunningKind::Swings`]), since troved swings it. A pick
+//! plays, shown under the picker's id and waiting on the picker's cooldown too. A melee, bare or
+//! picked, holds the interaction and its slow, paying its f5 and starting its f23 at its begin
+//! ([`RunningKind::Swings`]), since troved swings it (the knight's step KN4). A pick
 //! through a fuel picker waits on that picker's cooldown too and starts it ([`PickedBy::fuel`]),
 //! and troved may switch its shot loop to another tier before its first shot
 //! ([`AbilityInput::Retier`]). A teleport 0x78 carries its slow, labelled `charge`, to its end; its
 //! `SetPositionTarget` is kept clamped to `DASH_REACH`, its first relayed to the others as it came;
 //! its end, farther than `NO_JUMP` and paid, records its player `DASH_SHORT` short of it with no
 //! word to its client, unless that lies past the world's bounds, and hits on its way (`Sim::dash`).
+//! A charge 0x78 does so too, but its end, so far and paid, jumps: it flies to `DASH_SHORT` short
+//! of its target while its client moves its player, hitting on its way at each position reported
+//! (`Sim::rush_path`), and stops with its end hit (`Sim::rush_end`) at the exe's three rules, no
+//! closer tested at a new position alone, or before its player's next begin (the knight's step KN8,
+//! its design's D14 and D15); what drops a blast drops it with no hit.
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
@@ -86,7 +92,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, CHANNEL_USE, Fan, Modifier, TextKey, Thrower, UseKind, prefab_key,
+    AbilityUse, AbilityUses, CHANNEL_USE, Dash, Fan, Melee, Modifier, Rush, TextKey, Thrower,
+    UseKind, prefab_key,
 };
 
 use crate::ability_entities::{EntitySpawn, ShotHit};
@@ -154,9 +161,16 @@ const CHARGE_FLAGS: i64 = 0x33;
 /// `FUN_14075cb10`: `225 < d²`).
 const DASH_REACH: f32 = 15.0;
 
-/// How far short of its target, toward its player, a teleport lands, in blocks (FACT
-/// `FUN_14075a930`).
+/// How far short of its target, toward its player, a teleport lands and a charge flies, in
+/// blocks (FACT `FUN_14075a930`).
 const DASH_SHORT: f32 = 0.5;
+
+/// How long a charge flies at most, from its jump (FACT `FUN_14075d820`: start + 5 < now).
+const RUSH_LONGEST: Duration = Duration::from_secs(5);
+
+/// What a charge's jump adds to its first squared distance, so that a first position no farther
+/// than where it jumped (its client not yet moving) does not stop it (FACT `FUN_14075a930`).
+const RUSH_SLACK: f32 = 0.01;
 
 /// How far below its player a blast leap's ray looks for ground, in blocks (FACT
 /// `FUN_14061f7b0`).
@@ -398,7 +412,7 @@ impl Running {
 /// A running ability's use kind and its state (module docs).
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunningKind {
-    /// A picked 0x6C, which troved swings (module docs).
+    /// A 0x6C, which troved swings (module docs).
     Swings,
     /// A 0xBA's shot loop, a 0x2FC's or a 0x222's (module docs).
     ShotLoop {
@@ -431,6 +445,13 @@ pub enum RunningKind {
         /// Its latest target, clamped, from `SetPositionTarget`.
         target: Option<[f32; 3]>,
     },
+    /// A charge 0x78 (module docs).
+    Rush {
+        /// Its latest target, clamped, from `SetPositionTarget`.
+        target: Option<[f32; 3]>,
+        /// Its flight, from its jump at its end until it stops.
+        flight: Option<Flight>,
+    },
     /// A 0xBE's charge.
     Charge {
         /// Whether it fired, which it does once.
@@ -451,6 +472,21 @@ pub enum RunningKind {
         /// Whether it fired, which it does once.
         fired: bool,
     },
+}
+
+/// A charge's flight ([`RunningKind::Rush`]; FACT `FUN_14075a930`, `FUN_14075d820`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flight {
+    /// Where it flies: its target, `DASH_SHORT` back toward where it jumped from.
+    pub to: [f32; 3],
+    /// When it jumped, and from where: its player's feet then.
+    pub start: (Instant, [f32; 3]),
+    /// Its player's feet at the last position it reported, first where it jumped from.
+    pub at: [f32; 3],
+    /// The squared distance from there to `to`, the jump's plus `RUSH_SLACK`.
+    pub last: f32,
+    /// What its path hit hit, each once a use.
+    pub hit: BTreeSet<EntityId>,
 }
 
 /// An item RPC in the queue.
@@ -637,6 +673,13 @@ impl Interaction {
         unthrown || self.begin_queued(counter)
     }
 
+    /// Whether `counter` runs as a 0x6C's swings, ended or not ([`Registry::swings`]).
+    #[must_use]
+    pub fn swings(&self, counter: i64) -> bool {
+        let running = self.running.as_ref().filter(|r| r.counter == counter);
+        running.is_some_and(|r| matches!(r.kind, RunningKind::Swings))
+    }
+
     /// Whether a begin of `counter` is queued, scanning back from the tail (FACT,
     /// `FUN_1408cde30`).
     fn begin_queued(&self, counter: i64) -> bool {
@@ -784,6 +827,18 @@ pub(crate) enum Handed {
     },
 }
 
+/// What asks a charge's flight to go on or stop ([`Instance::fly`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fly {
+    /// A new position of its player.
+    Moved,
+    /// The tick.
+    Tick,
+    /// A later begin of its player, which its client sends only once it stopped (INFERRED, the
+    /// gunslinger design's D11).
+    Begin,
+}
+
 /// A self-cast's effects, to put on its caster once the player is released (module docs).
 #[derive(Clone, Debug)]
 struct SelfApply {
@@ -888,10 +943,10 @@ impl<'a> Scene<'a> {
 
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
 /// shooter, a 0x2FC fan, a 0xBE charged shooter, a 0x72 thrower, a 0x222 launcher, a 0x78
-/// teleport, a 0x184 channel, a 0x198 breath, a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a
-/// 0x10E self-cast with f9 false and, with a finder, f20 true. Not a self-cast with f9 true, since
-/// when its effects apply is UNKNOWN (note section 4.3), nor one with a finder and f20 false, whose
-/// refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
+/// teleport, a 0x184 channel, a 0x198 breath, a 0x6C melee, which troved swings, a 0x16E summon
+/// with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and, with a finder, f20 true.
+/// Not a self-cast with f9 true, since when its effects apply is UNKNOWN (note section 4.3), nor
+/// one with a finder and f20 false, whose refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
         UseKind::Shooter(_)
@@ -901,22 +956,23 @@ pub fn engine_begins(ability: &AbilityUse) -> bool {
         | UseKind::Thrower(_)
         | UseKind::Launcher(_)
         | UseKind::Dash(_)
+        | UseKind::Rush(_)
         | UseKind::Channel(_)
-        | UseKind::Breath(_) => true,
+        | UseKind::Breath(_)
+        | UseKind::Melee(_) => true,
         UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
         UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
-        UseKind::ItemEffects(_)
-        | UseKind::Melee(_)
-        | UseKind::FuelPick(_)
-        | UseKind::Other(_)
-        | UseKind::None => false,
+        UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => false,
     }
 }
 
-/// Whether `ability`, begun under a picker or not, holds the interaction though troved runs it: a
-/// picked melee, which troved swings (module docs).
-fn swings_picked(ability: &AbilityUse, picker: Option<&PickedBy>) -> bool {
-    picker.is_some() && matches!(ability.kind, UseKind::Melee(_))
+/// The energy rule of `melee`'s f5: above 0, or with f31 not below 0 (FACT census exe 5).
+fn melee_rule(melee: &Melee) -> EnergyRule {
+    if melee.debt {
+        EnergyRule::NotBelowZero
+    } else {
+        EnergyRule::AboveZero
+    }
 }
 
 /// `charges` as a cooldown's.
@@ -944,6 +1000,12 @@ fn clamped(at: [f32; 3], target: [f32; 3]) -> [f32; 3] {
 fn turned([x, y, z]: [f32; 3], yaw: f32) -> [f32; 3] {
     let (sin, cos) = yaw.to_radians().sin_cos();
     [x * cos + z * sin, y, z * cos - x * sin]
+}
+
+/// The squared distance from `a` to `b`, in `f32` on the arrays a flight holds, against its `f32`
+/// marks (`Position::distance_squared` takes positions and gives an `f64`).
+fn squared(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|k| (b[k] - a[k]) * (b[k] - a[k])).sum()
 }
 
 /// Whether the effect `effect` passes CanApply on `holder`, which casts it (FACT `FUN_1406bbe00`,
@@ -1158,10 +1220,7 @@ impl Player {
             return;
         }
         let engine = ability.filter(|ability| match begin.hit {
-            ShotHit::Full => {
-                (ready || pinata.is_some())
-                    && (engine_begins(ability) || swings_picked(ability, begin.picker.as_ref()))
-            }
+            ShotHit::Full => (ready || pinata.is_some()) && engine_begins(ability),
             // Its bullets alone fly, so its chain is not read (module docs).
             ShotHit::DamageOnly => matches!(ability.kind, UseKind::Shooter(_)),
         });
@@ -1281,14 +1340,16 @@ impl Player {
                 .energy(now)
                 .may_begin(throw_cost(ability, throw), EnergyRule::AboveZero),
             #[allow(clippy::cast_precision_loss)]
-            UseKind::Dash(dash) => self
+            UseKind::Dash(Dash { cost, .. }) | UseKind::Rush(Rush { cost, .. }) => self
                 .energy(now)
-                .may_begin(dash.cost as f32, EnergyRule::AboveZero),
+                .may_begin(*cost as f32, EnergyRule::AboveZero),
+            #[allow(clippy::cast_precision_loss)]
+            UseKind::Melee(melee) => self
+                .energy(now)
+                .may_begin(melee.cost as f32, melee_rule(melee)),
             // A channel's f23 health a tick is not run (`ChannelUse::runs_whole`), and a breath
             // costs nothing (FACT, no field).
-            UseKind::Launcher(_) | UseKind::Melee(_) | UseKind::Channel(_) | UseKind::Breath(_) => {
-                true
-            }
+            UseKind::Launcher(_) | UseKind::Channel(_) | UseKind::Breath(_) => true,
             UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => {
                 false
             }
@@ -1322,7 +1383,7 @@ impl Player {
 
     /// Starts `begin` of `ability`, whose check passed (module docs), under the ability's own path.
     fn start(&mut self, scene: &mut Scene<'_>, begin: &Begin, ability: &AbilityUse) {
-        if !engine_begins(ability) && !swings_picked(ability, begin.picker.as_ref()) {
+        if !engine_begins(ability) {
             return;
         }
         let now = scene.now;
@@ -1419,7 +1480,13 @@ impl Player {
                 hit: begin.hit,
                 cooldown: Some(f64::from(launcher.cooldown)),
             },
+            // Its f5 at the begin alone, where the exe spends it at each swing start (the
+            // knight's D6: no listed loop has one).
             UseKind::Melee(melee) => {
+                #[allow(clippy::cast_precision_loss)]
+                self.spend(scene, melee.cost as f32, melee_rule(melee));
+                let max = charges(melee.charges);
+                self.start_cooldown(scene, path, melee.cooldown, ("", ""), max);
                 self.set_cast(scene, begin.item, melee.cast_modifiers.clone());
                 RunningKind::Swings
             }
@@ -1452,6 +1519,16 @@ impl Player {
                 self.set_cast(scene, begin.item, vec![slow]);
                 self.start_cooldown(scene, path, dash.cooldown, ("", ""), 1);
                 RunningKind::Dash { target: None }
+            }
+            // So too a charge's, whose jump at its end pays (FACT `FUN_14075cd50`).
+            UseKind::Rush(rush) => {
+                let slow = crate::mobs::sheet::slow(rush.slow, CHARGE_LABEL, CHARGE_FLAGS);
+                self.set_cast(scene, begin.item, vec![slow]);
+                self.start_cooldown(scene, path, rush.cooldown, ("", ""), 1);
+                RunningKind::Rush {
+                    target: None,
+                    flight: None,
+                }
             }
             // Its f14 until its end and its f17 from its begin (FACT `FUN_1406d8fe0`); it ticks
             // at the instance (`Instance::channel_due`).
@@ -1591,14 +1668,18 @@ impl Player {
         queue.retain(|queued| queued.counter() != counter);
     }
 
-    /// Drops the pending blast of the running leap, ended or not, when `drops` says so (module
-    /// docs): it never blasts, and draws nothing.
+    /// Drops the pending blast of the running leap, ended or not, and the flight of the running
+    /// charge, when `drops` says so (module docs): it never blasts, and draws nothing; it hits
+    /// nothing more.
     fn drop_blast(&mut self, drops: impl FnOnce(&Running) -> bool) {
         let running = self.interaction_mut().running.as_mut();
-        if let Some(running) = running.filter(|running| drops(running))
-            && let RunningKind::BlastLeap { blasted } = &mut running.kind
+        match running
+            .filter(|running| drops(running))
+            .map(|r| &mut r.kind)
         {
-            *blasted = true;
+            Some(RunningKind::BlastLeap { blasted }) => *blasted = true,
+            Some(RunningKind::Rush { flight, .. }) => *flight = None,
+            _ => {}
         }
     }
 
@@ -1616,7 +1697,7 @@ impl Player {
         let (item, path, heard) = (running.item, running.path.clone(), running.heard);
         let (aim, dash) = match running.kind {
             RunningKind::Summon { aim } => (Some(aim), None),
-            RunningKind::Dash { target } => (None, target),
+            RunningKind::Dash { target } | RunningKind::Rush { target, .. } => (None, target),
             RunningKind::ShotLoop { .. }
             | RunningKind::SelfCast
             | RunningKind::Throw { .. }
@@ -1639,6 +1720,7 @@ impl Player {
                 .push(Handed::Release(Release { owner, path, aim }));
         } else if let Some(target) = dash {
             self.dash(scene, &path, target);
+            self.jump(scene, &path, target);
         }
         // Its cast modifiers go, and a throw's slow its throw left (ours: the exe's end throws,
         // `FUN_1407a9b20`).
@@ -1703,6 +1785,38 @@ impl Player {
         });
     }
 
+    /// A charge's jump at its end to `target`, its last `SetPositionTarget`'s (FACT
+    /// `FUN_14075a930`, module docs): farther than [`NO_JUMP`] and paid by its f5, it flies to
+    /// [`DASH_SHORT`] short of it from where the authority has the player.
+    fn jump(&mut self, scene: &mut Scene<'_>, path: &str, target: [f32; 3]) {
+        let Some(UseKind::Rush(rush)) = scene.abilities.get(path).map(|use_| &use_.kind) else {
+            return;
+        };
+        let at = self.position.to_array();
+        let way = [0, 1, 2].map(|k| target[k] - at[k]);
+        let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
+        #[allow(clippy::cast_precision_loss)]
+        let cost = rush.cost as f32;
+        if length <= NO_JUMP || !self.spend(scene, cost, EnergyRule::AboveZero) {
+            return;
+        }
+        let to = [0, 1, 2].map(|k| target[k] - way[k] / length * DASH_SHORT);
+        let flight = Flight {
+            to,
+            start: (scene.now, at),
+            at,
+            last: squared(at, to) + RUSH_SLACK,
+            hit: BTreeSet::new(),
+        };
+        if let Some(Running {
+            kind: RunningKind::Rush { flight: flies, .. },
+            ..
+        }) = self.interaction_mut().running.as_mut()
+        {
+            *flies = Some(flight);
+        }
+    }
+
     /// An item RPC of `counter` for the running ability (module docs); dropped when it runs none of
     /// that counter or of the RPC's kind.
     fn rpc_now(&mut self, scene: &mut Scene<'_>, counter: i64, rpc: ItemRpc) {
@@ -1728,9 +1842,10 @@ impl Player {
             // Stored clamped, relayed to the others as it came (FACT `FUN_14075cb10`), the first
             // of a use alone (ours: its client sends one, and the others' outboxes stay bounded);
             // one not finite, or after the end, is dropped.
-            (ItemRpc::PositionTarget(sent, position), RunningKind::Dash { target })
-                if !running.ended && sent.iter().chain(&position).all(|axis| axis.is_finite()) =>
-            {
+            (
+                ItemRpc::PositionTarget(sent, position),
+                RunningKind::Dash { target } | RunningKind::Rush { target, .. },
+            ) if !running.ended && sent.iter().chain(&position).all(|axis| axis.is_finite()) => {
                 if target.replace(clamped(at, sent)).is_some() {
                     return;
                 }
@@ -2362,6 +2477,9 @@ impl Instance {
             }
             _ => None,
         };
+        if arriving.is_some() || matches!(input, AbilityInput::Other { .. }) {
+            events.extend(self.fly(session, Fly::Begin, now));
+        }
         let mut asked = self.asked(holder, arriving, now);
         if let AbilityInput::Breath { path, .. } = &input {
             asked.breath = self.breath_tier(holder, path);
@@ -2398,6 +2516,7 @@ impl Instance {
         let mut events = Vec::new();
         for &session in &sessions {
             events.extend(self.channel_due(session, now));
+            events.extend(self.fly(session, Fly::Tick, now));
             while let Some(player) = self.player_state(session) {
                 let begins = player.interaction().queued_begins();
                 let asked = self.asked(player.entity, begins, now);
@@ -2471,6 +2590,68 @@ impl Instance {
             .into_iter()
             .flat_map(|at| sim.shape_hits(&blocks, entity, (channel, path, hit), at, now));
         hits.collect()
+    }
+
+    /// The flight of `session`'s living player's charge at `now`, if any (module docs), by
+    /// `by`: what it tells. At a new position it stops within the root of f3 × 0.5 of where it
+    /// flies, no closer than the last, or past [`RUSH_LONGEST`], else hits on its way there; at a
+    /// tick it stops past [`RUSH_LONGEST`]; before a later begin it stops. A stop hits where the
+    /// player stands, and the flight goes.
+    pub(crate) fn fly(&mut self, session: SessionId, by: Fly, now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let Some(player) = self.player_mut(session).filter(|p| p.death.is_none()) else {
+            return Vec::new();
+        };
+        let (owner, at) = (player.entity, player.position.to_array());
+        let Some(Running {
+            path,
+            counter,
+            kind: RunningKind::Rush { flight, .. },
+            ..
+        }) = player.interaction_mut().running.as_mut()
+        else {
+            return Vec::new();
+        };
+        let (path, counter) = (path.clone(), *counter);
+        let Some(mut flight) = flight.take() else {
+            return Vec::new();
+        };
+        let Some(UseKind::Rush(rush)) = content.abilities.get(&path).map(|use_| &use_.kind) else {
+            return Vec::new();
+        };
+        let (start, from) = flight.start;
+        let d2 = squared(at, flight.to);
+        let capped = now > start + RUSH_LONGEST;
+        let stops = match by {
+            Fly::Moved => d2 < rush.radius * 0.5 || d2 >= flight.last || capped,
+            Fly::Tick => capped,
+            Fly::Begin => true,
+        };
+        let (sim, blocks) = self.sim_and_blocks();
+        if stops {
+            trace!(%session, "a charge stopped");
+            let heading = [0, 1, 2].map(|k| flight.to[k] - from[k]);
+            return sim.rush_end(&blocks, owner, rush, heading, now);
+        }
+        let mut events = Vec::new();
+        if by == Fly::Moved {
+            let way = (flight.at, at);
+            events = sim.rush_path(&blocks, owner, rush, way, &mut flight.hit, now);
+            (flight.at, flight.last) = (at, d2);
+        }
+        let running = self
+            .player_mut(session)
+            .and_then(|p| p.interaction_mut().running.as_mut());
+        if let Some(Running {
+            counter: same,
+            kind: RunningKind::Rush { flight: flies, .. },
+            ..
+        }) = running
+            && *same == counter
+        {
+            *flies = Some(flight);
+        }
+        events
     }
 
     /// Drops the interaction of `session`'s player ([`Player::drop_interaction`]): the change of
@@ -2702,6 +2883,16 @@ impl Registry {
         player.is_some_and(|player| player.interaction().awaits_throw(counter))
     }
 
+    /// Whether `session`'s player's interaction `counter` runs as a 0x6C's swings, ended or not
+    /// ([`Interaction::swings`]): troved strikes an engine-run melee only then, not for a begin the
+    /// engine refused or cancelled before the game connection heard (knight step KN4). False for
+    /// a player in no world.
+    #[must_use]
+    pub fn swings(&self, session: SessionId, counter: i64) -> bool {
+        let player = self.player(session);
+        player.is_some_and(|player| player.interaction().swings(counter))
+    }
+
     /// The counter of `session`'s player's live ability, if one runs and is no charged shooter's,
     /// whose client's own end sends its shot: troved cancels it when a held polymorph ends
     /// ([`trove_content::tables::Polymorph`]). `None` for a player in no world.
@@ -2844,7 +3035,9 @@ fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
         UseKind::Thrower(throw) => Some(throw.cooldown_with(&ability.modifiers)),
         UseKind::Launcher(launcher) => Some(f64::from(launcher.cooldown)),
         UseKind::FuelPick(pick) => Some(pick.cooldown),
-        UseKind::Dash(dash) => Some(dash.cooldown),
+        UseKind::Dash(Dash { cooldown, .. }) | UseKind::Rush(Rush { cooldown, .. }) => {
+            Some(*cooldown)
+        }
         UseKind::ItemEffects(_)
         | UseKind::Melee(_)
         | UseKind::Charged(_)

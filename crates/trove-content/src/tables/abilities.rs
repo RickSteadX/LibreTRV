@@ -29,9 +29,10 @@
 //! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, 1 whether its wearer casts them | [`ItemEffects`] |
 //! | 0x72 thrower (s1) | 0 projectile, 1 speed, 2 gravity, 9 consume, 10 the thrower's slow, 11 cost, 12 predicted, 16 cooldown, 20 fuel, 22, 24 and 25 masks, 26 charges | [`Thrower`] |
 //! | 0x222 launcher (s1) | 1 projectile, 2 cost, 3 speed, 4 gravity, 6 cooldown, 8 bone, 11 lift, 13 repeat, 16 life, 18 mask | [`Launcher`] |
-//! | 0x6C melee | its slow; troved's swings run the rest | [`UseKind::Melee`] |
+//! | 0x6C melee (s1) | 5 cost, 19 its slow, 23 cooldown, 31 debt, 32 charges; troved's swings run the rest | [`UseKind::Melee`] |
 //! | 0x1D0 fuel picker (s1) | 0 fuel type, 1 tiers, 2 cooldown, 3 | [`FuelPick`] |
 //! | 0x78 dash of movement 16 = 1, a teleport (s1) | 1 hit, 4 slow, 5 cost, 24 cooldown | [`Dash`] |
+//! | 0x78 dash of movement 16 = 0, a charge (s1) | 1 end hit, 3 radius, 4 slow, 5 cost, 12 path hit, 24 cooldown | [`Rush`] |
 //! | 0x184 channel, held (s1) | 0 state, 3 bone, 7 period, 14 its user's mods, 15 shape, 17 cooldown, 22 heal, 23 health a tick, 24 start event, 25 most | [`ChannelUse`] |
 //! | 0x198 familiar breath (s1) | 0 the tiers by key (0 the fuel needed, 3 shot, 6 speed), 5 the familiar's bone, 6 health cost, 7 fuel type, 8 spend | [`Breath`] |
 //! | 0x9A familiar (s0) | 0 its NPC | [`AbilityUse::familiar`] |
@@ -61,11 +62,11 @@
 //! [`BRAIN_USES`], [`NEVER_HOLDING`]; a chain stops at what [`OUT_OF_SCOPE_TAGS`] gate), no
 //! prefab holds a field it does not run ([`Readiness::unread`]), a thrower's client predicts its
 //! throw (f12) without f22 (UNKNOWN), fuel or a mask in f25 ([`Thrower::runs_all`]), a launcher
-//! has no cost or mask ([`Launcher::runs_all`]), a melee use reaches nothing, since a swing only
-//! strikes, and a fan's transforms are yaws and identities ([`Fan::unread`]). A mob's brain
-//! ability runs as its use when it swings whole ([`Readiness::of_brain_use`]). A creature a zone
-//! spawn bears is a mob of its own, judged at its birth, so a chain stops there
-//! ([`Prefabs::reach`]).
+//! has no cost or mask ([`Launcher::runs_all`]), a melee use reaches only its own hit's f16 and
+//! f20, which its strike puts on (knight step KN1), and a fan's transforms are yaws and identities
+//! ([`Fan::unread`]). A mob's brain ability runs as its use when it swings whole
+//! ([`Readiness::of_brain_use`]). A creature a zone spawn bears is a mob of its own, judged at its
+//! birth, so a chain stops there ([`Prefabs::reach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,18 +137,19 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// The uses the ability engine begins, docs/abilities-plan.md step 3 (ours; it grows with each
 /// class): the shooter, the summon and the self-cast, and the item effects of a passive (step 9).
 /// The thrower joined at strike step B2, the launcher at B3. The melee use joined at the
-/// Boomeranger's step A2, on an item a picker plays, which troved's swings run; it is not in [`RUN`],
-/// since a 0x6C further down a chain is a minion's attack, which `walker_uses` reads apart. The fan joined
-/// at its step A5a, the familiar at A8b ([`AbilityUse::familiar`]), which stands by and is
-/// never begun, and a bare picker's 0x144 at the neon ninja's step NN3 ([`Picker`]), which troved
-/// plays as the item it picks, as it does a 0x1D0's tier from its step NN6 ([`FuelPick`]), and a
-/// teleport's 0x78 at its step NN10 ([`Dash`]), which is not in [`RUN`] either: a 0x78 of another
-/// movement is a kind its own chain does not run. An ability whose use is none of them is not
-/// engine-ready, whatever its chain. The gunslinger's step GS2 adds the charged shooter 0xBE
-/// ([`Charged`]), a use alone, so not in [`RUN`] either, and its step GS6 the blast leap 0xC8
-/// ([`BlastLeap`]); the Dracolyte's step DR1 a player's held channel 0x184 ([`ChannelUse`]), a use
-/// alone too, since a 0x184 further down a chain is a minion's, and its step DR5 the familiar
-/// breath 0x198 ([`Breath`]), a use alone.
+/// Boomeranger's step A2, on an item a picker plays, which troved's swings run; it is not in
+/// [`RUN`], since a 0x6C further down a chain is a minion's attack, which `walker_uses` reads
+/// apart. The fan joined at its step A5a, the familiar at A8b ([`AbilityUse::familiar`]), which
+/// stands by and is never begun, and a bare picker's 0x144 at the neon ninja's step NN3
+/// ([`Picker`]), which troved plays as the item it picks, as it does a 0x1D0's tier from its step
+/// NN6 ([`FuelPick`]), and a teleport's 0x78 at its step NN10 ([`Dash`]), which is not in [`RUN`]
+/// either, and a charge's at the knight's step KN8 ([`Rush`]): a 0x78 of another movement is a kind
+/// its own chain does not run. An ability whose use is none of them is not engine-ready, whatever
+/// its chain. The gunslinger's step GS2 adds the charged shooter 0xBE ([`Charged`]), a use alone,
+/// so not in [`RUN`] either, and its step GS6 the blast leap 0xC8 ([`BlastLeap`]); the Dracolyte's
+/// step DR1 a player's held channel 0x184 ([`ChannelUse`]), a use alone too, since a 0x184 further
+/// down a chain is a minion's, and its step DR5 the familiar breath 0x198 ([`Breath`]), a use
+/// alone.
 pub const RUN_USES: [u64; 16] = [
     SHOOTER_USE,
     FAN_USE,
@@ -193,8 +195,11 @@ pub const RUN_USES: [u64; 16] = [
 /// step NN11 the renew 0x1C8; the gunslinger's step GS1 the slow fall 0x1F8, held and told, its
 /// holder's own client slowing its fall, its step GS4 the removal 0x2F6; gardening's step GD8 the
 /// sponge's pick-up 0x1A0; the Dracolyte's step DR7 the polymorph 0x1AA, its look told by troved,
-/// and its step DR10 the drain 0x25E, on a minion alone (`drained`).
-pub const RUN: [u64; 65] = [
+/// and its step DR10 the drain 0x25E, on a minion alone (`drained`); the knight's step KN2 the hit
+/// override 0x276, on an engine-run melee's strike, its step KN6 the taunt 0x296, its caster's
+/// alone with no finder of its own (`Readiness::of`), and its step KN7 the damage share 0x32C, of
+/// health alone.
+pub const RUN: [u64; 68] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -260,6 +265,9 @@ pub const RUN: [u64; 65] = [
     super::SPONGE_COMPONENT,
     super::POLYMORPH_COMPONENT,
     super::DRAIN_COMPONENT,
+    super::HIT_OVERRIDE_COMPONENT,
+    super::TAUNT_COMPONENT,
+    super::REDIRECT_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -281,13 +289,7 @@ pub const IGNORED: [(u64, &str); 2] = [
 /// Components with no behaviour for the server, each with why and its mark (their data is read
 /// where the engine needs it). An ability that reaches one runs; the census reports which ready
 /// abilities rest on an INFERRED reason.
-pub const PASSIVE: [(u64, &str); 41] = [
-    (
-        0x276,
-        "the third swing's hit parameters (FACT, census exe 12: hits of the item of its s1.f3): \
-         told at its wear and its end, no more (OBSERVED: worn at the class set, gone 0.5 s on; \
-         third swings hit as the first two, the design's D5)",
-    ),
+pub const PASSIVE: [(u64, &str); 40] = [
     (
         0x0,
         "the entity's own sections: its prefab path and two constants (FACT, the schema)",
@@ -567,14 +569,6 @@ pub const BRAIN_USES: [&str; 5] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw", "
 /// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
 /// On any other prefab the engine does not run it.
 const AREA_PHYSICS: &str = "AreaPhysics";
-
-/// Whether one of `hits` fills fuel by an amount below 0, which spends its size from the dealer's
-/// pool as a 0x20C does (FACT, the fuel component's listener at `0x1406dc000`, the ninja design's
-/// X1). The engine does not run it, since no listed class has one (the knight's buffed swings).
-fn spends_by_hit(hits: &[(u64, u64, DamageParameters)]) -> bool {
-    let spends = |hit: &super::DamageInfo| hit.fuel_type != 0 && hit.fuel_amount < 0.0;
-    hits.iter().any(|(.., params)| spends(&params.hit))
-}
 
 /// Whether a damage modifier of `ability`'s chain lands on a player, a player's shield
 /// ([`Readiness::of`]; ours, the neon ninja's step NN10): one its self-cast's or worn effects
@@ -1146,8 +1140,7 @@ pub struct Readiness {
     /// 0x108 without a finder whose shape sits aside ([`super::Pulse::sits_aside`]), an `Arc`,
     /// `Target` or `RandomInRadius` place; or a damage modifier with a capacity
     /// ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its f31,
-    /// [`super::ShapedHit`]), a hit whose fuel amount is below 0
-    /// ([`super::DamageInfo::fuel_gain`]), a slot swap whose expiry waits on its use with no f2 or
+    /// [`super::ShapedHit`]), a slot swap whose expiry waits on its use with no f2 or
     /// whose item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`]) anywhere, or
     /// a fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
     /// ([`super::Renew::by_source`]), or a charged shooter with no tier at key 0 ([`Charged`]), or
@@ -1155,7 +1148,7 @@ pub struct Readiness {
     /// channel not run whole ([`ChannelUse::runs_whole`]), or a familiar whose NPC prefab neither
     /// follows nor rides its player ([`super::Prefab::familiar_form`]), or a polymorph not run
     /// ([`super::Polymorph::unread`]), or a drain not on a minion or with energy
-    /// ([`super::Drain::unread`]).
+    /// ([`super::Drain::unread`]), or a damage share of energy ([`super::Redirect::unread`]).
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -1270,11 +1263,11 @@ impl Readiness {
             .iter()
             .copied()
             .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
-            // A melee's, a teleport's, a charged shooter's, a blast leap's, a channel's or a
-            // breath's own use is no kind of its chain.
+            // A melee's, a teleport's, a charge's, a charged shooter's, a blast leap's, a
+            // channel's or a breath's own use is no kind of its chain.
             .filter(|kind| match ability.kind {
                 UseKind::Melee(_) => *kind != super::MELEE_COMPONENT,
-                UseKind::Dash(_) => *kind != DASH_COMPONENT,
+                UseKind::Dash(_) | UseKind::Rush(_) => *kind != DASH_COMPONENT,
                 UseKind::Charged(_) => *kind != CHARGED_USE,
                 UseKind::BlastLeap(_) => *kind != BLAST_LEAP_USE,
                 UseKind::Channel(_) => *kind != CHANNEL_USE,
@@ -1291,7 +1284,7 @@ impl Readiness {
         let mut named: Vec<(&str, &[&str])> = Vec::new();
         if matches!(&ability.kind, UseKind::Thrower(throw) if !throw.runs_all())
             || matches!(&ability.kind, UseKind::Launcher(launcher) if !launcher.runs_all())
-            || (matches!(ability.kind, UseKind::Melee(_)) && !ability.reaches().is_empty())
+            || (matches!(ability.kind, UseKind::Melee(_)) && !ability.melee_reaches_own())
             || matches!(&ability.kind, UseKind::Fan(fan) if fan.unread)
             || matches!(&ability.kind, UseKind::FuelPick(pick) if pick.field_3)
             || matches!(&ability.kind, UseKind::Charged(charged) if !charged.tiers.contains_key(&0))
@@ -1307,9 +1300,6 @@ impl Readiness {
             .is_some_and(|finder| finder.shape.is_none())
         {
             shapeless.push(ability.path.clone());
-        }
-        if spends_by_hit(&ability.hits) {
-            unread.push(ability.path.clone());
         }
         // An item's own 0x11E too (an NPC's, the install's throws), by its prefab's class.
         if ability.components.contains(&super::BRAIN_USE_COMPONENT) {
@@ -1427,6 +1417,11 @@ impl Readiness {
                 Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
                 Some(EffectDetail::Polymorph(form)) => form.unread,
+                Some(EffectDetail::Redirect(share)) => share.unread(),
+                // Its parent's or source's, or a finder's (the Solarion's), is not run.
+                Some(EffectDetail::Taunt(taunt)) => {
+                    taunt.taunter != super::Taunt::OWNER || prefab.finder.is_some()
+                }
                 Some(EffectDetail::Drain(drain)) => {
                     drain.unread() || !drained.contains(prefab.path.as_str())
                 }
@@ -1474,7 +1469,6 @@ impl Readiness {
             let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
                 || (swings(prefab) && !runs_swing);
             let others = unrun
-                || spends_by_hit(&prefab.hits)
                 || unrun_impact
                 || unrun_gate
                 || unrun_inline
@@ -1676,6 +1670,11 @@ impl AbilityUse {
             {
                 UseKind::Dash(Dash::read(&section(DASH_COMPONENT, 1)))
             }
+            Some(DASH_COMPONENT)
+                if whole(&section(DASH_COMPONENT, 1), 16).unwrap_or(0) == CHARGE_MOVEMENT =>
+            {
+                UseKind::Rush(Rush::read(&section(DASH_COMPONENT, 1)))
+            }
             Some(CHANNEL_USE) => UseKind::Channel(ChannelUse::read(&section(CHANNEL_USE, 1))),
             Some(BREATH_USE) => UseKind::Breath(Breath::read(&section(BREATH_USE, 1))),
             Some(other) => UseKind::Other(other),
@@ -1735,6 +1734,27 @@ impl AbilityUse {
         self.modifiers.iter().find(|modifier| modifier.name == name)
     }
 
+    /// A melee use's own hit, its 0x6C's f0.
+    #[must_use]
+    pub fn melee_hit(&self) -> Option<&DamageParameters> {
+        if !matches!(self.kind, UseKind::Melee(_)) {
+            return None;
+        }
+        let own = |(kind, field, _): &&(u64, u64, DamageParameters)| {
+            (*kind, *field) == (super::MELEE_COMPONENT, 0)
+        };
+        self.hits.iter().find(own).map(|(.., hit)| hit)
+    }
+
+    /// Whether it reaches only what its melee's own hit puts on, its f16 and f20, which a strike
+    /// runs (module docs).
+    fn melee_reaches_own(&self) -> bool {
+        let own = |path: &&str| {
+            (self.melee_hit()).is_some_and(|hit| hit.on_hit == *path || hit.second_effect == *path)
+        };
+        self.reaches().iter().all(own)
+    }
+
     /// The prefabs its use names (module docs).
     #[must_use]
     pub fn reaches(&self) -> Vec<&str> {
@@ -1754,11 +1774,12 @@ impl AbilityUse {
             UseKind::ItemEffects(items) => items.effects.iter().map(String::as_str).collect(),
             UseKind::Thrower(throw) => vec![throw.bullet.as_str()],
             UseKind::Launcher(launcher) => vec![launcher.bullet.as_str()],
-            // A dash's and a channel's hit is among its hits.
+            // A dash's, a charge's and a channel's hit is among its hits.
             UseKind::Summon(_)
             | UseKind::Melee(_)
             | UseKind::FuelPick(_)
             | UseKind::Dash(_)
+            | UseKind::Rush(_)
             | UseKind::Channel(_)
             | UseKind::Other(_)
             | UseKind::None => Vec::new(),
@@ -1802,8 +1823,10 @@ pub enum UseKind {
     Melee(Melee),
     /// 0x1D0.
     FuelPick(FuelPick),
-    /// 0x78 of [`TELEPORT_MOVEMENT`]; another 0x78 is an [`UseKind::Other`].
+    /// 0x78 of [`TELEPORT_MOVEMENT`].
     Dash(Dash),
+    /// 0x78 of [`CHARGE_MOVEMENT`]; a 0x78 of another movement is an [`UseKind::Other`].
+    Rush(Rush),
     /// 0x184.
     Channel(ChannelUse),
     /// 0x198.
@@ -1831,7 +1854,7 @@ impl UseKind {
             Self::Launcher(_) => Some(LAUNCHER_USE),
             Self::Melee(_) => Some(super::MELEE_COMPONENT),
             Self::FuelPick(_) => Some(FUEL_PICK_USE),
-            Self::Dash(_) => Some(DASH_COMPONENT),
+            Self::Dash(_) | Self::Rush(_) => Some(DASH_COMPONENT),
             Self::Channel(_) => Some(CHANNEL_USE),
             Self::Breath(_) => Some(BREATH_USE),
             Self::Other(kind) => Some(*kind),
@@ -2186,15 +2209,28 @@ impl BlastLeap {
 /// The melee 0x6C (s1), as far as troved's swings leave it to the engine.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Melee {
+    /// Field 5: the energy each swing start spends (FACT census exe 5), which the engine pays at
+    /// the begin (the knight's step KN4).
+    pub cost: i64,
     /// Field 19's `ModDataGroup` f0: the swinger's modifiers from its begin to its end, with the
     /// item as source (OBSERVED: the Boomeranger's ×0.8).
     pub cast_modifiers: Vec<Modifier>,
+    /// Field 23: its cooldown in seconds, from its begin.
+    pub cooldown: f64,
+    /// Field 31: a swing may spend into debt.
+    pub debt: bool,
+    /// Field 32: its cooldown's charges.
+    pub charges: i64,
 }
 
 impl Melee {
     fn read(object: &Object<'_>) -> Self {
         Self {
+            cost: whole(object, 5).unwrap_or(0),
             cast_modifiers: mod_group(object, 19),
+            cooldown: double(object, 23).unwrap_or(0.0),
+            debt: boolean(object, 31, false),
+            charges: whole(object, 32).unwrap_or(1),
         }
     }
 }
@@ -2679,6 +2715,54 @@ impl Dash {
         let hit = object.get(1).and_then(Value::as_object).unwrap_or(&empty);
         Self {
             hit: DamageParameters::read(hit),
+            slow: float(object, 4).unwrap_or(1.0),
+            cost: whole(object, 5).unwrap_or(0),
+            cooldown: double(object, 24).unwrap_or(0.0),
+        }
+    }
+}
+
+/// The movement type (s1 f16) of a dash 0x78 that charges, its default (FACT, the exe's
+/// `MovementType_Charge`; the knight's Charge!, the 103-457 install's only one a player uses).
+pub const CHARGE_MOVEMENT: i64 = 0;
+
+/// The dash 0x78 as a player's charge (s1; FACT `FUN_14075b4d0`, `FUN_14075cd50`,
+/// `FUN_14075a930`, `FUN_14075d820`, `FUN_14075bd30`, `FUN_14075bfc0`; the knight's step KN8): its
+/// begin slows its user by f4 until its end, whose jump pays f5; in flight its path hit hits each
+/// hostile about its user once, and its stop the end hit. Each field at the schema's default when
+/// left out; f0 (the client's distance) is not the authority's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rush {
+    /// f1: the hit about its user where it stops (`+0xE0`).
+    pub end: DamageParameters,
+    /// f12: the hit on each hostile about its user in flight, once a use (`+0x630`).
+    pub path: DamageParameters,
+    /// f3 (default 1): both hits' radius about its user's box centre; it stops once its squared
+    /// distance to its aim is below half of it, d² < f3 × 0.5.
+    pub radius: f32,
+    /// f4 (default 1): its user's MovementSpeed factor from its begin to its end.
+    pub slow: f32,
+    /// f5: the energy its jump pays, by the 0xBA rule (FACT `FUN_14075b6f0`).
+    pub cost: i64,
+    /// f24: its cooldown in seconds, from its begin.
+    pub cooldown: f64,
+}
+
+impl Rush {
+    fn read(object: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let hit = |field| {
+            DamageParameters::read(
+                object
+                    .get(field)
+                    .and_then(Value::as_object)
+                    .unwrap_or(&empty),
+            )
+        };
+        Self {
+            end: hit(1),
+            path: hit(12),
+            radius: float(object, 3).unwrap_or(1.0),
             slow: float(object, 4).unwrap_or(1.0),
             cost: whole(object, 5).unwrap_or(0),
             cooldown: double(object, 24).unwrap_or(0.0),
@@ -3743,8 +3827,9 @@ mod tests {
                 "{kind:#x}: {why}"
             );
         }
-        // The uses it runs are kinds it runs, but a melee's, a teleport's, a charged shooter's, a
-        // blast leap's, a channel's and a breath's own (`RUN_USES`); so are both swaps.
+        // The uses it runs are kinds it runs, but a melee's, a teleport's or a charge's, a charged
+        // shooter's, a blast leap's, a channel's and a breath's own (`RUN_USES`); so are both
+        // swaps.
         let own = [
             tables::MELEE_COMPONENT,
             DASH_COMPONENT,
@@ -3758,7 +3843,7 @@ mod tests {
                 .iter()
                 .all(|kind| RUN.contains(kind) || own.contains(kind))
         );
-        // A 0x78 is no kind it runs, so a knight's charge, an `Other(0x78)`, stays unready.
+        // A 0x78 down a chain is no kind it runs.
         assert!(!RUN.contains(&DASH_COMPONENT));
         assert_eq!(KindList::of(tables::MELEE_COMPONENT), KindList::Unknown);
         assert_eq!(KindList::of(tables::SWAP_COMPONENT), KindList::Run);
@@ -3852,8 +3937,8 @@ mod tests {
         let other =
             AbilityUses::from_uses([read(vec![(tables::SLOT_SWAP_COMPONENT, body(vec![]))])]);
         assert!(!readiness_of(&other, &Prefabs::default()).is_ready());
-        // A melee use alone, which a swing runs; not one whose hit reaches a chain, and a 0x6C
-        // down a chain is no use.
+        // A melee use alone, which a swing runs, and one whose own hit's f16 its strike puts on
+        // (knight step KN1); a 0x6C down a chain is no use.
         let melee = read(vec![(tables::MELEE_COMPONENT, body(vec![]))]);
         assert!(Readiness::of(&melee, &Prefabs::default()).is_ready());
         let bleeds = body(vec![
@@ -3866,7 +3951,7 @@ mod tests {
             ..tables::Prefab::default()
         };
         let chain = Prefabs::from_prefabs([bleed]);
-        assert!(!Readiness::of(&bleeds, &chain).is_ready());
+        assert!(Readiness::of(&bleeds, &chain).is_ready());
         let minion = tables::Prefab {
             path: "abilities/zq/minion".to_owned(),
             components: vec![tables::MELEE_COMPONENT],

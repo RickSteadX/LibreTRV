@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -158,6 +158,15 @@ pub const POLYMORPH_COMPONENT: u64 = 0x1AA;
 /// The drain (index 303; FACT `FUN_140674200`, census exe section 11; the Dracolyte's step DR10):
 /// [`Drain`].
 pub const DRAIN_COMPONENT: u64 = 0x25E;
+/// The hit override (index 315; FACT `FUN_140734b00`, `FUN_1406f51d0`, knight step KN2):
+/// [`HitOverride`].
+pub const HIT_OVERRIDE_COMPONENT: u64 = 0x276;
+/// The taunt (index 331; FACT `FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`, knight step
+/// KN6): [`Taunt`].
+pub const TAUNT_COMPONENT: u64 = 0x296;
+/// The damage share (index 406; FACT `FUN_14069abc0`, `FUN_14069ae20`, knight step KN7):
+/// [`Redirect`].
+pub const REDIRECT_COMPONENT: u64 = 0x32C;
 /// The same hide for its holder's life, beside what else its holder is (FACT `FUN_1406cee90`, X5):
 /// not one of [`EFFECT_COMPONENTS`], and run on a 0x5C that is not held alone, which lives for no
 /// time.
@@ -1661,6 +1670,18 @@ impl Effect {
             PLAYER_KEYS_COMPONENT => EffectDetail::Keys(TextKey::read_list(section(1))),
             POLYMORPH_COMPONENT => EffectDetail::Polymorph(Polymorph::read(section(1))),
             DRAIN_COMPONENT => EffectDetail::Drain(Drain::read(section(1))),
+            HIT_OVERRIDE_COMPONENT => EffectDetail::HitOverride(Box::new(HitOverride {
+                slot_type: whole(section(1), 3).unwrap_or(-1),
+                hit: (section(1).get(0).and_then(Value::as_object))
+                    .map_or_else(|| DamageParameters::read(&empty), DamageParameters::read),
+            })),
+            TAUNT_COMPONENT => EffectDetail::Taunt(Taunt {
+                taunter: whole(section(1), 3).unwrap_or(Taunt::OWNER),
+            }),
+            REDIRECT_COMPONENT => EffectDetail::Redirect(Redirect {
+                health: float(section(1), 0).unwrap_or(1.0),
+                energy: float(section(1), 1).unwrap_or(1.0),
+            }),
             SLOT_HIDE_COMPONENT => EffectDetail::SlotHide(SlotHide {
                 slot: whole(section(1), 2).unwrap_or(0),
                 reason: whole(section(1), 3).unwrap_or(0),
@@ -1825,6 +1846,9 @@ impl Effect {
             | EffectDetail::EquipmentAbility(_)
             | EffectDetail::Convert(_)
             | EffectDetail::DamageModifier(_)
+            | EffectDetail::HitOverride(_)
+            | EffectDetail::Taunt(_)
+            | EffectDetail::Redirect(_)
             | EffectDetail::Other => {}
         }
     }
@@ -1976,8 +2000,59 @@ pub enum EffectDetail {
     DamageModifier(DamageModifier),
     /// 0x2FE (boxed: a hit and a finder).
     ShapedHit(Box<ShapedHit>),
+    /// 0x276 (boxed: a hit).
+    HitOverride(Box<HitOverride>),
+    /// 0x296.
+    Taunt(Taunt),
+    /// 0x32C.
+    Redirect(Redirect),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
+}
+
+/// The 0x276 (s1; FACT `FUN_140734b00`, `FUN_1406f51d0`, census exe section 12): while held, a
+/// strike of its holder's item of slot type `slot_type` deals `hit` in place of its own, keeping
+/// the item's damage type where `hit`'s is 4. Its hit's f16 and f20 are reached as every hit's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HitOverride {
+    /// Field 3: the item's 0x82 slot type (−1 by default, no slot).
+    pub slot_type: i64,
+    /// Field 0.
+    pub hit: DamageParameters,
+}
+
+/// The 0x296 (s1; FACT `FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`, map-exe section 2): at
+/// each tick it is held, its holder's brain takes the taunter as its target where that is a valid
+/// one; at its end the target is cleared. It does nothing on a player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Taunt {
+    /// Field 3: who taunts, by the effect's 0x0C: [`Taunt::OWNER`], 1 its parent, 2 its source.
+    pub taunter: i64,
+}
+
+impl Taunt {
+    /// The taunter its caster, 0x0C f0 (the default).
+    pub const OWNER: i64 = 0;
+}
+
+/// The 0x32C (s1; FACT `FUN_14069abc0`, `FUN_14069ae20`, map-exe section 1): each hit on its
+/// holder not itself a share gives round(its amount × `health`) to the effect's caster, present
+/// and alive, as a fresh hit through the caster's own damage apply, after the holder's
+/// IncomingDamageMod and shields; no range check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Redirect {
+    /// Field 0: the share of a hit's health damage (1 by default).
+    pub health: f32,
+    /// Field 1: the share of its energy damage (1 by default).
+    pub energy: f32,
+}
+
+impl Redirect {
+    /// Whether it shares energy damage, which troved has none of (ours): not run.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.energy > 0.0
+    }
 }
 
 /// The 0x226 (s1; FACT `FUN_140797330`, `FUN_140797040`, census exe section 28): the authority picks
@@ -2571,10 +2646,8 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f1, f2, f10, f14, f15 and f28, and f14's removal f21.
-const UNRUN_EVENTS: [u64; 17] = [
-    0, 3, 8, 9, 11, 12, 13, 17, 18, 21, 26, 32, 35, 36, 37, 38, 39,
-];
+/// f0, f1, f2, f10, f14, f15 and f28, and f14's removal f21.
+const UNRUN_EVENTS: [u64; 16] = [3, 8, 9, 11, 12, 13, 17, 18, 21, 26, 32, 35, 36, 37, 38, 39];
 
 /// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
 /// section 1), each field at the schema's default when left out.
@@ -2582,6 +2655,9 @@ const UNRUN_EVENTS: [u64; 17] = [
 pub struct Trigger {
     /// s1: what it applies.
     pub applies: Applies,
+    /// Field 0: a hit of at least 1 its holder lives through, but a spike's (FACT `FUN_1406554e0`;
+    /// knight step KN5).
+    pub on_taken: bool,
     /// Field 1: its holder deals damage.
     pub on_dealt: bool,
     /// Field 2: its holder dies (FACT `FUN_14066c0c0`, the killing hit).
@@ -2589,7 +2665,7 @@ pub struct Trigger {
     /// Field 3: a hit takes its holder's health from above f7 × its most to at or below it, the
     /// holder living (FACT `FUN_1406554e0`); run on a mob alone ([`Trigger::fell_only`]).
     pub on_fell: bool,
-    /// Field 25: f3 hears no effect's hit (FACT `FUN_1406554e0`, its flag 1).
+    /// Field 25: f0 and f3 hear no effect's hit (FACT `FUN_1406554e0`, its flag 1).
     pub fell_unheard_effects: bool,
     /// Field 10: a lethal hit leaves its holder at 1, by the death save (FACT `FUN_1408c2750`).
     pub on_saved: bool,
@@ -2642,6 +2718,7 @@ impl Trigger {
         );
         Self {
             applies: Applies::read(s1),
+            on_taken: boolean(s2, 0, false),
             on_dealt: boolean(s2, 1, false),
             on_death: boolean(s2, 2, false),
             on_fell: boolean(s2, 3, false),

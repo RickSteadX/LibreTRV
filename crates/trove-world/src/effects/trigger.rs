@@ -6,12 +6,14 @@
 //! f3's, but above 0 (FACT `FUN_140655720`, after the hit's health write), a heal that takes
 //! it from below f7 × its most to at least that, a hit a mob holder lives through that takes its
 //! health from above f7 × its most, as an int64, to at or below it, with f25 not an effect's (f3,
-//! FACT `FUN_1406554e0`; Shadow Titans step PG3), its begin of an item at the slot type f14 above
-//! 0, an engine-run item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the
-//! gunslinger design's D24), none at f14's −1 (FACT: no listener on the combat input then), and
-//! its death by a hit (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it: on its
-//! dead holder the effect runs only as a 0x11A's spawn, where it fell (the readiness asks no more
-//! of an f2), and its death save (f10).
+//! FACT `FUN_1406554e0`; Shadow Titans step PG3), a hit of at least 1 it lives through, but a
+//! fall's, a spike's, one of flag 2 or with f25 an effect's, f16 and f30 read as f1's (f0, FACT
+//! the same; knight step KN5), its begin of an item at the slot type f14 above 0, an engine-run
+//! item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
+//! design's D24), none at f14's −1 (FACT: no listener on the combat input then), and its death by
+//! a hit (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it: on its dead holder
+//! the effect runs only as a 0x11A's spawn, where it fell (the readiness asks no more of an f2),
+//! and its death save (f10).
 //!
 //! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
@@ -79,6 +81,14 @@ pub(crate) enum Heard<'a> {
         after: f64,
         max: f64,
     },
+    /// A hit of `attacker`, through `by` if any, of tags `tags`, an effect's or not, took at least
+    /// 1 of its health, and it lives.
+    Taken {
+        attacker: EntityId,
+        by: Option<EntityId>,
+        tags: &'a [String],
+        effect: bool,
+    },
     /// It began an item of this slot type.
     Began(i64),
     /// A hit of `killer` took it to 0.
@@ -101,10 +111,10 @@ impl Sim {
         }
         let content = &self.content;
         let tags = match event {
-            Heard::Dealt { by: Some(by), .. } => {
+            Heard::Dealt { by: Some(by), .. } | Heard::Taken { by: Some(by), .. } => {
                 self.ents.tags.get(&by).map_or(&[][..], Vec::as_slice)
             }
-            Heard::Dealt { tags, .. } => tags,
+            Heard::Dealt { tags, .. } | Heard::Taken { tags, .. } => tags,
             _ => &[],
         };
         let fires: Vec<Fire> = self
@@ -115,6 +125,8 @@ impl Sim {
                 let EffectDetail::Trigger(trigger) = &found.effect.as_ref()?.detail else {
                     return None;
                 };
+                let tagged = trigger.dealt_tag.is_empty() || has_tag(tags, &trigger.dealt_tag);
+                let blocked = trigger.blocked_tags.iter().any(|tag| has_tag(tags, tag));
                 let (fires, other) = match event {
                     Heard::Dealt {
                         victim,
@@ -122,9 +134,6 @@ impl Sim {
                         max,
                         ..
                     } => {
-                        let tagged =
-                            trigger.dealt_tag.is_empty() || has_tag(tags, &trigger.dealt_tag);
-                        let blocked = trigger.blocked_tags.iter().any(|tag| has_tag(tags, tag));
                         let left = health.trunc();
                         let low = left > 0.0 && left <= threshold(max, trigger.health_share);
                         let heard = trigger.on_dealt || (trigger.on_low_victim && low);
@@ -149,6 +158,12 @@ impl Sim {
                         let at = threshold(max, trigger.health_share);
                         let heard = trigger.on_fell && !(effect && trigger.fell_unheard_effects);
                         (heard && before > at && at >= after, by)
+                    }
+                    Heard::Taken {
+                        attacker, effect, ..
+                    } => {
+                        let heard = trigger.on_taken && !(effect && trigger.fell_unheard_effects);
+                        (heard && tagged && !blocked, attacker)
                     }
                     Heard::Began(slot_type) => (
                         trigger.on_begin != -1 && trigger.on_begin == slot_type,

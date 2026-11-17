@@ -588,7 +588,7 @@ pub fn load_hub_entry(
         None => BaseStats::of(Data::builtin()),
     };
     let players = PlayerBuilder::load(&install, base).map_err(|error| unreadable(&error))?;
-    let players = players.with_world(content);
+    let players = (players.with_world(content)).with_swapped_swings(&install, &content.abilities);
     HubEntry::new(shared, Arc::new(players), Some(starter))
         .map(Arc::new)
         .map_err(StartupError::HubEntry)

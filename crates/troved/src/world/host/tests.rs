@@ -7815,12 +7815,17 @@ type Overrides = Vec<(u64, String, Vec<(u64, Vec<u8>)>)>;
 /// The changes of `messages` to `holder`'s effect map f1: its adds ([`Overrides`]) and the ids it
 /// removes.
 fn f1_patches(messages: &[RawMessage], holder: u64) -> (Overrides, Vec<u64>) {
+    map_patches(messages, holder, 1)
+}
+
+/// [`f1_patches`] of `holder`'s effect map `map`, f0 a hit's.
+fn map_patches(messages: &[RawMessage], holder: u64, map: u64) -> (Overrides, Vec<u64>) {
     use trove_entity::{Change, ComponentView, Val};
     let (mut added, mut removed) = (Vec::new(), Vec::new());
     for body in deltas(messages, holder, 0x102) {
         let Some(patch) = ComponentView::parse_delta(0x102, &body)
             .unwrap()
-            .patch(0, 1)
+            .patch(0, map)
         else {
             continue;
         };
@@ -7937,8 +7942,10 @@ fn an_ice_mages_locked_begin_is_cancelled_and_its_switches_move_its_cooldowns_an
     f.host.drain_inbox(&mut f.store, SessionId(1));
     assert!(drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 85)));
     assert!(drain(&mut to_bob).contains(&protocol::begin_interaction(41, item as i64)));
-    // She buys the knight, a class not listed: the summon's pending cooldown completes with
-    // empty strings, the passive goes for both, and no cooldown starts.
+    // She buys the knight, a class not listed here (it is since its step KN9): the summon's
+    // pending cooldown completes with empty strings, the passive goes for both, and no cooldown
+    // starts.
+    f.host.set_engine_classes(&["icemage"]);
     let crash = prefab_key(&crash);
     let bought = f.host.purchase_class(&mut f.store, SessionId(1), "knight");
     assert!(bought.unwrap().is_some_and(|switch| switch.changed));
@@ -8295,6 +8302,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
         }]);
         let trigger = EffectDetail::Trigger(Trigger {
             applies: applies(AURA),
+            on_taken: false,
             on_dealt: false,
             on_death: false,
             on_fell: false,
@@ -10019,6 +10027,10 @@ impl PickerClient {
             catalog: None,
         };
         let answer = self.actions.on_event(&context, event, params).unwrap();
+        if let Some((counter, path)) = answer.swing_begin {
+            let plan = f.host.swing_plan(SessionId(1), &path, now.into_std());
+            self.actions.set_plan(counter, plan);
+        }
         if let Some((counter, item, path)) = answer.picker_begin {
             let picked = f
                 .host
@@ -10758,6 +10770,181 @@ fn a_listed_bare_pickers_begin_swings_what_it_plays_and_an_unlisted_one_strikes_
     assert_eq!(attack.ability.as_deref(), Some(BARE_PICKER.as_bytes()));
 }
 
+/// The knight's step KN4. A listed class's bare 0x6C runs on the engine. A held `basic_` one
+/// {f19 ×0.7, its hit's f16 a stun} shows Bob its begin and the mod, swings at its plan's hit
+/// (0.3 s) and stuns the mob; its End takes the mod off, and the swing begun before it is its
+/// last. A click of a slam {f5 20, f23 2 s} spends 20, starts its cooldown and strikes once; a
+/// click within the cooldown, or below 0 energy after a heave {f5 150}, is cancelled to Alice at
+/// its deadline and strikes nothing, even before her connection stops it; one begun under another
+/// item's id is cancelled at once, its swings stopped.
+#[test]
+fn a_listed_bare_melee_runs_on_the_engine_with_its_cost_cooldown_and_slow() {
+    use trove_content::tables::{
+        AbilityUse, DamageInfo, DamageParameters, Effect, EffectBase, EffectDetail,
+        MELEE_COMPONENT, Melee, Modifier, Prefab, STUN_COMPONENT, Stun, UseKind, prefab_key,
+    };
+    const BASIC: &str = "abilities/zq/basic_slash";
+    const SLAM: &str = "abilities/zq/slam";
+    const HEAVE: &str = "abilities/zq/heave";
+    const STUN: &str = "abilities/zq/slash_stun";
+    let slow = Modifier {
+        stat: 8,
+        op: 4,
+        amount: 0.7,
+        ..Modifier::read(&Default::default())
+    };
+    let melee = |path: &str, slot, melee: Melee, on_hit: &str| {
+        let hit = DamageParameters {
+            hit: DamageInfo {
+                flat: 10,
+                damage_type: 0,
+                ..DamageInfo::DEFAULT
+            },
+            on_hit: on_hit.to_owned(),
+            second_effect: String::new(),
+        };
+        AbilityUse {
+            path: prefab_key(path),
+            components: vec![MELEE_COMPONENT],
+            slot_type: Some(slot),
+            kind: UseKind::Melee(melee),
+            hits: vec![(MELEE_COMPONENT, 0, hit)],
+            ..AbilityUse::default()
+        }
+    };
+    let (charges, cast_modifiers) = (1, vec![slow]);
+    let swinging = Melee {
+        cast_modifiers,
+        charges,
+        ..Melee::default()
+    };
+    let slam = Melee {
+        cost: 20,
+        cooldown: 2.0,
+        charges,
+        ..Melee::default()
+    };
+    let heave = Melee {
+        cost: 150,
+        charges,
+        ..Melee::default()
+    };
+    let more = vec![
+        melee(BASIC, 1, swinging, &prefab_key(STUN)),
+        melee(SLAM, 2, slam, ""),
+        melee(HEAVE, 3, heave, ""),
+    ];
+    let base = EffectBase {
+        world_check: true,
+        duration: 1.0,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        factor: 1.0,
+    };
+    let detail = EffectDetail::Stun(Stun {
+        freezes_animation: true,
+        field_3: false,
+    });
+    let stun = Prefab {
+        path: prefab_key(STUN),
+        components: vec![STUN_COMPONENT],
+        effect: Some(Effect {
+            component: STUN_COMPONENT,
+            base,
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, vec![stun]);
+    let mut client = PickerClient::new(&f);
+    let (alice, inbox) = (SessionId(1), f.host.inbox(SessionId(1)).unwrap());
+    let account = f.host.members[&alice].account;
+    let (fae, [x, y, z]) = f
+        .host
+        .spawn_objects(account, mob("fae"), 1)
+        .unwrap()
+        .entities[0];
+    f.moved(1, [x - 0.5, y, z]);
+    f.moved(2, [x, y, z + 11.0]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let (ms, began) = (Duration::from_millis, client.base);
+    let at = |late| tokio::time::Instant::from_std(began + ms(late));
+    let ids = [BASIC, SLAM, HEAVE].map(|path| bar_id(&f, path));
+    // As the game connection posts them: the strikes of a use the engine does not run fall away.
+    let strike = |f: &mut Fixture, client: &mut PickerClient, late, path: &str| {
+        let attacks = client.actions.attacks(at(late));
+        let ours = attacks
+            .iter()
+            .filter(|a| a.ability.as_deref() == Some(path.as_bytes()))
+            .filter(|a| !f.host.unrun_melee(alice, a.ability.as_deref(), a.counter));
+        let ours: Vec<_> = ours.collect();
+        let hits = ours.into_iter().map(|a| {
+            f.host.strike(
+                &mut f.store,
+                alice,
+                a.strike.clone(),
+                Some(path.as_bytes()),
+                Instant::now(),
+            )
+        });
+        hits.collect::<Vec<usize>>()
+    };
+    // Held 1 s: the begin and the mod on, one swing's hit at 0.3 s, the stun on the mob, then
+    // the end and the mod off.
+    client.begin(&mut f, ids[0], 1, BASIC);
+    let seen = drain(&mut to_bob);
+    assert!(seen.contains(&protocol::begin_interaction(41, ids[0] as i64)));
+    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1, "the mod on");
+    assert!(strike(&mut f, &mut client, 290, BASIC).is_empty());
+    assert_eq!(strike(&mut f, &mut client, 310, BASIC), [1]);
+    let (stunned, _) = map_patches(&drain(&mut to_bob), fae, 0);
+    let stunned: Vec<&String> = stunned.iter().map(|(_, path, _)| path).collect();
+    assert_eq!(stunned, [&prefab_key(STUN)]);
+    client.late = ms(1000);
+    client.end(&mut f, 1);
+    let seen = drain(&mut to_bob);
+    assert!(seen.contains(&protocol::end_interaction(41)));
+    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1, "the mod off");
+    // The swing begun at 0.8 s, before the end, hits at 1.1 s; none begins after it.
+    assert_eq!(strike(&mut f, &mut client, 1400, BASIC), [1]);
+    assert!(strike(&mut f, &mut client, 1990, BASIC).is_empty());
+    // A click of the slam: 20 spent and its cooldown told at once, one strike at its hit.
+    client.late = ms(2000);
+    drain(&mut to_alice);
+    client.begin(&mut f, ids[1], 2, SLAM);
+    client.late = ms(2100);
+    client.end(&mut f, 2);
+    let told = drain(&mut to_alice);
+    assert!(told.contains(&protocol::set_combat_energy_local(41, 80)));
+    assert_eq!(cooldowns_started(&told, 41), [(prefab_key(SLAM), 2.0)]);
+    assert_eq!(strike(&mut f, &mut client, 2310, SLAM), [1]);
+    assert!(strike(&mut f, &mut client, 3000, SLAM).is_empty());
+    // A click within the cooldown, then one below 0 energy: each cancelled at its deadline, its
+    // strike stopped, and one that falls before the connection hears strikes nothing.
+    for (late, counter) in [(2500, 3), (5000, 5)] {
+        client.late = ms(late);
+        if counter == 5 {
+            client.begin(&mut f, ids[2], 4, HEAVE);
+            client.end(&mut f, 4);
+        }
+        drain(&mut to_alice);
+        client.begin(&mut f, ids[1], counter, SLAM);
+        client.end(&mut f, counter);
+        f.host.think(&mut f.store, began + ms(late + 300));
+        assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, counter)));
+        assert_eq!(inbox.take_stopped(), [counter]);
+        assert!(strike(&mut f, &mut client, late + 1000, SLAM).is_empty());
+        client.actions.stop_swings(counter);
+    }
+    // A slam begun under the heave's id is no bar item's: cancelled at once, its swings stopped.
+    client.late = ms(7000);
+    client.begin(&mut f, ids[2], 6, SLAM);
+    assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 6)));
+    assert_eq!(inbox.take_stopped(), [6]);
+}
+
 /// The made-up kit of the neon ninja's step NN4 beside the bare picker: two items the picker may
 /// be swapped to, at 23 and 19, and self-casts that swap it to them.
 const SWAP_BLADES: &str = "abilities/zq/blades";
@@ -11381,6 +11568,7 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
             by_holder: true,
             ..Applies::default()
         },
+        on_taken: false,
         on_dealt: false,
         on_death: false,
         on_fell: false,
@@ -13295,6 +13483,90 @@ fn a_fuel_pool_tells_everyone_each_change_and_a_newcomer_its_pools() {
         0xae, 0x01, 0xce, 0x01, 0xae, 0x02, 0x14, 0x1e, 0x24, 0x1e, 0x08, 0x1e, 0x1e,
     ];
     assert_eq!(deltas(&frame, 41, 0x1CC), [entries.to_vec()]);
+}
+
+/// The knight's step KN3 (the design's D5): a class switch tells the reset of a type whose
+/// definition's f4 holds 1, drops a pool of the f1 map without it with no `OnFuelChanged`, its
+/// entry back to 0 in the same 0x1CC update, and leaves a pool of the f0 map untouched.
+#[test]
+fn a_class_switch_drops_a_pool_that_does_not_reset_with_no_event() {
+    use trove_content::tables::{
+        AbilityUses, Effect, EffectBase, EffectDetail, FUEL_CHANGE_COMPONENT, FuelDef, FuelDefs,
+        FuelMode, Prefab, Prefabs, UseKind, prefab_key,
+    };
+    use trove_world::abilities::AbilityInput;
+    // A new player's first two bar items cast a 0x20C {4, +3} and one {3, +1}.
+    let mut probe = Fixture::new();
+    let alice = probe.account("Alice");
+    probe.join(1, alice, 41);
+    let bar = probe.host.ability_bar(SessionId(1)).unwrap();
+    let fuel = |path: &str, kind, amount| Prefab {
+        path: prefab_key(path),
+        components: vec![FUEL_CHANGE_COMPONENT],
+        effect: Some(Effect {
+            component: FUEL_CHANGE_COMPONENT,
+            base: EffectBase {
+                world_check: true,
+                duration: f32::MIN,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                factor: 1.0,
+            },
+            detail: EffectDetail::Fuel { kind, amount },
+        }),
+        ..Prefab::default()
+    };
+    let cast = |(path, _): &(String, u64), effect: &str| {
+        let mut cast = engine_cast(path);
+        if let UseKind::SelfCast(this) = &mut cast.kind {
+            (this.effects, this.cooldown, this.cost) = (vec![prefab_key(effect)], 0.0, 0);
+        }
+        cast
+    };
+    let mut content = (*tables::placeholder()).clone();
+    let added = [fuel("zq/upgrade", 4, 3.0), fuel("zq/flask", 3, 1.0)];
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(added));
+    let uses = [cast(&bar[0], "zq/upgrade"), cast(&bar[1], "zq/flask")];
+    content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+    // Made-up definitions as the install's dragonpower, flask and upgrade.
+    let def = |flags| FuelDef {
+        max: 1e5,
+        mode: FuelMode::Keep,
+        rate: 0.0,
+        flags,
+    };
+    content.fuels = FuelDefs::from_defs([(1, def(vec![1])), (3, def(vec![2])), (4, def(vec![]))]);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let at = Instant::now();
+    for (counter, (path, item)) in (1..).zip(&bar[..2]) {
+        push(&f, begin(*item, counter, path), at);
+        let path = path.clone();
+        push(&f, AbilityInput::End { counter, path }, at);
+    }
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    drain(&mut to_alice);
+    let filled = [(4, 0.0, 3.0), (3, 0.0, 1.0)].map(|change| (41, change, Some(230)));
+    assert_eq!(fuel_told(&drain(&mut to_bob)), filled);
+
+    // Only type 1 is told; f1's map patches key 1 (0 to 0, neither field) and key 4 (f0 0),
+    // and f0's map, the flask's, is not in the update.
+    f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    let entries = [
+        0xae, 0x01, 0xce, 0x01, 0xae, 0x02, 0x14, 0x1e, 0x44, 0x04, 0, 0, 0, 0, 0x1e, 0x08, 0x1e,
+        0x1e,
+    ];
+    for reader in [&mut to_alice, &mut to_bob] {
+        let frames = drain_frames(reader);
+        let mut told = frames.iter().filter(|frame| !fuel_told(frame).is_empty());
+        let frame = told.next().expect("a frame tells of fuel");
+        assert_eq!(fuel_told(frame), [(41, (1, 0.0, 0.0), Some(230))]);
+        assert_eq!(deltas(frame, 41, 0x1CC), [entries.to_vec()]);
+        assert!(told.next().is_none());
+    }
 }
 
 // ----- gardening (the gardening design) ----------------------------------------------------

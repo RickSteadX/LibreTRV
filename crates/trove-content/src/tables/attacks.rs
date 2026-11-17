@@ -226,11 +226,12 @@ impl DamageInfo {
 
     /// The fuel a landing on a mob or a player fills for its dealer, f17's type by f15 (OBSERVED,
     /// the ninja's sword in the goldens, one gain a target); `None` without a type or for an
-    /// amount of 0 or less. One below 0 spends its size (FACT, the ninja design's X1), which the
-    /// engine does not run: a chain with one is not engine-ready ([`super::Readiness::unread`]).
+    /// amount of 0. One below 0 spends its size (FACT `FUN_1406dc000`, the knight's buffed swings,
+    /// knight step KN2).
     #[must_use]
+    #[allow(clippy::float_cmp)]
     pub fn fuel_gain(&self) -> Option<(u32, f32)> {
-        (self.fuel_type != 0 && self.fuel_amount > 0.0)
+        (self.fuel_type != 0 && self.fuel_amount != 0.0)
             .then_some((self.fuel_type, self.fuel_amount))
     }
 

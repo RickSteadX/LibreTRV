@@ -340,7 +340,8 @@ impl Sim {
         let mut told = Vec::new();
         for (&mob, mind) in &mut self.ents.brain {
             let near = distance(mind.ai.position(now), at) <= PULL_RADIUS;
-            if mind.ai.dead() || mind.ai.target() != Some(owner) || !near {
+            // A taunted one keeps its taunter (crate::mobs).
+            if mind.ai.dead() || mind.ai.target() != Some(owner) || !near || mind.ai.taunted() {
                 continue;
             }
             let mut acts = Vec::new();

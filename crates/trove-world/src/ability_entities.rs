@@ -150,7 +150,7 @@ use crate::effects::{EffectMap, NO_CASTER, SpawnRequest, TOLD_SHAPE, Via};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
-use crate::instance::{Dealer, Hit, HitPath, Player, Rolls, Sim, Vitals};
+use crate::instance::{Dealer, Hit, HitPath, Landing, Player, Rolls, Sim, Vitals};
 use crate::lootbox::Pinata;
 use crate::mobs::sheet::MOVEMENT_SPEED;
 use crate::mobs::{CREATURE_KIND, MobAttack, MobRank, MobSeed, MobView};
@@ -1642,10 +1642,10 @@ impl Sim {
             dealer
         };
         // A type-4 hit of a classless caster lands nothing at all, nor its f16 (module docs).
-        let Some(dealt) = dealer.resolves(&hit.hit) else {
+        if dealer.resolves(&hit.hit).is_none() {
             debug!(caster = %caster, "an ability entity's type-4 hit without a class; nothing lands");
             return Vec::new();
-        };
+        }
         let form = if trap && !blast {
             HitForm::Effect {
                 names_holder: false,
@@ -1659,38 +1659,59 @@ impl Sim {
             damage: hit.hit,
             form,
             tags: &[],
+            spike: false,
         };
+        let targets: Vec<EntityId> = targets.iter().map(|target| target.entity).collect();
+        let rolled = !(swing || cast || trap);
+        self.land_all(
+            blocks,
+            (caster, source, dealer.session),
+            (&targets, Some(hit)),
+            (now, depth),
+            |sim, target| {
+                let rolls = if rolled { Rolls::Own } else { Rolls::Never };
+                sim.land(target, &blow, now, rolls)
+            },
+        )
+    }
+
+    /// Lands a hit on each of `targets` in turn by `land`, then, with `hit` its `DamageParameters`
+    /// cast by `caster` with the source `source`, its f16 on each it landed on and that effect's
+    /// spawns, `depth` spawns deep, and its f20 once on the chain's root, however many it landed
+    /// on; last the kills' experience for `session`'s player (module docs). An engine's hit's
+    /// tail, and an engine-run melee strike's (`Instance::strike`); with no `hit` a strike of
+    /// today's, which lands alone. A hit of damage type −1 is never applied; its f16 still goes on.
+    pub(crate) fn land_all(
+        &mut self,
+        blocks: &Blocks,
+        (caster, source, session): (EntityId, Option<i64>, Option<SessionId>),
+        (targets, hit): (&[EntityId], Option<&DamageParameters>),
+        (now, depth): (Instant, u8),
+        mut land: impl FnMut(&mut Self, EntityId) -> Option<Landing>,
+    ) -> Vec<Outgoing> {
         let (mut events, mut kills, mut second) = (Vec::new(), 0u32, None);
-        for target in targets {
-            let owner = self.second_holder(hit, target.entity, caster);
-            // A hit of damage type −1 is never applied; its f16 still goes on (module docs).
-            if dealt.damage_type != NEVER_APPLIED {
-                let rolls = if swing || cast || trap {
-                    Rolls::Never
-                } else {
-                    Rolls::Own
-                };
-                let Some(landing) = self.land(target.entity, &blow, now, rolls) else {
+        for &target in targets {
+            let owner = hit.and_then(|hit| self.second_holder(hit, target, caster));
+            if hit.is_none_or(|hit| hit.hit.damage_type != NEVER_APPLIED) {
+                let Some(landing) = land(self, target) else {
                     continue;
                 };
                 events.extend(landing.events);
                 kills = kills.saturating_add(landing.kills);
             }
-            if !hit.on_hit.is_empty() {
-                let applied =
-                    self.apply((target.entity, caster, source), &hit.on_hit, Via::Hit, now);
+            if let Some(hit) = hit.filter(|hit| !hit.on_hit.is_empty()) {
+                let applied = self.apply((target, caster, source), &hit.on_hit, Via::Hit, now);
                 events.extend(applied.events);
                 events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
             }
             second = second.or(owner);
         }
-        // Its f20 once, on the chain's root, however many it landed on (module docs).
-        if let Some(owner) = second {
+        if let (Some(owner), Some(hit)) = (second, hit) {
             let applied = self.apply((owner, owner, source), &hit.second_effect, Via::Hit, now);
             events.extend(applied.events);
             events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
         }
-        if let Some(session) = dealer.session {
+        if let Some(session) = session {
             events.extend(self.kill_experience(session, kills));
         }
         events

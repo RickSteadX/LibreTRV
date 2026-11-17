@@ -1035,7 +1035,9 @@ fn event_subject(event: &WorldEvent) -> Option<u64> {
         | WorldEvent::CooldownChanged { player, .. }
         | WorldEvent::CooldownCompleted { player, .. }
         | WorldEvent::EffectStatsChanged { player, .. } => Some(player.0),
-        WorldEvent::FuelChanged { entity, .. } => Some(entity.0),
+        WorldEvent::FuelChanged { entity, .. } | WorldEvent::FuelDropped { entity, .. } => {
+            Some(entity.0)
+        }
         WorldEvent::BulletFired { owner, .. } => Some(owner.0),
         WorldEvent::EffectAdded { holder, .. }
         | WorldEvent::EffectRefreshed { holder, .. }
@@ -3071,7 +3073,7 @@ impl WorldHost {
         let fuel = self.fuel_picker_at(session, slot);
         let melee = matches!(ability.kind, UseKind::Melee(_));
         if !content.abilities.engine_ready(&picked)
-            || !(melee || engine_begins(ability))
+            || !engine_begins(ability)
             || (matches!(
                 ability.kind,
                 UseKind::Shooter(_) | UseKind::Fan(_) | UseKind::Charged(_) | UseKind::Channel(_)
@@ -3119,17 +3121,16 @@ impl WorldHost {
         self.route_engine(store, events, at);
     }
 
-    /// `session`'s player's swings of the picked use `counter`, which the engine cancelled, stop.
+    /// `session`'s player's swings and strike of the use `counter`, which the engine cancelled,
+    /// stop, a pick's or a bare melee's (knight step KN4).
     fn stop_cancelled_swings(&mut self, session: SessionId, player: EntityId, counter: i64) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
         };
-        if member.entity == player
-            && member
+        if member.entity == player {
+            member
                 .picked
-                .is_some_and(|picked| picked.melee && picked.counter == counter)
-        {
-            member.picked = None;
+                .take_if(|picked| picked.melee && picked.counter == counter);
             member.inbox.stop_swings(counter);
         }
     }
@@ -3435,9 +3436,12 @@ impl WorldHost {
         // Its fuel resets go before its update, as in the official switch frame, where both share
         // one frame (OBSERVED; the ninja design's D5); the separate frame is ours. An attached
         // familiar goes or comes after them in that frame (OBSERVED; the Dracolyte's step DR4).
-        let (fuel, events) = events
-            .into_iter()
-            .partition(|out| matches!(out.event, WorldEvent::FuelChanged { .. }));
+        let (fuel, events) = events.into_iter().partition(|out| {
+            matches!(
+                out.event,
+                WorldEvent::FuelChanged { .. } | WorldEvent::FuelDropped { .. }
+            )
+        });
         self.end_pass();
         self.pass = Some(BTreeMap::new());
         self.route(fuel, None);
@@ -3731,6 +3735,10 @@ impl WorldHost {
                 trace!(session = %session, "a begin of an item neither unlocked on the bar, a held thrower nor the ridden conveyance's; cancelled");
                 let cancel = protocol::cancel_interaction(entity.0, *counter);
                 self.deliver_frame(session, vec![cancel], Delivery::Reliable);
+                // An engine-run melee's swings and strike stop with it (knight step KN4).
+                if let Some(member) = self.members.get(&session) {
+                    member.inbox.stop_swings(*counter);
+                }
                 continue;
             }
             if let AbilityInput::FanShot { item, path, .. }
@@ -3904,7 +3912,7 @@ impl WorldHost {
         let (vaults, events): (Vec<Outgoing>, Vec<Outgoing>) = events
             .into_iter()
             .partition(|outgoing| matches!(outgoing.event, WorldEvent::VaultOpened { .. }));
-        // Its client cancels a picked swing the engine cancelled, so no end need come.
+        // Its client cancels a swing the engine cancelled, so no end need come.
         for outgoing in &events {
             if let WorldEvent::InteractionCancelled {
                 player, counter, ..
@@ -4021,10 +4029,10 @@ impl WorldHost {
     /// attacks give, [`crate::world::content::PlayerBuilder::attacks`]; one troved knows no
     /// damage of, or none, hits as `trove_world::combat::unknown_attack`; one that hurts nothing
     /// itself or through what it spawns, a heal or a shield, strikes nothing) and the stats of the
-    /// striker and its targets; its fuel only for an engine-ready item of a class the engine runs
-    /// ([`WorldHost::engine_class`]). A kill's experience is kept in the store, and the striker's
-    /// own client gets its class's progress after the kill ([`WorldHost::progress_made`]). Returns
-    /// how many mobs and players it hit.
+    /// striker and its targets; its fuel, a melee's f16 and f20 and its hit override, only for an
+    /// engine-ready item of a class the engine runs ([`WorldHost::engine_class`]). A kill's
+    /// experience is kept in the store, and the striker's own client gets its class's progress
+    /// after the kill ([`WorldHost::progress_made`]). Returns how many mobs and players it hit.
     pub(crate) fn strike(
         &mut self,
         store: &mut Store,
@@ -4059,20 +4067,51 @@ impl WorldHost {
                 fuel_type: if engine { damage.fuel_type } else { 0 },
                 ..damage
             });
-        let outcome =
-            match self
-                .registry
-                .strike(session, strike.clone(), damage.as_ref(), now, &sees)
-            {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    trace!(session = %session, %error, "strike of a player not in a world");
-                    return 0;
-                }
-            };
-        trace!(session = %session, ?strike, hits = outcome.hits, known = damage.is_some(), "strike");
+        // An engine-run melee's own hit puts on its f16 and f20 (knight step KN1), and a hit
+        // override held for its slot type swaps it (step KN2).
+        let content = Arc::clone(self.registry.content());
+        let ability = path
+            .filter(|_| engine)
+            .and_then(|path| content.abilities.get(path));
+        let melee = ability.and_then(|ability| {
+            let hit = ability.melee_hit()?;
+            let slot_type = ability.slot_type;
+            Some(trove_world::EngineMelee { hit, slot_type })
+        });
+        let damage = (damage.as_ref(), melee);
+        let outcome = match self
+            .registry
+            .strike_with(session, strike.clone(), damage, now, &sees)
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                trace!(session = %session, %error, "strike of a player not in a world");
+                return 0;
+            }
+        };
+        let known = damage.0.is_some();
+        trace!(session = %session, ?strike, hits = outcome.hits, known, "strike");
         self.route_with_progress(store, outcome.events);
         outcome.hits
+    }
+
+    /// Whether an attack of `ability` in `session`'s player's interaction `counter` is an engine-run
+    /// 0x6C's, of a class the engine runs, that the engine does not run as swings: its begin
+    /// refused or cancelled before the game connection's swings heard, it strikes nothing (knight
+    /// step KN4).
+    pub(crate) fn unrun_melee(
+        &self,
+        session: SessionId,
+        ability: Option<&[u8]>,
+        counter: Option<i64>,
+    ) -> bool {
+        let abilities = &self.registry.content().abilities;
+        let path = ability.and_then(|path| std::str::from_utf8(path).ok());
+        let melee =
+            path.and_then(|path| abilities.get(path).filter(|_| abilities.engine_ready(path)));
+        let melee = melee.is_some_and(|ability| matches!(ability.kind, UseKind::Melee(_)));
+        let swings = counter.is_some_and(|counter| self.registry.swings(session, counter));
+        melee && self.engine_class(session) && !swings
     }
 
     /// Routes `events` of a hit's, a strike's, an ability input's or the tick's, with each kill's
@@ -5659,6 +5698,12 @@ impl WorldHost {
                 entry.amount = changed.then_some(new).or(entry.amount);
                 entry.at = at.map(|at| self.world_time_at(to, at)).or(entry.at);
                 written.extend(at.map(|at| (entity.0, at)));
+            }
+            // A quiet drop's entry goes back to 0 (the knight design's D5).
+            if let WorldEvent::FuelDropped { entity, kind, .. } = event {
+                let held = fuel.entry((to, entity.0)).or_default();
+                let entry = held.entry(kind).or_insert_with(|| self.fuel_entry(kind));
+                entry.amount = Some(0.0);
             }
             if let WorldEvent::PlayerSpawned(view) = &event {
                 // The others present, for a newcomer: built off the world's thread, before it is

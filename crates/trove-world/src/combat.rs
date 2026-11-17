@@ -160,6 +160,17 @@ pub enum Strike {
     },
 }
 
+/// An engine-run melee's own hit, its 0x6C's f0, and its item's 0x82 slot type, which a held hit
+/// override of that slot type replaces for one strike (knight steps KN1 and KN2,
+/// [`crate::Registry::strike_with`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EngineMelee<'a> {
+    /// Its hit.
+    pub hit: &'a trove_content::tables::DamageParameters,
+    /// Its item's slot type, `None` without one.
+    pub slot_type: Option<i64>,
+}
+
 /// What hit, in an event about a hit ([`crate::WorldEvent::MobHit`],
 /// [`crate::WorldEvent::PlayerHurt`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2,12 +2,14 @@
 //! shield its holder holds, in id order, clamps and counts the hits it acts on, and one used up
 //! goes. Before them each damage modifier (0x20A) the holder holds, in id order, scales the hits
 //! of the types it lists (Shadow Titans step DN1); one with a capacity is not run (the readiness
-//! rule), and a mob takes no push here for its push factors to scale.
+//! rule), and a mob takes no push here for its push factors to scale. After them its damage
+//! shares (0x32C) move a part of what is left to their casters (`Sim::land`; knight step KN7).
 
 use std::cmp::Ordering;
 
 use trove_content::tables::{
-    DAMAGE_MODIFIER_COMPONENT, DamageInfo, DamageModifier, EffectDetail, Shield,
+    DAMAGE_MODIFIER_COMPONENT, DamageInfo, DamageModifier, EffectDetail, REDIRECT_COMPONENT,
+    Redirect, Shield,
 };
 
 use super::EffectStore;
@@ -59,7 +61,7 @@ impl Incoming {
 }
 
 /// What the holder's shields left of a hit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Shielded {
     /// What the hit takes now.
     pub(crate) amount: i64,
@@ -67,6 +69,9 @@ pub(crate) struct Shielded {
     pub(crate) spent: Vec<EntityId>,
     /// The damage modifiers that scaled it and show it ([`DamageModifier::shows`]).
     pub(crate) modified: Vec<EntityId>,
+    /// The damage shares the holder holds, in id order, whatever the hit passes: each one's caster
+    /// and its share of health (`Sim::share_out`).
+    pub(crate) shares: Vec<(EntityId, f32)>,
 }
 
 /// The shield of the prefab at `path` in `content`.
@@ -81,6 +86,14 @@ fn shield_of<'c>(content: &'c WorldContent, path: &str) -> Option<&'c Shield> {
 fn modifier_of<'c>(content: &'c WorldContent, path: &str) -> Option<&'c DamageModifier> {
     match &content.prefabs.get(path)?.effect.as_ref()?.detail {
         EffectDetail::DamageModifier(modifier) => Some(modifier),
+        _ => None,
+    }
+}
+
+/// The damage share of the prefab at `path` in `content`.
+fn redirect_of<'c>(content: &'c WorldContent, path: &str) -> Option<&'c Redirect> {
+    match &content.prefabs.get(path)?.effect.as_ref()?.detail {
+        EffectDetail::Redirect(share) => Some(share),
         _ => None,
     }
 }
@@ -111,8 +124,8 @@ fn clamp(amount: i64, low: f32, high: f32) -> i64 {
 
 impl EffectStore {
     /// The damage modifiers and shields `holder` holds on the hit `hit` (module docs): what the hit
-    /// takes after them, the shields it used up and the modifiers that show it. A hit with f24
-    /// passes them all, one with flag bit 2 every shield.
+    /// takes after them, the shields it used up, the modifiers that show it and the damage shares
+    /// it holds. A hit with f24 passes them all but the shares, one with flag bit 2 every shield.
     pub(crate) fn shield(
         &mut self,
         content: &WorldContent,
@@ -123,18 +136,24 @@ impl EffectStore {
             amount: hit.amount,
             spent: Vec::new(),
             modified: Vec::new(),
+            shares: Vec::new(),
         };
+        let mut modifiers = Vec::new();
+        for effect in self.on(holder) {
+            if effect.component == REDIRECT_COMPONENT
+                && let Some(share) = redirect_of(content, &effect.prefab)
+            {
+                shielded.shares.push((effect.caster, share.health));
+            } else if effect.component == DAMAGE_MODIFIER_COMPONENT
+                && let Some(modifier) = modifier_of(content, &effect.prefab)
+                && modifier.takes(hit.damage_type)
+            {
+                modifiers.push((effect.id, modifier));
+            }
+        }
         if hit.passes_shields {
             return shielded;
         }
-        let held = self
-            .on(holder)
-            .filter(|e| e.component == DAMAGE_MODIFIER_COMPONENT);
-        let modifiers = held.filter_map(|effect| {
-            let modifier = modifier_of(content, &effect.prefab)?;
-            let takes = modifier.takes(hit.damage_type);
-            takes.then_some((effect.id, modifier))
-        });
         for (id, modifier) in modifiers {
             // Truncated, as the clamp's (ours).
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]

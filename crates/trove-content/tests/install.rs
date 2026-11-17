@@ -1679,7 +1679,9 @@ fn abilities_hit_blocks_mobs_and_players_with_their_damage_parameters() {
         hit("abilities/icemage/iceshards"),
         Some((350, 1, 2.25, 1.0, 0.0))
     );
-    // The knight's charge hurts through its dash's field 1 (FACT, the exe: 0x78 `+0xE0`).
+    // The knight's charge hurts through its dash's field 1, its end hit (FACT, the exe: 0x78
+    // `+0xE0`), the figure of today's route's strike, which no class takes on 103-457 since step
+    // KN9: the engine's flight lands field 1 at its stop and field 12 on its way.
     assert_eq!(hit("abilities/knight/charge"), Some((50, 0, 6.5, 1.0, 0.0)));
     // A heal hurts nothing; an attack does.
     assert!(attacks.is_harmless("abilities/knight/shield_heal"));

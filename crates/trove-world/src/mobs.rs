@@ -17,7 +17,11 @@
 //! one is: none aggroes on it, and one chasing it gives up (FACT `FUN_14077a7c0`; at once,
 //! INFERRED). A lure, a player's minion holding `redirectaggro` (`crate::ability_entities`), stands
 //! among the players: a pick takes one within its search before the nearest, one whose lure goes
-//! picks anew before it gives up (FACT `FUN_14077a140`), and a swing at one lands nothing.
+//! picks anew before it gives up (FACT `FUN_14077a140`), and a swing at one lands nothing. A
+//! taunt it holds turns its chase to the taunter at each tick that is a valid target, before any
+//! lure or the nearest; while it holds, the taunter outlasts its picks, a lure's pull, its give-up
+//! and its leash, and at its end the mob picks anew, the nearest, else gives up (FACT
+//! `FUN_1407a2780`, `FUN_1407a2ba0`; its order and pins INFERRED from the per-tick set).
 //!
 //! A mob moves over the blocks by the client's motion rules ([`crate::motion`]), with its own box
 //! and gravity ([`MobSeed`]), as the official server simulated its mobs (INFERRED): it climbs and
@@ -1708,6 +1712,10 @@ pub(crate) struct Brain {
     lures: Vec<EntityId>,
     /// Whether its target was a lure at its last chase tick.
     lured: bool,
+    /// The taunter it chases at this tick, while a taunt holds it ([`Brain::taunt`]).
+    taunter: Option<EntityId>,
+    /// Whether a taunt's end cleared its target, so that it picks anew at its next chase tick.
+    untaunted: bool,
 }
 
 impl Brain {
@@ -1794,6 +1802,8 @@ impl Brain {
             ranked: seed.ranked,
             lures: Vec::new(),
             lured: false,
+            taunter: None,
+            untaunted: false,
         }
     }
 
@@ -1850,6 +1860,29 @@ impl Brain {
     pub(crate) fn lure(&mut self, lures: &[EntityId]) {
         self.lures.clear();
         self.lures.extend_from_slice(lures);
+    }
+
+    /// The taunter it chases at this tick, while a taunt holds it (`Sim::taunters`): its chase
+    /// takes it, and neither its picks, a lure's pull, its give-up nor its leash drop it (module
+    /// docs).
+    pub(crate) fn taunt(&mut self, taunter: Option<EntityId>) {
+        // A taunt that holds it again takes back the repick of the one before, which a stun, a
+        // drive or a leap kept it from making.
+        if taunter.is_some() {
+            self.untaunted = false;
+        }
+        self.taunter = taunter;
+    }
+
+    /// Whether a taunt holds it, as at its last tick ([`Brain::taunt`]).
+    pub(crate) fn taunted(&self) -> bool {
+        self.taunter.is_some()
+    }
+
+    /// Its last taunt ended: a chase's target is cleared, and it picks anew at its next chase tick
+    /// (FACT `FUN_1407a2ba0`).
+    pub(crate) fn untaunt(&mut self) {
+        self.untaunted = matches!(self.state, State::Chase { .. });
     }
 
     /// Whether its target stands now, for a `meleeBoss`: it holds within its reach of one that
@@ -2133,6 +2166,15 @@ impl Brain {
             self.rearm_draws(now);
         }
         let here = self.position(now);
+        // A taunt holds it: its chase takes the taunter (FACT `FUN_1407a2780`).
+        if let Some(taunter) = self
+            .taunter
+            .filter(|&t| !self.dead() && self.target() != Some(t))
+        {
+            self.take(now, here, taunter);
+            self.swing = None;
+            acts.push(Act::State(MobState::Chase { target: taunter }));
+        }
         match self.state {
             State::Dead => return acts,
             _ if self.drive.is_some() || self.leaping => {}
@@ -2536,7 +2578,8 @@ impl Brain {
             return;
         }
         if between && now >= drawing.picks {
-            let nearest = self.aggro(here, players).filter(|&other| other != target);
+            let pinned = self.taunted();
+            let nearest = (self.aggro(here, players)).filter(|&other| other != target && !pinned);
             if let Some(drawing) = &mut self.drawing {
                 drawing.picks = now + drawing.plan.retarget;
             }
@@ -2680,6 +2723,15 @@ impl Brain {
             .iter()
             .find(|(entity, _)| *entity == target)
             .map(|(_, at)| *at);
+        // Its taunt over, it picks anew: the nearest, else none, and it gives up (FACT
+        // `FUN_1407a2ba0`).
+        let repick = std::mem::take(&mut self.untaunted).then(|| self.aggro(here, players));
+        if let Some(Some(next)) = repick
+            && next != target
+        {
+            self.retarget(now, next, acts);
+            return;
+        }
         // Its lure gone, it takes its pick anew before it gives up (FACT `FUN_14077a140`).
         let lost_lure = found.is_none() && self.lured;
         self.lured = found.is_some() && self.lures.contains(&target);
@@ -2700,7 +2752,8 @@ impl Brain {
         };
         let leashed = measure(here, self.home) > self.ai.leash_radius;
         let dropped = self.drops(now, here, players);
-        let kept = now.saturating_duration_since(self.engaged) < give_up && !leashed && !dropped;
+        let held = now.saturating_duration_since(self.engaged) < give_up && !leashed && !dropped;
+        let kept = self.taunter == Some(target) || (held && repick != Some(None));
         let Some(at) = found.filter(|_| kept) else {
             self.swing = None;
             self.look = None;

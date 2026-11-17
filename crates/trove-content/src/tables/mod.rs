@@ -54,7 +54,7 @@ pub use abilities::{BLAST_LEAP_USE, BlastLeap, CHARGED_USE, ChargeTier, Charged}
 pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
 pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
-pub use abilities::{Dash, LEAP_MOVEMENT, LeapUse, TELEPORT_MOVEMENT};
+pub use abilities::{CHARGE_MOVEMENT, Dash, LEAP_MOVEMENT, LeapUse, Rush, TELEPORT_MOVEMENT};
 pub use abilities::{FUEL_PICK_USE, FuelPick};
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
@@ -105,10 +105,13 @@ pub use effects::{
     SlotHide, SlotSwap,
 };
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
-pub use effects::{DRAIN_COMPONENT, Drain, NO_DRAIN};
+pub use effects::{
+    DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, TAUNT_COMPONENT, Taunt,
+};
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
+pub use effects::{REDIRECT_COMPONENT, Redirect};
 pub use effects::{REMOVE_COMPONENT, Remove};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,

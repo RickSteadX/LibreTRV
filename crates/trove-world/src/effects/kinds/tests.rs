@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     Applies, BlockPalette, ClassGear, ClassInfo, DamageInfo, DamageOverTime, DamageParameters,
-    Effect as Component, EffectBase, EffectDetail, Finder, MeleeShape, Modifier, PaletteEntry,
-    Prefab, Prefabs, Pulse, Shield, SpawnPrefabs, StatEffect, Stun, prefab_key,
+    Effect as Component, EffectBase, EffectDetail, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers,
+    HitOverride, MeleeShape, Modifier, PaletteEntry, Prefab, Prefabs, Pulse, Shield, SpawnPrefabs,
+    StatEffect, Stun, Trigger, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -26,8 +27,8 @@ use crate::progress::Progress;
 use crate::registry::Registry;
 use crate::stats::{MAX_HEALTH, op};
 use crate::{
-    BlockCatalog, ClassCatalog, FlatWorlds, PlayerSeed, Position, RegistryOptions, Rotation,
-    Strike, WorldContent,
+    BlockCatalog, ClassCatalog, EngineMelee, FlatWorlds, PlayerSeed, Position, RegistryOptions,
+    Rotation, Strike, WorldContent,
 };
 
 /// The built-in data's chase speed (data/mobs.yaml's stat 8 x 0.1).
@@ -43,6 +44,13 @@ const ROOT: &str = "abilities/test/root";
 const DOT: &str = "abilities/test/burn";
 const BOOST: &str = "abilities/test/boost";
 const WARD: &str = "abilities/test/ward";
+const WEAKEN: &str = "abilities/test/weaken";
+const MARK: &str = "abilities/test/mark";
+const BUFFED: &str = "abilities/test/buffed";
+const BUFFED_TIERS: &str = "abilities/test/buffed_tiers";
+const THIRD: &str = "abilities/test/third";
+/// The fuel type the buffed swing's tiers follow and its hit spends.
+const POOL: u32 = 9;
 
 /// A base of `duration` seconds, every other field at its default.
 fn base(duration: f32) -> EffectBase {
@@ -263,12 +271,19 @@ impl Rig {
                 ..ClassGear::default()
             },
         )]);
+        let pool = FuelDef {
+            max: 100.0,
+            mode: FuelMode::Keep,
+            rate: 0.0,
+            flags: Vec::new(),
+        };
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
                 .with_prefabs(Prefabs::from_prefabs(
                     prefabs.into_iter().chain([firefly_bullet()]),
                 ))
-                .with_class_gear(gear),
+                .with_class_gear(gear)
+                .with_fuels(FuelDefs::from_defs([(POOL, pool)])),
         );
         let mut factory = FlatWorlds::new(&content.blocks).unwrap();
         factory.hub.terrain.centre = [0, 0];
@@ -1359,6 +1374,7 @@ fn a_player_takes_nothing_for_its_hit_window_after_a_hit_and_a_mob_has_none() {
                 damage: flat(100),
                 form: HitForm::Direct,
                 tags: &[],
+                spike: false,
             };
             let landing = sim.land(target, &blow, now, Rolls::Never).unwrap();
             after.extend(to(&landing.events, 1).into_iter().filter_map(|e| match e {
@@ -1379,6 +1395,393 @@ fn a_player_takes_nothing_for_its_hit_window_after_a_hit_and_a_mob_has_none() {
     // Her blows 0.04 s apart both land on the mob.
     let struck = blows(&mut rig, alice, mob, &[400, 440]);
     assert!(struck.len() == 2 && struck[1] < struck[0], "{struck:?}");
+}
+
+/// Knight step KN1. An engine-run melee's strike puts its hit's f16 on the mob it lands on, told
+/// to all: a unique OutgoingDamageMod −0.5 of 3 s, refused while held, so a second strike 0.3 s on
+/// adds nothing. A mob swinging its own flat 100 hits Alice for half while it holds it and whole
+/// before and after; a mob of today's share alone hits as before, since the stat scales only the
+/// part of a hit above its health share.
+#[test]
+fn a_melee_strikes_weakening_halves_a_mobs_own_numbers_while_held_and_leaves_its_share() {
+    let weakening = vec![modifier(12, op::MULTIPLY_SUM, -0.5, "testweaken")];
+    let mut weaken = stats(WEAKEN, 3.0, weakening);
+    weaken.effect.as_mut().unwrap().base.unique = true;
+    let melee = hit(1, 0, 0.0, WEAKEN);
+    // A mob of `seed` beside Alice, struck at 2 s and 2.3 s: its hits on her by when, and the
+    // adds and refreshes of a weakening Bob is told.
+    let fight = |seed: MobSeed| {
+        let mut rig = Rig::new([weaken.clone()], Some(1));
+        rig.join(1);
+        rig.join(2);
+        let mob = rig.mobs(1, seed, 1)[0];
+        let mut events = rig.run(0, 2_000);
+        for (from, to) in [(2_000, 2_300), (2_300, 9_000)] {
+            let own = EngineMelee {
+                hit: &melee,
+                slot_type: Some(17),
+            };
+            let blow = (Some(&melee.hit), Some(own));
+            let at = rig.at(from);
+            let struck =
+                (rig.registry).strike_with(SessionId(1), Strike::Ability, blow, at, &|_| true);
+            events.extend(now(struck.unwrap().events, from));
+            events.extend(rig.run(from, to));
+        }
+        let hurt = timed(&events, 1)
+            .into_iter()
+            .filter_map(|(ms, event)| match event {
+                WorldEvent::PlayerHurt {
+                    attacker, amount, ..
+                } if *attacker == mob => Some((ms, *amount)),
+                _ => None,
+            });
+        let told = timed(&events, 2)
+            .into_iter()
+            .filter(|(_, event)| match event {
+                WorldEvent::EffectAdded { holder, prefab, .. } => {
+                    *holder == mob && *prefab == prefab_key(WEAKEN)
+                }
+                WorldEvent::EffectRefreshed { holder, .. } => *holder == mob,
+                _ => false,
+            });
+        (hurt.collect::<Vec<_>>(), told.count())
+    };
+    let own = MobSeed {
+        swing: flat(100),
+        ..MobSeed::new("testmob", Data::builtin(), 1e9)
+    };
+    let (hurt, told) = fight(own);
+    assert_eq!(told, 1);
+    let held = |ms: &u64| (2_000..5_000).contains(ms);
+    let (weakened, whole): (Vec<_>, Vec<_>) = hurt.iter().partition(|(ms, _)| held(ms));
+    assert!(whole.iter().any(|(ms, _)| *ms > 5_000), "{hurt:?}");
+    assert!(!weakened.is_empty() && weakened.iter().all(|(_, amount)| *amount == 50.0));
+    assert!(whole.iter().all(|(_, amount)| *amount == 100.0), "{hurt:?}");
+    // The share alone: 3 % of her most, whether it holds the weakening or not.
+    let (hurt, told) = fight(MobSeed::new("testmob", Data::builtin(), 1e9));
+    assert_eq!(told, 1);
+    assert!(hurt.iter().any(|(ms, _)| held(ms)), "{hurt:?}");
+    assert!(
+        hurt.iter()
+            .all(|(_, amount)| *amount == PLAYER_HEALTH * 0.03)
+    );
+}
+
+/// Knight step KN2. Alice's fuel tiers on pool 9 put on, from 1, a never-ending hit override
+/// of slot type 17: ×2 physical, no f16, spending 99 of the pool. A slot-17 swing at pool 0 deals
+/// its own hit and marks both mobs; at 3 a slot-1 swing is its own, a slot-17 one that meets
+/// nothing spends nothing, and the next slot-17 one deals ×2 on both mobs, marks neither and
+/// spends the pool to 0 (told 3 to 0, then 0 to 0), the override taken off. A Boomeranger's 0.5 s
+/// override of slot type 19 at damage type 4 deals ×4.5 + 50 at the item's own type 0.3 s after
+/// its add, and the swing at 0.6 s is plain.
+#[test]
+fn a_hit_override_deals_its_hit_on_every_target_of_one_swing_whose_landings_spend_its_pool() {
+    let over = |path: &str, slot_type, duration, hit| {
+        let detail = EffectDetail::HitOverride(Box::new(HitOverride { slot_type, hit }));
+        prefab(path, 0x276, base(duration), detail)
+    };
+    let mut buffed = hit(0, 0, 2.0, "");
+    (buffed.hit.fuel_type, buffed.hit.fuel_amount) = (POOL, -99.0);
+    let tiers = EffectDetail::FuelTiers(FuelTiers {
+        kind: POOL,
+        tiers: vec![(1.0, vec![prefab_key(BUFFED)])],
+        cumulative: false,
+        holds_begins: false,
+        ends_tiers: true,
+    });
+    let prefabs = [
+        over(BUFFED, 17, f32::MIN, buffed),
+        over(THIRD, 19, 0.5, hit(50, 4, 4.5, "")),
+        prefab(BUFFED_TIERS, 0x1CE, base(f32::MIN), tiers),
+        prefab(MARK, 0x1D2, base(30.0), EffectDetail::Bare),
+    ];
+    let mut rig = Rig::new(prefabs, Some(1));
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1e9), 2);
+    rig.apply(alice, alice, BUFFED_TIERS, Via::Applier, 0);
+    rig.run(0, 2_000);
+    let (marking, plain) = (hit(0, 0, 1.0, MARK), hit(0, 0, 1.0, ""));
+    // A strike at `ms` of the melee `hit` of `slot_type`: what Bob is told of its hits, of the
+    // pools and of effects added or refreshed (the marks).
+    let swing = |rig: &mut Rig, ms: u64, slot_type: i64, hit: &DamageParameters| {
+        let melee = Some(EngineMelee {
+            hit,
+            slot_type: Some(slot_type),
+        });
+        let (at, damage) = (rig.at(ms), (Some(&hit.hit), melee));
+        let struck =
+            (rig.registry).strike_with(SessionId(1), Strike::Ability, damage, at, &|_| true);
+        let (mut amounts, mut fuel, mut marks) = (Vec::new(), Vec::new(), 0);
+        for event in to(&struck.unwrap().events, 2) {
+            match event {
+                WorldEvent::MobHit { amount, .. } => amounts.push(*amount),
+                WorldEvent::FuelChanged { old, new, .. } => fuel.push((*old, *new)),
+                WorldEvent::EffectAdded { .. } | WorldEvent::EffectRefreshed { .. } => marks += 1,
+                _ => {}
+            }
+        }
+        (amounts, fuel, marks)
+    };
+    let own = vec![f64::from(PHYSICAL); 2];
+    assert_eq!(
+        swing(&mut rig, 2_000, 17, &marking),
+        (own.clone(), vec![], 2)
+    );
+    let at = rig.at(2_040);
+    (rig.instance().sim).change_fuel(alice, POOL, 3.0, at);
+    assert_eq!(swing(&mut rig, 2_080, 1, &plain), (own.clone(), vec![], 0));
+    let here = rig.view().player(SessionId(1)).unwrap().position;
+    rig.place(1, here.x + 60.0, here.z);
+    assert_eq!(swing(&mut rig, 2_120, 17, &marking), (vec![], vec![], 0));
+    rig.place(1, here.x, here.z);
+    let (doubled, spent) = (vec![2.0 * own[0]; 2], vec![(3.0, 0.0), (0.0, 0.0)]);
+    assert_eq!(swing(&mut rig, 2_160, 17, &marking), (doubled, spent, 0));
+    // The override is off: the next swing is its own.
+    assert_eq!(swing(&mut rig, 2_200, 17, &plain).0, own);
+    // The Boomeranger's: on at 3 s, gone 0.5 s on (put on here by an applier, where its class's
+    // set wears it: the override reads held effects, however worn).
+    rig.apply(alice, alice, THIRD, Via::Applier, 3_000);
+    let thirds = vec![4.5 * own[0] + 50.0; 2];
+    assert_eq!(swing(&mut rig, 3_300, 19, &plain).0, thirds);
+    rig.run(3_000, 3_600);
+    assert_eq!(swing(&mut rig, 3_600, 19, &plain).0, own);
+}
+
+/// The made-up hits-taken trigger and the tiers of its pool (knight step KN5).
+const PROC: &str = "abilities/test/proc";
+const FILL: &str = "abilities/test/fill";
+const GLOWS: &str = "abilities/test/glows";
+
+fn glow(tier: u32) -> String {
+    format!("abilities/test/glow_{tier}")
+}
+
+/// A 0x12C of hits taken that fills pool 9 by one at most once a second, and fuel tiers on it
+/// putting on `glow_1` at 1 and `glow_2` at 2.
+fn taken_fills() -> [Prefab; 5] {
+    let trigger = Trigger {
+        applies: Applies {
+            effect: prefab_key(FILL),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_taken: true,
+        on_dealt: false,
+        on_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        removes_at_end: false,
+        chance: 1.0,
+        cooldown: 1.0,
+        on_holder: true,
+        unread: Vec::new(),
+    };
+    let tiers = EffectDetail::FuelTiers(FuelTiers {
+        kind: POOL,
+        tiers: vec![
+            (1.0, vec![prefab_key(&glow(1))]),
+            (2.0, vec![prefab_key(&glow(2))]),
+        ],
+        cumulative: false,
+        holds_begins: false,
+        ends_tiers: true,
+    });
+    let one = EffectDetail::Fuel {
+        kind: POOL,
+        amount: 1.0,
+    };
+    [
+        prefab(PROC, 0x12C, base(f32::MIN), EffectDetail::Trigger(trigger)),
+        prefab(FILL, 0x20C, base(0.0), one),
+        prefab(GLOWS, 0x1CE, base(f32::MIN), tiers),
+        prefab(&glow(1), 0x1D2, base(f32::MIN), EffectDetail::Bare),
+        prefab(&glow(2), 0x1D2, base(f32::MIN), EffectDetail::Bare),
+    ]
+}
+
+/// Knight step KN5. Alice, at CooldownSpeed 100, wears a 0x12C of hits taken that fills pool 9 by
+/// one at most once a second, and fuel tiers on it putting on `glow_1` at 1 and `glow_2` at 2. A
+/// mob's hits at 0, 0.2 s (in her hit window) and 0.4 s fill it once, one at 1.1 s again, the
+/// tiers following; a hit her shield takes whole and a spike's fill nothing, a trap's does.
+#[test]
+fn a_hit_taken_fills_a_pool_once_a_second_but_a_shielded_one_or_a_spikes() {
+    let ward = ward(WARD, 0.3, Vec::new(), shield(-1, 0.0, false));
+    let mut rig = Rig::new(taken_fills().into_iter().chain([ward]), Some(1));
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    });
+    let mob = rig.mob(1, 1e9);
+    let here = rig.view().player(SessionId(1)).unwrap().position;
+    rig.place(1, here.x + 60.0, here.z);
+    rig.apply(alice, alice, PROC, Via::Applier, 0);
+    rig.apply(alice, alice, GLOWS, Via::Applier, 0);
+    // The mob's flat 100 on Alice at `ms`, as a trap's when `trap`.
+    let blow = |rig: &mut Rig, ms: u64, trap: bool| {
+        let now = rig.at(ms);
+        let sim = &mut rig.instance().sim;
+        let mut dealer = sim.dealer_of(mob, None, now).unwrap();
+        if trap {
+            dealer.kind = HitKind::Trap;
+        }
+        let damage = flat(100);
+        let (form, tags) = (HitForm::Direct, &[][..]);
+        let hit = Hit {
+            dealer,
+            damage,
+            form,
+            tags,
+            spike: false,
+        };
+        sim.land(alice, &hit, now, Rolls::Never);
+    };
+    let glowing = |rig: &Rig| -> Vec<String> {
+        let held = rig.effects().on(alice).map(|effect| effect.prefab.clone());
+        held.filter(|prefab| prefab.contains("glow_")).collect()
+    };
+    let mut events = Vec::new();
+    for (ms, to) in [(0, 200), (200, 400), (400, 1_100)] {
+        blow(&mut rig, ms, false);
+        events.extend(rig.run(ms, to));
+    }
+    assert_eq!(glowing(&rig), [prefab_key(&glow(1))]);
+    blow(&mut rig, 1_100, false);
+    events.extend(rig.run(1_100, 1_500));
+    assert_eq!(glowing(&rig), [prefab_key(&glow(2))]);
+    // Each past the cooldown a fill before it would start: a hit the ward takes whole, a spike's,
+    // a trap's.
+    events.extend(rig.run(1_500, 2_200));
+    rig.apply(alice, alice, WARD, Via::Applier, 2_200);
+    blow(&mut rig, 2_250, false);
+    events.extend(rig.run(2_250, 3_400));
+    let now = rig.at(3_400);
+    let spiked = rig.instance().sim.spiked(alice, 0.01, now);
+    assert!(
+        to(&spiked, 1)
+            .iter()
+            .any(|e| matches!(e, WorldEvent::PlayerHurt { .. }))
+    );
+    events.extend(rig.run(3_400, 4_600));
+    blow(&mut rig, 4_600, true);
+    events.extend(rig.run(4_600, 4_800));
+    let pool = timed(&events, 1)
+        .into_iter()
+        .filter_map(|(_, event)| match event {
+            WorldEvent::FuelChanged { kind, old, new, .. } if *kind == POOL => Some((*old, *new)),
+            _ => None,
+        });
+    assert_eq!(
+        pool.collect::<Vec<_>>(),
+        [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)]
+    );
+}
+
+/// Knight step KN7. Bob holds Alice's damage share of a quarter and a ward of −0.25 (a shield that
+/// clamps nothing); Alice, at CooldownSpeed 100, a ward of −0.5 and [`taken_fills`]. A mob's 800
+/// on Bob takes 450 of him and gives Alice 75 naming the mob, told first, her pool 0 to 1. At
+/// 1.3 s, in the window a spike opened at 1.2 s, she takes it again, her pool 1 to 2 with `glow_2`
+/// on, and her window is not reopened: the mob's own hit at 1.52 s lands. Her share of Bob's hits
+/// bounces nothing, and with her gone Bob takes all 600. A share of energy is not ready.
+#[test]
+fn a_damage_share_moves_a_quarter_of_a_friends_hit_to_its_caster_whatever_its_hit_window() {
+    use trove_content::tables::{Readiness, Redirect};
+    let (share, energy) = ("abilities/test/share", "abilities/test/share_energy");
+    let redirect = |path, energy| {
+        let detail = EffectDetail::Redirect(Redirect {
+            health: 0.25,
+            energy,
+        });
+        prefab(path, 0x32C, base(12.0), detail)
+    };
+    let never = shield(-1, -1.0, false);
+    let friend = vec![modifier(11, op::ADD, -0.25, "testfriend")];
+    let wards = [
+        ward(WARD, 12.0, halving(), never.clone()),
+        ward("abilities/test/friend_ward", 12.0, friend, never),
+    ];
+    let shares = [redirect(share, 0.0), redirect(energy, 0.5)];
+    let prefabs = taken_fills().into_iter().chain(wards).chain(shares);
+    let mut rig = Rig::new(prefabs, Some(1));
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    });
+    let bob = rig.join(2);
+    let mob = rig.mob(2, 1e9);
+    let here = rig.view().player(SessionId(2)).unwrap().position;
+    rig.place(1, here.x + 60.0, here.z);
+    rig.place(2, here.x + 60.0, here.z + 2.0);
+    for (holder, caster, path) in [
+        (alice, alice, PROC),
+        (alice, alice, GLOWS),
+        (alice, alice, WARD),
+        (bob, bob, "abilities/test/friend_ward"),
+        (bob, alice, share),
+    ] {
+        rig.apply(holder, caster, path, Via::Applier, 0);
+    }
+    // The mob's flat 800 on `target` at `ms`: each player's hurt Bob is told, with who dealt it.
+    let blow = |rig: &mut Rig, target, ms| {
+        let now = rig.at(ms);
+        let sim = &mut rig.instance().sim;
+        let dealer = sim.dealer_of(mob, None, now).unwrap();
+        let (form, tags) = (HitForm::Direct, &[][..]);
+        let hit = Hit {
+            dealer,
+            damage: flat(800),
+            form,
+            tags,
+            spike: false,
+        };
+        let landing = sim.land(target, &hit, now, Rolls::Never).unwrap();
+        (to(&landing.events, 2).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::PlayerHurt {
+                    victim,
+                    attacker,
+                    amount,
+                    ..
+                } => Some((*victim, *attacker, *amount)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let shared = [(alice, mob, 75.0), (bob, mob, 450.0)];
+    assert_eq!(blow(&mut rig, bob, 0), shared);
+    let mut events = rig.run(0, 1_200);
+    let now = rig.at(1_200);
+    let spiked = rig.instance().sim.spiked(alice, 0.01, now);
+    let hurt = |event: &&WorldEvent| matches!(event, WorldEvent::PlayerHurt { .. });
+    assert!(to(&spiked, 1).iter().any(hurt));
+    assert_eq!(blow(&mut rig, bob, 1_300), shared);
+    events.extend(rig.run(1_200, 1_520));
+    assert_eq!(blow(&mut rig, alice, 1_520), [(alice, mob, 400.0)]);
+    let pool = timed(&events, 1)
+        .into_iter()
+        .filter_map(|(_, event)| match event {
+            WorldEvent::FuelChanged { kind, old, new, .. } if *kind == POOL => Some((*old, *new)),
+            _ => None,
+        });
+    assert_eq!(pool.collect::<Vec<_>>(), [(0.0, 1.0), (1.0, 2.0)]);
+    let held = rig.effects().on(alice).map(|effect| effect.prefab.clone());
+    assert!(held.collect::<Vec<_>>().contains(&prefab_key(&glow(2))));
+    // Alice holding Bob's share bounces nothing back to him.
+    rig.apply(alice, bob, share, Via::Applier, 2_000);
+    assert_eq!(blow(&mut rig, bob, 2_000), shared);
+    rig.registry.leave(&mut rig.store, SessionId(1)).unwrap();
+    assert_eq!(blow(&mut rig, bob, 3_000), [(bob, mob, 600.0)]);
+    let prefabs = &rig.view().content().prefabs;
+    assert!(Readiness::of_chain(share, prefabs).chain_ready());
+    assert!(!Readiness::of_chain(energy, prefabs).chain_ready());
 }
 
 // ----- the shield -----

@@ -23,6 +23,7 @@ use support::*;
 const PLAYER: u64 = 900_000_000_000_501;
 const PUPPET_ACCOUNT: u64 = 900_000_000_000_502;
 const HIDDEN_ACCOUNT: u64 = 900_000_000_000_503;
+const FRIEND_ACCOUNT: u64 = 900_000_000_000_504;
 
 async fn add(harness: &Harness, account: u64, visible: bool) -> PuppetStatus {
     harness
@@ -1501,5 +1502,258 @@ async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_
     assert!(
         left.iter()
             .any(|m| reading::parse_object_despawn(m) == Some(dragon))
+    );
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_knight`. A level 5 puppet of the install's knight, the starter class listed since
+/// step KN9, with a plain sword dealing a thousandth, so that a fae lives through each hit, away
+/// from the watcher, a knight too; a second puppet is its friend. Three swings leave the
+/// Retribution debuff on a fae. The faes' hits fill the pool to its third glow, and one swing
+/// spends it. Smash turns a fae from the friend to the knight; Iron Will heals the knight to full
+/// and shields both, the friend holding the share; Charge! hits two faes and leaves each stunned
+/// and taunted. Smash and Charge! tell their owner its energy; the route check
+/// (`world/actions.rs`) pins their 20 and 40. The class gem's horse shot is not played, a puppet
+/// socketing no gem, but its swing is the one the swaps add, read 1/6 s in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
+    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const KNIGHT: &str = "abilities/knight";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
+    let loaded = PlayerBuilder::load(&install, base).expect("the classes load");
+    let loaded = loaded.with_world(&content);
+    let players = (loaded.clone()).with_swapped_swings(&install, &content.abilities);
+    // What swaps put on the listed bars adds the horse shot's swing alone, hitting 1/6 s into its
+    // animation (D17); every other ability swings as before.
+    let hits = |players: &PlayerBuilder, path: &str| {
+        let (source, set) = players.swing_set(path)?;
+        let variants = set.variants.iter();
+        let hits = variants.map(|v| v.hits.iter().map(|hit| hit.0).collect::<Vec<_>>());
+        Some((source, hits.collect::<Vec<_>>()))
+    };
+    let moved: Vec<&str> = (content.abilities.iter())
+        .map(|ability| ability.path.as_str())
+        .filter(|path| hits(&loaded, path) != hits(&players, path))
+        .collect();
+    assert_eq!(moved, [format!("{KNIGHT}/horse_shot")]);
+    let horse = hits(&players, moved[0]).map(|(_, hits)| hits.concat());
+    let read = |at: f32| (at - 1.0 / 6.0).abs() < 1e-3;
+    assert!(
+        matches!(horse.as_deref(), Some(&[at]) if read(at)),
+        "{horse:?}"
+    );
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
+        )),
+        mobs: Some(std::sync::Arc::new(MobCatalog::of(
+            &content.prefabs,
+            &content.data,
+        ))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let friend_account = harness.allow_and_skip(FRIEND_ACCOUNT, "Friend").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let (puppet, friend) = (
+        add(&harness, account, true).await,
+        add(&harness, friend_account, true).await,
+    );
+    let (me, mate) = (puppet.entity, friend.entity);
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 5,
+        class: None,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    // Its bar and its maximum health as the switch builds them, at its level.
+    let class = ClassName::new("knight").unwrap();
+    act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    let prefab = PrefabPath::new("equipment/adventure/weapon_1h_sword_clubits_01").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(prefab.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: Some(0),
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    let teleport = |x, z| PuppetAction::Teleport { x, y, z };
+    act(&harness, puppet.id, teleport(x + 24.0, z)).await;
+    act(&harness, friend.id, teleport(x + 24.0, z + 40.0)).await;
+    let ability = |name: &str, aim: Option<[f32; 3]>| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{KNIGHT}/{name}")).unwrap()),
+        aim,
+    };
+    let holds = |log: &[RawMessage], holder: u64, name: &str| {
+        let path = format!("{KNIGHT}/{name}");
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path)?)))
+    };
+    let swing = format!("{KNIGHT}/basic_melee");
+
+    // Three swings at a fae: it holds the debuff.
+    let fae = mob_beside(&harness, puppet.id).await;
+    for _ in 0..3 {
+        dealt_on(&harness, puppet.id, &swing, &fae).await;
+    }
+    let debuffed = |m: &RawMessage| {
+        holds(
+            std::slice::from_ref(m),
+            fae.entity,
+            "passive_target_debuff_mod",
+        )
+    };
+    until_found(&mut player.world, debuffed).await;
+
+    // The faes' hits, a second apart at least, light the third glow; one swing that lands puts the
+    // pool to 0 and the glow out.
+    mob_beside(&harness, puppet.id).await;
+    let glow = |m: &RawMessage| holds(std::slice::from_ref(m), me, "basic_melee_damage_override_3");
+    let (_, (map, glow)) = until_found(&mut player.world, glow).await;
+    let fae = mob_beside(&harness, puppet.id).await;
+    dealt_on(&harness, puppet.id, &swing, &fae).await;
+    let emptied = |m: &RawMessage| {
+        if m.type_id != wire::WorldNetEvent::TYPE_ID {
+            return false;
+        }
+        let (who, event, params) = server_event(m);
+        let to_0 = matches!(params[..], [Param::Uint(4), _, Param::F32(new)] if new == 0.0);
+        who == me && event == "OnFuelChanged" && to_0
+    };
+    until_all(&mut player.world, |log| {
+        log.iter().any(emptied) && removed_from(log, me, map, glow)
+    })
+    .await;
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+
+    // Smash beside a fae that chases the friend: it turns to the knight.
+    let chaser = mob_beside(&harness, friend.id).await.entity;
+    until_found(&mut player.world, |m| {
+        chase(m).filter(|it| *it == (chaser, mate))
+    })
+    .await;
+    let seen = status(&harness, friend.id).await.mobs;
+    let seen = seen
+        .iter()
+        .find(|mob| mob.entity == chaser)
+        .expect("the chaser seen");
+    let [cx, cy, cz] = seen.position;
+    let near = PuppetAction::Teleport {
+        x: cx + 1.0,
+        y: cy,
+        z: cz,
+    };
+    act(&harness, puppet.id, near).await;
+    act(
+        &harness,
+        puppet.id,
+        PuppetAction::Face { yaw_degrees: -90.0 },
+    )
+    .await;
+    let energy = energy_told(&harness, puppet.id).await;
+    act(&harness, puppet.id, ability("smash", None)).await;
+    until_found(&mut player.world, |m| {
+        chase(m).filter(|it| *it == (chaser, me))
+    })
+    .await;
+    assert!(
+        energy_told(&harness, puppet.id).await > energy,
+        "Smash's energy told"
+    );
+
+    // Iron Will, the knight hurt and the friend near: the knight healed to full, both shielded,
+    // the friend holding the share.
+    let health = async || {
+        status(&harness, puppet.id)
+            .await
+            .health_percent
+            .unwrap_or(0.0)
+    };
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while health().await >= 100.0 {
+        assert!(std::time::Instant::now() < deadline, "the knight not hurt");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    act(&harness, puppet.id, ability("shield_heal", None)).await;
+    until_all(&mut player.world, |log| {
+        holds(log, me, "shield_heal_effect_shield").is_some()
+            && holds(log, mate, "shield_heal_redirect_effect").is_some()
+            && holds(log, mate, "shield_heal_redirect_effect_shield").is_some()
+    })
+    .await;
+    // Polled a little, as the puppet reads its own frames apart from the watcher's: regen gives
+    // back 1 % a second, too slow to fake the heal.
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        let healed = health().await;
+        if (healed - 100.0).abs() < 0.01 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{healed} %");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+
+    // Charge! through two faes by the knight: each stunned and taunted.
+    let fae = trove_admin::MobName::new("fae").unwrap();
+    act(
+        &harness,
+        puppet.id,
+        PuppetAction::Spawn { mob: fae, count: 2 },
+    )
+    .await;
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    let (at, faes) = loop {
+        let now = status(&harness, puppet.id).await;
+        let near: Vec<_> = (now.mobs.iter())
+            .filter(|mob| !mob.dying && mob.distance <= 2.5)
+            .collect();
+        if let [a, b] = near[..] {
+            break (now.position, [a.clone(), b.clone()]);
+        }
+        assert!(std::time::Instant::now() < deadline, "no two faes came");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // Through their middle and 3 blocks on, at its feet's height.
+    let [ax, ay, az] = at;
+    let middle = |k: usize| (faes[0].position[k] + faes[1].position[k]) / 2.0;
+    let (dx, dz) = (middle(0) - ax, middle(2) - az);
+    let on = 1.0 + 3.0 / dx.hypot(dz).max(0.1);
+    let aim = [ax + dx * on, ay, az + dz * on];
+    let energy = energy_told(&harness, puppet.id).await;
+    act(&harness, puppet.id, ability("charge", Some(aim))).await;
+    until_all(&mut player.world, |log| {
+        (faes.iter()).all(|fae| {
+            ["smash_stun", "smash_taunt"]
+                .iter()
+                .all(|name| holds(log, fae.entity, name).is_some())
+        })
+    })
+    .await;
+    assert!(
+        energy_told(&harness, puppet.id).await > energy,
+        "the charge's energy told"
     );
 }

@@ -18,10 +18,10 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -34,7 +34,7 @@
 //! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
-//! since NN9, the gunslinger's since GS7 and the Dracolyte's since DR11.
+//! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11 and the knight's since KN9.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -200,15 +200,16 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// step 9 (docs/abilities-plan.md, "Rules for every step" and step 9) and the chloromancer since
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
 /// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
-/// since its step DR11. Every class not listed keeps today's path, but for a basic shot
-/// [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 6] = [
+/// since its step DR11, the knight, the starter class, since its step KN9. Every class not listed
+/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 7] = [
     "icemage",
     "chloromancer",
     "adventurer",
     "neonninja",
     "gunslinger",
     "dracolyte",
+    "knight",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -236,6 +237,10 @@ pub(crate) struct EngineAbilities {
     /// whether one of the slot types it may play, a slot swap's of its class too, is melee
     /// ([`Actions::picker_begin`]).
     pickers: BTreeMap<String, bool>,
+    /// The engine-ready 0x6C items of the listed classes that no picker of their class may play,
+    /// which the engine begins and the game connection swings, kept apart from `runs`
+    /// ([`Actions::melee_begin`], the knight's step KN4).
+    swings: BTreeSet<String>,
 }
 
 impl EngineAbilities {
@@ -247,13 +252,22 @@ impl EngineAbilities {
         items: &ItemCatalog,
         classes: &[&str],
     ) -> Self {
-        let mut runs: BTreeMap<String, ShotHit> = classes
+        // troved loops a basic attack's or a pick's 0x6C and pays its f5 at the begin alone, so
+        // one that spends at each swing start is not run (the knight's D6; none on 103-457).
+        let spends = |a: &AbilityUse| matches!(&a.kind, UseKind::Melee(melee) if melee.cost > 0);
+        let (swings, runs): (Vec<&AbilityUse>, Vec<&AbilityUse>) = classes
             .iter()
             .flat_map(|stem| abilities.class_abilities(stem))
-            .filter(|path| {
-                abilities.engine_ready(path) && abilities.get(path).is_some_and(engine_begins)
-            })
-            .map(|path| (prefab_key(path), ShotHit::Full))
+            .filter(|path| abilities.engine_ready(path))
+            .filter_map(|path| abilities.get(path).filter(|a| engine_begins(a)))
+            .partition(|a| matches!(a.kind, UseKind::Melee(_)));
+        let swings = swings
+            .into_iter()
+            .filter(|a| !(is_basic_attack(a.path.as_bytes()) && spends(a)));
+        let mut swings: BTreeSet<String> = swings.map(|a| prefab_key(&a.path)).collect();
+        let mut runs: BTreeMap<String, ShotHit> = runs
+            .into_iter()
+            .map(|a| (prefab_key(&a.path), ShotHit::Full))
             .collect();
         for shot in damage_only(abilities, prefabs, classes) {
             runs.entry(shot.path.clone()).or_insert(ShotHit::DamageOnly);
@@ -264,10 +278,8 @@ impl EngineAbilities {
                 .class_abilities(stem)
                 .filter_map(|path| abilities.get(path))
                 .collect();
-            let melee = |slot: i64| {
-                own.iter()
-                    .any(|a| a.slot_type == Some(slot) && matches!(a.kind, UseKind::Melee(_)))
-            };
+            let of_slot = |slot: i64| own.iter().filter(move |a| a.slot_type == Some(slot));
+            let melee = |slot: i64| of_slot(slot).any(|a| matches!(a.kind, UseKind::Melee(_)));
             // What the class's slot swaps make a picker play (the neon ninja's step NN4).
             let swaps: Vec<(i64, i64)> = own
                 .iter()
@@ -275,16 +287,24 @@ impl EngineAbilities {
                 .filter_map(|prefab| prefab.slot_swap())
                 .map(|swap| (swap.picker, swap.plays))
                 .collect();
-            for ability in own.iter().filter(|a| abilities.engine_ready(&a.path)) {
-                if let UseKind::FuelPick(_) = ability.kind {
+            for ability in &own {
+                let ready = abilities.engine_ready(&ability.path);
+                if ready && let UseKind::FuelPick(_) = ability.kind {
                     pickers.insert(ability.path.clone(), false);
                 }
                 if let Some(picker) = abilities.picker(&ability.path) {
                     let swapped = swaps
                         .iter()
                         .filter(|(of, _)| ability.slot_type == Some(*of));
-                    let mut slots = picker.slots().chain(swapped.map(|(_, plays)| *plays));
-                    pickers.insert(ability.path.clone(), slots.any(melee));
+                    let slots: Vec<i64> =
+                        picker.slots().chain(swapped.map(|(_, at)| *at)).collect();
+                    // What a picker may play swings through it alone, as before step KN4.
+                    for played in slots.iter().flat_map(|&slot| of_slot(slot)) {
+                        swings.remove(&prefab_key(&played.path));
+                    }
+                    if ready && !slots.iter().any(|&slot| of_slot(slot).any(|a| spends(a))) {
+                        pickers.insert(ability.path.clone(), slots.into_iter().any(melee));
+                    }
                 }
             }
         }
@@ -323,6 +343,7 @@ impl EngineAbilities {
             conveyances,
             launchers,
             pickers,
+            swings,
         }
     }
 
@@ -359,6 +380,12 @@ impl EngineAbilities {
     fn picker(&self, path: &[u8]) -> Option<bool> {
         let path = std::str::from_utf8(path).ok()?;
         self.pickers.get(&prefab_key(path)).copied()
+    }
+
+    /// Whether the item at `path`, as a begin names it, is a 0x6C the engine begins and the game
+    /// connection swings.
+    fn swings(&self, path: &[u8]) -> bool {
+        std::str::from_utf8(path).is_ok_and(|path| self.swings.contains(&prefab_key(path)))
     }
 
     /// Whether the item at `path`, as a begin names it, is a thrower its client predicts.
@@ -611,6 +638,8 @@ pub(super) struct Attack {
     pub(super) strike: Strike,
     /// The ability's prefab path, as `BeginOrQueueInteraction` named it.
     pub(super) ability: Option<Bytes>,
+    /// The interaction counter it falls in, when known.
+    pub(super) counter: Option<i64>,
     /// Which swing's hit it is, for a swing timed by its animations.
     pub(super) timed: Option<SwingHit>,
 }
@@ -1438,6 +1467,11 @@ impl Actions {
         if let Some(hit) = context.engine.runs(path) {
             return Some(self.engine_begin(subject, counter, path, hit));
         }
+        if context.engine.swings(path) {
+            let mut answer = self.engine_begin(subject, counter, path, ShotHit::Full);
+            answer.swing_begin = self.melee_begin(counter, path, context.now);
+            return Some(answer);
+        }
         let mut answer = Answer::for_others(
             vec![protocol::begin_interaction(entity, subject)],
             Delivery::Lossy,
@@ -1536,18 +1570,7 @@ impl Actions {
         } else if path.starts_with(CLASS_ABILITY_PREFIX) && path.len() <= MAX_PATH {
             // Mining abilities hit blocks as the block tool does (s7-action-content section 2.3).
             self.hold(counter, Held::BlockTool);
-            self.open(counter, Bytes::copy_from_slice(path), context.now);
-            if is_basic_attack(path) {
-                self.swings = Some(Swings::waiting(counter, context.now));
-                answer.swing_begin = Some((counter, Bytes::copy_from_slice(path)));
-            } else if self.ability_strikes.len() < MAX_TIMERS {
-                self.ability_strikes.push(AbilityStrike {
-                    counter,
-                    began: context.now,
-                    timing: Timing::Waiting,
-                });
-                answer.swing_begin = Some((counter, Bytes::copy_from_slice(path)));
-            }
+            answer.swing_begin = self.melee_begin(counter, path, context.now);
             true
         } else {
             path.starts_with(ABILITY_ITEM_PREFIX)
@@ -1597,6 +1620,25 @@ impl Actions {
         answer
     }
 
+    /// The class ability `path`'s interaction `counter`, open from `now`, swings: a basic attack's
+    /// while held ([`Swings`]), any other's once ([`AbilityStrike`]). Its counter and path, for
+    /// the world host's plan ([`Answer::swing_begin`]), unless [`MAX_TIMERS`] strikes wait.
+    fn melee_begin(&mut self, counter: i64, path: &[u8], now: Instant) -> Option<(i64, Bytes)> {
+        self.open(counter, Bytes::copy_from_slice(path), now);
+        if is_basic_attack(path) {
+            self.swings = Some(Swings::waiting(counter, now));
+        } else if self.ability_strikes.len() < MAX_TIMERS {
+            self.ability_strikes.push(AbilityStrike {
+                counter,
+                began: now,
+                timing: Timing::Waiting,
+            });
+        } else {
+            return None;
+        }
+        Some((counter, Bytes::copy_from_slice(path)))
+    }
+
     /// The class ability `path`'s interaction `counter` is open from `now`.
     fn open(&mut self, counter: i64, path: Bytes, now: Instant) {
         self.ability_paths.retain(|(kept, _)| *kept != counter);
@@ -1615,9 +1657,11 @@ impl Actions {
         self.set_plan(counter, picked.plan);
     }
 
-    /// The world host took back the interaction `counter`: its swings stop at once.
+    /// The world host took back the interaction `counter`: its swings and strike stop at once.
     pub(super) fn stop_swings(&mut self, counter: i64) {
         self.swings.take_if(|swings| swings.counter == counter);
+        self.ability_strikes
+            .retain(|strike| strike.counter != counter);
     }
 
     /// Whether the interaction `counter` is one the engine runs, of the last [`MAX_HELD`].
@@ -1825,14 +1869,13 @@ impl Actions {
                     self.ability_strikes
                         .retain(|waiting| waiting.counter != counter);
                 }
-                let ability = counter
-                    .as_i64()
-                    .or(self.open_ability.map(|(open, _)| open))
-                    .and_then(|counter| self.ability_path(counter));
+                let counter = counter.as_i64().or(self.open_ability.map(|(open, _)| open));
+                let ability = counter.and_then(|counter| self.ability_path(counter));
                 return Answer {
                     strikes: vec![Attack {
                         strike: Strike::Shot { origin, direction },
                         ability,
+                        counter,
                         timed: None,
                     }],
                     draws,
@@ -2002,11 +2045,12 @@ impl Actions {
     pub(super) fn attacks(&mut self, now: Instant) -> Vec<Attack> {
         let mut attacks = Vec::new();
         if let Some(mut swings) = self.swings.take() {
-            let ability = self.ability_path(swings.counter);
+            let (ability, counter) = (self.ability_path(swings.counter), Some(swings.counter));
             let yaw = self.yaw;
             let swing = |timed| Attack {
                 strike: Strike::Swing { yaw },
                 ability: ability.clone(),
+                counter,
                 timed,
             };
             if matches!(swings.timing, Timing::Waiting) && now >= swings.first {
@@ -2085,9 +2129,11 @@ impl Actions {
         waiting.retain_mut(|strike| {
             let ability = self.ability_path(strike.counter);
             let (timed, keep) = strike.due(now);
+            let counter = Some(strike.counter);
             attacks.extend(timed.into_iter().map(|timed| Attack {
                 strike: Strike::Ability,
                 ability: ability.clone(),
+                counter,
                 timed,
             }));
             keep
@@ -2322,7 +2368,8 @@ impl Actions {
     }
 
     /// Hands `strikes` to the world host for `session`'s player (module docs), under the same
-    /// bound as the relays.
+    /// bound as the relays; an engine-run melee's strike of a use the engine does not run hits
+    /// nothing ([`super::host::WorldHost::unrun_melee`]).
     pub(super) fn post_strikes(
         &mut self,
         shared: &Shared,
@@ -2348,9 +2395,13 @@ impl Actions {
             for Attack {
                 strike,
                 ability,
+                counter,
                 timed,
             } in strikes
             {
+                if world.unrun_melee(session, ability.as_deref(), counter) {
+                    continue;
+                }
                 let strike = world.melee_of(session, strike, ability.as_deref(), yaw, now, timed);
                 world.strike(store, session, strike.clone(), ability.as_deref(), now);
                 world.attack_blocks(session, strike, ability.as_deref(), now);
@@ -3545,11 +3596,15 @@ rings:
     /// swords since step NN11, the gunslinger's seven, its passive worn, since step GS7, and the
     /// Dracolyte's six and the prestige ring's Spit Fire since step DR11, Fireborn and the dragon
     /// worn and none unready (counted over the classes with a wire number; `dracolyte_ultimate`
-    /// names the same items). None but the gunslinger's and Spit Fire's shot (its f20
-    /// `nova_apply`, the nova cut) reaches a hit's f20, the slow fall, a charged shooter or a blast
-    /// leap; none but Lucky Shot and Fireborn, whose burn reads f30, a trigger's f28 or f30, the
-    /// removal 0x2F6 or a slot swap without f16; none but Lucky Shot has a trigger that hears an
-    /// Other; and the mobs' uses those turn are printed (gunslinger steps GS1 to GS7).
+    /// names the same items), and the knight's Charge! and Iron Will and the prestige ring's Iron
+    /// Will since step KN9, Retribution worn and none unready, its melee, spends, taunts, share
+    /// and charge the listed ones (knight steps KN1 to KN8). None but the gunslinger's and Spit
+    /// Fire's shot (its f20 `nova_apply`, the nova cut) reaches a hit's f20, the slow fall, a
+    /// charged shooter or a blast leap; none but Lucky Shot and Fireborn, whose burn reads f30,
+    /// reaches a trigger's f28 or f30, the removal 0x2F6 or a slot swap without f16; none but
+    /// Lucky Shot has a trigger that hears an Other; and the mobs' uses those turn are printed
+    /// (gunslinger steps GS1 to GS7). Since step KN9 the ring's Iron Will reaches the removal
+    /// too, its 0x2F6 ending its buff.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3615,8 +3670,8 @@ rings:
             "gunslinger/revamp/charge_shot_full_charge gunslinger/revamp/charge_shot_normal",
             "gunslinger/revamp/fast_attack",
             "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
-            "icemage/icicledrop",
-            "mods_02/dracolyte/primaryability_nova_ability",
+            "icemage/icicledrop knight/charge knight/shield_heal",
+            "mods_02/dracolyte/primaryability_nova_ability mods_02/knight/ability2_buff_ability",
             "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
             "neonninja/shadow_flip neonninja/shadow_flip_effect_shoot_1",
             "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
@@ -3698,7 +3753,156 @@ rings:
         // (step DR11) nor what its class gems wear, and their triggers hear begins of what the
         // engine begins alone, never an Other's but Lucky Shot's dodge; the brain uses they turn ready, or whose triggers hear a begin,
         // are printed.
-        use trove_content::tables::{EffectDetail, REMOVE_COMPONENT, Trigger};
+        use trove_content::tables::{EffectDetail, REMOVE_COMPONENT, Readiness, Trigger};
+        // A melee's own hit's f16 and f20 (knight step KN1): the listed knight's ready melee alone
+        // reaches one (step KN9); the melee items they turn ready are printed, and the mobs'
+        // spawns that take their stats, stat 12 now their sheet's.
+        let reaching_melee = |path: &str| {
+            let ability = abilities.get(path).filter(|_| abilities.engine_ready(path));
+            ability.is_some_and(|a| matches!(a.kind, UseKind::Melee(_)) && !a.reaches().is_empty())
+        };
+        let listed_melee: Vec<&String> = kits.iter().filter(|path| reaching_melee(path)).collect();
+        let knight = |names: &[&str]| -> Vec<String> {
+            (names.iter())
+                .map(|name| format!("abilities/knight/{name}"))
+                .collect()
+        };
+        let knight_melee = knight(&["basic_melee", "horse_shot", "smash"]);
+        assert_eq!(listed_melee, knight_melee.iter().collect::<Vec<_>>());
+        let melee = abilities.iter().map(|ability| ability.path.as_str());
+        let melee: Vec<&str> = melee.filter(|path| reaching_melee(path)).collect();
+        eprintln!("melee items ready with their hit's f16 or f20: {melee:?}");
+        let (mut taking, mut twelves) = (BTreeSet::new(), BTreeSet::new());
+        for path in &uses {
+            let timed = prefabs.get(path).and_then(|used| used.timed.as_ref());
+            let mut mods: Vec<&trove_content::tables::Modifier> =
+                timed.iter().flat_map(|t| &t.mods).collect();
+            for prefab in prefabs.reach([path.as_str()]).prefabs {
+                match prefab.effect.as_ref().map(|effect| &effect.detail) {
+                    Some(EffectDetail::Spawn(spawn)) if spawn.flags[2] => {
+                        let twelve = spawn.stats.contains(&12);
+                        taking.extend(
+                            spawn
+                                .prefabs
+                                .iter()
+                                .map(|spawned| (spawned.clone(), twelve)),
+                        );
+                    }
+                    Some(EffectDetail::Stats(stats) | EffectDetail::Shield { stats, .. }) => {
+                        mods.extend(&stats.modifiers);
+                    }
+                    _ => {}
+                }
+            }
+            if mods.iter().any(|modifier| modifier.stat == 12) {
+                twelves.insert(path);
+            }
+        }
+        eprintln!("mob spawns that take their stats (and whether stat 12 is listed): {taking:?}");
+        eprintln!("brain uses reaching a stat-12 mod, which now moves its mob's hits: {twelves:?}");
+        // A hit that spends fuel and the hit override 0x276 (knight step KN2): the listed knight's
+        // passive alone reaches a spending hit (step KN9); what the spend turns ready, and each
+        // class's overrides with their slot type and whether an item of it is no melee, are
+        // printed.
+        let spends = |path: &&str| {
+            let uses = abilities.get(path).map(AbilityUse::reaches);
+            let reach = prefabs.reach(std::iter::once(*path).chain(uses.into_iter().flatten()));
+            let mut hits = reach.prefabs.into_iter().flat_map(|prefab| &prefab.hits);
+            hits.any(|(.., hit)| hit.hit.fuel_type != 0 && hit.hit.fuel_amount < 0.0)
+        };
+        let ready = |path: &&str| abilities.engine_ready(path) && spends(path);
+        let kit_spends: Vec<&str> = kits.iter().map(String::as_str).filter(ready).collect();
+        let retribution = knight(&["passive_target_debuff"]);
+        assert_eq!(kit_spends, retribution);
+        let items = abilities.iter().map(|ability| ability.path.as_str());
+        let items: Vec<&str> = items.filter(ready).collect();
+        let brain = |path: &&&String| Readiness::of_brain_use(path, &prefabs).chain_ready();
+        let brains = uses
+            .iter()
+            .filter(brain)
+            .filter(|path| spends(&path.as_str()));
+        let brains: Vec<&&String> = brains.collect();
+        eprintln!("ready with a hit that spends fuel: items {items:?}, brain uses {brains:?}");
+        let mut overrides = BTreeSet::new();
+        for class in abilities.classes() {
+            let items = abilities.class_abilities(class).map(prefab_key);
+            let items: Vec<&AbilityUse> = items.filter_map(|path| abilities.get(&path)).collect();
+            let named = items.iter().flat_map(|item| item.reaches());
+            let reach = prefabs.reach(items.iter().map(|item| item.path.as_str()).chain(named));
+            for prefab in reach.prefabs {
+                if let Some(EffectDetail::HitOverride(over)) =
+                    prefab.effect.as_ref().map(|e| &e.detail)
+                {
+                    let slot = |item: &&&AbilityUse| item.slot_type == Some(over.slot_type);
+                    let shoots = items
+                        .iter()
+                        .filter(slot)
+                        .any(|item| !matches!(item.kind, UseKind::Melee(_)));
+                    overrides.insert((class, prefab.path.as_str(), over.slot_type, shoots));
+                }
+            }
+        }
+        eprintln!("hit overrides (class, prefab, slot, an item of it no melee): {overrides:?}");
+        // A class switch's quiet drop (knight step KN3): the listed knight's passive alone fills a
+        // pool of a type it takes (the 0x1CC f1 map, no reset; step KN9); the types and the ready
+        // items that do are printed.
+        let fuels = trove_content::tables::FuelDefs::load(&install).expect("the fuels");
+        let fuels = fuels.iter();
+        let quiet = fuels.filter(|(_, def)| !def.resets_at_switch() && def.map() == 1);
+        let quiet: Vec<u32> = quiet.map(|(kind, _)| kind).collect();
+        let fills = |path: &&str| {
+            let uses = abilities.get(path).map(AbilityUse::reaches);
+            let reach = prefabs.reach(std::iter::once(*path).chain(uses.into_iter().flatten()));
+            reach.prefabs.into_iter().any(|prefab| {
+                let kind = match prefab.effect.as_ref().map(|effect| &effect.detail) {
+                    Some(EffectDetail::Fuel { kind, .. }) => Some(kind),
+                    _ => None,
+                };
+                let mut hits = prefab.hits.iter().map(|(.., hit)| &hit.hit.fuel_type);
+                kind.is_some_and(|kind| quiet.contains(kind)) || hits.any(|k| quiet.contains(k))
+            })
+        };
+        let ready = |path: &&str| abilities.engine_ready(path) && fills(path);
+        let kit_fills: Vec<&str> = kits.iter().map(String::as_str).filter(ready).collect();
+        assert_eq!(kit_fills, retribution);
+        let items = abilities.iter().map(|ability| ability.path.as_str());
+        let items: Vec<&str> = items.filter(ready).collect();
+        eprintln!("fuel types a switch drops quietly {quiet:?}, ready items filling one {items:?}");
+        // A bare 0x6C on the engine (knight step KN4) moves no readiness: the listed classes' melee
+        // items it begins bare, none while a picker plays each, and those it begins through their
+        // pickers are printed, none with a cost or a cooldown but the knight's Smash and horse shot
+        // (step KN9); the engine runs every picker of theirs, so none of their melee strikes goes
+        // another way.
+        let free =
+            |kind: &UseKind| matches!(kind, UseKind::Melee(m) if m.cost == 0 && m.cooldown == 0.0);
+        let costly = |path: &&String| !abilities.get(path).is_some_and(|a| free(&a.kind));
+        let own = || {
+            listed
+                .iter()
+                .flat_map(|stem| abilities.class_abilities(stem))
+        };
+        let melee = |a: &AbilityUse| matches!(a.kind, UseKind::Melee(_));
+        let melee = own().filter(|path| abilities.get(path).is_some_and(melee));
+        let melee = melee.filter(|path| abilities.engine_ready(path));
+        let picked: BTreeSet<String> = melee.map(prefab_key).collect();
+        let picked: BTreeSet<String> = picked.difference(&engine.swings).cloned().collect();
+        eprintln!(
+            "listed melee items the engine begins bare: {:?}, through a picker: {picked:?}",
+            engine.swings
+        );
+        let costly: Vec<&String> = engine.swings.iter().chain(&picked).filter(costly).collect();
+        assert_eq!(
+            costly,
+            knight(&["horse_shot", "smash"]).iter().collect::<Vec<_>>()
+        );
+        let unrun = own().filter(|path| abilities.picker(path).is_some());
+        let unrun: Vec<&str> = unrun
+            .filter(|path| !engine.pickers.contains_key(*path))
+            .collect();
+        assert!(
+            unrun.is_empty(),
+            "listed pickers the engine does not run: {unrun:?}"
+        );
         let triggers = |path: &str| -> Vec<Trigger> {
             let reach = prefabs.reach([path]);
             let details = reach.prefabs.into_iter().flat_map(|prefab| {
@@ -3775,13 +3979,16 @@ rings:
         assert!(gems_worn > 0);
         let passive = "abilities/gunslinger/revamp/passive_instant_charge_shot";
         let fireborn = "abilities/dracolyte/passive_master_buff";
+        let momentum = "abilities/mods_02/knight/ability2_buff_ability";
         // Lucky Shot, whose dodge trigger hears slot type 20, which none of the class's begins is,
-        // and Fireborn, whose burn reads f30 (the Dracolyte's step DR11).
+        // Fireborn, whose burn reads f30 (the Dracolyte's step DR11), and the knight's prestige
+        // ring's Iron Will, whose removal 0x2F6 ends its own buff (step KN9).
         assert_eq!(
             lucky_kit,
             [
                 (passive.to_owned(), vec![20]),
-                (fireborn.to_owned(), vec![])
+                (fireborn.to_owned(), vec![]),
+                (momentum.to_owned(), vec![])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -3796,6 +4003,69 @@ rings:
              {turned:?}"
         );
         assert!(turned.is_empty());
+        // Hits taken, heard (knight step KN5): the listed knight's passive alone wears a trigger
+        // of them (step KN9); the items and brain uses wearing one are printed, with whether each
+        // is ready.
+        let taking = |path: &str| {
+            (and_worn(path).iter()).any(|worn| triggers(worn).iter().any(|t| t.on_taken))
+        };
+        let listed_taking = kits.iter().chain(listed_gems.iter().copied());
+        let listed_taking: Vec<&String> = (listed_taking)
+            .filter(|path| abilities.engine_ready(path) && taking(path))
+            .collect();
+        assert_eq!(listed_taking, retribution.iter().collect::<Vec<_>>());
+        let items = abilities.iter().map(|ability| ability.path.as_str());
+        let items = items.filter(|path| taking(path));
+        let items: Vec<(&str, bool)> = items
+            .map(|path| (path, abilities.engine_ready(path)))
+            .collect();
+        let ready = |path: &String| Readiness::of_brain_use(path, &prefabs).chain_ready();
+        let brains = uses.iter().filter(|path| taking(path));
+        let brains: Vec<(&&String, bool)> = brains.map(|path| (path, ready(path))).collect();
+        eprintln!("items wearing a trigger of hits taken (ready) {items:?}, brain uses {brains:?}");
+        // The taunt 0x296 (knight step KN6) and the damage share 0x32C (step KN7): the listed
+        // knight's Charge! and Smash alone reach the taunt, and Iron Will alone the share (step
+        // KN9); the items and brain uses reaching each are printed, with whether each is ready.
+        use trove_content::tables::{REDIRECT_COMPONENT as SHARE, TAUNT_COMPONENT as TAUNT};
+        let knights = [
+            (TAUNT, knight(&["charge", "smash"])),
+            (SHARE, knight(&["shield_heal"])),
+        ];
+        for (kind, knights) in knights {
+            let reaching = |path: &str| {
+                let uses = abilities.get(path).map(AbilityUse::reaches);
+                let reach = prefabs.reach(std::iter::once(path).chain(uses.into_iter().flatten()));
+                reach.prefabs.into_iter().any(|prefab| prefab.has(kind))
+            };
+            let listed = kits.iter().chain(listed_gems.iter().copied());
+            let listed: Vec<&String> = (listed)
+                .filter(|path| abilities.engine_ready(path) && reaching(path))
+                .collect();
+            assert_eq!(listed, knights.iter().collect::<Vec<_>>(), "{kind:#X}");
+            let items = abilities.iter().map(|ability| ability.path.as_str());
+            let items = items.filter(|path| reaching(path));
+            let items: Vec<(&str, bool)> = items
+                .map(|path| (path, abilities.engine_ready(path)))
+                .collect();
+            let brains = uses.iter().filter(|path| reaching(path));
+            let brains: Vec<(&&String, bool)> = brains.map(|path| (path, ready(path))).collect();
+            eprintln!("items reaching a {kind:#X} (ready) {items:?}, brain uses {brains:?}");
+        }
+        // The charge, a 0x78 of movement 0 (knight step KN8): the listed knight's Charge! alone is
+        // one (step KN9); the items that are one are printed, with whether each is ready.
+        let charges = |path: &str| {
+            let kind = abilities.get(path).map(|ability| &ability.kind);
+            matches!(kind, Some(UseKind::Rush(_)))
+        };
+        let kit_charges: Vec<&String> = (kits.iter().chain(listed_gems.iter().copied()))
+            .filter(|path| charges(path))
+            .collect();
+        assert_eq!(kit_charges, knight(&["charge"]).iter().collect::<Vec<_>>());
+        let items = abilities.iter().map(|ability| ability.path.as_str());
+        let items: Vec<(&str, bool)> = (items.filter(|path| charges(path)))
+            .map(|path| (path, abilities.engine_ready(path)))
+            .collect();
+        eprintln!("charges (ready) {items:?}");
         // The block converters whose filter reads, by the Dracolyte's step DR3 a `Flags` clause, a
         // class name in any case and no `Supported` too, with what reaches each of the engine's
         // runs, the kits, the listed classes' gems, the brain uses, the traps and the creatures
@@ -4048,7 +4318,7 @@ rings:
         urn[8] = 0.5;
         assert_eq!(weights("random_throw_effect_multi_pot_spawn_random"), urn);
         // The worn list's rule (`WorldHost::worn`) over each listed class's own bar: Coldhearted,
-        // Mini Bloom, and the Boomeranger's passive and fairy.
+        // Mini Bloom, the Boomeranger's passive and fairy, and the knight's Retribution (step KN9).
         let worn = |class| -> Vec<&str> {
             own_bar(&abilities, class)
                 .into_iter()
@@ -4067,6 +4337,7 @@ rings:
         let draco = |name: &str| format!("abilities/dracolyte/{name}");
         let draco_worn = [draco("passive_master_buff"), draco("dragon_familiar")];
         assert_eq!(worn("dracolyte"), draco_worn);
+        assert_eq!(worn("knight"), ["abilities/knight/passive_target_debuff"]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -4108,7 +4379,8 @@ rings:
         // What a listed class's engine cannot run, each with why (neon ninja step NN9): the
         // ninja's nothing since Final Technique's swords' 0x1C8 runs (NN11), the gunslinger's only
         // the proximity mine the prestige ring Mine Time swaps in, out of its design's scope, for
-        // its 0x1CC (gunslinger step GS7).
+        // its 0x1CC (gunslinger step GS7), the Dracolyte's and the knight's nothing (steps DR11
+        // and KN9).
         let refused = |class: &str| -> Vec<String> {
             let short = |path: &str| path.trim_start_matches("abilities/").to_owned();
             abilities
@@ -4123,10 +4395,11 @@ rings:
                 })
                 .collect()
         };
-        let draco_refused = refused("dracolyte");
+        let (draco_refused, knight_refused) = (refused("dracolyte"), refused("knight"));
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
-        eprintln!("unready: the Dracolyte's {draco_refused:?}");
+        eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");
+        assert!(knight_refused.is_empty(), "{knight_refused:?}");
         assert!(draco_refused.is_empty(), "{draco_refused:?}");
         assert!(ninja_refused.is_empty(), "{ninja_refused:?}");
         assert_eq!(
@@ -4138,6 +4411,21 @@ rings:
             .get("abilities/neonninja/shadow_flip")
             .map(|flip| &flip.kind);
         assert!(matches!(flip, Some(UseKind::SelfCast(flip)) if flip.cost == 20));
+        // The knight's energy: 20 a Smash or a horse shot, 40 a Charge! and 12 an Iron Will
+        // (knight step KN9).
+        let kind = |name: &str| {
+            abilities
+                .get(&format!("abilities/knight/{name}"))
+                .map(|a| &a.kind)
+        };
+        for name in ["smash", "horse_shot"] {
+            assert!(
+                matches!(kind(name), Some(UseKind::Melee(m)) if m.cost == 20),
+                "{name}"
+            );
+        }
+        assert!(matches!(kind("charge"), Some(UseKind::Rush(r)) if r.cost == 40));
+        assert!(matches!(kind("shield_heal"), Some(UseKind::SelfCast(s)) if s.cost == 12));
         // The class gem swaps the throw's picker for the big one, a ready one of the class whose
         // three big tiers the bar then lays at the tier roles (steps NN6 and NN10).
         let gem = prefabs.get("abilities/gems/neonninja_swap_shuriken_to_big_shuriken");
@@ -4783,6 +5071,7 @@ rings:
             [Attack {
                 strike: swing.clone(),
                 ability: Some(Bytes::from_static(b"abilities/knight/basic_attack_melee")),
+                counter: Some(7),
                 timed: None,
             }]
         );
@@ -4812,6 +5101,7 @@ rings:
             [Attack {
                 strike: Strike::Ability,
                 ability: Some(Bytes::from_static(b"abilities/knight/shieldbash")),
+                counter: Some(8),
                 timed: None,
             }]
         );
@@ -4886,6 +5176,7 @@ rings:
                     direction: [0.0, 0.0, 1.0]
                 },
                 ability: Some(Bytes::from_static(b"abilities/shadowhunter/basic_attack")),
+                counter: Some(17),
                 timed: None,
             }]
         );

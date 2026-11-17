@@ -37,8 +37,8 @@ use crate::columns::{
     index_in_column, is_protected_cell, pos_in_column,
 };
 use crate::combat::{
-    CombatStats, Dice, HitForm, HitKind, PreferredType, RespawnRefusal, SHOT_ORIGIN_SLACK, Strike,
-    StrikeOutcome, shot_hits, strike_reaches,
+    CombatStats, Dice, EngineMelee, HitForm, HitKind, PreferredType, RespawnRefusal,
+    SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, shot_hits, strike_reaches,
 };
 use crate::content::WorldContent;
 use crate::cooldowns::{COOLDOWN_COMPONENT, Cooldowns};
@@ -71,7 +71,9 @@ use crate::wear::BlockTool;
 
 // docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
 mod hits;
-pub(crate) use hits::{Broken, Dealer, Hit, HitPath, Landed, Rolls, Vitals, preferred_type};
+pub(crate) use hits::{
+    Broken, Dealer, Hit, HitPath, Landed, Landing, Rolls, Vitals, preferred_type,
+};
 // What the cascade reads and writes, apart from the world's blocks.
 mod sim;
 pub(crate) use sim::Sim;
@@ -1392,6 +1394,7 @@ impl Instance {
         if let Some(now) = moved_at.or(self.last_tick) {
             events.extend(self.follow_liquid(session, now));
             events.extend(self.follow_touches(session, now));
+            events.extend(self.fly(session, crate::abilities::Fly::Moved, now));
         }
         trace!(world = %self.world.id, session = %session, "player moved");
         Ok(events)
@@ -3387,12 +3390,14 @@ impl Instance {
     /// reaches lose a hit each, rolling nothing, and its Cursed Skulls start, a shot's only when it
     /// met neither; then the parts its hits took off, in its own frame as a bullet's go in its tick
     /// (crate::mobs, step PG2). A shot whose origin lies farther than [`SHOT_ORIGIN_SLACK`] from
-    /// the attacker hits nothing and rolls nothing.
+    /// the attacker hits nothing and rolls nothing. An engine-run melee `melee` puts its hit's
+    /// f16 on each mob and player it lands on and its f20 on the attacker once; a hit override the
+    /// attacker holds for its slot type deals its hit in place of the item's.
     pub(crate) fn strike(
         &mut self,
         session: SessionId,
         strike: Strike,
-        damage: &DamageInfo,
+        (damage, melee): (&DamageInfo, Option<EngineMelee<'_>>),
         now: Instant,
         dice: &mut Dice,
         sees: &dyn Fn(EntityId) -> bool,
@@ -3490,7 +3495,12 @@ impl Instance {
         };
         let kind = HitKind::of(&strike);
         let mut events = Vec::new();
-        let mut kills = 0u32;
+        // A held hit override of the melee's slot type deals its hit in place of the item's,
+        // resolved once before any landing, so every target takes it (knight step KN2).
+        let overridden = (melee.and_then(|melee| melee.slot_type))
+            .and_then(|slot| self.sim.hit_override(attacker_entity, slot, damage));
+        let damage = overridden.as_ref().map_or(damage, |over| &over.hit);
+        let own_hit = overridden.as_ref().or(melee.map(|melee| melee.hit));
         // docs/abilities-plan.md step 5: each hit's target side is `hits`', on today's path, so
         // type 4 stays as it is and a hit of 0 lands as one (crate::combat).
         let dealer = Dealer {
@@ -3509,23 +3519,22 @@ impl Instance {
             damage: *damage,
             form: HitForm::Direct,
             tags: &[],
+            spike: false,
         };
-        for &mob in &hit {
-            // Today's dealer deals every hit, so each lands.
-            let Some(landing) = self.sim.land(mob, &blow, now, Rolls::With(&mut *dice)) else {
-                continue;
-            };
-            kills += landing.kills;
-            events.extend(landing.events);
-        }
-        // A kill's experience grows with the world's zone level (ours: × (1 + level), a boss's
-        // ten kills' worth), the engine's kills' rule too.
-        events.extend(self.sim.kill_experience(session, kills));
-        for &victim in &victims {
-            if let Some(landing) = self.sim.land(victim, &blow, now, Rolls::With(&mut *dice)) {
-                events.extend(landing.events);
-            }
-        }
+        // Today's dealer deals every hit, so each lands; an engine-run melee's then puts on its
+        // hit's f16 and f20 as an engine's hit does (`Sim::land_all`). A kill's experience grows
+        // with the world's zone level (ours: × (1 + level), a boss's ten kills' worth). Its
+        // effects name no item source, since the host knows only the path: a melee f20 would
+        // outlive a class switch (no listed class has one).
+        let reached: Vec<EntityId> = hit.iter().chain(&victims).copied().collect();
+        let (sim, blocks) = self.sim_and_blocks();
+        events.extend(sim.land_all(
+            &blocks,
+            (attacker_entity, None, Some(session)),
+            (&reached, own_hit),
+            (now, 0),
+            |sim, target| sim.land(target, &blow, now, Rolls::With(&mut *dice)),
+        ));
         // Last the dungeons' props it reached; their landings roll no dice.
         for &chest in &chests {
             if let Some(landing) = self.sim.land(chest, &blow, now, Rolls::With(&mut *dice)) {
@@ -3755,6 +3764,7 @@ impl Sim {
         let mut events = self.summons_leave(now);
         events.extend(self.born_health(now));
         let (players, lured) = self.quarry();
+        let taunters = self.taunters(&players);
         // Those that stand: slower than the allies' `speed_step` on the ground plane.
         let step = self.content.data.tuning().allies.speed_step;
         let standing: BTreeSet<EntityId> = self
@@ -3845,6 +3855,7 @@ impl Sim {
                 .is_some_and(|target| standing.contains(&target));
             mind.ai.target_stands(stands);
             mind.ai.lure(&lured);
+            mind.ai.taunt(taunters.get(&entity).copied());
             for act in mind.ai.think(now, &players, blocks) {
                 // A `meleeBoss`'s today's move turns and paces as its state plays.
                 if let Act::Swing { slot, .. } = act
@@ -4099,6 +4110,7 @@ impl Sim {
             damage: swing,
             form: HitForm::Direct,
             tags: &[],
+            spike: false,
         };
         // The mob's swing through the client's formula with its stats and the player's (seam 3):
         // a mob rolls no critical or double hit. Today's dealer deals every hit.

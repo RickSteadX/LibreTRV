@@ -18,7 +18,9 @@ use std::time::Instant;
 use super::{Broken, Health, Instance, Player, Vitals};
 use crate::abilities::Release;
 use crate::class::ClassId;
-use crate::combat::{CombatStats, Dice, INCOMING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE};
+use crate::combat::{
+    CombatStats, Dice, INCOMING_DAMAGE, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE,
+};
 use crate::content::WorldContent;
 use crate::effects::{EffectStore, Pickup};
 use crate::entities::{Birth, Entities, Marked};
@@ -235,9 +237,9 @@ impl Sim {
     }
 
     /// The stats of `id`, which it hits with and is hit by: a player's sheet, a mob's with its
-    /// sheet's PhysicalDamage, SpellDamage and IncomingDamageMod (Shadow Titans steps S3a, S2b and
-    /// WP1), a minion's, a fuse's; another ability entity hands on none. A dealer's hit adds its
-    /// class bonus ([`Sim::class_bonus`]).
+    /// sheet's PhysicalDamage, SpellDamage, IncomingDamageMod (Shadow Titans steps S3a, S2b and
+    /// WP1) and OutgoingDamageMod (knight step KN1), a minion's, a fuse's; another ability entity
+    /// hands on none. A dealer's hit adds its class bonus ([`Sim::class_bonus`]).
     pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(CombatStats::of(&player.stats));
@@ -248,7 +250,12 @@ impl Sim {
             return Some(stats);
         };
         let mut values: [f32; STAT_COUNT] = std::array::from_fn(|stat| stats.stat(stat));
-        for stat in [PHYSICAL_DAMAGE, SPELL_DAMAGE, INCOMING_DAMAGE] {
+        for stat in [
+            PHYSICAL_DAMAGE,
+            SPELL_DAMAGE,
+            INCOMING_DAMAGE,
+            OUTGOING_DAMAGE,
+        ] {
             values[stat] = mind.sheet.value(stat, values[stat]);
         }
         Some(CombatStats::from_values(values))

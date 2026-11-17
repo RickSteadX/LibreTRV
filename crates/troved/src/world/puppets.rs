@@ -135,6 +135,14 @@ const SHOT_HEIGHT: f32 = 1.5;
 /// A summon used by path without an aim aims this far ahead of the puppet, in blocks; ours.
 const AIM_AHEAD: f32 = 5.0;
 
+/// How far a puppet's charge (a 0x78 of movement 0) moves it each [`RUSH_PERIOD`] after its End,
+/// in blocks, a `MovementUpdate` each; ours, 15 blocks a second, as no capture shows a charge's
+/// pace yet (the knight's step KN9).
+const RUSH_STRIDE: f32 = 1.5;
+
+/// How often a puppet's charge moves it ([`RUSH_STRIDE`]); ours.
+const RUSH_PERIOD: Duration = Duration::from_millis(100);
+
 /// How long a puppet holds a channel's key (0x184) used by path before its End; ours, clear of the
 /// Dracolyte's flame ticks at either rate (0.25 s and 0.2 s from 0.2 s, its step DR11).
 const CHANNEL_HOLD: Duration = Duration::from_millis(1_100);
@@ -1159,6 +1167,13 @@ enum UseRpc {
         origin: [f32; 3],
         direction: [f32; 3],
     },
+    /// A charge's (a 0x78 of movement 0): `SetPositionTarget (vec3f target, vec3f position)` on
+    /// the dash (FACT `FUN_14075cb10`, mode 2), its line then walked ([`Puppet::rush`]; the
+    /// knight's step KN9).
+    Rush {
+        target: [f32; 3],
+        position: [f32; 3],
+    },
 }
 
 /// What a picker plays, as the bar's 0x144 tells a client ([`WorldHost::picked_item`]).
@@ -1361,6 +1376,11 @@ fn use_events(
             BREATH_USE / 2,
             vec![Param::Vec3f(origin), Param::Vec3f(direction)],
         )),
+        UseRpc::Rush { target, position } => Some((
+            net_event::SET_POSITION_TARGET,
+            u64::from(net_event::LEAP_COMPONENT),
+            vec![Param::Vec3f(target), Param::Vec3f(position)],
+        )),
         UseRpc::Held { .. } => None,
     });
     if let Some((name, component, params)) = sent {
@@ -1380,8 +1400,8 @@ fn use_events(
 /// shooter's, a fan's, a charged shooter's or a breath's shot from [`SHOT_HEIGHT`], the charged
 /// one held to its full charge and one [`DRIVE`] more, along its facing or towards `aim`, and a
 /// thrower's throw the same way; a summon's aim, its facing or the way to `aim` on the ground
-/// plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height; a channel's hold of
-/// [`CHANNEL_HOLD`]; none for another use.
+/// plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height, and a charge's target the
+/// same way; a channel's hold of [`CHANNEL_HOLD`]; none for another use.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
@@ -1411,7 +1431,7 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             direction: towards_aim,
         }),
         UseKind::Channel(_) => Some(UseRpc::Held { hold: CHANNEL_HOLD }),
-        UseKind::Summon(_) => {
+        UseKind::Summon(_) | UseKind::Rush(_) => {
             let direction = aim
                 .and_then(|[ax, _, az]| normalized([ax - x, 0.0, az - z]))
                 .unwrap_or(facing);
@@ -1421,7 +1441,10 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
                 z + direction[2] * AIM_AHEAD,
             ];
             let target = aim.unwrap_or(ahead);
-            Some(UseRpc::Aim { direction, target })
+            Some(match kind {
+                UseKind::Rush(_) => UseRpc::Rush { target, position },
+                _ => UseRpc::Aim { direction, target },
+            })
         }
         _ => None,
     }
@@ -1702,8 +1725,8 @@ impl Puppet {
     /// on its weapon ([`Played`]), aimed at `aim` or ahead ([`use_rpc`]), facing where it does,
     /// through the game connection's routing ([`Routing`]), each carried out before the next, as a
     /// melee pick's end needs its begin's swings, a charged shot or a channel's end after its hold
-    /// ([`Puppet::hold`]); its own frames read as its client reads them. A note of the
-    /// interaction, or why it was refused.
+    /// ([`Puppet::hold`]), and a charge's line walked after its end ([`Puppet::rush`]); its own
+    /// frames read as its client reads them. A note of the interaction, or why it was refused.
     async fn use_ability(
         &mut self,
         path: &str,
@@ -1757,7 +1780,30 @@ impl Puppet {
                 .await;
             self.perceive(own.iter().flatten(), now);
         }
+        if let Some(UseRpc::Rush { target, .. }) = rpc {
+            self.rush(target).await;
+        }
         Ok(format!("used {path} on interaction {counter}"))
+    }
+
+    /// Walks a charge's line from where it stands to `target` by [`RUSH_STRIDE`]s, telling each as
+    /// its client's `MovementUpdate`s do, since troved moves nobody on a charge (the knight's D14).
+    /// It walks the whole way to `target`, past where troved clamps the flight and stops it.
+    async fn rush(&mut self, target: [f32; 3]) {
+        let (step, period) = (RUSH_STRIDE, RUSH_PERIOD);
+        let from = self.pilot.walker.position;
+        let way = [0, 1, 2].map(|k| target[k] - from[k]);
+        let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
+        let steps = (length / step).ceil().max(1.0);
+        let velocity = way.map(|k| k / length * step / period.as_secs_f32());
+        let mut now = Instant::now();
+        for at in 1..=steps as u32 {
+            now = self.hold(period).await;
+            let done = at as f32 / steps;
+            self.pilot.walker.position = [0, 1, 2].map(|k| from[k] + way[k] * done);
+            self.tell_position(velocity, now);
+        }
+        self.land_at(target, now);
     }
 
     /// Waits `hold`, its frames read meanwhile as its client reads them; the time after.
@@ -1855,14 +1901,27 @@ impl Puppet {
                         false,
                     ),
                 };
-                Ok::<_, String>((switch.changed, granted, host.usable_bar(session)))
+                let health = host.registry().player_health(session);
+                let bar = host.usable_bar(session);
+                Ok::<_, String>((
+                    switch.changed,
+                    granted,
+                    bar,
+                    health.map(|health| health.max),
+                ))
             })
             .await
             .map_err(|_| "troved is shutting down".to_owned())??;
-        let (changed, granted, bar) = switched;
+        let (changed, granted, bar, max_health) = switched;
         // The new class's abilities have new ids: a swing shown under the old one ends.
         self.end_shown();
         self.bar = bar.unwrap_or_default();
+        // Its health's share of the class's maximum at its level (the knight's step KN9), read at
+        // the join and here alone: a level set or gear that moves the maximum without a switch
+        // leaves the share against the old one.
+        if let Some(max_health) = max_health {
+            lock(&self.view).max_health = max_health;
+        }
         Ok(match (granted, changed) {
             (true, _) => format!("granted {class} and switched to it"),
             (false, true) => format!("switched to {class}"),
