@@ -102,6 +102,9 @@ pub const REMOVE_COMPONENT: u64 = 0x2F6;
 /// The fuel tiers, effects its holder's pool of one fuel type puts on by tier (index 231; FACT
 /// `FUN_1406df160`, `FUN_1406dea80`; [`FuelTiers`]).
 pub const FUEL_TIERS_COMPONENT: u64 = 0x1CE;
+/// The fuel upgrades a minion holds on one of its own pools (index 263; FACT `FUN_1406e0480`,
+/// `FUN_1406e01a0`, the Tomb Raiser's step TR8): not an effect ([`FuelUpgrades`]).
+pub const FUEL_UPGRADES_COMPONENT: u64 = 0x20E;
 /// The slow fall: while it is held, its holder's own client lets it fall no faster than |s1.f0|
 /// blocks a second (index 252; FACT `FUN_140740b20`, `FUN_140775ce0`; the gunslinger design's
 /// section 2.1).
@@ -167,6 +170,18 @@ pub const TAUNT_COMPONENT: u64 = 0x296;
 /// The damage share (index 406; FACT `FUN_14069abc0`, `FUN_14069ae20`, knight step KN7):
 /// [`Redirect`].
 pub const REDIRECT_COMPONENT: u64 = 0x32C;
+/// The absorb (index 304; FACT `FUN_1405f2e20`, `FUN_1405f2f70`, the Tomb Raiser's step TR7):
+/// [`Absorb`].
+pub const ABSORB_COMPONENT: u64 = 0x260;
+/// The leech (index 281; FACT `FUN_1406ecab0`, `FUN_1406eceb0`, the Tomb Raiser's step TR9):
+/// [`Leech`].
+pub const LEECH_COMPONENT: u64 = 0x232;
+/// The effect entity's own component (index 130), empty: an effect whose prefab holds it and
+/// whose base f22 is set its player may end ([`Prefab::removable`]; FACT `FUN_1406bd780`).
+pub const REMOVABLE_COMPONENT: u64 = 0x104;
+/// The fuel pools a player, or a minion whose prefab holds it, keeps (index 230; FACT
+/// `FUN_1406db9a0`, `FUN_1406dc030`): not an effect.
+pub const FUEL_POOLS_COMPONENT: u64 = 0x1CC;
 /// The same hide for its holder's life, beside what else its holder is (FACT `FUN_1406cee90`, X5):
 /// not one of [`EFFECT_COMPONENTS`], and run on a 0x5C that is not held alone, which lives for no
 /// time.
@@ -515,6 +530,8 @@ pub struct Prefab {
     /// 0x56 f3 (default 5): its brain's action time in seconds, times its stat 24
     /// (`ActionTimeMod`; FACT `FUN_14077a410`).
     pub action_time: Option<f32>,
+    /// 0x20E.
+    pub upgrades: Option<FuelUpgrades>,
     /// 0x56 f6 (default 11): a melee brain picks a target within this + 10 blocks (FACT
     /// `FUN_14061de30`).
     pub search: Option<f32>,
@@ -655,6 +672,33 @@ pub enum Condition {
     /// `trove_world::requirements`; the Dracolyte's step DR5). Read when all of them are
     /// ([`Condition::is_read`]); one over a class not read never holds (ours).
     SetNone(Vec<Condition>),
+    /// `setall`: every one of f0's conditions holds, none holding too (FACT `FUN_14083ad50`). Read
+    /// when all of them are; one over a class not read never holds (ours).
+    SetAll(Vec<Condition>),
+    /// `ZoneTag`: f0 is empty, or the zone at the actor carries one of its tags (FACT
+    /// `FUN_14083e5a0`).
+    ZoneTag(Vec<String>),
+    /// `WorldType`: the world's type is among f0's when it lists any, and not among f1's (FACT
+    /// `FUN_14083d470`).
+    WorldType {
+        /// Field 0.
+        only: Vec<i64>,
+        /// Field 1.
+        never: Vec<i64>,
+    },
+    /// `fuel`: the actor's pool of the type f0, truncated to an integer, against f1 and f2 by the
+    /// mode f3, as [`Condition::PowerRank`]'s; never on an actor without pools (FACT
+    /// `FUN_140857ef0`).
+    Fuel {
+        /// Field 0.
+        kind: i64,
+        /// Field 1.
+        low: f32,
+        /// Field 2.
+        high: f32,
+        /// Field 3.
+        mode: i64,
+    },
     /// Any other class, not read: it never holds (ours).
     Other(String),
 }
@@ -684,6 +728,23 @@ impl Condition {
         } else if class.eq_ignore_ascii_case("setnone") {
             let inner = own.items(0).unwrap_or_default();
             Self::SetNone(inner.iter().map(Self::held).collect())
+        } else if class.eq_ignore_ascii_case("setall") {
+            let inner = own.items(0).unwrap_or_default();
+            Self::SetAll(inner.iter().map(Self::held).collect())
+        } else if class.eq_ignore_ascii_case("ZoneTag") {
+            Self::ZoneTag(strings(&own, 0))
+        } else if class.eq_ignore_ascii_case("WorldType") {
+            Self::WorldType {
+                only: wholes(&own, 0),
+                never: wholes(&own, 1),
+            }
+        } else if class.eq_ignore_ascii_case("fuel") {
+            Self::Fuel {
+                kind: whole(&own, 0).unwrap_or(0),
+                low: float(&own, 1).unwrap_or(0.0),
+                high: float(&own, 2).unwrap_or(0.0),
+                mode: whole(&own, 3).unwrap_or(0),
+            }
         } else {
             Self::Other(class)
         }
@@ -695,17 +756,21 @@ impl Condition {
         first.map_or(Self::Other(String::new()), Self::read)
     }
 
-    /// Whether it reads whole: not an [`Condition::Other`], a power rank or health share of a
-    /// mode outside 0 to 2, nor a [`Condition::SetNone`] over one.
+    /// Whether it reads whole: not an [`Condition::Other`], a power rank, health share or fuel of
+    /// a mode outside 0 to 2, nor a set over one.
     #[must_use]
     pub fn is_read(&self) -> bool {
         match self {
             Self::Other(_) => false,
-            Self::PowerRank { mode, .. } | Self::HealthPercent { mode, .. } => {
-                (0..=2).contains(mode)
-            }
-            Self::SetNone(inner) => inner.iter().all(Self::is_read),
-            Self::Tags(_) | Self::Phase(_) | Self::Always => true,
+            Self::PowerRank { mode, .. }
+            | Self::HealthPercent { mode, .. }
+            | Self::Fuel { mode, .. } => (0..=2).contains(mode),
+            Self::SetNone(inner) | Self::SetAll(inner) => inner.iter().all(Self::is_read),
+            Self::Tags(_)
+            | Self::Phase(_)
+            | Self::Always
+            | Self::ZoneTag(_)
+            | Self::WorldType { .. } => true,
         }
     }
 }
@@ -859,6 +924,9 @@ pub struct Behaviour {
     pub give_up: f64,
     /// Field 3 (default 0.2): a `shooterBasic`'s or a `throwerBasic`'s chance to back away.
     pub back_away: f32,
+    /// Field 5 (default 1): a `minionMelee`'s follow distance, its state 5's (FACT
+    /// `FUN_14074de50`, `FUN_14074eb30`).
+    pub follow: f32,
 }
 
 impl Behaviour {
@@ -869,6 +937,7 @@ impl Behaviour {
         reach: 2.0,
         give_up: 5.0,
         back_away: 0.2,
+        follow: 1.0,
     };
 
     /// Whether its class is `class`, ASCII case ignored.
@@ -897,6 +966,7 @@ impl Behaviour {
             reach: float(numbers, 1).unwrap_or(default.reach),
             give_up: double(numbers, 2).unwrap_or(default.give_up),
             back_away: float(numbers, 3).unwrap_or(default.back_away),
+            follow: float(numbers, 5).unwrap_or(default.follow),
         }
     }
 }
@@ -1037,6 +1107,7 @@ impl Prefab {
                 .unwrap_or_default(),
             phases: first_of(PHASES).map(|object| phases(&object)),
             action_time: first_of(BRAIN).map(|object| float(&object, 3).unwrap_or(5.0)),
+            upgrades: first_of(FUEL_UPGRADES_COMPONENT).map(|object| FuelUpgrades::read(&object)),
             search: first_of(BRAIN).map(|object| float(&object, 6).unwrap_or(11.0)),
             idle_pace: first_of(BRAIN).map(|object| float(&object, 12).unwrap_or(0.3)),
             back_pace: first_of(BRAIN).map(|object| float(&object, 13).unwrap_or(0.4)),
@@ -1103,6 +1174,14 @@ impl Prefab {
     #[must_use]
     pub fn has(&self, kind: u64) -> bool {
         self.components.contains(&kind)
+    }
+
+    /// Whether its player may end it, `UserRequestRemoveEffect` (FACT `FUN_1406bd780`): it holds
+    /// [`REMOVABLE_COMPONENT`] and its base f22 is set.
+    #[must_use]
+    pub fn removable(&self) -> bool {
+        let base = self.effect.as_ref().map(|effect| &effect.base);
+        self.has(REMOVABLE_COMPONENT) && base.is_some_and(|base| base.removable)
     }
 
     /// Whether its 0x1DE asks for a tag only an out-of-scope root gives
@@ -1313,6 +1392,7 @@ impl Prefab {
         );
         let cast = self.self_cast.iter().flat_map(|cast| &cast.effects);
         out.extend(cast.map(String::as_str));
+        out.extend(self.upgrades.iter().flat_map(FuelUpgrades::effects));
         out.retain(|path| !path.is_empty());
         out
     }
@@ -1642,6 +1722,7 @@ impl Effect {
                 bone: text(section(2), 0),
                 offset: floats(section(2), 7, [0.0; 3]),
                 at_holder: boolean(section(2), 3, false),
+                keeps_holder: boolean(section(2), 4, false),
                 delay: double(section(2), 6).unwrap_or(0.0),
             }),
             SCALE_COMPONENT => EffectDetail::Scale(GrowthScale {
@@ -1677,6 +1758,20 @@ impl Effect {
             })),
             TAUNT_COMPONENT => EffectDetail::Taunt(Taunt {
                 taunter: whole(section(1), 3).unwrap_or(Taunt::OWNER),
+            }),
+            ABSORB_COMPONENT => EffectDetail::Absorb(Absorb {
+                amount: float(section(1), 0).unwrap_or(0.0),
+                kind: whole(section(1), 1)
+                    .and_then(|kind| u32::try_from(kind).ok())
+                    .unwrap_or(0),
+                to_parent: whole(section(1), 2) == Some(1),
+                removes: boolean(section(1), 5, true),
+            }),
+            LEECH_COMPONENT => EffectDetail::Leech(Leech {
+                health: float(section(1), 3).unwrap_or(0.0),
+                energy: float(section(1), 4).unwrap_or(0.0),
+                once: boolean(section(1), 2, true),
+                cooldown: float(section(0), 9).unwrap_or(0.0),
             }),
             REDIRECT_COMPONENT => EffectDetail::Redirect(Redirect {
                 health: float(section(1), 0).unwrap_or(1.0),
@@ -1849,6 +1944,8 @@ impl Effect {
             | EffectDetail::HitOverride(_)
             | EffectDetail::Taunt(_)
             | EffectDetail::Redirect(_)
+            | EffectDetail::Absorb(_)
+            | EffectDetail::Leech(_)
             | EffectDetail::Other => {}
         }
     }
@@ -1899,6 +1996,9 @@ pub struct EffectBase {
     pub unique: bool,
     /// Field 11: refused on a holder carrying any of these tags (FACT `FUN_1407a2200`).
     pub immunity: Vec<String>,
+    /// Field 22: its player may end it from its icon, where its prefab holds
+    /// [`REMOVABLE_COMPONENT`] (FACT `FUN_1406bd780`).
+    pub removable: bool,
     /// Field 25 (default 1): the duration's factor (FACT `FUN_1406bc110`).
     pub factor: f32,
 }
@@ -1911,6 +2011,7 @@ impl EffectBase {
             player_factor: float(object, 7).unwrap_or(1.0),
             unique: boolean(object, 10, false),
             immunity: strings(object, 11),
+            removable: boolean(object, 22, false),
             factor: float(object, 25).unwrap_or(1.0),
         }
     }
@@ -2006,6 +2107,10 @@ pub enum EffectDetail {
     Taunt(Taunt),
     /// 0x32C.
     Redirect(Redirect),
+    /// 0x260.
+    Absorb(Absorb),
+    /// 0x232.
+    Leech(Leech),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
 }
@@ -2052,6 +2157,49 @@ impl Redirect {
     #[must_use]
     pub fn unread(&self) -> bool {
         self.energy > 0.0
+    }
+}
+
+/// The 0x260 (s1; FACT `FUN_1405f2e20`, `FUN_1405f2f70`, the Tomb Raiser's map-exe section 1): at
+/// its start its receiver, where it holds [`FUEL_POOLS_COMPONENT`], gains `amount` of its pool of
+/// `kind` through the clamped add; then its holder goes 0.001 s later with `removes`, else the
+/// absorb alone ends. Its f3 and f4 are VFX the clients play.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Absorb {
+    /// Field 0: the amount, run above 0 alone.
+    pub amount: f32,
+    /// Field 1: the fuel type, run above 0 alone.
+    pub kind: u32,
+    /// Field 2: 1 `Parent`, the entity whose effect started the chain that applied it
+    /// (`FUN_1406c22a0`); else 0 `Owner`, its holder's owner.
+    pub to_parent: bool,
+    /// Field 5 (default true): its holder is removed.
+    pub removes: bool,
+}
+
+/// The 0x232 (s1; FACT `FUN_1406eceb0`, the Tomb Raiser's map-exe section 4): each hit its holder
+/// deals that takes health heals the holder int(its damage × `health`), heal type 5, and with
+/// `once` only the first, the leech spent until it ends. Its f5 and f6 are VFX the clients play,
+/// its f7 UNKNOWN.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leech {
+    /// Field 3: the share of a hit's health damage it heals.
+    pub health: f32,
+    /// Field 4: the share of its energy damage it restores.
+    pub energy: f32,
+    /// Field 2 (default true): it heals once.
+    pub once: bool,
+    /// Its base's f9: a cooldown of its path that stops it while it runs (FACT).
+    pub cooldown: f32,
+}
+
+impl Leech {
+    /// Whether it holds what the engine does not run (ours): energy damage, which troved has none
+    /// of, its base's cooldown, or a heal of every hit, which every install leech leaves off (FACT,
+    /// the dump) and which would tell a heal for each landing of a pass.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.energy > 0.0 || self.cooldown > 0.0 || !self.once
     }
 }
 
@@ -2189,11 +2337,13 @@ impl Polymorph {
 /// The tag that keeps its holder from a [`Drain`] (FACT `FUN_140674200`).
 pub const NO_DRAIN: &str = "nodrain";
 
-/// The 0x25E (s1; FACT `FUN_140674200`, `FUN_1406745d0`, census exe section 11; the Dracolyte's
-/// step DR10): every f1 seconds from one period after its start, unless its holder is tagged
-/// [`NO_DRAIN`], its holder loses f2 + f7 × its most health, killed (`FUN_1408c0b30 (4, 7)`) when
-/// that would leave it under 1, and f3 + f8 × its most energy; with f4 it ends at no health, with
-/// f5 at no energy. Its four handlers are not read (nothing sends them, INFERRED).
+/// The 0x25E (s1; FACT `FUN_140674200`, `FUN_1406745d0`, `FUN_140674020`, census exe section 11;
+/// the Dracolyte's step DR10, the Tomb Raiser's TR4): at its start and every f1 seconds on, unless
+/// its holder is tagged [`NO_DRAIN`], its holder loses f2 + f7 × its most health, killed
+/// (`FUN_1408c0b30 (4, 7)`) when that would leave it under 1, and f3 + f8 × its whole most energy,
+/// into debt; before each, with f4 it ends at health under 1 (not read: that is a dead minion), with
+/// f5 at energy under 1, taking nothing. Its four handlers are not read (nothing sends them,
+/// INFERRED).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Drain {
     /// Field 1 (default 1): seconds between its ticks.
@@ -2220,11 +2370,24 @@ impl Drain {
         }
     }
 
-    /// Whether it touches energy, which troved keeps for players alone, whom no drain runs on
-    /// (ours: its users there are discovery batteries, the hookshot and battle royale, FACT).
+    /// Whether it takes health, which troved takes of a minion alone (ours, the Tomb Raiser design's
+    /// D7: no listed chain drains a player's or a mob's health).
     #[must_use]
-    pub fn unread(&self) -> bool {
-        self.energy != (0, 0.0, false)
+    pub fn takes_health(&self) -> bool {
+        self.health != 0 || self.health_share != 0.0
+    }
+
+    /// Whether it takes energy, which a player alone has.
+    #[must_use]
+    pub fn takes_energy(&self) -> bool {
+        self.energy.0 != 0 || self.energy.1 != 0.0
+    }
+
+    /// What a tick takes of a holder of `most` whole energy, truncated (FACT `FUN_140674200`).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    pub fn taken_energy(&self, most: i32) -> i32 {
+        (self.energy.0 as f32 + most as f32 * self.energy.1) as i32
     }
 
     /// What a tick takes of a holder of `most` health.
@@ -2293,6 +2456,56 @@ pub struct FuelTiers {
     pub holds_begins: bool,
     /// Field 5 (default true): its end takes off what its tiers put on.
     pub ends_tiers: bool,
+}
+
+/// The 0x20E (FACT `FUN_1406e0480`, `FUN_1406e01a0`, the Tomb Raiser's map-exe section 9): on its
+/// holder's own pool of `kind`, each upgrade whose level the pool reaches applies once and stays
+/// while its holder lives, on the authority alone. f2, the start level, is 0 in every install
+/// prefab and not read; an upgrade's skin f2 and its sounds and VFX f4 to f6 every client plays.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FuelUpgrades {
+    /// Field 0: the fuel type.
+    pub kind: u32,
+    /// Field 1: the upgrades, in file order.
+    pub upgrades: Vec<FuelUpgrade>,
+}
+
+/// One upgrade of a [`FuelUpgrades`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FuelUpgrade {
+    /// Field 0: the pool's level at which it applies.
+    pub level: f32,
+    /// Field 1's f0: the mods it puts on its holder's sheet, its holder their source.
+    pub mods: Vec<Modifier>,
+    /// Field 3: the effects it applies to its holder, cast by it ([`prefab_key`]).
+    pub effects: Vec<String>,
+    /// Field 7 when 0 or more: its holder's brain's action time from then on, in seconds.
+    pub action_time: Option<f32>,
+}
+
+impl FuelUpgrades {
+    fn read(object: &Object<'_>) -> Self {
+        let upgrades = objects(object, 1).map(|upgrade| FuelUpgrade {
+            level: float(upgrade, 0).unwrap_or(0.0),
+            mods: (upgrade.get(1).and_then(Value::as_object))
+                .map(|group| Modifier::read_list(group, 0))
+                .unwrap_or_default(),
+            effects: paths(upgrade, 3),
+            action_time: float(upgrade, 7).filter(|time| *time >= 0.0),
+        });
+        Self {
+            kind: whole(object, 0)
+                .and_then(|kind| u32::try_from(kind).ok())
+                .unwrap_or(0),
+            upgrades: upgrades.collect(),
+        }
+    }
+
+    /// The effects its upgrades apply.
+    pub fn effects(&self) -> impl Iterator<Item = &str> {
+        let effects = self.upgrades.iter().flat_map(|upgrade| &upgrade.effects);
+        effects.map(String::as_str)
+    }
 }
 
 /// The slot types a 0x22C with no list reaches: the exe walks the items bound at 0 to 52 (FACT),
@@ -2540,8 +2753,8 @@ impl DamageOverTime {
 pub struct ApplyEffects {
     /// Field 0: the effects it applies, in order.
     pub effects: Vec<String>,
-    /// Field 7: a second list of prefabs (UNKNOWN; empty in every ice mage effect). The engine
-    /// does not run it, so a chain with one is not engine-ready ([`super::Readiness::unread`]).
+    /// Field 7: a held one ends when a child of one of these paths ends (FACT census exe section
+    /// 10).
     pub field_7: Vec<String>,
     /// Not field 2 (default true, gone once it applied): it is held, as any effect.
     pub held: bool,
@@ -2550,9 +2763,9 @@ pub struct ApplyEffects {
     /// Field 6: it ends once its holder begins an item without the tag `nointeractiondespawn`
     /// (FACT `FUN_140793400`).
     pub ends_at_begin: bool,
-    /// Field 10: how many seconds after its add it applies its list (FACT `FUN_140792c10`). The
-    /// official server applied the World Ender's at its base's end instead, 1 s, not this 1.5
-    /// (OBSERVED 103-463 capture 2026-11-14, 3 of 3), as troved does.
+    /// Field 10: how many seconds after its add it applies its list (FACT `FUN_140792c10`), or at
+    /// its end if that comes first: the official server applied the World Ender's at its base's
+    /// end, 1 s, not this 1.5 (OBSERVED 103-463 capture 2026-11-14, 3 of 3).
     pub delay: f64,
     /// Its base's HUD icon, s0 f16: a held one with an icon is told (INFERRED: Empowered Growth's
     /// is, the gatling's full spawner without one is not).
@@ -2646,8 +2859,11 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f0, f1, f2, f10, f14, f15 and f28, and f14's removal f21.
-const UNRUN_EVENTS: [u64; 16] = [3, 8, 9, 11, 12, 13, 17, 18, 21, 26, 32, 35, 36, 37, 38, 39];
+/// f0, f1, f2, f9, f10, f13, f14, f15 and f28, and f14's removal f21.
+const UNRUN_EVENTS: [u64; 14] = [3, 8, 11, 12, 17, 18, 21, 26, 32, 35, 36, 37, 38, 39];
+
+/// How near f9's death must be, in blocks, 3D (FACT `FUN_140655a20`: distance² under 400).
+pub const NEAR_DEATH_REACH: f32 = 20.0;
 
 /// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
 /// section 1), each field at the schema's default when left out.
@@ -2662,6 +2878,12 @@ pub struct Trigger {
     pub on_dealt: bool,
     /// Field 2: its holder dies (FACT `FUN_14066c0c0`, the killing hit).
     pub on_death: bool,
+    /// Field 13: its holder deals a critical hit (FACT census exe section 1; the Tomb Raiser's
+    /// step TR9).
+    pub on_critical: bool,
+    /// Field 9: a creature hostile to its holder dies within [`NEAR_DEATH_REACH`] of it, whoever
+    /// killed it (FACT `FUN_140655a20`).
+    pub on_near_death: bool,
     /// Field 3: a hit takes its holder's health from above f7 × its most to at or below it, the
     /// holder living (FACT `FUN_1406554e0`); run on a mob alone ([`Trigger::fell_only`]).
     pub on_fell: bool,
@@ -2676,7 +2898,7 @@ pub struct Trigger {
     /// Field 16: the tag a hit of f1 or f28 must carry; empty for any.
     pub dealt_tag: String,
     /// Field 30: the tags none of which such a hit may carry, read where f16 is (FACT
-    /// `FUN_140654fe0`, `FUN_1406551e0`).
+    /// `FUN_140654fe0`, `FUN_1406551e0`), nor f9's dead mob (INFERRED).
     pub blocked_tags: Vec<String>,
     /// Field 15: a heal takes its holder's health from below f7 × its most to at least that.
     pub on_healed: bool,
@@ -2721,6 +2943,8 @@ impl Trigger {
             on_taken: boolean(s2, 0, false),
             on_dealt: boolean(s2, 1, false),
             on_death: boolean(s2, 2, false),
+            on_critical: boolean(s2, 13, false),
+            on_near_death: boolean(s2, 9, false),
             on_fell: boolean(s2, 3, false),
             fell_unheard_effects: boolean(s2, 25, false),
             on_saved: boolean(s2, 10, false),
@@ -2763,6 +2987,9 @@ pub struct Pulse {
     pub offset: [f32; 3],
     /// Field 3: it applies to its holder instead, once, when it found any.
     pub at_holder: bool,
+    /// Field 4: its finder keeps its holder among the candidates (FACT `FUN_1405fc500`, the byte
+    /// +0xA38; the Solarion's design section 1.1).
+    pub keeps_holder: bool,
     /// Field 6 (default 0): seconds to its first fire; at its start when 0 or less.
     pub delay: f64,
 }
@@ -3576,18 +3803,11 @@ pub struct Finder {
     /// A `Chunk` source's f0, beside its base in f1's object (module docs): the world entity types
     /// it takes (FACT `FUN_1406c80e0`; [`CANDIDATE_TYPES`], [`SERVER_ENTITY`]).
     pub types: Vec<i64>,
-    /// A plain `HasTag` filter's f1.f0, the tag a candidate's 0xD4 must hold, and whether its f1 or
-    /// f2, a test of the candidate's owner, is set (FACT `FUN_1406c5b10`).
-    pub tag: Option<(String, bool)>,
-    /// f2's class (`Hostile`, `Friendly`, `SetAll`, ...).
-    pub filter: String,
-    /// The classes a set filter (`SetAll`) holds, in order (`Hostile`, `Hurtable`); empty for a
-    /// plain one. Each member is an object of its class (f0) and its parameters (f1), which are
-    /// not read: the tombraiser's `primary_frenzy_spawner_1` holds `HasTag` with the tag
-    /// `skellittle` and `preventfiltertag` with `tombraiser_frenzy` (FACT, the install; INFERRED
-    /// a filter class: the exe's strings list `hastag`, `preventfiltertag`, `isowner` and `alive`
-    /// together). A class the engine does not run keeps its ability off the engine.
-    pub filter_set: Vec<String>,
+    /// A `Chunk` source's f1, beside its types: for its type 0 it takes every player of the world,
+    /// whatever its shape (FACT `FUN_1406c80e0`, its +0x1E0 list; INFERRED the players).
+    pub everywhere: bool,
+    /// f2: what candidates must pass.
+    pub filter: Filter,
     /// f3's class (`Random`, `None`, ...).
     pub sort: String,
 }
@@ -3609,7 +3829,6 @@ impl Finder {
         };
         let source = finder.get(1).and_then(Value::as_object);
         let base = source.and_then(|source| source.get(1)?.as_object());
-        let filter = held(2);
         Self {
             count: whole(finder, 0).unwrap_or(1),
             source: source.map(|source| text(source, 0)).unwrap_or_default(),
@@ -3624,54 +3843,143 @@ impl Finder {
                 .and_then(|source| second(source, 0)?.as_items())
                 .map(|types| types.iter().filter_map(whole_value).collect())
                 .unwrap_or_default(),
-            tag: (filter.filter(|filter| text(filter, 0) == HAS_TAG))
-                .and_then(|filter| filter.get(1)?.as_object())
-                .map(|tag| {
-                    (
-                        text(tag, 0),
-                        boolean(tag, 1, false) || boolean(tag, 2, false),
-                    )
-                }),
-            filter: filter.map(|filter| text(filter, 0)).unwrap_or_default(),
-            filter_set: filter
-                .and_then(|filter| filter.get(1)?.as_object())
-                .map(|set| {
-                    set.items(0)
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|item| item.as_sections()?.first())
-                        .map(|member| text(member, 0))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            everywhere: source.and_then(|source| second(source, 1)?.as_zigzag()) == Some(1),
+            filter: held(2).map(Filter::read).unwrap_or_default(),
             sort: held(3).map(|sort| text(sort, 0)).unwrap_or_default(),
         }
     }
 
     /// The class of it the engine does not run whole (ours; Shadow Titans step DN4): a `Chunk`
-    /// taking a type but [`CANDIDATE_TYPES`] and [`SERVER_ENTITY`], or a `HasTag` in a set or with
-    /// an owner test. A `Chunk`'s f1 is not read: with type 0 it takes every world entity (FACT
-    /// `FUN_1406c80e0`, its +0x1E0 list), and none of the 11 install finders that set it names a
-    /// stationary target's tag, so troved's candidates stand in for them (ours).
+    /// taking a type but [`CANDIDATE_TYPES`] and [`SERVER_ENTITY`].
     #[must_use]
     pub fn unrun(&self) -> Option<&'static str> {
         let known = |kind: &i64| CANDIDATE_TYPES.contains(kind) || *kind == SERVER_ENTITY;
-        let chunk = self.source == "Chunk" && !self.types.iter().all(known);
-        let in_set = self.filter_set.iter().any(|class| class == HAS_TAG);
-        let owner = self.tag.as_ref().is_some_and(|(_, owner)| *owner);
-        (chunk.then_some("Chunk")).or((in_set || owner).then_some(HAS_TAG))
+        (self.source == "Chunk" && !self.types.iter().all(known)).then_some("Chunk")
     }
 
-    /// Its filter's classes: the set's members, or the plain filter alone.
+    /// Whether it finds no one for want of a shape: kind 0, but for a `Chunk` whose f1 takes its
+    /// type 0 anywhere (FACT `FUN_1406c80e0`; trove-world runs that).
+    #[must_use]
+    pub fn shapeless(&self) -> bool {
+        let anywhere = self.source == "Chunk" && self.everywhere && self.types.contains(&0);
+        self.shape.is_none() && !anywhere
+    }
+
+    /// Whether its filter tests its candidates' owner anywhere in it (a `HasTag` f1 or f2, FACT
+    /// `FUN_1406c5b10`), so that it finds minions alone.
+    #[must_use]
+    pub fn owned(&self) -> bool {
+        (self.filter.nodes().iter())
+            .any(|node| matches!(node, Filter::Class { owner, .. } if *owner != TagOwner::Any))
+    }
+
+    /// Its filter's classes, a set's members at any depth but not the sets.
     pub fn filters(&self) -> impl Iterator<Item = &str> {
-        let plain = self
-            .filter_set
-            .is_empty()
-            .then_some(self.filter.as_str())
-            .filter(|filter| !filter.is_empty());
-        plain
-            .into_iter()
-            .chain(self.filter_set.iter().map(String::as_str))
+        let nodes = self.filter.nodes().into_iter();
+        nodes.filter_map(|node| match node {
+            Filter::Class { name, .. } if !name.is_empty() => Some(name.as_str()),
+            _ => None,
+        })
+    }
+}
+
+/// A finder's filter (f2): a class with its own fields (f1), or a set of filters (FACT, the
+/// install; `FUN_1406c4040`). Left out, it is a class of no name, which passes every candidate.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Filter {
+    /// A class (`Hostile`, `IsOwner`, ...); for `HasTag` and `preventfiltertag` f0 its tag, and
+    /// for `HasTag` f1 and f2 its owner test.
+    Class {
+        name: String,
+        tag: String,
+        owner: TagOwner,
+    },
+    /// `SetAll` (every member passes, an empty one too; FACT `0x1406c2c40`) or `SetAny` (one
+    /// member passes, an empty one none; FACT `0x1406c2b80`), its members in order.
+    Set { all: bool, members: Vec<Filter> },
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self::class("")
+    }
+}
+
+/// A `HasTag`'s test of a candidate's owner (FACT `FUN_1406c5b10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TagOwner {
+    /// No test (f1 and f2 false).
+    #[default]
+    Any,
+    /// f1: its owner is the searching entity.
+    Searcher,
+    /// f2 (f1 false): it and the searching entity have an owner, the same one.
+    Shared,
+}
+
+impl Filter {
+    /// The class `name` with no fields.
+    #[must_use]
+    pub fn class(name: &str) -> Self {
+        Self::Class {
+            name: name.to_owned(),
+            tag: String::new(),
+            owner: TagOwner::Any,
+        }
+    }
+
+    fn read(object: &Object<'_>) -> Self {
+        let empty = Object::default();
+        let name = text(object, 0);
+        let fields = object.get(1).and_then(Value::as_object).unwrap_or(&empty);
+        if name == SET_ALL || name == SET_ANY {
+            let members = fields.items(0).unwrap_or_default().iter();
+            let members = members.filter_map(|member| member.as_sections()?.first());
+            return Self::Set {
+                all: name == SET_ALL,
+                members: members.map(Self::read).collect(),
+            };
+        }
+        let owner = match (boolean(fields, 1, false), boolean(fields, 2, false)) {
+            _ if name != HAS_TAG => TagOwner::Any,
+            (true, _) => TagOwner::Searcher,
+            (false, true) => TagOwner::Shared,
+            (false, false) => TagOwner::Any,
+        };
+        let tagged = name == HAS_TAG || name == PREVENT_FILTER_TAG;
+        Self::Class {
+            tag: if tagged {
+                text(fields, 0)
+            } else {
+                String::new()
+            },
+            name,
+            owner,
+        }
+    }
+
+    /// It and its members at any depth, the sets before their members.
+    #[must_use]
+    pub fn nodes(&self) -> Vec<&Self> {
+        let mut nodes = vec![self];
+        let mut next = 0;
+        while let Some(node) = nodes.get(next).copied() {
+            if let Self::Set { members, .. } = node {
+                nodes.extend(members);
+            }
+            next += 1;
+        }
+        nodes
+    }
+
+    /// Its class's name, or its set's (`SetAll`, `SetAny`).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Class { name, .. } => name,
+            Self::Set { all: true, .. } => SET_ALL,
+            Self::Set { all: false, .. } => SET_ANY,
+        }
     }
 }
 
@@ -3685,6 +3993,14 @@ pub const SERVER_ENTITY: i64 = 40;
 
 /// The filter class of the candidates whose tags hold its tag (FACT `FUN_1406c5b10`).
 pub const HAS_TAG: &str = "HasTag";
+
+/// The filter class of the candidates that hold tags but not its tag (FACT `0x1406c2960`).
+pub const PREVENT_FILTER_TAG: &str = "preventfiltertag";
+
+/// The filter sets whose members all pass, or one (FACT, the class names at `0x1413583c0`).
+pub const SET_ALL: &str = "SetAll";
+/// See [`SET_ALL`].
+pub const SET_ANY: &str = "SetAny";
 
 /// The second field numbered `number`: a polymorphic object's own field beside its held object's
 /// of the same number (module docs).
@@ -3957,6 +4273,7 @@ pub(super) mod tests {
                 player_factor: 1.0,
                 unique: true,
                 immunity: vec!["zqimmune".into()],
+                removable: false,
                 factor: 1.0,
             }
         );
@@ -4128,10 +4445,11 @@ pub(super) mod tests {
         assert_eq!(flags, (true, false, false));
         assert_eq!((on_hit.dealt_tag.as_str(), on_hit.chance), ("zqshot", 0.25));
         assert!(on_hit.on_low_victim && on_hit.blocked_tags == ["zqblocked"]);
-        // Left out: no heal, no begin, no cooldown; its crit event and every-Nth are not run.
+        // Left out: no heal, no begin, no cooldown; its crit event runs, its every-Nth does not.
         let rest = (on_hit.on_healed, on_hit.on_begin, on_hit.cooldown);
         assert_eq!(rest, (false, -1, 0.0));
-        assert_eq!(on_hit.unread, [13, 23]);
+        assert!(on_hit.on_critical);
+        assert_eq!(on_hit.unread, [23]);
         assert_eq!(trigger.reaches(), ["abilities/zq/seed"]);
         let pulse = read(vec![(
             PULSE_COMPONENT,
@@ -4564,13 +4882,33 @@ pub(super) mod tests {
                 bone: None,
                 offset: [0.0; 3],
                 types: vec![0, 3],
-                tag: None,
-                filter: "SetAll".into(),
-                filter_set: vec!["Hostile".into(), "Zqable".into()],
+                everywhere: false,
+                filter: Filter::Set {
+                    all: true,
+                    members: vec![Filter::class("Hostile"), Filter::class("Zqable")],
+                },
                 sort: "Random".into(),
             }
         );
         assert_eq!(finder.filters().collect::<Vec<_>>(), ["Hostile", "Zqable"]);
+        // Kind 0 finds no one, but a `Chunk` whose f1 takes its type 0 anywhere (step TR12).
+        let blind = Finder {
+            shape: None,
+            ..finder.clone()
+        };
+        assert!(!finder.shapeless() && blind.shapeless());
+        let anywhere = Finder {
+            everywhere: true,
+            ..blind
+        };
+        assert!(!anywhere.shapeless());
+        assert!(
+            Finder {
+                types: vec![3],
+                ..anywhere
+            }
+            .shapeless()
+        );
         // Inside the finder, as a reader of the whole class would put them; a negative count.
         let mut whole = finder_source(-2, 7.0);
         whole.push(field(2, class_object("Friendly", vec![])));
@@ -4581,7 +4919,7 @@ pub(super) mod tests {
         )]);
         let finder = nested.finder.unwrap();
         assert_eq!(
-            (finder.count, finder.filter.as_str(), finder.sort.as_str()),
+            (finder.count, finder.filter.name(), finder.sort.as_str()),
             (-2, "Friendly", "None")
         );
         assert_eq!(finder.filters().collect::<Vec<_>>(), ["Friendly"]);

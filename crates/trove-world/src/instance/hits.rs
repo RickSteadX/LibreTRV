@@ -305,6 +305,18 @@ impl Vitals {
         }
     }
 
+    /// Its most goes to `max`, a rise raising `now` by as much while it lives, a fall keeping `now`
+    /// within it: a minion's (`crate::effects`). A `max` not finite and above 0 changes nothing.
+    pub(crate) fn grow(&mut self, max: f64) {
+        if max.is_finite() && max > 0.0 {
+            if self.alive() {
+                self.now += (max - self.max).max(0.0);
+            }
+            self.max = max;
+            self.now = self.now.min(max);
+        }
+    }
+
     /// Raises `now` by `share` of its most, up to it: a player's regeneration. Only while it lives.
     pub(crate) fn regen(&mut self, share: f64) -> f64 {
         debug_assert!(self.alive());
@@ -394,6 +406,9 @@ pub(crate) struct Landing {
     pub(crate) events: Vec<Outgoing>,
     /// The kills it made, a boss's counting as tuning.yaml's `xp.boss_kill_share`.
     pub(crate) kills: u32,
+    /// The damage each of its dealer's landings dealt, before the target's health capped it, in
+    /// order, which a leech hears ([`crate::effects`]).
+    pub(crate) took: Vec<f64>,
 }
 
 /// A dungeon chest a hit broke ([`Sim::prop_hit`]): which, whose chain broke it, when and where
@@ -742,10 +757,15 @@ impl Sim {
                 victim: target,
                 by: dealer.by,
                 tags: hit.tags,
+                critical: struck.critical,
                 health,
                 max,
             };
             if moved.is_none() {
+                landing.took.push(amount);
+                landing
+                    .events
+                    .extend(self.leech(dealer.entity, amount, now, None));
                 self.hear(dealer.entity, dealt);
             }
             // Its own triggers hear a landing of at least 1 it lives through (knight step KN5).
@@ -883,7 +903,8 @@ impl Sim {
     }
 
     /// A landing of `amount` of `struck` on its mob, every player present told: it loses health
-    /// and chases the dealer, or dies ([`Sim::mob_dies`]). Whether the hit ends there.
+    /// and chases the dealer, or dies ([`Sim::mob_dies`]), heard by the f9 triggers near it
+    /// ([`Sim::hear_near_death`]). Whether the hit ends there.
     fn mob_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
         // A minion's hit, or its effect's, names its owner and provokes nobody (ours: the official
@@ -911,6 +932,7 @@ impl Sim {
             ),
             None => {
                 out.kills += self.mob_dies(target, now);
+                self.hear_near_death(target, now);
                 (0.0, true, false)
             }
         };

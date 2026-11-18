@@ -66,6 +66,7 @@
 //! | a loot cube's flight is over, or a waiting cube's lifetime or its owner's presence (the world's tick, [`crate::Registry::tick`]) | [`WorldEvent::LootGone`] | every player present |
 //! | a 0x1D4's drop ([`crate::effects`]), then its cubes' pick-up by the server (the tick), each with its item's effects | [`WorldEvent::LootSpawned`] per cube per player near, then [`WorldEvent::LootPickedUp`] and [`WorldEvent::LootGone`] | every player present |
 //! | a 0x156 on a player begins or ends ([`crate::effects`]) | [`WorldEvent::PlayerResized`] | every player present |
+//! | a 0x156 on a minion begins or ends ([`crate::effects`]) | [`WorldEvent::Scaled`] | the players told of it |
 //! | a player's collected loot, tuning.yaml's `loot.notice_after_ms` after its first item (the tick) | [`WorldEvent::LootNoticed`] | that player |
 //! | a vault's opening shown, through or ended ([`crate::locks`], the tick) | [`WorldEvent::LockChanged`]; through, [`WorldEvent::LootItemSpawned`], then the key's [`WorldEvent::InventoryChanged`] and the loot as for loot given, then [`WorldEvent::VaultOpened`] | every player present; the change and the last to the opener |
 //! | a player's inventory request ([`crate::Registry::inventory_request`]) | [`WorldEvent::InventoryChanged`] with every slot it changed | that player |
@@ -1480,8 +1481,9 @@ pub enum WorldEvent {
         /// The ability's prefab.
         path: String,
     },
-    /// What a 0x2BC its entity holds changed of its drawn size ([`crate::effects`]): 0x2E f4,
-    /// 0x0A f4's f1 and f2, 0x2A f0, each in one update (OBSERVED 56 of 56, golden C).
+    /// What a 0x2BC its entity holds, or a 0x156 on a minion, changed of its drawn size
+    /// ([`crate::effects`]): 0x2E f4, 0x0A f4's f1 and f2, 0x2A f0, each in one update (OBSERVED
+    /// 56 of 56, golden C).
     Scaled {
         /// The entity.
         entity: EntityId,

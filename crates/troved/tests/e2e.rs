@@ -1371,6 +1371,7 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail,

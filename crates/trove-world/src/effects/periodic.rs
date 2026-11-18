@@ -22,9 +22,9 @@
 //! says of a mob's 0x108, its damage copy held about 0.1 s past its life (Shadow Titans steps HK5
 //! and B4). A refresh moves neither kind's fires.
 //!
-//! A mob's delayed one-shot 0x5C fires once, at the first tick at or past its own end: its list
-//! goes on its holder, cast as it was, and it ends ([`crate::effects`]; Shadow Titans steps DN4
-//! and T5).
+//! A delayed 0x5C fires once a delay, at the first tick at or past its time, before its end: its
+//! list goes on its holder, cast as it was, a held one's as its children, and a one-shot one, or
+//! one past its end, ends ([`crate::effects`]; Shadow Titans steps DN4 and T5, Tomb Raiser TR2).
 //!
 //! A block converter (0x1F4 as `TransformerPrefab`) acts at its add and each action f2 after,
 //! where its holder stands and as it faces, for the instance to put its cells
@@ -76,7 +76,7 @@ impl Sim {
     }
 
     /// The periodic kinds' part of the tick at `now`, after the effects' ends: each held 0x13C or
-    /// 0x108, a mob's delayed 0x5C, or a drain ([`super::drain`]), whose next fire `now` reached
+    /// 0x108, a delayed 0x5C, or a drain ([`super::drain`]), whose next fire `now` reached
     /// fires, in id order (module docs); what the players are told and the spawns asked for. The
     /// damage over time's hits these queue land with the tick's own ([`Sim::tick_damage`]).
     pub(crate) fn tick_periodic(&mut self, now: Instant) -> Landed {
@@ -115,13 +115,22 @@ impl Sim {
                     continue;
                 }
                 Some(EffectDetail::Apply(list)) => {
+                    effect.state.next_fire = None;
                     let who = (effect.holder, effect.caster, effect.source);
+                    let ends = !list.held || effect.end.is_some_and(|end| now > end);
                     for next in &list.effects {
-                        let applied = self.apply_queued(who, next, Via::Applier, now);
+                        // Not once a child ended it (`Sim::apply_list`).
+                        if list.held && self.effects.get(id).is_none() {
+                            break;
+                        }
+                        let parent = list.held.then_some(id);
+                        let applied = self.apply_under(who, parent, next, Via::Applier, now);
                         landed.events.extend(applied.events);
                         landed.spawns.extend(applied.spawns);
                     }
-                    self.end_effect(id, true, &mut landed.events);
+                    if ends {
+                        self.end_effect(id, true, &mut landed.events);
+                    }
                     continue;
                 }
                 _ => continue,
@@ -185,7 +194,12 @@ impl Sim {
             _ => Refresh::Keep,
         };
         let found = match (&found.finder, pulse.shape) {
-            (Some(finder), _) => finder::find(self, holder, finder, now),
+            (Some(finder), _) => {
+                let leaves = finder::Leaves::Holder {
+                    kept: pulse.keeps_holder,
+                };
+                finder::find_leaving(self, holder, finder, leaves, now)
+            }
             (None, Some(shape)) => {
                 let bone = Some(&pulse.bone).filter(|bone| !bone.is_empty());
                 let mut anchor = bone.and_then(|bone| self.anchor(holder, bone, [0.0; 3], now));

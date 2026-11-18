@@ -8,12 +8,20 @@
 //! | add | min(old + n, max), its time always written | `FUN_1406db9a0` |
 //! | spend | −1 resets to 0; any other n max(old − n, 0); its time written when the amount changed | `FUN_1406dbbc0`, `FUN_1406dbb10` |
 //! | a 0x20C's start | an amount below 0 spends its negation, any other adds | `FUN_1406de0e0` |
+//! | a 0x260's start | its receiver's, a player or a minion of a prefab with a 0x1CC, adds | `FUN_1405f2f70` |
 //! | a hit's landing on a mob or a player | its dealer's pool adds f17's type by f15, or spends by one below 0 ([`trove_content::tables::DamageInfo::fuel_gain`]) | OBSERVED, the meaning INFERRED; the spend `FUN_1406dc000` |
 //! | a shot | its shooter's spends f15's type by f16 after its bullet ([`trove_content::tables::Shooter::fuel_spend`]) | `FUN_14078d6f0` |
 //! | the tick | above 0: mode 1 spends rate × dt, mode 2 resets once rate seconds passed since the last change | `FUN_1406dc2f0` |
 //! | a class switch | resets each type whose definition's f4 holds 1 | `FUN_1406469c0` |
 //! | a class switch | drops each pool of the 0x1CC f1 map without that 1, told by no event ([`WorldEvent::FuelDropped`]) | OBSERVED 3 of 3 for type 4, the other types INFERRED (the knight design's D5) |
 //!
+//! A minion's pools are its own (the golem's fuel 4 is not its owner's, the Tomb Raiser's D25).
+//! A minion's 0x20E follows its pool of its type from its birth, level 0 then (FACT
+//! `FUN_1406e0480`, `FUN_1406e01a0`; OBSERVED the golem's birth holding its first upgrade's mod;
+//! the Tomb Raiser's step TR8): each upgrade the pool reaches applies once and stays, its mods on
+//! the minion's sheet, their source the minion, a MaxHealth rise raising its health by as much
+//! (INFERRED, the Tomb Raiser's D17), its effects cast by the minion as a hit's, and its action
+//! time its brain's (× stat 24).
 //! Every other call tells every player present ([`WorldEvent::FuelChanged`]), one that changed
 //! nothing too (FACT `FUN_1406dc030`, mode 3; OBSERVED 3 to 3, and 0 to 0 at every switch), and
 //! then its holder's fuel tiers follow it ([`crate::effects`]), as they follow a drop, their spawns
@@ -26,7 +34,8 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::FuelMode;
 
-use crate::effects::{MAX_DEPTH, SpawnRequest};
+use crate::ability_entities::ACTION_TIME_MOD;
+use crate::effects::{MAX_DEPTH, SpawnRequest, Via};
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 
@@ -55,6 +64,11 @@ impl Fuel {
     pub(crate) fn of(&self, entity: EntityId) -> impl Iterator<Item = (u32, Pool)> + '_ {
         let held = self.pools.range((entity, 0)..=(entity, u32::MAX));
         held.map(|(&(_, kind), &pool)| (kind, pool))
+    }
+
+    /// Whether `entity` holds any pool.
+    pub(crate) fn holds(&self, entity: EntityId) -> bool {
+        self.of(entity).next().is_some()
     }
 
     /// The amount of `entity`'s pool of `kind`, 0 when it has none.
@@ -120,7 +134,45 @@ impl Sim {
         {
             self.fuel.following += 1;
             events.extend(self.follow_tiers(pool, change, now));
+            events.extend(self.upgrade(pool.0, now));
             self.fuel.following -= 1;
+        }
+        events
+    }
+
+    /// The upgrades of the minion `id`'s 0x20E its pool now reaches and it has not had, in file
+    /// order (module docs); their effects' spawns wait for the tick.
+    pub(crate) fn upgrade(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let spawned = self.ents.spawned.get(&id);
+        let prefab = spawned.and_then(|spawned| content.prefabs.get(&spawned.prefab));
+        let Some(upgrades) = prefab.and_then(|prefab| prefab.upgrades.as_ref()) else {
+            return Vec::new();
+        };
+        let level = self.fuel.amount(id, upgrades.kind);
+        let stats = self.ents.stats.get(&id);
+        let pace = stats.map_or(1.0, |stats| stats.stat(ACTION_TIME_MOD));
+        let mut events = Vec::new();
+        for (index, upgrade) in upgrades.upgrades.iter().enumerate() {
+            let Some(minion) = self.ents.minion.get_mut(&id) else {
+                break;
+            };
+            if level < upgrade.level || !minion.upgraded.insert(index) {
+                continue;
+            }
+            if let Some(time) = upgrade.action_time {
+                minion.action_time = Some(time);
+                if let Some(walker) = &mut minion.walker {
+                    walker.act_every(Duration::try_from_secs_f32(time * pace).unwrap_or_default());
+                }
+            }
+            let key = self.ids.next();
+            self.put_mods(key, id, id, &upgrade.mods, &mut events);
+            for path in &upgrade.effects {
+                let applied = self.apply((id, id, None), path, Via::Hit, now);
+                events.extend(applied.events);
+                self.fuel.spawns.extend(applied.spawns);
+            }
         }
         events
     }
@@ -196,10 +248,10 @@ impl Sim {
 
     /// The pools' own changes at the tick (module docs); a holder's that went go with it.
     pub(crate) fn tick_fuel(&mut self, now: Instant) -> Vec<Outgoing> {
-        let holders = &self.ents.holder;
+        let (holders, minions) = (&self.ents.holder, &self.ents.minion);
         self.fuel
             .pools
-            .retain(|(holder, _), _| holders.contains_key(holder));
+            .retain(|(holder, _), _| holders.contains_key(holder) || minions.contains_key(holder));
         let since = self.fuel.ticked.replace(now);
         let dt = since.map_or(0.0, |then| {
             now.saturating_duration_since(then).as_secs_f32()

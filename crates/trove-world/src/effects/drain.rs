@@ -1,20 +1,18 @@
-//! The drain (0x25E; FACT `FUN_140674200`, census exe section 11; the Dracolyte's step DR10): held
-//! on a minion, it ticks one period after its add and each period after, at the first tick at or
-//! past each, and takes f2 + f7 × its most health of its holder unless the holder is tagged
-//! [`NO_DRAIN`], which at under 1 dies of it ([`Sim::drain_minion`]). On any other holder it does
-//! nothing: readiness lets one on a minion's own 0x140 alone ([`trove_content::tables::Drain`]).
+//! The drain (0x25E; FACT `FUN_1406745d0`, `FUN_140674020`, `FUN_140674200`, census exe section
+//! 11; the Dracolyte's step DR10, the Tomb Raiser's TR4): held, it takes at its add and at the
+//! first tick at or past each period on from it. Each take first ends it, taking nothing, with f5
+//! when its holder's whole energy is under 1 (a holder not a player's has none, INFERRED); else,
+//! unless its holder is tagged [`NO_DRAIN`], a minion loses f2 + f7 × its most health, at under 1
+//! dying of it ([`Sim::drain_minion`]), and a player f3 + f8 × its whole most energy, set into debt
+//! and told to it ([`crate::energy`]). Readiness keeps a health drain off any other holder
+//! ([`trove_content::tables::Drain::takes_health`]).
 
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{Drain, NO_DRAIN};
 
-use crate::events::{EntityId, Outgoing};
+use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
-
-/// The first tick of `drain` added at `start`; `None` for a period that is not finite and above 0.
-pub(super) fn first_tick(drain: &Drain, start: Instant) -> Option<Instant> {
-    period(drain).and_then(|step| start.checked_add(step))
-}
 
 fn period(drain: &Drain) -> Option<Duration> {
     Duration::try_from_secs_f32(drain.period)
@@ -23,21 +21,46 @@ fn period(drain: &Drain) -> Option<Duration> {
 }
 
 impl Sim {
-    /// The tick at `now` of the held drain `id` (module docs): what its holder's loss tells, its
-    /// next a period on.
+    /// The take at `now` of the held drain `id` (module docs): what its holder's loss tells, its
+    /// next a period after it was due, none for a period that is not finite and above 0.
     pub(super) fn drain(&mut self, id: EntityId, drain: &Drain, now: Instant) -> Vec<Outgoing> {
         let Some(effect) = self.effects.get_mut(id) else {
             return Vec::new();
         };
-        effect.state.next_fire = period(drain).and_then(|step| now.checked_add(step));
+        let due = effect.state.next_fire.unwrap_or(now);
+        effect.state.next_fire = period(drain).and_then(|step| due.checked_add(step));
         let holder = effect.holder;
-        let most = self.ents.vitals.get(&holder).map(|vitals| vitals.max);
-        let Some(most) = most.filter(|_| self.ents.minion.contains_key(&holder)) else {
-            return Vec::new();
-        };
-        if self.holds_tag(holder, NO_DRAIN) {
-            return Vec::new();
+        let session = self.ents.session.get(&holder).copied();
+        let whole = (session.and_then(|session| self.players.get_mut(&session)))
+            .map(|player| player.energy(now).integer());
+        let ends = drain.energy.2 && whole.is_none_or(|whole| whole < 1);
+        let mut events = Vec::new();
+        if ends {
+            self.end_effect(id, true, &mut events);
         }
-        self.drain_minion(holder, drain.taken(most), now)
+        if ends || self.holds_tag(holder, NO_DRAIN) {
+            return events;
+        }
+        let most = self.ents.vitals.get(&holder).map(|vitals| vitals.max);
+        if let Some(most) = most.filter(|_| self.ents.minion.contains_key(&holder)) {
+            events.extend(self.drain_minion(holder, drain.taken(most), now));
+        }
+        if let (Some(session), Some(whole)) = (session, whole)
+            && let Some(player) = self
+                .players
+                .get_mut(&session)
+                .filter(|_| drain.takes_energy())
+        {
+            let stats = player.energy_stats();
+            let left = whole - drain.taken_energy(stats.max_integer());
+            if let Some(energy) = player.energy(now).set(left, stats) {
+                let set = WorldEvent::EnergySet {
+                    player: holder,
+                    energy,
+                };
+                events.push(Outgoing::new(session, set));
+            }
+        }
+        events
     }
 }

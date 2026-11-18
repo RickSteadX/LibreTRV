@@ -457,19 +457,12 @@ impl Registry {
     ) -> Option<T> {
         let (_, instance) = self.located(session).ok()?;
         let player = instance.player_state(session)?;
-        let ground = instance.adventure_ground();
-        #[allow(clippy::cast_possible_truncation)] // a block column
-        let zone = ground.as_deref().and_then(|ground| {
-            let at = player.position;
-            let zone = ground.zone_at(at.x.floor() as i32, at.z.floor() as i32)?;
-            ground.recipe().zones.get(zone)
-        });
         Some(test(&Subject {
             player,
             content: self.content(),
             class: i64::try_from(self.class_block(player.class)).unwrap_or(-1),
-            zone,
-            world: crate::converters::world_type(instance.kind()),
+            zone: instance.sim.zone_at(player.position.to_array()),
+            world: instance.sim.world_type,
             lacks,
             mastery,
         }))

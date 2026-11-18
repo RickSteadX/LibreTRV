@@ -146,17 +146,28 @@ impl Subject<'_> {
 }
 
 /// Whether `requirements`' `worldtype` nodes allow a world of the type `world`
-/// ([`crate::converters`]' table): those its field 0 lists, any when it lists none, but those its
-/// field 1 lists (INFERRED from the install: the piñatas list Home, Storage and Hub in field 0,
-/// "Pinatas can be used in Hub and Club worlds", and the bomb Discovery and Delve in field 1). An
-/// item's other requirements are its client's to test.
+/// ([`crate::converters`]' table), each by [`world_type_allows`] over its fields 0 and 1 (the
+/// piñatas list Home, Storage and Hub in field 0, "Pinatas can be used in Hub and Club worlds",
+/// and the bomb Discovery and Delve in field 1). An item's other requirements are its client's to
+/// test.
 pub(crate) fn world_allows(requirements: &[Requirement], world: i64) -> bool {
-    let lists = |node: &Requirement, at| match node.param(at) {
-        Some(Param::Ints(types)) if !types.is_empty() => Some(types.contains(&world)),
-        _ => None,
-    };
     let mut nodes = requirements.iter().filter(|node| node.kind == "worldtype");
-    nodes.all(|node| lists(node, 0) != Some(false) && lists(node, 1) != Some(true))
+    nodes.all(|node| world_type_allows(ints(node, 0), ints(node, 1), world))
+}
+
+/// Whether a `worldtype` test lets in a world of the type `world`: those `only` lists, any when it
+/// lists none, but those `never` lists (FACT `FUN_14083d470`); an effect's condition tests it too
+/// ([`trove_content::tables::Condition::WorldType`]).
+pub(crate) fn world_type_allows(only: &[i64], never: &[i64], world: i64) -> bool {
+    (only.is_empty() || only.contains(&world)) && !never.contains(&world)
+}
+
+/// Field `at` of `node` as a list of whole numbers, empty when it is none.
+fn ints(node: &Requirement, at: u64) -> &[i64] {
+    match node.param(at) {
+        Some(Param::Ints(values)) => values,
+        _ => &[],
+    }
 }
 
 /// Field `at` of `node` as a whole number.

@@ -20,7 +20,8 @@ impl KindState {
     /// The state of an effect of kind `detail` added at `start`: a damage over time's first tick
     /// ([`super::dot::first_tick`]), a stun holding, a shield registered with no hit counted, a
     /// periodic self-apply's, spawner's or converter's first fire ([`super::periodic`]) or a
-    /// drain's first tick ([`super::drain`]), a scale by health's factor (`super::scale`).
+    /// drain's first take, at its start ([`super::drain`]), a scale by health's factor
+    /// (`super::scale`).
     #[must_use]
     pub(crate) fn starting(detail: &EffectDetail, start: Instant) -> Self {
         match detail {
@@ -48,11 +49,7 @@ impl KindState {
                 next_fire: super::periodic::first_pulse(pulse, start),
                 ..Self::default()
             },
-            EffectDetail::Drain(drain) => Self {
-                next_fire: super::drain::first_tick(drain, start),
-                ..Self::default()
-            },
-            EffectDetail::Convert(_) => Self {
+            EffectDetail::Drain(_) | EffectDetail::Convert(_) => Self {
                 next_fire: Some(start),
                 ..Self::default()
             },

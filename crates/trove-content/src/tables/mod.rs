@@ -77,8 +77,13 @@ pub use deconstruct::{
     BLACKLIST_PATH, DECONSTRUCT_PATH, DeconstructBook, Deconstructable, YieldRule, rarity_tag,
 };
 pub use effects::BodyPart;
+pub use effects::NEAR_DEATH_REACH;
 pub use effects::Returner;
 pub use effects::SLOW_FALL_COMPONENT;
+pub use effects::{
+    ABSORB_COMPONENT, Absorb, FUEL_POOLS_COMPONENT, LEECH_COMPONENT, Leech, REDIRECT_COMPONENT,
+    REMOVABLE_COMPONENT, Redirect,
+};
 pub use effects::{
     ANIMATION_COMPONENT, APPLY_EFFECTS_COMPONENT, AREA_CAP_COMPONENT, AT_SPAWN_COMPONENT, Applies,
     ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, BRAIN_USE_COMPONENT, Behaviour,
@@ -97,7 +102,7 @@ pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace}
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
 pub use effects::{ATTACHED_COMPONENT, FamiliarForm, HitClamp, OwnerCheck};
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
-pub use effects::{CANDIDATE_TYPES, HAS_TAG, SERVER_ENTITY};
+pub use effects::{CANDIDATE_TYPES, Filter, HAS_TAG, PREVENT_FILTER_TAG, SERVER_ENTITY};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
@@ -109,10 +114,11 @@ pub use effects::{
     DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, TAUNT_COMPONENT, Taunt,
 };
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
+pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
 pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
-pub use effects::{REDIRECT_COMPONENT, Redirect};
 pub use effects::{REMOVE_COMPONENT, Remove};
+pub use effects::{SET_ALL, SET_ANY, TagOwner};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,
     gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule, profession,

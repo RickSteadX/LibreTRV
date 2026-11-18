@@ -195,11 +195,13 @@ pub const RUN_USES: [u64; 16] = [
 /// step NN11 the renew 0x1C8; the gunslinger's step GS1 the slow fall 0x1F8, held and told, its
 /// holder's own client slowing its fall, its step GS4 the removal 0x2F6; gardening's step GD8 the
 /// sponge's pick-up 0x1A0; the Dracolyte's step DR7 the polymorph 0x1AA, its look told by troved,
-/// and its step DR10 the drain 0x25E, on a minion alone (`drained`); the knight's step KN2 the hit
-/// override 0x276, on an engine-run melee's strike, its step KN6 the taunt 0x296, its caster's
-/// alone with no finder of its own (`Readiness::of`), and its step KN7 the damage share 0x32C, of
-/// health alone.
-pub const RUN: [u64; 68] = [
+/// and its step DR10 the drain 0x25E, its health on a minion alone (`drained`, the Tomb Raiser's
+/// step TR4 its energy); the knight's step KN2 the hit override 0x276, on an engine-run melee's
+/// strike, its step KN6 the taunt 0x296, its caster's alone with no finder of its own
+/// (`Readiness::of`), and its step KN7 the damage share 0x32C, of health alone; the Tomb Raiser's
+/// step TR7 the absorb 0x260 and the fuel pools 0x1CC, a minion's ([`MINION_KINDS`]), its
+/// step TR8 a minion's fuel upgrades 0x20E, and its step TR9 the leech 0x232, once a hit.
+pub const RUN: [u64; 72] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -268,28 +270,24 @@ pub const RUN: [u64; 68] = [
     super::HIT_OVERRIDE_COMPONENT,
     super::TAUNT_COMPONENT,
     super::REDIRECT_COMPONENT,
+    super::ABSORB_COMPONENT,
+    super::FUEL_POOLS_COMPONENT,
+    super::FUEL_UPGRADES_COMPONENT,
+    super::LEECH_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
 /// to the plan's "all of it"): an ability that reaches one runs without it.
-pub const IGNORED: [(u64, &str); 2] = [
-    (
-        0x1F4,
-        "the block converter (Ice Crash turns lava to water for a short time, FACT its \
-         description; the note's section 2.1): ours, a later step of the plan",
-    ),
-    (
-        0x104,
-        "an effect entity's own component, empty (FACT, its visitor is empty); the authority asks \
-         it whether a player may remove the effect (`UserRequestRemoveEffect`, `FUN_1406bd780`, \
-         FACT), which troved does not serve yet (ours): the effect runs to its end",
-    ),
-];
+pub const IGNORED: [(u64, &str); 1] = [(
+    0x1F4,
+    "the block converter (Ice Crash turns lava to water for a short time, FACT its description; \
+     the note's section 2.1): ours, a later step of the plan",
+)];
 
 /// Components with no behaviour for the server, each with why and its mark (their data is read
 /// where the engine needs it). An ability that reaches one runs; the census reports which ready
 /// abilities rest on an INFERRED reason.
-pub const PASSIVE: [(u64, &str); 40] = [
+pub const PASSIVE: [(u64, &str); 41] = [
     (
         0x0,
         "the entity's own sections: its prefab path and two constants (FACT, the schema)",
@@ -474,26 +472,39 @@ pub const PASSIVE: [(u64, &str); 40] = [
         "the client places it on the owner's bone every frame; troved sends it nothing after its \
          birth (FACT `FUN_1406d3080`; OBSERVED, the Dracolyte's step DR4)",
     ),
+    (
+        super::REMOVABLE_COMPONENT,
+        "an effect entity's own component, empty (FACT, its visitor is empty): with its base f22 \
+         its player may end the effect (`UserRequestRemoveEffect`, FACT `FUN_1406bd780`), which \
+         troved serves (`Prefab::removable`)",
+    ),
 ];
 
 /// The finder classes the engine runs (plan step 6): the source `Chunk`, the filters `Hostile`,
 /// `Hurtable`, `Friendly`, `IsOwner` and the set `SetAll`, the sorts `Random` and `None` (FACT, the
 /// ice mage's, the knight's and the boomerang catches' finders in the install); the source
 /// `Physics` since the Shadow Titans' step DN2, the filter `HasTag` since step DN4, each where it
-/// runs whole ([`super::Finder::unrun`]).
-pub const FINDER_CLASSES: [&str; 10] = [
-    "Chunk", "Physics", "SetAll", "Hostile", "Hurtable", "Friendly", "IsOwner", "Random", "None",
+/// runs whole ([`super::Finder::unrun`]), `preventfiltertag` and the set `SetAny` since the Tomb
+/// Raiser's step TR5.
+pub const FINDER_CLASSES: [&str; 12] = [
+    "Chunk",
+    "Physics",
+    "SetAll",
+    "Hostile",
+    "Hurtable",
+    "Friendly",
+    "IsOwner",
+    "Random",
+    "None",
     "HasTag",
+    "preventfiltertag",
+    "SetAny",
 ];
 
 /// The conditions' classes a chain may hold though the engine does not read them, each with its
 /// reason: [`Condition::Other`] never holds (ours), which is right while their roots are out of
 /// scope (the design's section 2.8).
-pub const NEVER_HOLDING: [(&str, &str); 3] = [
-    (
-        "WorldType",
-        "with a tag of its prestige ring: the rings' mods are out of scope (the urn's overstuffed)",
-    ),
+pub const NEVER_HOLDING: [(&str, &str); 2] = [
     (
         "activeclass",
         "the prestige roots' gate: they are out of scope",
@@ -673,8 +684,16 @@ fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
 
 /// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
 /// fuse ([`Prefab::is_fuse`]): elsewhere health is born without vitals, a brain does not act, and
-/// the text keys go unread (chloromancer steps C4 to C7).
-pub const MINION_KINDS: [u64; 4] = [HEALTH, BRAIN, BEHAVIOUR_HOST, super::TEXT_KEYS_COMPONENT];
+/// the text keys go unread (chloromancer steps C4 to C7), and no absorb fills its pools (the Tomb
+/// Raiser's step TR7) and none upgrades (its step TR8).
+pub const MINION_KINDS: [u64; 6] = [
+    HEALTH,
+    BRAIN,
+    BEHAVIOUR_HOST,
+    super::TEXT_KEYS_COMPONENT,
+    super::FUEL_POOLS_COMPONENT,
+    super::FUEL_UPGRADES_COMPONENT,
+];
 
 /// The class abilities' and use items' uses, by path ([`prefab_key`]), each class's abilities, and
 /// whether the engine can run each ([`Readiness`], assessed once against the prefabs they reach).
@@ -1121,34 +1140,35 @@ pub struct Readiness {
     /// Finder, inline effect, 0x11A place, brain, 0x11E and condition classes the engine does not
     /// run.
     pub unknown_classes: Vec<String>,
-    /// The prefabs of the chain with a field the engine does not run: a 0x5C with a second list,
-    /// s1.f7 (UNKNOWN; empty in every ice mage 0x5C), a 0x12C with an event or gate it does not run
-    /// ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244 not run whole
-    /// ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not held, a 0x226 not
-    /// run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
-    /// ([`super::PickupDrop::unread`]) or a sponge's, a 0x156 but one a pickup puts on its taker, a
-    /// player, and on its body ([`EffectDetail::Resize`]), a `Basic` place that turns its spawns, a
-    /// `ThrowTarget` place or a `Throw` gate it does not run ([`super::ThrowTarget::runs`]), one of
-    /// [`MINION_KINDS`] on a prefab that is no minion, a 0x11A's f14 but of stat effects on walkers
-    /// or zone mobs, a zone spawn's f17 or f13 for a creature, a walker whose brain uses anything
-    /// but whole swings, plain shots and whole channels (`walker_uses`), or an `AreaPhysics` on
-    /// another. The item too, as a thrower its client does not predict, with f22, or with fuel or a
-    /// mask in f25 the engine does not run yet ([`Thrower::runs_all`]), or with a 0x11E whose class
-    /// the table does not hold, or a launcher with a cost or a mask ([`Launcher::runs_all`]), or
-    /// whose chain holds a pull ([`super::PULL_COMPONENT`]), a damage modifier
-    /// ([`super::DAMAGE_MODIFIER_COMPONENT`]) that lands on a player, a zone impact's creature, a
-    /// 0x108 without a finder whose shape sits aside ([`super::Pulse::sits_aside`]), an `Arc`,
-    /// `Target` or `RandomInRadius` place; or a damage modifier with a capacity
-    /// ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its f31,
-    /// [`super::ShapedHit`]), a slot swap whose expiry waits on its use with no f2 or
-    /// whose item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`]) anywhere, or
-    /// a fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
+    /// The prefabs of the chain with a field the engine does not run: a 0x12C with an event or gate
+    /// it does not run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244
+    /// not run whole ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not
+    /// held, a 0x226 not run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a
+    /// drop it runs whole ([`super::PickupDrop::unread`]) or a sponge's, a 0x156 but one a pickup
+    /// puts on its taker, a player, or a minion's upgrade on the minion, and on its body
+    /// ([`EffectDetail::Resize`]), a `Basic` place
+    /// that turns its spawns, a `ThrowTarget` place or a `Throw` gate it does not run
+    /// ([`super::ThrowTarget::runs`]), one of [`MINION_KINDS`] on a prefab that is no minion, a
+    /// 0x11A's f14 but of stat effects on walkers or zone mobs, a zone spawn's f17 or f13 for a
+    /// creature, a walker whose brain uses anything but whole swings, plain shots and whole
+    /// channels (`walker_uses`), or an `AreaPhysics` on another. The item too, as a thrower its
+    /// client does not predict, with f22, or with fuel or a mask in f25 the engine does not run yet
+    /// ([`Thrower::runs_all`]), or with a 0x11E whose class the table does not hold, or a launcher
+    /// with a cost or a mask ([`Launcher::runs_all`]), or whose chain holds a pull
+    /// ([`super::PULL_COMPONENT`]), a damage modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]) that
+    /// lands on a player, a zone impact's creature, a 0x108 without a finder whose shape sits aside
+    /// ([`super::Pulse::sits_aside`]), an `Arc`, `Target` or `RandomInRadius` place; or a damage
+    /// modifier with a capacity ([`super::DamageModifier::capacity`]), a shaped hit that wears
+    /// blocks (its f31, [`super::ShapedHit`]), a slot swap whose expiry waits on its use with no f2
+    /// or whose item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`]) anywhere,
+    /// or a fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
     /// ([`super::Renew::by_source`]), or a charged shooter with no tier at key 0 ([`Charged`]), or
     /// a blast leap with f18, a negative f8 or f15 beside an f6 above 0 ([`BlastLeap`]), or a
     /// channel not run whole ([`ChannelUse::runs_whole`]), or a familiar whose NPC prefab neither
     /// follows nor rides its player ([`super::Prefab::familiar_form`]), or a polymorph not run
-    /// ([`super::Polymorph::unread`]), or a drain not on a minion or with energy
-    /// ([`super::Drain::unread`]), or a damage share of energy ([`super::Redirect::unread`]).
+    /// ([`super::Polymorph::unread`]), or a drain of health not on a minion
+    /// ([`super::Drain::takes_health`]), or a damage share of energy ([`super::Redirect::unread`]),
+    /// or a leech not run ([`super::Leech::unread`]).
     pub unread: Vec<String>,
     /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
     /// a mob's own effects run ([`Readiness::mob_ready`]).
@@ -1165,8 +1185,9 @@ impl Readiness {
         // Its damage modifiers on players are players' shields, which stay as they are (step DN1),
         // but one a hit puts on a foe runs (the neon ninja's step NN10, [`lands_shield`]); its
         // pulses at a bone stand where troved poses no player, and its arcs are the gem novas' and
-        // the seekers', each its own check (step DN3), as are its tag finders and targets (step
-        // DN4) and its scatters, the lunar lancer's meteors and the flower gems' (step LU4).
+        // the seekers', each its own check (step DN3), as are its targets (step DN4) and its
+        // scatters, the lunar lancer's meteors and the flower gems' (step LU4). Its tag finders
+        // run since the Tomb Raiser's step TR5.
         let reach = effects.reach(ability.reaches());
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
@@ -1183,9 +1204,6 @@ impl Readiness {
                 }
                 _ => false,
             });
-        let found = reach.prefabs.iter().filter_map(|p| p.finder.as_ref());
-        let mut classes = ability.finder.iter().chain(found).flat_map(Finder::filters);
-        let mob_only = mob_only || classes.any(|class| class == super::HAS_TAG);
         // A familiar's NPC is not among what it reaches; its form is judged where the install
         // holds it (the Dracolyte's step DR4).
         let npc = ability.familiar.as_deref().and_then(|npc| effects.get(npc));
@@ -1286,7 +1304,6 @@ impl Readiness {
             || matches!(&ability.kind, UseKind::Launcher(launcher) if !launcher.runs_all())
             || (matches!(ability.kind, UseKind::Melee(_)) && !ability.melee_reaches_own())
             || matches!(&ability.kind, UseKind::Fan(fan) if fan.unread)
-            || matches!(&ability.kind, UseKind::FuelPick(pick) if pick.field_3)
             || matches!(&ability.kind, UseKind::Charged(charged) if !charged.tiers.contains_key(&0))
             || matches!(&ability.kind, UseKind::BlastLeap(leap) if leap.unknown())
             || matches!(&ability.kind, UseKind::Channel(channel) if !channel.runs_whole())
@@ -1294,11 +1311,7 @@ impl Readiness {
         {
             unread.push(ability.path.clone());
         }
-        if ability
-            .finder
-            .as_ref()
-            .is_some_and(|finder| finder.shape.is_none())
-        {
+        if ability.finder.as_ref().is_some_and(Finder::shapeless) {
             shapeless.push(ability.path.clone());
         }
         // An item's own 0x11E too (an NPC's, the install's throws), by its prefab's class.
@@ -1319,12 +1332,31 @@ impl Readiness {
             .flatten()
             .chain(own)
             .collect();
-        let taken: BTreeSet<&str> = reach
-            .prefabs
-            .iter()
-            .flat_map(|prefab| prefab.pickup_effects.iter().map(String::as_str))
+        // What a pickup puts on its taker, or a minion's upgrade on the minion (the Tomb Raiser's
+        // step TR8).
+        let taken: BTreeSet<&str> = (reach.prefabs.iter())
+            .flat_map(|prefab| {
+                let minion = prefab.upgrades.as_ref().filter(|_| prefab.is_minion());
+                let upgraded = minion.into_iter().flat_map(super::FuelUpgrades::effects);
+                prefab
+                    .pickup_effects
+                    .iter()
+                    .map(String::as_str)
+                    .chain(upgraded)
+            })
             .collect();
-        // A drain runs on a minion alone, as its 0x140 puts it on (the Dracolyte's step DR10).
+        // A drain takes health of a minion alone: one its 0x140 puts on (the Dracolyte's step
+        // DR10), or what a 0x108 finding minions puts on (the Tomb Raiser's step TR4).
+        let found_by_owner = (reach.prefabs.iter()).filter_map(|prefab| {
+            let finds = prefab.finder.as_ref().is_some_and(Finder::owned);
+            match &prefab.effect.as_ref()?.detail {
+                EffectDetail::Pulse(pulse) if finds => Some(pulse.applies.effect.as_str()),
+                _ => None,
+            }
+        });
+        let on_found = effects
+            .reach_by(found_by_owner.collect::<Vec<_>>(), mob)
+            .prefabs;
         let drained: BTreeSet<&str> = (reach.prefabs.iter())
             .filter(|prefab| prefab.is_minion())
             .flat_map(|prefab| {
@@ -1334,6 +1366,7 @@ impl Readiness {
                     .flat_map(|at_spawn| &at_spawn.effects)
             })
             .map(String::as_str)
+            .chain(on_found.iter().map(|prefab| prefab.path.as_str()))
             .collect();
         for prefab in &reach.prefabs {
             let runs_swing = swung.contains(&prefab.path);
@@ -1363,18 +1396,14 @@ impl Readiness {
             if let Some(at_spawn) = &prefab.at_spawn {
                 classes.extend(at_spawn.inline.iter().map(|inline| inline.class.as_str()));
             }
-            // At its holder's death a trigger's spawn alone runs (`crate::effects`, trove-world).
             let unrun_trigger = |fell: bool| {
                 let details = prefab.effect.iter().map(|effect| &effect.detail);
                 details.chain(prefab.inline_details()).any(|detail| {
                     matches!(detail, EffectDetail::Trigger(trigger)
-                        if (!trigger.unread.is_empty() && !(fell && trigger.fell_only()))
-                        || (trigger.on_death
-                            && !effects.get(&trigger.applies.effect).is_some_and(Prefab::is_spawn)))
+                        if !trigger.unread.is_empty() && !(fell && trigger.fell_only()))
                 })
             };
-            let finder_shapeless =
-                (prefab.finder.iter().chain(shaped)).any(|finder| finder.shape.is_none());
+            let finder_shapeless = (prefab.finder.iter().chain(shaped)).any(Finder::shapeless);
             let explosion_shapeless = prefab
                 .explosion
                 .as_ref()
@@ -1407,7 +1436,6 @@ impl Readiness {
                     || (ranked && creature(&impact.prefab) && !owned)
             });
             let unrun = match prefab.effect.as_ref().map(|effect| &effect.detail) {
-                Some(EffectDetail::Apply(apply)) => !apply.field_7.is_empty(),
                 // Without f16 its expiry waits on its item's use, whose begin ends it first with
                 // f2 (the gunslinger design's D23).
                 Some(EffectDetail::SlotSwap(swap)) => {
@@ -1418,12 +1446,13 @@ impl Readiness {
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
                 Some(EffectDetail::Polymorph(form)) => form.unread,
                 Some(EffectDetail::Redirect(share)) => share.unread(),
+                Some(EffectDetail::Leech(leech)) => leech.unread(),
                 // Its parent's or source's, or a finder's (the Solarion's), is not run.
                 Some(EffectDetail::Taunt(taunt)) => {
                     taunt.taunter != super::Taunt::OWNER || prefab.finder.is_some()
                 }
                 Some(EffectDetail::Drain(drain)) => {
-                    drain.unread() || !drained.contains(prefab.path.as_str())
+                    drain.takes_health() && !drained.contains(prefab.path.as_str())
                 }
                 Some(EffectDetail::Spawn(spawn)) => {
                     named.push((spawn.place.as_str(), &SPAWN_PLACES[..]));
@@ -1492,7 +1521,8 @@ impl Readiness {
             }
             let sequences = prefab.sequences.iter().filter_map(|s| s.condition.as_ref());
             let requirements = prefab.requirements.iter().flat_map(|r| &r.conditions);
-            for condition in sequences.chain(requirements) {
+            let mut conditions: Vec<&Condition> = sequences.chain(requirements).collect();
+            while let Some(condition) = conditions.pop() {
                 match condition {
                     Condition::Other(class)
                         if !NEVER_HOLDING
@@ -1505,6 +1535,7 @@ impl Readiness {
                     Condition::SetNone(_) if !condition.is_read() => {
                         named.push(("setnone", &[]));
                     }
+                    Condition::SetAll(inner) => conditions.extend(inner),
                     _ => {}
                 }
             }
@@ -1523,8 +1554,7 @@ impl Readiness {
         for finder in finders {
             let named = [finder.source.as_str(), finder.sort.as_str()]
                 .into_iter()
-                .chain(std::iter::once(finder.filter.as_str()))
-                .chain(finder.filter_set.iter().map(String::as_str));
+                .chain(finder.filter.nodes().into_iter().map(super::Filter::name));
             let unrun = finder.unrun().into_iter();
             let unknown = |class: &&str| !FINDER_CLASSES.contains(class);
             for class in named.filter(unknown).chain(unrun) {
@@ -2246,8 +2276,9 @@ pub struct FuelPick {
     pub tiers: Vec<(f32, String)>,
     /// Field 2: its cooldown in seconds at its begin.
     pub cooldown: f64,
-    /// Field 3: read by the server alone, its meaning UNKNOWN; an item with it is not ready (the
-    /// ninja design's D25).
+    /// Field 3: read by the server alone (FACT, the neon ninja's exe map), its meaning UNKNOWN, and
+    /// not run: every OBSERVED use of one with it (20 of 20) plays as the picker without it (the
+    /// Tomb Raiser design's D15).
     pub field_3: bool,
 }
 
@@ -2564,7 +2595,8 @@ pub const CHANNEL_LONGEST: f32 = 3.5;
 /// `FUN_1406d9120`, `FUN_1406d84c0`, `FUN_1406d8490`, `FUN_1406d8b60`; Shadow Titans step PG1, the
 /// Dracolyte's step DR1): its begin plays f0 and puts f14's mods on its user; it starts
 /// ([`ChannelUse::start`]) and ticks then and each f7 after, each tick its f15 shape at its f3
-/// bone posed, turned by the bone, hitting up to f25 hostiles with its f6 (the item's hit); it
+/// bone posed, turned by the bone, hitting up to f25 of what it finds with its f6 (the item's hit)
+/// where hostile and healing by f22 where its user owns it (the Tomb Raiser's step TR9); it
 /// releases ([`ChannelUse::release`]), and its end takes the mods off. Each field at the schema's
 /// default when left out; f1, f2 and f18 to f21 are its client's.
 #[derive(Debug, Clone, PartialEq)]
@@ -2581,16 +2613,20 @@ pub struct ChannelUse {
     pub cooldown: f64,
     /// f24: it starts at its state's start event, else at its begin.
     pub at_event: bool,
-    /// f25 (default 100): the most hostiles a tick hits.
+    /// f25 (default 100): the most a tick finds.
     pub most: usize,
+    /// f22: its heal of its user's own minions in its shape, heal type 5 (FACT `FUN_1406d84c0`).
+    pub heal: super::HealingParameters,
     /// Whether it holds what the engine does not run: health spent a tick (f23, FACT
-    /// `FUN_1406d83d0`) or a heal of its user's own minions (f22).
+    /// `FUN_1406d83d0`), or effects its heal puts on (ours: no install channel's does).
     pub unread: bool,
 }
 
 impl ChannelUse {
     pub(super) fn read(object: &Object<'_>) -> Self {
-        let heal = object.get(22).and_then(Value::as_object);
+        let heal = (object.get(22).and_then(Value::as_object))
+            .map(super::HealingParameters::read)
+            .unwrap_or_default();
         let shape = object.get(15).and_then(Value::as_object);
         let bone = Some(text(object, 3)).filter(|bone| !bone.is_empty());
         Self {
@@ -2602,7 +2638,9 @@ impl ChannelUse {
             at_event: boolean(object, 24, false),
             most: whole(object, 25).map_or(100, |most| usize::try_from(most).unwrap_or(0)),
             unread: float(object, 23).unwrap_or(0.0) != 0.0
-                || heal.is_some_and(|heal| super::HealingParameters::read(heal).heals()),
+                || !heal.on_target.is_empty()
+                || !heal.on_healer.is_empty(),
+            heal,
         }
     }
 
@@ -3286,7 +3324,7 @@ mod tests {
         );
         let finder = cast.finder.as_ref().unwrap();
         assert_eq!(
-            (finder.count, finder.shape, finder.filter.as_str()),
+            (finder.count, finder.shape, finder.filter.name()),
             (
                 4,
                 Some(tables::MeleeShape::Sphere { radius: 3.0 }),
@@ -3691,7 +3729,7 @@ mod tests {
         let gate = &nova("zq_prestige").requirements.unwrap().conditions[0];
         let cd = Condition::Tags(vec!["zq_cd".into()]);
         assert_eq!(gate, &Condition::SetNone(vec![cd]));
-        assert!(!Condition::SetNone(vec![Condition::Other("ZoneTag".into())]).is_read());
+        assert!(!Condition::SetNone(vec![Condition::Other("lootlevel".into())]).is_read());
     }
 
     #[test]
@@ -3901,7 +3939,7 @@ mod tests {
         let effects = Prefabs::from_prefabs(prefabs.clone());
         let readiness = readiness_of(&uses, &effects);
         assert_eq!(readiness.use_kind, Some(SELF_CAST_USE));
-        assert_eq!(readiness.kinds[&0x104], KindList::Ignored);
+        assert_eq!(readiness.kinds[&0x104], KindList::Passive);
         assert_eq!(readiness.kinds[&0x16A], KindList::Passive);
         assert_eq!(
             readiness.kinds[&tables::STAT_EFFECT_COMPONENT],
@@ -3976,7 +4014,7 @@ mod tests {
                     field(1, object(vec![field(0, sphere(2.0))])),
                 ]),
             ),
-            field(2, object(vec![string(0, "preventfiltertag")])),
+            field(2, object(vec![string(0, "hostilevalidtarget")])),
         ]);
         let tagged = AbilityUses::from_uses([read(vec![
             (SELF_CAST_USE, body(vec![vec![], vec![]])),
@@ -3986,12 +4024,12 @@ mod tests {
         assert!(
             readiness
                 .unknown_classes
-                .contains(&"preventfiltertag".to_owned()),
+                .contains(&"hostilevalidtarget".to_owned()),
             "{readiness:?}"
         );
         assert!(readiness.shapeless.is_empty());
         assert!(!readiness.is_ready());
-        // So does a 0x5C with a second list, which the engine does not run.
+        // A 0x5C's s1.f7 is run (the Tomb Raiser's step TR2).
         let mut second = prefabs.clone();
         if let Some(tables::Effect {
             detail: EffectDetail::Apply(apply),
@@ -4001,9 +4039,28 @@ mod tests {
             apply.field_7.push("abilities/zq/snare".to_owned());
         }
         let readiness = readiness_of(&uses, &Prefabs::from_prefabs(second));
-        assert_eq!(readiness.unread, ["abilities/zq/applier"]);
-        assert!(readiness.unknown().next().is_none());
-        assert!(!readiness.is_ready());
+        assert!(readiness.unread.is_empty(), "{readiness:?}");
+        // A drain on its player is read when it takes energy, not health (the Tomb Raiser's step
+        // TR4).
+        let drains = |drain: tables::Drain| {
+            let mut drains = prefabs.clone();
+            drains[1].components[0] = tables::DRAIN_COMPONENT;
+            if let Some(effect) = &mut drains[1].effect {
+                effect.component = tables::DRAIN_COMPONENT;
+                effect.detail = EffectDetail::Drain(drain);
+            }
+            readiness_of(&uses, &Prefabs::from_prefabs(drains)).unread
+        };
+        let energy = tables::Drain {
+            energy: (5, 0.0, true),
+            ..tables::Drain::default()
+        };
+        assert!(drains(energy).is_empty());
+        let health = tables::Drain {
+            health: 5,
+            ..tables::Drain::default()
+        };
+        assert_eq!(drains(health), ["abilities/zq/snare"]);
     }
 
     #[test]
@@ -4050,10 +4107,14 @@ mod tests {
             mode: 2,
         };
         assert!(gated(rank).is_ready());
-        let zoned = gated(Condition::Other("ZoneTag".into()));
-        assert_eq!(zoned.unknown_classes, ["ZoneTag"]);
-        // A gate of a root out of scope never holds, so it asks for nothing.
-        assert!(gated(Condition::Other("worldtype".into())).is_ready());
+        let zoned = gated(Condition::Other("lootlevel".into()));
+        assert_eq!(zoned.unknown_classes, ["lootlevel"]);
+        // A gate of a root out of scope never holds, so it asks for nothing, under a `setall` too.
+        let prestige = Condition::Other("activeclass".into());
+        assert!(gated(prestige.clone()).is_ready());
+        assert!(gated(Condition::SetAll(vec![prestige])).is_ready());
+        let unread = Condition::SetAll(vec![Condition::Other("lootlevel".into())]);
+        assert_eq!(gated(unread).unknown_classes, ["lootlevel"]);
         // A pick runs with its fields' defaults alone, and a chain goes on through its entries.
         let pick = |as_hit: bool, entry: &str| {
             let mut changed = prefabs.clone();
@@ -4186,7 +4247,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_trigger_is_ready_only_with_every_field_run_and_a_spawn_at_its_death() {
+    fn a_held_trigger_is_ready_only_with_every_field_run_and_any_effect_at_its_death() {
         let (uses, prefabs) = chain();
         let holding = |every: i64, lit: (u64, Vec<u8>)| {
             let s1 = vec![string(0, "abilities/zq/lit")];
@@ -4211,9 +4272,9 @@ mod tests {
         assert!(holding(1, spawn()).is_ready());
         let every_other = holding(2, spawn());
         assert_eq!(every_other.unread, ["abilities/zq/snare"]);
+        // Any effect runs on its dead holder since the Tomb Raiser's step TR6.
         let stats = (tables::STAT_EFFECT_COMPONENT, body(vec![base(2.0)]));
-        let no_spawn = holding(1, stats);
-        assert_eq!(no_spawn.unread, ["abilities/zq/snare"]);
+        assert!(holding(1, stats).is_ready());
     }
 
     #[test]

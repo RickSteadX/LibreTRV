@@ -26,7 +26,7 @@
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
 //! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots; a polymorph's hides ([`trove_content::tables::POLYMORPH_HIDES`]) |
@@ -1428,7 +1428,8 @@ impl PlayerBuilder {
     /// exe's swap keeps the lock, `FUN_1407a0390`); then, at slots no class changes (after as many
     /// as the largest class has), the generic abilities and the `chosen` collectables
     /// ([`PlayerBuilder::chosen`]), and with `tiers` the tier items of each unlocked fuel picker
-    /// in bar order, at the roles after all others ([`PlayerBuilder::with_tiers`]). An item keeps
+    /// in bar order, at the roles after all others ([`PlayerBuilder::with_tiers`]), a class item
+    /// that is one of them laid as the tier alone (the Tomb Raiser's, step TR12). An item keeps
     /// its slot and its id for as long as the player holds it, across class switches and level ups
     /// too: the official switch left the generic abilities where they were (OBSERVED, every switch
     /// of the goldens).
@@ -1474,6 +1475,12 @@ impl PlayerBuilder {
             self.tiers.items.get(&key)
         });
         let held: Vec<&Equippable> = held.flatten().take(self.tiers.most).collect();
+        // A class item that is one of them is laid once, as the tier (OBSERVED, 3 of 3 bars).
+        let tier_keys: BTreeSet<String> =
+            held.iter().map(|i| tables::prefab_key(&i.path)).collect();
+        bar.retain(|(slot, item, _)| {
+            *slot >= generic_at || !tier_keys.contains(&tables::prefab_key(&item.path))
+        });
         let tier_role = self.max_embedded() - self.tiers.most;
         for (k, item) in held.into_iter().enumerate() {
             bar.push((tier_at + k, item, id_at(ids, tier_role + k)));
@@ -4932,6 +4939,26 @@ mod tests {
         let tiers = ["b1", "b2", "b3"].into_iter().zip(0..);
         let swapped: Vec<(String, u64)> = tiers.map(|(n, k)| (ability(n), role(k))).collect();
         assert_eq!(last(&swaps, 3), swapped);
+        // A class item that is one of its tiers is laid once, as the tier (the Tomb Raiser's
+        // step TR12).
+        let mut body = knight_of(0);
+        body.abilities = vec![
+            (1, item(&ability("basic"), Some(17))),
+            (1, item(&ability("a1"), None)),
+        ];
+        let base = BaseStats::of(trove_world::data::Data::builtin());
+        let players = PlayerBuilder::from_parts(BTreeMap::from([(0, body)]), vec![], vec![], base);
+        let players = players.with_tiers(&abilities);
+        let ids = OwnIds {
+            entity: 5,
+            embedded: (300..300 + players.max_embedded() as u64).collect(),
+        };
+        let bar = players.usable_bar_at(0, level, &BTreeMap::new(), true, &ids);
+        let laid: Vec<&String> = bar.iter().map(|(path, _)| path).collect();
+        assert_eq!(laid, [&ability("basic"), &ability("a1"), &ability("a2")]);
+        let role = |k: u64| 300 + players.max_embedded() as u64 - 3 + k;
+        let own = [(ability("a1"), role(0)), (ability("a2"), role(1))];
+        assert_eq!(bar[1..], own);
     }
 
     #[test]

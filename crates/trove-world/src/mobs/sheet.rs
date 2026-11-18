@@ -9,6 +9,7 @@
 //! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`, off for one born fighting), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a Titan's leash (its 0x56 f12), a provoking hit (off) |
 //! | a shot's slow | [`CAST_SLOW_KEY`] | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
 //! | a key's slow | from `FIRST_EFFECT_KEY` up, fresh for each | {f0 8, f1 4, f2 N/100, left out at 0, f3 `KEY_SLOW_LABEL`, f4 the mob} | each `movespeed_N` key its played state fires, the one before removed; off once its pace is whole again, at `movespeed_100`, its use's end or the next use's begin (`crate::mobs`'s `played`; OBSERVED 103-463 capture 2026-11-14, every Titan's uses) |
+//! | a following minion's speed | the same | {f0 8, f1 2 Set, f2 10 × its owner's speed, f3 `MATCH_LABEL`, f4 the minion, f5 51} | its follow's start, a pace change and its end (`crate::ability_entities`'s `walker`; OBSERVED, the phoenix's) |
 //! | an effect's mods | from `FIRST_EFFECT_KEY` up, fresh for each | the effect's 0x110 or 0x106 mods as its prefab has them, f4 the effect, or the holder when the effect's s1.f9 says so | the effect's add and its end ([`crate::effects`]) |
 //! | a timed use's mods | the same | its 0x164 s2 f1 mods, f4 its ability (Shadow Titans step S2b) | its channel's start and end (`crate::mobs`'s `played`) |
 //!
@@ -79,6 +80,9 @@ pub(crate) const WALK_SLOW_LABEL: &str = "npcmovement";
 /// `movespeed`, which an attack's slow carried in the s8 capture (s8-mob-attacks section 2.2).
 pub(crate) const KEY_SLOW_LABEL: &str = "movespeed";
 
+/// A following minion's speed's label (OBSERVED, an ally's and the phoenix's).
+pub const MATCH_LABEL: &str = "MatchOwnerSpeed";
+
 /// The walking slow's f5 (OBSERVED: 51 in every one; meaning UNKNOWN).
 pub(crate) const WALK_SLOW_FLAGS: i64 = 51;
 
@@ -126,6 +130,8 @@ pub struct MobSheet {
     effects: BTreeMap<EntityId, Vec<u64>>,
     /// The key its key's slow holds.
     key_slow: Option<u64>,
+    /// The key a following minion's `MatchOwnerSpeed` holds.
+    matched: Option<u64>,
     next_key: u64,
     /// The mob's walking slow and its stat 8 without modifiers ([`Ai`]).
     walk_slow: f32,
@@ -155,12 +161,30 @@ impl MobSheet {
             entries: BTreeMap::new(),
             effects: BTreeMap::new(),
             key_slow: None,
+            matched: None,
             next_key: FIRST_EFFECT_KEY,
             walk_slow: ai.walk_slow,
             speed: ai.speed,
         };
         sheet.walk(Some(ai.walk_slow));
         sheet
+    }
+
+    /// A newborn minion's sheet, its 0x0E as its birth tells it: the entries `born` of its spawn's
+    /// f14 (`walker::mods_told`), which its birth stats hold already, so no stat reads them
+    /// (no double count; the Tomb Raiser's step TR7), and its stat 8 `speed`. A walker's slows
+    /// are its mind's (`walker`).
+    pub(crate) fn minion(speed: f32, born: &[(u64, MobModifier)]) -> Self {
+        let next_key = born.last().map_or(FIRST_EFFECT_KEY, |(key, _)| key + 1);
+        Self {
+            entries: born.iter().cloned().collect(),
+            effects: BTreeMap::new(),
+            key_slow: None,
+            matched: None,
+            next_key,
+            walk_slow: 1.0,
+            speed,
+        }
     }
 
     /// The entries, by key.
@@ -201,28 +225,70 @@ impl MobSheet {
     /// The key's slow of the mob `mob` at `factor` under a fresh key, the one before removed, or
     /// off (module docs): what changed, with the map's size after it; `None` for nothing.
     pub(crate) fn key_slow(&mut self, factor: Option<f32>, mob: EntityId) -> Option<SheetChange> {
-        let removed: Vec<u64> = self.key_slow.take().into_iter().collect();
+        let entry = factor.map(|factor| MobModifier {
+            modifier: slow(factor, KEY_SLOW_LABEL, Modifier::DEFAULT_FLAGS),
+            // The id's eight bytes as they are.
+            source: mob.0 as i64,
+        });
+        let held = self.key_slow.take();
+        let (key, change) = self.rekey(held, entry);
+        self.key_slow = key;
+        change
+    }
+
+    /// The following minion `minion`'s `MatchOwnerSpeed`, its owner's `speed` in blocks a second
+    /// set on its stat 8, ×10 as an ally's (OBSERVED), under a fresh key, the one before removed,
+    /// or off: what changed; `None` for nothing. Its mind paces itself by its owner, so the
+    /// speed's factor leaves it out (the Tomb Raiser's step TR10).
+    pub(crate) fn match_speed(
+        &mut self,
+        speed: Option<f32>,
+        minion: EntityId,
+    ) -> Option<SheetChange> {
+        let entry = speed.map(|speed| MobModifier {
+            modifier: Modifier {
+                op: crate::stats::op::SET,
+                amount: speed * 10.0,
+                ..slow(0.0, MATCH_LABEL, WALK_SLOW_FLAGS)
+            },
+            // The id's eight bytes as they are.
+            source: minion.0 as i64,
+        });
+        let held = self.matched.take();
+        let (key, change) = self.rekey(held, entry);
+        self.matched = key;
+        change
+    }
+
+    /// The owner's speed its `MatchOwnerSpeed` sets, in blocks a second, while it holds one.
+    pub(crate) fn matched(&self) -> Option<f32> {
+        let entry = self.entries.get(&self.matched?)?;
+        Some(entry.modifier.amount / 10.0)
+    }
+
+    /// `entry` under a fresh key in place of the one `held` keys: the new key and what changed.
+    fn rekey(
+        &mut self,
+        held: Option<u64>,
+        entry: Option<MobModifier>,
+    ) -> (Option<u64>, Option<SheetChange>) {
+        let removed: Vec<u64> = held.into_iter().collect();
         for key in &removed {
             self.entries.remove(key);
         }
-        let added = factor.map(|factor| {
+        let added = entry.map(|entry| {
             let key = self.next_key;
             self.next_key += 1;
-            let entry = MobModifier {
-                modifier: slow(factor, KEY_SLOW_LABEL, Modifier::DEFAULT_FLAGS),
-                // The id's eight bytes as they are.
-                source: mob.0 as i64,
-            };
             self.entries.insert(key, entry.clone());
-            self.key_slow = Some(key);
             (key, entry)
         });
+        let key = added.as_ref().map(|(key, _)| *key);
         let change = SheetChange {
             added: added.into_iter().collect(),
             removed,
             size: self.entries.len(),
         };
-        (!change.is_empty()).then_some(change)
+        (key, (!change.is_empty()).then_some(change))
     }
 
     /// The walking slow at `factor`, or off.
@@ -273,7 +339,9 @@ impl MobSheet {
             WorldEvent::MobState { state, .. } => match state {
                 crate::mobs::MobState::Chase { .. } => self.walk(None),
                 crate::mobs::MobState::GiveUp => self.walk(Some(self.walk_slow)),
-                crate::mobs::MobState::Idle | crate::mobs::MobState::Dead => {}
+                crate::mobs::MobState::Idle
+                | crate::mobs::MobState::Follow
+                | crate::mobs::MobState::Dead => {}
             },
             WorldEvent::MobHit { provoked: true, .. }
             | WorldEvent::MobActivated { fighting: true, .. } => self.walk(None),

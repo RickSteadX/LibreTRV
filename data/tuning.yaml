@@ -124,6 +124,7 @@ allies:
   keep_near: 1.0              # one this near its player stops; OBSERVED p50 0.93 and 1.04, gear-items.md 6.3
   start_after: 1.5            # one farther than this sets off; OBSERVED p50 1.46 and 1.81
   speed_step: 0.5             # blocks a second: a slower player counts as standing, a bigger change starts a new leg; ours
+  follow_margin: 0.5          # a walking minion standing within its 0xDE f5 sets off past f5 by this; ours, as start_after over keep_near
   catch_up: 24.0              # one farther than this is put back beside it; OBSERVED p50 24
   beside: [1.0, 0.0]          # where it is put, off its player on the ground plane, inside start_after; ours
   behind: 1.0                 # an attached familiar is born this far behind its player's facing, at its height; OBSERVED 4 of 4

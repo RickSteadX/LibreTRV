@@ -25,6 +25,7 @@
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
+//! | `UserRequestRemoveEffect (i64 effect)` | the world host ends the effect if its player may remove it ([`super::host::WorldHost::click_off`]): the end, which the others see too | the same |
 //! | `ResyncRNG (i64 seed)` | nothing: the inbox, which reseeds the player's shot generator | nothing |
 //! | `FinishPing`, `FinishTeleport` | nothing | nothing |
 //!
@@ -34,7 +35,8 @@
 //! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
-//! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11 and the knight's since KN9.
+//! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9 and
+//! the Tomb Raiser's since TR12.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -200,9 +202,10 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// step 9 (docs/abilities-plan.md, "Rules for every step" and step 9) and the chloromancer since
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
 /// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
-/// since its step DR11, the knight, the starter class, since its step KN9. Every class not listed
-/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 7] = [
+/// since its step DR11, the knight, the starter class, since its step KN9, the Tomb Raiser since its
+/// step TR12. Every class not listed keeps today's path, but for a basic shot [`EngineAbilities`]
+/// takes.
+pub(crate) const ENGINE_CLASSES: [&str; 8] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -210,6 +213,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 7] = [
     "gunslinger",
     "dracolyte",
     "knight",
+    "tombraiser",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -659,6 +663,8 @@ pub(super) struct Answer {
     pub(super) facing: Option<f32>,
     /// The player asks to respawn, for the world host.
     pub(super) respawn: bool,
+    /// The player asks to end its effects of these ids, for the world host.
+    pub(super) click_off: Vec<i64>,
     /// The weapon slot's hide mask after a change, for the world host to take the weapon off the
     /// model or put it back.
     pub(super) weapon_hidden: Option<i64>,
@@ -710,6 +716,7 @@ impl Answer {
         self.builds.extend(other.builds);
         self.facing = other.facing.or(self.facing);
         self.respawn |= other.respawn;
+        self.click_off.extend(other.click_off);
         self.weapon_hidden = other.weapon_hidden.or(self.weapon_hidden);
         self.riding = other.riding.or(self.riding);
         self.interactive = other.interactive.or(self.interactive);
@@ -1194,6 +1201,10 @@ impl Actions {
             }
             net_event::REQUEST_IMMEDIATE_RESPAWN => Some(Answer {
                 respawn: true,
+                ..Answer::default()
+            }),
+            net_event::USER_REQUEST_REMOVE_EFFECT => Some(Answer {
+                click_off: vec![params.first()?.as_i64()?],
                 ..Answer::default()
             }),
             net_event::RESYNC_RNG => {
@@ -2237,9 +2248,9 @@ impl Actions {
 
     /// Carries out `answer`, to an event of `session`'s player arrived at `at`: asks the world
     /// host how a held attack's swings fall ([`Actions::set_plan`]), then puts the draws and inputs
-    /// in its `inbox` and posts the relays, strikes, builds, respawn, world interaction, key's end,
-    /// weapon's hide mask, after the ride's change of the bar, then a ring box's use. The player's
-    /// own frames come back.
+    /// in its `inbox` and posts the relays, strikes, builds, respawn, click-offs, world
+    /// interaction, key's end, weapon's hide mask, after the ride's change of the bar, then a ring
+    /// box's use. The player's own frames come back.
     pub(super) async fn carry_out(
         &mut self,
         shared: &Shared,
@@ -2256,6 +2267,7 @@ impl Actions {
             builds,
             facing,
             respawn,
+            click_off,
             weapon_hidden,
             riding,
             interactive,
@@ -2315,6 +2327,9 @@ impl Actions {
         self.post_builds(shared, host, session, builds);
         if respawn {
             self.post_respawn(shared, host, session);
+        }
+        for effect in click_off {
+            self.post_click_off(shared, host, session, effect);
         }
         if let Some(interaction) = interactive {
             self.post_interactive(shared, host, session, interaction);
@@ -2524,6 +2539,28 @@ impl Actions {
         });
         if !posted {
             trace!("the world host is gone; respawn request dropped");
+        }
+    }
+
+    /// Asks the world host to end `session`'s player's effect `effect`
+    /// ([`super::host::WorldHost::click_off`]), under the same bound as the relays.
+    fn post_click_off(
+        &mut self,
+        shared: &Shared,
+        host: &WorldHandle,
+        session: SessionId,
+        effect: i64,
+    ) {
+        let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            self.drop_relay(shared);
+            return;
+        };
+        let posted = host.post_world(move |store, world| {
+            let _slot = slot;
+            world.click_off(store, session, effect);
+        });
+        if !posted {
+            trace!("the world host is gone; a click-off dropped");
         }
     }
 
@@ -3569,6 +3606,9 @@ rings:
         let answer = f.on(net_event::RESYNC_RNG, &[Param::Int64(-2)]).unwrap();
         let seed = u64::MAX - 1;
         assert_eq!(answer.inputs, [AbilityInput::Resync { seed }]);
+        // A click-off goes to the world host.
+        let answer = f.on(net_event::USER_REQUEST_REMOVE_EFFECT, &[Param::Int64(77)]);
+        assert_eq!(answer.unwrap().click_off, [77]);
         // A basic shot routed damage only goes there with its mode, and holds no swings.
         let shot = "abilities/test/basic_shot";
         f.engine = EngineAbilities::from_paths([(shot, ShotHit::DamageOnly)]);
@@ -3672,11 +3712,15 @@ rings:
             "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
             "icemage/icicledrop knight/charge knight/shield_heal",
             "mods_02/dracolyte/primaryability_nova_ability mods_02/knight/ability2_buff_ability",
+            "mods_02/tombraiser/basicattack_360_ability",
             "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
             "neonninja/shadow_flip neonninja/shadow_flip_effect_shoot_1",
             "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
             "neonninja/shadow_flip_effect_shoot_big_1 neonninja/shadow_flip_effect_shoot_big_2",
             "neonninja/shadow_flip_effect_shoot_big_3 neonninja/stasis_blade",
+            "tombraiser/basic_attack_ghost tombraiser/basic_attack_normal tombraiser/ghost_form",
+            "tombraiser/heal_minion tombraiser/primary_minionfuel_1 tombraiser/primary_minionfuel_2",
+            "tombraiser/primary_minionfuel_3 tombraiser/ultimate_minion",
         ]
         .iter()
         .flat_map(|names| names.split(' '))
@@ -3693,8 +3737,9 @@ rings:
         assert!(!breaths.is_empty() && breaths.iter().all(|path| engine.runs.contains_key(*path)));
         // A hit's f20, the slow fall, a charged shooter and a blast leap (gunslinger steps GS1,
         // GS2 and GS6) reach the listed gunslinger's ready abilities alone, and the f20 Spit
-        // Fire's and its ring copy's shot (the Dracolyte's step DR11); the brain uses they turn
-        // are printed, none on 103-457.
+        // Fire's and its ring copy's shot (the Dracolyte's step DR11), and the Tomb Raiser's two
+        // beams' and its ring's, the leech (step TR12); the brain uses they turn are printed, none
+        // on 103-457.
         let f20_fall_charge_or_leap = |path: &str, ready: &trove_content::tables::Readiness| {
             use trove_content::tables::{BLAST_LEAP_USE, CHARGED_USE};
             // Its prefab's reach and its use's, a breath's tier shots among them (step DR11).
@@ -3726,6 +3771,9 @@ rings:
                 "gunslinger/revamp/charge_shot_full_charge",
                 "gunslinger/revamp/charge_shot_normal",
                 "mods_02/dracolyte/primaryability_nova_ability",
+                "mods_02/tombraiser/basicattack_360_ability",
+                "tombraiser/basic_attack_ghost",
+                "tombraiser/basic_attack_normal",
             ]
         );
         let brains = prefabs.iter().flat_map(|prefab| &prefab.sequences);
@@ -3980,15 +4028,18 @@ rings:
         let passive = "abilities/gunslinger/revamp/passive_instant_charge_shot";
         let fireborn = "abilities/dracolyte/passive_master_buff";
         let momentum = "abilities/mods_02/knight/ability2_buff_ability";
+        let goliath = "abilities/tombraiser/ultimate_minion";
         // Lucky Shot, whose dodge trigger hears slot type 20, which none of the class's begins is,
-        // Fireborn, whose burn reads f30 (the Dracolyte's step DR11), and the knight's prestige
-        // ring's Iron Will, whose removal 0x2F6 ends its own buff (step KN9).
+        // Fireborn, whose burn reads f30 (the Dracolyte's step DR11), the knight's prestige
+        // ring's Iron Will, whose removal 0x2F6 ends its own buff (step KN9), and the Tomb
+        // Raiser's Grave Goliath, whose 0x2F6 names a buff its skeletons never hold (its D19).
         assert_eq!(
             lucky_kit,
             [
                 (passive.to_owned(), vec![20]),
                 (fireborn.to_owned(), vec![]),
-                (momentum.to_owned(), vec![])
+                (momentum.to_owned(), vec![]),
+                (goliath.to_owned(), vec![])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4149,9 +4200,11 @@ rings:
         }
         eprintln!("behind a `setnone` or a cut, with what reaches them {gated:#?}");
         // The environment's lava and balefire on mobs but delve bosses, and two creatures'
-        // sequences: none of them a mob troved serves (the roster's, the Titans' and what they
-        // bear), its brain's use, a listed class's or its gem's or a trap's, so no mob plays
-        // otherwise.
+        // sequences, and since the Tomb Raiser's step TR8 the unlisted pirate lord's turrets' two
+        // upgrade blasts, reached through their 0x20E: none of them a mob troved serves (the
+        // roster's, the Titans' and what they bear), its brain's use, a listed class's or its
+        // gem's or a trap's, so no mob plays otherwise; and since step TR12 the listed Tomb
+        // Raiser's own two leech spawners.
         let titans = trove_world::tower::TowerData::builtin().floors.iter();
         let titans: Vec<String> = titans.map(|floor| floor.titan.clone()).collect();
         let borne = prefabs.reach_mob(titans.iter().map(String::as_str)).borne;
@@ -4170,7 +4223,13 @@ rings:
             .chain(listed_gems.iter().map(|gem| prefab_key(gem)))
             .chain(traps.iter().cloned())
             .collect();
-        let roots: Vec<&&str> = gated.values().flatten().collect();
+        // But for the listed Tomb Raiser's beams and its ring's, whose leech the `setnone` over a
+        // `zonetag` gates (its steps TR1 and TR12).
+        let leech = |holder: &&str| holder.starts_with("abilities/tombraiser/");
+        let roots: Vec<&&str> = (gated.iter())
+            .filter(|(holder, _)| !leech(holder))
+            .flat_map(|(_, roots)| roots)
+            .collect();
         assert!(
             roots.iter().all(|root| !served.contains(&prefab_key(root))),
             "{roots:?}"
@@ -4178,6 +4237,8 @@ rings:
         let environment = |name: &str| format!("abilities/environment/{name}_damage_npc");
         let nautilus = "abilities/npc/prophet_cat/nautilus_minion".to_owned();
         let hellbug = "npc/giantlands/hellbug_ashen".to_owned();
+        let upgrade =
+            |n: u8| format!("abilities/piratelord/cannon_effect_turret_onupgrade_aoe_{n}");
         let holders: Vec<&str> = gated.keys().copied().collect();
         assert_eq!(
             holders,
@@ -4185,6 +4246,10 @@ rings:
                 environment("balefire"),
                 environment("lava"),
                 nautilus,
+                upgrade(1),
+                upgrade(2),
+                "abilities/tombraiser/basic_attack_ghost_effect_leech_spawn".to_owned(),
+                "abilities/tombraiser/basic_attack_normal_effect_spawn".to_owned(),
                 hellbug
             ]
         );
@@ -4207,9 +4272,10 @@ rings:
         // And the 32 that throw a creature, 24 piñatas among them (lootbox step LB10), and the 5
         // geode cave foods and healers since their chains' 0x2F6 runs (gunslinger step GS4); the
         // 26 whose impact spawns creatures, the Bobble Pod among them (gardening step GD7); the 4
-        // sponges (step GD8).
-        let count = 21 + 32 + 5 + 26 + 4;
+        // sponges (step GD8); the 2020 lucky star, whose finder tests a tag (Tomb Raiser step TR5).
+        let count = 21 + 32 + 5 + 26 + 4 + 1;
         assert!(held("item/bomb") && held("item/bigbomb") && thrown.len() == count);
+        assert!(held("item/consumable/event_luckystar_2020"));
         assert!(held("item/consumable/gardening_popper_01") && held("item/sponge/watersponge"));
         let mut why: BTreeMap<String, usize> = BTreeMap::new();
         for ability in abilities
@@ -4288,8 +4354,8 @@ rings:
         assert_eq!(slow, Some(0.5));
         // The Boomeranger's three, the ninja's sword picker and its shuriken's two fuel pickers,
         // the class gem's big one since step NN10, the gunslinger's right mouse since GS7 and the
-        // Dracolyte's left mouse since DR11.
-        assert_eq!(engine.pickers.len(), 8);
+        // Dracolyte's left mouse since DR11, the Tomb Raiser's two since TR12.
+        assert_eq!(engine.pickers.len(), 10);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -4318,7 +4384,8 @@ rings:
         urn[8] = 0.5;
         assert_eq!(weights("random_throw_effect_multi_pot_spawn_random"), urn);
         // The worn list's rule (`WorldHost::worn`) over each listed class's own bar: Coldhearted,
-        // Mini Bloom, the Boomeranger's passive and fairy, and the knight's Retribution (step KN9).
+        // Mini Bloom, the Boomeranger's passive and fairy, the knight's Retribution (step KN9) and
+        // the Tomb Raiser's Soul Caller (step TR12).
         let worn = |class| -> Vec<&str> {
             own_bar(&abilities, class)
                 .into_iter()
@@ -4338,6 +4405,10 @@ rings:
         let draco_worn = [draco("passive_master_buff"), draco("dragon_familiar")];
         assert_eq!(worn("dracolyte"), draco_worn);
         assert_eq!(worn("knight"), ["abilities/knight/passive_target_debuff"]);
+        assert_eq!(
+            worn("tombraiser"),
+            ["abilities/tombraiser/passive_soulbuff"]
+        );
         assert_eq!(
             worn("adventurer"),
             [
@@ -4379,12 +4450,16 @@ rings:
         // What a listed class's engine cannot run, each with why (neon ninja step NN9): the
         // ninja's nothing since Final Technique's swords' 0x1C8 runs (NN11), the gunslinger's only
         // the proximity mine the prestige ring Mine Time swaps in, out of its design's scope, for
-        // its 0x1CC (gunslinger step GS7), the Dracolyte's and the knight's nothing (steps DR11
-        // and KN9).
+        // its 0x1CC (gunslinger step GS7), the Dracolyte's, the knight's and the Tomb Raiser's
+        // nothing (steps DR11, KN9 and TR12), out of what the install holds (the Tomb Raiser's
+        // class names a `summon_frenzy_minion` it lacks). Since the Tomb Raiser's step TR7 a 0x1CC
+        // runs on a minion alone, so the mine, no minion, is unread itself, which the list leaves
+        // out.
         let refused = |class: &str| -> Vec<String> {
             let short = |path: &str| path.trim_start_matches("abilities/").to_owned();
             abilities
                 .class_abilities(class)
+                .filter(|path| *path != "abilities/tombraiser/summon_frenzy_minion")
                 .filter(|path| !abilities.engine_ready(path))
                 .map(|path| {
                     let ready = abilities.readiness(path).expect("held");
@@ -4396,15 +4471,17 @@ rings:
                 .collect()
         };
         let (draco_refused, knight_refused) = (refused("dracolyte"), refused("knight"));
+        let tomb_refused = refused("tombraiser");
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");
         assert!(knight_refused.is_empty(), "{knight_refused:?}");
+        assert!(tomb_refused.is_empty(), "{tomb_refused:?}");
         assert!(draco_refused.is_empty(), "{draco_refused:?}");
         assert!(ninja_refused.is_empty(), "{ninja_refused:?}");
         assert_eq!(
             refused,
-            ["mods_02/gunslinger/ability1_proximitymine_ability: 0x1cc"]
+            ["mods_02/gunslinger/ability1_proximitymine_ability: "]
         );
         let ninja = "abilities/neonninja/";
         let flip = abilities
@@ -4426,6 +4503,16 @@ rings:
         }
         assert!(matches!(kind("charge"), Some(UseKind::Rush(r)) if r.cost == 40));
         assert!(matches!(kind("shield_heal"), Some(UseKind::SelfCast(s)) if s.cost == 12));
+        // The Tomb Raiser's right mouse (step TR12): its souls picker's own 1 s, a whole second at
+        // troved's stat 18 of 100, so a begin 0.81 s after the last, as one official use came, is
+        // refused (its design's section 2.12, a known difference).
+        let picker = abilities.get("abilities/tombraiser/primary_base");
+        let Some(UseKind::FuelPick(souls)) = picker.map(|picker| &picker.kind) else {
+            panic!("a fuel picker");
+        };
+        assert_eq!((souls.kind, souls.cooldown, souls.tiers.len()), (6, 1.0, 3));
+        let base = crate::world::content::BaseStats::of(trove_world::data::Data::builtin());
+        assert_eq!(base.0[trove_world::stats::COOLDOWN_SPEED], 100.0);
         // The class gem swaps the throw's picker for the big one, a ready one of the class whose
         // three big tiers the bar then lays at the tier roles (steps NN6 and NN10).
         let gem = prefabs.get("abilities/gems/neonninja_swap_shuriken_to_big_shuriken");

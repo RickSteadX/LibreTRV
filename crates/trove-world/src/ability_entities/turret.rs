@@ -169,16 +169,16 @@ impl Sim {
             .sequences
             .first()
             .and_then(|sequence| sequence.condition.as_ref())
-            .is_none_or(|condition| self.meets(id, condition));
+            .is_none_or(|condition| self.meets(id, condition, now));
         let pace = self
             .ents
             .stats
             .get(&id)
             .map_or(1.0, |stats| stats.stat(ACTION_TIME_MOD));
-        let time = prefab.action_time.unwrap_or(0.0) * pace;
         let Some(minion) = self.ents.minion.get_mut(&id) else {
             return events;
         };
+        let time = minion.action_time.or(prefab.action_time).unwrap_or(0.0) * pace;
         if minion.waits.is_some_and(|until| now < until) {
             return events;
         }

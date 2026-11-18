@@ -9,7 +9,7 @@
 use trove_content::tables::{
     ApplyEffects, BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters,
     Effect as Component, EffectBase, EffectDetail, FINDER_COMPONENT, FUEL_CHANGE_COMPONENT,
-    FUEL_TIERS_COMPONENT, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers, ITEM_EFFECTS_USE,
+    FUEL_TIERS_COMPONENT, Filter, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers, ITEM_EFFECTS_USE,
     ItemCatalog, ItemDef, ItemEffects, MeleeShape, NamedModifier, Prefab, Prefabs, Projectile,
     SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, SpawnPrefabs, Spawner, StatEffect,
     Stun, Summon, Trigger, prefab_key,
@@ -318,6 +318,7 @@ fn effect(path: &str, component: u64, duration: f32, unique: bool, detail: Effec
                 player_factor: 1.0,
                 unique,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail,
@@ -396,6 +397,8 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
         on_taken: false,
         on_dealt,
         on_death: false,
+        on_critical: false,
+        on_near_death: false,
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -545,9 +548,11 @@ fn content() -> (AbilityUses, Prefabs) {
             bone: None,
             offset: [0.0; 3],
             types: vec![0, 44],
-            tag: None,
-            filter: "SetAll".into(),
-            filter_set: vec!["Hostile".into(), "Hurtable".into()],
+            everywhere: false,
+            filter: Filter::Set {
+                all: true,
+                members: vec![Filter::class("Hostile"), Filter::class("Hurtable")],
+            },
             sort: "Random".into(),
         }),
         ..self_cast(CHILL, 0, 0.0, vec![prefab_key(WARD_EFFECT)])
@@ -2026,9 +2031,15 @@ fn a_held_apply_with_f6_and_its_child_end_at_the_tick_after_a_begin_of_an_untagg
         });
         effects.collect()
     };
-    // The cast puts the cloak and its child on, both told.
+    // The cast puts the cloak and its stats child on, the child told by its mods alone (the Tomb
+    // Raiser's step TR3).
     let cloak = effects(&rig.begin(10, CLOAK_ITEM, 1, CLOAK), false);
-    assert_eq!(cloak.len(), 2);
+    assert_eq!(cloak.len(), 1);
+    let held = rig.registry.instance(rig.hub).unwrap().effects();
+    let haste = prefab_key(HASTE_EFFECT);
+    let child = (held.on(OWNER_ENTITY))
+        .find(|held| held.prefab == haste)
+        .map(|held| held.id);
     assert!(effects(&rig.tick(40), true).is_empty());
     // A dodge, whose item holds `nointeractiondespawn`, leaves them on past its tick.
     rig.input(50, dodge(2));
@@ -2043,7 +2054,7 @@ fn a_held_apply_with_f6_and_its_child_end_at_the_tick_after_a_begin_of_an_untagg
     for session in [OWNER, VIEWER] {
         assert!(to(&ended, session).iter().any(|event| matches!(event,
             WorldEvent::EffectStatsChanged { effect, change, .. }
-                if *effect == cloak[1] && change.added.is_empty() && !change.removed.is_empty())));
+                if Some(*effect) == child && change.added.is_empty() && !change.removed.is_empty())));
     }
     assert!(rig.tick(160).is_empty());
 }

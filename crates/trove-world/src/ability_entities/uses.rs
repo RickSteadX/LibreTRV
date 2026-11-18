@@ -217,9 +217,9 @@ impl Sim {
             let volume = ability.melee.as_ref();
             let reach =
                 volume.map(|volume| self.swing_reach(id, volume, [Some(path), second], moment));
-            let targets = reach
-                .as_ref()
-                .map_or_else(Vec::new, |reach| self.swung_at(id, reach, &struck, now));
+            let targets = reach.as_ref().map_or_else(Vec::new, |reach| {
+                self.swung_at(id, reach, (&struck, None), now)
+            });
             struck.extend(targets.iter().map(|target| target.entity));
             events.extend(self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0));
             if let Some(reach) = &reach {
@@ -325,7 +325,9 @@ impl Sim {
 
     /// One tick of the channel of `id`, a creature or a player, its `path` and its `hit`, at
     /// `moment` seconds into its path (module docs; the Dracolyte's step DR2): its shape posed
-    /// then, its hits on up to f25 hostiles in it, then each block in it worn by f31.
+    /// then, up to f25 of the hostiles in it and, where its f22 heals, of `id`'s own minions in
+    /// list order, the hostiles hit and the minions healed (FACT `FUN_1406d84c0`; the Tomb
+    /// Raiser's step TR9), then each block in it worn by f31.
     pub(crate) fn shape_hits(
         &mut self,
         blocks: &Blocks,
@@ -338,9 +340,15 @@ impl Sim {
             return Vec::new();
         };
         let reach = self.swing_reach(id, volume, [Some(path), None], moment);
-        let mut targets = self.swung_at(id, &reach, &[], now);
-        targets.truncate(channel.most);
+        let own = channel.heal.heals().then_some(id);
+        let mut found = self.swung_at(id, &reach, (&[], own), now);
+        found.truncate(channel.most);
+        let (targets, own): (Vec<Target>, Vec<Target>) =
+            found.into_iter().partition(|target| target.hostile);
         let mut events = self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0);
+        for minion in own {
+            events.extend(self.heal(minion.entity, id, &channel.heal, now));
+        }
         events.extend(self.swung_blocks(blocks, id, &reach, hit, &mut Vec::new(), now));
         events
     }
@@ -404,12 +412,12 @@ impl Sim {
     }
 
     /// The hostile targets in `reach` of the creature or player `id`, but those `struck` (module
-    /// docs); a mob's, players alone, as its bullet's.
+    /// docs), a mob's players alone, as its bullet's, and those of `owner`'s own that are not.
     fn swung_at(
         &self,
         id: EntityId,
         reach: &MeleeReach,
-        struck: &[EntityId],
+        (struck, owner): (&[EntityId], Option<EntityId>),
         now: Instant,
     ) -> Vec<Target> {
         let (Some(at), yaw) = (self.at(id, now), self.yaw(id)) else {
@@ -419,10 +427,12 @@ impl Sim {
         self.targets(id, now)
             .into_iter()
             .filter(|target| {
-                target.hostile
-                    && (!mob || self.ents.session.contains_key(&target.entity))
-                    && !struck.contains(&target.entity)
-                    && target.reached(reach, at, yaw)
+                let foe =
+                    target.hostile && (!mob || self.ents.session.contains_key(&target.entity));
+                let own = !target.hostile
+                    && owner
+                        .is_some_and(|owner| self.ents.owner.get(&target.entity) == Some(&owner));
+                (foe || own) && !struck.contains(&target.entity) && target.reached(reach, at, yaw)
             })
             .collect()
     }

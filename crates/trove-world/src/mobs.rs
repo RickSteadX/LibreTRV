@@ -163,8 +163,21 @@ pub enum MobState {
     },
     /// It gave up and walks home.
     GiveUp,
+    /// A walking minion goes to its owner (`Leader`).
+    Follow,
     /// It died.
     Dead,
+}
+
+/// The owner a walking minion follows at a tick ([`Brain::lead`]): where it stands, the distance
+/// it stops within, the one past which it sets off from standing, and the pace it goes at, in
+/// blocks a second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Leader {
+    pub(crate) at: [f32; 3],
+    pub(crate) within: f32,
+    pub(crate) starts: f32,
+    pub(crate) speed: f32,
 }
 
 /// The collision box of a mob whose host gives none, in blocks (width, height, depth): 0x2A field
@@ -1533,6 +1546,8 @@ enum State {
     Chase { target: EntityId },
     /// Walking back home (no aggro on the way).
     Return,
+    /// A walking minion on its way to its owner ([`Leader`]).
+    Follow,
     /// In a `meleeBoss`'s `idlewander` past its leash ([`Wander`]), walking to `to` or standing.
     Wander { to: Option<[f32; 3]> },
     /// Dead.
@@ -1716,6 +1731,8 @@ pub(crate) struct Brain {
     taunter: Option<EntityId>,
     /// Whether a taunt's end cleared its target, so that it picks anew at its next chase tick.
     untaunted: bool,
+    /// The owner it follows at this tick ([`Brain::lead`]).
+    leader: Option<Leader>,
 }
 
 impl Brain {
@@ -1804,6 +1821,7 @@ impl Brain {
             lured: false,
             taunter: None,
             untaunted: false,
+            leader: None,
         }
     }
 
@@ -1860,6 +1878,16 @@ impl Brain {
     pub(crate) fn lure(&mut self, lures: &[EntityId]) {
         self.lures.clear();
         self.lures.extend_from_slice(lures);
+    }
+
+    /// The owner it follows at this tick, a walking minion's (`walker`): it is its home, and with
+    /// no target it sets off to it past its `starts`, goes while farther than its `within`, then
+    /// stands.
+    pub(crate) fn lead(&mut self, leader: Option<Leader>) {
+        if let Some(leader) = leader {
+            self.home = leader.at;
+        }
+        self.leader = leader;
     }
 
     /// The taunter it chases at this tick, while a taunt holds it (`Sim::taunters`): its chase
@@ -2052,6 +2080,7 @@ impl Brain {
         match self.state {
             State::Chase { target } => Some(MobState::Chase { target }),
             State::Return => Some(MobState::GiveUp),
+            State::Follow => Some(MobState::Follow),
             State::Dead => Some(MobState::Dead),
             State::Idle | State::Walk | State::Wander { .. } => None,
         }
@@ -2071,6 +2100,11 @@ impl Brain {
                 self.cast_until.map(|_| ranged.cast_slow),
             )
         })
+    }
+
+    /// Its time between swings from now on: a minion's upgrade's action time (`crate::fuel`).
+    pub(crate) fn set_attack_period(&mut self, period: Duration) {
+        self.ai.attack_period = period;
     }
 
     /// The factor its effects put on its speed from now on ([`sheet::MobSheet::movement_factor`]):
@@ -2178,11 +2212,14 @@ impl Brain {
         match self.state {
             State::Dead => return acts,
             _ if self.drive.is_some() || self.leaping => {}
-            State::Idle | State::Walk | State::Wander { .. } => {
+            State::Idle | State::Walk | State::Wander { .. } | State::Follow => {
+                let beyond = |leader: Leader| distance(here, leader.at) > leader.starts;
                 if let Some(target) = self.aggro(here, players) {
                     self.take(now, here, target);
                     acts.push(Act::State(MobState::Chase { target }));
                     self.chase(now, here, players, &mut acts);
+                } else if self.state == State::Follow || self.leader.is_some_and(beyond) {
+                    self.follow(now, here, &mut acts);
                 } else if self
                     .drawing
                     .as_ref()
@@ -2462,6 +2499,35 @@ impl Brain {
         ];
         self.set_motion(now, here, velocity, acts);
         self.state = State::Walk;
+    }
+
+    /// One tick of its follow from `here` ([`Brain::lead`]): on to its owner, steering anew when
+    /// its owner moved off its line or its pace changed, or a stop within its `within`, standing.
+    fn follow(&mut self, now: Instant, here: [f32; 3], acts: &mut Vec<Act>) {
+        let Some(leader) = self
+            .leader
+            .filter(|leader| distance(here, leader.at) > leader.within)
+        else {
+            self.set_motion(now, here, [0.0; 3], acts);
+            self.state = State::Idle;
+            self.next_think = now + self.ai.wander_think;
+            acts.push(Act::State(MobState::Idle));
+            return;
+        };
+        let turned = angle_between(yaw_to(here, leader.at), self.yaw) > self.ai.steer_angle;
+        let repaced = (self.told_speed - leader.speed).abs() > 1e-3;
+        if self.state != State::Follow {
+            self.state = State::Follow;
+            acts.push(Act::State(MobState::Follow));
+        } else if self.on_course() && !turned && !repaced {
+            return;
+        }
+        self.head_for(now, here, leader.at, leader.speed, acts);
+    }
+
+    /// Whether it goes to its owner ([`Brain::lead`]).
+    pub(crate) fn following(&self) -> bool {
+        self.state == State::Follow
     }
 
     /// One tick of [`Wander`] from `here`, walking to `to` or standing (module docs).

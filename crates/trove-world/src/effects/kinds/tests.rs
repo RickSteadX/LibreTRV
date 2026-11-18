@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     Applies, BlockPalette, ClassGear, ClassInfo, DamageInfo, DamageOverTime, DamageParameters,
-    Effect as Component, EffectBase, EffectDetail, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers,
-    HitOverride, MeleeShape, Modifier, PaletteEntry, Prefab, Prefabs, Pulse, Shield, SpawnPrefabs,
-    StatEffect, Stun, Trigger, prefab_key,
+    Effect as Component, EffectBase, EffectDetail, Filter, Finder, FuelDef, FuelDefs, FuelMode,
+    FuelTiers, HitOverride, MeleeShape, Modifier, PaletteEntry, Prefab, Prefabs, Pulse, Shield,
+    SpawnPrefabs, StatEffect, Stun, Trigger, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -60,6 +60,7 @@ fn base(duration: f32) -> EffectBase {
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     }
 }
@@ -1570,6 +1571,8 @@ fn taken_fills() -> [Prefab; 5] {
         on_taken: true,
         on_dealt: false,
         on_death: false,
+        on_critical: false,
+        on_near_death: false,
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -1958,6 +1961,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         },
         period: 0.8,
         at_holder: false,
+        keeps_holder: false,
         shape: None,
         bone: String::new(),
         offset: [0.0; 3],
@@ -1971,9 +1975,8 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
             bone: None,
             offset: [0.0; 3],
             types: vec![0, 44],
-            tag: None,
-            filter: "Hostile".into(),
-            filter_set: Vec::new(),
+            everywhere: false,
+            filter: Filter::class("Hostile"),
             sort: "None".into(),
         }),
         ..prefab(AURA, 0x108, base(10.0), EffectDetail::Pulse(pulse))

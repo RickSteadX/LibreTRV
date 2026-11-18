@@ -12,10 +12,10 @@
 //! refresh's, which the refresh's 0x102 patch gave them), its map, caster, source, `transient` and
 //! next tick where set as they stand now (ours: the effect store keeps no other copy of them). The
 //! caster's team is the caster's now, so a caster gone counts as a player's (ours; the add of its
-//! time gave a mob's). An effect the players were not told of (`SERVER_ONLY`) is shown nothing. An
-//! ability entity's effects go with its spawn, which is step 6's (plan step 7: its 0x102 f1, the
-//! effects it holds from its birth). How troved's host sends these to the newcomer
-//! is plan step 8's.
+//! time gave a mob's). An effect the players were not told of (`SERVER_ONLY`) is shown nothing
+//! but a player's mods, which they were told. An ability entity's effects go with its spawn, which
+//! is step 6's (plan step 7: its 0x102 f1, the effects it holds from its birth). How troved's host
+//! sends these to the newcomer is plan step 8's.
 //!
 //! A player's [`WorldEvent::EffectStatsChanged`] carries the size of the player's whole sheet
 //! (`StatSheet::modifiers`' count: the class's, the gear's, the gems', the armour's, the casts'
@@ -93,8 +93,8 @@ impl Instance {
     }
 
     /// What `to`, a player who comes later, is shown of the effects the players present hold
-    /// (module docs): per player in session order and per effect in id order, its add and its
-    /// mods. `to`'s own player is left out.
+    /// (module docs): per player in session order and per effect in id order, its add if told and
+    /// its mods. `to`'s own player is left out.
     pub(crate) fn shown_player_effects(&self, to: SessionId) -> Vec<Outgoing> {
         let sim = &self.sim;
         let mut shown = Vec::new();
@@ -102,8 +102,10 @@ impl Instance {
             if session == to {
                 continue;
             }
-            for effect in told(&sim.effects, player.entity) {
-                shown.push(Outgoing::new(to, added(&sim.ents, effect)));
+            for effect in sim.effects.on(player.entity) {
+                if effect.told {
+                    shown.push(Outgoing::new(to, added(&sim.ents, effect)));
+                }
                 let sheet = &player.stats;
                 let entries: Vec<(u64, Modifier)> = sheet
                     .modifiers()

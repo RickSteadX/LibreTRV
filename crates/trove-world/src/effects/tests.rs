@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    Applies, ApplyEffects, AtSpawn, BlockPalette, ClassInfo, Condition, DamageInfo,
-    Effect as Component, EffectBase, EffectDetail, HealingParameters, Intercept, InterceptEntry,
-    Modifier, PaletteEntry, Periodic, Prefab, Prefabs, Requirements, Shield, SpawnPrefabs,
-    StatEffect, Stun, Trigger, prefab_key,
+    Applies, ApplyEffects, AtSpawn, BlockPalette, ClassInfo, Condition, DamageInfo, Drain,
+    Effect as Component, EffectBase, EffectDetail, FuelDef, FuelDefs, FuelMode, HealingParameters,
+    Intercept, InterceptEntry, Modifier, PaletteEntry, Periodic, Prefab, Prefabs, Requirements,
+    Shield, SpawnPrefabs, StatEffect, Stun, Trigger, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId, WorldKind};
 
@@ -22,9 +22,13 @@ use crate::mobs::{MobAttack, MobSeed, firefly_attack};
 use crate::registry::Registry;
 use crate::stats::op;
 use crate::{
-    BlockCatalog, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed, Position, RegistryOptions,
-    Rotation, SessionId, Strike, WorldContent, WorldTarget,
+    BlockCatalog, ClassCatalog, ColumnSet, ColumnTerrain, EntityIds, FlatWorlds, PlayerSeed,
+    Position, RegistryOptions, Rotation, SessionId, ShellTemplate, Strike, WorldContent,
+    WorldFactory, WorldSpec, WorldTarget,
 };
+
+/// The made-up pool the conditions read, of at most 6 (the Tomb Raiser's souls).
+const SOULS: u32 = 1;
 
 /// The built-in data's chase speed (data/mobs.yaml's stat 8 x 0.1).
 fn chase_speed() -> f32 {
@@ -41,6 +45,7 @@ fn base(duration: f32) -> EffectBase {
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     }
 }
@@ -231,15 +236,40 @@ impl Rig {
             display_name: None,
             is_variant: false,
         };
+        let souls = FuelDef {
+            max: 6.0,
+            mode: FuelMode::Keep,
+            rate: 0.0,
+            flags: Vec::new(),
+        };
         let content = Arc::new(
             WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
-                .with_prefabs(Prefabs::from_prefabs(prefabs)),
+                .with_prefabs(Prefabs::from_prefabs(prefabs))
+                .with_fuels(FuelDefs::from_defs([(SOULS, souls)])),
         );
         // The hub's flat ground about the origin, its spawn on it (as the integration tests lay it
-        // out), so that mobs stand where they are born.
-        let mut factory = FlatWorlds::new(&content.blocks).unwrap();
-        factory.hub.terrain.centre = [0, 0];
-        factory.hub.terrain.surface_y = crate::provisional::FLAT_SURFACE_Y;
+        // out), so that mobs stand where they are born; a tier's world on its generated ground.
+        let mut flat = FlatWorlds::new(&content.blocks).unwrap();
+        flat.hub.terrain.centre = [0, 0];
+        flat.hub.terrain.surface_y = crate::provisional::FLAT_SURFACE_Y;
+        let blocks = content.blocks.clone();
+        let factory = move |spec: &WorldSpec<'_>| {
+            let mut setup = flat.setup(spec)?;
+            if let Some(world) = spec.tier {
+                let column = crate::worldgen::tests::captured(
+                    [0, 0],
+                    None,
+                    false,
+                    crate::worldgen::tests::layered(40),
+                );
+                let template = ShellTemplate::from_shells(&[column.shell()]);
+                let ground = crate::AdventureGround::new(world, template)?;
+                let spawn = ground.spawn_column();
+                let set = ColumnSet::adventure(ground, [spawn])?;
+                setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
+            }
+            Ok(setup)
+        };
         let mut registry = Registry::new(
             content,
             Box::new(factory),
@@ -255,8 +285,14 @@ impl Rig {
         }
     }
 
-    /// The player of `session`, a made-up account, in the hub: its entity.
+    /// The player of `session`, a made-up account, in the rig's world: its entity.
     fn join(&mut self, session: u64) -> EntityId {
+        self.join_told(session);
+        self.registry.player(SessionId(session)).unwrap().entity
+    }
+
+    /// The player of `session`, a made-up account, in the rig's world: what it is told.
+    fn join_told(&mut self, session: u64) -> Vec<Outgoing> {
         let admin = Actor::Admin { uid: 1000, pid: 1 };
         let account = self
             .store
@@ -264,14 +300,23 @@ impl Rig {
             .allow(admin, &format!("test-glyph-{session:04}"), Some("Tester"))
             .unwrap()
             .id;
+        let world = self.world;
         self.registry
-            .join_hub(
+            .join(
                 &mut self.store,
+                world,
                 SessionId(session),
                 PlayerSeed::new(account),
             )
-            .unwrap();
-        self.registry.player(SessionId(session)).unwrap().entity
+            .unwrap()
+    }
+
+    /// Makes the rig's world, which later players join, a novice adventure world on its ground.
+    fn adventure(&mut self) {
+        let novice = crate::worlds::ZoneLevel::NOVICE;
+        let seed = crate::worlds::TierWorld::seed_for(0, novice);
+        let made = self.registry.tier_world(&mut self.store, novice, 0, seed);
+        self.world = made.unwrap();
     }
 
     /// `count` mobs of `seed` beside `session`'s player, born at the rig's start.
@@ -1913,6 +1958,295 @@ fn a_setnone_gate_holds_while_its_holder_lacks_its_tag_and_never_over_a_class_no
     assert_eq!(apply("abilities/test/nova", 20).outcome(), refused);
 }
 
+/// `prefab` gated by `conditions`, on its holder.
+fn gated_by(mut prefab: Prefab, conditions: Vec<Condition>) -> Prefab {
+    prefab.requirements = Some(Requirements {
+        conditions,
+        of_controller: false,
+    });
+    prefab
+}
+
+/// A 0x20C changing the pool [`SOULS`] by `amount`.
+fn souls(path: &str, amount: f32) -> Prefab {
+    let detail = EffectDetail::Fuel {
+        kind: SOULS,
+        amount,
+    };
+    prefab(path, 0x20C, base(0.0), detail)
+}
+
+/// A `fuel` condition on [`SOULS`].
+fn holding(low: f32, high: f32, mode: i64) -> Condition {
+    let kind = SOULS.into();
+    Condition::Fuel {
+        kind,
+        low,
+        high,
+        mode,
+    }
+}
+
+/// The Tomb Raiser's step TR1: a list's branches gated by `fuel` each see the pool as the ones
+/// before left it; a `setall` of `WorldType` and `fuel` holds in an adventure world and not in
+/// the hub; `ZoneTag` holds in a zone carrying its tag and `setnone` over it outside one.
+#[test]
+fn fuel_world_type_and_zone_tag_conditions_gate_effects_on_their_holder() {
+    let path = |name: &str| format!("abilities/test/{name}");
+    let start = vec!["startingzone".to_owned()];
+    let deny = Condition::WorldType {
+        only: Vec::new(),
+        never: vec![10, 11, 15],
+    };
+    let gate = Condition::SetAll(vec![deny, holding(0.0, 5.0, 2)]);
+    let names = ["b1", "b2", "b3", "b4"];
+    let listed = names.map(path);
+    let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+    let branch = |name: &str, then: &str, (low, high, mode)| {
+        let branch = applier(&path(name), &[&path(then)]);
+        gated_by(branch, vec![holding(low, high, mode)])
+    };
+    let prefabs = [
+        held_applier(&path("branches"), &listed, NEVER, false, ""),
+        branch("b1", "plus3", (0.0, 3.0, 2)),
+        branch("b2", "plus2", (4.0, 4.0, 2)),
+        branch("b3", "plus1", (5.0, 5.0, 2)),
+        branch("b4", "m", (6.0, 0.0, 0)),
+        souls(&path("plus3"), 3.0),
+        souls(&path("plus2"), 2.0),
+        souls(&path("plus1"), 1.0),
+        bare(&path("m"), NEVER),
+        souls(&path("two"), 2.0),
+        souls(&path("clear"), -6.0),
+        gated_by(bare(&path("abroad"), NEVER), vec![gate]),
+        gated_by(
+            bare(&path("start"), NEVER),
+            vec![Condition::ZoneTag(start.clone())],
+        ),
+        gated_by(
+            bare(&path("elsewhere"), NEVER),
+            vec![Condition::SetNone(vec![Condition::ZoneTag(start)])],
+        ),
+    ];
+    let mut rig = Rig::new(prefabs);
+    let on = |rig: &mut Rig, holder, name: &str| {
+        rig.apply(holder, holder, None, &path(name), Via::Applier, 0)
+    };
+    let refused = Outcome::Refused(Refusal::Requirements);
+    let hub = rig.join(1);
+    assert_eq!(on(&mut rig, hub, "abroad").outcome(), Some(&refused));
+    rig.adventure();
+    let alice = rig.join(2);
+    on(&mut rig, alice, "two");
+    let fires = on(&mut rig, alice, "branches");
+    let pools: Vec<(f32, f32)> = (to(&fires.events, 2).into_iter())
+        .filter_map(|event| match event {
+            WorldEvent::FuelChanged { old, new, .. } => Some((*old, *new)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pools, [(2.0, 5.0), (5.0, 6.0)]);
+    let ran: Vec<(String, Outcome)> = (outcomes(&fires).into_iter())
+        .filter(|(prefab, _)| names.contains(&prefab.as_str()))
+        .collect();
+    let b = |name: &str, outcome: &Outcome| (name.to_owned(), outcome.clone());
+    let (done, b2) = (Outcome::Ran, b("b2", &refused));
+    assert_eq!(ran, [b("b1", &done), b2, b("b3", &done), b("b4", &done)]);
+    assert!(rig.held(alice).contains(&prefab_key(&path("m"))));
+    // At 6 the pool is past the `setall`'s 5; spent to 0, it holds there.
+    assert_eq!(on(&mut rig, alice, "abroad").outcome(), Some(&refused));
+    on(&mut rig, alice, "clear");
+    added(on(&mut rig, alice, "abroad").outcome());
+    // The spawn stands in the starting region, tagged `startingzone`; a biome's zone is not.
+    let zoned = |rig: &mut Rig| {
+        ["start", "elsewhere"].map(|name| on(rig, alice, name).outcome() != Some(&refused))
+    };
+    assert_eq!(zoned(&mut rig), [true, false]);
+    let ground = rig.view().adventure_ground().unwrap();
+    let [x, z] = ground.spawn_column();
+    let untagged = (1..16).map(|step| [x + step * 64, z]).find(|&[x, z]| {
+        let zone = ground.zone_at(x, z);
+        zone.is_some_and(|zone| ground.recipe().zones[zone].tags.is_empty())
+    });
+    let [x, z] = untagged.expect("a biome's zone east of the spawn");
+    let y = rig.view().player(SessionId(2)).unwrap().position.y;
+    #[allow(clippy::cast_precision_loss)] // a block column
+    let there = Position::new(x as f32 + 0.5, y, z as f32 + 0.5);
+    let registry = &mut rig.registry;
+    (registry.move_player(SessionId(2), there, Rotation::default(), [0.0; 3])).unwrap();
+    assert_eq!(zoned(&mut rig), [false, true]);
+}
+
+/// `prefab`, a 0x5C, with its list `delay` seconds on and its s1.f7 `ends_with`.
+fn delayed(mut prefab: Prefab, delay: f64, ends_with: &[&str]) -> Prefab {
+    if let Some(Component {
+        detail: EffectDetail::Apply(apply),
+        ..
+    }) = &mut prefab.effect
+    {
+        apply.delay = delay;
+        apply.field_7 = ends_with.iter().map(|path| prefab_key(path)).collect();
+    }
+    prefab
+}
+
+/// The Tomb Raiser's step TR2: a 0x5C's s1.f10 holds its list for any caster, or to its end if
+/// that comes first (the World Ender's); a held one's list goes on at each apply, a refresh's
+/// too; and a held one ends with a child its s1.f7 lists, which its own end's s1.f3 does not undo.
+#[test]
+fn a_0x5c_delays_its_list_for_any_caster_applies_it_at_each_refresh_and_ends_by_its_f7() {
+    let path = |name: &str| format!("abilities/test/{name}");
+    let paths = ["clear", "plus", "late"].map(path);
+    let one_shot = delayed(applier(&path("plus"), &[&path("one")]), 0.05, &[]);
+    let mut prefabs = vec![
+        applier(&path("cast"), &paths.each_ref().map(String::as_str)),
+        souls(&path("two"), 2.0),
+        souls(&path("clear"), -6.0),
+        souls(&path("one"), 1.0),
+        one_shot,
+        delayed(
+            held_applier(&path("late"), &[&path("m")], 1.0, false, ""),
+            0.1,
+            &[],
+        ),
+        gated_by(bare(&path("m"), NEVER), vec![holding(1.0, 0.0, 0)]),
+        held_applier(&path("h"), &[&path("one")], 1.0, false, ""),
+    ];
+    let (x, y) = (path("x"), path("y"));
+    let p = held_applier(&path("p"), &[&x, &y], NEVER, true, "ui/test_icon.png");
+    prefabs.extend([delayed(p, 0.0, &[&x]), bare(&x, NEVER), bare(&y, NEVER)]);
+    let remove = |name: &str, what: &str| {
+        let paths = vec![prefab_key(&path(what))];
+        let detail = EffectDetail::Remove(trove_content::tables::Remove {
+            paths,
+            tags: Vec::new(),
+        });
+        prefab(&path(name), 0x2F6, base(0.0), detail)
+    };
+    prefabs.extend([remove("drop_x", "x"), remove("drop_p", "p")]);
+    let mut world_ender = delayed(applier(&path("bomb"), &[&path("mark")]), 1.5, &[]);
+    if let Some(effect) = &mut world_ender.effect {
+        effect.base.duration = 1.0;
+    }
+    prefabs.extend([world_ender, bare(&path("mark"), NEVER)]);
+    let mut rig = Rig::new(prefabs);
+    let alice = rig.join(1);
+    let on = |rig: &mut Rig, name: &str, ms| {
+        rig.apply(alice, alice, None, &path(name), Via::Applier, ms)
+    };
+    let pools = |events: &[Outgoing]| -> Vec<(f32, f32)> {
+        (to(events, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::FuelChanged { old, new, .. } => Some((*old, *new)),
+                _ => None,
+            })
+            .collect()
+    };
+    let m = prefab_key(&path("m"));
+    on(&mut rig, "two", 0);
+    // The clear goes on at once, the gain at 0.05 s, and the gate after it at 0.1 s.
+    assert_eq!(pools(&on(&mut rig, "cast", 0).events), [(2.0, 0.0)]);
+    assert!(pools(&rig.tick_timers(40)).is_empty());
+    assert_eq!(pools(&rig.tick_timers(80)), [(0.0, 1.0)]);
+    assert!(!rig.held(alice).contains(&m));
+    rig.tick_timers(120);
+    assert!(rig.held(alice).contains(&m));
+    // A second fire 0.04 s after the first refreshes the held copy and still gains.
+    let first = on(&mut rig, "h", 200);
+    let again = on(&mut rig, "h", 240);
+    assert_eq!(
+        again.outcome(),
+        Some(&Outcome::Refreshed(added(first.outcome())))
+    );
+    assert_eq!(
+        [first, again].map(|fire| pools(&fire.events)),
+        [[(1.0, 2.0)], [(2.0, 3.0)]]
+    );
+    // X's end ends P, which takes Y; P's own end takes X and Y without ending again.
+    let removed = |events: &[Outgoing]| -> Vec<EntityId> {
+        (to(events, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EffectRemoved { effect, .. } => Some(*effect),
+                _ => None,
+            })
+            .collect()
+    };
+    for (drop, ends) in [("drop_x", [0, 1, 2]), ("drop_p", [1, 0, 2])] {
+        let held = on(&mut rig, "p", 300);
+        let ids: Vec<EntityId> = (held.steps.iter())
+            .filter_map(|step| match step.outcome {
+                Outcome::Added(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let [p, x, y] = ids[..] else {
+            panic!("{ids:?}")
+        };
+        let gone = removed(&on(&mut rig, drop, 320).events);
+        assert_eq!(gone, ends.map(|k| [x, p, y][k]));
+    }
+    // A mob's of base 1 s and s1.f10 1.5 applies its list at its end.
+    let mob = rig.mob(1);
+    rig.apply(mob, mob, None, &path("bomb"), Via::Applier, 0);
+    let mark = prefab_key(&path("mark"));
+    rig.tick_timers(960);
+    assert!(!rig.held(mob).contains(&mark));
+    rig.tick_timers(1_000);
+    assert_eq!(rig.held(mob), [mark]);
+}
+
+/// The Tomb Raiser's step TR3: a held 0x5C whose only tag is `transient` is not told and one with
+/// a real tag is; a held 0x5C's stats child on a player tells its mods alone, its drain nothing,
+/// to the players present and to one who comes later.
+#[test]
+fn a_transient_tag_a_drain_and_a_held_0x5cs_stats_child_are_not_told_but_its_mods_are() {
+    let path = |name: &str| format!("abilities/test/{name}");
+    let (s, d) = (path("s"), path("d"));
+    let with_tags = |prefab: Prefab, tag: &str| {
+        let mut prefab = tagged(prefab, &[tag]);
+        prefab.components.push(0xD4);
+        prefab
+    };
+    let drain = Drain {
+        period: 1.0,
+        health: 1,
+        ..Drain::default()
+    };
+    let ghostly = vec![modifier(11, op::MULTIPLY, 0.1, "testghost")];
+    let mut rig = Rig::new([
+        with_tags(held_applier(&path("t"), &[], NEVER, false, ""), TRANSIENT),
+        held_applier(&path("p"), &[&s, &d], NEVER, true, "ui/test_icon.png"),
+        stats(&s, NEVER, ghostly, false),
+        prefab(&d, 0x25E, base(NEVER), EffectDetail::Drain(drain)),
+        with_tags(held_applier(&path("r"), &[], NEVER, false, ""), "realtag"),
+    ]);
+    let alice = rig.join(1);
+    rig.join(2);
+    let mut told = |name: &str| -> Vec<String> {
+        let applied = rig.apply(alice, alice, None, &path(name), Via::Applier, 0);
+        (to(&applied.events, 2).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EffectAdded { prefab, .. } => Some(prefab.clone()),
+                WorldEvent::EffectStatsChanged { .. } => Some("mods".to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(told("t").is_empty());
+    assert_eq!(told("p"), [prefab_key(&path("p")), "mods".to_owned()]);
+    assert_eq!(told("r"), [prefab_key(&path("r"))]);
+    assert_eq!(rig.held(alice).len(), 5);
+    // A player who comes later is shown the same: P's add and S's mods, not S's or D's add.
+    let shown = rig.join_told(3);
+    let shown = (to(&shown, 3).into_iter()).filter_map(|event| match event {
+        WorldEvent::EffectAdded { holder, prefab, .. } if *holder == alice => Some(prefab.clone()),
+        WorldEvent::EffectStatsChanged { player, .. } if *player == alice => Some("mods".into()),
+        _ => None,
+    });
+    let (p, r) = (prefab_key(&path("p")), prefab_key(&path("r")));
+    assert_eq!(shown.collect::<Vec<_>>(), [p, "mods".to_owned(), r]);
+}
+
 #[test]
 fn a_heal_timer_fires_a_period_after_the_tick_it_fired_on_by_the_band_its_holders_rank_meets() {
     const TIMER: &str = "abilities/test/timer";
@@ -2084,6 +2418,8 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
         on_taken: false,
         on_dealt: false,
         on_death: false,
+        on_critical: false,
+        on_near_death: false,
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,

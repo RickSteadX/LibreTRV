@@ -328,6 +328,9 @@ pub const ON_PLAYER_RESURRECT: &str = "OnPlayerResurrect";
 /// The client asks to respawn, `()`: its death screen's key sends it once the respawn gate 0x36 is
 /// open (FACT, `FUN_140241930`, the gate `FUN_140741390`, the sender `FUN_140492400`).
 pub const REQUEST_IMMEDIATE_RESPAWN: &str = "RequestImmediateRespawn";
+/// The client asks to end one of its player's effects, `(i64 effect)`: a click on its icon, sent
+/// at most every 0.2 s (FACT `FUN_1406c0dd0`).
+pub const USER_REQUEST_REMOVE_EFFECT: &str = "UserRequestRemoveEffect";
 /// An item RPC from the client, `(i64 item, string rpc, int component, i64 counter, string
 /// payload)`, field 4 the container of the item (OBSERVED, s7-net-events section 9.1).
 ///
@@ -647,7 +650,7 @@ pub const COIN_COMPONENT_ID: u32 = (COIN_COMPONENT / 2) as u32;
 pub const UNLOCKER_COMPONENT_ID: u32 = (UNLOCKER_COMPONENT / 2) as u32;
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
-pub const ACTION_EVENTS: [&str; 17] = [
+pub const ACTION_EVENTS: [&str; 18] = [
     PING,
     FINISH_PING,
     SET_INPUT,
@@ -664,6 +667,7 @@ pub const ACTION_EVENTS: [&str; 17] = [
     SET_MODE,
     START_EMOTE,
     REQUEST_IMMEDIATE_RESPAWN,
+    USER_REQUEST_REMOVE_EFFECT,
     RESYNC_RNG,
 ];
 

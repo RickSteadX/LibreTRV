@@ -15,6 +15,12 @@
 //! slots its brain's other abilities ([`Prefab::brain_abilities`]). Its 0x140 effects are
 //! cast by its owner from its spare id, its id + 1, as every ability entity's birth effects are
 //! (OBSERVED, the lava converter's), where the design had the minion itself as their source.
+//! Its hits take those stats under the mods its held stat effects put on its sheet since, as a
+//! mob's do, and a walker's speed its sheet's MovementSpeed (INFERRED from the hit's read of the
+//! hitter's stat 12, FACT `FUN_1408bfb90`; the Tomb Raiser's step TR7); its pools, one of a prefab
+//! with a 0x1CC alone filled by an absorb, are told as a player's (`crate::fuel`). Its 0x20E's
+//! upgrades follow its pool from its birth (`crate::fuel`), and a 0x156 on it is told as its drawn
+//! size (`crate::effects`).
 //!
 //! At its birth its 0x162 takes away the oldest of the others that match it while as many as its
 //! cap stand within its radius, so that it stays (FACT `FUN_1406f4960`, census exe section 7). A
@@ -39,6 +45,7 @@
 //! the lasher's aura in golden C): the first adds it, each later one refreshes it (INFERRED,
 //! map-exe section 6).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -53,7 +60,7 @@ use crate::effects::Via;
 use crate::entities::Birth;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Sim, Vitals};
-use crate::mobs::sheet::SheetChange;
+use crate::mobs::sheet::{MOVEMENT_SPEED, MobSheet, SheetChange};
 use crate::mobs::{Act, TICK};
 use crate::motion::{Blocks, Terrain};
 use crate::stats::STAT_COUNT;
@@ -105,6 +112,12 @@ pub(crate) struct Minion {
     pub(crate) playing: Option<Playing>,
     /// A walking brain's mind (`walker`).
     pub(crate) walker: Option<Box<Walker>>,
+    /// Its 0x0E's modifiers (module docs).
+    pub(crate) sheet: MobSheet,
+    /// The upgrades of its 0x20E it had, by index (`crate::fuel`).
+    pub(crate) upgraded: BTreeSet<usize>,
+    /// Its brain's action time an upgrade set, in seconds, over its prefab's.
+    pub(crate) action_time: Option<f32>,
 }
 
 /// A state a minion plays (module docs): which, since when, and how many of its keys fired.
@@ -129,6 +142,9 @@ impl Minion {
             burst: None,
             playing: None,
             walker: None,
+            sheet: MobSheet::minion(0.0, &[]),
+            upgraded: BTreeSet::new(),
+            action_time: None,
         }
     }
 }
@@ -264,10 +280,11 @@ impl Sim {
         let brain = behaviour.class.clone();
         let mut minion = super::Minion::new(behaviour, home, items.first().map(|(id, _)| *id));
         let mods = walker::mods_told(id, &self.content, &spawn.mods, &mut self.ids);
+        minion.sheet = MobSheet::minion(sheet[MOVEMENT_SPEED], &mods);
         if walks {
             let data = &self.content.data;
             let walker = Walker::born(id, prefab, &spawn, stands, &sheet, now, data);
-            minion.walker = Some(Box::new(walker.with(mods.len(), &items)));
+            minion.walker = Some(Box::new(walker.with(&items)));
         }
         let told: Vec<SessionId> = self.players.keys().copied().collect();
         let birth = Birth::Minion {
@@ -325,6 +342,8 @@ impl Sim {
             events.extend(self.to_told(&told, &event));
         }
         events.extend(self.cap(id, prefab));
+        // Its upgrades at its pool's level 0, before its birth's effects fill the pool.
+        events.extend(self.upgrade(id, now));
         let (later, spawns) = self.birth_effects(blocks, (id, spawn.caster), prefab, (now, depth));
         events.extend(later);
         events.extend(self.run_spawns_at(blocks, spawns, now, depth + 1));

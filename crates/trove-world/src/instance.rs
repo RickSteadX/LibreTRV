@@ -643,7 +643,14 @@ impl Instance {
         let views = ColumnViews::new(config.stream);
         let spawner =
             crate::spawner::Spawner::with_buried(store.worlds().dead_residents(world.id)?);
-        let sim = Sim::new(Arc::clone(&content), ids, &*generator, world.pvp);
+        let world_type = crate::converters::world_type(world.kind);
+        let sim = Sim::new(
+            Arc::clone(&content),
+            ids,
+            &*generator,
+            world.pvp,
+            world_type,
+        );
         Ok(Self {
             world,
             config,
@@ -3791,7 +3798,7 @@ impl Sim {
             .filter_map(|(&id, mind)| {
                 let ways = mind.ai.phase_ways()?.iter();
                 let holds = ways.map(|way| {
-                    (way.condition.as_ref()).is_some_and(|condition| self.meets(id, condition))
+                    (way.condition.as_ref()).is_some_and(|condition| self.meets(id, condition, now))
                 });
                 Some((id, holds.collect()))
             })
@@ -3814,7 +3821,7 @@ impl Sim {
                 let sequences = &mind.ai.plan()?.sequences;
                 let holds = sequences.iter().map(|sequence| {
                     let condition = sequence.condition.as_ref();
-                    condition.is_none_or(|condition| self.meets(id, condition))
+                    condition.is_none_or(|condition| self.meets(id, condition, now))
                         && (sequence.shot).is_none_or(|range| self.sights(blocks, id, range, now))
                         && (sequence.throw.as_ref())
                             .is_none_or(|throw| self.throws(blocks, id, throw, now))

@@ -2272,6 +2272,8 @@ fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
     assert_eq!(wires(state("meleeBasic", MobState::Idle)), [0x76]);
     // A phoenix that lost its target idles with no target told.
     assert_eq!(wires(state("minionMelee", MobState::Idle)), [0x56, 0x25C]);
+    // One that goes to its owner changes its state alone (the Tomb Raiser's step TR10).
+    assert_eq!(wires(state("minionMelee", MobState::Follow)), [0x25C]);
 }
 
 #[test]
@@ -7765,6 +7767,7 @@ fn ice_mage_fixture_with(
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let bare = Prefab {
@@ -8031,6 +8034,7 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
             player_factor: 1.0,
             unique: false,
             immunity: Vec::new(),
+            removable: false,
             factor: 1.0,
         };
         let swap = Prefab {
@@ -8226,8 +8230,8 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
 #[test]
 fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_heals_a_friend() {
     use trove_content::tables::{
-        AbilityUse, Applies, ApplyEffects, Effect, EffectBase, EffectDetail, Finder, Gem, GemSlot,
-        GemSlots, HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef, ItemEffects,
+        AbilityUse, Applies, ApplyEffects, Effect, EffectBase, EffectDetail, Filter, Finder, Gem,
+        GemSlot, GemSlots, HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef, ItemEffects,
         MeleeShape, Prefab, Prefabs, Pulse, SWAP_COMPONENT, SelfCast, Swap, Trigger, UseKind,
         prefab_key,
     };
@@ -8250,6 +8254,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail,
@@ -8305,6 +8310,8 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             on_taken: false,
             on_dealt: false,
             on_death: false,
+            on_critical: false,
+            on_near_death: false,
             on_fell: false,
             fell_unheard_effects: false,
             on_saved: false,
@@ -8324,6 +8331,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             applies: applies(HEAL),
             period: 1.5,
             at_holder: false,
+            keeps_holder: false,
             shape: None,
             bone: String::new(),
             offset: [0.0; 3],
@@ -8342,9 +8350,8 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             bone: None,
             offset: [0.0; 3],
             types: vec![0, 44],
-            tag: None,
-            filter: "Friendly".into(),
-            filter_set: Vec::new(),
+            everywhere: false,
+            filter: Filter::class("Friendly"),
             sort: "None".into(),
         });
         let prefabs = content.prefabs.iter().cloned().chain([
@@ -8526,6 +8533,89 @@ fn wearing_bullet() -> trove_content::tables::Prefab {
         }),
         gravity: Some(0.0),
         ..Prefab::default()
+    }
+}
+
+/// The click-off (tombraiser step TR11): Alice's self-cast holds a 0x5C P with an icon, 0x104 and
+/// base f22, whose f3 children D (never ending, in its f7) and S go with it, and a bare Q with
+/// 0x104 and no f22. A click on Q's icon, or of an id she does not hold, changes nothing; on P's,
+/// P, D and S end at once, told to both.
+#[test]
+fn a_click_on_a_removable_effects_icon_ends_it_with_its_children_and_nothing_else() {
+    use trove_content::tables::{
+        APPLY_EFFECTS_COMPONENT, AbilityUses, ApplyEffects, BARE_EFFECT_COMPONENT, Effect,
+        EffectBase, EffectDetail, Prefab, Prefabs, REMOVABLE_COMPONENT, UseKind, prefab_key,
+    };
+    let [p, d, s, q] =
+        ["ghost", "drain", "stats", "other"].map(|name| format!("abilities/zq/{name}"));
+    let effect = |path: &str, component, removable, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component, REMOVABLE_COMPONENT],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration: -1.0,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable,
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let (mut f, mut to_alice, mut to_bob, item, path) = engine_fixture_with(|path, content| {
+        let list = EffectDetail::Apply(ApplyEffects {
+            effects: vec![prefab_key(&d), prefab_key(&s)],
+            field_7: vec![prefab_key(&d)],
+            held: true,
+            ends_children: true,
+            ends_at_begin: false,
+            delay: 0.0,
+            icon: "ui/zq/ghost.png".into(),
+        });
+        let bare = |path: &str| effect(path, BARE_EFFECT_COMPONENT, false, EffectDetail::Bare);
+        let made = [
+            effect(&p, APPLY_EFFECTS_COMPONENT, true, list),
+            bare(&d),
+            bare(&s),
+            bare(&q),
+        ];
+        content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(made));
+        let mut cast = engine_cast(path);
+        if let UseKind::SelfCast(own) = &mut cast.kind {
+            own.effects = vec![prefab_key(&p), prefab_key(&q)];
+        }
+        content.abilities = AbilityUses::from_uses([cast]).with_readiness(&content.prefabs);
+    });
+    push(&f, begin(item, 1, &path), Instant::now());
+    f.host.drain_inbox(&mut f.store, SessionId(1));
+    let (added, _) = f1_changes(&drain(&mut to_alice), 41);
+    drain(&mut to_bob);
+    let id = |path: &String| {
+        let key = prefab_key(path);
+        added
+            .iter()
+            .find(|(_, prefab, ..)| *prefab == key)
+            .unwrap()
+            .0
+    };
+    let [p, d, s, q] = [&p, &d, &s, &q].map(id);
+    for other in [q, p + 100] {
+        f.host.click_off(&mut f.store, SessionId(1), other as i64);
+        for to in [&mut to_alice, &mut to_bob] {
+            assert_eq!(f1_changes(&drain(to), 41), (vec![], vec![]));
+        }
+    }
+    f.host.click_off(&mut f.store, SessionId(1), p as i64);
+    let mut ended = vec![p, d, s];
+    ended.sort_unstable();
+    for to in [&mut to_alice, &mut to_bob] {
+        let (added, mut removed) = f1_changes(&drain(to), 41);
+        removed.sort_unstable();
+        assert_eq!((added, removed), (vec![], ended.clone()));
     }
 }
 
@@ -9193,6 +9283,7 @@ fn a_swimmers_liquid_state_and_waters_effect_go_to_her_and_the_others() {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail: EffectDetail::Other,
@@ -9646,6 +9737,7 @@ fn picker_fixture_with(unready: bool) -> (Fixture, OutboxReader, OutboxReader) {
                     player_factor: 1.0,
                     unique: false,
                     immunity: Vec::new(),
+                    removable: false,
                     factor: 1.0,
                 },
                 detail: EffectDetail::EquipmentAbility(rule),
@@ -9719,6 +9811,7 @@ fn picker_fixture_with(unready: bool) -> (Fixture, OutboxReader, OutboxReader) {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail,
@@ -10840,6 +10933,7 @@ fn a_listed_bare_melee_runs_on_the_engine_with_its_cost_cooldown_and_slow() {
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let detail = EffectDetail::Stun(Stun {
@@ -10989,6 +11083,7 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_goes() {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail: EffectDetail::SlotSwap(SlotSwap {
@@ -11096,6 +11191,117 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_goes() {
     assert_eq!(inbox.take_stopped(), [6]);
 }
 
+/// The click-off of a swap's parent mid-use (tombraiser step TR11's review, as ghost form): Alice's
+/// cast puts on a held, removable 0x5C whose f3 child, a slot swap {f8 23, f9 17}, lays the
+/// blades over the picker; while the picker's begin swings them, a click on the 0x5C's icon ends
+/// both, the picker going back to 18 and the swinging use cancelled for both players, as at a
+/// swap's own end.
+#[test]
+fn a_click_off_of_a_swaps_parent_mid_use_cancels_the_use_and_gives_the_picker_back() {
+    use trove_content::tables::{
+        APPLY_EFFECTS_COMPONENT, AbilityUse, ApplyEffects, Effect, EffectBase, EffectDetail,
+        Prefab, REMOVABLE_COMPONENT, SLOT_SWAP_COMPONENT, SlotSwap, UseKind, prefab_key,
+    };
+    const GHOST: &str = "abilities/zq/ghost";
+    const GHOST_FORM: &str = "abilities/zq/ghost_form";
+    const GHOST_SWAP: &str = "abilities/zq/ghost_swap";
+    let effect = |path: &str, component, removable, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component, REMOVABLE_COMPONENT],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration: -1.0,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable,
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let swap = SlotSwap {
+        plays: 23,
+        picker: 17,
+        ends_at_begin: false,
+        ends_mid_use: true,
+    };
+    let list = ApplyEffects {
+        effects: vec![prefab_key(GHOST_SWAP)],
+        field_7: Vec::new(),
+        held: true,
+        ends_children: true,
+        ends_at_begin: false,
+        delay: 0.0,
+        icon: "ui/zq/ghost.png".into(),
+    };
+    let prefabs = vec![
+        effect(
+            GHOST_FORM,
+            APPLY_EFFECTS_COMPONENT,
+            true,
+            EffectDetail::Apply(list),
+        ),
+        effect(
+            GHOST_SWAP,
+            SLOT_SWAP_COMPONENT,
+            false,
+            EffectDetail::SlotSwap(swap),
+        ),
+    ];
+    let mut cast = AbilityUse {
+        slot_type: Some(2),
+        ..engine_cast(GHOST)
+    };
+    if let UseKind::SelfCast(own) = &mut cast.kind {
+        (own.effects, own.cost, own.cooldown) = (vec![prefab_key(GHOST_FORM)], 0, 0.0);
+    }
+    let melee = UseKind::Melee(Default::default());
+    let blades = AbilityUse {
+        path: prefab_key(SWAP_BLADES),
+        components: melee.component().into_iter().collect(),
+        slot_type: Some(23),
+        kind: melee,
+        ..AbilityUse::default()
+    };
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, vec![blades, cast], prefabs);
+    assert!(f.host.registry.content().abilities.engine_ready(GHOST));
+    let mut client = PickerClient::new(&f);
+    let (alice, picker, ghost) = (SessionId(1), bar_id(&f, BARE_PICKER), bar_id(&f, GHOST));
+    let plays = |slot: u8| vec![vec![(0x144, vec![0x1e, 0x00, slot * 2, 0x1e])]];
+    client.begin(&mut f, ghost, 1, GHOST);
+    let told = drain(&mut to_alice);
+    assert_eq!(bar_patches(&told), plays(23));
+    let (added, _) = f1_changes(&told, 41);
+    let form = (added.iter())
+        .find(|(_, prefab, ..)| *prefab == prefab_key(GHOST_FORM))
+        .map(|(id, ..)| *id)
+        .expect("the ghost form");
+    client.begin(&mut f, picker, 2, BARE_PICKER);
+    client.verify(&mut f, picker, 2, 23);
+    let due = tokio::time::Instant::now() + Duration::from_secs(1);
+    let attacks = client.actions.attacks(due);
+    assert!(
+        attacks
+            .iter()
+            .any(|a| a.ability.as_deref() == Some(SWAP_BLADES.as_bytes()))
+    );
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let inbox = f.host.inbox(alice).unwrap();
+    f.host.click_off(&mut f.store, alice, form as i64);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(f1_changes(&told, 41).1.len(), 2);
+    assert_eq!(bar_patches(&told), plays(18));
+    assert_eq!(bar_patches(&seen), [vec![]]);
+    let cancel = protocol::cancel_interaction(41, 2);
+    assert!(told.contains(&cancel) && seen.contains(&cancel));
+    assert_eq!(inbox.take_stopped(), [2]);
+}
+
 /// The neon ninja's step NN6. A listed class's fuel picker {type 2, 1 → A, 2 → B} at 19, which a
 /// held swap {f8 19, f2} lays over the bare picker: at each change of its pick the owner gets
 /// `SetActiveInteractable` after the `OnFuelChanged`; at fuel 2 the picker's begin plays B, whose
@@ -11125,6 +11331,7 @@ fn a_fuel_picker_plays_the_tier_its_fuel_reaches_and_tells_its_owner_after_the_e
             player_factor,
             unique,
             immunity,
+            removable: false,
             factor,
         };
         let effect = Some(Effect {
@@ -11556,6 +11763,7 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail,
@@ -11571,6 +11779,8 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
         on_taken: false,
         on_dealt: false,
         on_death: false,
+        on_critical: false,
+        on_near_death: false,
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -11753,6 +11963,7 @@ fn a_blast_leap_pays_at_its_begin_and_blasts_the_ground_below_once_before_anythi
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let prefabs = vec![
@@ -11918,6 +12129,7 @@ fn a_held_channel_ticks_from_its_start_event_until_its_end_and_hits_what_its_sha
         cooldown: 0.0,
         at_event: true,
         most: 50,
+        heal: trove_content::tables::HealingParameters::default(),
         unread: false,
     };
     let hit = DamageInfo {
@@ -12251,6 +12463,7 @@ fn a_breath_fires_the_tier_its_pool_meets_at_its_rpc_and_ends_there() {
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let detail = EffectDetail::Fuel {
@@ -12416,6 +12629,7 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail,
@@ -12461,6 +12675,7 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
         cooldown: 0.0,
         at_event: true,
         most: 50,
+        heal: trove_content::tables::HealingParameters::default(),
         unread: false,
     };
     let hit = DamageParameters {
@@ -13352,6 +13567,7 @@ fn a_fuel_pool_tells_everyone_each_change_and_a_newcomer_its_pools() {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail: EffectDetail::Fuel { kind: 2, amount },
@@ -13511,6 +13727,7 @@ fn a_class_switch_drops_a_pool_that_does_not_reset_with_no_event() {
                 player_factor: 1.0,
                 unique: false,
                 immunity: Vec::new(),
+                removable: false,
                 factor: 1.0,
             },
             detail: EffectDetail::Fuel { kind, amount },
@@ -14260,8 +14477,8 @@ fn a_garden_plant_rolls_and_withers_on_the_wall_clock_and_shows_its_state_everyw
 #[test]
 fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
     use trove_content::tables::{
-        Finder, GardenPlant, Gardening, InstaGrower, ItemDef, MeleeShape, Outcome, Period, Prefab,
-        Sprout, Upkeep, WateringCan,
+        Filter, Finder, GardenPlant, Gardening, InstaGrower, ItemDef, MeleeShape, Outcome, Period,
+        Prefab, Sprout, Upkeep, WateringCan,
     };
     const HOUR: i64 = 3_600_000;
     const WATERER: &str = "abilities/zq/waterer";
@@ -14346,9 +14563,8 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
             bone: None,
             offset: [0.0, 0.5, -0.5],
             types: vec![39],
-            tag: None,
-            filter: String::new(),
-            filter_set: Vec::new(),
+            everywhere: false,
+            filter: Filter::default(),
             sort: String::new(),
         }),
         ..Prefab::default()
@@ -14546,8 +14762,8 @@ fn cubes(told: &[RawMessage]) -> Vec<(String, i64, u64, bool, Vec<f32>)> {
 #[test]
 fn a_ready_plant_is_harvested_by_its_owner_and_a_grown_mushroom_broken_gives_its_loot() {
     use trove_content::tables::{
-        Finder, GardenPlant, Gardening, ItemDef, MeleeShape, Outcome, Param, Period, Prefab,
-        Requirement, ResourcePlant, Sprout, Upkeep, WateringCan,
+        Filter, Finder, GardenPlant, Gardening, ItemDef, MeleeShape, Outcome, Param, Period,
+        Prefab, Requirement, ResourcePlant, Sprout, Upkeep, WateringCan,
     };
     const HOUR: i64 = 3_600_000;
     const HARVESTER: &str = "abilities/zq/harvester";
@@ -14675,9 +14891,8 @@ fn a_ready_plant_is_harvested_by_its_owner_and_a_grown_mushroom_broken_gives_its
             bone: None,
             offset: [0.0, 0.5, -0.5],
             types: vec![39],
-            tag: None,
-            filter: String::new(),
-            filter_set: Vec::new(),
+            everywhere: false,
+            filter: Filter::default(),
             sort: String::new(),
         }),
         ..Prefab::default()
@@ -14913,6 +15128,7 @@ fn a_heap_gives_compost_a_bobble_pod_breaks_for_seeds_and_the_last_alchemy_recip
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let effect = |path: &str, component, detail| Prefab {
@@ -15255,6 +15471,7 @@ fn a_throw_of_a_creature_the_world_does_not_bear_keeps_its_item() {
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let spawn = Prefab {

@@ -20,7 +20,7 @@ use trove_entity::{Body, Delta, Obj, UpdateBuilder, Val, wires};
 use trove_world::EntityId;
 use trove_world::liquids::Liquid;
 use trove_world::locks::Lock;
-use trove_world::mobs::sheet::{CAST_SLOW_KEY, WALK_SLOW_KEY};
+use trove_world::mobs::sheet::{CAST_SLOW_KEY, MATCH_LABEL, WALK_SLOW_KEY};
 use trove_world::tower::Portal;
 
 /// Why a body here is never refused.
@@ -422,7 +422,7 @@ pub fn ally_pace(
         (_, Some(speed)) => {
             // The id's eight bytes as they are.
             let source = ally as i64;
-            let modifier = speed_modifier(op::SET, Some(speed * 10.0), "MatchOwnerSpeed", source);
+            let modifier = speed_modifier(op::SET, Some(speed * 10.0), MATCH_LABEL, source);
             stats
                 .insert_entry(1, MATCH_KEY, Val::Obj(modifier))
                 .expect(IN_SCHEMA);
@@ -1122,6 +1122,8 @@ pub enum MobState {
         /// The slow (the data's `walk_slow`).
         slow: f32,
     },
+    /// A walking minion goes to its owner: state 5, `follow` ([`walker_state`]).
+    Follow,
     /// It died.
     Dead,
 }
@@ -1242,6 +1244,7 @@ fn behaviour(wire: u64, key: i64, patched: &[u64], states: u64) -> Delta {
 /// | chase | 0x56 target and flag 1, 0x0E slow off, 0x76 state 2 (`meleeattack`), entry 2 touched |
 /// | give-up | 0x56 cleared, 0x0E slow on, 0x76 state 6 (`return`), entries 2 and 6 touched |
 /// | idle (home again) | 0x76 state 1 (`idlewander`) |
+/// | a walking minion's follow | 0x25C state 5 (`follow`; FACT `FUN_14074eb30`, OBSERVED the phoenix's) |
 /// | dead | 0x56 cleared, 0x76 state 4, a key outside the map, entry 2 touched |
 #[must_use]
 pub fn mob_state(entity: u64, state: MobState) -> RawMessage {
@@ -1279,6 +1282,7 @@ fn brain_state(entity: u64, wire: u64, states: u64, state: MobState) -> RawMessa
             .push(&brain(0, Some(false)))
             .push_delta(&walk_slow(Some(slow)))
             .push_delta(&behaviour(wire, 6, &[2, 6], states)),
+        MobState::Follow => run.push_delta(&behaviour(wire, 5, &[], states)),
         MobState::Dead => run
             .push(&brain(0, None))
             .push_delta(&behaviour(wire, 4, &[2], states)),

@@ -1757,3 +1757,195 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
         "the charge's energy told"
     );
 }
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_tomb_raiser`. A level 5 puppet of the install's Tomb Raiser, listed since step TR12,
+/// with a plain staff, away from the watcher in the hub, whose world type denies the passive's
+/// skeleton. Its passive tells a soul and brings no skeleton; Banshee's Boon swaps the beam for
+/// the ghost beam, whose leech goes on the puppet, and ends when the drain empties its energy; the
+/// beam leeches on a fae. At 3 souls a right-click brings 3 skeletons and empties the souls; at 3
+/// again it brings 3 more and possesses the 3 that stood; Grave Goliath's golem then takes their possessions
+/// into its fuel 4. Its energy comes back fast (base EnergyRegen 1,000), so that the golem need
+/// not wait. The class gem's banshee is not played, a puppet socketing no gem.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_tomb_raiser_haunts_leeches_summons_possesses_and_brings_the_golem() {
+    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const TOMB: &str = "abilities/tombraiser";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::stats::ENERGY_REGEN] = 1_000.0;
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let tomb_raiser = 10;
+    let harness = Harness::start_with(Options {
+        content: Some(std::sync::Arc::new(
+            troved::HubEntry::synthetic_with(players.with_world(&content), Some(tomb_raiser))
+                .unwrap(),
+        )),
+        mobs: Some(std::sync::Arc::new(MobCatalog::of(
+            &content.prefabs,
+            &content.data,
+        ))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let me = puppet.entity;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 5,
+        class: None,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let class = ClassName::new("tombraiser").unwrap();
+    act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    let prefab = PrefabPath::new("equipment/adventure/weapon_staff_clubits_01").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(prefab.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: Some(0),
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    let away = PuppetAction::Teleport { x: x + 24.0, y, z };
+    act(&harness, puppet.id, away).await;
+    let ability = |name: &str| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{TOMB}/{name}")).unwrap()),
+        aim: None,
+    };
+    let holds = |log: &[RawMessage], holder: u64, name: &str| {
+        let path = format!("{TOMB}/{name}");
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path)?)))
+    };
+    // The new amount of a change of `who`'s fuel `kind`, told to the watcher.
+    let fuel = |m: &RawMessage, who: u64, kind: u64| {
+        (m.type_id == wire::WorldNetEvent::TYPE_ID).then_some(())?;
+        match server_event(m) {
+            (at, event, params) if at == who && event == "OnFuelChanged" => match params[..] {
+                [Param::Uint(k), _, Param::F32(new)] if k == kind => Some(new),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let souls = |m: &RawMessage| fuel(m, me, 6);
+    let born = |log: &[RawMessage], name: &str| -> Vec<u64> {
+        let shown = log.iter().filter_map(reading::parse_object_spawn);
+        let shown =
+            shown.filter(|shown| shown.asset_path.as_ref().is_some_and(|p| p.ends_with(name)));
+        shown.map(|shown| shown.entity).collect()
+    };
+    let skeletons = |log: &[RawMessage]| born(log, "throw_minion_effect_minion");
+    // The watcher's messages until `souls` reach `n` `within` its time: the passive's ticks every
+    // 10 s and the deaths of the faes about the puppet.
+    let until_souls = async |world: &mut Client, n: f32, within: Duration| {
+        let (deadline, mut log) = (std::time::Instant::now() + within, Vec::new());
+        while !log.iter().any(|m| souls(m) == Some(n)) {
+            assert!(std::time::Instant::now() < deadline, "no {n} souls in time");
+            match world.read(Duration::from_secs(1)).await {
+                Some(Read::Message(message)) => log.push(message),
+                Some(Read::Closed) => panic!("the server closed the connection"),
+                None => {}
+            }
+        }
+        log
+    };
+
+    // The passive's first soul, and no skeleton in the hub.
+    let mut seen = until_souls(&mut player.world, 1.0, TIMEOUT * 6).await;
+    // Banshee's Boon at full energy, then the beam on a fae: the ghost beam's leech on the puppet,
+    // and the form gone once the drain empties the energy.
+    mob_beside(&harness, puppet.id).await;
+    act(&harness, puppet.id, ability("ghost_form")).await;
+    act(&harness, puppet.id, ability("basic_attack")).await;
+    let log = until_all(&mut player.world, |log| {
+        holds(log, me, "ghost_form_effect_spawn").is_some()
+            && holds(log, me, "basic_attack_ghost_effect_leech").is_some()
+    })
+    .await;
+    let (map, form) = holds(&log, me, "ghost_form_effect_spawn").unwrap();
+    seen.extend(log);
+    let log = until_all(&mut player.world, |log| removed_from(log, me, map, form)).await;
+    seen.extend(log);
+    // The beam, now the normal one: its hits and its leech.
+    let fae = mob_beside(&harness, puppet.id).await;
+    let before = status(&harness, puppet.id).await.hits_dealt;
+    act(&harness, puppet.id, ability("basic_attack")).await;
+    let log = until_all(&mut player.world, |log| {
+        holds(log, me, "basic_attack_normal_effect_leech").is_some()
+    })
+    .await;
+    seen.extend(log);
+    assert!(
+        status(&harness, puppet.id).await.hits_dealt > before,
+        "{}",
+        fae.entity
+    );
+    seen.extend(until_souls(&mut player.world, 3.0, TIMEOUT * 6).await);
+    assert!(skeletons(&seen).is_empty(), "a skeleton in the hub");
+
+    // Right mouse at 3 souls and no skeleton: 3 skeletons, the souls emptied.
+    act(&harness, puppet.id, ability("primary_base")).await;
+    let log = until_all(&mut player.world, |log| {
+        skeletons(log).len() == 3 && log.iter().any(|m| souls(m) == Some(0.0))
+    })
+    .await;
+    let first = skeletons(&log);
+    // Faes for the skeletons, whose deaths about the puppet bring souls; at 3, right mouse again:
+    // the recount finds the 3, 3 more come, and the possession takes the 3 that stood, the new
+    // ones not (OBSERVED 1, hub 182.766). The 3 souls must come within 20 s, before the skeletons'
+    // own drain ends them at about 30 s: the passive's ticks alone would take about 30 s.
+    let fae = trove_admin::MobName::new("fae").unwrap();
+    act(
+        &harness,
+        puppet.id,
+        PuppetAction::Spawn { mob: fae, count: 3 },
+    )
+    .await;
+    until_souls(&mut player.world, 3.0, Duration::from_secs(20)).await;
+    act(&harness, puppet.id, ability("primary_base")).await;
+    let possessed = |log: &[RawMessage]| -> Vec<u64> {
+        let held = |at: &&u64| holds(log, **at, "frenzy_effect_buff_throw_minion").is_some();
+        first.iter().filter(held).copied().collect()
+    };
+    let log = until_all(&mut player.world, |log| {
+        skeletons(log).len() == 3 && possessed(log) == first
+    })
+    .await;
+    let second = skeletons(&log);
+    let new_possessed =
+        (second.iter()).filter(|&&at| holds(&log, at, "frenzy_effect_buff_throw_minion").is_some());
+    assert_eq!(new_possessed.count(), 0, "{second:?}");
+    let possessed = possessed(&log).len() as f32;
+
+    // Grave Goliath: its golem's fuel 4 reaches the possessed count.
+    act(&harness, puppet.id, ability("ultimate_minion")).await;
+    until_all(&mut player.world, |log| {
+        let golem = born(log, "ultimate_minion_effect_minion");
+        golem
+            .first()
+            .is_some_and(|&golem| log.iter().any(|m| fuel(m, golem, 4) == Some(possessed)))
+    })
+    .await;
+}

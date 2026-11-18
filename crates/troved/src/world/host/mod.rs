@@ -4990,6 +4990,15 @@ impl WorldHost {
         }
     }
 
+    /// `session`'s player clicks off its effect `effect` (`UserRequestRemoveEffect`,
+    /// crate::world::actions): trove-world ends it if its player may remove it, routed as the
+    /// engine's events, so that a slot swap it held gives its picker back
+    /// ([`Registry::click_off`]).
+    pub(crate) fn click_off(&mut self, store: &mut Store, session: SessionId, effect: i64) {
+        let events = self.registry.click_off(session, effect);
+        self.route_engine(store, events, Instant::now());
+    }
+
     // ----- block edits (crate::world::build) -------------------------------------------------
 
     /// A player's build request ([`build`]): a block placed or taken away goes through

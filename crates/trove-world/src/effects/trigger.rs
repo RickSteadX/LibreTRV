@@ -2,7 +2,8 @@
 //! census exe section 1). Its holder's events queue a fire ([`Heard`]): a hit it deals that takes
 //! health, with f16's tag and none of f30's among its entity's prefab tags or an effect's hit's
 //! prefab's (INFERRED: a hit carries its bullet's tags or its effect's; a strike, of neither,
-//! none), and with f28 one that leaves its victim at or below f7 × its most, both truncated as
+//! none), with f13 a critical one (FACT census exe section 1; the Tomb Raiser's step TR9), and
+//! with f28 one that leaves its victim at or below f7 × its most, both truncated as
 //! f3's, but above 0 (FACT `FUN_140655720`, after the hit's health write), a heal that takes
 //! it from below f7 × its most to at least that, a hit a mob holder lives through that takes its
 //! health from above f7 × its most, as an int64, to at or below it, with f25 not an effect's (f3,
@@ -10,10 +11,16 @@
 //! fall's, a spike's, one of flag 2 or with f25 an effect's, f16 and f30 read as f1's (f0, FACT
 //! the same; knight step KN5), its begin of an item at the slot type f14 above 0, an engine-run
 //! item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
-//! design's D24), none at f14's −1 (FACT: no listener on the combat input then), and its death by
-//! a hit (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it: on its dead holder
-//! the effect runs only as a 0x11A's spawn, where it fell (the readiness asks no more of an f2),
-//! and its death save (f10).
+//! design's D24), none at f14's −1 (FACT: no listener on the combat input then), its death by
+//! a hit or a drain (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it, its death
+//! save (f10), and a mob's death, whoever killed it, within [`NEAR_DEATH_REACH`] of it, 3D, a
+//! mob hostile to it (f9, FACT `FUN_140655a20`; the Tomb Raiser's step TR6) holding none of f30's
+//! tags among its own (INFERRED, as f1's hit tags). On its dead holder an
+//! f2's effect runs at the next tick, a spawn where it fell, and anything else by a carve-out
+//! (ours, the Tomb Raiser's design section 2.6): while it still lingers
+//! ([`crate::ability_entities::DEATH_LINGER`] for a minion) the holder counts as live for that one
+//! apply and what it applies to it, so a 0x108 put on it fires at once with the place it fell,
+//! and goes with it; nothing else adds to a dead holder.
 //!
 //! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
@@ -33,12 +40,14 @@
 //! `Sim::hear_end`); its own end takes it with it too (ours: an effect that never ends stays
 //! nowhere without its trigger).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use trove_content::tables::EffectDetail;
+use trove_content::tables::{EffectDetail, NEAR_DEATH_REACH};
 
 use super::{Outcome, SpawnRequest, Via, has_tag};
+use crate::ability_entities::root_of;
 use crate::events::{EntityId, Outgoing};
 use crate::instance::{Landed, Sim};
 
@@ -56,12 +65,13 @@ pub(crate) struct Fire {
 /// An event a holder's triggers hear (module docs).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Heard<'a> {
-    /// It dealt `victim` a hit that took health, through the ability entity `by` if any, or an
-    /// effect's of tags `tags`, leaving it at `health` of its most `max`.
+    /// It dealt `victim` a hit that took health, `critical` or not, through the ability entity
+    /// `by` if any, or an effect's of tags `tags`, leaving it at `health` of its most `max`.
     Dealt {
         victim: EntityId,
         by: Option<EntityId>,
         tags: &'a [String],
+        critical: bool,
         health: f64,
         max: f64,
     },
@@ -95,6 +105,8 @@ pub(crate) enum Heard<'a> {
     Died { killer: EntityId },
     /// A lethal hit left it at 1, by the death save.
     Saved,
+    /// The mob `dead` died near it, hostile to it.
+    NearDeath { dead: EntityId },
 }
 
 /// The share `share` of `max` as the exe takes it, truncated to an int64 (FACT `FUN_1406554e0`).
@@ -115,6 +127,7 @@ impl Sim {
                 self.ents.tags.get(&by).map_or(&[][..], Vec::as_slice)
             }
             Heard::Dealt { tags, .. } | Heard::Taken { tags, .. } => tags,
+            Heard::NearDeath { dead } => self.ents.tags.get(&dead).map_or(&[][..], Vec::as_slice),
             _ => &[],
         };
         let fires: Vec<Fire> = self
@@ -130,13 +143,16 @@ impl Sim {
                 let (fires, other) = match event {
                     Heard::Dealt {
                         victim,
+                        critical,
                         health,
                         max,
                         ..
                     } => {
                         let left = health.trunc();
                         let low = left > 0.0 && left <= threshold(max, trigger.health_share);
-                        let heard = trigger.on_dealt || (trigger.on_low_victim && low);
+                        let heard = trigger.on_dealt
+                            || (trigger.on_critical && critical)
+                            || (trigger.on_low_victim && low);
                         (heard && tagged && !blocked, victim)
                     }
                     Heard::Healed {
@@ -171,6 +187,7 @@ impl Sim {
                     ),
                     Heard::Died { killer } => (trigger.on_death, killer),
                     Heard::Saved => (trigger.on_saved, holder),
+                    Heard::NearDeath { dead } => (trigger.on_near_death && !blocked, dead),
                 };
                 let target = if trigger.on_holder { holder } else { other };
                 let death =
@@ -183,6 +200,35 @@ impl Sim {
             })
             .collect();
         self.effects.fires.extend(fires);
+    }
+
+    /// Offers the death of the mob `dead` at `now` to each live holder of an f9 trigger within
+    /// [`NEAR_DEATH_REACH`] of it, to which it was hostile (module docs).
+    pub(crate) fn hear_near_death(&mut self, dead: EntityId, now: Instant) {
+        let content = &self.content;
+        let near_death = |prefab: &str| {
+            let found = content.prefabs.get(prefab);
+            let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
+            matches!(detail, Some(EffectDetail::Trigger(trigger)) if trigger.on_near_death)
+        };
+        let holders: BTreeSet<EntityId> = (self.effects.iter())
+            .filter(|held| near_death(&held.prefab))
+            .map(|held| held.holder)
+            .collect();
+        let Some(fell) = self.at(dead, now) else {
+            return;
+        };
+        for holder in holders {
+            let near = self.at(holder, now).is_some_and(|at| {
+                let gap: f32 = (0..3).map(|k| (at[k] - fell[k]).powi(2)).sum();
+                gap < NEAR_DEATH_REACH * NEAR_DEATH_REACH
+            });
+            let root = root_of(&self.ents, holder);
+            let hostile = self.hostile((root, self.ents.brain.contains_key(&root)), dead);
+            if holder != dead && near && hostile && self.live(holder) {
+                self.hear(holder, Heard::NearDeath { dead });
+            }
+        }
     }
 
     /// The triggers' part of the tick at `now`, before the periodic kinds: the fires queued since
@@ -223,20 +269,21 @@ impl Sim {
                 continue;
             }
             let caster = self.cast_by(holder, &trigger.applies);
-            if on_dead {
-                if effect.is_spawn() {
-                    landed.spawns.push(SpawnRequest {
-                        prefab: path.clone(),
-                        holder,
-                        caster,
-                        source: None,
-                    });
-                }
+            if on_dead && effect.is_spawn() {
+                landed.spawns.push(SpawnRequest {
+                    prefab: path.clone(),
+                    holder,
+                    caster,
+                    source: None,
+                });
                 continue;
             }
             let (who, parent) = ((target, caster, None), trigger.removes_at_end);
             let parent = parent.then_some(fire.trigger);
+            // The dead holder's carve-out, for this apply alone (module docs).
+            self.effects.mourned = on_dead.then_some(holder);
             let applied = self.apply_under(who, parent, path, Via::of(&trigger.applies), now);
+            self.effects.mourned = None;
             let took = matches!(
                 applied.outcome(),
                 Some(Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Ran | Outcome::Spawn)

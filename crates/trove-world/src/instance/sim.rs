@@ -1,10 +1,11 @@
 //! What an instance's hit and effects cascade reads and writes: its entity ids and dice, its
-//! content, the zone level and the spawn a hit reads, the PvP and deaths switches, and today's
-//! holdings, its players, effects, entity stores and the chests broken since the registry last
-//! dropped their loot ([`Sim::broken`]). A player is its entry in the player store, keyed by
-//! session, plus its entity's stores (`entities.rs`): [`Sim::add_player`] and [`Sim::take_player`]
-//! alone add and take one; [`Sim::player_of`] and [`Sim::health`] read both, and [`Sim::at`],
-//! [`Sim::yaw`], [`Sim::scale_of`] and [`Sim::combat_stats`] any kind.
+//! content, the zone level and the spawn a hit reads, the world type and ground a condition reads,
+//! the PvP and deaths switches, and today's holdings, its players, effects, entity stores and the
+//! chests broken since the registry last dropped their loot ([`Sim::broken`]). A player is its
+//! entry in the player store, keyed by session, plus its entity's stores (`entities.rs`):
+//! [`Sim::add_player`] and [`Sim::take_player`] alone add and take one; [`Sim::player_of`] and
+//! [`Sim::health`] read both, and [`Sim::at`], [`Sim::yaw`], [`Sim::scale_of`] and
+//! [`Sim::combat_stats`] any kind.
 //!
 //! The cascade's methods are [`Sim`]'s, in the modules they belong to: the hits' in `hits`, the
 //! effects' in [`crate::effects`], the ability entities' in [`crate::ability_entities`] and the
@@ -30,6 +31,7 @@ use crate::motion::Blocks;
 use crate::stats::STAT_COUNT;
 use crate::terrain::TerrainGenerator;
 use crate::wear::BlockWear;
+use crate::worlds::ZoneRecipe;
 
 /// What the hit and effects cascade reads and writes (module docs).
 pub(crate) struct Sim {
@@ -42,6 +44,12 @@ pub(crate) struct Sim {
     pub(crate) content: Arc<WorldContent>,
     /// The world's zone level, which a kill's experience grows with: 0 off an adventure ground.
     pub(crate) level: u32,
+    /// The world's type in the exe's table (`converters::world_type`), which a `WorldType`
+    /// condition reads.
+    pub(crate) world_type: i64,
+    /// The adventure ground the world stands on, whose zones a `ZoneTag` condition reads
+    /// ([`Sim::zone_at`]).
+    pub(crate) ground: Option<Arc<crate::AdventureGround>>,
     /// Where players appear, which a knockout sends them to.
     pub(crate) spawn: Position,
     /// A run's rooms, whose arrivals a knockout and a respawn go to ([`Sim::comeback`]) and whose
@@ -97,22 +105,25 @@ pub(crate) struct Sim {
 }
 
 impl Sim {
-    /// An empty sim of a world of `content` on `generator`'s terrain, its PvP switch `pvp`, its ids
-    /// from `ids`, the registry's.
+    /// An empty sim of a world of the type `world_type` and `content` on `generator`'s terrain,
+    /// its PvP switch `pvp`, its ids from `ids`, the registry's.
     pub(super) fn new(
         content: Arc<WorldContent>,
         ids: EntityIds,
         generator: &dyn TerrainGenerator,
         pvp: bool,
+        world_type: i64,
     ) -> Self {
-        let level =
-            super::ground_of(generator).map_or(0, |ground| u32::from(ground.world().tier.get()));
+        let ground = super::ground_of(generator).cloned();
+        let level = (ground.as_ref()).map_or(0, |ground| u32::from(ground.world().tier.get()));
         let wear = BlockWear::new(content.data.tuning().wear.max_worn_blocks);
         Self {
             ids,
             dice: Dice::default(),
             content,
             level,
+            world_type,
+            ground,
             spawn: generator.spawn(),
             pads: super::pads_of(generator).cloned(),
             pvp,
@@ -133,6 +144,14 @@ impl Sim {
             soaks: Vec::new(),
             fuel: crate::fuel::Fuel::default(),
         }
+    }
+
+    /// The zone of the adventure ground at `at`; `None` off one.
+    pub(crate) fn zone_at(&self, at: [f32; 3]) -> Option<&ZoneRecipe> {
+        let ground = self.ground.as_deref()?;
+        #[allow(clippy::cast_possible_truncation)] // a block column
+        let zone = ground.zone_at(at[0].floor() as i32, at[2].floor() as i32)?;
+        ground.recipe().zones.get(zone)
     }
 
     /// Where a player at `at` comes back after a knockout or a death: in a run's world the arrival
@@ -238,16 +257,19 @@ impl Sim {
 
     /// The stats of `id`, which it hits with and is hit by: a player's sheet, a mob's with its
     /// sheet's PhysicalDamage, SpellDamage, IncomingDamageMod (Shadow Titans steps S3a, S2b and
-    /// WP1) and OutgoingDamageMod (knight step KN1), a minion's, a fuse's; another ability entity
-    /// hands on none. A dealer's hit adds its class bonus ([`Sim::class_bonus`]).
+    /// WP1) and OutgoingDamageMod (knight step KN1), a minion's so too (the Tomb Raiser's step
+    /// TR7), a fuse's; another ability entity hands on none. A dealer's hit adds its class bonus
+    /// ([`Sim::class_bonus`]).
     pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(CombatStats::of(&player.stats));
         }
         let lives = self.ents.vitals.contains_key(&id);
         let stats = self.ents.stats.get(&id).copied().filter(|_| lives)?;
-        let Some(mind) = self.ents.brain.get(&id) else {
-            return Some(stats);
+        let sheet = match (self.ents.brain.get(&id), self.ents.minion.get(&id)) {
+            (Some(mind), _) => &mind.sheet,
+            (None, Some(minion)) => &minion.sheet,
+            (None, None) => return Some(stats),
         };
         let mut values: [f32; STAT_COUNT] = std::array::from_fn(|stat| stats.stat(stat));
         for stat in [
@@ -256,7 +278,7 @@ impl Sim {
             INCOMING_DAMAGE,
             OUTGOING_DAMAGE,
         ] {
-            values[stat] = mind.sheet.value(stat, values[stat]);
+            values[stat] = sheet.value(stat, values[stat]);
         }
         Some(CombatStats::from_values(values))
     }

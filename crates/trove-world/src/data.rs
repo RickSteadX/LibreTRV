@@ -332,6 +332,7 @@ pub struct Allies {
     pub keep_near: f32,
     pub start_after: f32,
     pub speed_step: f32,
+    pub follow_margin: f32,
     pub catch_up: f32,
     pub beside: [f32; 2],
     pub behind: f32,

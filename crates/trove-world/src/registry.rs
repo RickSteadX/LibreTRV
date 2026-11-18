@@ -3277,6 +3277,16 @@ impl Registry {
             .respawn(session, now)
     }
 
+    /// `session`'s player's click on the icon of its effect `effect` (`Instance::click_off`): what
+    /// that tells every player of its world; nothing when it is in no world.
+    pub fn click_off(&mut self, session: SessionId, effect: i64) -> Vec<Outgoing> {
+        // The id's eight bytes as they are.
+        let id = EntityId(effect as u64);
+        self.located_mut(session)
+            .map(|instance| instance.click_off(session, id))
+            .unwrap_or_default()
+    }
+
     /// `session`'s player's progress in its classes ([`crate::progress`]): every class it has any
     /// in; `None` when it is in no world.
     pub fn player_progress(&self, session: SessionId) -> Option<BTreeMap<ClassId, Progress>> {

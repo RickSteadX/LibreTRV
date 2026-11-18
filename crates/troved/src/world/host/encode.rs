@@ -75,6 +75,7 @@ fn wire_state(state: trove_world::MobState, walk_slow: f32) -> protocol::MobStat
         trove_world::MobState::Idle => protocol::MobState::Idle,
         trove_world::MobState::Chase { target } => protocol::MobState::Chase { target: target.0 },
         trove_world::MobState::GiveUp => protocol::MobState::GiveUp { slow: walk_slow },
+        trove_world::MobState::Follow => protocol::MobState::Follow,
         trove_world::MobState::Dead => protocol::MobState::Dead,
     }
 }

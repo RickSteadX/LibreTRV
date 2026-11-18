@@ -970,15 +970,21 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         .map(|held| held.path.as_str())
         .partition(|path| uses.engine_ready(path));
     eprintln!("behind a `setnone` or a cut, ready {ready:?}, not ready {unready:?}");
-    // Spit Fire and the prestige ring's copy, which only that ring's swap puts on a bar, are the
-    // install's breaths.
+    // Spit Fire and the prestige ring's copy, which only that ring's swap puts on a bar, the
+    // install's breaths; since the Tomb Raiser's step TR9 its beams and their prestige copy too,
+    // whose leeches `setnone` gates by zone (its class listed since TR12).
     let nova = "abilities/mods_02/dracolyte/primaryability_nova_ability";
-    assert_eq!(ready, [spit.path.as_str(), nova]);
+    let beams = [
+        "abilities/mods_02/tombraiser/basicattack_360_ability",
+        "abilities/tombraiser/basic_attack_ghost",
+        "abilities/tombraiser/basic_attack_normal",
+    ];
+    assert_eq!(ready, [&[spit.path.as_str(), nova][..], &beams].concat());
     let breaths: Vec<&str> = (uses.iter())
         .filter(|held| matches!(held.kind, UseKind::Breath(_)))
         .map(|held| held.path.as_str())
         .collect();
-    assert_eq!(breaths, ready);
+    assert_eq!(breaths, ready[..2]);
     // Avatar of Flame (the Dracolyte's step DR7): its polymorph reads, so it is ready; the
     // install's only polymorph the engine runs is its own, which no listed class reaches, and the
     // abilities and the mobs' brain uses that reach it are printed.
@@ -1055,8 +1061,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         panic!("no drain: {drain:?}")
     };
     assert_eq!(
-        (drain.period, drain.taken(100.0), drain.unread()),
-        (1.0, 8.0, false)
+        (drain.period, drain.taken(100.0), drain.energy),
+        (1.0, 8.0, (0, 0.0, false))
     );
     let drains_or_channels = |start: Vec<&str>| {
         let reach = effects.reach(start).prefabs;
@@ -1091,6 +1097,447 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
 /// Whether `prefab` holds a `setnone` in its requirements, its brain's sequences or its phases.
 fn sets_none(prefab: &Prefab) -> bool {
     (prefab.conditions()).any(|condition| matches!(condition, Condition::SetNone(_)))
+}
+
+/// Whether `prefab` holds a condition the Tomb Raiser's step TR1 reads, at any depth: a
+/// `setall`, `ZoneTag`, `WorldType` or `fuel`.
+fn tests_chain_conditions(prefab: &Prefab) -> bool {
+    let mut conditions: Vec<&Condition> = prefab.conditions().collect();
+    while let Some(condition) = conditions.pop() {
+        match condition {
+            Condition::SetAll(_)
+            | Condition::ZoneTag(_)
+            | Condition::WorldType { .. }
+            | Condition::Fuel { .. } => return true,
+            Condition::SetNone(inner) => conditions.extend(inner),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The Tomb Raiser's step TR1: the passive's skeleton gate reads `setall[WorldType, fuel]` and the
+/// beams' leeches `ZoneTag`; no listed class reaches one of the four but behind a tag no ability
+/// gives, so none plays differently, and the abilities and the mobs' brain uses that reach one are
+/// printed, ready and not.
+#[test]
+fn the_chain_conditions_read_and_no_listed_class_reaches_one() {
+    let (_, uses, effects) = require_tables!();
+    let gate = effects
+        .get("abilities/tombraiser/passive_soulbuff_spawn_minion_splitter")
+        .and_then(|prefab| prefab.requirements.clone())
+        .expect("the passive's skeleton gate");
+    let deny = Condition::WorldType {
+        only: Vec::new(),
+        never: vec![11, 10, 15],
+    };
+    let under_six = Condition::Fuel {
+        kind: 1,
+        low: 0.0,
+        high: 5.0,
+        mode: 2,
+    };
+    assert_eq!(gate.conditions, [Condition::SetAll(vec![deny, under_six])]);
+    let leech = effects.get("abilities/tombraiser/basic_attack_normal_effect_spawn");
+    let leech = leech.and_then(|prefab| prefab.requirements.clone());
+    let Some(Condition::SetNone(zoned)) = leech.map(|gate| gate.conditions[0].clone()) else {
+        panic!("the beam's leech gate")
+    };
+    assert!(matches!(&zoned[..], [Condition::ZoneTag(tags)] if tags.len() == 4));
+    let reaching = |start: Vec<&str>| {
+        let reach = effects.reach(start).prefabs;
+        reach.iter().any(|prefab| tests_chain_conditions(prefab))
+    };
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+    ];
+    let listed_reaching: Vec<&str> = (listed.iter())
+        .flat_map(|class| uses.class_abilities(class))
+        .filter(|path| reaching(uses.get(path).expect("held").reaches()))
+        .collect();
+    // But the Boomeranger's urn, whose overstuffed mark pairs a `WorldType` with its prestige
+    // ring's tag, which no ability gives: it stays off as before.
+    assert_eq!(
+        listed_reaching,
+        ["abilities/adventurer/revamp/random_throw"]
+    );
+    let mark = effects.get("abilities/mods_01/adventurer/overstuffed_effect_spawn_random_rank_01");
+    let ring = Condition::Tags(vec!["overstuffedringmod".to_owned()]);
+    assert!(mark.is_some_and(|mark| mark.conditions().any(|held| *held == ring)));
+    let gives = |prefab: &&Prefab| prefab.tags.iter().any(|tag| tag == "overstuffedringmod");
+    let tagging: Vec<&str> = (uses.iter())
+        .filter(|held| effects.reach(held.reaches()).prefabs.iter().any(gives))
+        .map(|held| held.path.as_str())
+        .collect();
+    assert!(tagging.is_empty(), "{tagging:?}");
+    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
+        .filter(|held| reaching(held.reaches()))
+        .map(|held| held.path.as_str())
+        .partition(|path| uses.engine_ready(path));
+    eprintln!("abilities reaching a chain condition: ready {ready:?}, not {unready:?}");
+    let brain_uses: BTreeSet<&str> = (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect();
+    let mob_ready: Vec<&&str> = (brain_uses.iter())
+        .filter(|path| reaching(vec![**path]))
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
+        .collect();
+    eprintln!("brain uses reaching a chain condition, ready {mob_ready:?}");
+}
+
+/// The 0x5C of `prefab`, if it is one, and its life, f4 × f25 seconds, `None` for one that never
+/// ends.
+fn list_of(prefab: &Prefab) -> Option<(&tables::ApplyEffects, Option<f32>)> {
+    let effect = prefab.effect.as_ref()?;
+    let EffectDetail::Apply(list) = &effect.detail else {
+        return None;
+    };
+    let life = (effect.base.duration >= 0.0).then_some(effect.base.duration * effect.base.factor);
+    Some((list, life))
+}
+
+/// The Tomb Raiser's step TR2: ghost form ends by its s1.f7 and Bonetourage's splitter waits its
+/// s1.f10; no listed class reaches a 0x5C with an s1.f7, so no listed ready set changes. Pinned:
+/// the held lists a ready listed ability or gem reaches, whose refresh now applies them again, and
+/// that no ready brain use reaches one. Printed: the mobs' brain uses whose delayed lists move (a
+/// one-shot one's from its end to its f10, a held one's from its add), every 0x5C of the install
+/// whose list so moves, and the listed abilities and the gems whose lists now wait or refresh.
+#[test]
+fn delays_refreshes_and_f7_ends_move_only_the_printed_chains() {
+    let (install, uses, effects) = require_tables!();
+    let raiser = |name: &str| {
+        let found = effects.get(&format!("abilities/tombraiser/{name}"));
+        found.and_then(list_of).expect(name)
+    };
+    let (ghost, _) = raiser("ghost_form_effect_spawn");
+    assert!(ghost.held && ghost.field_7 == ["abilities/tombraiser/ghost_form_effect_energy_drain"]);
+    let (splitter, life) = raiser("primary_minionfuel_splitter_1");
+    assert!(splitter.held && (splitter.delay - 0.1).abs() < 1e-6 && life == Some(1.0));
+    let reached = |start: Vec<&str>| -> Vec<String> {
+        let reach = effects.reach(start).prefabs;
+        reach.iter().map(|prefab| prefab.path.clone()).collect()
+    };
+    let lists = |paths: &[String], pick: &dyn Fn(&tables::ApplyEffects, Option<f32>) -> bool| {
+        (paths.iter())
+            .filter(|path| {
+                let found = effects.get(path).and_then(list_of);
+                found.is_some_and(|(list, life)| pick(list, life))
+            })
+            .cloned()
+            .collect::<Vec<String>>()
+    };
+    let moved = |list: &tables::ApplyEffects, life: Option<f32>| {
+        list.delay > 0.0 && (list.held || life.is_none_or(|life| list.delay < f64::from(life)))
+    };
+    // A player's waited for nothing before.
+    let delays = |list: &tables::ApplyEffects, _| list.delay > 0.0;
+    let ends = |list: &tables::ApplyEffects, _| !list.field_7.is_empty();
+    let held = |list: &tables::ApplyEffects, _| list.held && !list.effects.is_empty();
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+    ];
+    // The gems too, by the class each is bound to: troved wears a class's own alone
+    // (`Registry::class_gems`), one of any class (-1) waits.
+    let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    let gems = (catalog.under("")).filter_map(|item| Some((&item.path, item.gem.as_ref()?.class)));
+    let gems: Vec<(&String, i64)> = gems.filter(|(path, _)| uses.get(path).is_some()).collect();
+    let abilities = listed.iter().flat_map(|class| uses.class_abilities(class));
+    let roots = abilities
+        .map(|path| (path, None))
+        .chain((gems.iter()).map(|(path, class)| (path.as_str(), Some(*class))));
+    let (mut by_ends, mut moved_held) = (Vec::new(), BTreeSet::new());
+    for (path, gem) in roots {
+        let chain = reached(uses.get(path).expect("held").reaches());
+        by_ends.extend(lists(&chain, &ends));
+        let (waits, refreshed) = (lists(&chain, &delays), lists(&chain, &held));
+        let ready = uses.engine_ready(path);
+        if ready {
+            moved_held.extend(waits.iter().chain(&refreshed).cloned());
+        }
+        let refreshed: Vec<_> = (refreshed.iter())
+            .filter_map(|held| Some((held, effects.get(held).and_then(list_of)?)))
+            .map(|(held, (list, life))| (held, life, &list.effects))
+            .collect();
+        if !waits.is_empty() || !refreshed.is_empty() {
+            eprintln!(
+                "{path} (gem class {gem:?}, ready {ready}): waits {waits:?}, held (life, list) \
+                 {refreshed:?}"
+            );
+        }
+    }
+    assert!(by_ends.is_empty(), "{by_ends:?}");
+    // Shadow Flip's, the gatlings' full heals' and Empowered Growth's: no gem's (the battle frenzy
+    // and the kill aura are not ready, and of any class).
+    let chloromancer = |name: &str| format!("abilities/chloromancer/{name}");
+    let moves = [
+        chloromancer("big_effect_spawn_default"),
+        chloromancer("chloromancer_gatling_effect_fullhealth_spawner"),
+        chloromancer("ultimate/big_chloromancer_gatling_effect_fullhealth_spawner"),
+        "abilities/neonninja/shadow_flip_effect_spawn".to_owned(),
+    ];
+    assert!(moved_held.iter().eq(&moves), "{moved_held:?}");
+    let brain_uses: BTreeSet<&str> = (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect();
+    let mob_waits: Vec<(&str, bool, Vec<String>)> = (brain_uses.iter())
+        .map(|path| (*path, lists(&reached(vec![*path]), &moved)))
+        .filter(|(_, waits)| !waits.is_empty())
+        .map(|(path, waits)| {
+            let ready = tables::Readiness::of_brain_use(path, effects).chain_ready();
+            (path, ready, waits)
+        })
+        .collect();
+    eprintln!("brain uses whose delayed lists move (path, ready, lists): {mob_waits:?}");
+    let mob_held: Vec<(&str, Vec<String>)> = (brain_uses.iter())
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
+        .map(|path| (*path, lists(&reached(vec![*path]), &held)))
+        .filter(|(_, refreshed)| !refreshed.is_empty())
+        .collect();
+    assert!(mob_held.is_empty(), "{mob_held:?}");
+    let every: Vec<String> = effects.iter().map(|prefab| prefab.path.clone()).collect();
+    eprintln!("every 0x5C whose list moves: {:?}", lists(&every, &moved));
+    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
+        .filter(|held| !lists(&reached(held.reaches()), &ends).is_empty())
+        .map(|held| held.path.as_str())
+        .partition(|path| uses.engine_ready(path));
+    eprintln!("abilities reaching an s1.f7: ready {ready:?}, not {unready:?}");
+}
+
+/// The Tomb Raiser's step TR4: ghost form's drain takes 5 energy each 0.1 s and ends at under 1,
+/// and readiness lets it; no ability but the Tomb Raiser's, the Solarion's and the lunar lancer's
+/// reaches an energy drain, and readiness keeps no health drain off: no chain puts one on a
+/// player or a mob. Printed: the abilities and brain uses this turns ready.
+#[test]
+fn energy_drains_run_and_health_drains_stay_off_players_and_mobs() {
+    let (_, uses, effects) = require_tables!();
+    let drain_of = |path: &str| match &effects.get(path)?.effect.as_ref()?.detail {
+        EffectDetail::Drain(drain) => Some(*drain),
+        _ => None,
+    };
+    let ghost = "abilities/tombraiser/ghost_form_effect_energy_drain";
+    let drain = drain_of(ghost).expect("ghost form's drain");
+    assert_eq!((drain.period, drain.energy), (0.1, (5, 0.0, true)));
+    assert!(!drain.takes_health());
+    let brain = effects
+        .iter()
+        .flat_map(|found| found.sequences.iter().flat_map(|s| &s.abilities));
+    let brain = brain.map(|path| tables::Readiness::of_brain_use(path, effects));
+    let items = uses
+        .iter()
+        .filter_map(|held| uses.readiness(&held.path).cloned());
+    let unread = items.chain(brain).flat_map(|ready| ready.unread);
+    let held_back: BTreeSet<String> = unread.filter(|path| drain_of(path).is_some()).collect();
+    // None: the frenzy's, whose finder tests its owner in a set, is read since step TR5.
+    assert!(held_back.is_empty(), "{held_back:?}");
+    // Ghost form's, and those of two classes not listed.
+    let takes_energy = |found: &&Prefab| drain_of(&found.path).is_some_and(|d| d.takes_energy());
+    for held in uses.iter() {
+        let reach = effects.reach(held.reaches()).prefabs;
+        let unlisted = [
+            "abilities/tombraiser/",
+            "abilities/solarion/",
+            "abilities/lunarlancer/",
+        ];
+        let listed = !unlisted.iter().any(|stem| held.path.starts_with(stem));
+        assert!(!(listed && reach.iter().any(takes_energy)), "{}", held.path);
+    }
+    // The ready chains the old rule held back: a drain with energy, or one not on a minion's own
+    // 0x140.
+    let held_back_before = |reach: &[&Prefab]| {
+        let own: BTreeSet<&str> = (reach.iter())
+            .filter(|prefab| prefab.is_minion())
+            .flat_map(|prefab| {
+                prefab
+                    .at_spawn
+                    .iter()
+                    .flat_map(|at_spawn| &at_spawn.effects)
+            })
+            .map(String::as_str)
+            .collect();
+        let before = |found: &&Prefab| {
+            drain_of(&found.path)
+                .is_some_and(|d| d.energy != (0, 0.0, false) || !own.contains(found.path.as_str()))
+        };
+        reach.iter().any(before)
+    };
+    let abilities = (uses.iter())
+        .filter(|held| uses.engine_ready(&held.path))
+        .filter(|held| held_back_before(&effects.reach(held.reaches()).prefabs))
+        .map(|held| held.path.as_str());
+    let brain_uses: BTreeSet<&str> = (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect();
+    let mobs = (brain_uses.into_iter())
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
+        .filter(|path| held_back_before(&effects.reach_mob([*path]).prefabs));
+    let flipped: Vec<&str> = abilities.chain(mobs).collect();
+    eprintln!("abilities and brain uses turned ready: {flipped:?}");
+}
+
+/// Whether `finder` held its chain off before the Tomb Raiser's step TR5: a `HasTag` in a set, or
+/// with an owner test, or on a player's chain (`player`), or a `preventfiltertag` or `SetAny`.
+fn held_off_before(finder: &tables::Finder, player: bool) -> bool {
+    let nodes = finder.filter.nodes();
+    let names = |names: &[&str]| nodes.iter().any(|node| names.contains(&node.name()));
+    let set = matches!(finder.filter, tables::Filter::Set { .. });
+    let tagged = names(&[tables::HAS_TAG]);
+    (tagged && (set || player)) || finder.owned() || names(&[tables::PREVENT_FILTER_TAG, "SetAny"])
+}
+
+/// The Tomb Raiser's step TR5: its finders read their trees, its recount and its golem's absorb
+/// test their owner, its find-owner finders take the players anywhere, and a 0x108 reads s2.f4.
+/// No listed class's ready set changes and no ready brain use's 0x108 finds a friend. Printed:
+/// the listed 0x108 whose found set may now hold their holder (s2.f4, pinned) or their chain's
+/// player, and the abilities and brain uses this turns ready.
+#[test]
+fn finder_trees_read_and_move_only_the_printed_chains() {
+    let (install, uses, effects) = require_tables!();
+    let raiser = |name: &str| {
+        let prefab = effects
+            .get(&format!("abilities/tombraiser/{name}"))
+            .expect(name);
+        let pulse = match &prefab.effect.as_ref().expect(name).detail {
+            EffectDetail::Pulse(pulse) => pulse.keeps_holder,
+            other => panic!("{name}: {other:?}"),
+        };
+        (prefab.finder.clone().expect(name), pulse)
+    };
+    let tag = |tag: &str, owner| tables::Filter::Class {
+        name: tables::HAS_TAG.to_owned(),
+        tag: tag.to_owned(),
+        owner,
+    };
+    let (recount, kept) = raiser("recount_dragonpower_spawner");
+    let skellittle = tag("skellittle", tables::TagOwner::Searcher);
+    assert!(recount.count == 3 && recount.owned() && !kept);
+    assert_eq!(recount.filter, skellittle);
+    let (frenzy, _) = raiser("primary_frenzy_spawner_1");
+    let unpossessed = tables::Filter::Class {
+        name: tables::PREVENT_FILTER_TAG.to_owned(),
+        tag: "tombraiser_frenzy".to_owned(),
+        owner: tables::TagOwner::Any,
+    };
+    let members = vec![skellittle, unpossessed];
+    assert_eq!(frenzy.filter, tables::Filter::Set { all: true, members });
+    let (absorb, _) = raiser("ultimate_minion_effect_minion_absorb_spawner");
+    assert_eq!(
+        absorb.filter,
+        tag("tombraiser_frenzy", tables::TagOwner::Shared)
+    );
+    let (owner, _) = raiser("throw_minion_effect_find_owner");
+    assert!(owner.everywhere && owner.shape.is_none() && owner.types == [0]);
+    // The finders taking players anywhere, kind 0 over a `Chunk` f1: the Tomb Raiser's two.
+    let anywhere = (effects.iter())
+        .filter(|prefab| {
+            (prefab.finder.as_ref()).is_some_and(|f| f.everywhere && f.shape.is_none())
+        })
+        .map(|prefab| prefab.path.as_str());
+    let finds_owner = ["heal_minion", "throw_minion"]
+        .map(|n| format!("abilities/tombraiser/{n}_effect_find_owner"));
+    assert!(anywhere.eq(&finds_owner));
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+    ];
+    let catalog = tables::ItemCatalog::load(install).expect("catalog");
+    let gems = (catalog.under("")).filter_map(|item| item.gem.as_ref().map(|_| item.path.as_str()));
+    let gems: Vec<&str> = gems.filter(|path| uses.get(path).is_some()).collect();
+    let reach_of = |held: &'static tables::AbilityUse| effects.reach(held.reaches()).prefabs;
+    let before = |held: &'static tables::AbilityUse| {
+        let found = reach_of(held)
+            .into_iter()
+            .filter_map(|prefab| prefab.finder.as_ref());
+        held.finder
+            .iter()
+            .chain(found)
+            .any(|finder| held_off_before(finder, true))
+    };
+    let mut flipped = Vec::new();
+    for held in uses
+        .iter()
+        .filter(|held| uses.engine_ready(&held.path) && before(held))
+    {
+        let class = held.path.split('/').nth(1).unwrap_or_default();
+        assert!(!listed.contains(&class), "{}", held.path);
+        flipped.push(held.path.as_str());
+    }
+    let brain_uses: BTreeSet<&str> = (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect();
+    let mob_ready: Vec<&str> = (brain_uses.into_iter())
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
+        .collect();
+    // Whether a 0x108 that brain use `path` reaches has a finder that `pick` takes.
+    let mob_finds = |path: &str, pick: &dyn Fn(&tables::Finder) -> bool| {
+        let reach = effects.reach_mob([path]).prefabs;
+        reach.into_iter().any(|prefab| {
+            let pulse = matches!(
+                prefab.effect.as_ref().map(|e| &e.detail),
+                Some(EffectDetail::Pulse(_))
+            );
+            pulse && prefab.finder.as_ref().is_some_and(pick)
+        })
+    };
+    let mobs = (mob_ready.iter()).filter(|path| mob_finds(path, &|f| held_off_before(f, false)));
+    flipped.extend(mobs);
+    eprintln!("abilities and brain uses turned ready: {flipped:?}");
+    // No filter, which passes every one, or a class but the hostile ones.
+    let not_hostile = |finder: &tables::Finder| {
+        let mut classes = finder.filters().peekable();
+        classes.peek().is_none() || classes.any(|class| class != "Hostile" && class != "Hurtable")
+    };
+    let mob_friendly: Vec<&&str> = (mob_ready.iter())
+        .filter(|path| mob_finds(path, &not_hostile))
+        .collect();
+    // No mob's: a ready brain use's 0x108 finders are all hostile ones.
+    assert!(mob_friendly.is_empty(), "{mob_friendly:?}");
+    // The listed 0x108 whose finder may pass their holder or their chain's player.
+    let abilities = listed.iter().flat_map(|class| uses.class_abilities(class));
+    let (mut kept, mut friendly) = (BTreeSet::new(), BTreeSet::new());
+    for path in abilities.chain(gems) {
+        for prefab in reach_of(uses.get(path).expect("held")) {
+            let pulse = match prefab.effect.as_ref().map(|effect| &effect.detail) {
+                Some(EffectDetail::Pulse(pulse)) => pulse,
+                _ => continue,
+            };
+            let Some(finder) = &prefab.finder else {
+                continue;
+            };
+            if not_hostile(finder) {
+                friendly.insert(prefab.path.as_str());
+                if pulse.keeps_holder {
+                    kept.insert(prefab.path.as_str());
+                }
+            }
+        }
+    }
+    eprintln!("listed 0x108 that may find their holder or their chain's player: {friendly:?}");
+    let chloromancer = [
+        "abilities/chloromancer/gem/empowered_healing_aoe",
+        "abilities/chloromancer/seedling_effect_flower_fullhealth_aoe",
+    ];
+    assert!(kept.iter().eq(&chloromancer), "{kept:?}");
 }
 
 /// Dungeon traps, read from the install: the four prefabs trap cells spawn (data/traps.yaml) run
@@ -1741,7 +2188,8 @@ fn the_chloromancers_triggers_fire_on_full_hits_and_begins_and_its_auras_pick_by
             other => panic!("{path}: {other:?}"),
         }
     };
-    let finds = |finder: &tables::Finder| (finder.filter.clone(), finder.count, finder.shape);
+    let finds =
+        |finder: &tables::Finder| (finder.filter.name().to_owned(), finder.count, finder.shape);
     let sphere = |radius| Some(MeleeShape::Sphere { radius });
     // The lasher's aura: 10 s, every 0.8 s from its start, at most 16 foes within 5.
     let (life, period, delay, finder) = pulse("seedling_lasher_effect_bulb_fullhealth_aoe");

@@ -10,16 +10,19 @@
 //! `apply` takes one prefab to one holder in this order. The holder's intercepts (0x1B4) may catch
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
 //! carries one of its immunity tags, a running cooldown of its path, and requirements (0x1DE) its
-//! holder, or with f2 its owner, fails. A 0x5C applies its list, and is held when s1.f2 is false:
-//! its children are then its own, which its end removes with s1.f3, and with s1.f6 it ends at the
-//! tick after its holder begins an item whose catalog tags lack `NO_INTERACTION_DESPAWN` (FACT
-//! `FUN_140793400`, which queues the removal; `kinds`); a mob's one-shot one (s1.f2 true) that
-//! holds a shape the players see (`TOLD_SHAPE`) is held and told for two ticks (`TOLD_HOLD`), the
-//! parent of none (Shadow Titans steps DN2 and T4), and a mob's with a delay, s1.f10, is held,
-//! told so, to its own end, its base's f4 × f25, whose tick applies its list and ends it
-//! (`periodic`; OBSERVED 103-463 capture 2026-11-14: the World Ender's bomb came 1.01 s after its
-//! delay's add, its base f4 1 and its s1.f10 1.5, 3 of 3; what s1.f10 times is UNKNOWN; steps DN4
-//! and T5). A 0x226
+//! holder, or with f2 its owner, fails. A 0x5C applies its list at each apply, a refresh's too
+//! (OBSERVED: Tomb Raiser soul gains under 1 s apart; its step TR2), and is held when s1.f2 is
+//! false: its children are then its own, which its end removes with s1.f3, it ends when a child of
+//! a path its s1.f7 lists ends (FACT census exe section 10; a parent ending already does not end
+//! again, ours), and with s1.f6 it ends at the tick after its holder begins an item whose catalog
+//! tags lack `NO_INTERACTION_DESPAWN` (FACT `FUN_140793400`, which queues the removal; `kinds`); a
+//! mob's one-shot one (s1.f2 true) that holds a shape the players see (`shows`) is held and
+//! told for two ticks (`TOLD_HOLD`), the parent of none (Shadow Titans steps DN2 and T4). One
+//! with a delay, s1.f10, of any caster, is held, and the first tick at or past f10 after its add
+//! or refresh, or its end if that comes first, applies its list and ends a one-shot one
+//! (`periodic`; FACT `FUN_140792c10`; the end OBSERVED 103-463 capture 2026-11-14: the World
+//! Ender's bomb came 1.01 s after its delay's add, its base f4 1 and its s1.f10 1.5, 3 of 3; steps
+//! DN4 and T5). A 0x226
 //! applies one entry of its list, by weight on the dice, as a hit's effect goes on, with nothing
 //! asked again when CanApply refuses it, and is not held (FACT `FUN_140797330`). A 0x236 applies
 //! its s1.f0 to its holder once, cast and mapped as its s1 says, and does nothing more, so is not
@@ -51,23 +54,30 @@
 //! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
 //! heals once, never refreshed, its healer its caster or else its holder, its two effects first
 //! (as a hit's f16), and it goes (FACT `FUN_1406e5e90`). A stat effect (0x110, 0x106) puts its
-//! mods on a player's [`crate::stats::StatSheet`] or a mob's sheet ([`crate::mobs::sheet`]),
-//! whose MaxHealth the mob's most follows as a player's does; a damage over time (0x138) a mob
-//! casts or acid's touch gives puts its s1.f8 mods on its holder so, their source the effect,
+//! mods on a player's [`crate::stats::StatSheet`] or a mob's or a minion's sheet
+//! ([`crate::mobs::sheet`]), whose MaxHealth the mob's most follows as a player's does, a
+//! minion's its rise raising its health by as much (the Tomb Raiser's D17), a fall clamping it,
+//! its health told either way; a damage over time
+//! (0x138) a mob casts or acid's touch gives puts its s1.f8 mods on its holder so, their source the effect,
 //! and each refresh grows its hits by s1.f11 (FACT `FUN_14066a110`, `FUN_140669c90`; Shadow
 //! Titans step LU3), a player's neither (ours). A mob's own 0x140 goes on it at its
 //! birth as an ability entity's does, cast by itself, what the engine runs whole of it alone,
 //! told in its spawn (`Sim::own_born`, Shadow Titans steps S3a and B5), and so is what a mob's
-//! 0x10E puts on it (`Sim::apply_untold`). A mob's cast ends at its prefab's 0x142 if that
-//! comes first, refreshed or not (FACT `FUN_1406ed5f0`; Shadow Titans step HK6). The
-//! stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which fires
-//! first at its add), the trigger (0x12C), the shaped hit (0x2FE) and the scale by health (0x2BC)
-//! have their own files; a
-//! refresh leaves a kind's state as it was. A played animation (0x2BA) goes as a heal does (FACT
-//! `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`), and so do a fuel
-//! change (0x20C), its holder's pool changed first (FACT `FUN_1406de0e0`, [`crate::fuel`]), and a
-//! renew (0x1C8), its holder's held effects of its list refreshed first, each by its own base, from
-//! no source (FACT `FUN_140734f40`; the check `FUN_1406bd950` before each is unread). A removal
+//! 0x10E puts on it (`Sim::apply_untold`). An effect ends at its prefab's 0x142 if that comes
+//! first, refreshed or not (FACT `FUN_1406ed5f0`): a mob's cast since Shadow Titans step HK6,
+//! every caster's since the Tomb Raiser's step TR12, so a one-fire 0x108 fires again at its next
+//! add. The stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which
+//! fires first at its add), the trigger (0x12C), the shaped hit (0x2FE), the scale by health
+//! (0x2BC) and the leech (0x232) have their own files; a refresh leaves a kind's state as it was, but a
+//! leech's spent use, which it renews (`leech`). A played animation (0x2BA) goes as a heal does
+//! (FACT `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`), and so do a
+//! fuel change (0x20C), its holder's pool changed first (FACT `FUN_1406de0e0`, [`crate::fuel`]), an
+//! absorb (0x260), its receiver's pool first, the receiver its holder's owner or, for `Parent`, the
+//! holder of the first effect up its chain of parents (else its caster) where it holds pools, and
+//! its holder gone 0.001 s on with f5 (FACT `FUN_1405f2f70`, `FUN_1406c22a0`; the Tomb
+//! Raiser's step TR7), and a renew (0x1C8), its holder's held effects of its list refreshed
+//! first, each by its own base, from no source (FACT `FUN_140734f40`; the check `FUN_1406bd950`
+//! before each is unread). A removal
 //! (0x2F6) ends its holder's first held effect of each of its paths and each one carrying one of its
 //! tags, each told as any end, and is neither held nor told (FACT `FUN_14069b650`; INFERRED, the
 //! gunslinger design's D17). Fuel
@@ -83,21 +93,26 @@
 //! [`crate::Registry::slot_swaps`]) and ends it at the next tick (ours: the exe ends it after
 //! that item's cancel). A held 0x278 names what the text keys of its player's animation apply
 //! (`Sim::worn_keys`), and a held 0x298 hides a slot type of its player (`Sim::hide_mask`), a
-//! familiar's with it (`crate::allies`), a held block converter acts as `periodic` says, and a
-//! held drain (0x25E) takes its minion's health as `drain` says, and a held taunt (0x296) turns
-//! its mob to its caster as `taunt` says. Any
-//! other kind is held and does nothing more; a held ability swap (0x282) puts its pairs on its
-//! player's bar ([`crate::Registry::swaps`]).
+//! familiar's with it (`crate::allies`), a held block converter acts as `periodic` says, a
+//! held drain (0x25E) takes from its add its minion's health or its player's energy as `drain`
+//! says, a held taunt (0x296) turns its mob to its caster as `taunt` says, and a held leech
+//! (0x232) heals its holder at the hits it deals as `leech` says. Any other kind is
+//! held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
+//! ([`crate::Registry::swaps`]).
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
 //! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
-//! see (`TOLD_SHAPE`), nor of an inline effect, which no file names (ours); a mob's cast on itself
-//! that its 0x142 ends is told too (OBSERVED 103-463 capture 2026-11-14: the Hydrakken's two
-//! magnet auras in f1 from its splitter's tick to their 3 s). A player who comes later is shown
-//! what is held. A mob's death or a
-//! holder's removal drops its effects silently. A player's death ends all its effects with their removals at the next tick, a leave drops them with the
-//! player, and a class switch ends those of its old bar's items. Times are on the instance's clock
-//! until troved encodes them.
+//! see (`shows`), nor of an inline effect, which no file names (ours), a drain (0x25E), whose
+//! minion's spawn carries no effect either, nor of a held 0x5C's stats child (0x110) on a player
+//! that shows nothing, whose mods alone are told (INFERRED: OBSERVED 11 of 11 ghost forms,
+//! tombraiser step TR3); a mob's cast on itself that its 0x142 ends is told too (OBSERVED 103-463
+//! capture 2026-11-14: the Hydrakken's two magnet auras in f1 from its splitter's tick to their
+//! 3 s). A player who comes later is shown what is held, and the mods of a player's untold ones
+//! (`show`). A mob's death or a holder's removal drops its effects silently. A player's death ends
+//! all its effects with their removals at the next tick, a leave drops them with the player, a
+//! class switch ends those of its old bar's items, and a click on an icon ends the effect its
+//! player may remove (`Instance::click_off`). Times are on the instance's clock until troved
+//! encodes them.
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, section 3.6.
 //!
@@ -109,16 +124,17 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    Applies, Condition, CooldownChange, DamageInfo, EffectBase, EffectDetail, GRAPH_MODE, Modifier,
-    Prefab, RandomEffect, Readiness, StatEffect, prefab_key,
+    APPLY_EFFECTS_COMPONENT, Applies, ApplyEffects, Condition, CooldownChange, DRAIN_COMPONENT,
+    DamageInfo, EffectBase, EffectDetail, FUEL_POOLS_COMPONENT, GRAPH_MODE, Modifier, Prefab,
+    RandomEffect, Readiness, STAT_EFFECT_COMPONENT, StatEffect, TAGS_COMPONENT, prefab_key,
 };
 
 use crate::ability_entities::{life_end, spawn_effects};
-use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Sim, Vitals};
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, MobModifier, MobSheet, SheetChange};
 use crate::motion::Blocks;
-use crate::stats::{POWER_RANK, Source, StatSheet};
+use crate::stats::{MAX_HEALTH, POWER_RANK, Source, StatSheet};
 
 /// The intercept's modes that catch an effect (FACT `FUN_1406e6a70`).
 pub(crate) const INTERCEPTING_MODES: [i64; 3] = [0, 1, 5];
@@ -148,10 +164,22 @@ pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 pub(crate) const SERVER_ONLY: [u64; 8] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156];
 
 /// A prefab of a [`SERVER_ONLY`] kind that also holds one of these is told all the same: a particle
-/// effect, attachment effects, a sound or tags (INFERRED: OBSERVED, 4 goldens, each of 32 told ones
-/// holds one, each of the Boomeranger's 4 untold none; `minibloom_spawner` told once in the capture
-/// of 103-459).
+/// effect, attachment effects, a sound or tags (INFERRED: OBSERVED, 5 goldens of 103-455 to
+/// 103-457, each of 63 told ones holds one, each of the Boomeranger's 4 untold none;
+/// `minibloom_spawner` told once in the capture of 103-459).
 pub(crate) const TOLD_SHAPE: [u64; 4] = [0x2C, 0x16A, 0x12, 0xD4];
+
+/// Whether `found` holds a kind of [`TOLD_SHAPE`], tags only when one is not [`TRANSIENT`]
+/// (INFERRED: OBSERVED, the Tomb Raiser's 15 splitters and branches held only it, none told;
+/// tombraiser step TR3).
+pub(crate) fn shows(found: &Prefab) -> bool {
+    let only_transient = found
+        .tags
+        .iter()
+        .all(|tag| tag.eq_ignore_ascii_case(TRANSIENT));
+    let real = |kind: u64| kind != TAGS_COMPONENT || found.tags.is_empty() || !only_transient;
+    TOLD_SHAPE.iter().any(|&kind| found.has(kind) && real(kind))
+}
 
 /// Attachment effects, which a mob's spawner (0x11A) must hold to be told (module docs): OBSERVED
 /// 103-463 capture 2026-11-14, the Hydrakken's spews 32 of 32 told and the Dreadnought's salvo
@@ -164,6 +192,9 @@ const ATTACHMENTS: u64 = 0x16A;
 /// 0.079 to 0.083 s after their adds, 32 of 32, the Hydrakken's rampage splitter 0.076 s on and
 /// the Dreadnought's blast splitter 0.080 s on, both in f0; the margin ours).
 const TOLD_HOLD: Duration = Duration::from_millis(60);
+
+/// How long after its start an absorb with f5 removes its holder (FACT `FUN_1405f2f70`).
+pub(crate) const ABSORB_REMOVAL: Duration = Duration::from_millis(1);
 
 /// How long past its life a mob's fire holds the damage copy it leaves (module docs): about 0.1 s,
 /// so that the copy goes at the first tick at or past its life and 0.1 s (OBSERVED 103-463 capture
@@ -272,6 +303,9 @@ pub struct KindState {
     /// Whether a held 0x5C with s1.f6 saw its holder begin an item without
     /// `nointeractiondespawn`, so that it ends at the next tick (`kinds`).
     pub despawning: bool,
+    /// Whether a leech (0x232) of one use healed, so that it heals no more until a refresh
+    /// (`leech`).
+    pub leeched: bool,
     /// The tiers fuel tiers (0x1CE) put on, by index, each with the effects it added or refreshed
     /// (`kinds`).
     pub tiers: BTreeMap<usize, Vec<EntityId>>,
@@ -309,7 +343,7 @@ pub struct Effect {
     pub start: Instant,
     /// When it ends; `None` for one that never does.
     pub end: Option<Instant>,
-    /// When its 0x142 removes it, a mob's cast's (module docs).
+    /// When its 0x142 removes it (module docs).
     pub removal: Option<Instant>,
     /// How many times it was refreshed ([`trove_content::tables::Refreshes`]).
     pub refreshes: u32,
@@ -425,6 +459,9 @@ pub struct EffectStore {
     hits: Vec<dot::EffectHit>,
     /// The triggers' fires waiting for the next tick (`trigger`).
     fires: Vec<trigger::Fire>,
+    /// The dead holder whose own death trigger's effect applies now, live for that apply alone
+    /// (`trigger`).
+    mourned: Option<EntityId>,
 }
 
 impl EffectStore {
@@ -482,9 +519,11 @@ impl EffectStore {
 
 impl Sim {
     /// Whether `holder` is a live holder of the instance: a player or a mob not dead, an ability
-    /// entity of the holder store.
+    /// entity of the holder store, or a dead one still held while its own death trigger's effect
+    /// applies (`trigger`).
     pub(crate) fn live(&self, holder: EntityId) -> bool {
-        self.ents.holder.contains_key(&holder) && !self.ents.dead(holder)
+        self.ents.holder.contains_key(&holder)
+            && (!self.ents.dead(holder) || self.effects.mourned == Some(holder))
     }
 
     /// Whether `holder` holds `tag`, among its own prefab's tags or an effect's it holds (FACT
@@ -556,7 +595,7 @@ impl Sim {
             if !requirements
                 .conditions
                 .iter()
-                .all(|condition| self.meets(actor, condition))
+                .all(|condition| self.meets(actor, condition, now))
             {
                 return Err(Refusal::Requirements);
             }
@@ -569,8 +608,10 @@ impl Sim {
     /// a mode but the three FACT ones never holds (ours); its health share is its vitals' (FACT
     /// `FUN_140858730`) and its phase its mind's; its tags are its own and its effects'
     /// ([`Sim::holds_tag`]) and its bar's (module docs); a `setnone` holds where none of its own
-    /// does.
-    pub(crate) fn meets(&self, actor: EntityId, condition: &Condition) -> bool {
+    /// does, a `setall` where all do. Its zone is the adventure ground's where it stands at `now`
+    /// ([`Sim::zone_at`]), none off one, its world type the instance's, and its pools a player's,
+    /// or another holder's while it holds any (ours, as troved makes a pool at its first change).
+    pub(crate) fn meets(&self, actor: EntityId, condition: &Condition, now: Instant) -> bool {
         match condition {
             Condition::PowerRank { low, high, mode } => {
                 let rank = match self.player_of(actor) {
@@ -612,7 +653,37 @@ impl Sim {
             }
             // Fails closed over a class not read, which would hold under it.
             Condition::SetNone(inner) => {
-                (inner.iter()).all(|inner| inner.is_read() && !self.meets(actor, inner))
+                (inner.iter()).all(|inner| inner.is_read() && !self.meets(actor, inner, now))
+            }
+            Condition::SetAll(inner) => inner.iter().all(|inner| self.meets(actor, inner, now)),
+            Condition::ZoneTag(tags) => {
+                let zone = self.at(actor, now).and_then(|at| self.zone_at(at));
+                tags.is_empty()
+                    || zone.is_some_and(|zone| {
+                        let mut own = zone.tags.iter();
+                        own.any(|own| tags.iter().any(|tag| own.eq_ignore_ascii_case(tag)))
+                    })
+            }
+            Condition::WorldType { only, never } => {
+                crate::requirements::world_type_allows(only, never, self.world_type)
+            }
+            Condition::Fuel {
+                kind,
+                low,
+                high,
+                mode,
+            } => {
+                let pools = self.player_of(actor).is_some() || self.fuel.holds(actor);
+                let Some(kind) = u32::try_from(*kind).ok().filter(|_| pools) else {
+                    return false;
+                };
+                let amount = self.fuel.amount(actor, kind).trunc();
+                match mode {
+                    0 => amount >= *low,
+                    1 => amount <= *high,
+                    2 => (*low..=*high).contains(&amount),
+                    _ => false,
+                }
             }
             Condition::Always => true,
             Condition::Other(_) => false,
@@ -793,28 +864,21 @@ impl Sim {
         }
         match &effect.detail {
             EffectDetail::Apply(list) if !list.held => {
-                if !list.field_7.is_empty() {
-                    debug!(prefab = %key, "a 0x5C's second list (s1.f7) is not run");
+                // A delayed one is held until its list goes on (module docs).
+                if list.delay > 0.0 {
+                    let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                    self.time_list(id, list.delay, now);
+                    out.steps.push(step(Outcome::Added(id)));
+                    return;
                 }
                 // A mob's with a shape the players see is held, and told, for two ticks (module
                 // docs).
-                let shown = TOLD_SHAPE.iter().any(|kind| found.has(*kind));
-                let by_mob = self.ents.brain.contains_key(&ask.caster);
-                let delays = list.delay > 0.0;
-                if (shown || delays) && by_mob {
+                if shows(found) && self.ents.brain.contains_key(&ask.caster) {
                     let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                     if let Some(added) = self.effects.get_mut(id) {
-                        // A delayed one's list goes on at its own end (module docs).
-                        (added.end, added.state.next_fire) = if delays {
-                            (None, added.end)
-                        } else {
-                            (Some(now + TOLD_HOLD), None)
-                        };
+                        added.end = Some(now + TOLD_HOLD);
                     }
                     out.steps.push(step(Outcome::Added(id)));
-                    if delays {
-                        return;
-                    }
                 } else {
                     out.steps.push(step(Outcome::Ran));
                 }
@@ -901,6 +965,24 @@ impl Sim {
                 out.steps.push(step(Outcome::Added(id)));
                 return;
             }
+            EffectDetail::Absorb(absorb) => {
+                let receiver = self.absorber(ask, absorb.to_parent);
+                if absorb.amount > 0.0 && absorb.kind > 0 && self.holds_pools(receiver) {
+                    let gained = self.change_fuel(receiver, absorb.kind, absorb.amount, now);
+                    out.events.extend(gained);
+                }
+                let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                if let Some(added) = self.effects.get_mut(id) {
+                    added.end = Some(now);
+                }
+                if absorb.removes && self.ents.owner.contains_key(&ask.holder) {
+                    let gone = now + ABSORB_REMOVAL;
+                    let removal = self.ents.removal.entry(ask.holder).or_insert(gone);
+                    *removal = (*removal).min(gone);
+                }
+                out.steps.push(step(Outcome::Added(id)));
+                return;
+            }
             EffectDetail::Renew(renew) => {
                 out.events
                     .extend(self.renew(ask.holder, &renew.effects, now));
@@ -954,6 +1036,14 @@ impl Sim {
         if let Some(id) = held_copy {
             self.refresh_effect(id, ask.source, &effect.base, now, &mut out.events);
             out.steps.push(step(Outcome::Refreshed(id)));
+            // A held 0x5C applies its list at each apply (module docs).
+            if let EffectDetail::Apply(list) = &effect.detail {
+                let child = Ask {
+                    parent: Some(id),
+                    ..ask
+                };
+                self.apply_list(child, list, now, depth, out);
+            }
             return;
         }
         let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
@@ -968,20 +1058,52 @@ impl Sim {
         }
         match &effect.detail {
             EffectDetail::Apply(list) => {
-                // A held 0x5C: what it applies is its own (module docs).
                 let child = Ask {
                     parent: Some(id),
                     ..ask
                 };
-                for next in &list.effects {
-                    self.apply_step(child, next, Via::Applier, now, depth + 1, out);
-                }
+                self.apply_list(child, list, now, depth, out);
             }
             EffectDetail::Pulse(_) if self.due(id, now) => self.pulse(id, now, depth + 1, out),
+            EffectDetail::Drain(drain) => out.events.extend(self.drain(id, drain, now)),
             EffectDetail::Convert(transformer) => self.convert(id, transformer, now),
             EffectDetail::ShapedHit(shaped) => self.shaped_hit(id, shaped, now, depth + 1, out),
             _ => {}
         }
+    }
+
+    /// The list of the held 0x5C `ask.parent` at `now`, each effect its child: applied at once, or
+    /// with a delay timed for `periodic` (module docs); the rest not once a child ended it (ours).
+    fn apply_list(
+        &mut self,
+        ask: Ask,
+        list: &ApplyEffects,
+        now: Instant,
+        depth: u8,
+        out: &mut Application,
+    ) {
+        match ask.parent {
+            Some(id) if list.delay > 0.0 => self.time_list(id, list.delay, now),
+            _ => {
+                for next in &list.effects {
+                    if ask.parent.is_some_and(|id| self.effects.get(id).is_none()) {
+                        break;
+                    }
+                    self.apply_step(ask, next, Via::Applier, now, depth + 1, out);
+                }
+            }
+        }
+    }
+
+    /// Times the list of the delayed 0x5C `id`, added or refreshed at `now`: `delay` seconds on,
+    /// or at its end if that comes first (module docs).
+    fn time_list(&mut self, id: EntityId, delay: f64, now: Instant) {
+        let Some(effect) = self.effects.get_mut(id) else {
+            return;
+        };
+        let age = Duration::try_from_secs_f64(delay).ok();
+        let age = age.and_then(|age| now.checked_add(age));
+        effect.state.next_fire = age.into_iter().chain(effect.end).min();
     }
 
     /// The entry of `random` the dice pick (module docs; FACT `FUN_140832690`): the first whose
@@ -1065,6 +1187,36 @@ impl Sim {
         let on_player = self.ents.session.contains_key(&copy.holder);
         let held = end_of(base, on_player, now).and_then(|end| end.checked_add(COPY_HOLD));
         copy.end = held.into_iter().chain(copy.removal).min();
+    }
+
+    /// Who an absorb that `ask` applies fills (module docs): with `to_parent` the holder of the
+    /// first effect up the chain of parents, else its caster; else its holder's owner.
+    fn absorber(&self, ask: Ask, to_parent: bool) -> EntityId {
+        if !to_parent {
+            return self
+                .ents
+                .owner
+                .get(&ask.holder)
+                .copied()
+                .unwrap_or(ask.holder);
+        }
+        let mut first = ask.parent.and_then(|id| self.effects.get(id));
+        for _ in 0..MAX_DEPTH {
+            match first.and_then(|effect| self.effects.get(effect.parent?)) {
+                Some(up) => first = Some(up),
+                None => break,
+            }
+        }
+        first.map_or(ask.caster, |effect| effect.holder)
+    }
+
+    /// Whether `entity` keeps fuel pools ([`FUEL_POOLS_COMPONENT`]): a player, or an entity whose
+    /// prefab holds them.
+    pub(crate) fn holds_pools(&self, entity: EntityId) -> bool {
+        let spawned = self.ents.spawned.get(&entity);
+        let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
+        self.ents.session.contains_key(&entity)
+            || prefab.is_some_and(|prefab| prefab.has(FUEL_POOLS_COMPONENT))
     }
 
     /// A 0x220's removal of `holder` `seconds` after `now` (module docs): only an ability entity's,
@@ -1176,6 +1328,7 @@ impl Sim {
         };
         effect.start = now;
         effect.refreshes = effect.refreshes.saturating_add(1);
+        effect.state.leeched = false;
         let on_player = self.ents.session.contains_key(&effect.holder);
         effect.end = end_of(base, on_player, now)
             .into_iter()
@@ -1226,12 +1379,21 @@ impl Sim {
             tags.push(TRANSIENT.to_owned());
         }
         let on_player = self.ents.session.contains_key(&ask.holder);
-        let by_mob = self.ents.brain.contains_key(&ask.caster);
-        let removal = by_mob.then(|| life_end(found, now)).flatten();
+        let removal = life_end(found, now);
         let lasts = end_of(&component.base, on_player, now);
+        // A held 0x5C's stats child on a player tells its mods alone, and a drain nothing (module
+        // docs).
+        let parent = ask.parent.and_then(|parent| self.effects.get(parent));
+        let parent = parent.and_then(|parent| self.content.prefabs.get(&parent.prefab));
+        let in_held = parent.and_then(|parent| Some(&parent.effect.as_ref()?.detail));
+        let in_held = matches!(in_held, Some(EffectDetail::Apply(list)) if list.held);
+        let mods_alone = on_player && in_held && component.component == STAT_EFFECT_COMPONENT;
+        let shown = shows(found);
         let told = !found.is_inline()
+            && component.component != DRAIN_COMPONENT
+            && (shown || !mods_alone)
             && (!SERVER_ONLY.contains(&component.component)
-                || TOLD_SHAPE.iter().any(|kind| found.has(*kind))
+                || shown
                 || matches!(&component.detail, EffectDetail::Apply(list) if list.held && !list.icon.is_empty()));
         let effect = Effect {
             id,
@@ -1308,8 +1470,9 @@ impl Sim {
     }
 
     /// Puts the mods `modifiers` of the effect `id`, their source `source`, on `holder`: a
-    /// player's sheet or a mob's; an ability entity keeps none here (module docs).
-    fn put_mods(
+    /// player's sheet, a mob's or a minion's, a minion's health told where its most moved it;
+    /// another ability entity keeps none here (module docs).
+    pub(crate) fn put_mods(
         &mut self,
         id: EntityId,
         holder: EntityId,
@@ -1342,6 +1505,7 @@ impl Sim {
                     source: source.0 as i64,
                 })
                 .collect();
+            let before = self.ents.vitals.get(&holder).map(Vitals::now);
             if let Some(change) = self.set_mob_mods(holder, id, entries)
                 && !change.is_empty()
             {
@@ -1349,13 +1513,55 @@ impl Sim {
                     mob: holder,
                     change,
                 };
-                events.extend(self.to_all(&event));
+                // A minion's to those told of it, as its other updates.
+                events.extend(self.to_viewers(holder, &event));
             }
+            self.tell_minion_health(holder, before, events);
         }
     }
 
-    /// Ends the effect `id`: its removal and its mods' when `told`, else silently (module docs).
+    /// Tells `holder`'s health to the players told of it, where it is a minion whose mods moved
+    /// it from `before`.
+    fn tell_minion_health(
+        &self,
+        holder: EntityId,
+        before: Option<f64>,
+        events: &mut Vec<Outgoing>,
+    ) {
+        let health = self.ents.vitals.get(&holder).map(Vitals::now);
+        if let Some(health) = health.filter(|_| health != before)
+            && self.ents.minion.contains_key(&holder)
+        {
+            let event = WorldEvent::MobHealth {
+                mob: holder,
+                health,
+            };
+            events.extend(self.to_viewers(holder, &event));
+        }
+    }
+
+    /// Ends the effect `id`: its removal and its mods' when `told`, else silently, then its held
+    /// parent if the parent's s1.f7 lists it (module docs).
     fn end_effect(&mut self, id: EntityId, told: bool, events: &mut Vec<Outgoing>) {
+        // A parent that is ending is gone from the store already, so its own s1.f3 does not end it
+        // again (FACT `FUN_140792900` for f7; the guard ours).
+        let listed = |parent: &Effect, child: &Effect| {
+            let found = self.content.prefabs.get(&parent.prefab);
+            let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
+            matches!(detail, Some(EffectDetail::Apply(list)) if list.field_7.contains(&child.prefab))
+        };
+        let parent = (self.effects.get(id)).and_then(|child| {
+            let parent = self.effects.get(child.parent?)?;
+            listed(parent, child).then_some(parent.id)
+        });
+        self.end_one(id, told, events);
+        if let Some(parent) = parent {
+            self.end_effect(parent, told, events);
+        }
+    }
+
+    /// [`Sim::end_effect`] of `id` alone, with its children.
+    fn end_one(&mut self, id: EntityId, told: bool, events: &mut Vec<Outgoing>) {
         let Some(effect) = self.effects.remove(id) else {
             return;
         };
@@ -1413,15 +1619,20 @@ impl Sim {
                 };
                 events.extend(self.to_all(&event));
             }
-        } else if let Some(change) = self.set_mob_mods(holder, id, Vec::new())
-            && told
-            && !change.is_empty()
-        {
-            let event = WorldEvent::MobSheetChanged {
-                mob: holder,
-                change,
-            };
-            events.extend(self.to_all(&event));
+        } else {
+            let before = self.ents.vitals.get(&holder).map(Vitals::now);
+            if let Some(change) = self.set_mob_mods(holder, id, Vec::new())
+                && told
+                && !change.is_empty()
+            {
+                let event = WorldEvent::MobSheetChanged {
+                    mob: holder,
+                    change,
+                };
+                events.extend(self.to_viewers(holder, &event));
+            }
+            // A fall of its most clamps a minion's health.
+            self.tell_minion_health(holder, before, events);
         }
     }
 
@@ -1433,6 +1644,13 @@ impl Sim {
         }
         events
     }
+}
+
+/// Whether `effect` is a 0x5C whose list is due at `now`, which goes on before its end
+/// (`periodic`).
+fn lists_due(effect: &Effect, now: Instant) -> bool {
+    effect.component == APPLY_EFFECTS_COMPONENT
+        && effect.state.next_fire.is_some_and(|at| at <= now)
 }
 
 /// `stats` without any effect's mods ([`crate::stats::Source::Effect`]), and `vitals` within the
@@ -1457,6 +1675,24 @@ impl Instance {
     #[must_use]
     pub fn mob_sheet(&self, mob: EntityId) -> Option<&MobSheet> {
         self.sim.ents.brain.get(&mob).map(|mind| &mind.sheet)
+    }
+
+    /// `session`'s player asks to end its effect `id` (`UserRequestRemoveEffect`, FACT
+    /// `FUN_1406bd780`): one whose prefab a player may remove ([`Prefab::removable`]) ends as any
+    /// end, told, its children and its parent's f7 with it; any other id changes nothing.
+    pub(crate) fn click_off(&mut self, session: SessionId, id: EntityId) -> Vec<Outgoing> {
+        let holder = self.player_state(session).map(|player| player.entity);
+        let held = self
+            .sim
+            .effects
+            .get(id)
+            .filter(|effect| Some(effect.holder) == holder);
+        let prefabs = &self.sim.content.prefabs;
+        if !held.is_some_and(|effect| prefabs.get(&effect.prefab).is_some_and(Prefab::removable)) {
+            debug!(session = %session, effect = %id, "a click-off of no removable effect ignored");
+            return Vec::new();
+        }
+        self.sim.end_effects(vec![id], true)
     }
 }
 
@@ -1483,7 +1719,7 @@ impl Sim {
                 silent.push(id);
             } else if effect.state.given_back
                 || effect.state.despawning
-                || effect.end.is_some_and(|end| now > end)
+                || effect.end.is_some_and(|end| now > end) && !lists_due(effect, now)
             {
                 due.push(id);
             }
@@ -1762,13 +1998,26 @@ impl Sim {
     /// The mob `id`'s sheet with `mods` under `key`, an effect's or a timed use's
     /// (`MobSheet::set_effect`): its speed and its most health follow the sheet, the most over
     /// its spawn's ([`MobSheet::most`]), its health within it (Shadow Titans steps S3a and B1).
-    /// What changed; `None` for no mob.
+    /// A minion's sheet takes them too, a walker's speed following it (the Tomb Raiser's step
+    /// TR7), and its most over its birth's, a rise raising its health by as much (INFERRED, the
+    /// Tomb Raiser's D17). What changed; `None` for neither.
     pub(crate) fn set_mob_mods(
         &mut self,
         id: EntityId,
         key: EntityId,
         mods: Vec<MobModifier>,
     ) -> Option<SheetChange> {
+        if let Some(minion) = self.ents.minion.get_mut(&id) {
+            let mut change = minion.sheet.set_effect(key, mods);
+            if let Some(walker) = &mut minion.walker {
+                change.size = walker.pace(walker.slow(), &minion.sheet);
+            }
+            let born = self.ents.stats.get(&id).map(|stats| stats.stat(MAX_HEALTH));
+            if let (Some(born), Some(vitals)) = (born, self.ents.vitals.get_mut(&id)) {
+                vitals.grow(minion.sheet.most(f64::from(born)));
+            }
+            return Some(change);
+        }
         let mind = self.ents.brain.get_mut(&id)?;
         let change = mind.sheet.set_effect(key, mods);
         mind.ai.set_speed_factor(mind.sheet.movement_factor());
@@ -1789,6 +2038,7 @@ mod tests;
 mod dot;
 mod drain;
 mod kinds;
+mod leech;
 mod periodic;
 mod pickups;
 #[cfg(test)]

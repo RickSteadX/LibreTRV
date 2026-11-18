@@ -62,13 +62,13 @@
 //! from there (FACT `FUN_14086bfc0`), its flags handing on the caster, the team and the stats
 //! (INFERRED), or from a `RandomVelocity` place throws them from its offset at its velocity turned
 //! by a yaw and times a factor, each drawn in its range with the instance's dice (INFERRED, one
-//! seed of S1's Mini Bloom), or from a `Ring` place sets them evenly round a start the dice draw,
-//! each at f0 from the holder, f2 from there, at f1 turned as its way out (OBSERVED, every group of
-//! the new capture); an item's cast is its player's (ours). A zone spawn's creature
-//! ([`NPC_ZONE`]) is a mob instead: the roster's of its prefab at the world's level, a Titan's at
-//! the level the Titan tells, as it tells it too (Shadow Tower step T7B), of Normal rank
-//! (INFERRED), its spawn's f18 tags added, its caster its owner (f3), unhurt for f11 and
-//! `UNHURT_HOLD` more, gone at f8 or its 0x142, the f14 on it cast by the caster, within the
+//! seed of S1's Mini Bloom), or from a `Ring` place sets them evenly round its holder's heading
+//! (FACT `FUN_14086c630`), each at f0 from the holder, f2 from there, at f1 turned as its way out
+//! (OBSERVED, every group of the new capture); an item's cast is its player's (ours). A zone
+//! spawn's creature ([`NPC_ZONE`]) is a mob instead: the roster's of its prefab at the world's
+//! level, a Titan's at the level the Titan tells, as it tells it too (Shadow Tower step T7B), of
+//! Normal rank (INFERRED), its spawn's f18 tags added, its caster its owner (f3), unhurt for f11
+//! and `UNHURT_HOLD` more, gone at f8 or its 0x142, the f14 on it cast by the caster, within the
 //! world's `max_mobs` (Shadow Titans step S3b), naming the spawner's holder as where it came
 //! from ([`MobView::from`]); a Titan's wakes after tuning.yaml's
 //! `ai.summon_wake_ms`, faces one of `SUMMON_TURNS`, not its place's heading (B5), and carries
@@ -146,7 +146,7 @@ use trove_content::tables::{
 use crate::abilities::Fire;
 use crate::columns::COLUMN_HEIGHT;
 use crate::combat::{HitForm, HitKind, MOB_HEIGHT, MeleeReach, TARGET_RADIUS, rotate};
-use crate::effects::{EffectMap, NO_CASTER, SpawnRequest, TOLD_SHAPE, Via};
+use crate::effects::{EffectMap, NO_CASTER, Outcome, SpawnRequest, Via, shows};
 use crate::entities::{Birth, Entities};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
@@ -814,8 +814,31 @@ impl Sim {
     /// flag): its chain stays a mob's once that mob is gone, which the brain store no longer says.
     pub(crate) fn chain_targets(&self, caster: EntityId, mob: bool, now: Instant) -> Vec<Target> {
         let root = root_of(&self.ents, caster);
+        self.listed(caster, mob, [Some(caster), Some(root)], now)
+    }
+
+    /// [`Sim::targets`] leaving out `left` alone, if any: a 0x108 fire's (FACT `FUN_1405fc500`;
+    /// [`finder::Leaves`]).
+    pub(crate) fn targets_but(
+        &self,
+        caster: EntityId,
+        left: Option<EntityId>,
+        now: Instant,
+    ) -> Vec<Target> {
+        self.listed(caster, false, [left, None], now)
+    }
+
+    /// The live entities but `left` as targets of `caster`'s chain, a mob's when `mob`.
+    fn listed(
+        &self,
+        caster: EntityId,
+        mob: bool,
+        left: [Option<EntityId>; 2],
+        now: Instant,
+    ) -> Vec<Target> {
+        let root = root_of(&self.ents, caster);
         let side = (root, mob || self.ents.brain.contains_key(&root));
-        let other = |id: EntityId| id != caster && id != root;
+        let other = |id: EntityId| !left.contains(&Some(id));
         let target = |entity: EntityId, feet: [f32; 3]| self.target_as(entity, feet, side, now);
         let mobs = self
             .ents
@@ -919,7 +942,7 @@ impl Sim {
     /// alone (ours); any other pair is hostile, but for one chain's own entities, a player's
     /// minions among them (FACT `FUN_140784200`: the caster's own entity is a friend). A fuse on
     /// the mob side is hurt by every player's chain alone, its own thrower's too (module docs).
-    fn hostile(&self, (root, mob): (EntityId, bool), target: EntityId) -> bool {
+    pub(crate) fn hostile(&self, (root, mob): (EntityId, bool), target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
             return self.ents.session.contains_key(&root);
         }
@@ -1678,9 +1701,11 @@ impl Sim {
     /// Lands a hit on each of `targets` in turn by `land`, then, with `hit` its `DamageParameters`
     /// cast by `caster` with the source `source`, its f16 on each it landed on and that effect's
     /// spawns, `depth` spawns deep, and its f20 once on the chain's root, however many it landed
-    /// on; last the kills' experience for `session`'s player (module docs). An engine's hit's
-    /// tail, and an engine-run melee strike's (`Instance::strike`); with no `hit` a strike of
-    /// today's, which lands alone. A hit of damage type −1 is never applied; its f16 still goes on.
+    /// on, a leech it adds or refreshes there hearing the landings of `caster`, its holder, but one
+    /// unspent at the start, which heard them (`crate::effects`'s `leech`); last the kills'
+    /// experience for `session`'s player (module docs). An engine's hit's tail, and an engine-run
+    /// melee strike's (`Instance::strike`); with no `hit` a strike of today's, which lands alone. A
+    /// hit of damage type −1 is never applied; its f16 still goes on.
     pub(crate) fn land_all(
         &mut self,
         blocks: &Blocks,
@@ -1690,6 +1715,15 @@ impl Sim {
         mut land: impl FnMut(&mut Self, EntityId) -> Option<Landing>,
     ) -> Vec<Outgoing> {
         let (mut events, mut kills, mut second) = (Vec::new(), 0u32, None);
+        let mut took = Vec::new();
+        // The leeches that hear each landing as it lands, which an f20 refresh must not replay.
+        let heard: Vec<EntityId> = match hit {
+            Some(hit) if !hit.second_effect.is_empty() => self.unspent_leeches(caster, now),
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
         for &target in targets {
             let owner = hit.and_then(|hit| self.second_holder(hit, target, caster));
             if hit.is_none_or(|hit| hit.hit.damage_type != NEVER_APPLIED) {
@@ -1698,6 +1732,7 @@ impl Sim {
                 };
                 events.extend(landing.events);
                 kills = kills.saturating_add(landing.kills);
+                took.extend(landing.took);
             }
             if let Some(hit) = hit.filter(|hit| !hit.on_hit.is_empty()) {
                 let applied = self.apply((target, caster, source), &hit.on_hit, Via::Hit, now);
@@ -1709,6 +1744,18 @@ impl Sim {
         if let (Some(owner), Some(hit)) = (second, hit) {
             let applied = self.apply((owner, owner, source), &hit.second_effect, Via::Hit, now);
             events.extend(applied.events);
+            let added: Vec<EntityId> = (applied.steps.iter())
+                .filter_map(|step| match step.outcome {
+                    Outcome::Added(id) | Outcome::Refreshed(id) => Some(id),
+                    _ => None,
+                })
+                .filter(|id| !heard.contains(id))
+                .collect();
+            if owner == caster && !added.is_empty() {
+                for taken in took {
+                    events.extend(self.leech(owner, taken, now, Some(&added)));
+                }
+            }
             events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
         }
         if let Some(session) = session {
@@ -1767,7 +1814,8 @@ impl Sim {
             let facing = self.yaw(request.holder);
             let (at, yaw, turn) =
                 posed.map_or((at, facing, UNTURNED), |(at, y, turn)| (at, Some(y), turn));
-            let start = spawn.ring.map_or(0.0, |_| TAU * self.dice.unit());
+            // A `Ring`'s first entry heads its holder's way (FACT `FUN_14086c630`).
+            let start = facing.unwrap_or(0.0);
             let gap = TAU / spawn.prefabs.len().max(1) as f32;
             // A `ThrowTarget`'s entries, one a prefab it lists at most (the Dreadnought's C17).
             let most = spawn.prefabs.len();
@@ -2385,7 +2433,7 @@ impl Sim {
 
     /// The effects the entity `id` holds, as its spawn carries them (module docs): no 0x108
     /// (OBSERVED: the boomerang catches' explosions spawn with no 0x102, 75 of 75, their 0x108s
-    /// showing nothing), but on a mob's chain's entity one that shows something (`TOLD_SHAPE`;
+    /// showing nothing), but on a mob's chain's entity one that shows something (`effects::shows`;
     /// INFERRED from a twin, the lava converter's, 33 of 33: the Daughter's geysers).
     fn held_from_birth(&self, id: EntityId) -> Vec<BirthEffect> {
         let mob = self
@@ -2393,10 +2441,7 @@ impl Sim {
             .spawned
             .get(&id)
             .is_some_and(|spawned| spawned.mob);
-        let shows = |path: &str| {
-            let found = self.content.prefabs.get(path);
-            found.is_some_and(|found| TOLD_SHAPE.iter().any(|kind| found.has(*kind)))
-        };
+        let shows = |path: &str| self.content.prefabs.get(path).is_some_and(shows);
         self.effects
             .on(id)
             .filter(|effect| {

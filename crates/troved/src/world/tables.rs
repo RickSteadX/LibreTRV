@@ -188,6 +188,7 @@ fn stand_ins(data: &Data) -> Prefabs {
         reach: firefly.range,
         give_up: firefly.give_up,
         back_away: firefly.back_away,
+        ..Behaviour::DEFAULT
     };
     let mobs = data.roster().flat_map(|(_, mob)| {
         let shoots = mob.shot.is_some();

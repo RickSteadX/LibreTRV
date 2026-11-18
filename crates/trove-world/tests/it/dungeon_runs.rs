@@ -1067,6 +1067,7 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let noaggro = Prefab {

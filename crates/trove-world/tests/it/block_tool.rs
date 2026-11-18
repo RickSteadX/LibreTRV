@@ -328,6 +328,7 @@ fn blast_harness() -> Harness {
         player_factor: 1.0,
         unique: false,
         immunity: Vec::new(),
+        removable: false,
         factor: 1.0,
     };
     let spawner = Prefab {

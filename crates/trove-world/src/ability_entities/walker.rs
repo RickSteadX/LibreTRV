@@ -19,10 +19,15 @@
 //! on the ground plane as a mob's, ours).
 //!
 //! A `minionMelee`'s map has no `return` state, and what its give-up does then is UNKNOWN, so it
-//! never gives up by time and stays where its target is lost, as a boss's mind does; it stays on the
-//! ground and does not follow its owner (ours, FACT its follow's numbers are all 0). Its state goes
-//! out on 0x25C (FACT `FUN_14074eb30`), the key on a change only, leaving out the official 0.04 s
-//! flicker between 1 and 2 (OBSERVED, unexplained).
+//! never gives up by time and stays where its target is lost, as a boss's mind does. With no
+//! target, farther than its 0xDE f5 from its owner, a player, on the ground plane, it goes to it in
+//! state 5, then stands within it in state 1 (FACT the state map, `FUN_14074eb30`; OBSERVED the
+//! phoenix's 2.45 blocks for its 2.5) until its owner is past it by `allies.follow_margin` (ours,
+//! as an ally's `start_after` over its `keep_near`), at the ally pace (`crate::allies`): its
+//! owner's speed, told as its `MatchOwnerSpeed` set (OBSERVED), while its owner goes faster than
+//! `speed_step`, else its walk; its wander within it and a catch-up are left out (ours). Its state
+//! goes out on 0x25C (FACT `FUN_14074eb30`), the key on a change only, leaving out the official
+//! 0.04 s flicker between 1 and 2 and between 1 and 5 (OBSERVED, unexplained).
 //!
 //! When its mind would swing it uses a sequence of its brain's: a draw by f2's weight among those
 //! not cooling, as a boss's (ours, the exe's pick is not in the client, `FUN_1406126c0` calling a
@@ -48,7 +53,8 @@
 //!
 //! The stat effects of its spawn's 0x11A f14 go on its sheet, unended, told in its birth's frame as a
 //! mob's sheet's above its slows' keys, each effect under an id of its own; no 0x102 names them
-//! (OBSERVED 21 of 21, whose keys start at 0: ours, the keys name the entries).
+//! (OBSERVED 21 of 21, whose keys start at 0: ours, the keys name the entries). Its speed is its
+//! use's slow times its sheet's effects' factor, as a mob's (the Tomb Raiser's step TR7).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -66,8 +72,8 @@ use crate::data::{Ai, Data};
 use crate::effects::mods_source;
 use crate::events::{EntityId, EntityIds, Outgoing, WorldEvent};
 use crate::instance::Sim;
-use crate::mobs::sheet::{FIRST_EFFECT_KEY, MOVEMENT_SPEED, MobModifier};
-use crate::mobs::{Act, Brain, MOB_BOUNDS, MOB_GRAVITY, MobSeed, settle};
+use crate::mobs::sheet::{FIRST_EFFECT_KEY, MOVEMENT_SPEED, MobModifier, MobSheet};
+use crate::mobs::{Act, Brain, Leader, MOB_BOUNDS, MOB_GRAVITY, MobSeed, settle};
 use crate::motion::{Blocks, body_box, overlaps};
 use crate::stats::{STAT_COUNT, Source, StatSheet};
 
@@ -148,8 +154,8 @@ pub(crate) struct Walker {
     period: Duration,
     /// When it next picks anew.
     picks: Instant,
-    /// How many entries its spawn's f14 holds on its 0x0E f1.
-    mods: usize,
+    /// Its use's slow while on.
+    slow: Option<f32>,
     /// Its slots' abilities and its use under way.
     pub(super) uses: Uses,
     /// Whether its mind would swing, and it has not yet.
@@ -213,7 +219,7 @@ impl Walker {
             search,
             period,
             picks: now + period,
-            mods: 0,
+            slow: None,
             uses: Uses::default(),
             asked: false,
             next: VecDeque::new(),
@@ -221,13 +227,32 @@ impl Walker {
         }
     }
 
-    /// The walker with `mods` entries from its spawn's f14 and its slots' `items`.
-    pub(super) fn with(self, mods: usize, items: &[(EntityId, String)]) -> Self {
+    /// The walker with its slots' `items`.
+    pub(super) fn with(self, items: &[(EntityId, String)]) -> Self {
         Self {
-            mods,
             uses: Uses::of(items),
             ..self
         }
+    }
+
+    /// Its speed from now on under its use's `slow` and its `sheet`'s factor: the count of its
+    /// 0x0E map, the sheet's with its slows (module docs).
+    pub(crate) fn pace(&mut self, slow: Option<f32>, sheet: &MobSheet) -> usize {
+        self.slow = slow;
+        let factor = slow.unwrap_or(1.0) * sheet.movement_factor();
+        self.brain.set_speed_factor(factor);
+        let walking = self.brain.target().is_none();
+        sheet.len() + usize::from(walking) + usize::from(slow.is_some())
+    }
+
+    /// Its time between swings from now on (`crate::fuel`'s upgrades).
+    pub(crate) fn act_every(&mut self, period: Duration) {
+        self.brain.set_attack_period(period);
+    }
+
+    /// Its use's slow while on.
+    pub(crate) fn slow(&self) -> Option<f32> {
+        self.slow
     }
 
     /// The slot of `ability`.
@@ -310,16 +335,47 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let spawned = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
         let creature = content.prefabs.get(spawned);
+        let owner = self.ents.owner.get(&id).and_then(|owner| {
+            let player = self.players.get(self.ents.session.get(owner)?)?;
+            let going = player.velocity[0].hypot(player.velocity[2]);
+            Some((player.position.to_array(), going))
+        });
         let Some(minion) = self.ents.minion.get_mut(&id) else {
             return Vec::new();
         };
         let brain = minion.behaviour.class.clone();
+        let (follows, within) = (minion.behaviour.is("minionMelee"), minion.behaviour.follow);
+        let held = minion.sheet.matched();
         let Some(walker) = &mut minion.walker else {
             return Vec::new();
         };
+        let (step, walk) = (
+            content.data.tuning().allies.speed_step,
+            walker.brain.chase_speed() * content.data.tuning().ai.walk_slow,
+        );
+        // The ally pace: its owner's speed while it goes, kept within a step, else a walk.
+        let matched = owner.filter(|&(_, going)| going > step).map(|(_, going)| {
+            held.filter(|old| (old - going).abs() <= step)
+                .unwrap_or(going)
+        });
+        let leader = owner.filter(|_| follows).map(|(at, _)| Leader {
+            at,
+            within,
+            starts: within + content.data.tuning().allies.follow_margin,
+            speed: matched.unwrap_or(walk),
+        });
+        walker.brain.lead(leader);
         let mut acts = Vec::new();
         walker.pick(now, &foes, &mut acts);
         acts.extend(walker.brain.think(now, &foes, blocks));
+        let matched = matched.filter(|_| walker.brain.following());
+        let rematch = (matched != held)
+            .then(|| minion.sheet.match_speed(matched, id))
+            .flatten()
+            .map(|mut change| {
+                change.size = walker.pace(walker.slow(), &minion.sheet);
+                change
+            });
         walker.asked |= acts.iter().any(|act| matches!(act, Act::Swing { .. }));
         walker.asked &= walker.brain.target().is_some();
         if walker.brain.target().is_none() {
@@ -385,6 +441,10 @@ impl Sim {
             .filter_map(|act| told_act(id, &brain, act))
             .flat_map(|event| self.to_told(&told, &event))
             .collect();
+        if let Some(change) = rematch {
+            let event = WorldEvent::MobSheetChanged { mob: id, change };
+            events.extend(self.to_told(&told, &event));
+        }
         for path in cooled {
             let event = WorldEvent::MinionCooled { minion: id, path };
             events.extend(self.to_told(&told, &event));
@@ -415,14 +475,14 @@ impl Sim {
         let Some(walker) = &mut minion.walker else {
             return Vec::new();
         };
-        walker.brain.set_speed_factor(slow.unwrap_or(1.0));
+        let size = walker.pace(slow, &minion.sheet);
         let walking = walker.brain.target().is_none();
         let event = WorldEvent::MobCast {
             mob: id,
             ability: item,
             slow,
             walking,
-            size: walker.mods + usize::from(walking) + usize::from(slow.is_some()),
+            size,
         };
         self.to_told(&self.told_of(id), &event)
     }
