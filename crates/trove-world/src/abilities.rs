@@ -10,7 +10,8 @@
 //! since troved serves it on today's path. Begins are keyed by their ability's
 //! path ([`trove_content::tables::prefab_key`]). Each Shot draws the owner's next [`Prediction`]
 //! value as it arrives, before anything queues or drops it: the client draws one per shot (FACT),
-//! a fan's FanShot one per transform of its data, a charged shooter's once per counter, and a
+//! a fan's FanShot one per transform of its data, a multishot's one per transform of the row its
+//! pool meets, which it spends after its volley runs, a charged shooter's once per counter, and a
 //! breath's once per counter when the tier its pool meets has a shot, which spends the pool there.
 //!
 //! The queue is the authority's (FACT). A begin starts at once when the queue is empty and its
@@ -58,7 +59,11 @@
 //! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
 //! the caster, and one copy per prefab is refreshed whatever item cast it ([`crate::effects`]). A
 //! summon's release summons at the hand-off (`Sim::summon`), and a finder's cast puts its effects
-//! on the finder's targets there, as an applier with source −1 (`Instance::cast`).
+//! on the finder's targets there, as an applier with source −1 (`Instance::cast`). A toggle's
+//! (f17) begin while its caster holds an effect of its item is its off press: it passes once f18
+//! after the item's last paying begin, whatever its cost, cooldown or CanApply, pays, starts and
+//! applies nothing, and its end or cancel removes the item's effects, told (FACT `FUN_140742080`,
+//! `FUN_140742d50`, `FUN_140742470`; the Solarion's step SO12).
 //!
 //! What runs outside the player's part is handed off once the player is released
 //! (`Instance::hand_off`), in the order the inputs and the queue made it, any end of a live use
@@ -92,8 +97,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, CHANNEL_USE, Dash, Fan, Melee, Modifier, Rush, TextKey, Thrower,
-    UseKind, prefab_key,
+    AbilityUse, AbilityUses, CHANNEL_USE, Dash, Fan, Melee, Modifier, Multishot, Rush, SelfCast,
+    TextKey, Thrower, UseKind, prefab_key,
 };
 
 use crate::ability_entities::{EntitySpawn, ShotHit};
@@ -271,13 +276,16 @@ pub enum AbilityInput {
         /// Its direction.
         direction: [f32; 3],
     },
-    /// The item RPC `SetProjectileOrigin` of a fan: as a Shot, with one draw and one bullet per
-    /// transform of `path`'s data.
+    /// The item RPC `SetProjectileOrigin` of a fan or a multishot: as a Shot, with one draw and one
+    /// bullet per transform of `path`'s data, a multishot's of the row its owner's pool of its
+    /// fuel meets as it arrives, then that row's spend of the pool where its volley runs, whether
+    /// its bullets fire or not (FACT `FUN_14067e4f0`; INFERRED one RPC a volley, the Solarion
+    /// design's D24).
     FanShot {
         /// The item's entity id, as the RPC names it.
         item: u64,
         /// The ability of that item on its owner's bar, which troved fills in; it draws nothing
-        /// when that is no fan.
+        /// when that is no fan nor multishot.
         path: String,
         /// The RPC's counter.
         counter: i64,
@@ -430,9 +438,11 @@ pub enum RunningKind {
         /// Its latest aim, from `SetDirection`.
         aim: Option<Aim>,
     },
-    /// A 0x10E's cast; its start (f19, set to now at the begin, FACT `FUN_140742d50`) is
-    /// [`Running::start`].
-    SelfCast,
+    /// A 0x10E's cast.
+    SelfCast {
+        /// Whether it is a toggle's off press, whose end removes its item's effects (module docs).
+        off: bool,
+    },
     /// A 0x72's throw.
     Throw {
         /// Whether it fired, which it does once.
@@ -503,14 +513,17 @@ pub enum ItemRpc {
         /// When it arrived, which the bullets' rate cap measures ([`crate::ability_entities`]).
         arrived: Instant,
     },
-    /// `SetProjectileOrigin` of a fan, with the draw and the direction of each of its bullets.
+    /// `SetProjectileOrigin` of a fan or a multishot, with the draw and the direction of each of
+    /// its bullets.
     Fan {
-        /// The fan.
+        /// The fan or the multishot.
         path: String,
         /// Where its bullets leave.
         origin: [f32; 3],
         /// Each bullet's draw and direction, in its transforms' order.
         bullets: Vec<(u64, [f32; 3])>,
+        /// A multishot's row's spend of a fuel type, made where its volley runs.
+        spend: Option<(u32, f32)>,
         /// When it arrived ([`ItemRpc::Shot`]).
         arrived: Instant,
     },
@@ -601,6 +614,9 @@ pub struct Interaction {
     /// The items of the self-casts the engine began on the owner since its class was set that an
     /// effect the owner holds comes from, whose effects a class switch ends (module docs).
     items: BTreeSet<u64>,
+    /// Of those items, the toggles' (0x10E f17) with when each last paid, its f19 (FACT
+    /// `FUN_140742d50`), whose f18 an off press waits.
+    paid: BTreeMap<u64, Instant>,
     /// The counter of the last [`AbilityInput::ChargedShot`] that drew.
     charged: Option<i64>,
     /// The counter of the last [`AbilityInput::Breath`] taken.
@@ -766,6 +782,9 @@ pub(crate) struct Release {
 pub(crate) enum Handed {
     /// A shot let through: its bullet fires.
     Fire(Fire),
+    /// The bullets of a fan's or a multishot's shot let through, which the bullets' rate cap
+    /// counts as one shot ([`crate::ability_entities`]).
+    Volley(Vec<Fire>),
     /// A summon's release: it summons.
     Release(Release),
     /// The begin of a self-cast with a finder, whose effects go on the finder's targets
@@ -799,7 +818,8 @@ pub(crate) enum Handed {
     },
     /// A blast leap's blast over ground: its explosion's spawn, carrying its draw (module docs).
     Blast(Box<EntitySpawn>),
-    /// A breath's spend of its owner's pool of its fuel type at its arrival (module docs).
+    /// A breath's spend of its owner's pool of its fuel type at its arrival, or a multishot's after
+    /// its volley (module docs).
     Spend {
         /// The player's entity.
         owner: EntityId,
@@ -816,6 +836,23 @@ pub(crate) enum Handed {
         item: String,
         /// The engine's item's slot type, 0x82 f0, or an Other's on the bar.
         slot_type: Option<i64>,
+    },
+    /// A spend's set of its owner's whole energy to `energy` of its integer maximum `most`, which
+    /// its triggers hear ([`crate::effects::Heard::Energy`]; the Solarion's step SO4).
+    Energy {
+        /// The player's entity.
+        owner: EntityId,
+        /// The new whole number.
+        energy: i32,
+        /// The integer maximum.
+        most: i32,
+    },
+    /// A toggle's off press's end, which removes its item's effects (`Sim::end_toggle`).
+    ToggleOff {
+        /// The player's entity.
+        owner: EntityId,
+        /// The toggle's item.
+        item: u64,
     },
     /// Any end of a live ability whose begin its owner's triggers heard at `slot_type`, which their
     /// f20 hears (`Sim::hear_end`; the Dracolyte's step DR3).
@@ -858,6 +895,9 @@ struct Asked {
     /// The 0x10E paths whose f2 effects do not all pass CanApply on the owner
     /// ([`Instance::cannot_apply`]).
     cannot_apply: BTreeSet<String>,
+    /// The items of the owner's record that an effect it holds comes from
+    /// ([`Instance::held_items`]).
+    holding: BTreeSet<u64>,
     /// Whether the owner holds a stun ([`crate::effects::EffectStore::holds_stun`]) or fuel tiers
     /// that hold its begins (`Sim::tiers_hold`).
     held: bool,
@@ -869,7 +909,12 @@ struct Asked {
     ground: Option<[f32; 3]>,
     /// The arriving breath's tier with a shot by key, and its spend ([`Instance::breath_tier`]).
     breath: Option<(u64, (u32, f32))>,
+    /// The arriving multishot's row ([`Instance::multishot_row`]).
+    multishot: Option<Volley>,
 }
+
+/// A fan's or a multishot's row's yaws, and its spend of a fuel type ([`AbilityInput::FanShot`]).
+type Volley = (Vec<f32>, Option<(u32, f32)>);
 
 /// What one input or one player's tick works with and makes.
 struct Scene<'a> {
@@ -942,15 +987,17 @@ impl<'a> Scene<'a> {
 }
 
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
-/// shooter, a 0x2FC fan, a 0xBE charged shooter, a 0x72 thrower, a 0x222 launcher, a 0x78
-/// teleport, a 0x184 channel, a 0x198 breath, a 0x6C melee, which troved swings, a 0x16E summon
-/// with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and, with a finder, f20 true.
+/// shooter, a 0x2FC fan, a 0x7E0 multishot, a 0xBE charged shooter, a 0x72 thrower, a 0x222
+/// launcher, a 0x78 teleport, a 0x184 channel, a 0x198 breath, a 0x6C melee, which troved swings,
+/// a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and, with a
+/// finder, f20 true.
 /// Not a self-cast with f9 true, since when its effects apply is UNKNOWN (note section 4.3), nor
 /// one with a finder and f20 false, whose refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
         UseKind::Shooter(_)
         | UseKind::Fan(_)
+        | UseKind::Multishot(_)
         | UseKind::Charged(_)
         | UseKind::BlastLeap(_)
         | UseKind::Thrower(_)
@@ -1098,14 +1145,17 @@ impl Player {
                 direction,
                 ..
             } => {
-                let abilities = scene.abilities;
-                let Some(UseKind::Fan(fan)) = abilities.get(&path).map(|use_| &use_.kind) else {
-                    trace!(session = %scene.owner, "a fan's shot of no fan on the bar; no draw");
+                let row = match scene.abilities.get(&path).map(|use_| &use_.kind) {
+                    Some(UseKind::Fan(fan)) => Some((fan.yaws.clone(), None)),
+                    Some(UseKind::Multishot(_)) => scene.asked.multishot.clone(),
+                    _ => None,
+                };
+                let Some((yaws, spend)) = row else {
+                    trace!(session = %scene.owner, "a fan's shot of no fan nor row; no draw");
                     return;
                 };
                 // As a Shot's, before anything queues or drops it (module docs).
-                let bullets = fan
-                    .yaws
+                let bullets = yaws
                     .iter()
                     .map(|yaw| (self.prediction().next_u64(), turned(direction, *yaw)))
                     .collect();
@@ -1114,6 +1164,7 @@ impl Player {
                     path,
                     origin,
                     bullets,
+                    spend,
                     arrived,
                 };
                 self.rpc_arrived(scene, counter, shot);
@@ -1308,15 +1359,25 @@ impl Player {
         }
     }
 
-    /// The check, CanBegin as troved keeps it (module docs).
-    fn may_begin(&mut self, scene: &Scene<'_>, ability: &AbilityUse) -> bool {
+    /// The check of a begin of `ability` on `item`, CanBegin as troved keeps it (module docs).
+    fn may_begin(&mut self, scene: &Scene<'_>, ability: &AbilityUse, item: u64) -> bool {
         // The stun and the fuel tiers, asked before the player was borrowed (module docs).
         if self.death.is_some() || scene.asked.held {
             return false;
         }
         let now = scene.now;
+        // A toggle's off press waits its f18 after the last paying begin, and nothing else.
+        if let UseKind::SelfCast(cast) = &ability.kind
+            && self.toggles_off(scene, cast, item)
+        {
+            let wait = Duration::try_from_secs_f64(cast.toggle_wait).unwrap_or_default();
+            let paid = self.interaction().paid.get(&item);
+            return paid.is_none_or(|paid| paid.checked_add(wait).is_some_and(|due| now >= due));
+        }
         let energy = match &ability.kind {
-            UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. }) => {
+            UseKind::Shooter(shooter)
+            | UseKind::Fan(Fan { shooter, .. })
+            | UseKind::Multishot(Multishot { shooter, .. }) => {
                 #[allow(clippy::cast_precision_loss)]
                 let cost = shooter.cost as f32;
                 self.energy(now).may_begin(cost, EnergyRule::AboveZero)
@@ -1371,18 +1432,22 @@ impl Player {
         let held = picker.is_some_and(|picker| {
             cooling(&picker.path) || picker.fuel.as_ref().is_some_and(cooling)
         });
-        if held || !self.may_begin(scene, ability) {
+        if held || !self.may_begin(scene, ability, begin.item) {
             return false;
         }
+        // Judged as its check judged it: the cancel below may take its item off the record.
+        let off = matches!(&ability.kind,
+            UseKind::SelfCast(cast) if self.toggles_off(scene, cast, begin.item));
         if self.cancel_live(scene).is_some() {
             trace!(session = %scene.owner, "a begin interrupted the live ability");
         }
-        self.start(scene, begin, ability);
+        self.start(scene, begin, ability, off);
         true
     }
 
-    /// Starts `begin` of `ability`, whose check passed (module docs), under the ability's own path.
-    fn start(&mut self, scene: &mut Scene<'_>, begin: &Begin, ability: &AbilityUse) {
+    /// Starts `begin` of `ability`, whose check passed (module docs), under the ability's own path,
+    /// a toggle's off press when `off`.
+    fn start(&mut self, scene: &mut Scene<'_>, begin: &Begin, ability: &AbilityUse, off: bool) {
         if !engine_begins(ability) {
             return;
         }
@@ -1416,7 +1481,9 @@ impl Player {
         });
         let heard = slot_type.filter(|&t| t > 0);
         let kind = match &ability.kind {
-            UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. }) => {
+            UseKind::Shooter(shooter)
+            | UseKind::Fan(Fan { shooter, .. })
+            | UseKind::Multishot(Multishot { shooter, .. }) => {
                 let max = charges(shooter.charges);
                 self.start_cooldown(scene, path, shooter.cooldown, ("", ""), max);
                 if begin.hit == ShotHit::Full {
@@ -1437,6 +1504,8 @@ impl Player {
                 self.set_cast(scene, begin.item, summon.cast_modifiers.clone());
                 RunningKind::Summon { aim: None }
             }
+            // A toggle's off press pays, starts and applies nothing (FACT `FUN_140742d50`).
+            UseKind::SelfCast(_) if off => RunningKind::SelfCast { off: true },
             UseKind::SelfCast(cast) => {
                 #[allow(clippy::cast_possible_truncation)]
                 let cost = cast.cost_with(&ability.modifiers) as f32;
@@ -1460,9 +1529,13 @@ impl Player {
                     });
                     // Its effects come from its item, which a class switch ends them by; the
                     // record is cut to the effects held once they are on.
-                    self.interaction_mut().items.insert(begin.item);
+                    let interaction = self.interaction_mut();
+                    interaction.items.insert(begin.item);
+                    if cast.toggle {
+                        interaction.paid.insert(begin.item, now);
+                    }
                 }
-                RunningKind::SelfCast
+                RunningKind::SelfCast { off: false }
             }
             UseKind::Thrower(throw) => {
                 let slow = crate::mobs::sheet::slow(throw.slow, THROWN_LABEL, THROWN_FLAGS);
@@ -1564,9 +1637,16 @@ impl Player {
         let stats = self.energy_stats();
         let spent = self.energy(scene.now).spend(cost, rule, stats);
         if let Some(energy) = spent.changed() {
+            let owner = self.entity;
             scene.tell_owner(WorldEvent::EnergySet {
-                player: self.entity,
+                player: owner,
                 energy,
+            });
+            let most = stats.max_integer();
+            scene.handed.push(Handed::Energy {
+                owner,
+                energy,
+                most,
             });
         }
         spent != Spend::Refused
@@ -1602,7 +1682,8 @@ impl Player {
     }
 
     /// Cancels the live ability through its kind's OnCancel, sending no cancel (module docs):
-    /// its counter when one was live, its cast modifiers or slow removed, its end heard. An ended
+    /// its counter when one was live, its cast modifiers or slow removed, its end heard, and a
+    /// toggle's off press done as at its end (INFERRED, the Solarion design's D25). An ended
     /// ability stays.
     fn cancel_live(&mut self, scene: &mut Scene<'_>) -> Option<i64> {
         let running = self
@@ -1611,7 +1692,27 @@ impl Player {
             .take_if(|running| running.is_live())?;
         self.set_cast(scene, running.item, Vec::new());
         self.heard_end(scene, running.heard);
+        if running.kind == (RunningKind::SelfCast { off: true }) {
+            self.toggle_off(scene, running.item);
+        }
         Some(running.counter)
+    }
+
+    /// Whether a begin of `cast` on `item` is a toggle's off press: its owner holds an effect of
+    /// the item, as asked and not taken off since (FACT `FUN_1406bfd80`; module docs).
+    fn toggles_off(&self, scene: &Scene<'_>, cast: &SelfCast, item: u64) -> bool {
+        let items = &self.interaction().items;
+        cast.toggle && scene.asked.holding.contains(&item) && items.contains(&item)
+    }
+
+    /// The end of a toggle's off press on `item`: the item's effects handed off to be removed
+    /// (FACT `FUN_140742470`), and the item off the record.
+    fn toggle_off(&mut self, scene: &mut Scene<'_>, item: u64) {
+        let interaction = self.interaction_mut();
+        interaction.items.remove(&item);
+        interaction.paid.remove(&item);
+        let owner = self.entity;
+        scene.handed.push(Handed::ToggleOff { owner, item });
     }
 
     /// The end of a live ability heard at `heard`, handed off ([`Handed::Ended`]).
@@ -1695,11 +1796,12 @@ impl Player {
         };
         running.ended = true;
         let (item, path, heard) = (running.item, running.path.clone(), running.heard);
+        let off = running.kind == (RunningKind::SelfCast { off: true });
         let (aim, dash) = match running.kind {
             RunningKind::Summon { aim } => (Some(aim), None),
             RunningKind::Dash { target } | RunningKind::Rush { target, .. } => (None, target),
             RunningKind::ShotLoop { .. }
-            | RunningKind::SelfCast
+            | RunningKind::SelfCast { .. }
             | RunningKind::Throw { .. }
             | RunningKind::Charge { .. }
             | RunningKind::BlastLeap { .. }
@@ -1725,6 +1827,9 @@ impl Player {
         // Its cast modifiers go, and a throw's slow its throw left (ours: the exe's end throws,
         // `FUN_1407a9b20`).
         self.set_cast(scene, item, Vec::new());
+        if off {
+            self.toggle_off(scene, item);
+        }
     }
 
     /// The running leap's blast, once, past its start + f6 or before a later begin, `begins`
@@ -1903,6 +2008,7 @@ impl Player {
                     path,
                     origin,
                     bullets,
+                    spend,
                     arrived,
                 },
                 RunningKind::ShotLoop {
@@ -1913,25 +2019,29 @@ impl Player {
                 *shots = shots.saturating_add(1);
                 #[allow(clippy::cast_precision_loss)]
                 let cost = *cost as f32;
-                let (hit, item) = (*hit, running.item);
+                let (hit, item, owner) = (*hit, running.item, self.entity);
                 if self.spend(scene, cost, EnergyRule::AboveZero) {
-                    let owner = self.entity;
-                    for (draw, direction) in bullets {
-                        scene.handed.push(Handed::Fire(Fire {
-                            owner,
-                            item,
-                            path: path.clone(),
-                            draw,
-                            origin,
-                            direction,
-                            arrived,
-                            shot,
-                            hit,
-                        }));
-                    }
+                    let fire = |(draw, direction)| Fire {
+                        owner,
+                        item,
+                        path: path.clone(),
+                        draw,
+                        origin,
+                        direction,
+                        arrived,
+                        shot,
+                        hit,
+                    };
+                    let volley = bullets.into_iter().map(fire).collect();
+                    scene.handed.push(Handed::Volley(volley));
                     scene.handed.push(Handed::Shot { owner, path, shot });
                 } else {
                     debug!(session = %scene.owner, "a fan the owner's energy cannot pay; not fired");
+                }
+                // A multishot's row spends after its volley, whether a bullet flew or not (FACT
+                // `FUN_14067e4f0`).
+                if let Some(spend) = spend {
+                    scene.handed.push(Handed::Spend { owner, spend });
                 }
             }
             (
@@ -2197,6 +2307,7 @@ impl Player {
         let interaction = self.interaction_mut();
         interaction.queue.clear();
         interaction.items.clear();
+        interaction.paid.clear();
         let running = interaction.running.take();
         match running {
             Some(Running {
@@ -2246,12 +2357,20 @@ impl Instance {
     ) -> Asked {
         let begins: Vec<&str> = begins.into_iter().collect();
         let bears = |path: &&str| Some((prefab_key(path), self.bears_pinata(path)?));
+        // Only a begin reads it.
+        let holding = if begins.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.held_items(holder)
+        };
         Asked {
             cannot_apply: self.cannot_apply(holder, begins.iter().copied(), now),
+            holding,
             held: self.sim.effects.holds_stun(holder) || self.sim.tiers_hold(holder),
             pinatas: begins.iter().filter_map(bears).collect(),
             ground: self.leap_ground(holder),
             breath: None,
+            multishot: None,
         }
     }
 
@@ -2266,6 +2385,17 @@ impl Instance {
         let fuel = u32::try_from(breath.fuel_type).ok()?;
         let (key, tier) = breath.tier(self.sim.fuel.amount(holder, fuel))?;
         (!tier.shot.is_empty()).then_some((key, (fuel, breath.spend)))
+    }
+
+    /// The yaws of the row that `holder`'s pool of the multishot `path`'s fuel type meets now, with
+    /// its spend ([`Multishot::row`], [`Multishot::spend`]); `None` for no row or no multishot.
+    fn multishot_row(&self, holder: EntityId, path: &str) -> Option<Volley> {
+        let kind = self.content().abilities.get(path).map(|use_| &use_.kind);
+        let Some(UseKind::Multishot(shot)) = kind else {
+            return None;
+        };
+        let row = shot.row(self.sim.fuel.amount(holder, shot.shooter.fuel_type))?;
+        Some((row.yaws.clone(), shot.spend(row)))
     }
 
     /// Where the leap `holder` runs, not yet blasted, would spawn its explosion now (module docs):
@@ -2368,41 +2498,52 @@ impl Instance {
     /// holds comes from ([`crate::effects::from_item`]; module docs): the record is
     /// never larger than the effects held, whatever item ids the client sends.
     fn keep_held_items(&mut self, session: SessionId) {
-        let Some(player) = self.player_state(session) else {
+        let Some(holder) = self.player_state(session).map(|player| player.entity) else {
             return;
         };
-        let holder = player.entity;
-        let store = self.effects();
-        // The ids' eight bytes as they are, as a self-cast stores its item as the source.
-        let kept: BTreeSet<u64> = player
-            .interaction()
-            .items()
-            .filter(|&item| {
-                store
-                    .on(holder)
-                    .any(|effect| crate::effects::from_item(effect, item as i64))
-            })
-            .collect();
+        let kept = self.held_items(holder);
         if let Some(player) = self.player_mut(session) {
-            let items = &mut player.interaction_mut().items;
-            if kept.len() < items.len() {
+            let interaction = player.interaction_mut();
+            if kept.len() < interaction.items.len() {
                 trace!(%session, "items whose effects are gone dropped from the record");
             }
-            *items = kept;
+            interaction.paid.retain(|item, _| kept.contains(item));
+            interaction.items = kept;
         }
+    }
+
+    /// The items of the record of `holder`, a player of the instance, that an effect it holds comes
+    /// from ([`crate::effects::from_item`]).
+    fn held_items(&self, holder: EntityId) -> BTreeSet<u64> {
+        let mut players = self.sim.players.values();
+        let Some(player) = players.find(|player| player.entity == holder) else {
+            return BTreeSet::new();
+        };
+        let store = self.effects();
+        // The ids' eight bytes as they are, as a self-cast stores its item as the source.
+        let holds = |item: u64| {
+            (store.on(holder)).any(|effect| crate::effects::from_item(effect, item as i64))
+        };
+        player
+            .interaction()
+            .items()
+            .filter(|&item| holds(item))
+            .collect()
     }
 
     /// Hands off what one player's part recorded at `now`, in the order it recorded it (module
     /// docs): each shot it let through fires its bullet ([`Instance::fire`], which may fire none),
     /// each release summons ([`Instance::summon`]), each cast puts its effects on its finder's
     /// targets ([`Instance::cast`]), each blast spawns its explosion, each breath's spend spends
-    /// its pool, and each begin's item goes to the owner's held 0x5C with s1.f6 and its
-    /// slot type to the owner's triggers and slot swaps. What they tell, in order.
+    /// its pool, each begin's item goes to the owner's held 0x5C with s1.f6 and its slot type to
+    /// the owner's triggers and slot swaps, and each spend's energy to its triggers. What they
+    /// tell, in order.
     fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for handed in handed {
             match handed {
                 Handed::Fire(fire) => events.extend(self.fire(fire, now)),
+                Handed::Volley(fires) => events.extend(self.fire_volley(fires, now)),
                 Handed::Shot { owner, path, shot } => {
                     let content = Arc::clone(self.content());
                     if let Some(key) = content.shot_keys.key(&path, shot) {
@@ -2451,6 +2592,15 @@ impl Instance {
                 Handed::Ended { owner, slot_type } => {
                     events.extend(self.sim.hear_end(owner, slot_type));
                 }
+                // The id's eight bytes as they are.
+                Handed::ToggleOff { owner, item } => {
+                    events.extend(self.sim.end_toggle(owner, item as i64));
+                }
+                Handed::Energy {
+                    owner,
+                    energy,
+                    most,
+                } => self.sim.hear_energy(owner, energy, most),
             }
         }
         events
@@ -2483,6 +2633,9 @@ impl Instance {
         let mut asked = self.asked(holder, arriving, now);
         if let AbilityInput::Breath { path, .. } = &input {
             asked.breath = self.breath_tier(holder, path);
+        }
+        if let AbilityInput::FanShot { path, .. } = &input {
+            asked.multishot = self.multishot_row(holder, path);
         }
         let content = Arc::clone(self.content());
         let sessions: Vec<SessionId> = self.sessions().collect();
@@ -2709,7 +2862,8 @@ impl Instance {
     /// A class switch of `session`'s player (module docs): its interaction dropped
     /// ([`Instance::drop_interaction`]), then the effects that come from an item of a self-cast the
     /// engine began on it since its class was set ended, with their removals
-    /// (`Instance::end_item_effects`).
+    /// (`Instance::end_item_effects`), and those whose 0x210 names another class
+    /// (`Sim::end_other_class`), all as a bulk end (crate::effects).
     pub(crate) fn leave_class(&mut self, session: SessionId) -> Vec<Outgoing> {
         let Some(player) = self.player_state(session) else {
             return Vec::new();
@@ -2721,8 +2875,12 @@ impl Instance {
             .items()
             .map(|item| item as i64)
             .collect();
+        let was = self.sim.effects.set_bulk(true);
         let mut events = self.drop_interaction(session);
         events.extend(self.end_item_effects(holder, &items));
+        events.extend(self.sim.end_other_class(holder));
+        self.sim.effects.set_bulk(was);
+        self.sim.effects.forget_caught(holder);
         events
     }
 
@@ -2740,13 +2898,14 @@ impl Instance {
         events
     }
 
-    /// [`Registry::wear`] for `session`'s player, a player of the instance.
+    /// [`Registry::wear`] for `session`'s player, a player of the instance, the ends of what was
+    /// taken off a bulk end when `switch` ([`Registry::switch_wear`]).
     pub(crate) fn wear(
         &mut self,
         session: SessionId,
         mut worn: Vec<(u64, String)>,
-        bar_tags: Vec<String>,
-        now: Instant,
+        bar: Vec<String>,
+        (now, switch): (Instant, bool),
     ) -> Vec<Outgoing> {
         // A 0x9A's asks for its familiar; only a 0x12A's item is kept.
         let content = self.content();
@@ -2758,7 +2917,7 @@ impl Instance {
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
-        player.bar_tags = bar_tags;
+        player.bar = bar;
         player.familiar.wanted = familiar;
         let mut was = std::mem::take(&mut player.worn);
         let mut new = Vec::new();
@@ -2782,7 +2941,11 @@ impl Instance {
         }
         // What is left was taken off, and the effects each put on end (FACT `FUN_1406cf860`).
         let left = was.into_iter().flat_map(|off| off.effects).collect();
-        let mut events = self.sim.end_effects(left, true);
+        let mut events = if switch {
+            self.sim.end_bulk(left, true)
+        } else {
+            self.sim.end_effects(left, true)
+        };
         let is_new = |on: &Worn| {
             new.iter()
                 .any(|(item, path)| *item == on.item && *path == on.path)
@@ -2974,18 +3137,32 @@ impl Registry {
     /// (`crate::allies`); an entry of another use is not kept. The effects the
     /// items that left the list put on end with their removals, and the new items' go on at `now`
     /// (a dead player's at its respawn; `Instance::put_on_worn`); a respawn puts them all on
-    /// again. `bar_tags` are the tags of its bar's items, which a requirement's `Tags` counts as
-    /// its own ([`crate::effects`]). What that tells every player of its world; nothing for a
-    /// player in no world.
+    /// again. `bar` are the paths of its bar's items, whose tags a requirement's `Tags` counts as
+    /// its own and whose slot types a 0x322 starts ([`crate::effects`]). What that tells every
+    /// player of its world; nothing for a player in no world.
     pub fn wear(
         &mut self,
         session: SessionId,
         worn: Vec<(u64, String)>,
-        bar_tags: Vec<String>,
+        bar: Vec<String>,
         now: Instant,
     ) -> Vec<Outgoing> {
         self.located_mut(session)
-            .map(|instance| instance.wear(session, worn, bar_tags, now))
+            .map(|instance| instance.wear(session, worn, bar, (now, false)))
+            .unwrap_or_default()
+    }
+
+    /// [`Registry::wear`] at a class switch: what the items taken off put on ends as part of the
+    /// switch's bulk end, which fires no mode-2 intercept ([`crate::effects`]).
+    pub fn switch_wear(
+        &mut self,
+        session: SessionId,
+        worn: Vec<(u64, String)>,
+        bar: Vec<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.wear(session, worn, bar, (now, true)))
             .unwrap_or_default()
     }
 
@@ -3021,15 +3198,17 @@ pub(crate) fn familiar_of(
     })
 }
 
-/// An ability's own cooldown as a class switch starts it: a 0xBA's or a 0x2FC's f19, a 0x16E's
-/// f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24
+/// An ability's own cooldown as a class switch starts it: a 0xBA's, a 0x2FC's or a 0x7E0's f19, a
+/// 0x16E's f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24
 /// (INFERRED for the 0x72 and the 0x222 from what their uses start, `FUN_1407a9b70`,
 /// `FUN_140659d10`); 0, so 4 s, for another use, whose own the switch does not read, a 0xBE's f14
 /// and a 0xC8's f16 among them (ours); none without a use, which the switch skips (FACT,
 /// `FUN_1406479d0`).
 fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
     match &ability.kind {
-        UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. }) => Some(shooter.cooldown),
+        UseKind::Shooter(shooter)
+        | UseKind::Fan(Fan { shooter, .. })
+        | UseKind::Multishot(Multishot { shooter, .. }) => Some(shooter.cooldown),
         UseKind::Summon(summon) => Some(summon.cooldown),
         UseKind::SelfCast(cast) => Some(cast.cooldown_with(&ability.modifiers)),
         UseKind::Thrower(throw) => Some(throw.cooldown_with(&ability.modifiers)),

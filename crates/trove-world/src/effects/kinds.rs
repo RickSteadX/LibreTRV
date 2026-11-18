@@ -20,11 +20,14 @@ impl KindState {
     /// The state of an effect of kind `detail` added at `start`: a damage over time's first tick
     /// ([`super::dot::first_tick`]), a stun holding, a shield registered with no hit counted, a
     /// periodic self-apply's, spawner's or converter's first fire ([`super::periodic`]) or a
-    /// drain's first take, at its start ([`super::drain`]), a scale by health's factor
-    /// (`super::scale`).
+    /// drain's first take, at its start ([`super::drain`]), a taunt's first find
+    /// ([`super::taunt`]), a scale by health's factor (`super::scale`).
     #[must_use]
-    pub(crate) fn starting(detail: &EffectDetail, start: Instant) -> Self {
-        match detail {
+    pub(crate) fn starting(found: &Prefab, start: Instant) -> Self {
+        let Some(component) = &found.effect else {
+            return Self::default();
+        };
+        match &component.detail {
             EffectDetail::Damage(damage) => Self {
                 next_tick: super::dot::first_tick(damage, start),
                 ..Self::default()
@@ -33,9 +36,16 @@ impl KindState {
                 stunned: true,
                 ..Self::default()
             },
-            EffectDetail::Taunt(taunt) => Self {
-                taunts: taunt.taunter == Taunt::OWNER,
-                ..Self::default()
+            EffectDetail::Taunt(taunt) if taunt.taunter == Taunt::OWNER => match found.finder {
+                Some(_) => Self {
+                    turned: Some(Vec::new()),
+                    next_fire: Some(start),
+                    ..Self::default()
+                },
+                None => Self {
+                    taunts: true,
+                    ..Self::default()
+                },
             },
             EffectDetail::Shield { .. } => Self {
                 shield_hits: Some(0),
@@ -314,7 +324,7 @@ impl Sim {
         if effect.state.stunned {
             self.end_stun(effect, told, events);
         }
-        if effect.state.taunts {
+        if effect.state.taunts || effect.state.turned.is_some() {
             self.end_taunt(effect);
         }
         if effect.component == super::dot::DAMAGE_OVER_TIME {

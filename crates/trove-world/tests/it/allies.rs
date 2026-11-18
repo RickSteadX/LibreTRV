@@ -352,8 +352,8 @@ fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
     };
     let bar = ["basic_attack", "boomerang", "bomb", "passive_dummy"];
     let worn: Vec<(u64, String)> = (1u64..).zip(bar.map(revamp)).collect();
-    let bar_tags = content.abilities.get(&revamp("boomerang_bow")).unwrap();
-    t.registry.wear(me, worn, bar_tags.tags.clone(), at(0));
+    t.registry
+        .wear(me, worn, vec![revamp("boomerang_bow")], at(0));
     t.registry.switch_cooldowns(me, &[revamp("bomb_bow")]);
     let (origin, direction) = ([50.0, 33.0, 10.0], [0.0, 0.0, 1.0]);
     let run = |t: &mut Harness, name: &str, counter, ms, shot: AbilityInput| {

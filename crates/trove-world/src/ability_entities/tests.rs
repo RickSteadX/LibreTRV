@@ -12,17 +12,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    AbilityUse, AbilityUses, Applies, ApplyEffects, AreaCap, AtSpawn, Beam, Behaviour,
-    BlockPalette, BodyCapsule, BrainSwing, ClassGear, ClassInfo, Clip, Condition, CooldownChange,
-    DamageInfo, DamageOverTime, DamageParameters, Effect as Component, EffectBase, EffectDetail,
-    Explosion, FAN_USE, FINDER_COMPONENT, Fan, Filter, Finder, GRAPH_MODE, GrowthScale,
-    HealingParameters, ITEM_EFFECTS_USE, InlineEffect, Intercept, InterceptEntry, ItemEffects,
-    KeyTimes, LAUNCHER_USE, Launcher, MELEE_COMPONENT, Melee, MeleeShape, MeleeVolume, Modifier,
-    PULL_COMPONENT, PaletteEntry, Periodic, PickupDrop, PlayAnimation, Prefab, Prefabs, Projectile,
-    Pulse, RandomEffect, Remove, Requirements, Returner, RigidBody, Ring, SELF_CAST_USE,
-    SUMMON_USE, SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter, ShotEvent, ShotTimes,
-    SlotHide, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap, SwingPath, SwingSample,
-    THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
+    AbilityUse, AbilityUses, Applies, ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, Beam,
+    Behaviour, BlockPalette, BodyCapsule, BrainSwing, ClassGear, ClassInfo, Clip, Condition,
+    CooldownChange, DamageInfo, DamageOverTime, DamageParameters, Effect as Component, EffectBase,
+    EffectDetail, Explosion, FAN_USE, FINDER_COMPONENT, Fan, Filter, Finder, GRAPH_MODE,
+    GrowthScale, HealingParameters, ITEM_EFFECTS_USE, InlineEffect, Intercept, InterceptEntry,
+    ItemEffects, KeyTimes, LAUNCHER_USE, Launcher, MELEE_COMPONENT, Melee, MeleeShape, MeleeVolume,
+    Modifier, PULL_COMPONENT, PaletteEntry, Periodic, PickupDrop, PlayAnimation, Prefab, Prefabs,
+    Projectile, Pulse, RandomEffect, Readiness, Remove, Requirements, Returner, RigidBody, Ring,
+    SELF_CAST_USE, SUMMON_USE, SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter, ShotEvent,
+    ShotTimes, SlotHide, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap, SwingPath,
+    SwingSample, THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -231,9 +231,11 @@ fn effect(
     immunity: &[&str],
     detail: EffectDetail,
 ) -> Prefab {
+    // A bare one shows a particle effect (0x2C), so that it is told.
+    let shown = (component == 0x1D2).then_some(0x2C);
     Prefab {
         path: prefab_key(path),
-        components: vec![component],
+        components: [component].into_iter().chain(shown).collect(),
         effect: Some(Component {
             component,
             base: EffectBase {
@@ -296,6 +298,7 @@ fn finder_of(count: i64, radius: f32, filter: &[&str], sort: &str) -> Finder {
             _ => Filter::Set { all: true, members },
         },
         sort: sort.to_owned(),
+        sort_types: Vec::new(),
     }
 }
 
@@ -2181,7 +2184,8 @@ fn item_burst(spawner: &str) -> AbilityUse {
             field_11: false,
             weapon_check: false,
             field_16: false,
-            field_17: false,
+            toggle: false,
+            toggle_wait: 0.0,
             field_19: f64::MIN,
             field_20: false,
             charges: 1,
@@ -2818,7 +2822,7 @@ fn a_damage_only_begin_flies_its_bullets_without_their_effect() {
     chilling.spawner = icicle().spawner;
     chilling.hits = vec![(0xAE, 3, hit(100, CHILL))];
     let mut chill = bare(CHILL, 2.0);
-    chill.components.push(0x7E0);
+    chill.components.push(0x7E2);
     let uses = vec![shooter(30.0, 1.0), item_burst(CHILL)];
     let mut rig = Rig::new(uses, vec![chilling, chill, impact(1.0, None)]);
     let alice = rig.join(1);
@@ -3052,6 +3056,7 @@ fn a_stock_of_bombs_throws_five_flies_through_a_mob_and_stops_on_the_ground() {
 #[test]
 fn a_cooldown_change_cuts_by_slot_types_under_a_tag_of_the_bar_and_wraps_at_the_tick() {
     const GATE: &str = "zq_bar_tag";
+    const GATED: &str = "abilities/test/gated";
     let cooled = |name: &str, slot| AbilityUse {
         path: prefab_key(name),
         slot_type: Some(slot),
@@ -3089,7 +3094,12 @@ fn a_cooldown_change_cuts_by_slot_types_under_a_tag_of_the_bar_and_wraps_at_the_
         slot_type: Some(7),
         ..stock(3)
     };
-    let uses = vec![cooled(a, 51), cooled(b, 3), cooled(c, 9), thrown, two, far];
+    let mut uses = vec![cooled(a, 51), cooled(b, 3), cooled(c, 9), thrown, two, far];
+    let tags = vec![GATE.to_owned()];
+    uses.push(AbilityUse {
+        tags,
+        ..cooled(GATED, 9)
+    });
     let mut bomb = icicle();
     bomb.path = prefab_key(BOMB);
     bomb.spawner = None;
@@ -3113,14 +3123,14 @@ fn a_cooldown_change_cuts_by_slot_types_under_a_tag_of_the_bar_and_wraps_at_the_
         })
         .collect()
     };
-    let wear = |rig: &mut Rig, item: u64, name: &str, tags: &[&str]| {
+    let wear = |rig: &mut Rig, item: u64, name: &str, bar: &[&str]| {
         let worn = vec![(item, prefab_key(name))];
-        let tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        let bar = bar.iter().map(|path| prefab_key(path)).collect();
         let now = rig.at(0);
-        rig.registry.wear(SessionId(1), worn, tags, now)
+        rig.registry.wear(SessionId(1), worn, bar, now)
     };
     assert!(cuts(&wear(&mut rig, 1, "abilities/test/two", &[])).is_empty());
-    let events = wear(&mut rig, 2, "abilities/test/two", &[GATE]);
+    let events = wear(&mut rig, 2, "abilities/test/two", &[GATED]);
     assert_eq!(
         cuts(&events),
         [(prefab_key(a), 18.5, None), (prefab_key(b), 18.5, None)]
@@ -3130,7 +3140,7 @@ fn a_cooldown_change_cuts_by_slot_types_under_a_tag_of_the_bar_and_wraps_at_the_
     for counter in 1..=2 {
         throw_whole(&mut rig, 0, counter);
     }
-    assert!(cuts(&wear(&mut rig, 3, "abilities/test/far", &[GATE])).is_empty());
+    assert!(cuts(&wear(&mut rig, 3, "abilities/test/far", &[GATED])).is_empty());
     let wrap = (prefab_key(THROWER), 20.0, Some(2));
     assert_eq!(cuts(&rig.tick(40)), [wrap]);
 }
@@ -3175,6 +3185,8 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         health_share: 0.0,
         on_begin: -1,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,
@@ -3390,6 +3402,8 @@ fn a_fuse_on_the_mob_side_takes_every_players_hits_within_its_clamp_and_its_deat
         health_share: 0.0,
         on_begin: -1,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,
@@ -3682,6 +3696,8 @@ fn a_players_spawns_go_quietly_when_their_owner_leaves_their_class_or_dies() {
             health_share: 0.0,
             on_begin: -1,
             removes_at_end: false,
+            energy_at_most: None,
+            energy_at_least: None,
             chance: 1.0,
             cooldown: 0.0,
             on_holder: true,
@@ -4226,6 +4242,7 @@ fn garden(
         field_7: Vec::new(),
         held: false,
         ends_children: false,
+        to_owner: false,
         ends_at_begin: false,
         delay: 0.0,
         icon: String::new(),
@@ -4425,14 +4442,14 @@ fn a_healing_bullet_heals_its_casters_own_plant_in_a_pvp_world_or_not_and_never_
             }
             let catch = EffectDetail::Intercept(Intercept {
                 mode: 1,
-                field_3: false,
-                field_6: false,
+                removes: false,
+                own_caster: false,
                 entries: vec![InterceptEntry {
                     into: prefab_key(BOOST),
                     intercepts: vec![prefab_key(MARK)],
                 }],
-                field_9: true,
-                field_10: false,
+                cast: true,
+                sourced: false,
             });
             let boost = EffectDetail::Heal(HealingParameters {
                 health_share: 0.22,
@@ -4614,6 +4631,7 @@ fn turret_garden(more: Vec<Prefab>, uses: Vec<AbilityUse>) -> Rig {
         field_7: Vec::new(),
         held: true,
         ends_children: false,
+        to_owner: false,
         ends_at_begin: false,
         delay: 0.0,
         icon: String::new(),
@@ -4692,6 +4710,8 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
         health_share: 1.0,
         on_begin: -1,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,
@@ -4825,6 +4845,7 @@ fn lasher_rig() -> Rig {
             everywhere: false,
             filter: Filter::class("Hostile"),
             sort: "None".into(),
+            sort_types: Vec::new(),
         }),
         ..effect(BULB_AURA, 0x108, 2.0, &[], EffectDetail::Pulse(pulse))
     };
@@ -4990,6 +5011,7 @@ fn empowered_growth_swaps_its_seed_until_its_end_at_20_s_and_a_big_seeds_plant_i
                 field_7: Vec::new(),
                 held: true,
                 ends_children: true,
+                to_owner: false,
                 ends_at_begin: false,
                 delay: 0.0,
                 icon: "ui/test/empower.png".into(),
@@ -5115,6 +5137,8 @@ fn bloom_rig() -> Rig {
         health_share: 0.0,
         on_begin: -1,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 1.0,
         on_holder: false,
@@ -5196,14 +5220,14 @@ fn bloom_rig() -> Rig {
     };
     let catch = EffectDetail::Intercept(Intercept {
         mode: 1,
-        field_3: false,
-        field_6: false,
+        removes: false,
+        own_caster: false,
         entries: vec![InterceptEntry {
             into: path("flower_boost"),
             intercepts: vec![prefab_key(MARK)],
         }],
-        field_9: true,
-        field_10: false,
+        cast: true,
+        sourced: false,
     });
     let pulse = EffectDetail::Pulse(Pulse {
         applies: Applies {
@@ -5297,7 +5321,7 @@ fn still_mob() -> MobSeed {
 }
 
 #[test]
-fn a_basic_hit_throws_a_seed_from_its_wearer_that_grows_a_flower_where_it_lands_and_a_plants_hit_throws_none()
+fn a_basic_hit_throws_a_seed_from_its_wearer_that_grows_a_flower_where_it_lands_and_a_plants_hit_throws_one_too()
  {
     let mut rig = bloom_rig();
     let alice = rig.join_seeded(1, |mut seed| {
@@ -5343,16 +5367,15 @@ fn a_basic_hit_throws_a_seed_from_its_wearer_that_grows_a_flower_where_it_lands_
         .flat_map(|(ms, events)| born(events).into_iter().map(move |view| (*ms, view)))
         .filter(|(_, view)| view.prefab == prefab_key(BLOOM_SEED))
         .collect();
-    // A seed at the tick after the first hit, none for the second within the cooldown nor for the
-    // plant's after it, and one for the third.
+    // A seed at the tick after the first hit, none for the second within the cooldown, one for a
+    // plant's after it, its owner's (the Solarion's step SO9), and none for the third within its
+    // cooldown.
     assert_eq!(hits.len(), 3, "{hits:?}");
     let times: Vec<u64> = seeds.iter().map(|(ms, _)| *ms).collect();
-    assert_eq!(times, [hits[0] + 40, hits[2] + 40]);
     assert!(
-        plants
-            .iter()
-            .any(|&ms| ms > times[0] + 1_000 && ms < hits[2]),
-        "{plants:?}"
+        matches!(times[..], [first, plant] if first == hits[0] + 40
+        && plant < hits[2] && plants.contains(&(plant - 40))),
+        "{times:?} {plants:?}"
     );
     for (ms, seed) in seeds {
         // Alice's, from 2 above her, thrown 2.75 up for each 1.75 ahead, times 1 to 1.5.
@@ -6707,14 +6730,14 @@ fn a_catch_on_a_player_buffs_with_the_first_spawn_and_a_second_leaves_the_buff()
     const GUARD: &str = "abilities/test/ring_guard";
     let catch = Intercept {
         mode: 5,
-        field_3: false,
-        field_6: false,
+        removes: false,
+        own_caster: false,
         entries: vec![InterceptEntry {
             into: prefab_key(GUARD),
             intercepts: vec![prefab_key(THROW_RING)],
         }],
-        field_9: true,
-        field_10: false,
+        cast: true,
+        sourced: false,
     };
     let catch = effect(CATCH, 0x1B4, f32::MIN, &[], EffectDetail::Intercept(catch));
     let mut guard = bare(GUARD, 3.0);
@@ -7901,11 +7924,14 @@ fn a_walkers_channel_flames_within_its_reach_and_its_drain_ends_it_at_12_s() {
 /// The Tomb Raiser's step TR4: a drain takes at its add and each period on. On a player at 50
 /// energy regenerating nothing, 5 each 0.1 s, told to it alone, down to 0, at whose next take it
 /// ends with no take, its parent by f7 and the parent's stats child, the mods told off; on a
-/// minion, one another chain put on takes beside its own and kills it.
+/// minion, one another chain put on takes beside its own and kills it. Then, for the Solarion's
+/// step SO3: 20 each 0.5 s from 50 goes into debt, a whole share (f8 1) of a full player's leaves
+/// 0, and one with f5 put on at 0 ends at once, taking nothing.
 #[test]
 fn a_drain_takes_a_players_energy_to_0_and_ends_its_parent_and_another_chains_kills_a_minion() {
     let path = |name: &str| prefab_key(&format!("abilities/test/tr4_{name}"));
     let (p, s, d, kill) = ["p", "s", "d", "kill"].map(path).into();
+    let (debt, share, stop) = ["debt", "share", "stop"].map(path).into();
     let list = ApplyEffects {
         effects: vec![s.clone(), d.clone()],
         field_7: vec![d.clone()],
@@ -7936,6 +7962,9 @@ fn a_drain_takes_a_players_energy_to_0_and_ends_its_parent_and_another_chains_ki
         effect(&s, 0x110, -1.0, &[], EffectDetail::Stats(no_regen)),
         effect(&d, 0x25E, -1.0, &[], drain(0.1, 0, (5, 0.0, true))),
         effect(&kill, 0x25E, -1.0, &[], drain(1.0, 40, (0, 0.0, false))),
+        effect(&debt, 0x25E, 1.2, &[], drain(0.5, 0, (20, 0.0, false))),
+        effect(&share, 0x25E, 0.05, &[], drain(0.1, 0, (0, 1.0, false))),
+        effect(&stop, 0x25E, -1.0, &[], drain(0.1, 0, (5, 0.0, true))),
     ];
     let (mut rig, minion) = flaming_creature(&[], false, more);
     let alice = rig.registry.player(SessionId(1)).unwrap().entity;
@@ -7976,6 +8005,33 @@ fn a_drain_takes_a_players_energy_to_0_and_ends_its_parent_and_another_chains_ki
     assert!(matches!(ended[..], [_, 1_100..1_140]), "{ended:?}");
     assert!(!rig.view().effects().on(alice).any(|held| held.prefab == p));
     assert_eq!(deaths, [3_530, 3_530]);
+    // Each drain on alone, regenerating nothing, from `start` energy at `from`: what it sets.
+    let sets = |rig: &mut Rig, from: u64, start: i32, drain: &str| {
+        let applied = rig.outside(from, |instance, now| {
+            let player = instance.sim.players.get_mut(&SessionId(1)).unwrap();
+            let stats = player.energy_stats();
+            let _ = player.energy(now).set(start, stats);
+            let sim = &mut instance.sim;
+            let _ = sim.apply((alice, alice, None), &s, Via::Applier, now);
+            sim.apply((alice, alice, None), drain, Via::Applier, now)
+        });
+        let ticks = (1..40).flat_map(|tick| rig.tick(from + tick * 40));
+        let events = applied.events.into_iter().chain(ticks.collect::<Vec<_>>());
+        let set = |out: Outgoing| match out.event {
+            WorldEvent::EnergySet { energy, .. } if out.to.0 == 1 => Some(energy),
+            _ => None,
+        };
+        events.filter_map(set).collect::<Vec<i32>>()
+    };
+    assert_eq!(sets(&mut rig, 4_000, 50, &debt), [30, 10, -10]);
+    assert_eq!(sets(&mut rig, 6_000, 100, &share), [0]);
+    assert!(sets(&mut rig, 8_000, 0, &stop).is_empty());
+    assert!(
+        !rig.view()
+            .effects()
+            .on(alice)
+            .any(|held| held.prefab == stop)
+    );
 }
 
 // ----- the finder tree (the Tomb Raiser's step TR5) -----
@@ -8117,6 +8173,598 @@ fn a_finders_tree_tests_owners_sets_and_tags_and_an_owner_test_takes_past_its_co
     // Kind 0 over a `Chunk` f1 of type 0: the owner anywhere.
     rig.place(1, 40.5, 0.5);
     assert_eq!(marks(&mut rig, a[1], "far_owner"), [alice].into());
+}
+
+/// The Solarion's step SO6: an `EntityType` sort orders what a finder finds by its list of world
+/// entity types before the cut, and a minion's 0x108 finds its chain's player. Alice owns m1,
+/// Bob m2, both tagged `t`; each 0x108 puts a told mark on whom it finds, in its order.
+#[test]
+fn an_entity_type_sort_orders_a_finders_finds_by_its_list_before_the_cut() {
+    use trove_content::tables::{HAS_TAG, TagOwner};
+    let path = |name: &str| prefab_key(&format!("abilities/test/so6_{name}"));
+    let owned_or_owner = Filter::Set {
+        all: false,
+        members: vec![
+            Filter::Class {
+                name: HAS_TAG.to_owned(),
+                tag: "t".to_owned(),
+                owner: TagOwner::Searcher,
+            },
+            Filter::class(IS_OWNER),
+        ],
+    };
+    let sorted = |count, filter: &Filter, types: [i64; 2]| Finder {
+        filter: filter.clone(),
+        sort_types: types.into(),
+        ..finder_of(count, 10.0, &[], finder::ENTITY_TYPE)
+    };
+    let friendly = Filter::class(FRIENDLY);
+    let pulses = [
+        ("minions_first", true, sorted(-1, &owned_or_owner, [44, 0])),
+        ("players_first", true, sorted(-1, &owned_or_owner, [0, 44])),
+        ("one_creature", true, sorted(1, &friendly, [44, 0])),
+        ("friends", false, finder_of(-1, 10.0, &[FRIENDLY], NONE)),
+    ];
+    let mut prefabs = vec![Prefab {
+        path: path("minion"),
+        tags: vec!["t".into()],
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: Vec::new(),
+        }),
+        lifetime: None,
+        ..decoy()
+    }];
+    for (name, keeps_holder, finder) in pulses {
+        let pulse = Pulse {
+            applies: Applies {
+                effect: path(&format!("{name}_mark")),
+                ..Applies::default()
+            },
+            period: 100.0,
+            at_holder: false,
+            keeps_holder,
+            shape: None,
+            bone: String::new(),
+            offset: [0.0; 3],
+            delay: 0.0,
+        };
+        prefabs.push(Prefab {
+            finder: Some(finder),
+            ..effect(&path(name), 0x108, -1.0, &[], EffectDetail::Pulse(pulse))
+        });
+        prefabs.push(bare(&path(&format!("{name}_mark")), -1.0));
+    }
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let alice = rig.join(1);
+    let bob = rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 2.5, 0.5);
+    let minion = path("minion");
+    let mut born = |owner, x: f32| {
+        let events = rig.spawn(EntitySpawn::new(&minion, [x, GROUND, 2.5], owner), 100);
+        sown(&events)[0].entity
+    };
+    let (m1, m2) = (born(alice, 1.5), born(bob, 3.5));
+    let mut ms = 200;
+    let mut marks = |holder: EntityId, name: &str| -> Vec<EntityId> {
+        ms += 80;
+        let applied = rig.outside(ms, |instance, now| {
+            instance
+                .sim
+                .apply((holder, holder, None), &path(name), Via::Applier, now)
+        });
+        let events = [applied.events, rig.tick(ms + 40)].concat();
+        let mark = path(&format!("{name}_mark"));
+        let found = to(&events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::EffectAdded { holder, prefab, .. } if *prefab == mark => Some(*holder),
+            _ => None,
+        });
+        found.collect()
+    };
+    // Hers and herself, in the list's order; neither Bob nor his.
+    assert_eq!(marks(alice, "minions_first"), [m1, alice]);
+    assert_eq!(marks(alice, "players_first"), [alice, m1]);
+    // Sorted before the cut: of Alice, Bob, m1 and m2, a minion.
+    assert_eq!(marks(alice, "one_creature"), [m1]);
+    // m1's finds its owner, and leaves out itself alone.
+    let friends = marks(m1, "friends");
+    assert!(friends.contains(&alice) && friends.contains(&m2) && !friends.contains(&m1));
+}
+
+/// The Solarion's step SO7. Alice's walker w and Bob's w2, both tagged `t`, fight a still mob b;
+/// a mob a chases Carol. Alice's taunt on a, of 2 s, finds about her the walkers she owns tagged
+/// `t`: w takes a from the next tick and holds it, told once, while w2 stays on b and a's own
+/// target stays Carol. Its end clears a's target, and a takes the nearest, Alice beside it.
+#[test]
+fn a_taunts_finder_turns_its_casters_walkers_to_its_holder_and_its_end_clears_the_holders() {
+    use trove_content::tables::{HAS_TAG, TAUNT_COMPONENT, TagOwner, Taunt};
+    const FOCUS: &str = "abilities/test/so7_focus";
+    let walker = Prefab {
+        path: prefab_key("abilities/test/so7_walker"),
+        behaviour: Some(Behaviour {
+            class: "minionMelee".into(),
+            reach: 2.0,
+            give_up: 1.0,
+            ..Behaviour::DEFAULT
+        }),
+        sequences: Vec::new(),
+        tags: vec![NO_AGGRO.into(), "t".into()],
+        // A holder of effects, so of its tags.
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: Vec::new(),
+        }),
+        ..chicken()
+    };
+    let focus = Prefab {
+        finder: Some(Finder {
+            types: vec![44],
+            filter: Filter::Class {
+                name: HAS_TAG.to_owned(),
+                tag: "t".to_owned(),
+                owner: TagOwner::Searcher,
+            },
+            ..finder_of(-1, 25.0, &[], NONE)
+        }),
+        ..effect(
+            FOCUS,
+            TAUNT_COMPONENT,
+            2.0,
+            &[],
+            EffectDetail::Taunt(Taunt { taunter: 0 }),
+        )
+    };
+    let mut rig = Rig::new(vec![item_burst(FOCUS)], vec![walker.clone(), focus]);
+    assert!(rig.view().content().abilities.engine_ready(BURST));
+    let (alice, bob, carol) = (rig.join(1), rig.join(2), rig.join(3));
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 12.5, 0.5);
+    rig.place(3, -9.5, 0.5);
+    let b = rig.mob_at(standing_mob(), 4.5, 0.5);
+    let a = rig.mob_at(testmob(), -7.5, 0.5);
+    let mut born = |owner, x: f32| {
+        let events = rig.spawn(EntitySpawn::new(&walker.path, [x, GROUND, 0.5], owner), 100);
+        sown(&events)[0].entity
+    };
+    let (w, w2) = (born(alice, 1.5), born(bob, 11.5));
+    // The states told of each of `ids` in the ticks of `span`, with their times.
+    let run = |rig: &mut Rig, span: std::ops::RangeInclusive<u64>| {
+        let mut seen: BTreeMap<EntityId, Vec<(u64, MobState)>> = BTreeMap::new();
+        for ms in span.step_by(40) {
+            for event in to(&rig.tick(ms), 1) {
+                let (id, state) = match event {
+                    WorldEvent::WalkerState { minion, state, .. } => (*minion, *state),
+                    WorldEvent::MobState { mob, state } => (*mob, *state),
+                    _ => continue,
+                };
+                seen.entry(id).or_default().push((ms, state));
+            }
+        }
+        seen
+    };
+    let chase = |target| MobState::Chase { target };
+    let last = |seen: &BTreeMap<EntityId, Vec<(u64, MobState)>>, id| {
+        seen.get(&id)
+            .and_then(|states| states.last())
+            .map(|&(_, state)| state)
+    };
+    let before = run(&mut rig, 140..=960);
+    assert_eq!(last(&before, w), Some(chase(b)), "{before:?}");
+    assert_eq!(last(&before, w2), Some(chase(b)), "{before:?}");
+    assert_eq!(last(&before, a), Some(chase(carol)), "{before:?}");
+    rig.outside(1_000, |instance, now| {
+        let put = instance.sim.apply((a, alice, None), FOCUS, Via::Hit, now);
+        assert!(matches!(put.outcome(), Some(Outcome::Added(_))));
+    });
+    let mut during = run(&mut rig, 1_040..=1_960);
+    // Alice beside a, on its far side from Carol, before the end.
+    let at = rig.outside(2_000, |instance, now| {
+        instance.sim.ents.brain[&a].ai.position(now)
+    });
+    rig.place(1, at[0] + 0.4, at[2]);
+    for (id, states) in run(&mut rig, 2_000..=2_960) {
+        during.entry(id).or_default().extend(states);
+    }
+    let w_states = during.remove(&w).unwrap_or_default();
+    assert!(
+        matches!(w_states[..], [(ms, state)] if ms <= 1_080 && state == chase(a)),
+        "{w_states:?}"
+    );
+    assert!(
+        !during.contains_key(&w2) && !during.contains_key(&a),
+        "{during:?}"
+    );
+    let after = run(&mut rig, 3_000..=3_080);
+    assert_eq!(
+        after.get(&a).map(Vec::as_slice),
+        Some(&[(3_040, chase(alice))][..])
+    );
+}
+
+/// The Solarion's step SO8. Alice's minion w (0x02 f6, its 0x140 halving the hits it takes)
+/// stands nearer a mob m than she does, and her plant l (f6 0) nearer still. m chases w and its
+/// swing lands on w at half. With w holding `noaggro`, m takes Alice, and her lure beside her
+/// then takes m. m never takes l, and m's damage over time lands nothing on l; a shooter's bullet
+/// passes l and lands on w at half; m's damage over time kills w, and w's inline death trigger
+/// spawns where it fell.
+#[test]
+fn mobs_fight_a_players_minion_of_0x02_f6_its_lure_first_and_never_one_without() {
+    use crate::mobs::{MobAttack, firefly_attack, firefly_bullet};
+
+    let path = |name: &str| prefab_key(&format!("abilities/test/so8_{name}"));
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 1000.0;
+    stats[crate::combat::INCOMING_DAMAGE] = 1.0;
+    let dying = EffectDetail::Trigger(Trigger {
+        applies: Applies {
+            effect: path("fall"),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_taken: false,
+        on_dealt: false,
+        on_death: true,
+        on_critical: false,
+        on_near_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    });
+    // Each of a mob's body (`Body::MOB`).
+    let minion = |name: &str, hittable, inline: Vec<InlineEffect>, effects: Vec<String>| Prefab {
+        path: path(name),
+        hittable,
+        health: Some(100.0),
+        stats: Some(stats.clone()),
+        rigid_body: Some(RigidBody {
+            mask: 208,
+            group: 4,
+            aabb: None,
+            capsule: Some(BodyCapsule {
+                radius: 0.8,
+                height: 1.8,
+            }),
+            parts: Vec::new(),
+        }),
+        at_spawn: Some(AtSpawn { inline, effects }),
+        lifetime: None,
+        ..decoy()
+    };
+    let dying = InlineEffect {
+        class: "combateventeffectspawner".into(),
+        effects: Vec::new(),
+        prefab: Some(Box::new(effect(
+            &format!("{}#0", path("w")),
+            0x12C,
+            -1.0,
+            &[],
+            dying,
+        ))),
+    };
+    let half = StatEffect {
+        modifiers: vec![Modifier {
+            stat: crate::combat::INCOMING_DAMAGE as i64,
+            op: crate::stats::op::MULTIPLY,
+            amount: 0.5,
+            label: "half".into(),
+            flags: Modifier::DEFAULT_FLAGS,
+            depth_factor: 0.0,
+            depth_mode: 0,
+            added: 0.0,
+        }],
+        holder_is_source: false,
+    };
+    let burn = |name: &str, flat| {
+        let damage = DamageOverTime {
+            start: hit(flat, ""),
+            end: hit(0, ""),
+            tick: hit(0, ""),
+            interval: 1.0,
+            modifiers: Vec::new(),
+            growth: 0.0,
+        };
+        effect(
+            &path(name),
+            0x138,
+            0.1,
+            &[],
+            EffectDetail::Damage(Box::new(damage)),
+        )
+    };
+    let prefabs = vec![
+        minion("w", true, vec![dying], vec![path("half")]),
+        minion("l", false, Vec::new(), Vec::new()),
+        minion("remains", false, Vec::new(), Vec::new()),
+        effect(&path("half"), 0x110, -1.0, &[], EffectDetail::Stats(half)),
+        spawner(&path("fall"), &path("remains"), &[]),
+        Prefab {
+            tags: vec![NO_AGGRO.into()],
+            ..bare(&path("calm"), 4.0)
+        },
+        burn("burn", 10),
+        burn("lethal", 1_000),
+        decoy(),
+        firefly_bullet(),
+    ];
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let m = rig.mob_at(testmob(), 8.5, 0.5);
+    let shooting = standing_mob().with_attack(MobAttack::Ranged(firefly_attack()));
+    let shooter = rig.mob_at(shooting, 12.5, 6.5);
+    // Bob far off, out of the fight.
+    rig.place(2, -40.5, 0.5);
+    let born = |rig: &mut Rig, prefab: &str, x: f32, ms| {
+        let events = rig.spawn(EntitySpawn::new(prefab, [x, GROUND, 0.5], alice), ms);
+        sown(&events)[0].entity
+    };
+    let (w, l) = (
+        born(&mut rig, &path("w"), 5.5, 0),
+        born(&mut rig, &path("l"), 9.5, 0),
+    );
+    // m's chases and its landings on `of`, told to Alice at each tick of `span`.
+    let run = |rig: &mut Rig, span: std::ops::RangeInclusive<u64>, of: EntityId| {
+        let (mut chased, mut landed) = (Vec::new(), Vec::new());
+        for ms in span.step_by(40) {
+            for event in to(&rig.tick(ms), 1) {
+                match event {
+                    WorldEvent::MobState {
+                        mob,
+                        state: MobState::Chase { target },
+                    } if *mob == m => chased.push(*target),
+                    WorldEvent::MobHit {
+                        mob,
+                        attacker,
+                        amount,
+                        ..
+                    } if *mob == of && *attacker == m => landed.push((ms, *amount)),
+                    _ => {}
+                }
+            }
+        }
+        (chased, landed)
+    };
+    let (chased, landed) = run(&mut rig, 40..=3_000, w);
+    let mut all = chased.clone();
+    assert_eq!(chased, [w]);
+    // 3 % of its 1,000, at half.
+    let Some(&(first, 15.0)) = landed.first() else {
+        panic!("{landed:?}");
+    };
+    let apply = |rig: &mut Rig, holder, name: &str, caster, ms| {
+        rig.outside(ms, |instance, now| {
+            let put = instance
+                .sim
+                .apply((holder, caster, None), &path(name), Via::Applier, now);
+            put.events
+        })
+    };
+    let calm = first + 40;
+    apply(&mut rig, w, "calm", alice, calm);
+    let (chased, landed) = run(&mut rig, calm + 40..=calm + 2_400, w);
+    all.extend(&chased);
+    assert_eq!((&chased[..], &landed[..]), (&[alice][..], &[][..]));
+    let at_lure = calm + 2_440;
+    let lured = rig.spawn(EntitySpawn::new(DECOY, [1.5, GROUND, 0.5], alice), at_lure);
+    let lure = sown(&lured)[0].entity;
+    let pulled = to(&lured, 1).into_iter().any(|event| {
+        matches!(event, WorldEvent::MobState { mob, state: MobState::Chase { target } }
+            if *mob == m && *target == lure)
+    });
+    assert!(pulled, "{lured:?}");
+    // m's damage over time: nothing on l, and w killed once its calm is over.
+    let hurt = |events: &[Outgoing], of: EntityId| {
+        to(events, 1).into_iter().find_map(|event| match event {
+            WorldEvent::MobHit { mob, died, .. } if *mob == of => Some(*died),
+            _ => None,
+        })
+    };
+    let after = calm + 4_040;
+    let on_l = [apply(&mut rig, l, "burn", m, after), rig.tick(after + 40)].concat();
+    assert_eq!(hurt(&on_l, l), None);
+    // The shooter's bullet along −x at w's middle: it passes l and lands on w at half.
+    let speed = firefly_attack().speed;
+    let mut shot = rig.outside(after + 80, |instance, now| {
+        let (sim, blocks) = instance.sim_and_blocks();
+        let way = (shooter, [12.5, GROUND + 0.55, 0.5], [-speed, 0.0, 0.0]);
+        sim.mob_shot(&blocks, way, now)
+    });
+    for ms in (after + 120..=after + 360).step_by(40) {
+        shot.extend(rig.tick(ms));
+    }
+    let landings: Vec<(EntityId, f64)> = to(&shot, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobHit {
+                mob,
+                attacker,
+                amount,
+                ..
+            } if *attacker == shooter => Some((*mob, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(landings, [(w, 15.0)], "{shot:?}");
+    let on_w = apply(&mut rig, w, "lethal", m, after + 400);
+    assert_eq!(hurt(&on_w, w), Some(true));
+    let fell = rig.outside(after + 400, |instance, _| instance.sim.ents.place[&w].at);
+    let spawned = rig.tick(after + 440);
+    let remains = sown(&spawned);
+    let [remains] = remains[..] else {
+        panic!("{remains:?}");
+    };
+    assert_eq!(remains.prefab, path("remains"));
+    assert_eq!(
+        (remains.position[0], remains.position[2]),
+        (fell[0], fell[2])
+    );
+    all.extend(run(&mut rig, after + 480..=after + 1_320, w).0);
+    assert!(!all.contains(&l), "{all:?}");
+}
+
+/// The Solarion's step SO9. Alice wears a trigger of dealt hits tagged `t` that fills her pool 9
+/// by 1. Her 0x11A of f9 false bears her minion w with `noloot`; a mob's own bears one without.
+/// w's burn, tagged `t`, on a mob: at its first tick her pool is 1, as w's hit is hers too. The
+/// mob's minion's burn on her ticks nothing, as before.
+#[test]
+fn a_minions_hits_are_its_owners_and_her_spawn_of_f9_false_is_born_noloot() {
+    use trove_content::tables::{FuelDef, FuelDefs, FuelMode};
+    let path = |name: &str| prefab_key(&format!("abilities/test/so9_{name}"));
+    let hears = EffectDetail::Trigger(Trigger {
+        applies: Applies {
+            effect: path("gain"),
+            ..Applies::default()
+        },
+        on_taken: false,
+        on_dealt: true,
+        on_death: false,
+        on_critical: false,
+        on_near_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        dealt_tag: "t".into(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    });
+    let mut born = spawner(&path("born"), &path("w"), &[]);
+    if let Some(EffectDetail::Spawn(spawn)) = born.effect.as_mut().map(|e| &mut e.detail) {
+        spawn.flags[1] = false;
+    }
+    let burn = DamageOverTime {
+        start: hit(0, ""),
+        end: hit(0, ""),
+        tick: hit(10, ""),
+        interval: 0.5,
+        modifiers: Vec::new(),
+        growth: 0.0,
+    };
+    // Of a mob's outgoing factor, which its hits read.
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 1.0;
+    stats[crate::combat::OUTGOING_DAMAGE] = 1.0;
+    let prefabs = vec![
+        Prefab {
+            path: path("w"),
+            stats: Some(stats),
+            at_spawn: None,
+            lifetime: None,
+            ..decoy()
+        },
+        effect(&path("hears"), 0x12C, -1.0, &[], hears),
+        effect(
+            &path("gain"),
+            0x20C,
+            0.0,
+            &[],
+            EffectDetail::Fuel {
+                kind: 9,
+                amount: 1.0,
+            },
+        ),
+        born,
+        Prefab {
+            tags: vec!["t".into()],
+            ..effect(
+                &path("burn"),
+                0x138,
+                2.0,
+                &[],
+                EffectDetail::Damage(Box::new(burn)),
+            )
+        },
+    ];
+    let pool = FuelDef {
+        max: 5.0,
+        mode: FuelMode::Keep,
+        rate: 0.0,
+        flags: Vec::new(),
+    };
+    let fuels = FuelDefs::from_defs([(9, pool)]);
+    let mut rig = Rig::with_content(Vec::new(), prefabs, |content| content.with_fuels(fuels));
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let mob = rig.mob_at(standing_mob(), 4.5, 0.5);
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, -40.5, 0.5);
+    let apply = |rig: &mut Rig, (holder, caster), name: &str, ms| {
+        rig.outside(ms, |instance, now| {
+            instance.apply_effect((holder, caster, None), &path(name), Via::Hit, now)
+        })
+    };
+    apply(&mut rig, (alice, alice), "hears", 0);
+    let hers = apply(&mut rig, (alice, alice), "born", 0);
+    let [w] = sown(&hers)[..] else {
+        panic!("{hers:?}");
+    };
+    assert_eq!(w.tags, [NO_LOOT]);
+    let w = w.entity;
+    let theirs = apply(&mut rig, (mob, mob), "born", 0);
+    let [kept] = sown(&theirs)[..] else {
+        panic!("{theirs:?}");
+    };
+    assert!(kept.tags.is_empty());
+    let kept = kept.entity;
+    // Alice's pool 9 as each of `events` changes it.
+    let changes = |events: &[Outgoing]| -> Vec<(f32, f32)> {
+        let changed = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::FuelChanged {
+                entity,
+                kind: 9,
+                old,
+                new,
+                ..
+            } if *entity == alice => Some((*old, *new)),
+            _ => None,
+        });
+        changed.collect()
+    };
+    let burnt = apply(&mut rig, (mob, w), "burn", 100);
+    assert!(changes(&burnt).is_empty());
+    apply(&mut rig, (alice, kept), "burn", 100);
+    let mut seen = Vec::new();
+    for ms in (140..=680).step_by(40) {
+        let events = rig.tick(ms);
+        let landed = to(&events, 1).into_iter().any(|event| {
+            matches!(event, WorldEvent::MobHit { mob: m, attacker, .. } if *m == mob && *attacker == w)
+        });
+        let theirs = to(&events, 1).into_iter().any(
+            |event| matches!(event, WorldEvent::PlayerHurt { attacker, .. } if *attacker == kept),
+        );
+        assert!(!theirs, "{events:?}");
+        seen.push((ms, landed, changes(&events)));
+    }
+    let first = seen
+        .iter()
+        .position(|(_, landed, _)| *landed)
+        .expect("a tick");
+    let gained: Vec<(f32, f32)> = seen.iter().flat_map(|(_, _, c)| c.clone()).collect();
+    assert_eq!(gained, [(0.0, 1.0)], "{seen:?}");
+    assert_eq!(seen[first + 1].2, [(0.0, 1.0)], "{seen:?}");
 }
 
 // ----- the install's readiness checks of the Tomb Raiser's steps TR5 to TR8 -----
@@ -8351,6 +8999,8 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
             health_share: 0.0,
             on_begin: -1,
             removes_at_end: false,
+            energy_at_most: None,
+            energy_at_least: None,
             chance: 1.0,
             cooldown: 0.0,
             on_holder: true,
@@ -9765,6 +10415,515 @@ fn the_listed_walkers_that_follow_and_the_listed_rings_are_printed() {
     let typed = |(_, kind): &(&str, i64)| *kind == trove_content::tables::NPC_RANKED;
     assert_eq!(spawners.len(), walkers.len(), "{spawners:?}");
     assert!(spawners.values().flatten().all(typed), "{spawners:?}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Solarion's step SO1: the intercepts whose play moves,
+/// read with f3 as the removal after a fire and f6 as the same-caster test, or of mode 2, which
+/// now fires at a removal, printed as (path, mode, f3, f6, f10) by who reaches them: the listed
+/// classes' ready items, others' items and gems, and the served mobs. Of the listed classes', the
+/// chloromancer's two seedling heals alone, which now stay; of the mobs', none. Also printed: the
+/// listed intercepts a told shape told before (none), and the effects any item reaches that a
+/// class switch now ends by their 0x210. Readiness does not change.
+#[test]
+fn the_intercepts_whose_play_moves_and_the_class_bound_effects_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let moved = |prefab: &Prefab| match prefab.effect.as_ref().map(|effect| &effect.detail) {
+        Some(EffectDetail::Intercept(i))
+            if i.mode == 2 || i.removes != i.sourced || i.removes != i.own_caster =>
+        {
+            let flags = [i.removes, i.own_caster, i.sourced];
+            Some((prefab.path.clone(), i.mode, flags))
+        }
+        _ => None,
+    };
+    let (mut listed, mut others) = (BTreeSet::new(), BTreeSet::new());
+    let (mut told, mut bound) = (BTreeSet::new(), BTreeSet::new());
+    for held in uses.iter() {
+        let reach = prefabs.reach(held.reaches());
+        let is_listed = LISTED.contains(&class_of(&held.path)) && uses.engine_ready(&held.path);
+        for prefab in reach.prefabs.iter().chain(&reach.borne) {
+            let row = moved(prefab);
+            if is_listed { &mut listed } else { &mut others }.extend(row);
+            if is_listed && prefab.has(0x1B4) && crate::effects::shows(prefab) {
+                told.insert(prefab.path.as_str());
+            }
+            if prefab.effect.is_some() && prefab.owner_check.is_some_and(|c| c.class.is_some()) {
+                bound.insert((class_of(&held.path), prefab.path.as_str()));
+            }
+        }
+    }
+    let titans = crate::tower::TowerData::builtin().floors.iter();
+    let borne = prefabs
+        .reach_mob(titans.map(|floor| floor.titan.as_str()))
+        .borne;
+    let mut mobs = BTreeSet::new();
+    for creature in (real.mob_kinds.values().map(|kind| &*kind.prefab)).chain(borne) {
+        let own = (creature.at_spawn.iter()).flat_map(|at| spawn_effects(at, true));
+        let roots = own.map(String::as_str).chain(creature.brain_abilities());
+        let reach = prefabs.reach_mob(roots).prefabs;
+        mobs.extend(reach.into_iter().filter_map(moved));
+    }
+    eprintln!("listed classes' intercepts whose play moves: {listed:?}");
+    eprintln!("others' items' and gems': {others:?}");
+    eprintln!("served mobs': {mobs:?}");
+    eprintln!("listed intercepts no longer told: {told:?}");
+    eprintln!("effects a class switch ends by their 0x210, by class: {bound:?}");
+    let seedling = |kind: &str| {
+        let path = format!("abilities/chloromancer/seedling_{kind}_bulletheal_trigger");
+        (path, 1, [false, false, true])
+    };
+    assert_eq!(listed, ["both", "minibloom"].map(seedling).into());
+    assert!(mobs.is_empty() && told.is_empty());
+    // Both also end as their item's effects (`from_item`).
+    let listed_bound = bound.iter().filter(|(class, _)| LISTED.contains(class));
+    let want = [
+        ("icemage", "abilities/icemage/iceward_effect_shield"),
+        ("tombraiser", "abilities/tombraiser/ghost_form_effect_spawn"),
+    ];
+    assert!(listed_bound.eq(want.iter()), "{bound:?}");
+}
+
+const REBIRTH_TIMER: &str = "abilities/test/rebirth_timer";
+const REBIRTH_SPLIT: &str = "abilities/test/rebirth_split";
+const REBIRTH_DELAY: &str = "abilities/test/rebirth_delay";
+const PLANT_SPAWNER: &str = "abilities/test/plant_spawner";
+const PLANT_FUEL: &str = "abilities/test/plant_fuel";
+
+/// The Solarion's step SO2, as its phoenix keeps its rebirth delay going: a 0x11A listing an
+/// effect and a plant spawns the plant alone, whose 0.25 s periodic applies a 0x5C with s1.f4 that
+/// puts a bare 4 s effect on the plant's owner, refreshed there and told to no one; the same
+/// periodic on an unowned mob applies nothing.
+#[test]
+fn an_appliers_f4_feeds_the_owners_effect_and_a_spawn_list_spawns_no_effect() {
+    let delay = prefab_key(REBIRTH_DELAY);
+    let mut rig = garden(
+        |plant| {
+            if let Some(at_spawn) = &mut plant.at_spawn {
+                at_spawn.effects = vec![prefab_key(REBIRTH_TIMER)];
+            }
+            let timer = EffectDetail::Periodic(Periodic {
+                applies: Applies {
+                    effect: prefab_key(REBIRTH_SPLIT),
+                    by_holder: true,
+                    ..Applies::default()
+                },
+                period: 0.25,
+                always: true,
+                at_once: false,
+            });
+            let split = EffectDetail::Apply(ApplyEffects {
+                effects: vec![prefab_key(REBIRTH_DELAY)],
+                to_owner: true,
+                ..ApplyEffects::default()
+            });
+            let mut spawns = spawner(PLANT_SPAWNER, SEEDLING_PLANT, &[]);
+            if let Some(EffectDetail::Spawn(spawn)) = spawns.effect.as_mut().map(|e| &mut e.detail)
+            {
+                spawn.prefabs.insert(0, prefab_key(PLANT_FUEL));
+            }
+            let fuel = EffectDetail::Fuel {
+                kind: 4,
+                amount: 1.0,
+            };
+            vec![
+                effect(REBIRTH_TIMER, 0x13C, -1.0, &[], timer),
+                effect(REBIRTH_SPLIT, 0x5C, f32::MIN, &[], split),
+                Prefab {
+                    components: vec![0x1D2],
+                    ..bare(REBIRTH_DELAY, 4.0)
+                },
+                spawns,
+                Prefab {
+                    kind: EFFECT_KIND,
+                    ..effect(PLANT_FUEL, 0x20C, f32::MIN, &[], fuel)
+                },
+            ]
+        },
+        |content| content,
+    );
+    let alice = rig.join(1);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob(1);
+    let mut told = rig.outside(0, |instance, now| {
+        let via = crate::effects::Via::Hit;
+        let mut events = instance
+            .sim
+            .apply((mob, mob, None), REBIRTH_TIMER, via, now)
+            .events;
+        let applied = instance
+            .sim
+            .apply((alice, alice, None), PLANT_SPAWNER, via, now);
+        let (sim, blocks) = instance.sim_and_blocks();
+        events.extend(applied.events);
+        events.extend(sim.run_spawns(&blocks, applied.spawns, now));
+        events
+    });
+    let plants = sown(&told);
+    assert!(plants.len() == 1 && born(&told).is_empty(), "{told:?}");
+    let plant = plants[0].entity;
+    let held = |rig: &Rig, holder| {
+        let effects = rig.view().sim.effects.on(holder);
+        effects.filter(|effect| effect.prefab == delay).count()
+    };
+    let mut counts = Vec::new();
+    for ms in (40..=10_000).step_by(40) {
+        told.extend(rig.tick(ms));
+        counts.push((ms, held(&rig, alice), held(&rig, plant), held(&rig, mob)));
+    }
+    let first = counts.iter().find(|(_, owner, ..)| *owner > 0);
+    assert_eq!(first, Some(&(280, 1, 0, 0)), "{counts:?}");
+    assert_eq!(counts.last(), Some(&(10_000, 1, 0, 0)));
+    let told_delay = |event: &&WorldEvent| matches!(event, WorldEvent::EffectAdded { prefab, .. } if *prefab == delay);
+    assert!(!to(&told, 1).iter().any(told_delay), "{told:?}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Solarion's step SO2: what the appliers' rules move,
+/// printed for the listed classes' ready items, others' items and the served mobs: the 0x5C lists
+/// put on an owner (s1.f4), the effect prefabs (0x36) a 0x11A list names, which are no longer
+/// spawned, and the bare 0x1D2s no longer told. No listed item and no served mob's own effect or
+/// brain use skips a missing path, so no ready set changes, and the egg's hatch chain skips its
+/// one missing path.
+#[test]
+fn the_appliers_moves_are_printed_and_the_eggs_hatch_skips_its_missing_path() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let item_kind = |path: &&String| prefabs.get(path).is_some_and(|p| p.kind == EFFECT_KIND);
+    let moves = |prefab: &Prefab| -> Vec<(&'static str, String)> {
+        let detail = prefab.effect.as_ref().map(|effect| &effect.detail);
+        let mut rows = Vec::new();
+        if matches!(detail, Some(EffectDetail::Apply(list)) if list.to_owner) {
+            rows.push(("to owner", prefab.path.clone()));
+        }
+        if let Some(EffectDetail::Spawn(spawn)) = detail {
+            let listed = spawn.prefabs.iter().filter(item_kind);
+            rows.extend(listed.map(|path| ("listed effect", path.clone())));
+        }
+        let bare = prefab
+            .effect
+            .as_ref()
+            .is_some_and(|e| e.component == BARE_EFFECT_COMPONENT);
+        let particle = prefab.has(crate::effects::VFX_MODULE);
+        if bare && !crate::effects::shows(prefab) && !particle {
+            rows.push(("bare", prefab.path.clone()));
+        }
+        rows
+    };
+    let (mut listed, mut others) = (BTreeSet::new(), BTreeSet::new());
+    let mut skipping = BTreeMap::new();
+    for held in uses.iter() {
+        let reach = prefabs.reach(held.reaches());
+        let is_listed = LISTED.contains(&class_of(&held.path)) && uses.engine_ready(&held.path);
+        let rows = (reach.prefabs.iter()).flat_map(|prefab| moves(prefab));
+        if is_listed { &mut listed } else { &mut others }.extend(rows);
+        let readiness = uses.readiness(&held.path);
+        if let Some(readiness) = readiness.filter(|r| !r.skipped.is_empty()) {
+            let row = (readiness.is_ready(), readiness.skipped.clone());
+            skipping.insert(held.path.as_str(), row);
+        }
+    }
+    let titans = crate::tower::TowerData::builtin().floors.iter();
+    let borne = prefabs
+        .reach_mob(titans.map(|floor| floor.titan.as_str()))
+        .borne;
+    let (mut mobs, mut mob_skips) = (BTreeSet::new(), BTreeMap::new());
+    for creature in (real.mob_kinds.values().map(|kind| &*kind.prefab)).chain(borne) {
+        let own = (creature.at_spawn.iter()).flat_map(|at| spawn_effects(at, true));
+        let own: Vec<&str> = own.map(String::as_str).collect();
+        let brain = creature.brain_abilities();
+        // A mob's own effects and its brain's uses are judged as readiness judges them.
+        let of_own = own.iter().map(|path| Readiness::of_chain(path, prefabs));
+        let of_brain = brain
+            .iter()
+            .map(|path| Readiness::of_brain_use(path, prefabs));
+        for (path, readiness) in own.iter().chain(&brain).zip(of_own.chain(of_brain)) {
+            if !readiness.skipped.is_empty() {
+                mob_skips.insert(path.to_string(), readiness.skipped);
+            }
+        }
+        let reach = prefabs.reach_mob(own.into_iter().chain(brain)).prefabs;
+        mobs.extend(reach.into_iter().flat_map(moves));
+    }
+    eprintln!("listed classes' ready items' moves: {listed:?}");
+    eprintln!("others' items' and gems': {others:?}");
+    eprintln!("served mobs': {mobs:?}");
+    eprintln!("items skipping a missing path (ready, skipped): {skipping:?}");
+    assert!(
+        skipping
+            .keys()
+            .all(|path| !LISTED.contains(&class_of(path))),
+        "{skipping:?}"
+    );
+    // No served mob's chain skips one either, so no mob turns ready.
+    assert!(mob_skips.is_empty(), "{mob_skips:?}");
+    let hatch = "abilities/solarion/familiar_egg_effect_fullhealth_trigger";
+    let hatch = Readiness::of_chain(hatch, prefabs);
+    eprintln!("the egg's hatch chain: {hatch:?}");
+    assert!(hatch.missing.is_empty(), "{hatch:?}");
+    assert_eq!(
+        hatch.skipped,
+        ["abilities/solarion/familiar_respawn_fuel_decrease"]
+    );
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Solarion's step SO4: the triggers whose energy shares
+/// (s2.f33, f34) or whose removal (f20, now f21 too) run, printed as path → (f33, f34, removal) by
+/// who reaches them, and the uses outside the listed classes that reach one, with whether they are
+/// ready. No listed class's ready item reaches an energy share, and its removing
+/// triggers are the Dracolyte's f20 ones alone, so no ready set changes; no served mob holds one.
+#[test]
+fn the_energy_share_and_removal_triggers_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    type Share = (Option<f32>, Option<f32>, bool);
+    type Row = (String, Share);
+    let rows = |prefab: &Prefab| -> Vec<Row> {
+        let own = prefab.effect.iter().map(|effect| &effect.detail);
+        let triggers = own
+            .chain(prefab.inline_details())
+            .filter_map(|detail| match detail {
+                EffectDetail::Trigger(t) => {
+                    Some((t.energy_at_most, t.energy_at_least, t.removes_at_end))
+                }
+                _ => None,
+            });
+        let set = triggers.filter(|row| row.0.is_some() || row.1.is_some() || row.2);
+        set.map(|row| (prefab.path.clone(), row)).collect()
+    };
+    let shares = |rows: &BTreeMap<String, Share>| {
+        rows.values().any(|row| row.0.is_some() || row.1.is_some())
+    };
+    let (mut listed, mut others, mut reaching) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for held in uses.iter() {
+        let reach = prefabs.reach(held.reaches());
+        let is_listed = LISTED.contains(&class_of(&held.path)) && uses.engine_ready(&held.path);
+        let found: BTreeMap<_, _> = (reach.prefabs.iter().chain(&reach.borne))
+            .flat_map(|prefab| rows(prefab))
+            .collect();
+        if !is_listed && !found.is_empty() {
+            reaching.insert(held.path.as_str(), uses.engine_ready(&held.path));
+        }
+        if is_listed { &mut listed } else { &mut others }.extend(found);
+    }
+    let titans = crate::tower::TowerData::builtin().floors.iter();
+    let borne = prefabs
+        .reach_mob(titans.map(|floor| floor.titan.as_str()))
+        .borne;
+    let mut mobs = BTreeMap::new();
+    for creature in (real.mob_kinds.values().map(|kind| &*kind.prefab)).chain(borne) {
+        let own = (creature.at_spawn.iter()).flat_map(|at| spawn_effects(at, true));
+        let roots = own.map(String::as_str).chain(creature.brain_abilities());
+        let reach = prefabs.reach_mob(roots).prefabs;
+        mobs.extend(reach.into_iter().flat_map(rows));
+    }
+    eprintln!("listed classes' ready items' triggers: {listed:?}");
+    eprintln!("others' items' and gems': {others:?}");
+    eprintln!("their uses (ready): {reaching:?}");
+    eprintln!("served mobs': {mobs:?}");
+    assert!(!shares(&listed), "{listed:?}");
+    assert!(
+        listed
+            .keys()
+            .all(|path| path.starts_with("abilities/dracolyte/")),
+        "{listed:?}"
+    );
+    assert!(mobs.is_empty(), "{mobs:?}");
+}
+
+// ----- slot cooldowns, immunities and the respawn's protection (the Solarion's step SO5) -----
+
+/// The Solarion's step SO5. A 0x322 of 1.5 s on slot type 1 starts the bar's st 1 item, tagged
+/// `silentcooldown`, silent, and a begin of it at 1 s is refused; one with no list starts the
+/// ready st 2 item with its sound and leaves the cooling st 3 item's time. A held 0x17A takes a
+/// mob's hit to nothing told; after its end the hit lands. A respawn puts on the tuning's
+/// protection in its own frame: a mob's hit 1 s on takes nothing, one at 3.5 s lands.
+#[test]
+fn a_slot_cooldown_starts_the_bars_items_and_an_immunity_or_a_respawn_keeps_hits_off() {
+    const SHELTER: &str = "abilities/test/shelter";
+    let protection = &Data::builtin().tuning().combat.respawn_protection;
+    let [flare, spark, slow] = ["flare", "spark", "slow"].map(|n| prefab_key(&format!("zq/{n}")));
+    let item = |path: &str, slot, tags: Vec<String>| AbilityUse {
+        path: path.to_owned(),
+        slot_type: Some(slot),
+        tags,
+        ..item_burst(SHELTER)
+    };
+    let uses = vec![
+        item(&flare, 1, vec!["silentcooldown".into()]),
+        item(&spark, 2, Vec::new()),
+        item(&slow, 3, Vec::new()),
+    ];
+    let starts = |seconds, slots: Vec<i64>| {
+        EffectDetail::SlotCooldown(trove_content::tables::SlotCooldown { seconds, slots })
+    };
+    let immune = EffectDetail::Immunity { bits: 1 };
+    let blow = |path, flat| {
+        let (start, end, tick) = (hit(flat, ""), hit(0, ""), hit(0, ""));
+        let damage = DamageOverTime {
+            start,
+            end,
+            tick,
+            interval: 1.0,
+            modifiers: Vec::new(),
+            growth: 0.0,
+        };
+        effect(
+            path,
+            0x138,
+            0.1,
+            &[],
+            EffectDetail::Damage(Box::new(damage)),
+        )
+    };
+    let prefabs = vec![
+        effect("zq/one", 0x322, 0.0, &[], starts(1.5, vec![1])),
+        effect("zq/all", 0x322, 0.0, &[], starts(2.0, Vec::new())),
+        effect(SHELTER, 0x17A, 1.0, &[], immune.clone()),
+        effect(protection, 0x17A, 3.0, &[], immune),
+        blow("zq/blow", 50),
+        blow("zq/lethal", 10_000_000),
+    ];
+    let mut rig = Rig::new(uses, prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    // A mob that stands still, far from her spawn.
+    let mob = rig.mob_at(still_mob(), 60.5, 60.5);
+    let bar = vec![flare.clone(), spark.clone(), slow.clone()];
+    rig.registry.wear(SessionId(1), Vec::new(), bar, rig.at(0));
+    fn cooldowns(rig: &mut Rig) -> &mut crate::cooldowns::Cooldowns {
+        rig.registry
+            .player_mut(SessionId(1))
+            .unwrap()
+            .cooldowns_mut()
+    }
+    cooldowns(&mut rig).start(&slow, 10.0, "", "", 1, false);
+    let apply = |rig: &mut Rig, path: &str, caster, ms| {
+        let who = (alice, caster, None);
+        rig.outside(ms, |instance, now| {
+            instance.apply_effect(who, path, Via::Applier, now)
+        })
+    };
+    let started = |events: &[Outgoing]| -> Vec<(String, f64, String)> {
+        let told = to(events, 1).into_iter();
+        told.filter_map(|event| match event {
+            WorldEvent::CooldownStarted { started: s, .. } => Some((
+                s.path.clone(),
+                s.cooldown.remaining,
+                s.cooldown.sound.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+    };
+    assert_eq!(
+        started(&apply(&mut rig, "zq/one", alice, 100)),
+        [(flare.clone(), 1.5, String::new())]
+    );
+    let sound = crate::cooldowns::START_SOUND.to_owned();
+    assert_eq!(
+        started(&apply(&mut rig, "zq/all", alice, 200)),
+        [(spark, 2.0, sound)]
+    );
+    assert_eq!(cooldowns(&mut rig).remaining(&slow), 10.0);
+    let begin = AbilityInput::Begin {
+        item: 9_101,
+        counter: 1,
+        path: flare,
+        hit: ShotHit::Full,
+    };
+    assert!(rig.input(1, 1_000, begin).is_empty());
+    let ticks = (1..=10).flat_map(|k| rig.tick(1_000 + 40 * k));
+    let refused = |out: &Outgoing| matches!(out.event, WorldEvent::InteractionCancelled { .. });
+    assert_eq!(ticks.filter(refused).count(), 1);
+    let hurt = |events: &[Outgoing]| {
+        (to(events, 1).into_iter()).any(|event| {
+            matches!(event, WorldEvent::PlayerHurt { victim, attacker, .. }
+                if *victim == alice && *attacker == mob)
+        })
+    };
+    apply(&mut rig, SHELTER, alice, 2_000);
+    assert!(!hurt(&apply(&mut rig, "zq/blow", mob, 2_500)));
+    rig.tick(3_040);
+    assert!(hurt(&apply(&mut rig, "zq/blow", mob, 3_100)));
+    // Saved, then killed a hit window on; respawned once allowed.
+    apply(&mut rig, "zq/lethal", mob, 4_000);
+    rig.tick(4_200);
+    apply(&mut rig, "zq/lethal", mob, 4_400);
+    rig.tick(7_440);
+    let back = rig.registry.respawn(SessionId(1), rig.at(7_500)).unwrap();
+    let protected = (to(&back, 1).into_iter()).any(|event| {
+        matches!(event, WorldEvent::EffectAdded { holder, prefab, .. }
+            if *holder == alice && prefab == protection)
+    });
+    assert!(protected, "{back:?}");
+    assert!(!hurt(&apply(&mut rig, "zq/blow", mob, 8_500)));
+    rig.tick(10_540);
+    assert!(hurt(&apply(&mut rig, "zq/blow", mob, 11_000)));
+}
+
+/// The Solarion's step SO5 on the install: the slot cooldowns (0x322) and immunities (0x17A) by
+/// who reaches them, with the uses outside the listed classes that reach one and whether they are
+/// ready. No listed class's ready item and no served mob reaches one, so no ready set changes;
+/// the respawn's protection is a 0x17A of 3 s, bit 1.
+#[test]
+fn the_slot_cooldowns_and_immunities_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let rows = |prefab: &Prefab| -> Vec<(String, EffectDetail)> {
+        let effect = prefab.effect.iter().map(|e| &e.detail);
+        let new = effect.filter(|d| {
+            matches!(
+                d,
+                EffectDetail::SlotCooldown(_) | EffectDetail::Immunity { .. }
+            )
+        });
+        new.map(|detail| (prefab.path.clone(), detail.clone()))
+            .collect()
+    };
+    let (mut listed, mut others, mut reaching) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    for held in uses.iter() {
+        let reach = prefabs.reach(held.reaches());
+        let is_listed = LISTED.contains(&class_of(&held.path)) && uses.engine_ready(&held.path);
+        let found: BTreeMap<_, _> = (reach.prefabs.iter().chain(&reach.borne))
+            .flat_map(|prefab| rows(prefab))
+            .collect();
+        if !is_listed && !found.is_empty() {
+            reaching.insert(held.path.as_str(), uses.engine_ready(&held.path));
+        }
+        if is_listed { &mut listed } else { &mut others }.extend(found);
+    }
+    let titans = crate::tower::TowerData::builtin().floors.iter();
+    let borne = prefabs
+        .reach_mob(titans.map(|floor| floor.titan.as_str()))
+        .borne;
+    let mut mobs = BTreeMap::new();
+    for creature in (real.mob_kinds.values().map(|kind| &*kind.prefab)).chain(borne) {
+        let own = (creature.at_spawn.iter()).flat_map(|at| spawn_effects(at, true));
+        let roots = own.map(String::as_str).chain(creature.brain_abilities());
+        mobs.extend(prefabs.reach_mob(roots).prefabs.into_iter().flat_map(rows));
+    }
+    eprintln!("listed classes' ready items': {listed:?}");
+    eprintln!("others' items' and gems': {others:?}");
+    eprintln!("their uses (ready): {reaching:?}");
+    eprintln!("served mobs': {mobs:?}");
+    assert!(listed.is_empty() && mobs.is_empty(), "{listed:?} {mobs:?}");
+    let protection = prefabs.get(&real.data.tuning().combat.respawn_protection);
+    let protection = protection.and_then(|p| p.effect.as_ref()).unwrap();
+    assert!(matches!(
+        protection.detail,
+        EffectDetail::Immunity { bits: 1 }
+    ));
+    assert!((protection.base.duration - 3.0).abs() < 1e-6);
 }
 
 // ----- pickups (the Boomeranger's step A13) -----
@@ -12732,7 +13891,8 @@ fn the_installs_daughter_throws_her_pistol_on_a_lob_where_it_stands_and_shoots()
 /// start and tick hits by 0.1 each, and each tick, 0.5 s apart, deals 2 % MH + 0.1 × PD × (1 + the
 /// refreshes so far). Out at 3 s, the copy and its modifier go within 0.15 s of the last fire, and
 /// health comes back; in again at 4.2 s, a copy starts at 0.1 × PD. Bob's `nova_dot_effect` on her
-/// puts no modifier on her and grows nothing.
+/// puts its HealthRegen × 0 on her and grows at its refresh, as a player's has since the
+/// Solarion's step SO13.
 #[test]
 fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_coming_back() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -12834,7 +13994,7 @@ fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_comin
     assert!(gone - last <= 150 && back.is_some_and(|r| r < 4_200));
     let again = &told[out + what[out..].find('+').unwrap()..];
     assert!(again[0].0 >= 4_200 && again[1].1 == 'm' && (again[2].2 - share - 10.0).abs() < 1e-3);
-    // Bob's gem damage over time on her, added and refreshed: no modifier, nothing grown.
+    // Bob's gem damage over time on her, added and refreshed: its modifier on, its hits grown.
     let nova = prefab_key("abilities/gems/nova_dot_effect");
     let novas = rig.outside(4_800, |instance, now| {
         let sim = &mut instance.sim;
@@ -12842,9 +14002,9 @@ fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_comin
             .map(|_| sim.apply((her, bob, None), &nova, Via::Hit, now).events)
             .concat()
     });
-    let refreshed = |e: &&E| matches!(e, E::EffectRefreshed { holder, grown, .. } if *holder == her && grown.is_empty());
-    let sheet = |e: &&E| matches!(e, E::MobSheetChanged { mob, .. } if *mob == her);
-    assert!(to(&novas, 1).iter().any(refreshed) && !to(&novas, 1).iter().any(sheet));
+    let refreshed = |e: &&E| matches!(e, E::EffectRefreshed { holder, grown, .. } if *holder == her && !grown.is_empty());
+    let sheet = |e: &&E| matches!(e, E::MobSheetChanged { mob, change } if *mob == her && change.added.iter().any(|(_, m)| m.modifier.label == "dot_moon_blessing"));
+    assert!(to(&novas, 1).iter().any(refreshed) && to(&novas, 1).iter().any(sheet));
 }
 
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step LU4): a Daughter put in phase 5
@@ -14088,6 +15248,8 @@ fn a_triggers_f20_takes_off_what_its_begin_put_on_at_any_end_of_that_use() {
         health_share: 0.0,
         on_begin: 18,
         removes_at_end: true,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,
@@ -14338,8 +15500,9 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // The Dracolyte idol minion's drain, never in its spawn, Shadow Flip's speed, whose mods alone
     // the goldens show (OBSERVED 5 of 5 flips), the unlisted Solarion's energy drain (step TR4),
     // since step TR8 Grave Goliath's absorb splitter and drain, since step TR9 the ghost form's
-    // drain and stats child, and since step TR12 the rest of the Tomb Raiser's splitters,
-    // branches and drains, never told (OBSERVED, the design's section 2.3).
+    // drain and stats child, since step TR12 the rest of the Tomb Raiser's splitters, branches
+    // and drains, never told (OBSERVED, the design's section 2.3), and since the Solarion's step
+    // SO9 its passive's intercepts and drain.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
@@ -14347,7 +15510,10 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     let others_moving = [
         format!("{idol}_lifetime_short"),
         "abilities/neonninja/shadow_flip_effect_stats".into(),
+        "abilities/solarion/familiar_rebirth_intercept".into(),
+        "abilities/solarion/passive_start_empty_energy".into(),
         "abilities/solarion/prismatic_burst_energy_drain".into(),
+        "abilities/solarion/solar_wings_intercept".into(),
     ];
     assert!(others.iter().eq(others_moving.iter()), "{others:?}");
     let earlier = [

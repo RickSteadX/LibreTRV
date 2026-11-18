@@ -9,10 +9,11 @@
 use trove_content::tables::{
     ApplyEffects, BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters,
     Effect as Component, EffectBase, EffectDetail, FINDER_COMPONENT, FUEL_CHANGE_COMPONENT,
-    FUEL_TIERS_COMPONENT, Filter, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers, ITEM_EFFECTS_USE,
-    ItemCatalog, ItemDef, ItemEffects, MeleeShape, NamedModifier, Prefab, Prefabs, Projectile,
-    SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, SpawnPrefabs, Spawner, StatEffect,
-    Stun, Summon, Trigger, prefab_key,
+    FUEL_TIERS_COMPONENT, Filter, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers,
+    HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef, ItemEffects, MeleeShape,
+    NamedModifier, Prefab, Prefabs, Projectile, REMOVE_COMPONENT, Remove, SELF_CAST_USE,
+    SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, SpawnPrefabs, Spawner, StatEffect, Stun, Summon,
+    Trigger, prefab_key,
 };
 use trove_store::{AccountId, Actor, Store, WorldId};
 
@@ -61,6 +62,18 @@ const FILL_EFFECT: &str = "abilities/test/fill_effect";
 const STARS: &str = "abilities/test/stars";
 /// The fuel tiers, `<TIERS>_<name>`, and their tiers' effects, `<TIERS>/<name>` ([`fuel_tiers`]).
 const TIERS: &str = "abilities/test/tiers";
+const SUN: &str = "abilities/test/sun";
+const DUSK: &str = "abilities/test/dusk";
+const NOON: &str = "abilities/test/noon";
+const DUSK_MARK: &str = "abilities/test/dusk_mark";
+const NOON_MARK: &str = "abilities/test/noon_mark";
+const SAP: &str = "abilities/test/sap";
+const SIP: &str = "abilities/test/sip";
+const GULP: &str = "abilities/test/gulp";
+const TOGGLE: &str = "abilities/test/toggle";
+const TOGGLE_EFFECT: &str = "abilities/test/toggle_effect";
+const TOGGLE_BUFF: &str = "abilities/test/toggle_buff";
+const DOUSE: &str = "abilities/test/douse";
 
 const CRASH_ITEM: u64 = 9_001;
 const SHARDS_ITEM: u64 = 9_002;
@@ -82,6 +95,8 @@ const SECOND_CHARM_ITEM: u64 = 9_017;
 const CLOAK_ITEM: u64 = 9_018;
 const FILL_ITEM: u64 = 9_019;
 const STARS_ITEM: u64 = 9_020;
+const SUN_ITEM: u64 = 9_021;
+const TOGGLE_ITEM: u64 = 9_022;
 
 const VOLLEY: &str = "abilities/test/volley";
 /// The volley's bullets, in turn; the second faces its flight (0xAE f14).
@@ -213,7 +228,8 @@ fn self_cast(path: &str, cost: i64, cooldown: f64, effects: Vec<String>) -> Abil
             field_11: false,
             weapon_check: false,
             field_16: false,
-            field_17: false,
+            toggle: false,
+            toggle_wait: 0.0,
             field_19: f64::MIN,
             field_20: true,
             charges: 2,
@@ -307,9 +323,11 @@ fn pools() -> FuelDefs {
 
 /// An effect prefab of `component` lasting `duration` seconds, `unique` or not.
 fn effect(path: &str, component: u64, duration: f32, unique: bool, detail: EffectDetail) -> Prefab {
+    // A bare one shows a particle effect (0x2C), so that it is told.
+    let shown = (component == BARE_EFFECT_COMPONENT).then_some(0x2C);
     Prefab {
         path: prefab_key(path),
-        components: vec![component],
+        components: [component].into_iter().chain(shown).collect(),
         effect: Some(Component {
             component,
             base: EffectBase {
@@ -388,14 +406,23 @@ fn crash_icicle() -> Prefab {
 /// A trigger at `path` of its holder's hits when `on_dealt` and of its begins of an item of the
 /// slot type `on_begin`, putting on the bare [`RALLY_EFFECT`].
 fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
-    let trigger = Trigger {
+    trigger(path, RALLY_EFFECT, |trigger| {
+        trigger.on_dealt = on_dealt;
+        trigger.on_begin = on_begin;
+    })
+}
+
+/// A trigger (0x12C) of `applies` on its holder that never ends, cast by it, its event set by
+/// `hears`.
+fn trigger(path: &str, applies: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab {
+    let mut trigger = Trigger {
         applies: trove_content::tables::Applies {
-            effect: prefab_key(RALLY_EFFECT),
+            effect: prefab_key(applies),
             by_holder: true,
             ..Default::default()
         },
         on_taken: false,
-        on_dealt,
+        on_dealt: false,
         on_death: false,
         on_critical: false,
         on_near_death: false,
@@ -407,14 +434,26 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
         blocked_tags: Vec::new(),
         on_healed: false,
         health_share: 0.0,
-        on_begin,
+        on_begin: -1,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,
         unread: Vec::new(),
     };
+    hears(&mut trigger);
     effect(path, 0x12C, f32::MIN, false, EffectDetail::Trigger(trigger))
+}
+
+/// A 0x1D6 of `energy` flat energy and no health.
+fn energy_heal(path: &str, energy: i64) -> Prefab {
+    let heal = HealingParameters {
+        energy,
+        ..HealingParameters::default()
+    };
+    effect(path, 0x1D6, f32::MIN, false, EffectDetail::Heal(heal))
 }
 
 fn effects() -> Prefabs {
@@ -434,7 +473,9 @@ fn effects() -> Prefabs {
         .iter()
         .enumerate()
         .map(|(k, path)| volley_bullet(path, k == 1));
-    Prefabs::from_prefabs(volley.chain(fuel_tiers()).chain([
+    let marks = [DUSK_MARK, NOON_MARK]
+        .map(|path| effect(path, BARE_EFFECT_COMPONENT, 0.5, false, EffectDetail::Bare));
+    Prefabs::from_prefabs(volley.chain(fuel_tiers()).chain(marks).chain([
         shards_bullet(),
         crash_icicle(),
         effect(
@@ -488,6 +529,15 @@ fn effects() -> Prefabs {
         // A trigger of the begins of slot type 3's items, and one of its holder's hits.
         rally(RALLY, false, 3),
         rally(HIT_RALLY, true, -1),
+        // Energy-share triggers: at or below 0 with a cooldown of 3 s, and at or above a half.
+        trigger(DUSK, DUSK_MARK, |dusk| {
+            dusk.energy_at_most = Some(0.0);
+            dusk.cooldown = 3.0;
+        }),
+        trigger(NOON, NOON_MARK, |noon| noon.energy_at_least = Some(0.5)),
+        energy_heal(SAP, -10),
+        energy_heal(SIP, 5),
+        energy_heal(GULP, 20),
         effect(
             RALLY_EFFECT,
             BARE_EFFECT_COMPONENT,
@@ -511,6 +561,41 @@ fn effects() -> Prefabs {
                 ..ApplyEffects::default()
             }),
         ),
+        // A toggle's held 0x5C, told by its icon, whose never-ending haste goes with it, and a
+        // 0x2F6 of it.
+        effect(
+            TOGGLE_EFFECT,
+            0x5C,
+            f32::MIN,
+            false,
+            EffectDetail::Apply(ApplyEffects {
+                effects: vec![prefab_key(TOGGLE_BUFF)],
+                held: true,
+                ends_children: true,
+                icon: "ui/test/toggle.png".into(),
+                ..ApplyEffects::default()
+            }),
+        ),
+        effect(
+            TOGGLE_BUFF,
+            0x110,
+            f32::MIN,
+            false,
+            EffectDetail::Stats(StatEffect {
+                modifiers: haste_mods(),
+                holder_is_source: false,
+            }),
+        ),
+        effect(
+            DOUSE,
+            REMOVE_COMPONENT,
+            0.0,
+            false,
+            EffectDetail::Remove(Remove {
+                paths: vec![prefab_key(TOGGLE_EFFECT)],
+                tags: Vec::new(),
+            }),
+        ),
         effect(
             DAZE,
             0x1E4,
@@ -529,8 +614,8 @@ fn content() -> (AbilityUses, Prefabs) {
     let effects = effects();
     let roll = AbilityUse {
         path: prefab_key(ROLL),
-        components: vec![0x7E0],
-        kind: UseKind::Other(0x7E0),
+        components: vec![0x7E2],
+        kind: UseKind::Other(0x7E2),
         ..AbilityUse::default()
     };
     let brand = with_cast(
@@ -554,6 +639,7 @@ fn content() -> (AbilityUses, Prefabs) {
                 members: vec![Filter::class("Hostile"), Filter::class("Hurtable")],
             },
             sort: "Random".into(),
+            sort_types: Vec::new(),
         }),
         ..self_cast(CHILL, 0, 0.0, vec![prefab_key(WARD_EFFECT)])
     };
@@ -599,6 +685,18 @@ fn content() -> (AbilityUses, Prefabs) {
         self_cast(HASTE, 0, 0.0, vec![prefab_key(HASTE_EFFECT)]),
         self_cast(CLOAK, 0, 0.0, vec![prefab_key(CLOAK_EFFECT)]),
         self_cast(FILL, 0, 0.0, vec![prefab_key(FILL_EFFECT)]),
+        self_cast(SUN, 60, 0.0, Vec::new()),
+        // A toggle of slot type 3 costing 30, whose off press waits 0.5 s.
+        AbilityUse {
+            slot_type: Some(3),
+            ..with_cast(
+                self_cast(TOGGLE, 30, 0.0, vec![prefab_key(TOGGLE_EFFECT)]),
+                |cast| {
+                    cast.toggle = true;
+                    cast.toggle_wait = 0.5;
+                },
+            )
+        },
         AbilityUse {
             path: prefab_key(STARS),
             components: vec![ITEM_EFFECTS_USE],
@@ -1465,6 +1563,76 @@ fn energy_is_told_to_the_owner_only_when_its_whole_number_changes() {
     );
     let now = rig.at(40);
     assert_eq!(rig.player().energy(now).integer(), 88);
+}
+
+/// The Solarion's step SO4: a player at 50 of 100 energy holds a trigger of a share at or below 0
+/// with a cooldown of 3 s and one at or above a half. A spend to −10 fires the first at the next
+/// tick; a heal's set to −20 a second later is within its cooldown; one to −15 at 4.1 s fires it
+/// again. A heal from 40 to 60 fires the second, and regeneration from −1 across 0 fires neither.
+#[test]
+fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
+    let mut rig = Rig::new(100.0);
+    rig.put_on_owner(5, DUSK, None);
+    rig.put_on_owner(5, NOON, None);
+    let set = |rig: &mut Rig, millis, value| {
+        let now = rig.at(millis);
+        let player = rig.player();
+        let stats = player.energy_stats();
+        let _ = player.energy(now).set(value, stats);
+    };
+    set(&mut rig, 10, 50);
+    let mut marks = Vec::new();
+    for ms in (40..=10_000).step_by(20) {
+        let events = match ms {
+            _ if ms % 40 == 0 => rig.tick(ms),
+            100 => rig.begin(ms, SUN_ITEM, 1, SUN),
+            1_100 | 4_100 | 4_300 => {
+                let heal = match ms {
+                    1_100 => SAP,
+                    4_100 => SIP,
+                    _ => {
+                        set(&mut rig, ms, 40);
+                        GULP
+                    }
+                };
+                let now = rig.at(ms);
+                let instance = rig.registry.instance_mut(rig.hub).unwrap();
+                let who = (OWNER_ENTITY, OWNER_ENTITY, None);
+                instance.sim.apply(who, heal, Via::Applier, now).events
+            }
+            7_500 => {
+                set(&mut rig, ms, -1);
+                let regen = Modifier {
+                    stat: ENERGY_REGEN as i64,
+                    op: op::ADD,
+                    amount: 100.0,
+                    ..slow()
+                };
+                let _ = (rig.player().stats).set(crate::stats::Source::Class, vec![regen]);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        marks.extend(
+            to(&events, OWNER)
+                .into_iter()
+                .filter_map(|event| match event {
+                    WorldEvent::EffectAdded { prefab, .. } if prefab.ends_with("_mark") => {
+                        Some((ms, prefab.clone()))
+                    }
+                    _ => None,
+                }),
+        );
+    }
+    let now = rig.at(10_000);
+    assert!(rig.player().energy(now).integer() >= 20, "it regenerated");
+    let mark = |ms, path: &str| (ms, prefab_key(path));
+    let want = [
+        mark(120, DUSK_MARK),
+        mark(4_120, DUSK_MARK),
+        mark(4_320, NOON_MARK),
+    ];
+    assert_eq!(marks, want);
 }
 
 #[test]
@@ -2484,4 +2652,73 @@ fn a_begin_of_an_item_of_a_triggers_slot_type_fires_it_at_the_next_tick() {
     assert_eq!(rallied(&rig), 0);
     rig.tick(80);
     assert_eq!(rallied(&rig), 1);
+}
+
+#[test]
+fn a_toggles_press_while_its_effects_are_held_is_free_and_its_end_removes_them() {
+    let mut rig = Rig::new(100.0);
+    assert!(rig.registry.content().abilities.engine_ready(TOGGLE));
+    // What a press tells the owner: its energy, the 0x5C added or removed, its haste's mods.
+    let on = prefab_key(TOGGLE_EFFECT);
+    let told = |events: &[Outgoing]| {
+        let told = to(events, OWNER)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::EnergySet { energy, .. } => Some(format!("energy {energy}")),
+                WorldEvent::EffectAdded { prefab, .. } if *prefab == on => Some("+0x5C".into()),
+                WorldEvent::EffectRemoved { .. } => Some("-0x5C".into()),
+                WorldEvent::EffectStatsChanged { change, .. } if change.added.is_empty() => {
+                    Some("-haste".into())
+                }
+                WorldEvent::EffectStatsChanged { .. } => Some("+haste".into()),
+                _ => None,
+            });
+        told.collect::<Vec<String>>()
+    };
+    let paid = |energy: i32| [format!("energy {energy}"), "+0x5C".into(), "+haste".into()];
+    let douse = |rig: &mut Rig, millis| {
+        let now = rig.at(millis);
+        let instance = rig.registry.instance_mut(rig.hub).unwrap();
+        let who = (OWNER_ENTITY, OWNER_ENTITY, None);
+        let events = instance.sim.apply(who, DOUSE, Via::Applier, now).events;
+        assert_eq!(told(&events), ["-0x5C", "-haste"]);
+    };
+    // The first press pays and applies.
+    assert_eq!(told(&rig.begin(10, TOGGLE_ITEM, 1, TOGGLE)), paid(70));
+    assert!(told(&rig.end(20, 1, TOGGLE)).is_empty());
+    // The second, while they are held, pays and applies nothing, and its slot type's trigger hears
+    // it; its end removes both, told to everyone.
+    rig.put_on_owner(1_000, RALLY, None);
+    assert!(told(&rig.begin(1_000, TOGGLE_ITEM, 2, TOGGLE)).is_empty());
+    rig.tick(1_040);
+    assert!(rig.held().contains(&prefab_key(RALLY_EFFECT)));
+    let ended = rig.end(1_050, 2, TOGGLE);
+    assert_eq!(told(&ended), ["-0x5C", "-haste"]);
+    let removed = |event: &&WorldEvent| matches!(event, WorldEvent::EffectRemoved { .. });
+    assert!(to(&ended, VIEWER).iter().any(removed));
+    // The next pays again; a 0x2F6 of its 0x5C after its end leaves nothing held, so the one after
+    // pays too.
+    assert_eq!(told(&rig.begin(2_000, TOGGLE_ITEM, 3, TOGGLE)), paid(40));
+    rig.end(2_010, 3, TOGGLE);
+    douse(&mut rig, 2_100);
+    assert_eq!(told(&rig.begin(3_000, TOGGLE_ITEM, 4, TOGGLE)), paid(10));
+    // Gone between its begin and its end, its end removes nothing, and the next press is a first
+    // press again (FACT `FUN_140742d50` sets the flag from the held check), into debt.
+    douse(&mut rig, 3_010);
+    assert!(told(&rig.end(3_020, 4, TOGGLE)).is_empty());
+    assert_eq!(told(&rig.begin(4_000, TOGGLE_ITEM, 5, TOGGLE)), paid(-20));
+    rig.end(4_010, 5, TOGGLE);
+    // An off press 0.2 s after that paying one waits out its queue's deadline and is refused; one
+    // 0.6 s after it runs.
+    assert!(rig.begin(4_200, TOGGLE_ITEM, 6, TOGGLE).is_empty());
+    let ticks = rig.ticks(4_240, 4_480);
+    let refused = cancelled(6, CancelTo::Owner);
+    assert!(
+        ticks
+            .iter()
+            .any(|(_, events)| to(events, OWNER).contains(&&refused))
+    );
+    assert!(rig.held().contains(&on));
+    assert!(told(&rig.begin(4_600, TOGGLE_ITEM, 7, TOGGLE)).is_empty());
+    assert_eq!(told(&rig.end(4_610, 7, TOGGLE)), ["-0x5C", "-haste"]);
 }

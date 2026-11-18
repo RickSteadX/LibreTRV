@@ -53,24 +53,26 @@
 //! its own (FACT `FUN_1407a9b70`, `FUN_1407aa350`). A launcher's (0x222) is f1 from the client's
 //! origin unless that is far from the stand-in (`LAUNCH_REACH`), at f3 along the aim lifted by f11,
 //! under f4's gravity, for f16 when above 0, its mask 0x40F (FACT `FUN_140659d10`, `FUN_14065a440`;
-//! no stat 27). `FIRE_SPACING` caps a player at three bullets per 0.1 s of arrivals. A
+//! no stat 27). `FIRE_SPACING` caps a player at three shots per 0.1 s of arrivals, a fan's or a
+//! multishot's volley one (`Sim::fire_volley`). A
 //! `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8), a mob's its swing
 //! (`Sim::mob_shot`); a trap's ([`crate::traps`]) hits as a trap, rolling nothing, in the effect
 //! form of no source, a blast of it in the direct form in its own name, and its stop on a block is
 //! told as a mob's bullet's (OBSERVED: a removal alone on a player); its impact is a trap's, of its
-//! team. `Instance::run_spawns` spawns a 0x11A's prefabs at its holder, a `Basic` place's offset
-//! from there (FACT `FUN_14086bfc0`), its flags handing on the caster, the team and the stats
-//! (INFERRED), or from a `RandomVelocity` place throws them from its offset at its velocity turned
-//! by a yaw and times a factor, each drawn in its range with the instance's dice (INFERRED, one
-//! seed of S1's Mini Bloom), or from a `Ring` place sets them evenly round its holder's heading
-//! (FACT `FUN_14086c630`), each at f0 from the holder, f2 from there, at f1 turned as its way out
-//! (OBSERVED, every group of the new capture); an item's cast is its player's (ours). A zone
-//! spawn's creature ([`NPC_ZONE`]) is a mob instead: the roster's of its prefab at the world's
-//! level, a Titan's at the level the Titan tells, as it tells it too (Shadow Tower step T7B), of
-//! Normal rank (INFERRED), its spawn's f18 tags added, its caster its owner (f3), unhurt for f11
-//! and `UNHURT_HOLD` more, gone at f8 or its 0x142, the f14 on it cast by the caster, within the
-//! world's `max_mobs` (Shadow Titans step S3b), naming the spawner's holder as where it came
-//! from ([`MobView::from`]); a Titan's wakes after tuning.yaml's
+//! team. `Instance::run_spawns` spawns a 0x11A's prefabs but an effect prefab (`EFFECT_KIND`) at
+//! its holder, a `Basic` place's offset from there (FACT `FUN_14086bfc0`), its flags handing on
+//! the caster, the team and the stats (INFERRED), a player's chain's minion of f9 false born with
+//! `noloot` (FACT f9's help text; the Solarion's step SO9), or from a `RandomVelocity` place
+//! throws them from its offset at its velocity turned by a yaw and times a factor, each drawn in
+//! its range with the instance's dice (INFERRED, one seed of S1's Mini Bloom), or from a `Ring` place sets
+//! them evenly round its holder's heading (FACT `FUN_14086c630`), each at f0 from the holder, f2
+//! from there, at f1 turned as its way out (OBSERVED, every group of the new capture); an item's
+//! cast is its player's (ours). A zone spawn's creature ([`NPC_ZONE`]) is a mob instead: the
+//! roster's of its prefab at the world's level, a Titan's at the level the Titan tells, as it tells
+//! it too (Shadow Tower step T7B), of Normal rank (INFERRED), its spawn's f18 tags added, its
+//! caster its owner (f3), unhurt for f11 and `UNHURT_HOLD` more, gone at f8 or its 0x142, the f14
+//! on it cast by the caster, within the world's `max_mobs` (Shadow Titans step S3b), naming the
+//! spawner's holder as where it came from ([`MobView::from`]); a Titan's wakes after tuning.yaml's
 //! `ai.summon_wake_ms`, faces one of `SUMMON_TURNS`, not its place's heading (B5), and carries
 //! the Titan's world tags (T4); so is a
 //! zone impact's (0x146 f1 2), born where its projectile rests, its caster's (HK5), from its
@@ -130,7 +132,7 @@
 //! docs/research/abilities-icemage.md, sections 2.1, 3.7, 3.8 and 4.1 to 4.3. No position, stat
 //! or health value goes to a log.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -138,9 +140,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, trace};
 use trove_content::tables::{
     AtSpawn, BlockAttack, BoneLaunch, DamageInfo, DamageParameters, EffectDetail, Explosion, Fan,
-    INLINE_EFFECT_CLASSES, MeleeShape, NPC_RANKED, NPC_ZONE, PULSE_COMPONENT, Prefab, Prefabs,
-    Projectile, RANKED_INLINE_CLASS, RandomVelocity, Ring, Scatter, SpawnPrefabs, ThrowTarget,
-    UseKind, prefab_key,
+    INLINE_EFFECT_CLASSES, MeleeShape, Multishot, NPC_RANKED, NPC_ZONE, PULSE_COMPONENT, Prefab,
+    Prefabs, Projectile, RANKED_INLINE_CLASS, RandomVelocity, Ring, Scatter, SpawnPrefabs,
+    ThrowTarget, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -161,7 +163,7 @@ use crate::traps::lob;
 pub(crate) use beam::Fall;
 use contact::{Flown, Walk};
 pub use minion::MinionView;
-pub(crate) use minion::{DEATH_LINGER, Minion};
+pub(crate) use minion::{DEATH_LINGER, Minion, NO_LOOT};
 use sweep::{Body, Core};
 pub(crate) use turret::{ACTION_TIME_MOD, NO_AGGRO, RETRY_SHARE};
 pub(crate) use uses::Uses;
@@ -191,7 +193,7 @@ const OUT_OF_REACH: [f32; 2] = [0.3, 0.7];
 /// s on both sides, the note's section 3.7).
 pub(crate) const STEP_SECONDS: f32 = 1.0 / 30.0;
 
-/// The span within which a player's bullets fire at most [`SHOTS_PER_SPACING`], measured between
+/// The span within which a player's shots fire at most [`SHOTS_PER_SPACING`], measured between
 /// their Shots' arrivals (ours: a pass of the shot loop fires up to three at once, the bow's bomb
 /// triple, OBSERVED within about 1 ms, and the fastest OBSERVED cadence is a pass every 0.223 s).
 /// The arrivals are measured, not the fires, so the shots one queue run releases at once fire as
@@ -199,8 +201,12 @@ pub(crate) const STEP_SECONDS: f32 = 1.0 / 30.0;
 /// draws.
 pub(crate) const FIRE_SPACING: Duration = Duration::from_millis(100);
 
-/// The most bullets a player fires within [`FIRE_SPACING`]: the shot events of one pass of the
-/// shot loop, 5, 6 and 7 (FACT `FUN_14078df20`).
+/// The most shots a player fires within [`FIRE_SPACING`]: the shot events of one pass of the
+/// shot loop, 5, 6 and 7 (FACT `FUN_14078df20`), a fan's or a multishot's whole volley each (the
+/// Solarion design's 2.11). Its worst case is three volleys of the largest row, 21 bullets per
+/// 0.1 s on 103-457, each one frame to every watcher: 21 frames per 0.1 s, well inside a
+/// watcher's 512-frame outbox (troved's `OUTBOX_MESSAGES`), and the real client's fastest is one
+/// volley per 0.223 s (OBSERVED), about 31 bullets a second.
 pub(crate) const SHOTS_PER_SPACING: usize = 3;
 
 /// The collision mask a shot or a launcher gives its bullet over its prefab's (FACT
@@ -251,6 +257,12 @@ pub(crate) const TERRAIN_MASK: i64 = 1;
 /// The place class of a 0x11A that spawns at its holder (FACT, the install: the ice mage's two
 /// explosion spawners, the note's section 2.1).
 pub(crate) const BASIC_PLACE: &str = trove_content::tables::BASIC;
+
+/// The entity kind of an item or an effect prefab, which a 0x11A list may name but which is no
+/// entity to spawn (FACT `FUN_140794040` queues it as any path; INFERRED that with no holder
+/// nothing comes of it; the Solarion's D8). An object that holds an effect, the Dreadnought's
+/// World Ender mark, is spawned as before.
+const EFFECT_KIND: u8 = 0x36;
 
 /// The damage type of a hit that is never applied: a bullet's or an explosion's lands no damage
 /// and tells nothing (FACT `FUN_1408c0850` for a projectile's, the note's section 2.1; ours for
@@ -658,6 +670,9 @@ pub(crate) struct EntitySpawn {
     /// Whether its birth and its removal are told to no one: a mob's chain's entity a 0x140 lists
     /// (module docs).
     pub(crate) untold: bool,
+    /// The tags its spawner adds to a minion's, its birth's 0xD4 f1: [`NO_LOOT`] for a player's
+    /// chain's 0x11A of f9 false.
+    pub(crate) tags: Vec<String>,
 }
 
 impl EntitySpawn {
@@ -688,6 +703,7 @@ impl EntitySpawn {
             mob: false,
             shot: false,
             untold: false,
+            tags: Vec::new(),
         }
     }
 }
@@ -969,9 +985,37 @@ impl Sim {
     /// damage-only shot); nothing when it does not fire. The interactions' hand-off calls it for
     /// each shot ([`crate::abilities`]).
     pub(crate) fn fire(&mut self, blocks: &Blocks, fire: Fire, now: Instant) -> Vec<Outgoing> {
-        let Some(shot) = self.aim_shot(blocks, &fire) else {
-            return Vec::new();
-        };
+        self.fire_volley(blocks, vec![fire], now)
+    }
+
+    /// Fires at `now` over `blocks` the bullets of `volley`, one shot's, in order, each as
+    /// [`Sim::fire`] does, the rate cap counting them as one shot (module docs).
+    pub(crate) fn fire_volley(
+        &mut self,
+        blocks: &Blocks,
+        volley: Vec<Fire>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let (mut events, mut counted) = (Vec::new(), false);
+        for fire in volley {
+            if !counted && self.capped(fire.owner, fire.arrived) {
+                debug!(owner = %fire.owner, "a shot over the rate cap; no bullet");
+                break;
+            }
+            let Some(shot) = self.aim_shot(blocks, &fire) else {
+                continue;
+            };
+            if !counted {
+                self.count_shot(&fire);
+                counted = true;
+            }
+            events.extend(self.fire_aimed(blocks, fire, shot, now));
+        }
+        events
+    }
+
+    /// Counts `fire`, one aimed, toward its owner's rate cap (module docs).
+    fn count_shot(&mut self, fire: &Fire) {
         // `aim_shot` refused a shot of no player here.
         if let Some(&session) = self.ents.session.get(&fire.owner)
             && let Some(player) = self.players.get_mut(&session)
@@ -981,6 +1025,17 @@ impl Sim {
                 player.last_fired.remove(0);
             }
         }
+    }
+
+    /// Spawns `shot`, the aimed bullet of `fire`, at `now` over `blocks`, then its shooter's fuel
+    /// spend ([`Sim::fire`]).
+    fn fire_aimed(
+        &mut self,
+        blocks: &Blocks,
+        fire: Fire,
+        shot: EntitySpawn,
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let mut events = self.spawn_at(
             blocks,
             EntitySpawn {
@@ -1036,7 +1091,7 @@ impl Sim {
         self.spawn_at(blocks, spawn, now, 0)
     }
 
-    /// Whether `owner`'s bullets of the Shots that arrived within [`FIRE_SPACING`] before
+    /// Whether `owner`'s shots fired of those that arrived within [`FIRE_SPACING`] before
     /// `arrived` reach [`SHOTS_PER_SPACING`] (module docs).
     fn capped(&self, owner: EntityId, arrived: Instant) -> bool {
         self.player_of(owner).is_some_and(|(_, player)| {
@@ -1071,10 +1126,6 @@ impl Sim {
             debug!(owner = %owner, "a dead player's shot; no bullet");
             return None;
         }
-        if self.capped(owner, *arrived) {
-            debug!(owner = %owner, "a shot over the rate cap; no bullet");
-            return None;
-        }
         let feet = player.position.to_array();
         let bone = [feet[0], feet[1] + BONE_HEIGHT, feet[2]];
         // The client's origin, or `about` for one farther than `reach` from it.
@@ -1092,7 +1143,11 @@ impl Sim {
             .get(path.as_str())
             .map(|use_| &use_.kind);
         let launch = match kind {
-            Some(UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. })) => {
+            Some(
+                UseKind::Shooter(shooter)
+                | UseKind::Fan(Fan { shooter, .. })
+                | UseKind::Multishot(Multishot { shooter, .. }),
+            ) => {
                 // Its prefabs in turn, by the shot's number in its hold (module docs).
                 let turn = usize::try_from(*shot).unwrap_or(0) % shooter.bullets.len().max(1);
                 Launch {
@@ -1192,8 +1247,11 @@ impl Sim {
             life: launch.life,
             mask: launch.mask,
             pierce: launch.pierce,
-            turns_on: matches!(kind, Some(UseKind::Shooter(_) | UseKind::Fan(_)))
-                .then_some(SHOT_MASK),
+            turns_on: matches!(
+                kind,
+                Some(UseKind::Shooter(_) | UseKind::Fan(_) | UseKind::Multishot(_))
+            )
+            .then_some(SHOT_MASK),
             hit: *hit,
             ..EntitySpawn::new(&prefab.path, launch.origin, owner)
         })
@@ -1287,16 +1345,22 @@ impl Sim {
     /// (rule 1 of `entities.rs`).
     pub(crate) fn flights(&mut self, blocks: &Blocks, now: Instant) -> Vec<Outgoing> {
         let ids: Vec<EntityId> = self.ents.owner.keys().copied().collect();
+        let taunts = self.walker_taunts();
         let mut events = Vec::new();
         for id in ids {
-            events.extend(self.step(blocks, id, now));
+            events.extend(self.step(blocks, (id, &taunts), now));
         }
         events
     }
 
     /// One entity's part of the tick (module docs), by what it has: nothing for one born at this
     /// tick, whose part starts at the next, or one already gone.
-    fn step(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
+    fn step(
+        &mut self,
+        blocks: &Blocks,
+        (id, taunts): (EntityId, &BTreeMap<EntityId, Vec<EntityId>>),
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let ents = &self.ents;
         if ents
             .spawned
@@ -1335,7 +1399,7 @@ impl Sim {
             self.soak(id);
             // A turret and a walker act from the tick after its activation (module docs).
             let mut events = self.turret(blocks, id, now);
-            events.extend(self.walker(blocks, id, now));
+            events.extend(self.walker(blocks, (id, taunts), now));
             events.extend(self.activate_minion(id));
             events.extend(self.text_keys(blocks, id, now));
             self.fall(blocks, id, now);
@@ -1366,15 +1430,16 @@ impl Sim {
         let elapsed = now.saturating_duration_since(spawned.born).as_secs_f32();
         let (swing, trap, cast) = (flight.swing.is_some(), spawned.trap, spawned.mob);
         let heals = !swing && flight.hit == ShotHit::Full && projectile.heal.heals();
-        // A mob's bullet hits players alone: once its mob is removed, `Sim::hostile` takes the
-        // chain for a player's. What its chain cast meets what it met (`Sim::chain_targets`). A
-        // friend is a player or the caster's own (FACT `FUN_140784200`).
+        // A mob's bullet hits players and the minions the mobs fight (`Sim::fought`) alone: once
+        // its mob is removed, `Sim::hostile` takes the chain for a player's. What its chain cast
+        // meets what it met (`Sim::chain_targets`). A friend is a player or the caster's own
+        // (FACT `FUN_140784200`).
         let hits = |target: &Target| {
             let player = ents.session.contains_key(&target.entity);
             let friend = heals && (player || ents.owner.get(&target.entity) == Some(&caster));
             target.body.is_some()
                 && if swing {
-                    player
+                    player || self.fought(target.entity)
                 } else {
                     target.hostile || friend
                 }
@@ -1799,6 +1864,11 @@ impl Sim {
             }
             let [owner, team, stats] = [spawn.flags[0], spawn.flags[1], spawn.flags[2]];
             let held_by_mob = (self.ents.spawned.get(&request.holder)).is_some_and(|s| s.mob);
+            // A player's chain's spawn of f9 false drops no loot (module docs).
+            let player = self
+                .player_of(root_of(&self.ents, request.caster))
+                .is_some();
+            let lootless = (player && !held_by_mob && !spawn.flags[1]).then_some(NO_LOOT);
             let caster = if owner {
                 request.caster
             } else {
@@ -1875,6 +1945,10 @@ impl Sim {
                     continue;
                 }
                 let creature = content.prefabs.get(prefab).map(|own| own.kind);
+                if creature == Some(EFFECT_KIND) {
+                    debug!(prefab = %prefab, "an effect in a spawn list; not spawned");
+                    continue;
+                }
                 if spawn.spawn_type == NPC_ZONE && creature == Some(CREATURE_KIND) {
                     let born = (from, yaw.unwrap_or(0.0), velocity);
                     let cast = (caster, request.holder);
@@ -1890,6 +1964,7 @@ impl Sim {
                     mods: spawn.field_14.clone(),
                     lasts: spawn.lasts,
                     mob: held_by_mob,
+                    tags: lootless.iter().map(|&tag| tag.to_owned()).collect(),
                     ..EntitySpawn::new(prefab, from, caster)
                 };
                 events.extend(self.spawn_at(blocks, birth, now, depth));

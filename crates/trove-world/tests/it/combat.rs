@@ -53,7 +53,7 @@ fn everyone(_: EntityId) -> bool {
 
 #[test]
 fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
-    let (combat, kill) = (tuning().combat, tuning().xp.kill);
+    let (combat, kill) = (tuning().combat.clone(), tuning().xp.kill);
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -237,7 +237,7 @@ fn a_strike_hits_and_removes_its_mobs_in_id_order_told_in_session_order() {
 
 #[test]
 fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
-    let combat = tuning().combat;
+    let combat = tuning().combat.clone();
     let mut t = Harness::new();
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
     // Entities 1, 2 and 3, each with the default maximum of 1,000.
@@ -743,7 +743,7 @@ fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
 
 #[test]
 fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
-    let combat = tuning().combat;
+    let combat = tuning().combat.clone();
     assert!(combat.regen_period * 2 < combat.respawn_delay);
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));

@@ -97,14 +97,14 @@ fn prefabs() -> [Prefab; 3] {
         4.0,
         EffectDetail::Intercept(Intercept {
             mode: 1,
-            field_3: true,
-            field_6: true,
+            removes: true,
+            own_caster: true,
             entries: vec![InterceptEntry {
                 into: String::new(),
                 intercepts: vec![prefab_key("abilities/test/show_nothing")],
             }],
-            field_9: true,
-            field_10: true,
+            cast: true,
+            sourced: true,
         }),
     );
     [snare, ward, counter]

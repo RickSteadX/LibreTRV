@@ -47,6 +47,7 @@ use crate::cornerstone::{
 };
 use crate::crafting::Crafting;
 use crate::edits::{EditLayer, FlushPolicy};
+use crate::effects::{NO_CASTER, Via};
 use crate::energy::{Energy, EnergyStats};
 use crate::error::{EditRejection, RejectReason, WorldError};
 use crate::events::{
@@ -283,8 +284,8 @@ pub(crate) struct Player {
     /// The items it wears, whose effects it holds while it lives ([`crate::Registry::wear`]): none
     /// at its join, a transfer's too.
     pub(crate) worn: Vec<crate::abilities::Worn>,
-    /// The tags of its bar's items ([`crate::Registry::wear`]).
-    pub(crate) bar_tags: Vec<String>,
+    /// The paths of its bar's items ([`crate::Registry::wear`]).
+    pub(crate) bar: Vec<String>,
     /// When each boost it runs ends, by its effect's path ([`crate::boosts`]): none at its join.
     pub(crate) boosts: BTreeMap<String, Instant>,
     /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
@@ -1224,7 +1225,7 @@ impl Instance {
             ally: None,
             familiar: crate::allies::Familiar::default(),
             worn: Vec::new(),
-            bar_tags: Vec::new(),
+            bar: Vec::new(),
             boosts: BTreeMap::new(),
             crafting: arrival.crafting,
             liquid: Liquid::default(),
@@ -2402,9 +2403,10 @@ impl Sim {
         view
     }
 
-    /// What the mobs may take: the players in play, then the lures (crate::mobs); and the lures.
-    /// The dead are out of the fight, and so is a player whose client still loads the world or
-    /// who holds `noaggro`: mobs neither aggro on them nor go on chasing them.
+    /// What the mobs may take: the players in play, then the lures (crate::mobs), then the other
+    /// minions they fight ([`Sim::fought`]); and the lures. The dead are out of the fight, and so
+    /// is a player whose client still loads the world or who holds `noaggro`: mobs neither aggro
+    /// on them nor go on chasing them.
     fn quarry(&self) -> (Vec<(EntityId, [f32; 3])>, Vec<EntityId>) {
         let mut players: Vec<(EntityId, [f32; 3])> = self
             .players
@@ -2415,6 +2417,7 @@ impl Sim {
         let lures = self.lures();
         let lured: Vec<EntityId> = lures.iter().map(|&(id, _)| id).collect();
         players.extend(lures);
+        players.extend(self.fought_minions(&lured));
         (players, lured)
     }
 
@@ -3614,6 +3617,8 @@ impl Instance {
         events.extend(sim.run_spawns(&blocks, damage.spawns, now));
         let tiered = std::mem::take(&mut sim.fuel.spawns);
         events.extend(sim.run_spawns(&blocks, tiered, now));
+        let caught = std::mem::take(&mut sim.effects.spawns);
+        events.extend(sim.run_spawns(&blocks, caught, now));
         // The traps' shots, swept at their births over where the mobs stand (crate::traps).
         events.extend(self.tick_traps(now));
         let (sim, blocks) = self.sim_and_blocks();
@@ -3680,8 +3685,10 @@ impl Instance {
     /// The respawn of `session`'s dead player (crate::combat): it lives again at the world's spawn,
     /// in a run's world at the start of the room it died in, with its most health, and every
     /// player present is told; then the effects of the items it wears and its boosts go on again
-    /// at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`), since its death ended them.
-    /// Refused while it lives or before its respawn is allowed.
+    /// at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`), since its death ended them,
+    /// and tuning.yaml's `combat.respawn_protection`, cast by no one (OBSERVED 1 of 1 in the
+    /// official resurrect's frame; solarion step SO5). Refused while it lives or before its
+    /// respawn is allowed.
     pub(crate) fn respawn(
         &mut self,
         session: SessionId,
@@ -3697,8 +3704,13 @@ impl Instance {
         if !self.sim.ents.vitals.contains_key(&player.entity) {
             return Err(RespawnRefusal::NotInWorld);
         }
-        let spawn = self.sim.comeback(player.position);
-        Ok(self.live_again(session, Some(spawn), now))
+        let (holder, spawn) = (player.entity, self.sim.comeback(player.position));
+        let mut events = self.live_again(session, Some(spawn), now);
+        let content = Arc::clone(self.content());
+        let protection = &content.data.tuning().combat.respawn_protection;
+        let who = (holder, NO_CASTER, None);
+        events.extend(self.apply_effect(who, protection, Via::Applier, now));
+        Ok(events)
     }
 
     /// The dead player of `session` lives again at `spawn`, with its most health, and every player
@@ -4062,11 +4074,12 @@ impl Sim {
         (events, fallen)
     }
 
-    /// The swing of the mob `mob` lands on the player entity `target` (crate::combat): it costs
-    /// what its swing deals ([`crate::mobs::MobSeed::swing`], by default tuning.yaml's
-    /// `combat.mob_hit_share` of the player's maximum health) times its incoming factor, and a hit
-    /// that would leave it below 1 kills it (or with the deaths switch off knocks it out); every
-    /// player present is told. A player already dead takes no hit. Its shields act on it first, and
+    /// The swing of the mob `mob` lands on the player entity `target`, or a minion the mobs fight
+    /// ([`Sim::fought`]; crate::combat): it costs what its swing deals
+    /// ([`crate::mobs::MobSeed::swing`], by default tuning.yaml's `combat.mob_hit_share` of the
+    /// target's maximum health) times its incoming factor, and a hit that would leave a player
+    /// below 1 kills it (or with the deaths switch off knocks it out); every player present is
+    /// told. A player already dead takes no hit. Its shields act on it first, and
     /// a hit they took to nothing tells nobody (docs/abilities-plan.md step 5; crate::combat).
     fn mob_hits(
         &mut self,
@@ -4096,7 +4109,7 @@ impl Sim {
         let in_play = self.ents.session.get(&target).is_some_and(|session| {
             sessions.contains(session) && self.players.get(session).is_some_and(Player::in_play)
         });
-        if !in_play {
+        if !in_play && !self.fought(target) {
             return Vec::new();
         }
         // docs/abilities-plan.md step 5: its hit's target side is `hits`', on today's path
@@ -4135,7 +4148,7 @@ impl Instance {
     /// ([`crate::energy`]; at each tick, ours, so that a change of its stats counts from the tick
     /// it falls in).
     fn regenerate(&mut self, now: Instant) -> Vec<Outgoing> {
-        let combat = self.content.data.tuning().combat;
+        let combat = &self.content.data.tuning().combat;
         let mut healed = Vec::new();
         let sim = &mut self.sim;
         for player in sim.players.values_mut() {

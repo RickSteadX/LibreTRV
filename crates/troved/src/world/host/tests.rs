@@ -2225,6 +2225,7 @@ fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
             stats: None,
             start,
             health: Some(100.0),
+            tags: Vec::new(),
         })
     };
     let (chicken, _) = run(born("meleeBasic", Some(Instant::now())));
@@ -2251,6 +2252,14 @@ fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
     let (phoenix, bytes) = run(born("minionMelee", None));
     let order: Vec<u64> = phoenix.iter().map(|form| form.0).collect();
     assert_eq!(order, [0x2E, 0x56, 0x0C, 0x0E, 0x02, 0x50, 0xDE, 0x25C]);
+    // Its spawner's tags follow 0x0C (the Solarion's step SO9).
+    let WorldEvent::MinionSpawned(mut lootless) = born("minionMelee", None) else {
+        unreachable!()
+    };
+    lootless.tags = vec!["noloot".into()];
+    let (tagged, written) = run(WorldEvent::MinionSpawned(lootless));
+    assert_eq!((tagged[3].0, &tagged[3].1[..]), (0xD4, &[(0, 1)][..]));
+    assert!(written.windows(6).any(|w| w == b"noloot"));
     let host = UpdateView::parse(&bytes).unwrap();
     assert_eq!(host.component(0xDE).unwrap().get(0, 1), Some(Val::Int(302)));
     let activated = |brain: &str| WorldEvent::WalkerActivated {
@@ -2303,6 +2312,7 @@ fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_f
         }),
         start: Some(Instant::now()),
         health: None,
+        tags: Vec::new(),
     });
     let encode = |event: &WorldEvent| {
         let mut frames = f
@@ -2388,6 +2398,7 @@ fn a_minion_wears_the_parts_its_owners_skin_hangs_on_its_skeleton() {
             stats: None,
             start: Some(Instant::now()),
             health: None,
+            tags: Vec::new(),
         })
     };
     let run = |event: &WorldEvent, to| {
@@ -4180,7 +4191,7 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
 
 #[test]
 fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
-    let combat = tuning().combat;
+    let combat = tuning().combat.clone();
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -7509,7 +7520,8 @@ fn engine_cast(path: &str) -> trove_content::tables::AbilityUse {
             field_11: false,
             weapon_check: false,
             field_16: false,
-            field_17: false,
+            toggle: false,
+            toggle_wait: 0.0,
             field_19: f64::MIN,
             field_20: true,
             charges: 1,
@@ -7772,7 +7784,8 @@ fn ice_mage_fixture_with(
     };
     let bare = Prefab {
         path: effect,
-        components: vec![BARE_EFFECT_COMPONENT],
+        // A particle effect (0x2C): a bare 0x1D2 with no shape is told to no one.
+        components: vec![BARE_EFFECT_COMPONENT, 0x2C],
         effect: Some(Effect {
             component: BARE_EFFECT_COMPONENT,
             base,
@@ -8297,6 +8310,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             field_7: Vec::new(),
             held: true,
             ends_children: true,
+            to_owner: false,
             ends_at_begin: false,
             delay: 0.0,
             icon: "ui/zq/empower.png".into(),
@@ -8322,6 +8336,8 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             health_share: 0.0,
             on_begin: 1,
             removes_at_end: false,
+            energy_at_most: None,
+            energy_at_least: None,
             chance: 1.0,
             cooldown: 40.0,
             on_holder: true,
@@ -8353,6 +8369,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             everywhere: false,
             filter: Filter::class("Friendly"),
             sort: "None".into(),
+            sort_types: Vec::new(),
         });
         let prefabs = content.prefabs.iter().cloned().chain([
             wearing_bullet(),
@@ -8572,11 +8589,17 @@ fn a_click_on_a_removable_effects_icon_ends_it_with_its_children_and_nothing_els
             field_7: vec![prefab_key(&d)],
             held: true,
             ends_children: true,
+            to_owner: false,
             ends_at_begin: false,
             delay: 0.0,
             icon: "ui/zq/ghost.png".into(),
         });
-        let bare = |path: &str| effect(path, BARE_EFFECT_COMPONENT, false, EffectDetail::Bare);
+        let bare = |path: &str| {
+            let mut bare = effect(path, BARE_EFFECT_COMPONENT, false, EffectDetail::Bare);
+            // A particle effect (0x2C): a bare 0x1D2 with no shape is told to no one.
+            bare.components.push(0x2C);
+            bare
+        };
         let made = [
             effect(&p, APPLY_EFFECTS_COMPONENT, true, list),
             bare(&d),
@@ -9873,7 +9896,9 @@ fn picker_fixture_with(unready: bool) -> (Fixture, OutboxReader, OutboxReader) {
         }),
     );
     let keys = of_kind("abilities/zq/keys", 0x278, keys);
-    let bare = of_kind("abilities/zq/keyed", 0x1D2, EffectDetail::Bare);
+    let mut bare = of_kind("abilities/zq/keyed", 0x1D2, EffectDetail::Bare);
+    // A particle effect (0x2C): a bare 0x1D2 with no shape is told to no one.
+    bare.components.push(0x2C);
     let fling = EffectDetail::Spawn(SpawnPrefabs {
         place: "Ring".to_owned(),
         ring: Some(FLING_RING),
@@ -11115,7 +11140,7 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_goes() {
     let more = vec![
         item(SWAP_BLADES, 23, UseKind::Melee(Default::default())),
         item(SWAP_THROW, 19, UseKind::Melee(Default::default())),
-        item("abilities/zq/broken", 30, UseKind::Other(0x7E0)),
+        item("abilities/zq/broken", 30, UseKind::Other(0x7E2)),
         cast(SWAP_MARK, 2, "abilities/zq/mark_swap"),
         cast(SWAP_FLIP, 1, "abilities/zq/flip_swap"),
         cast(SWAP_VANISH, 3, "abilities/zq/vanish_swap"),
@@ -11234,6 +11259,7 @@ fn a_click_off_of_a_swaps_parent_mid_use_cancels_the_use_and_gives_the_picker_ba
         field_7: Vec::new(),
         held: true,
         ends_children: true,
+        to_owner: false,
         ends_at_begin: false,
         delay: 0.0,
         icon: "ui/zq/ghost.png".into(),
@@ -11791,6 +11817,8 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
         health_share: 0.0,
         on_begin: 19,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 5.0,
         on_holder: true,
@@ -12596,6 +12624,208 @@ fn a_breath_fires_the_tier_its_pool_meets_at_its_rpc_and_ends_there() {
         .pop()
         .and_then(|(draw, ..)| draw);
     assert_eq!(draw, Some(draws.next_u64() as i64));
+}
+
+/// The Solarion's step SO11. A listed class's made-up multishot M {fuel 9, f16 0; rows (0, 0,
+/// [identity]), (1, 10, [identity, +3, −3]), (5, 24, [identity, ±9, ±18, ±27])} and a self-cast
+/// that adds 12 to fuel 9. At pool 0 one `SetProjectileOrigin` on 1008 fires one bullet with one
+/// draw, and the pool is not told. At pool 12 it fires three, turned 0, +3 and −3 with the next
+/// three draws in that order, then tells the pool's 12 to 11. At pool 35 it fires seven, then 35
+/// to 30. Bob sees every bullet as Alice is told it. A press within M's 0.5 s cooldown queues
+/// with its shot: at the cooldown's end it fires seven, then 30 to 25; one whose begin is cancelled
+/// at its deadline fires and spends nothing, though it drew at its arrival.
+#[test]
+fn a_multishots_one_shot_fires_the_row_its_pool_meets_then_spends_it() {
+    use trove_content::tables::{
+        AbilityUse, EffectBase, EffectDetail, FUEL_CHANGE_COMPONENT, FuelDef, FuelDefs, FuelMode,
+        MULTISHOT_USE, Multishot, MultishotRow, Prefab, Shooter, UseKind, prefab_key,
+    };
+    use trove_entity::{UpdateView, Val, wires::TRANSFORM};
+    use trove_world::abilities::Prediction;
+    const MULTI: &str = "abilities/zq/multishot";
+    const CHARGE: &str = "abilities/zq/charge";
+    const SHOT: &str = "abilities/zq/multishot_bullet";
+    let row = |spend, threshold, yaws: &[f32]| MultishotRow {
+        spend,
+        threshold,
+        yaws: yaws.to_vec(),
+    };
+    let multishot = Multishot {
+        shooter: Shooter {
+            speed: 30.0,
+            life: 1.0,
+            bullets: vec![prefab_key(SHOT)],
+            fuel_type: 9,
+            cooldown: 0.5,
+            ..Shooter::default()
+        },
+        rows: vec![
+            row(0.0, 0.0, &[0.0]),
+            row(1.0, 10.0, &[0.0, 3.0, -3.0]),
+            row(5.0, 24.0, &[0.0, 9.0, -9.0, 18.0, -18.0, 27.0, -27.0]),
+        ],
+        unread: false,
+    };
+    let mut cast = AbilityUse {
+        slot_type: Some(2),
+        ..engine_cast(CHARGE)
+    };
+    if let UseKind::SelfCast(cast) = &mut cast.kind {
+        (cast.effects, cast.cost, cast.cooldown) = (vec![prefab_key("zq/charge")], 0, 0.0);
+    }
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(MULTI),
+            components: vec![MULTISHOT_USE],
+            slot_type: Some(1),
+            kind: UseKind::Multishot(multishot),
+            ..AbilityUse::default()
+        },
+        cast,
+    ];
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    let charge = Prefab {
+        path: prefab_key("zq/charge"),
+        components: vec![FUEL_CHANGE_COMPONENT],
+        effect: Some(trove_content::tables::Effect {
+            component: FUEL_CHANGE_COMPONENT,
+            base,
+            detail: EffectDetail::Fuel {
+                kind: 9,
+                amount: 12.0,
+            },
+        }),
+        ..Prefab::default()
+    };
+    let bullet = Prefab {
+        path: prefab_key(SHOT),
+        ..wearing_bullet()
+    };
+    let (mut f, mut to_alice, mut to_bob) =
+        bare_picker_kit_with(true, more, vec![charge, bullet], |c| {
+            let radiance = FuelDef {
+                max: 50.0,
+                mode: FuelMode::Keep,
+                rate: 0.0,
+                flags: Vec::new(),
+            };
+            c.fuels = FuelDefs::from_defs([(9, radiance)]);
+        });
+    let mut client = PickerClient::new(&f);
+    let (multi, charge) = (bar_id(&f, MULTI), bar_id(&f, CHARGE));
+    let at = [f.spawn[0] + 4.0, f.spawn[1], f.spawn[2]];
+    f.moved(1, at);
+    f.moved(2, [at[0], at[1], at[2] - 11.0]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // The multishot's bullets in `told`, in order: each's draw and heading off +z in degrees.
+    let fired = |told: &[RawMessage]| {
+        let spawns = told
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        let spawns = spawns.filter(|spawn| spawn.asset_path.as_deref() == Some(SHOT));
+        let fired = spawns.map(|spawn| {
+            let view = UpdateView::parse(&spawn.entity).unwrap();
+            let Some(Val::Floats(velocity)) = view.component(TRANSFORM).unwrap().field(1) else {
+                panic!("no velocity");
+            };
+            let heading = velocity[0].atan2(velocity[2]).to_degrees();
+            (spawn.unknown_7, (heading * 10.0).round() / 10.0)
+        });
+        fired.collect::<Vec<_>>()
+    };
+    // Its bullets' spawns in `told`, whole.
+    let spawns = |told: &[RawMessage]| -> Vec<RawMessage> {
+        let shot = |m: &&RawMessage| {
+            let spawn = wire::WorldSpawnEntity::from_raw(m).ok();
+            spawn.is_some_and(|spawn| spawn.asset_path.as_deref() == Some(SHOT))
+        };
+        told.iter().filter(shot).cloned().collect()
+    };
+    let ms = Duration::from_millis;
+    let near = [at[0], at[1] + 1.5, at[2]];
+    let mut draws = Prediction::new(41);
+    let mut to = (to_alice, to_bob);
+    // After `charges` presses of the charge, a press of M at `late`: what each is told of it.
+    let shoot =
+        |f: &mut Fixture, client: &mut PickerClient, to: &mut (_, _), counter, charges, late| {
+            client.late = ms(late);
+            for n in 0..charges {
+                client.begin(f, charge, 10 * counter + n, CHARGE);
+                client.end(f, 10 * counter + n);
+            }
+            drain(&mut to.0);
+            client.begin(f, multi, counter, MULTI);
+            let aim = [Param::Vec3f(near), Param::Vec3f([0.0, 0.0, 1.0])];
+            let on = net_event::MULTISHOT_COMPONENT;
+            client.rpc(f, "SetProjectileOrigin", on, multi, counter, &aim);
+            client.end(f, counter);
+            let (told, seen) = (drain(&mut to.0), drain(&mut to.1));
+            assert_eq!(spawns(&seen), spawns(&told));
+            told
+        };
+    // The bullets of `yaws` with the next draws, in order.
+    let mut volley = |yaws: &[f32]| -> Vec<_> {
+        (yaws.iter())
+            .map(|&yaw| (Some(draws.next_u64() as i64), yaw))
+            .collect()
+    };
+    let spent = |told: &[RawMessage]| fuel_told(told).into_iter().map(|t| t.1).collect::<Vec<_>>();
+    // Ticks every 40 ms from `from` to `to`, which run the queue and the cooldowns.
+    let base = client.base;
+    let pass = |f: &mut Fixture, from: u64, to: u64| {
+        for at in (from..=to).step_by(40) {
+            f.host.think(&mut f.store, base + ms(at));
+        }
+    };
+    pass(&mut f, 0, 0);
+    // Pool 0: one bullet, one draw, nothing told of the pool.
+    let told = shoot(&mut f, &mut client, &mut to, 1, 0, 0);
+    assert_eq!(fired(&told), volley(&[0.0]));
+    assert!(spent(&told).is_empty());
+    // Pool 12: three, in the row's order, then 12 to 11.
+    pass(&mut f, 40, 1_000);
+    let told = shoot(&mut f, &mut client, &mut to, 2, 1, 1_000);
+    assert_eq!(fired(&told), volley(&[0.0, 3.0, -3.0]));
+    assert_eq!(spent(&told), [(9, 12.0, 11.0)]);
+    let spawn = |m: &RawMessage| wire::WorldSpawnEntity::from_raw(m).is_ok();
+    let changed = |m: &RawMessage| !fuel_told(std::slice::from_ref(m)).is_empty();
+    assert!(told.iter().rposition(spawn) < told.iter().position(changed));
+    // Pool 35: seven, then 35 to 30.
+    pass(&mut f, 1_040, 2_000);
+    let told = shoot(&mut f, &mut client, &mut to, 3, 2, 2_000);
+    let seven = [0.0, 9.0, -9.0, 18.0, -18.0, 27.0, -27.0];
+    assert_eq!(fired(&told), volley(&seven));
+    assert_eq!(spent(&told), [(9, 35.0, 30.0)]);
+    // 0.4 s on, within the cooldown: queued with its shot, which fires at the cooldown's end.
+    let told = shoot(&mut f, &mut client, &mut to, 4, 0, 2_400);
+    assert!(fired(&told).is_empty() && spent(&told).is_empty());
+    pass(&mut f, 2_400, 2_600);
+    let (told, seen) = (drain(&mut to.0), drain(&mut to.1));
+    assert_eq!(fired(&told), volley(&seven));
+    assert_eq!(spawns(&seen), spawns(&told));
+    assert_eq!(spent(&told), [(9, 30.0, 25.0)]);
+    assert!(told.iter().rposition(spawn) < told.iter().position(changed));
+    // Within the next cooldown past its deadline: cancelled, nothing fired nor spent.
+    let told = shoot(&mut f, &mut client, &mut to, 5, 0, 2_640);
+    pass(&mut f, 2_640, 2_880);
+    let told = [told, drain(&mut to.0)].concat();
+    assert!(told.contains(&protocol::cancel_interaction(41, 5)));
+    assert!(fired(&told).is_empty() && spent(&told).is_empty());
+    // The pool is still 25, and the next shot draws after the cancelled one's seven.
+    let _ = volley(&seven);
+    pass(&mut f, 2_920, 4_000);
+    let told = shoot(&mut f, &mut client, &mut to, 6, 0, 4_000);
+    assert_eq!(fired(&told), volley(&seven));
+    assert_eq!(spent(&told), [(9, 25.0, 20.0)]);
 }
 
 /// The Dracolyte's step DR7. A listed class's self-cast at 3 puts on a made-up polymorph {the set
@@ -14566,6 +14796,7 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
             everywhere: false,
             filter: Filter::default(),
             sort: String::new(),
+            sort_types: Vec::new(),
         }),
         ..Prefab::default()
     };
@@ -14894,6 +15125,7 @@ fn a_ready_plant_is_harvested_by_its_owner_and_a_grown_mushroom_broken_gives_its
             everywhere: false,
             filter: Filter::default(),
             sort: String::new(),
+            sort_types: Vec::new(),
         }),
         ..Prefab::default()
     };

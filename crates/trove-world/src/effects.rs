@@ -11,7 +11,9 @@
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
 //! carries one of its immunity tags, a running cooldown of its path, and requirements (0x1DE) its
 //! holder, or with f2 its owner, fails. A 0x5C applies its list at each apply, a refresh's too
-//! (OBSERVED: Tomb Raiser soul gains under 1 s apart; its step TR2), and is held when s1.f2 is
+//! (OBSERVED: Tomb Raiser soul gains under 1 s apart; its step TR2), to its holder, or with s1.f4
+//! to its holder's owner and to no one without one (FACT `FUN_140792a30`; Solarion step SO2), its
+//! paths the content lacks skipped and the rest applied, and is held when s1.f2 is
 //! false: its children are then its own, which its end removes with s1.f3, it ends when a child of
 //! a path its s1.f7 lists ends (FACT census exe section 10; a parent ending already does not end
 //! again, ours), and with s1.f6 it ends at the tick after its holder begins an item whose catalog
@@ -44,11 +46,19 @@
 //! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
 //! effect off it. A requirement's `Tags` also counts the tags of a player's bar items (ours: the
 //! exe's test reads no bar, X7, but `boomeranger_ability` sits on a bar item alone and its cuts ran
-//! in 18 of 18 triples, OBSERVED). Of a 0x1B4's flags, s1.f3 is taken as same-source and f10 as self-removal
-//! (INFERRED). Not checked: f3's world flag, which no troved world sets. A mob's cooldown of a
-//! path is the one an add of an effect of base f9 starts on it (INFERRED the writer, census
-//! section 33; Shadow Titans step DN1), its end told as its abilities' are, where its prefab holds
-//! 0x112 (`WorldEvent::MobCooled`; Shadow Titans T5).
+//! in 18 of 18 triples, OBSERVED). A 0x1B4 with s1.f3 goes after each fire and with f6 catches
+//! its caster's effects alone (FACT census exe section 24). One of mode 2 fires when an effect an
+//! entry lists leaves its holder, at its expiry, a 0x2F6, a parent's or a trigger's end, its
+//! replacement cast with f9 by the intercept's caster, with f10 its source too, a held copy
+//! refreshed (FACT `FUN_1406e6d30`, `FUN_1406e6670`; the Solarion's step SO1), at once inside a
+//! 0x2F6 and else at the effects' tick, but not at a bulk end: a death, a holder's going, a class
+//! switch and the worn items it takes off, a leave or a world change (ours). Modes 0, 1 and 5
+//! apply theirs with the caught effect's caster and source (ours: the exe's one fire reads f9 and
+//! f10 for them too, but every listed one holds f9 and shares the caught effect's caster, and the
+//! source would move). Not checked: base f3's world flag, which no troved world sets. A mob's
+//! cooldown of a path is the one an add of an effect of base f9 starts on it (INFERRED the writer,
+//! census section 33; Shadow Titans step DN1), its end told as its abilities' are, where its prefab
+//! holds 0x112 (`WorldEvent::MobCooled`; Shadow Titans T5).
 //!
 //! An effect lasts f4 × f25 seconds, × f7 on a player, and a negative one never ends. It ends at
 //! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
@@ -58,9 +68,10 @@
 //! ([`crate::mobs::sheet`]), whose MaxHealth the mob's most follows as a player's does, a
 //! minion's its rise raising its health by as much (the Tomb Raiser's D17), a fall clamping it,
 //! its health told either way; a damage over time
-//! (0x138) a mob casts or acid's touch gives puts its s1.f8 mods on its holder so, their source the effect,
-//! and each refresh grows its hits by s1.f11 (FACT `FUN_14066a110`, `FUN_140669c90`; Shadow
-//! Titans step LU3), a player's neither (ours). A mob's own 0x140 goes on it at its
+//! (0x138) a mob or a player's chain casts, or acid's touch gives, puts its s1.f8 mods on its
+//! holder so, their source the effect, and each refresh grows its hits by s1.f11 (FACT
+//! `FUN_14066a110`, `FUN_140669c90`: one effect class; Shadow Titans step LU3, the Solarion's step
+//! SO13), another caster's neither (ours). A mob's own 0x140 goes on it at its
 //! birth as an ability entity's does, cast by itself, what the engine runs whole of it alone,
 //! told in its spawn (`Sim::own_born`, Shadow Titans steps S3a and B5), and so is what a mob's
 //! 0x10E puts on it (`Sim::apply_untold`). An effect ends at its prefab's 0x142 if that comes
@@ -79,15 +90,19 @@
 //! first, each by its own base, from no source (FACT `FUN_140734f40`; the check `FUN_1406bd950`
 //! before each is unread). A removal
 //! (0x2F6) ends its holder's first held effect of each of its paths and each one carrying one of its
-//! tags, each told as any end, and is neither held nor told (FACT `FUN_14069b650`; INFERRED, the
-//! gunslinger design's D17). Fuel
+//! tags, each told as any end, its paths in turn, each removal's mode 2 before the next, and is
+//! neither held nor told (FACT `FUN_14069b650`; INFERRED, the gunslinger design's D17, and the
+//! order the Solarion's D4). Fuel
 //! tiers (0x1CE) put on, as a hit's, cast by their holder from themselves, the tiers whose level a
 //! change of their holder's pool of their type crosses, their start a change from −1: with s1.f2
 //! each, else the last with the others off, a drop taking off those above it; with s1.f4 their
 //! holder begins nothing while one is on, and with s1.f5 their end takes off what they put on
 //! (FACT `FUN_1406df160`, `FUN_1406dea80`, `FUN_1406ded30`; neon ninja step NN8). A
 //! cooldown change (0x22C) changes its player's entries as it goes on, each item found by its
-//! slot type, and is never refreshed (FACT `FUN_1406f7ca0`, [`crate::cooldowns`]). A slot swap
+//! slot type, and is never refreshed (FACT `FUN_1406f7ca0`, [`crate::cooldowns`]); a slot
+//! cooldown (0x322) starts the bar's items of its slot types that are not cooling down, as
+//! `start_slots` says, and a held immunity (0x17A) keeps every hit off its holder (`Sim::immune`;
+//! solarion step SO5). A slot swap
 //! (0x12E) ends every other its holder holds as it goes on, and with its f2 a begin of the item it
 //! plays gives its picker back at once (FACT `FUN_1407a1880`, `FUN_1407a1490`;
 //! [`crate::Registry::slot_swaps`]) and ends it at the next tick (ours: the exe ends it after
@@ -95,14 +110,16 @@
 //! (`Sim::worn_keys`), and a held 0x298 hides a slot type of its player (`Sim::hide_mask`), a
 //! familiar's with it (`crate::allies`), a held block converter acts as `periodic` says, a
 //! held drain (0x25E) takes from its add its minion's health or its player's energy as `drain`
-//! says, a held taunt (0x296) turns its mob to its caster as `taunt` says, and a held leech
+//! says, a held taunt (0x296) turns its mob to its caster, or with a finder the minds that finds
+//! to its holder, as `taunt` says, and a held leech
 //! (0x232) heals its holder at the hits it deals as `leech` says. Any other kind is
 //! held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
 //! ([`crate::Registry::swaps`]).
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
 //! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
-//! see (`shows`), nor of an inline effect, which no file names (ours), a drain (0x25E), whose
+//! see (`shows`), nor of an intercept, whatever it holds (OBSERVED: none in three goldens; the
+//! Solarion's D31), nor of an inline effect, which no file names (ours), a drain (0x25E), whose
 //! minion's spawn carries no effect either, nor of a held 0x5C's stats child (0x110) on a player
 //! that shows nothing, whose mods alone are told (INFERRED: OBSERVED 11 of 11 ghost forms,
 //! tombraiser step TR3); a mob's cast on itself that its 0x142 ends is told too (OBSERVED 103-463
@@ -110,9 +127,10 @@
 //! 3 s). A player who comes later is shown what is held, and the mods of a player's untold ones
 //! (`show`). A mob's death or a holder's removal drops its effects silently. A player's death ends
 //! all its effects with their removals at the next tick, a leave drops them with the player, a
-//! class switch ends those of its old bar's items, and a click on an icon ends the effect its
-//! player may remove (`Instance::click_off`). Times are on the instance's clock until troved
-//! encodes them.
+//! class switch ends those of its old bar's items and those whose 0x210 names another class (FACT
+//! the fields; INFERRED that a held effect's owner is its holder; the Solarion's D6), and a click
+//! on an icon ends the effect its player may remove (`Instance::click_off`). Times are on the
+//! instance's clock until troved encodes them.
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, section 3.6.
 //!
@@ -124,12 +142,15 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    APPLY_EFFECTS_COMPONENT, Applies, ApplyEffects, Condition, CooldownChange, DRAIN_COMPONENT,
-    DamageInfo, EffectBase, EffectDetail, FUEL_POOLS_COMPONENT, GRAPH_MODE, Modifier, Prefab,
-    RandomEffect, Readiness, STAT_EFFECT_COMPONENT, StatEffect, TAGS_COMPONENT, prefab_key,
+    APPLY_EFFECTS_COMPONENT, AbilityUse, Applies, ApplyEffects, BARE_EFFECT_COMPONENT, Condition,
+    CooldownChange, DRAIN_COMPONENT, DamageInfo, EffectBase, EffectDetail, FUEL_POOLS_COMPONENT,
+    GRAPH_MODE, INTERCEPT_COMPONENT, InterceptEntry, Modifier, Prefab, RandomEffect, Readiness,
+    STAT_EFFECT_COMPONENT, SlotCooldown, StatEffect, TAGS_COMPONENT, prefab_key,
 };
 
-use crate::ability_entities::{life_end, spawn_effects};
+use crate::abilities::NO_REDUCTION;
+use crate::ability_entities::{life_end, root_of, spawn_effects};
+use crate::cooldowns::{SILENT, START_SOUND};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Sim, Vitals};
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, MobModifier, MobSheet, SheetChange};
@@ -141,6 +162,9 @@ pub(crate) const INTERCEPTING_MODES: [i64; 3] = [0, 1, 5];
 
 /// The intercept's mode that blocks the effect it catches (FACT `FUN_1406e6a70`).
 pub(crate) const BLOCKING_MODE: i64 = 1;
+
+/// The intercept's mode that catches an effect at its removal (FACT `FUN_1406e6d30`).
+const REMOVAL_MODE: i64 = 2;
 
 /// The tag of an effect no intercept catches (FACT `FUN_1406e6a70`; compared without case, ours).
 pub(crate) const NOT_INTERCEPTABLE: &str = "NotInterceptable";
@@ -159,9 +183,17 @@ pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 /// the keys a player wears (OBSERVED: none on any Boomeranger's wire),
 /// and the trigger, the periodic self-apply and the scale a chloromancer's plant holds from its
 /// birth (OBSERVED: its birth carries no 0x102), and the scale 0x156 it derives from (ours: a told
-/// one's end would shrink the shape a client has, unasked, FACT `FUN_140737490`). A held 0x5C with
-/// an icon is told all the same ([`trove_content::tables::ApplyEffects::icon`]).
-pub(crate) const SERVER_ONLY: [u64; 8] = [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156];
+/// one's end would shrink the shape a client has, unasked, FACT `FUN_140737490`), and the bare
+/// effect (OBSERVED: the Solarion's `familiar_rebirth_delay` never, in five goldens; its D31), but
+/// one that holds a [`VFX_MODULE`]. A held 0x5C with an icon is told all the same
+/// ([`trove_content::tables::ApplyEffects::icon`]).
+pub(crate) const SERVER_ONLY: [u64; 9] =
+    [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2];
+
+/// The VFX module, which names a `.pkfx` particle: a bare effect (0x1D2) holding one is told as
+/// before the Solarion's step SO2 (INFERRED: D31's untold ones hold none; 10 of the install's,
+/// Discovery's jump thruster, omnitool beams and vision swaps, do).
+pub(crate) const VFX_MODULE: u64 = 0x21E;
 
 /// A prefab of a [`SERVER_ONLY`] kind that also holds one of these is told all the same: a particle
 /// effect, attachment effects, a sound or tags (INFERRED: OBSERVED, 5 goldens of 103-455 to
@@ -284,6 +316,9 @@ pub struct KindState {
     pub stunned: bool,
     /// Whether a taunt (0x296) of its caster holds its holder (`taunt`): from its add to its end.
     pub taunts: bool,
+    /// The minds a taunt with a finder of its own found last, which take its holder as their
+    /// target (`taunt`); `None` for any other kind.
+    pub turned: Option<Vec<EntityId>>,
     /// A shield's (0x106 s2) hits counted so far, while it is registered with its holder: from
     /// its add to its end; `None` for any other kind.
     pub shield_hits: Option<u32>,
@@ -462,6 +497,13 @@ pub struct EffectStore {
     /// The dead holder whose own death trigger's effect applies now, live for that apply alone
     /// (`trigger`).
     mourned: Option<EntityId>,
+    /// The replacements mode-2 intercepts queued at removals, each with how it is asked, applied
+    /// as soon as an apply or the effects' tick may (`Sim::catch_removal`).
+    caught: Vec<(Ask, String)>,
+    /// The spawns those asked for at the effects' tick, which the tick makes with the others.
+    pub(crate) spawns: Vec<SpawnRequest>,
+    /// Whether the ends under way are a bulk end, which fires no mode 2 (module docs).
+    bulk: bool,
 }
 
 impl EffectStore {
@@ -514,6 +556,16 @@ impl EffectStore {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.effects.is_empty()
+    }
+
+    /// Makes the ends to come a bulk end or not (module docs): what it was.
+    pub(crate) fn set_bulk(&mut self, bulk: bool) -> bool {
+        std::mem::replace(&mut self.bulk, bulk)
+    }
+
+    /// Drops what mode-2 intercepts queued for `holder`, whose effects a bulk end took.
+    pub(crate) fn forget_caught(&mut self, holder: EntityId) {
+        self.caught.retain(|(ask, _)| ask.holder != holder);
     }
 }
 
@@ -646,10 +698,15 @@ impl Sim {
                 mind.and_then(|mind| mind.ai.phase()) == Some(*phase)
             }
             Condition::Tags(tags) => {
-                let bar = self.player_of(actor).map(|(_, player)| &player.bar_tags);
-                tags.iter().all(|tag| {
-                    self.holds_tag(actor, tag) || bar.is_some_and(|bar| has_tag(bar, tag))
-                })
+                let bar = self.player_of(actor).map(|(_, player)| &player.bar);
+                let abilities = &self.content.abilities;
+                let on_bar = |tag: &str| {
+                    let items = bar.into_iter().flatten();
+                    let mut items = items.filter_map(|path| abilities.get(path));
+                    items.any(|item| has_tag(&item.tags, tag))
+                };
+                tags.iter()
+                    .all(|tag| self.holds_tag(actor, tag) || on_bar(tag))
             }
             // Fails closed over a class not read, which would hold under it.
             Condition::SetNone(inner) => {
@@ -882,6 +939,10 @@ impl Sim {
                 } else {
                     out.steps.push(step(Outcome::Ran));
                 }
+                let Some(holder) = self.list_holder(ask.holder, list) else {
+                    return;
+                };
+                let ask = Ask { holder, ..ask };
                 for next in &list.effects {
                     self.apply_step(ask, next, Via::Applier, now, depth + 1, out);
                 }
@@ -995,19 +1056,32 @@ impl Sim {
             }
             EffectDetail::Remove(remove) => {
                 out.steps.push(step(Outcome::Ran));
-                let held: Vec<&Effect> = self.effects.on(ask.holder).collect();
-                let first = |path: &String| held.iter().find(|effect| effect.prefab == *path);
-                let tagged = |effect: &Effect| remove.tags.iter().any(|t| has_tag(&effect.tags, t));
-                let firsts = remove.paths.iter().filter_map(first);
-                let ends = firsts.chain(held.iter().filter(|effect| tagged(effect)));
+                // Its paths in turn, each removal's mode 2 before the next (module docs).
+                for path in &remove.paths {
+                    let first = self.effects.on(ask.holder).find(|e| e.prefab == *path);
+                    if let Some(first) = first.map(|effect| effect.id) {
+                        self.end_effect(first, true, &mut out.events);
+                        self.run_caught(now, depth + 1, out);
+                    }
+                }
+                let tagged =
+                    |effect: &&Effect| remove.tags.iter().any(|t| has_tag(&effect.tags, t));
+                let ends = self.effects.on(ask.holder).filter(tagged);
                 let ends = ends.map(|effect| effect.id).collect();
                 out.events.extend(self.end_effects(ends, true));
+                self.run_caught(now, depth + 1, out);
                 return;
             }
             EffectDetail::CooldownChange(change) => {
                 let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                 out.steps.push(step(Outcome::Added(id)));
                 out.events.extend(self.change_cooldowns(ask.holder, change));
+                return;
+            }
+            EffectDetail::SlotCooldown(cooldown) => {
+                let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
+                out.steps.push(step(Outcome::Added(id)));
+                out.events.extend(self.start_slots(ask.holder, cooldown));
                 return;
             }
             _ => {}
@@ -1085,6 +1159,10 @@ impl Sim {
         match ask.parent {
             Some(id) if list.delay > 0.0 => self.time_list(id, list.delay, now),
             _ => {
+                let Some(holder) = self.list_holder(ask.holder, list) else {
+                    return;
+                };
+                let ask = Ask { holder, ..ask };
                 for next in &list.effects {
                     if ask.parent.is_some_and(|id| self.effects.get(id).is_none()) {
                         break;
@@ -1092,6 +1170,18 @@ impl Sim {
                     self.apply_step(ask, next, Via::Applier, now, depth + 1, out);
                 }
             }
+        }
+    }
+
+    /// Who the 0x5C `list` that `holder` holds applies its list to (module docs): `holder`, or
+    /// with s1.f4 its owner, none without one. A held one's children on the owner end silently
+    /// when its minion goes, so its owner's client keeps a told child; all three install 0x5Cs
+    /// with s1.f4 are one-shot, so none reaches that.
+    pub(crate) fn list_holder(&self, holder: EntityId, list: &ApplyEffects) -> Option<EntityId> {
+        if list.to_owner {
+            self.ents.owner.get(&holder).copied()
+        } else {
+            Some(holder)
         }
     }
 
@@ -1155,6 +1245,55 @@ impl Sim {
                     charges: None,
                 };
                 events.push(Outgoing::new(session, event));
+            }
+        }
+        events
+    }
+
+    /// Whether `holder` holds a 0x17A that sets a bit at `now`, which no hit takes anything of
+    /// (FACT `FUN_1408bfb90`: no damage lands while +0x590 is not 0).
+    pub(crate) fn immune(&self, holder: EntityId, now: Instant) -> bool {
+        let content = &self.content;
+        let held = self.effects.on(holder);
+        let mut held = held.filter(|held| held.end.is_none_or(|end| end > now));
+        held.any(|held| {
+            let effect = content
+                .prefabs
+                .get(&held.prefab)
+                .and_then(|p| p.effect.as_ref());
+            matches!(effect.map(|e| &e.detail), Some(EffectDetail::Immunity { bits }) if *bits != 0)
+        })
+    }
+
+    /// The starts of the 0x322 `cooldown` on `holder`'s bar, a player's or nothing (module docs):
+    /// at each of its slot types, each item bound there that is not cooling down starts for its
+    /// seconds with one charge, silent under [`SILENT`]; its owner told of each.
+    fn start_slots(&mut self, holder: EntityId, cooldown: &SlotCooldown) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let Some(session) = self.player_of(holder).map(|(session, _)| session) else {
+            return Vec::new();
+        };
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        let bar: Vec<&AbilityUse> = (player.bar.iter())
+            .filter_map(|path| content.abilities.get(path))
+            .collect();
+        let mut events = Vec::new();
+        for slot in cooldown.slot_types() {
+            for item in bar.iter().filter(|item| item.slot_type == Some(slot)) {
+                if !player.cooldowns().ready(&item.path) {
+                    continue;
+                }
+                let sound = if has_tag(&item.tags, SILENT) {
+                    ""
+                } else {
+                    START_SOUND
+                };
+                let seconds = f64::from(cooldown.seconds);
+                let cooldowns = player.cooldowns_mut();
+                let started = cooldowns.start(&item.path, seconds, "", sound, 1, NO_REDUCTION);
+                events.extend(started.map(|started| Outgoing::new(session, started.told(holder))));
             }
         }
         events
@@ -1253,7 +1392,7 @@ impl Sim {
                         return None;
                     };
                     if !INTERCEPTING_MODES.contains(&intercept.mode)
-                        || (intercept.field_3 && held.caster != ask.caster)
+                        || (intercept.own_caster && held.caster != ask.caster)
                     {
                         return None;
                     }
@@ -1264,7 +1403,7 @@ impl Sim {
                         held.id,
                         intercept.mode == BLOCKING_MODE,
                         entry.into.clone(),
-                        intercept.field_10,
+                        intercept.removes,
                     ))
                 })
                 .collect();
@@ -1388,9 +1527,10 @@ impl Sim {
         let in_held = parent.and_then(|parent| Some(&parent.effect.as_ref()?.detail));
         let in_held = matches!(in_held, Some(EffectDetail::Apply(list)) if list.held);
         let mods_alone = on_player && in_held && component.component == STAT_EFFECT_COMPONENT;
-        let shown = shows(found);
+        let particle = component.component == BARE_EFFECT_COMPONENT && found.has(VFX_MODULE);
+        let shown = shows(found) || particle;
         let told = !found.is_inline()
-            && component.component != DRAIN_COMPONENT
+            && ![DRAIN_COMPONENT, INTERCEPT_COMPONENT].contains(&component.component)
             && (shown || !mods_alone)
             && (!SERVER_ONLY.contains(&component.component)
                 || shown
@@ -1411,7 +1551,7 @@ impl Sim {
             end: lasts.into_iter().chain(removal).min(),
             removal,
             refreshes: 0,
-            state: KindState::starting(&component.detail, now),
+            state: KindState::starting(found, now),
         };
         debug!(holder = %ask.holder, effect = %id, prefab = %key, "effect added");
         let cools = Duration::try_from_secs_f32(found.apply_cooldown).ok();
@@ -1449,7 +1589,8 @@ impl Sim {
         }
         // Step 5: a stun's, a damage over time's start.
         self.kind_started(id, now, events);
-        if self.ents.brain.contains_key(&ask.caster) {
+        let player_chain = self.player_of(root_of(&self.ents, ask.caster)).is_some();
+        if player_chain || self.ents.brain.contains_key(&ask.caster) {
             self.run_own_rules(id, events);
         }
         id
@@ -1574,6 +1715,9 @@ impl Sim {
             };
             events.extend(self.to_all(&event));
         }
+        if !self.effects.bulk {
+            self.catch_removal(&effect, events);
+        }
         // A held 0x5C's children go with it when its s1.f3 says so (FACT `FUN_140792900`), a
         // pulse's with its s1.f11 (FACT `FUN_1405fcd40`), a trigger's with its f20 (`trigger`).
         let found = self.content.prefabs.get(&effect.prefab);
@@ -1644,6 +1788,78 @@ impl Sim {
         }
         events
     }
+
+    /// [`Sim::end_effects`] as a bulk end, which fires no mode 2 (module docs).
+    pub(crate) fn end_bulk(&mut self, ids: Vec<EntityId>, told: bool) -> Vec<Outgoing> {
+        let was = self.effects.set_bulk(true);
+        let events = self.end_effects(ids, told);
+        self.effects.set_bulk(was);
+        events
+    }
+
+    /// The mode-2 intercepts `gone`'s holder holds that catch it at its removal (module docs; FACT
+    /// `FUN_1406e6d30`, `FUN_1406e6670`): the first entry listing its path queues its
+    /// replacement, as modes 0, 1 and 5 take theirs, and with f3 the intercept goes.
+    fn catch_removal(&mut self, gone: &Effect, events: &mut Vec<Outgoing>) {
+        let content = Arc::clone(&self.content);
+        let (mut caught, mut spent) = (Vec::new(), Vec::new());
+        let intercepts = self.effects.on(gone.holder);
+        for held in intercepts.filter(|held| held.component == INTERCEPT_COMPONENT) {
+            let found = content.prefabs.get(&held.prefab);
+            let Some(EffectDetail::Intercept(intercept)) =
+                found.and_then(|found| Some(&found.effect.as_ref()?.detail))
+            else {
+                continue;
+            };
+            if intercept.mode != REMOVAL_MODE
+                || (intercept.own_caster && held.caster != gone.caster)
+            {
+                continue;
+            }
+            let lists = |entry: &&InterceptEntry| {
+                (entry.intercepts.iter()).any(|path| prefab_key(path) == gone.prefab)
+            };
+            let Some(entry) = intercept.entries.iter().find(lists) else {
+                continue;
+            };
+            let (caster, source) = if intercept.cast {
+                (held.caster, held.source.filter(|_| intercept.sourced))
+            } else {
+                (NO_CASTER, None)
+            };
+            let (holder, refresh, parent) = (gone.holder, Refresh::Caster, None);
+            let ask = Ask {
+                holder,
+                caster,
+                source,
+                refresh,
+                parent,
+            };
+            if !entry.into.is_empty() {
+                caught.push((ask, entry.into.clone()));
+            }
+            if intercept.removes {
+                spent.push(held.id);
+            }
+        }
+        self.effects.caught.extend(caught);
+        for id in spent {
+            self.end_effect(id, true, events);
+        }
+    }
+
+    /// Applies at `now` the replacements the mode-2 intercepts queued, each as a hit's effect, a
+    /// held copy from the same caster refreshed (FACT `FUN_1406c26c0`), until none is left.
+    fn run_caught(&mut self, now: Instant, depth: u8, out: &mut Application) {
+        while !self.effects.caught.is_empty() {
+            for (ask, into) in std::mem::take(&mut self.effects.caught) {
+                self.apply_step(ask, &into, Via::Hit, now, depth, out);
+            }
+            if out.steps.len() >= MAX_STEPS {
+                self.effects.caught.clear();
+            }
+        }
+    }
 }
 
 /// Whether `effect` is a 0x5C whose list is due at `now`, which goes on before its end
@@ -1702,7 +1918,7 @@ impl Sim {
     /// whose end `now` is past ends with its removal, in id order, a damage over time's owed ticks
     /// queued first.
     pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
-        if self.effects.is_empty() {
+        if self.effects.is_empty() && self.effects.caught.is_empty() {
             return Vec::new();
         }
         let mut silent = Vec::new();
@@ -1724,12 +1940,17 @@ impl Sim {
                 due.push(id);
             }
         }
-        let mut events = self.end_effects(silent, false);
-        events.extend(self.end_effects(told, true));
+        let mut events = self.end_bulk(silent, false);
+        events.extend(self.end_bulk(told, true));
         // Step 5: a damage over time that expires gives the ticks it still owes before its end
         // hit.
         self.owe_ticks(&due, now);
         events.extend(self.end_effects(due, true));
+        // What these ends' mode 2 and the others' since the last tick queued.
+        let mut caught = Application::default();
+        self.run_caught(now, 0, &mut caught);
+        self.effects.spawns.extend(caught.spawns);
+        events.extend(caught.events);
         events
     }
 
@@ -1737,7 +1958,7 @@ impl Sim {
     /// (module docs).
     pub(crate) fn drop_effects_of(&mut self, holder: EntityId) {
         let held: Vec<EntityId> = self.effects.on(holder).map(|effect| effect.id).collect();
-        self.end_effects(held, false);
+        self.end_bulk(held, false);
     }
 
     /// Ends, with their removals, the effects `holder` holds that come from one of `items`
@@ -1750,7 +1971,33 @@ impl Sim {
             .filter(|effect| items.iter().any(|&item| from_item(effect, item)))
             .map(|effect| effect.id)
             .collect();
+        self.end_bulk(held, true)
+    }
+
+    /// Ends, with their removals, the effects `holder` holds that come from `item`
+    /// ([`from_item`]): a toggle's off press's, as any removal (FACT `FUN_140742470`; the
+    /// Solarion's step SO12).
+    pub(crate) fn end_toggle(&mut self, holder: EntityId, item: i64) -> Vec<Outgoing> {
+        let on = self.effects.on(holder);
+        let held = on
+            .filter(|effect| from_item(effect, item))
+            .map(|effect| effect.id);
+        let held = held.collect();
         self.end_effects(held, true)
+    }
+
+    /// Ends, with their removals, the effects the player `holder` holds whose prefab's 0x210
+    /// names a class other than its own (module docs): a class switch's, after its old bar's.
+    pub(crate) fn end_other_class(&mut self, holder: EntityId) -> Vec<Outgoing> {
+        let Some(own) = self.class_number(holder) else {
+            return Vec::new();
+        };
+        let prefabs = &self.content.prefabs;
+        let class = |effect: &Effect| prefabs.get(&effect.prefab)?.owner_check?.class;
+        let held =
+            (self.effects.on(holder)).filter(|effect| class(effect).is_some_and(|c| c != own));
+        let held = held.map(|effect| effect.id).collect();
+        self.end_bulk(held, true)
     }
 }
 

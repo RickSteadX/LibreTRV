@@ -24,8 +24,11 @@
 //!
 //! At its birth its 0x162 takes away the oldest of the others that match it while as many as its
 //! cap stand within its radius, so that it stays (FACT `FUN_1406f4960`, census exe section 7). A
-//! hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant; why is
-//! UNKNOWN), a hit cast by no one does, and at 0 it dies with a mob's death tail and goes
+//! hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant, 0x02 f6 0),
+//! but one of the mob side on a minion the mobs fight ([`Sim::fought`]: a player's, of a prefab
+//! with 0x02 f6, holding neither [`NO_AGGRO`] nor [`NOT_TARGETABLE`], which the mobs take as a
+//! player; INFERRED, the Solarion's step SO8: 1 decoy of 99 killed by a mob), and a hit cast by
+//! no one does; at 0 it dies with a mob's death tail and goes
 //! [`DEATH_LINGER`] later (OBSERVED S1: the bloom's death effect, `crate::instance`'s hits). A
 //! 0x2BC grows it with its health ([`crate::effects`]). Its activation goes out at its first tick
 //! (OBSERVED 12 of 12 in the frame after its birth), and a turret's brain acts from the tick after
@@ -84,6 +87,14 @@ const MAX_KEYS: usize = 8;
 /// The tag a lure holds from its birth, which a mob's pick takes first (FACT `FUN_140732310`,
 /// `FUN_14077a140`).
 pub(crate) const REDIRECT_AGGRO: &str = "redirectaggro";
+
+/// The tag that, as [`NO_AGGRO`], keeps the mobs off a minion they would fight ([`Sim::fought`];
+/// the Solarion's egg holds both, FACT dump).
+pub(crate) const NOT_TARGETABLE: &str = "nottargetable";
+
+/// The tag a minion that drops nothing is born with, in its birth's 0xD4 f1 (OBSERVED: 2 of 2
+/// phoenix births).
+pub(crate) const NO_LOOT: &str = "noloot";
 
 /// How near its owner a mob chasing the owner must be for a lure's birth to pull it, in blocks
 /// (FACT `FUN_140732310`).
@@ -183,6 +194,8 @@ pub struct MinionView {
     pub start: Option<Instant>,
     /// Its health where its prefab leaves it to the birth, 0x02 f22 (module docs).
     pub health: Option<f64>,
+    /// The tags its spawner added, 0xD4 f1 (`noloot`); empty leaves it out.
+    pub tags: Vec<String>,
 }
 
 /// Where a minion whose spawn lands at `at` stands over `blocks` (module docs).
@@ -297,6 +310,10 @@ impl Sim {
             born: now,
         };
         self.ents.spawn(id, birth);
+        if !spawn.tags.is_empty() {
+            let tags = self.ents.tags.entry(id).or_default();
+            tags.extend(spawn.tags.iter().cloned());
+        }
         let lures = prefab.lures();
         if lures {
             // A lure holds `redirectaggro` and its owner's body (module docs).
@@ -322,6 +339,7 @@ impl Sim {
             stats,
             start: prefab.area_cap.is_some().then_some(now),
             health: whole.then_some(max),
+            tags: spawn.tags.clone(),
         };
         debug!(entity = %id, prefab = %prefab.path, "minion spawned");
         let event = WorldEvent::MinionSpawned(view);
@@ -388,6 +406,41 @@ impl Sim {
         };
         let lures = ents.minion.keys().filter(|&&id| lure(id));
         lures
+            .filter_map(|&id| Some((id, ents.place.get(&id)?.at)))
+            .collect()
+    }
+
+    /// Whether the mobs fight the minion `id` (module docs): live, of a player's chain, its prefab
+    /// holding 0x02 f6, and neither it, held or in its prefab (which counts without a 0x140,
+    /// as the Boomeranger's chickens'), nor its effects hold [`NO_AGGRO`] or [`NOT_TARGETABLE`].
+    pub(crate) fn fought(&self, id: EntityId) -> bool {
+        let ents = &self.ents;
+        let spawned = ents.spawned.get(&id);
+        let Some(prefab) = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab))
+        else {
+            return false;
+        };
+        // The cheap gates first: the tags take a pass over the effects.
+        let fights = prefab.hittable
+            && ents.minion.contains_key(&id)
+            && !ents.dead(id)
+            && ents.session.contains_key(&super::root_of(ents, id));
+        fights
+            && ![NO_AGGRO, NOT_TARGETABLE].iter().any(|tag| {
+                let own = prefab.tags.iter().any(|own| own.eq_ignore_ascii_case(tag));
+                own || self.holds_tag(id, tag)
+            })
+    }
+
+    /// The minions the mobs fight but the `lures` ([`Sim::lures`]), with where they stand
+    /// ([`Sim::fought`]).
+    pub(crate) fn fought_minions(&self, lures: &[EntityId]) -> Vec<(EntityId, [f32; 3])> {
+        let ents = &self.ents;
+        let fought = ents
+            .minion
+            .keys()
+            .filter(|&&id| !lures.contains(&id) && self.fought(id));
+        fought
             .filter_map(|&id| Some((id, ents.place.get(&id)?.at)))
             .collect()
     }

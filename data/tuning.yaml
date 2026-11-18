@@ -95,6 +95,7 @@ combat:
   regen_period_ms: 1054       # every this long; OBSERVED
   respawn_delay_ms: 3000      # a dead player may respawn this long after its death; ours
   hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long; ours, inside the OBSERVED (240, 324] (103-463 capture 2026-11-14)
+  respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player; OBSERVED 1 of 1 (solarion design 2.5)
 
 # A player's scale, and troved's base stats of a player without a base-stats file (the file wins),
 # by stat index; the stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at

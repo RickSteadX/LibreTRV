@@ -87,6 +87,12 @@ pub(crate) const SWITCH_MINIMUM: f64 = 4.0;
 /// The charges of a switch's starts (FACT, `FUN_1406479d0`).
 pub(crate) const SWITCH_CHARGES: i32 = 1;
 
+/// The ready sound a 0x322's start gives an item without [`SILENT`] (FACT `FUN_14065ccf0`).
+pub(crate) const START_SOUND: &str = "$SFX_COOLDOWN";
+
+/// The tag that keeps a 0x322's start silent (FACT `FUN_14065ccf0`).
+pub(crate) const SILENT: &str = "silentcooldown";
+
 /// The remaining time of a new entry, before its start writes the duration (INFERRED: the
 /// schema's default of 0x112 entry f5, note section 3.5).
 pub(crate) const UNSET_REMAINING: f64 = -1.0;

@@ -20,8 +20,9 @@ use trove_store::{Actor, Store, WorldId};
 use crate::combat::{HitForm, HitKind};
 use crate::effects::dot::DotPart;
 use crate::effects::{Application, EffectMap, EffectStore, Outcome, SpawnRequest, Via};
-use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, EntityIds, GrownHit, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Hit, Instance, Rolls};
+use crate::mobs::sheet::MobModifier;
 use crate::mobs::{MobAttack, MobSeed, firefly_attack, firefly_bullet};
 use crate::progress::Progress;
 use crate::registry::Registry;
@@ -66,9 +67,11 @@ fn base(duration: f32) -> EffectBase {
 }
 
 fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> Prefab {
+    // A bare one shows a particle effect (0x2C), so that it is told.
+    let shown = (component == 0x1D2).then_some(0x2C);
     Prefab {
         path: prefab_key(path),
-        components: vec![component],
+        components: [component].into_iter().chain(shown).collect(),
         effect: Some(Component {
             component,
             base,
@@ -1136,6 +1139,70 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
     assert_eq!(spawned(&landed.spawns), [(prefab_key(BLAST), mob, alice)]);
 }
 
+/// The Solarion's step SO13: Alice's damage over time with s1.f8 MovementSpeed ×0.5 and s1.f11
+/// 0.1 on a mob puts the slow on its sheet, told to Bob, until its end takes it off; its tick of
+/// 10 grows to 11 at a refresh, told in the refresh's patch.
+#[test]
+fn a_players_damage_over_time_slows_its_holder_while_held_and_grows_at_each_refresh() {
+    let mut burn = dot(
+        DOT,
+        2.0,
+        0.5,
+        hit(0, -1, 0.0, ""),
+        hit(10, -1, 0.0, ""),
+        hit(0, -1, 0.0, ""),
+    );
+    let Some(EffectDetail::Damage(damage)) = burn.effect.as_mut().map(|e| &mut e.detail) else {
+        unreachable!("a damage over time");
+    };
+    damage.modifiers = vec![modifier(8, op::MULTIPLY, 0.5, "testslow")];
+    damage.growth = 0.1;
+    let mut rig = Rig::new([burn], Some(1));
+    let alice = rig.join(1);
+    rig.join(2);
+    let mob = rig.mob(1, 1e9);
+    let applied = rig.apply(mob, alice, DOT, Via::Applier, 20);
+    let id = added(applied.outcome());
+    let slowed = to(&applied.events, 2).into_iter().any(|event| match event {
+        WorldEvent::MobSheetChanged { mob: who, change } => {
+            let slow = |(_, entry): &(u64, MobModifier)| {
+                let modifier = &entry.modifier;
+                (modifier.stat, modifier.op, modifier.amount) == (8, op::MULTIPLY, 0.5)
+            };
+            *who == mob && change.added.iter().any(slow)
+        }
+        _ => false,
+    });
+    assert!(slowed, "{:?}", applied.events);
+    let mut events = rig.run(20, 1_100);
+    let refreshed = rig.apply(mob, alice, DOT, Via::Applier, 1_100);
+    assert_eq!(refreshed.outcome(), Some(&Outcome::Refreshed(id)));
+    let grown = vec![GrownHit {
+        hit: 3,
+        factor: None,
+        flat: Some(11),
+    }];
+    assert!(to(&refreshed.events, 2).iter().any(|event| matches!(
+        event,
+        WorldEvent::EffectRefreshed { effect, grown: told, .. } if *effect == id && *told == grown
+    )));
+    events.extend(rig.run(1_100, 3_200));
+    let ticks: Vec<(u64, f64)> = (mob_hits(&events, 2, mob).into_iter())
+        .map(|(ms, amount, ..)| (ms, amount))
+        .collect();
+    let want = [(520, 10.0), (1_040, 10.0)]
+        .into_iter()
+        .chain([1_520, 2_040, 2_520, 3_040].map(|ms| (ms, 11.0)));
+    assert!(ticks.iter().copied().eq(want), "{ticks:?}");
+    // Its end at the first tick past 3.1 s takes the slow off.
+    let ended = timed(&events, 2).into_iter().any(|(ms, event)| {
+        ms == 3_120
+            && matches!(event, WorldEvent::MobSheetChanged { mob: who, change }
+                if *who == mob && !change.removed.is_empty())
+    });
+    assert!(ended, "{events:?}");
+}
+
 #[test]
 fn a_missing_casters_damage_over_time_ticks_no_more() {
     let burn = dot(
@@ -1583,6 +1650,8 @@ fn taken_fills() -> [Prefab; 5] {
         health_share: 0.0,
         on_begin: -1,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 1.0,
         on_holder: true,
@@ -1978,6 +2047,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
             everywhere: false,
             filter: Filter::class("Hostile"),
             sort: "None".into(),
+            sort_types: Vec::new(),
         }),
         ..prefab(AURA, 0x108, base(10.0), EffectDetail::Pulse(pulse))
     };

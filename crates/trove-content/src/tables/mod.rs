@@ -45,10 +45,10 @@ pub use abilities::Picker;
 pub use abilities::{
     AbilityUse, AbilityUses, BRAIN_CLASSES, FAN_USE, FINDER_CLASSES, Fan, IGNORED,
     INLINE_EFFECT_CLASSES, ITEM_COMPONENTS, ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE,
-    Launcher, MINION_KINDS, Melee, NAMED_MODIFIERS_COMPONENT, NEVER_HOLDING, NamedModifier,
-    PASSIVE, REQUIREMENTS_COMPONENT, RUN, RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE,
-    SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter, Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse,
-    UseKind,
+    Launcher, MINION_KINDS, MULTISHOT_USE, Melee, Multishot, MultishotRow,
+    NAMED_MODIFIERS_COMPONENT, NEVER_HOLDING, NamedModifier, PASSIVE, REQUIREMENTS_COMPONENT, RUN,
+    RUN_USES, Readiness, SELF_CAST_USE, SHOOTER_USE, SPAWN_PLACES, SUMMON_USE, SelfCast, Shooter,
+    Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse, UseKind,
 };
 pub use abilities::{BLAST_LEAP_USE, BlastLeap, CHARGED_USE, ChargeTier, Charged};
 pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
@@ -115,6 +115,7 @@ pub use effects::{
 };
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
+pub use effects::{IMMUNITY_COMPONENT, SLOT_COOLDOWN_COMPONENT, SlotCooldown};
 pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{REMOVE_COMPONENT, Remove};

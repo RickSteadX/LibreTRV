@@ -23,8 +23,8 @@ use crate::granny::{Animation, GrannyFile, Skeleton};
 
 use super::swing::{SwingPath, SwingSample, paths};
 use super::{
-    AbilityUses, EffectDetail, Fan, GRAPH_MODE, Prefab, Prefabs, Readiness, SHOT_EVENT, TextKey,
-    UseKind, class_look, prefab_key,
+    AbilityUses, EffectDetail, Fan, GRAPH_MODE, Multishot, Prefab, Prefabs, Readiness, SHOT_EVENT,
+    TextKey, UseKind, class_look, prefab_key,
 };
 
 /// The state a moving creature's client asks its set for (FACT: the exe's one locomotion state
@@ -395,7 +395,9 @@ impl ShotKeys {
                 continue;
             };
             for ability in look.abilities.values().flatten() {
-                let (UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. })) =
+                let (UseKind::Shooter(shooter)
+                | UseKind::Fan(Fan { shooter, .. })
+                | UseKind::Multishot(Multishot { shooter, .. })) =
                     &uses.get(ability).map_or(&UseKind::None, |use_| &use_.kind)
                 else {
                     continue;

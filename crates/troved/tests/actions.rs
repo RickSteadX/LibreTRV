@@ -722,7 +722,7 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
 
     // The respawn gate opens respawn_delay later; B's client then asks, as its death screen's key
     // does, and comes back at the spawn with its health whole; A sees it live again.
-    let combat = trove_world::data::Data::builtin().tuning().combat;
+    let combat = trove_world::data::Data::builtin().tuning().combat.clone();
     let gate = loop {
         let message = b.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
         if reading::parse_respawn_gate(&message) == Some(true) {

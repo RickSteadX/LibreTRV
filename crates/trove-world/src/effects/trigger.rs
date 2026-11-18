@@ -13,14 +13,16 @@
 //! item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
 //! design's D24), none at f14's −1 (FACT: no listener on the combat input then), its death by
 //! a hit or a drain (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it, its death
-//! save (f10), and a mob's death, whoever killed it, within [`NEAR_DEATH_REACH`] of it, 3D, a
+//! save (f10), a mob's death, whoever killed it, within [`NEAR_DEATH_REACH`] of it, 3D, a
 //! mob hostile to it (f9, FACT `FUN_140655a20`; the Tomb Raiser's step TR6) holding none of f30's
-//! tags among its own (INFERRED, as f1's hit tags). On its dead holder an
-//! f2's effect runs at the next tick, a spawn where it fell, and anything else by a carve-out
-//! (ours, the Tomb Raiser's design section 2.6): while it still lingers
-//! ([`crate::ability_entities::DEATH_LINGER`] for a minion) the holder counts as live for that one
-//! apply and what it applies to it, so a 0x108 put on it fires at once with the place it fell,
-//! and goes with it; nothing else adds to a dead holder.
+//! tags among its own (INFERRED, as f1's hit tags), and a set of its player holder's whole
+//! energy, a spend's, a heal's or a drain's but not regeneration's, to a share of the integer
+//! maximum at or below f33 or at or above f34 (FACT `FUN_140655980`, `FUN_1408c2030`; the
+//! Solarion's step SO4). On its dead holder an f2's effect runs at the next tick, a spawn where it
+//! fell, and anything else by a carve-out (ours, the Tomb Raiser's design section 2.6): while it
+//! still lingers ([`crate::ability_entities::DEATH_LINGER`] for a minion) the holder counts as live
+//! for that one apply and what it applies to it, so a 0x108 put on it fires at once with the place
+//! it fell, and goes with it; nothing else adds to a dead holder.
 //!
 //! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
@@ -34,10 +36,10 @@
 //! is `npcdeath_explosion_spawner`, a `Basic` one whose gem has killed enemies explode). Once it
 //! is added, refreshed, run as a 0x5C not held or asks for a spawn (INFERRED: the exe asks whether
 //! its target holds it; Final Fairy's 200 s is on such a 0x5C), a player holder's cooldown of f4
-//! seconds starts, keyed by the effect's path, its owner told. With s2.f20, what it applied is its
-//! own, and any end of its holder's use of an item it heard begin ends it, told, and drops its
-//! fires still queued, as a begin and its end may come in one tick (the Dracolyte's design, D16;
-//! `Sim::hear_end`); its own end takes it with it too (ours: an effect that never ends stays
+//! seconds starts, keyed by the effect's path, its owner told. With s2.f20 or f21, what it applied
+//! is its own, and any end of its holder's use of an item it heard begin ends it, told, and drops
+//! its fires still queued, as a begin and its end may come in one tick (the Dracolyte's design,
+//! D16; `Sim::hear_end`); its own end takes it with it too (ours: an effect that never ends stays
 //! nowhere without its trigger).
 
 use std::collections::BTreeSet;
@@ -107,6 +109,8 @@ pub(crate) enum Heard<'a> {
     Saved,
     /// The mob `dead` died near it, hostile to it.
     NearDeath { dead: EntityId },
+    /// Its whole energy was set, changed, to this share of its integer maximum.
+    Energy(f32),
 }
 
 /// The share `share` of `max` as the exe takes it, truncated to an int64 (FACT `FUN_1406554e0`).
@@ -188,6 +192,11 @@ impl Sim {
                     Heard::Died { killer } => (trigger.on_death, killer),
                     Heard::Saved => (trigger.on_saved, holder),
                     Heard::NearDeath { dead } => (trigger.on_near_death && !blocked, dead),
+                    Heard::Energy(share) => {
+                        let low = trigger.energy_at_most.is_some_and(|at| share <= at);
+                        let high = trigger.energy_at_least.is_some_and(|at| at <= share);
+                        (low || high, holder)
+                    }
                 };
                 let target = if trigger.on_holder { holder } else { other };
                 let death =
@@ -200,6 +209,18 @@ impl Sim {
             })
             .collect();
         self.effects.fires.extend(fires);
+    }
+
+    /// `holder`'s whole energy set, changed, to `energy` of its integer maximum `most`, heard as
+    /// its share, 0 at a maximum of 0 (FACT `FUN_1408c2030`; module docs).
+    pub(crate) fn hear_energy(&mut self, holder: EntityId, energy: i32, most: i32) {
+        #[allow(clippy::cast_precision_loss)]
+        let share = if most == 0 {
+            0.0
+        } else {
+            energy as f32 / most as f32
+        };
+        self.hear(holder, Heard::Energy(share));
     }
 
     /// Offers the death of the mob `dead` at `now` to each live holder of an f9 trigger within

@@ -35,8 +35,8 @@
 //! strikes ([`Swings`], [`AbilityStrike`]), resolved as [`Strike`]s. Since step 9 the ice mage is
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
-//! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9 and
-//! the Tomb Raiser's since TR12.
+//! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9, the
+//! Tomb Raiser's since TR12 and the Solarion's since SO14.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -150,12 +150,14 @@ pub(crate) const SHOTS_PER_SECOND: u32 = 12;
 /// its charge map holds the key it begins at, 0 (FACT `FUN_1406422e0`, `FUN_140642460`; the
 /// install-gated route check asserts it of every 0xBE on a damage-only bar;
 /// [`AbilityInput::ChargedShot`]), the 0x222's (FACT `FUN_14065aa60`, `FUN_140659d10`), and the
-/// 0x2FC's, once per bullet (FACT `FUN_140697cf0`, [`AbilityInput::FanShot`]).
-const DRAWING_COMPONENTS: [i64; 4] = [
+/// 0x2FC's, once per bullet (FACT `FUN_140697cf0`, [`AbilityInput::FanShot`]), and the 0x7E0's,
+/// once per bullet of the row its fuel meets (FACT `FUN_14067e4f0`), as a fan's.
+const DRAWING_COMPONENTS: [i64; 5] = [
     93,
     net_event::CHARGED_COMPONENT,
     net_event::LAUNCHER_COMPONENT,
     net_event::FAN_COMPONENT,
+    net_event::MULTISHOT_COMPONENT,
 ];
 
 /// The thrower 0x72's index, which its `SetAimDirectionAndFire (vec3f aim)` carries (FACT
@@ -203,9 +205,9 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
 /// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
 /// since its step DR11, the knight, the starter class, since its step KN9, the Tomb Raiser since its
-/// step TR12. Every class not listed keeps today's path, but for a basic shot [`EngineAbilities`]
-/// takes.
-pub(crate) const ENGINE_CLASSES: [&str; 8] = [
+/// step TR12, the Solarion since its step SO14. Every class not listed keeps today's path, but for
+/// a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 9] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -214,6 +216,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 8] = [
     "dracolyte",
     "knight",
     "tombraiser",
+    "solarion",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -450,9 +453,9 @@ fn own_bar<'a>(abilities: &'a AbilityUses, stem: &str) -> Vec<&'a AbilityUse> {
         .collect()
 }
 
-/// The input of a `SetProjectileOrigin` of `item` on `component`: a fan's on the fan's component,
-/// whose draws its item's data says (the world host, [`AbilityInput::FanShot`]), a charged
-/// shooter's on its own ([`AbilityInput::ChargedShot`]), else a shot.
+/// The input of a `SetProjectileOrigin` of `item` on `component`: a fan's or a multishot's on its
+/// own component, whose draws its item's data says (the world host, [`AbilityInput::FanShot`]),
+/// a charged shooter's on its own ([`AbilityInput::ChargedShot`]), else a shot.
 fn shot_input(
     item: Option<i64>,
     component: Option<i64>,
@@ -461,14 +464,16 @@ fn shot_input(
     direction: [f32; 3],
 ) -> AbilityInput {
     match (component, item) {
-        (Some(net_event::FAN_COMPONENT), Some(item)) => AbilityInput::FanShot {
-            // The id's eight bytes as they are.
-            item: item as u64,
-            path: String::new(),
-            counter,
-            origin,
-            direction,
-        },
+        (Some(net_event::FAN_COMPONENT | net_event::MULTISHOT_COMPONENT), Some(item)) => {
+            AbilityInput::FanShot {
+                // The id's eight bytes as they are.
+                item: item as u64,
+                path: String::new(),
+                counter,
+                origin,
+                direction,
+            }
+        }
         (Some(net_event::CHARGED_COMPONENT), _) => AbilityInput::ChargedShot {
             counter,
             origin,
@@ -3644,7 +3649,10 @@ rings:
     /// reaches a trigger's f28 or f30, the removal 0x2F6 or a slot swap without f16; none but
     /// Lucky Shot has a trigger that hears an Other; and the mobs' uses those turn are printed
     /// (gunslinger steps GS1 to GS7). Since step KN9 the ring's Iron Will reaches the removal
-    /// too, its 0x2F6 ending its buff.
+    /// too, its 0x2F6 ending its buff. Since step SO14 the Solarion's five, its passive worn and
+    /// none unready, Solar Flare and the passive's wings reaching the slow fall, Solar Flare the
+    /// taunt, the passive the dodge's slot type 20, and the passive and both Blasts the stacks'
+    /// quiet pool.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3718,6 +3726,8 @@ rings:
             "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
             "neonninja/shadow_flip_effect_shoot_big_1 neonninja/shadow_flip_effect_shoot_big_2",
             "neonninja/shadow_flip_effect_shoot_big_3 neonninja/stasis_blade",
+            "solarion/basic_attack solarion/guiding_light solarion/prismatic_burst",
+            "solarion/prismatic_burst_gem solarion/solar_flare",
             "tombraiser/basic_attack_ghost tombraiser/basic_attack_normal tombraiser/ghost_form",
             "tombraiser/heal_minion tombraiser/primary_minionfuel_1 tombraiser/primary_minionfuel_2",
             "tombraiser/primary_minionfuel_3 tombraiser/ultimate_minion",
@@ -3738,8 +3748,9 @@ rings:
         // A hit's f20, the slow fall, a charged shooter and a blast leap (gunslinger steps GS1,
         // GS2 and GS6) reach the listed gunslinger's ready abilities alone, and the f20 Spit
         // Fire's and its ring copy's shot (the Dracolyte's step DR11), and the Tomb Raiser's two
-        // beams' and its ring's, the leech (step TR12); the brain uses they turn are printed, none
-        // on 103-457.
+        // beams' and its ring's, the leech (step TR12), and the Solarion's charged Solar Flare and
+        // its passive, whose wings slow its fall (step SO14); the brain uses they turn are printed,
+        // none on 103-457.
         let f20_fall_charge_or_leap = |path: &str, ready: &trove_content::tables::Readiness| {
             use trove_content::tables::{BLAST_LEAP_USE, CHARGED_USE};
             // Its prefab's reach and its use's, a breath's tier shots among them (step DR11).
@@ -3772,6 +3783,8 @@ rings:
                 "gunslinger/revamp/charge_shot_normal",
                 "mods_02/dracolyte/primaryability_nova_ability",
                 "mods_02/tombraiser/basicattack_360_ability",
+                "solarion/passive",
+                "solarion/solar_flare",
                 "tombraiser/basic_attack_ghost",
                 "tombraiser/basic_attack_normal",
             ]
@@ -3892,8 +3905,9 @@ rings:
         }
         eprintln!("hit overrides (class, prefab, slot, an item of it no melee): {overrides:?}");
         // A class switch's quiet drop (knight step KN3): the listed knight's passive alone fills a
-        // pool of a type it takes (the 0x1CC f1 map, no reset; step KN9); the types and the ready
-        // items that do are printed.
+        // pool of a type it takes (the 0x1CC f1 map, no reset; step KN9), and the listed
+        // Solarion's passive and both Blasts, its stacks (step SO14); the types and the ready items
+        // that do are printed.
         let fuels = trove_content::tables::FuelDefs::load(&install).expect("the fuels");
         let fuels = fuels.iter();
         let quiet = fuels.filter(|(_, def)| !def.resets_at_switch() && def.map() == 1);
@@ -3912,7 +3926,9 @@ rings:
         };
         let ready = |path: &&str| abilities.engine_ready(path) && fills(path);
         let kit_fills: Vec<&str> = kits.iter().map(String::as_str).filter(ready).collect();
-        assert_eq!(kit_fills, retribution);
+        let solarion = ["passive", "prismatic_burst", "prismatic_burst_gem"];
+        let solarion = solarion.map(|name| format!("abilities/solarion/{name}"));
+        assert_eq!(kit_fills, [&retribution[..], &solarion[..]].concat());
         let items = abilities.iter().map(|ability| ability.path.as_str());
         let items: Vec<&str> = items.filter(ready).collect();
         eprintln!("fuel types a switch drops quietly {quiet:?}, ready items filling one {items:?}");
@@ -4031,15 +4047,17 @@ rings:
         let goliath = "abilities/tombraiser/ultimate_minion";
         // Lucky Shot, whose dodge trigger hears slot type 20, which none of the class's begins is,
         // Fireborn, whose burn reads f30 (the Dracolyte's step DR11), the knight's prestige
-        // ring's Iron Will, whose removal 0x2F6 ends its own buff (step KN9), and the Tomb
-        // Raiser's Grave Goliath, whose 0x2F6 names a buff its skeletons never hold (its D19).
+        // ring's Iron Will, whose removal 0x2F6 ends its own buff (step KN9), the Tomb Raiser's
+        // Grave Goliath, whose 0x2F6 names a buff its skeletons never hold (its D19), and the
+        // Solarion's passive, whose wings end at a dodge, slot type 20 (step SO14).
         assert_eq!(
             lucky_kit,
             [
                 (passive.to_owned(), vec![20]),
                 (fireborn.to_owned(), vec![]),
                 (momentum.to_owned(), vec![]),
-                (goliath.to_owned(), vec![])
+                (goliath.to_owned(), vec![]),
+                ("abilities/solarion/passive".to_owned(), vec![20])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4075,11 +4093,16 @@ rings:
         let brains: Vec<(&&String, bool)> = brains.map(|path| (path, ready(path))).collect();
         eprintln!("items wearing a trigger of hits taken (ready) {items:?}, brain uses {brains:?}");
         // The taunt 0x296 (knight step KN6) and the damage share 0x32C (step KN7): the listed
-        // knight's Charge! and Smash alone reach the taunt, and Iron Will alone the share (step
-        // KN9); the items and brain uses reaching each are printed, with whether each is ready.
+        // knight's Charge! and Smash alone reach the taunt, and the Solarion's Solar Flare, whose
+        // taunt turns its phoenixes (step SO14), and Iron Will alone the share (step KN9); the
+        // items and brain uses reaching each are printed, with whether each is ready.
         use trove_content::tables::{REDIRECT_COMPONENT as SHARE, TAUNT_COMPONENT as TAUNT};
         let knights = [
-            (TAUNT, knight(&["charge", "smash"])),
+            (TAUNT, {
+                let mut taunts = knight(&["charge", "smash"]);
+                taunts.push("abilities/solarion/solar_flare".to_owned());
+                taunts
+            }),
             (SHARE, knight(&["shield_heal"])),
         ];
         for (kind, knights) in knights {
@@ -4384,8 +4407,8 @@ rings:
         urn[8] = 0.5;
         assert_eq!(weights("random_throw_effect_multi_pot_spawn_random"), urn);
         // The worn list's rule (`WorldHost::worn`) over each listed class's own bar: Coldhearted,
-        // Mini Bloom, the Boomeranger's passive and fairy, the knight's Retribution (step KN9) and
-        // the Tomb Raiser's Soul Caller (step TR12).
+        // Mini Bloom, the Boomeranger's passive and fairy, the knight's Retribution (step KN9),
+        // the Tomb Raiser's Soul Caller (step TR12) and the Solarion's passive (step SO14).
         let worn = |class| -> Vec<&str> {
             own_bar(&abilities, class)
                 .into_iter()
@@ -4409,6 +4432,7 @@ rings:
             worn("tombraiser"),
             ["abilities/tombraiser/passive_soulbuff"]
         );
+        assert_eq!(worn("solarion"), ["abilities/solarion/passive"]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -4450,11 +4474,11 @@ rings:
         // What a listed class's engine cannot run, each with why (neon ninja step NN9): the
         // ninja's nothing since Final Technique's swords' 0x1C8 runs (NN11), the gunslinger's only
         // the proximity mine the prestige ring Mine Time swaps in, out of its design's scope, for
-        // its 0x1CC (gunslinger step GS7), the Dracolyte's, the knight's and the Tomb Raiser's
-        // nothing (steps DR11, KN9 and TR12), out of what the install holds (the Tomb Raiser's
-        // class names a `summon_frenzy_minion` it lacks). Since the Tomb Raiser's step TR7 a 0x1CC
-        // runs on a minion alone, so the mine, no minion, is unread itself, which the list leaves
-        // out.
+        // its 0x1CC (gunslinger step GS7), the Dracolyte's, the knight's, the Tomb Raiser's and the
+        // Solarion's nothing (steps DR11, KN9, TR12 and SO14), out of what the install holds (the
+        // Tomb Raiser's class names a `summon_frenzy_minion` it lacks). Since the Tomb Raiser's
+        // step TR7 a 0x1CC runs on a minion alone, so the mine, no minion, is unread itself, which
+        // the list leaves out.
         let refused = |class: &str| -> Vec<String> {
             let short = |path: &str| path.trim_start_matches("abilities/").to_owned();
             abilities
@@ -4471,7 +4495,9 @@ rings:
                 .collect()
         };
         let (draco_refused, knight_refused) = (refused("dracolyte"), refused("knight"));
-        let tomb_refused = refused("tombraiser");
+        let (tomb_refused, solar_refused) = (refused("tombraiser"), refused("solarion"));
+        eprintln!("unready: the Tomb Raiser's {tomb_refused:?}, the Solarion's {solar_refused:?}");
+        assert!(solar_refused.is_empty(), "{solar_refused:?}");
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");

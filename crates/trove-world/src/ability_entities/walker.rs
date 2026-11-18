@@ -14,9 +14,10 @@
 //! leash (none in the exe's state, FACT `FUN_14061de30`). It takes the nearest of `turret`'s foes
 //! within 0x56 f6 + [`SEARCH_MARGIN`] (3D), and every 0xDE f2 seconds or when its target is lost
 //! takes the nearest anew, keeping its target when none is near (FACT `FUN_14061de30`,
-//! `FUN_14077a140`). It runs at a target past its hold, where the distance² is reach² −
-//! [`HOLD_SHARE`] × (reach² − f0²), holds there, and backs away under 0xDE f0 (FACT `FUN_140613750`,
-//! on the ground plane as a mob's, ours).
+//! `FUN_14077a140`), but while a taunt's finder turns it to the taunt's holder, which it takes at
+//! each tick (`crate::effects`; the Solarion's step SO7). It runs at a target past its hold, where
+//! the distance² is reach² − [`HOLD_SHARE`] × (reach² − f0²), holds there, and backs away under
+//! 0xDE f0 (FACT `FUN_140613750`, on the ground plane as a mob's, ours).
 //!
 //! A `minionMelee`'s map has no `return` state, and what its give-up does then is UNKNOWN, so it
 //! never gives up by time and stays where its target is lost, as a boss's mind does. With no
@@ -295,9 +296,9 @@ impl Walker {
     }
 
     /// Its pick at `now` among `foes`, nearest first (module docs): nothing while idle, where its
-    /// mind takes the nearest within its search.
+    /// mind takes the nearest within its search, or taunted, where it takes its taunter.
     fn pick(&mut self, now: Instant, foes: &[(EntityId, [f32; 3])], acts: &mut Vec<Act>) {
-        let Some(held) = self.brain.target() else {
+        let Some(held) = self.brain.target().filter(|_| !self.brain.taunted()) else {
             return;
         };
         let lost = !foes.iter().any(|&(foe, _)| foe == held);
@@ -316,9 +317,15 @@ impl Walker {
 }
 
 impl Sim {
-    /// The walker `id`'s brain at `now` over `blocks` (module docs): what it tells; nothing for one
-    /// not yet active, dead or of another class.
-    pub(super) fn walker(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
+    /// The walker `id`'s brain at `now` over `blocks`, its `taunts` at this tick
+    /// ([`Sim::walker_taunts`]; module docs): what it tells; nothing for one not yet active, dead
+    /// or of another class.
+    pub(super) fn walker(
+        &mut self,
+        blocks: &Blocks,
+        (id, taunts): (EntityId, &BTreeMap<EntityId, Vec<EntityId>>),
+        now: Instant,
+    ) -> Vec<Outgoing> {
         let acts = self
             .ents
             .minion
@@ -332,6 +339,9 @@ impl Sim {
             .into_iter()
             .filter_map(|foe| Some((foe, self.at(foe, now)?)))
             .collect();
+        let taunter = (taunts.get(&id).into_iter().flatten())
+            .find(|&&holder| foes.iter().any(|&(foe, _)| foe == holder))
+            .copied();
         let content = Arc::clone(&self.content);
         let spawned = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
         let creature = content.prefabs.get(spawned);
@@ -365,6 +375,7 @@ impl Sim {
             speed: matched.unwrap_or(walk),
         });
         walker.brain.lead(leader);
+        walker.brain.taunt(taunter);
         let mut acts = Vec::new();
         walker.pick(now, &foes, &mut acts);
         acts.extend(walker.brain.think(now, &foes, blocks));

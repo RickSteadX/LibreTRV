@@ -2242,6 +2242,7 @@ impl WorldHost {
             health: view.health,
             parts: &parts,
             prefab: self.registry.content().prefabs.get(&view.prefab),
+            tags: &view.tags,
         };
         protocol::object_spawn(
             view.entity.0,

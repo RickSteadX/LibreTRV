@@ -63,7 +63,8 @@ use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_content::tables::{
-    BREATH_USE, CHARGED_USE, FAN_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key,
+    BREATH_USE, CHARGED_USE, FAN_USE, MULTISHOT_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind,
+    prefab_key,
 };
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
@@ -1151,6 +1152,11 @@ enum UseRpc {
         origin: [f32; 3],
         direction: [f32; 3],
     },
+    /// A multishot's (0x7E0): a fan's on its own component, one a volley (the Solarion's D24).
+    Multishot {
+        origin: [f32; 3],
+        direction: [f32; 3],
+    },
     /// A charged shooter's (0xBE): `SetProjectileOrigin (vec3f origin, vec3f direction)` (FACT
     /// `FUN_1406432c0`), once the key has been held `hold` (gunslinger step GS7).
     Charged {
@@ -1342,10 +1348,13 @@ fn use_events(
     }
     // A hold sends nothing between its Begin and End.
     let sent = rpc.and_then(|rpc| match rpc {
-        UseRpc::Shot { origin, direction } | UseRpc::Fan { origin, direction } => Some((
+        UseRpc::Shot { origin, direction }
+        | UseRpc::Fan { origin, direction }
+        | UseRpc::Multishot { origin, direction } => Some((
             net_event::SET_PROJECTILE_ORIGIN,
             match rpc {
                 UseRpc::Fan { .. } => FAN_USE,
+                UseRpc::Multishot { .. } => MULTISHOT_USE,
                 _ => SHOOTER_USE,
             } / 2,
             vec![
@@ -1397,11 +1406,11 @@ fn use_events(
 }
 
 /// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
-/// shooter's, a fan's, a charged shooter's or a breath's shot from [`SHOT_HEIGHT`], the charged
-/// one held to its full charge and one [`DRIVE`] more, along its facing or towards `aim`, and a
-/// thrower's throw the same way; a summon's aim, its facing or the way to `aim` on the ground
-/// plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height, and a charge's target the
-/// same way; a channel's hold of [`CHANNEL_HOLD`]; none for another use.
+/// shooter's, a fan's, a multishot's, a charged shooter's or a breath's shot from
+/// [`SHOT_HEIGHT`], the charged one held to its full charge and one [`DRIVE`] more, along its
+/// facing or towards `aim`, and a thrower's throw the same way; a summon's aim, its facing or the
+/// way to `aim` on the ground plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height,
+/// and a charge's target the same way; a channel's hold of [`CHANNEL_HOLD`]; none for another use.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
@@ -1418,6 +1427,10 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             direction: towards_aim,
         }),
         UseKind::Fan(_) => Some(UseRpc::Fan {
+            origin,
+            direction: towards_aim,
+        }),
+        UseKind::Multishot(_) => Some(UseRpc::Multishot {
             origin,
             direction: towards_aim,
         }),

@@ -365,7 +365,7 @@ fn the_iceshards_chain_stuns_once_counts_and_explodes() {
             panic!("{name}")
         };
         assert_eq!(intercept.mode, 1);
-        assert!(intercept.field_3 && intercept.field_6 && intercept.field_9 && intercept.field_10);
+        assert!(intercept.removes && intercept.own_caster && intercept.cast && intercept.sourced);
         assert_eq!(intercept.entries[0].into, into);
         assert_eq!(
             intercept.entries[0].intercepts,
@@ -1538,6 +1538,476 @@ fn finder_trees_read_and_move_only_the_printed_chains() {
         "abilities/chloromancer/seedling_effect_flower_fullhealth_aoe",
     ];
     assert!(kept.iter().eq(&chloromancer), "{kept:?}");
+}
+
+/// The Solarion's step SO6: the sort `EntityType` is read with its list, the Solarion gem's
+/// finder's alone holds it, and no listed class's ready set changes. Printed: the abilities and
+/// brain uses that reach it and run.
+#[test]
+fn the_entity_type_sort_reads_its_list_and_moves_only_the_printed_chains() {
+    let (_, uses, effects) = require_tables!();
+    let sorted = |finder: &tables::Finder| finder.sort == "EntityType";
+    let holders: Vec<&Prefab> = (effects.iter())
+        .filter(|prefab| prefab.finder.as_ref().is_some_and(sorted))
+        .collect();
+    let gem = "abilities/solarion/prismatic_burst_gem_finder";
+    assert!(holders.iter().map(|prefab| prefab.path.as_str()).eq([gem]));
+    assert_eq!(holders[0].finder.as_ref().expect(gem).sort_types, [44, 0]);
+    let reaches = |prefabs: Vec<&Prefab>| {
+        (prefabs.into_iter()).any(|prefab| prefab.finder.as_ref().is_some_and(sorted))
+    };
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+        "tombraiser",
+    ];
+    let mut ready = Vec::new();
+    for held in uses.iter() {
+        if reaches(effects.reach(held.reaches()).prefabs) {
+            let class = held.path.split('/').nth(1).unwrap_or_default();
+            assert!(!listed.contains(&class), "{}", held.path);
+            if uses.engine_ready(&held.path) {
+                ready.push(held.path.as_str());
+            }
+        }
+    }
+    let brain_uses: BTreeSet<&str> = (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect();
+    let mobs = (brain_uses.into_iter())
+        .filter(|path| reaches(effects.reach_mob([*path]).prefabs))
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready());
+    ready.extend(mobs);
+    eprintln!("abilities and brain uses reaching an EntityType sort that run: {ready:?}");
+}
+
+/// The Solarion's step SO7, read from the install: the taunts with a finder of their own, Solar
+/// Flare's and an August 2022 NPC's, the flare's of its caster (f3 0) finding the phoenix; no
+/// listed class reaches one, and the uses and brain uses reaching one that now run are printed.
+#[test]
+fn the_taunts_with_a_finder_run_and_move_only_the_printed_chains() {
+    let (_, uses, effects) = require_tables!();
+    let found = |prefab: &&Prefab| {
+        let taunts =
+            (prefab.effect.as_ref()).is_some_and(|e| matches!(e.detail, EffectDetail::Taunt(_)));
+        taunts && prefab.finder.is_some()
+    };
+    let holders: Vec<&str> = (effects.iter().filter(found))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    let wolves = "abilities/npc/event/august2022/taunt_wolves_taunteffect";
+    assert_eq!(holders, [wolves, "abilities/solarion/solar_flare_aggro"]);
+    let flare = effects.get(holders[1]).expect("held");
+    let taunt = tables::Taunt {
+        taunter: tables::Taunt::OWNER,
+    };
+    assert_eq!(
+        flare.effect.as_ref().map(|e| &e.detail),
+        Some(&EffectDetail::Taunt(taunt))
+    );
+    let finder = flare.finder.as_ref().expect("its finder");
+    let phoenix = tables::Filter::Class {
+        name: "HasTag".into(),
+        tag: "solarionminion".into(),
+        owner: tables::TagOwner::Searcher,
+    };
+    assert_eq!(
+        (finder.source.as_str(), &finder.types[..]),
+        ("Chunk", &[44][..])
+    );
+    assert_eq!(
+        (finder.shape, &finder.filter),
+        (Some(MeleeShape::Sphere { radius: 25.0 }), &phoenix)
+    );
+    let reaches = |prefabs: Vec<&Prefab>| prefabs.iter().any(found);
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+        "tombraiser",
+    ];
+    let mut ready = Vec::new();
+    for held in uses.iter() {
+        if reaches(effects.reach(held.reaches()).prefabs) {
+            let class = held.path.split('/').nth(1).unwrap_or_default();
+            assert!(!listed.contains(&class), "{}", held.path);
+            if uses.engine_ready(&held.path) {
+                ready.push(held.path.as_str());
+            }
+        }
+    }
+    let brain_uses: BTreeSet<&str> = (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect();
+    let mobs = (brain_uses.into_iter())
+        .filter(|path| reaches(effects.reach_mob([*path]).prefabs))
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready());
+    ready.extend(mobs);
+    eprintln!("abilities and brain uses reaching a taunt with a finder that run: {ready:?}");
+}
+
+/// The Solarion's step SO8: the minions the class abilities spawn whose 0x02 f6 is set, which
+/// the mobs now fight unless they or their at-spawn effects hold `noaggro` or `nottargetable`.
+/// Pinned: the listed classes' that turn hittable, the neon ninja's decoy, the Dracolyte's gem
+/// minion and the Tomb Raiser's skeleton; their plants, the Boomeranger's creatures, the golem
+/// and the banshee stay out; and no ready use of another class spawns one but the Solarion's
+/// passive (its phoenix). Printed: the other classes' hittable minions.
+#[test]
+fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
+    let (_, uses, effects) = require_tables!();
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+        "tombraiser",
+    ];
+    // Its tags and its at-spawn effects', as troved's `Sim::fought` reads them on it.
+    let fought = |prefab: &Prefab| {
+        let spawn = prefab.at_spawn.as_ref();
+        let inline = spawn.into_iter().flat_map(|s| &s.inline);
+        let held = spawn.into_iter().flat_map(|s| &s.effects);
+        let worn = (inline.filter_map(|e| e.prefab.as_deref()))
+            .chain(held.filter_map(|path| effects.get(path)));
+        let tags: Vec<&String> = prefab
+            .tags
+            .iter()
+            .chain(worn.flat_map(|e| &e.tags))
+            .collect();
+        let tagged = |tag: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
+        prefab.hittable && !tagged("noaggro") && !tagged("nottargetable")
+    };
+    let (mut hittable, mut out, mut others) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for held in uses.iter() {
+        let class = held.path.split('/').nth(1).unwrap_or_default();
+        let reach = effects.reach(held.reaches());
+        for minion in (reach.prefabs.iter().chain(&reach.borne)).filter(|p| p.is_minion()) {
+            let path = minion.path.as_str();
+            if !listed.contains(&class) {
+                if fought(minion) {
+                    // The Solarion's passive runs since its phoenix drops nothing (step SO9).
+                    let passive = held.path == "abilities/solarion/passive";
+                    assert!(
+                        passive || !uses.engine_ready(&held.path),
+                        "{}: {path}",
+                        held.path
+                    );
+                    others.insert(path);
+                }
+            } else if fought(minion) {
+                hittable.insert(path);
+            } else {
+                out.insert(path);
+            }
+        }
+    }
+    let pinned = [
+        "abilities/dracolyte/idol_bomb2_effect_minion",
+        "abilities/neonninja/shadow_flip_effect_decoy",
+        "abilities/tombraiser/throw_minion_effect_minion",
+    ];
+    assert!(hittable.iter().eq(&pinned), "{hittable:?}");
+    for kept in [
+        "abilities/adventurer/revamp/random_throw_effect_minion_phoenix",
+        "abilities/chloromancer/seedling_effect_flower",
+        "abilities/tombraiser/heal_minion_effect_minion",
+        "abilities/tombraiser/ultimate_minion_effect_minion",
+    ] {
+        assert!(out.contains(kept), "{kept}");
+    }
+    eprintln!("other classes' hittable minions: {others:?}");
+}
+
+/// The Solarion's step SO9, read from the install: the minions only a player's 0x11A of f9 false
+/// spawns are born `noloot`, and their 0x4E is read; the phoenix is one, and no listed class
+/// reaches one holding a 0x4E. Printed: the listed classes' such minions, now told `noloot`; the
+/// dealt triggers of each listed class whose tag the chains of what deals as itself hold (its
+/// minions, and the holders of a 0x11A of f3 false, at most), or of none, which now hear those
+/// hits, each with its cooldown and what it applies for how long; the damage over time its
+/// minions' uses reach, whose ticks now land; and the other uses now ready.
+#[test]
+fn the_minions_of_f9_false_drop_nothing_and_their_hits_reach_only_the_printed_triggers() {
+    let (_, uses, effects) = require_tables!();
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+        "tombraiser",
+    ];
+    fn detail(prefab: &Prefab) -> Option<&EffectDetail> {
+        prefab.effect.as_ref().map(|e| &e.detail)
+    }
+    // The minions only a 0x11A of f9 false in `reach` spawns, as the readiness reads them.
+    let lootless = |reach: &tables::Reach<'_>| -> BTreeSet<String> {
+        let spawned = |drops: bool| {
+            (reach.prefabs.iter())
+                .filter_map(move |prefab| match detail(prefab) {
+                    Some(EffectDetail::Spawn(spawn)) if spawn.flags[1] == drops => {
+                        Some(&spawn.prefabs)
+                    }
+                    _ => None,
+                })
+                .flatten()
+        };
+        let dropping: BTreeSet<&String> = spawned(true).collect();
+        (spawned(false).filter(|path| !dropping.contains(path)))
+            .filter(|path| effects.get(path).is_some_and(Prefab::is_minion))
+            .cloned()
+            .collect()
+    };
+    let tabled =
+        |path: &String| (effects.get(path)).is_some_and(|p| p.has(tables::DROP_TABLE_COMPONENT));
+    // A dealt trigger.
+    fn hears(prefab: &Prefab) -> Option<(&str, &tables::Trigger)> {
+        match prefab.effect.as_ref().map(|e| &e.detail) {
+            Some(EffectDetail::Trigger(t)) if t.on_dealt || t.on_critical || t.on_low_victim => {
+                Some((prefab.path.as_str(), t))
+            }
+            _ => None,
+        }
+    }
+    let (mut told, mut ready) = (BTreeSet::new(), Vec::new());
+    // Per listed class: the tags of the chains that deal as themselves, its dealt triggers, its
+    // minions' DoTs.
+    type Class<'a> = (
+        Option<BTreeSet<&'a str>>,
+        Vec<(&'a str, &'a tables::Trigger)>,
+        BTreeSet<&'a str>,
+    );
+    let mut classes: BTreeMap<&str, Class<'_>> = BTreeMap::new();
+    let mut phoenix = false;
+    for held in uses.iter() {
+        let class = held.path.split('/').nth(1).unwrap_or_default();
+        let reach = effects.reach(held.reaches());
+        let born = lootless(&reach);
+        phoenix |= born.contains("abilities/solarion/familiar_phoenix");
+        let read = born.iter().any(tabled);
+        if !listed.contains(&class) {
+            if read && uses.engine_ready(&held.path) {
+                ready.push(held.path.as_str());
+            }
+            continue;
+        }
+        assert!(!read, "{}", held.path);
+        told.extend(born);
+        let (tags, triggers, ticks) = classes.entry(class).or_default();
+        triggers.extend(reach.prefabs.iter().filter_map(|p| hears(p)));
+        let mut dealers: Vec<&Prefab> = Vec::new();
+        for &minion in (reach.prefabs.iter().chain(&reach.borne)).filter(|p| p.is_minion()) {
+            let own = effects.reach(minion.brain_abilities()).prefabs;
+            let dots = own
+                .iter()
+                .filter(|p| matches!(detail(p), Some(EffectDetail::Damage(_))));
+            ticks.extend(dots.map(|p| p.path.as_str()));
+            dealers.extend(own.into_iter().chain([minion]));
+        }
+        // A 0x11A of f3 false makes its holder its spawns' caster, which deals their hits as
+        // itself: an ability entity's, or the player's own, which this cannot tell apart.
+        let spawned: Vec<&str> = (reach.prefabs.iter().chain(&dealers))
+            .filter_map(|p| match detail(p) {
+                Some(EffectDetail::Spawn(spawn)) if !spawn.flags[0] => Some(&spawn.prefabs),
+                _ => None,
+            })
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if !spawned.is_empty() {
+            dealers.extend(effects.reach(spawned).prefabs);
+        }
+        if !dealers.is_empty() {
+            let chain = dealers.iter().flat_map(|p| &p.tags).map(String::as_str);
+            tags.get_or_insert_default().extend(chain);
+        }
+    }
+    assert!(phoenix);
+    eprintln!("listed minions born noloot: {told:?}");
+    for (class, (tags, triggers, ticks)) in &classes {
+        let Some(tags) = tags else { continue };
+        let reached = (triggers.iter())
+            .filter(|(_, t)| t.dealt_tag.is_empty() || tags.contains(t.dealt_tag.as_str()));
+        let reached: BTreeMap<_, _> = reached
+            .map(|(path, t)| {
+                let lasts = (effects.get(&t.applies.effect))
+                    .and_then(|p| p.effect.as_ref())
+                    .map(|e| e.base.duration)
+                    .filter(|lasts| *lasts > 0.0);
+                let applies = (t.applies.effect.as_str(), t.on_holder, lasts);
+                (*path, (t.dealt_tag.as_str(), t.cooldown, applies))
+            })
+            .collect();
+        eprintln!(
+            "{class}: dealt triggers (tag, cooldown, (applies, on its holder, lasting)) its \
+             dealers' hits reach {reached:?}; its minions' DoTs {ticks:?}"
+        );
+    }
+    eprintln!("other uses whose minion's 0x4E is now read that run: {ready:?}");
+}
+
+/// The Solarion's step SO11, read from the install: its basic attack is the one 0x7E0, a 0xBA's
+/// fields of fuel 15 spending 0 over the dump's four rows {spend, threshold, yaws}, so no listed
+/// class's ready set changes. Printed: the multishots that now run.
+#[test]
+fn the_multishot_reads_its_rows_and_moves_only_the_printed_uses() {
+    let (_, uses, _) = require_tables!();
+    let shots: Vec<(&str, &tables::Multishot)> = (uses.iter())
+        .filter_map(|held| match &held.kind {
+            UseKind::Multishot(shot) => Some((held.path.as_str(), shot)),
+            _ => None,
+        })
+        .collect();
+    let basic = "abilities/solarion/basic_attack";
+    assert!(shots.iter().map(|(path, _)| *path).eq([basic]), "{shots:?}");
+    let shot = shots[0].1;
+    let rows: Vec<(f32, f32, usize)> = (shot.rows.iter())
+        .map(|row| (row.spend, row.threshold, row.yaws.len()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (0.0, 0.0, 1),
+            (1.0, 10.0, 3),
+            (3.0, 17.0, 5),
+            (5.0, 24.0, 7)
+        ]
+    );
+    assert_eq!(
+        shot.rows[3].yaws,
+        [27.0, 18.0, 9.0, 0.0, -9.0, -18.0, -27.0]
+    );
+    let shooter = &shot.shooter;
+    let read = (
+        shooter.fuel_type,
+        shooter.fuel_amount,
+        shooter.speed,
+        shot.unread,
+    );
+    assert_eq!(read, (15, 0.0, 40.0, false));
+    let ready: Vec<&str> = (shots.iter().map(|(path, _)| *path))
+        .filter(|path| uses.engine_ready(path))
+        .collect();
+    eprintln!("multishots that run: {ready:?}");
+}
+
+/// The Solarion's step SO12, read from the install: the toggles (0x10E f17) are the dinotamer's
+/// two, whose off press waits 2 s (f18), the Solarion's two and the spirit tank's, so no class
+/// listed before the Solarion holds one; only the Solarion's two run.
+#[test]
+fn the_toggles_are_the_five_self_casts_and_only_the_solarions_run() {
+    let (_, uses, _) = require_tables!();
+    let toggles: Vec<(&str, f64)> = (uses.iter())
+        .filter_map(|held| match &held.kind {
+            UseKind::SelfCast(cast) if cast.toggle => Some((held.path.as_str(), cast.toggle_wait)),
+            _ => None,
+        })
+        .collect();
+    let want = [
+        ("abilities/dinotamer/dinomount", 2.0),
+        ("abilities/dinotamer/dinomount_dinotime", 2.0),
+        ("abilities/solarion/prismatic_burst", 0.0),
+        ("abilities/solarion/prismatic_burst_gem", 0.0),
+        ("abilities/spirittank/active_spears", 0.0),
+    ];
+    assert_eq!(toggles, want);
+    let ready: Vec<&str> = (toggles.iter().map(|(path, _)| *path))
+        .filter(|path| uses.engine_ready(path))
+        .collect();
+    let solarion = [
+        "abilities/solarion/prismatic_burst",
+        "abilities/solarion/prismatic_burst_gem",
+    ];
+    assert_eq!(ready, solarion);
+}
+
+/// The Solarion's step SO13, read from the install: a damage over time a player's chain casts
+/// now takes its s1.f8 mods and s1.f11 growth, and the Solarion's three, its minions' among them,
+/// each give their holder ×0.975 PhysicalDamage and grow 2 % a refresh. Printed: each listed
+/// class's damage over time a ready use reaches that now does, and each gem's, with its mods
+/// {stat, op, amount} and growth.
+#[test]
+fn a_players_damage_over_time_takes_its_mods_and_the_solarions_three_lower_damage() {
+    let (_, uses, effects) = require_tables!();
+    let listed = [
+        "icemage",
+        "chloromancer",
+        "adventurer",
+        "neonninja",
+        "gunslinger",
+        "dracolyte",
+        "knight",
+        "tombraiser",
+        "solarion",
+    ];
+    type Ruled = (Vec<(i64, i64, f32)>, f32);
+    let mut classes: BTreeMap<&str, BTreeMap<&str, Ruled>> = BTreeMap::new();
+    for held in uses.iter() {
+        let class = held.path.split('/').nth(1).unwrap_or_default();
+        if !listed.contains(&class) || !uses.engine_ready(&held.path) {
+            continue;
+        }
+        let reach = effects.reach(held.reaches());
+        let minions = (reach.prefabs.iter().chain(&reach.borne)).filter(|p| p.is_minion());
+        let own: Vec<&Prefab> = minions
+            .flat_map(|minion| effects.reach(minion.brain_abilities()).prefabs)
+            .collect();
+        for prefab in reach.prefabs.iter().chain(&own) {
+            let Some(EffectDetail::Damage(damage)) = prefab.effect.as_ref().map(|e| &e.detail)
+            else {
+                continue;
+            };
+            if damage.modifiers.is_empty() && damage.growth == 0.0 {
+                continue;
+            }
+            let mods = (damage.modifiers.iter()).map(|m| (m.stat, m.op, m.amount));
+            let ruled = (mods.collect(), damage.growth);
+            classes
+                .entry(class)
+                .or_default()
+                .insert(&prefab.path, ruled);
+        }
+    }
+    let solarion = classes.remove("solarion").unwrap_or_default();
+    let want = [
+        "abilities/solarion/familiar_phoenix_phlame",
+        "abilities/solarion/guiding_light_searing_glare",
+        "abilities/solarion/solar_flare_sun_burn",
+    ];
+    assert!(solarion.keys().eq(&want), "{solarion:?}");
+    for (path, ruled) in &solarion {
+        assert_eq!(ruled, &(vec![(0, 4, 0.975)], 0.02), "{path}");
+    }
+    eprintln!("listed classes' damage over time now taking mods or growth: {classes:?}");
+    // A gem's, which any class may wear.
+    let gems: BTreeMap<&str, Ruled> = (effects.iter())
+        .filter(|prefab| prefab.path.starts_with("abilities/gems/"))
+        .filter_map(|prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
+            Some(EffectDetail::Damage(damage))
+                if !damage.modifiers.is_empty() || damage.growth != 0.0 =>
+            {
+                let mods = (damage.modifiers.iter()).map(|m| (m.stat, m.op, m.amount));
+                Some((prefab.path.as_str(), (mods.collect(), damage.growth)))
+            }
+            _ => None,
+        })
+        .collect();
+    eprintln!("gems' damage over time now taking mods or growth: {gems:?}");
 }
 
 /// Dungeon traps, read from the install: the four prefabs trap cells spawn (data/traps.yaml) run

@@ -13,11 +13,11 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
-//! | 0x02 health, 0x0E stats, 0x0C team | 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`], [`Prefab::on_mob_side`] |
+//! | 0x02 health, 0x0E stats, 0x0C team | 6, 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::hittable`], [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`], [`Prefab::on_mob_side`] |
 //! | 0x172 lock | 12 its keys, f0 of each | [`Prefab::keys`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
 //! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, a box or a compound's shapes, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
@@ -136,6 +136,13 @@ pub const SHAPED_HIT_COMPONENT: u64 = 0x2FE;
 /// The spawner that applies its effect to its holder once, at its start (FACT `FUN_140703910`;
 /// the inline `onetimeeffectspawner`, by its layout, INFERRED; Shadow Titans step HK3).
 const ONE_TIME_COMPONENT: u64 = 0x236;
+/// The slot cooldown, one-shot at its start (index 401; FACT `FUN_14079c9f0`, `FUN_14079c840`;
+/// solarion step SO5): [`SlotCooldown`].
+pub const SLOT_COOLDOWN_COMPONENT: u64 = 0x322;
+/// The immunity: while held, no hit takes anything of its holder (index 189; FACT
+/// `FUN_1406e7e20`, `FUN_1406e7e70`, `FUN_1408bfb90`; solarion step SO5):
+/// [`EffectDetail::Immunity`].
+pub const IMMUNITY_COMPONENT: u64 = 0x17A;
 /// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
 /// section 18): one field, no effect base, so not one of [`EFFECT_COMPONENTS`].
 pub const SET_REMOVAL_COMPONENT: u64 = 0x220;
@@ -506,6 +513,9 @@ pub struct Prefab {
     pub model: Option<Model>,
     /// 0x02 f22: its health (default −1, which the client takes for dead).
     pub health: Option<f64>,
+    /// 0x02 f6 (default false): hostile hits can hit it, so a player's minion of it is the mobs'
+    /// (INFERRED, the Solarion design's D19: 1 on the phoenix and the decoy, 0 on the plants).
+    pub hittable: bool,
     /// 0x02 f15, f24 and f25: what a hit takes of it.
     pub clamp: Option<HitClamp>,
     /// 0x210 f0 to f3: whether its owner keeps it.
@@ -1077,6 +1087,7 @@ impl Prefab {
             finder: first_of(FINDER_COMPONENT).map(|object| Finder::read(&object)),
             model: first_of(MODEL_COMPONENT).map(|object| Model::read(&object)),
             health: first_of(HEALTH).map(|object| double(&object, 22).unwrap_or(-1.0)),
+            hittable: first_of(HEALTH).is_some_and(|object| boolean(&object, 6, false)),
             clamp: first_of(HEALTH).map(|object| HitClamp {
                 share: float(&object, 15).unwrap_or(-1.0),
                 most: whole(&object, 24).unwrap_or(-1),
@@ -1699,6 +1710,7 @@ impl Effect {
                 field_7: paths(section(1), 7),
                 held: !boolean(section(1), 2, true),
                 ends_children: boolean(section(1), 3, false),
+                to_owner: boolean(section(1), 4, false),
                 ends_at_begin: boolean(section(1), 6, false),
                 delay: float(section(1), 10).map_or(0.0, f64::from),
                 icon: text(section(0), 16),
@@ -1773,6 +1785,13 @@ impl Effect {
                 once: boolean(section(1), 2, true),
                 cooldown: float(section(0), 9).unwrap_or(0.0),
             }),
+            SLOT_COOLDOWN_COMPONENT => EffectDetail::SlotCooldown(SlotCooldown {
+                seconds: float(section(1), 0).unwrap_or(0.0),
+                slots: wholes(section(1), 1),
+            }),
+            IMMUNITY_COMPONENT => EffectDetail::Immunity {
+                bits: whole(section(1), 0).unwrap_or(1),
+            },
             REDIRECT_COMPONENT => EffectDetail::Redirect(Redirect {
                 health: float(section(1), 0).unwrap_or(1.0),
                 energy: float(section(1), 1).unwrap_or(1.0),
@@ -1946,6 +1965,8 @@ impl Effect {
             | EffectDetail::Redirect(_)
             | EffectDetail::Absorb(_)
             | EffectDetail::Leech(_)
+            | EffectDetail::SlotCooldown(_)
+            | EffectDetail::Immunity { .. }
             | EffectDetail::Other => {}
         }
     }
@@ -2111,6 +2132,14 @@ pub enum EffectDetail {
     Absorb(Absorb),
     /// 0x232.
     Leech(Leech),
+    /// 0x322.
+    SlotCooldown(SlotCooldown),
+    /// 0x17A: s1 f0, the bits it sets in its holder's health +0x590 while held (default 1, `Spawn`;
+    /// 2 `PrivilegeLevel`, 4 `Dodge`, FACT the name table `0x1413587f0`).
+    Immunity {
+        /// s1 f0.
+        bits: i64,
+    },
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
 }
@@ -2128,7 +2157,9 @@ pub struct HitOverride {
 
 /// The 0x296 (s1; FACT `FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`, map-exe section 2): at
 /// each tick it is held, its holder's brain takes the taunter as its target where that is a valid
-/// one; at its end the target is cleared. It does nothing on a player.
+/// one, or with a finder of its own, which runs about the taunter every second, each mind it found
+/// takes the holder; at its end the holder's target is cleared. Without a finder it does nothing
+/// on a player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Taunt {
     /// Field 3: who taunts, by the effect's 0x0C: [`Taunt::OWNER`], 1 its parent, 2 its source.
@@ -2542,6 +2573,33 @@ impl CooldownChange {
     }
 }
 
+/// The slot types a 0x322 with no list reaches (FACT `FUN_14079c9f0`).
+const ALL_SLOT_TYPES: std::ops::Range<i64> = 0..53;
+
+/// The 0x322 (s1; FACT `FUN_14079c9f0`, `FUN_14079c840`, `FUN_14065ccf0`): at its start, each
+/// item its holder's bar binds at its slot types that is not cooling down starts a cooldown of
+/// `seconds` with one charge, silent under the item's tag `silentcooldown`. The exe cuts one
+/// that is cooling to at most `seconds` (`FUN_14065c880`), which troved leaves alone (ours).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotCooldown {
+    /// Field 0.
+    pub seconds: f32,
+    /// Field 1: the slot types; empty for 0 to 52.
+    pub slots: Vec<i64>,
+}
+
+impl SlotCooldown {
+    /// The slot types it starts, in the exe's order.
+    #[must_use]
+    pub fn slot_types(&self) -> Vec<i64> {
+        if self.slots.is_empty() {
+            ALL_SLOT_TYPES.collect()
+        } else {
+            self.slots.clone()
+        }
+    }
+}
+
 /// The 0x224 (FACT `FUN_1406cc050`, `FUN_1406cbea0`): while the holder's active class is
 /// [`EquipmentAbility::class`], the item it binds at slot type `weapon_slot` sets the 0x144 of the
 /// item at `picker_slot` to the first variant listed for its item type. No weapon or no match
@@ -2760,6 +2818,9 @@ pub struct ApplyEffects {
     pub held: bool,
     /// Field 3: its end removes its children, the effects it applied.
     pub ends_children: bool,
+    /// Field 4: its list goes on its holder's owner (the 0x0C owner), not its holder, and on
+    /// nothing when the holder has none (FACT `FUN_140792a30`, `FUN_1408d9450`).
+    pub to_owner: bool,
     /// Field 6: it ends once its holder begins an item without the tag `nointeractiondespawn`
     /// (FACT `FUN_140793400`).
     pub ends_at_begin: bool,
@@ -2859,8 +2920,9 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f0, f1, f2, f9, f10, f13, f14, f15 and f28, and f14's removal f21.
-const UNRUN_EVENTS: [u64; 14] = [3, 8, 11, 12, 17, 18, 21, 26, 32, 35, 36, 37, 38, 39];
+/// f0, f1, f2, f9, f10, f13, f14, f15 and f28, f14's removal f21, run as f20, and f33 and f34 as
+/// shares.
+const UNRUN_EVENTS: [u64; 13] = [3, 8, 11, 12, 17, 18, 26, 32, 35, 36, 37, 38, 39];
 
 /// How near f9's death must be, in blocks, 3D (FACT `FUN_140655a20`: distance² under 400).
 pub const NEAR_DEATH_REACH: f32 = 20.0;
@@ -2907,8 +2969,15 @@ pub struct Trigger {
     /// Field 14 (default −1): the slot type whose item its holder begins.
     pub on_begin: i64,
     /// Field 20: what it applied ends at any end of its holder's use of that item, as the 0x6A
-    /// end calls its listener slots 4 and 5 at each (FACT `FUN_1407647e0`, `FUN_140654e70`).
+    /// end calls its listener slots 4 and 5 at each (FACT `FUN_1407647e0`, `FUN_140654e70`); so
+    /// with f21, the removal at the item's end (FACT census exe section 1; the Solarion's D11).
     pub removes_at_end: bool,
+    /// Field 33 (default −1): at 0 or more, a set of its player holder's whole energy fires it
+    /// when the new share of the integer maximum is at or below it (FACT `FUN_140655980`,
+    /// `FUN_1408c2030`).
+    pub energy_at_most: Option<f32>,
+    /// Field 34 (default −1): at 0 or more, the same when the share is at or above it.
+    pub energy_at_least: Option<f32>,
     /// Field 5 (default 1): the chance, which a draw in [0, 1) must not pass.
     pub chance: f64,
     /// Field 4 (default 0): its holder's cooldown in seconds, keyed by the effect's path.
@@ -2917,7 +2986,7 @@ pub struct Trigger {
     /// the victim of a hit, the healer of a heal.
     pub on_holder: bool,
     /// Its fields set away from their defaults that the engine does not run: every other event,
-    /// f14's removal f21, the every-Nth f23 and the tag gate f22.
+    /// the every-Nth f23 and the tag gate f22.
     pub unread: Vec<u64>,
 }
 
@@ -2929,8 +2998,6 @@ impl Trigger {
             .collect();
         let set = [
             (31, whole(s2, 31).unwrap_or(-1) >= 0),
-            (33, float(s2, 33).unwrap_or(-1.0) >= 0.0),
-            (34, float(s2, 34).unwrap_or(-1.0) >= 0.0),
             (23, whole(s2, 23).unwrap_or(1) != 1),
             (22, !text(s2, 22).is_empty()),
         ];
@@ -2954,7 +3021,9 @@ impl Trigger {
             on_healed: boolean(s2, 15, false),
             health_share: double(s2, 7).unwrap_or(0.0),
             on_begin: whole(s2, 14).unwrap_or(-1),
-            removes_at_end: boolean(s2, 20, false),
+            removes_at_end: boolean(s2, 20, false) || boolean(s2, 21, false),
+            energy_at_most: float(s2, 33).filter(|share| *share >= 0.0),
+            energy_at_least: float(s2, 34).filter(|share| *share >= 0.0),
             chance: double(s2, 5).unwrap_or(1.0),
             cooldown: double(s2, 4).unwrap_or(0.0),
             on_holder: boolean(s2, 6, true),
@@ -3003,41 +3072,43 @@ impl Pulse {
     }
 }
 
-/// The intercept of 0x1B4 (s1). FACT, the install, in the ice mage's (the note's section 2.1):
-/// its two counters (`iceshards_npc_intercept_*`) write f3, f6 and f10 true, its stun immunity
-/// all three false, and all write f9 true and mode 1. INFERRED: the counters fire only on the
-/// same caster's effect and go when they fire, while the immunity never goes and blocks every
-/// caster's.
+/// The intercept of 0x1B4 (s1). FACT census exe section 24 and `FUN_1406e6670`, its fire (the
+/// Solarion's step SO1): f3 makes it go after each fire, applied or not, and f6 catch only its own
+/// caster's effects; the ice mage's counters (`iceshards_npc_intercept_*`) write both, its stun
+/// immunity neither.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Intercept {
-    /// Field 2: the mode (modes 0, 1 and 5 intercept and only 1 blocks, plan step 4).
+    /// Field 2: the mode: 0, 1 and 5 catch an effect at its add, only 1 blocking it (plan step
+    /// 4), and 2 at its removal from the holder (FACT `FUN_1406e6d30`).
     pub mode: i64,
-    /// Field 3: a bool (UNKNOWN; INFERRED with f6 to be the same-caster flag, see above).
-    pub field_3: bool,
-    /// Field 6: a bool (UNKNOWN; see above).
-    pub field_6: bool,
+    /// Field 3: the intercept goes after each fire.
+    pub removes: bool,
+    /// Field 6: it catches only the effects its own caster cast.
+    pub own_caster: bool,
     /// Field 8: what it intercepts, and what each becomes.
     pub entries: Vec<InterceptEntry>,
-    /// Field 9 (default true): a bool (UNKNOWN).
-    pub field_9: bool,
-    /// Field 10: a bool (UNKNOWN; INFERRED with f6 to be the removal on firing, see above).
-    pub field_10: bool,
+    /// Field 9 (default true): the replacement has a caster, the intercept's; else none and no
+    /// source (FACT `FUN_1406c20d0`). troved reads it for mode 2's replacement alone.
+    pub cast: bool,
+    /// Field 10: with f9, the replacement takes the intercept's source too; else none (FACT
+    /// `FUN_1406c22a0` with 0). troved reads it for mode 2's replacement alone.
+    pub sourced: bool,
 }
 
 impl Intercept {
     fn read(object: &Object<'_>) -> Self {
         Self {
             mode: whole(object, 2).unwrap_or(0),
-            field_3: boolean(object, 3, false),
-            field_6: boolean(object, 6, false),
+            removes: boolean(object, 3, false),
+            own_caster: boolean(object, 6, false),
             entries: objects(object, 8)
                 .map(|entry| InterceptEntry {
                     into: entry.str(0).map(prefab_key).unwrap_or_default(),
                     intercepts: paths(entry, 1),
                 })
                 .collect(),
-            field_9: boolean(object, 9, true),
-            field_10: boolean(object, 10, false),
+            cast: boolean(object, 9, true),
+            sourced: boolean(object, 10, false),
         }
     }
 }
@@ -3103,7 +3174,9 @@ pub struct SpawnPrefabs {
     /// Field 18: the tags its spawns take (OBSERVED values `nokillcredit`, `noloot`, `noaffix`).
     pub tags: Vec<String>,
     /// The bools of fields 3, 9 and 12 (default true) and 13, 19 and 20 (default false), in that
-    /// order.
+    /// order. f9 is whether its spawns drop loot (FACT, `FUN_1407954b0`'s help texts in field
+    /// order, which name f12 the team and f13 the owner's prefab; the engine's team of f9 and
+    /// stats of f12 are INFERRED, the Solarion's step SO9).
     pub flags: [bool; 6],
 }
 
@@ -3808,8 +3881,10 @@ pub struct Finder {
     pub everywhere: bool,
     /// f2: what candidates must pass.
     pub filter: Filter,
-    /// f3's class (`Random`, `None`, ...).
+    /// f3's class (`Random`, `None`, `EntityType`, ...).
     pub sort: String,
+    /// f3's f1.f0 for an `EntityType` sort: the world entity types in the order it puts them.
+    pub sort_types: Vec<i64>,
 }
 
 impl Finder {
@@ -3846,6 +3921,10 @@ impl Finder {
             everywhere: source.and_then(|source| second(source, 1)?.as_zigzag()) == Some(1),
             filter: held(2).map(Filter::read).unwrap_or_default(),
             sort: held(3).map(|sort| text(sort, 0)).unwrap_or_default(),
+            sort_types: held(3)
+                .and_then(|sort| sort.get(1)?.as_object()?.items(0))
+                .map(|types| types.iter().filter_map(whole_value).collect())
+                .unwrap_or_default(),
         }
     }
 
@@ -4451,6 +4530,22 @@ pub(super) mod tests {
         assert!(on_hit.on_critical);
         assert_eq!(on_hit.unread, [23]);
         assert_eq!(trigger.reaches(), ["abilities/zq/seed"]);
+        // The Solarion's step SO4: f21 removes as f20, and f33 and f34 are energy shares.
+        let shares = vec![int(14, 1), int(21, 1), real(33, 0.0), real(34, 0.5)];
+        let wings = read(vec![(
+            TRIGGER_COMPONENT,
+            body(vec![
+                base(-1.0),
+                vec![string(0, "abilities/zq/wings")],
+                shares,
+            ]),
+        )]);
+        let EffectDetail::Trigger(wings) = &wings.effect.as_ref().unwrap().detail else {
+            panic!("not a trigger")
+        };
+        let shares = (wings.energy_at_most, wings.energy_at_least);
+        assert_eq!(shares, (Some(0.0), Some(0.5)));
+        assert!(wings.removes_at_end && wings.unread.is_empty());
         let pulse = read(vec![(
             PULSE_COMPONENT,
             body(vec![
@@ -4556,10 +4651,10 @@ pub(super) mod tests {
         assert_eq!(
             (
                 intercept.mode,
-                intercept.field_3,
-                intercept.field_6,
-                intercept.field_9,
-                intercept.field_10
+                intercept.removes,
+                intercept.own_caster,
+                intercept.cast,
+                intercept.sourced
             ),
             (1, true, false, false, true)
         );
@@ -4888,6 +4983,7 @@ pub(super) mod tests {
                     members: vec![Filter::class("Hostile"), Filter::class("Zqable")],
                 },
                 sort: "Random".into(),
+                sort_types: Vec::new(),
             }
         );
         assert_eq!(finder.filters().collect::<Vec<_>>(), ["Hostile", "Zqable"]);

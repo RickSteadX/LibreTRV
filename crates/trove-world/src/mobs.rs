@@ -17,11 +17,14 @@
 //! one is: none aggroes on it, and one chasing it gives up (FACT `FUN_14077a7c0`; at once,
 //! INFERRED). A lure, a player's minion holding `redirectaggro` (`crate::ability_entities`), stands
 //! among the players: a pick takes one within its search before the nearest, one whose lure goes
-//! picks anew before it gives up (FACT `FUN_14077a140`), and a swing at one lands nothing. A
-//! taunt it holds turns its chase to the taunter at each tick that is a valid target, before any
-//! lure or the nearest; while it holds, the taunter outlasts its picks, a lure's pull, its give-up
-//! and its leash, and at its end the mob picks anew, the nearest, else gives up (FACT
-//! `FUN_1407a2780`, `FUN_1407a2ba0`; its order and pins INFERRED from the per-tick set).
+//! picks anew before it gives up (FACT `FUN_14077a140`), and a swing at one lands nothing but on
+//! one the mobs fight. A player's minion the mobs fight (`Sim::fought`: 0x02 f6, no `noaggro` or
+//! `nottargetable`; INFERRED, solarion step SO8) stands among the players after the lures. A
+//! taunt it holds, or one whose finder found it, turns its chase to the taunter (that taunt's
+//! holder) at each tick that is a valid target, before any lure or the nearest; while it holds,
+//! the taunter outlasts its picks, a lure's pull, its give-up and its leash, and at the end of
+//! one it holds the mob picks anew, the nearest, else gives up (FACT `FUN_1407a2780`,
+//! `FUN_1407a2ba0`; its order and pins INFERRED from the per-tick set).
 //!
 //! A mob moves over the blocks by the client's motion rules ([`crate::motion`]), with its own box
 //! and gravity ([`MobSeed`]), as the official server simulated its mobs (INFERRED): it climbs and

@@ -399,6 +399,9 @@ pub const BREATH_COMPONENT: i64 = 204;
 /// The fan 0x2FC's index, on which its `SetProjectileOrigin` comes (FACT `FUN_140697970`; OBSERVED
 /// 21 of 21).
 pub const FAN_COMPONENT: i64 = 382;
+/// The multishot shooter 0x7E0's index, on which its `SetProjectileOrigin` comes (FACT, its slot
+/// 8 returns 0x3F0).
+pub const MULTISHOT_COMPONENT: i64 = 1008;
 /// The item the player removes blocks with: its interaction carries `DamageBlocks`,
 /// `ConfirmBlockDestruction` and `SetTarget` (OBSERVED, s7-net-events section 7.1).
 pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";

@@ -1628,8 +1628,8 @@ impl WorldHost {
         // came since (while the player was entering), trove-world queued its columns to go again.
         self.send_resent(join.session);
         let mut direct = self.route(events, Some(join.session));
-        let (worn, tags) = (self.worn(join.session), self.bar_tags(join.session));
-        let effects = self.registry.wear(join.session, worn, tags, now);
+        let (worn, bar) = (self.worn(join.session), self.bar(join.session));
+        let effects = self.registry.wear(join.session, worn, bar, now);
         direct.extend(self.route(effects, Some(join.session)));
         let boosted = self.registry.resume_boosts(join.session, &boosts, now);
         direct.extend(self.route(boosted, Some(join.session)));
@@ -2320,8 +2320,8 @@ impl WorldHost {
         }
         self.send_changes(session, before, before_ids, after);
         self.keep_swaps(session, after.swaps.clone());
-        let (worn, tags) = (self.worn(session), self.bar_tags(session));
-        let effects = self.registry.wear(session, worn, tags, now);
+        let (worn, bar) = (self.worn(session), self.bar(session));
+        let effects = self.registry.wear(session, worn, bar, now);
         self.route(effects, None);
         self.follow_swaps(store, session);
     }
@@ -3076,7 +3076,11 @@ impl WorldHost {
             || !engine_begins(ability)
             || (matches!(
                 ability.kind,
-                UseKind::Shooter(_) | UseKind::Fan(_) | UseKind::Charged(_) | UseKind::Channel(_)
+                UseKind::Shooter(_)
+                    | UseKind::Fan(_)
+                    | UseKind::Multishot(_)
+                    | UseKind::Charged(_)
+                    | UseKind::Channel(_)
             ) && !armed)
         {
             return None;
@@ -3184,17 +3188,14 @@ impl WorldHost {
             .collect()
     }
 
-    /// The tags of the items on `session`'s player's bar, for a class in
+    /// The paths of the items on `session`'s player's bar, for a class in
     /// [`WorldHost::engine_classes`]; none otherwise ([`Registry::wear`]).
-    fn bar_tags(&self, session: SessionId) -> Vec<String> {
+    fn bar(&self, session: SessionId) -> Vec<String> {
         if !self.engine_class(session) {
             return Vec::new();
         }
-        let abilities = &self.registry.content().abilities;
         let bar = self.usable_bar(session).unwrap_or_default().into_iter();
-        bar.filter_map(|(path, _)| abilities.get(&path))
-            .flat_map(|ability| ability.tags.iter().cloned())
-            .collect()
+        bar.map(|(path, _)| path).collect()
     }
 
     /// The world clock's seconds at `at` in `session`'s player's world, as its clients' clocks
@@ -3533,8 +3534,10 @@ impl WorldHost {
             };
             let cooldowns = self.registry.switch_cooldowns(session, &slots);
             self.route(cooldowns, None);
-            let (worn, tags) = (self.worn(session), self.bar_tags(session));
-            let effects = self.registry.wear(session, worn, tags, Instant::now());
+            let (worn, bar) = (self.worn(session), self.bar(session));
+            let effects = self
+                .registry
+                .switch_wear(session, worn, bar, Instant::now());
             self.route(effects, None);
         }
         self.follow_swaps(store, session);

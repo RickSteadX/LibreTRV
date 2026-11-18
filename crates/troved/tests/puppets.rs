@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use trove_admin::results::PuppetStatus;
@@ -418,7 +419,7 @@ async fn a_puppet_killed_in_pvp_respawns_by_itself() {
     assert!(dead, "the puppet still lives after twelve abilities");
     until_event(&mut player.world, puppet.entity, "OnPlayerDeath").await;
     // respawn_delay later it asks to respawn, as a client does, and the player sees it live again.
-    let combat = trove_world::data::Data::builtin().tuning().combat;
+    let combat = trove_world::data::Data::builtin().tuning().combat.clone();
     let died = std::time::Instant::now();
     until_event(&mut player.world, puppet.entity, "OnPlayerResurrect").await;
     assert!(died.elapsed() >= combat.respawn_delay - Duration::from_millis(200));
@@ -1948,4 +1949,340 @@ async fn a_puppet_tomb_raiser_haunts_leeches_summons_possesses_and_brings_the_go
             .is_some_and(|&golem| log.iter().any(|m| fuel(m, golem, 4) == Some(possessed)))
     })
     .await;
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_solarion`. A level 5 puppet of the install's Solarion, listed since step SO14, its
+/// class gem Prismatic Link socketed, away from the watcher in the hub, among faes its phoenix does
+/// not kill, whose swings take a twentieth of a maximum. Its first volley flies one arrow. One
+/// phoenix is born 4 s after the switch, however often the class and its level are set again, with
+/// `noloot`, and follows; past 22 blocks it goes with no egg, and the next comes within 4.5 s.
+/// Prismatic Blast at no energy ends at once, after the gem's first pulse, a blast at the phoenix
+/// and one at the puppet. The faes kill the phoenix: an egg, which Guiding Light hatches into a new
+/// phoenix with its blast, none coming meanwhile. They kill the puppet: its phoenix goes, and the
+/// next comes about 7 s after the respawn. A switch 1 s after a Solar Flare ends its slow fall's
+/// tail; what the switch leaves held is printed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_back() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use trove_admin::{LevelSetParams, MobName, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const SOL: &str = "abilities/solarion";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.05 ");
+    assert_ne!(
+        mobs,
+        include_str!("../../../data/mobs.yaml"),
+        "the faes' health"
+    );
+    assert_ne!(
+        tuning,
+        include_str!("../../../data/tuning.yaml"),
+        "the mobs' hit share"
+    );
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    // The puppet's account, the class gem in the Solarion's first gem slot.
+    let account = Arc::new(AtomicU64::new(0));
+    let id_of = Arc::clone(&account);
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        let glyph = PUPPET_ACCOUNT.to_string();
+        let id = store
+            .accounts()
+            .allow(admin, &glyph, Some("Played"))
+            .unwrap()
+            .id;
+        store.import().skip(admin, id).unwrap();
+        let gem = trove_store::ItemRow {
+            container: trove_world::inventory::ContainerKind::Gems.index(),
+            slot: 17 << 16,
+            prefab: "item/gem/large/blue_solarion_swap_t110".into(),
+            count: 1,
+            data: None,
+        };
+        store.items().write(id, &[gem], &[]).unwrap();
+        id_of.store(id.0 as u64, Ordering::SeqCst);
+    };
+    let knight = 0;
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players.with_world(&content), Some(knight)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    let account = account.load(Ordering::SeqCst);
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let me = puppet.entity;
+    let level_set = async || {
+        let level = Request::LevelSet(LevelSetParams {
+            account: AccountRef::Id(AccountId(account)),
+            level: 5,
+            class: Some(ClassName::new("solarion").unwrap()),
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    };
+    level_set().await;
+    let teleport = |x, y, z| PuppetAction::Teleport { x, y, z };
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    act(&harness, puppet.id, teleport(x + 24.0, y, z)).await;
+    let class = |name: &str| PuppetAction::Class {
+        class: ClassName::new(name).unwrap(),
+    };
+    let ability = |name: &str, aim: Option<[f32; 3]>| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{SOL}/{name}")).unwrap()),
+        aim,
+    };
+    let fae = || PuppetAction::Spawn {
+        mob: MobName::new("fae").unwrap(),
+        count: 5,
+    };
+    // The spawns of `name` in `log`: each's id, place and whether it carries `noloot`.
+    let spawns = |log: &[RawMessage], name: &str| -> Vec<(u64, [f32; 3], bool)> {
+        let path = format!("{SOL}/{name}");
+        let spawn = |m: &RawMessage| {
+            let shown = reading::parse_object_spawn(m)?;
+            (shown.asset_path.as_deref() == Some(path.as_str())).then_some(())?;
+            let bytes = wire::WorldSpawnEntity::from_raw(m).ok()?.entity;
+            let lootless = bytes.windows(6).any(|w| w == b"noloot");
+            Some((shown.entity, shown.position?, lootless))
+        };
+        log.iter().filter_map(spawn).collect()
+    };
+    let phoenixes = |log: &[RawMessage]| spawns(log, "familiar_phoenix");
+    let gone = |log: &[RawMessage], id: u64| {
+        let position = wire::WorldEntityPosition::TYPE_ID;
+        let at = |m: &RawMessage| m.field(0).and_then(|f| f.value.as_int());
+        log.iter()
+            .any(|m| m.type_id == position && at(m) == Some(i128::from(id)))
+    };
+    let apart =
+        |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+    let holds = |log: &[RawMessage], name: &str| {
+        let path = format!("{SOL}/{name}");
+        (0..3).find_map(|map| Some((map, added_to(log, me, map, &path)?)))
+    };
+    let event = |m: &RawMessage, name: &str| {
+        m.type_id == wire::WorldNetEvent::TYPE_ID
+            && server_event(m).0 == me
+            && server_event(m).1 == name
+    };
+    // The watcher's messages for `span`.
+    let during = async |world: &mut Client, span: Duration| {
+        let (end, mut log) = (std::time::Instant::now() + span, Vec::new());
+        while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+            match world.read(left).await {
+                Some(Read::Message(message)) => log.push(message),
+                Some(Read::Closed) => panic!("the server closed the connection"),
+                None => {}
+            }
+        }
+        log
+    };
+    // The watcher's messages until `done` holds of them, within `within`.
+    let until =
+        async |world: &mut Client, within: Duration, done: &dyn Fn(&[RawMessage]) -> bool| {
+            let (deadline, mut log) = (std::time::Instant::now() + within, Vec::new());
+            while !done(&log) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "not seen in {within:?}"
+                );
+                match world.read(Duration::from_secs(1)).await {
+                    Some(Read::Message(message)) => log.push(message),
+                    Some(Read::Closed) => panic!("the server closed the connection"),
+                    None => {}
+                }
+            }
+            log
+        };
+    let mut seen = Vec::new();
+
+    // The switch: a volley at radiance 0 flies one arrow, and one phoenix comes 4 s on (OBSERVED
+    // 4.08 s), at the puppet, with `noloot`. The class and its level set again wear nothing anew.
+    act(&harness, puppet.id, class("solarion")).await;
+    let switched = std::time::Instant::now();
+    act(&harness, puppet.id, ability("basic_attack", None)).await;
+    act(&harness, puppet.id, class("solarion")).await;
+    level_set().await;
+    let mut log = until_all(&mut player.world, |log| !phoenixes(log).is_empty()).await;
+    let born = switched.elapsed().as_secs_f32();
+    log.extend(during(&mut player.world, Duration::from_millis(500)).await);
+    let (phoenix, _, lootless) = phoenixes(&log)[0];
+    assert!((3.5..=5.0).contains(&born) && lootless, "{born}");
+    assert_eq!(phoenixes(&log).len(), 1);
+    assert_eq!(spawns(&log, "basic_attack_bullet").len(), 1);
+    // It follows its owner 6 blocks off, at its owner's speed.
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    act(&harness, puppet.id, PuppetAction::Goto { x: x + 6.0, y, z }).await;
+    let follows = |m: &RawMessage| {
+        let Ok(update) = wire::WorldEntityUpdate::from_raw(m) else {
+            return false;
+        };
+        update.entity_or_container_id as u64 == phoenix
+            && update.state.windows(15).any(|w| w == b"MatchOwnerSpeed")
+    };
+    until_all(&mut player.world, |log| log.iter().any(follows)).await;
+    // Too far: it goes with no egg, and the next comes within 4.5 s.
+    act(&harness, puppet.id, teleport(x + 36.0, y, z)).await;
+    let mut log = until_all(&mut player.world, |log| gone(log, phoenix)).await;
+    let removed = std::time::Instant::now();
+    log.extend(until_all(&mut player.world, |log| !phoenixes(log).is_empty()).await);
+    assert!(removed.elapsed() <= Duration::from_millis(4500));
+    assert!(spawns(&log, "familiar_egg").is_empty());
+    let phoenix = phoenixes(&log).last().unwrap().0;
+
+    // Prismatic Blast with the gem at no energy, 4 blocks on from where the phoenix was born: the
+    // gem's first pulse blasts at the phoenix and at the puppet, creatures first, and the drain's
+    // first take ends both spawners at once.
+    act(
+        &harness,
+        puppet.id,
+        PuppetAction::Goto { x: x + 40.0, y, z },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let here = status(&harness, puppet.id).await.position;
+    act(&harness, puppet.id, ability("prismatic_burst_gem", None)).await;
+    let log = until_all(&mut player.world, |log| {
+        let held = holds(log, "prismatic_burst_effect_spawner");
+        held.is_some_and(|(map, id)| removed_from(log, me, map, id))
+    })
+    .await;
+    let blasts = spawns(&log, "prismatic_burst_explosion");
+    let at_me = blasts
+        .iter()
+        .filter(|(_, at, _)| apart(*at, here) < 0.5)
+        .count();
+    // The 0x13C's first fire waits for the next tick, after the end (SO14's known difference): the
+    // exe's fire at its add would make it (2, 3).
+    assert_eq!((at_me, blasts.len()), (1, 2));
+    assert!(apart(blasts[0].1, here) >= 0.5, "the phoenix's first");
+    seen.extend(log);
+
+    // The faes kill the phoenix, the puppet out of their way: an egg, which Guiding Light hatches.
+    act(&harness, puppet.id, fae()).await;
+    act(&harness, puppet.id, teleport(here[0] + 12.0, y, z)).await;
+    let laid = |log: &[RawMessage]| !spawns(log, "familiar_egg").is_empty() && gone(log, phoenix);
+    let log = until(&mut player.world, TIMEOUT * 6, &laid).await;
+    let (egg, laid, _) = spawns(&log, "familiar_egg")[0];
+    assert_eq!(phoenixes(&log).len(), 0);
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+    act(
+        &harness,
+        puppet.id,
+        teleport(laid[0] + 3.0, laid[1], laid[2]),
+    )
+    .await;
+    act(&harness, puppet.id, ability("guiding_light", Some(laid))).await;
+    let log = until_all(&mut player.world, |log| {
+        gone(log, egg) && !phoenixes(log).is_empty()
+    })
+    .await;
+    assert_eq!(phoenixes(&log).len(), 1);
+    assert_eq!(
+        spawns(&log, "familiar_egg_effect_fullhealth_explosion").len(),
+        1
+    );
+    seen.extend(log);
+
+    // The faes kill the puppet: its phoenix or egg goes with the death, within 0.25 s of it, and a
+    // phoenix comes about 7 s after the respawn (the protection's 3 s, then the delay's 4 s).
+    act(&harness, puppet.id, fae()).await;
+    let died = |log: &[RawMessage]| log.iter().any(|m| event(m, "OnPlayerDeath"));
+    let log = until(&mut player.world, TIMEOUT * 9, &died).await;
+    let death = std::time::Instant::now();
+    seen.extend(log);
+    let alive = |log: &[RawMessage]| {
+        let born = [phoenixes(log), spawns(log, "familiar_egg")].concat();
+        born.into_iter().filter(|(id, ..)| !gone(log, *id)).count()
+    };
+    let within = death + Duration::from_millis(250);
+    while alive(&seen) > 0 {
+        let left = within.checked_duration_since(std::time::Instant::now());
+        let read = match left {
+            Some(left) => player.world.read(left).await,
+            None => None,
+        };
+        let Some(Read::Message(message)) = read else {
+            panic!("a phoenix or an egg outlives its owner by 0.25 s");
+        };
+        seen.push(message);
+    }
+    eprintln!("gone {:?} after the death", death.elapsed());
+    act(&harness, puppet.id, PuppetAction::Despawn).await;
+    let respawn = |log: &[RawMessage]| log.iter().any(|m| event(m, "OnPlayerResurrect"));
+    let mut after = until_all(&mut player.world, respawn).await;
+    let respawned = std::time::Instant::now();
+    assert!(phoenixes(&after).is_empty());
+    after.extend(
+        until(&mut player.world, TIMEOUT, &|log| {
+            !phoenixes(log).is_empty()
+        })
+        .await,
+    );
+    let back = respawned.elapsed().as_secs_f32();
+    eprintln!("born {born} s after the switch, back {back} s after the respawn");
+    assert!((6.5..=7.5).contains(&back), "{back}");
+
+    // Solar Flare and, 1 s on, a switch: the slow fall's tail ends in the switch, which leaves
+    // what is printed of what the puppet held.
+    act(&harness, puppet.id, ability("solar_flare", None)).await;
+    let tail = |log: &[RawMessage]| holds(log, "solar_wings_end_effect");
+    after.extend(until_all(&mut player.world, |log| tail(log).is_some()).await);
+    let (map, tail) = tail(&after).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let switched = std::time::Instant::now();
+    act(&harness, puppet.id, class("knight")).await;
+    after.extend(until_all(&mut player.world, |log| removed_from(log, me, map, tail)).await);
+    // Its own end would come 3 s on.
+    assert!(switched.elapsed() <= Duration::from_millis(500));
+    let settled = std::time::Instant::now() + Duration::from_secs(1);
+    while let Some(Read::Message(message)) = player.world.read(Duration::from_millis(100)).await {
+        after.push(message);
+        if std::time::Instant::now() > settled {
+            break;
+        }
+    }
+    let mut held = BTreeMap::new();
+    for patch in (after.iter()).flat_map(|m| (0..3).filter_map(|map| effects_of(m, me, map))) {
+        for (id, change) in patch.entries {
+            if let trove_entity::Change::Replace(trove_entity::Val::Obj(entry)) = change
+                && let Some(trove_entity::Val::Prefab { path, .. }) = entry.get(0, 0)
+            {
+                held.insert(id, path.clone());
+            }
+        }
+        patch.removed.iter().for_each(|id| drop(held.remove(id)));
+    }
+    eprintln!(
+        "held after the switch: {:?}",
+        held.values().collect::<Vec<_>>()
+    );
 }

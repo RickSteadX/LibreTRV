@@ -36,7 +36,7 @@ fn kinds(events: &[WorldEvent]) -> Vec<&'static str> {
 
 #[test]
 fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
-    let (offsets, combat, ai) = (&tuning().admin_spawn.offsets, tuning().combat, tuning().ai);
+    let (offsets, combat, ai) = (&tuning().admin_spawn.offsets, &tuning().combat, tuning().ai);
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     let (carol, dave) = (t.account("Carol"), t.account("Dave"));

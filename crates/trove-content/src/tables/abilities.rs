@@ -25,7 +25,7 @@
 //! | 0xBE charged shooter (s1) | 0 the tiers by key (0 percent, 1 bullet, 2 speed, 3 energy), 8 seconds to full, 10 cast modifiers, 11, 12 and 13 its bullets' bodies and blocks, 14 cooldown, 15 its ready effect, 16 its ready sound | [`Charged`] |
 //! | 0xC8 blast leap (s1) | 4 explosion, 6 delay, 8 cost, 9 lift, 12 cast modifiers, 13 effects on its user, 15, 16 cooldown, 17 no ray, 18 | [`BlastLeap`] |
 //! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
-//! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17, 19, 20, 23 charges | [`SelfCast`] |
+//! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17 toggle, 18 its wait, 19, 20, 23 charges | [`SelfCast`] |
 //! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, 1 whether its wearer casts them | [`ItemEffects`] |
 //! | 0x72 thrower (s1) | 0 projectile, 1 speed, 2 gravity, 9 consume, 10 the thrower's slow, 11 cost, 12 predicted, 16 cooldown, 20 fuel, 22, 24 and 25 masks, 26 charges | [`Thrower`] |
 //! | 0x222 launcher (s1) | 1 projectile, 2 cost, 3 speed, 4 gravity, 6 cooldown, 8 bone, 11 lift, 13 repeat, 16 life, 18 mask | [`Launcher`] |
@@ -54,19 +54,19 @@
 //!
 //! [`AbilityUses::engine_ready`]: the engine runs an ability only when it can run all of it
 //! ([`Readiness::is_ready`]): its use is one it runs ([`RUN_USES`]); every component kind of the
-//! item and its chain is in [`RUN`], [`IGNORED`] or [`PASSIVE`] (each entry gives its reason),
-//! but the item's own requirements ([`REQUIREMENTS_COMPONENT`]); the chain names no missing or
-//! unparsed prefab, each finder and explosion has a shape, its finders', inline effects',
-//! 0x11A places', brains', brain uses' and conditions' classes are ones it runs
-//! ([`FINDER_CLASSES`], [`INLINE_EFFECT_CLASSES`], [`SPAWN_PLACES`], [`BRAIN_CLASSES`],
-//! [`BRAIN_USES`], [`NEVER_HOLDING`]; a chain stops at what [`OUT_OF_SCOPE_TAGS`] gate), no
-//! prefab holds a field it does not run ([`Readiness::unread`]), a thrower's client predicts its
-//! throw (f12) without f22 (UNKNOWN), fuel or a mask in f25 ([`Thrower::runs_all`]), a launcher
-//! has no cost or mask ([`Launcher::runs_all`]), a melee use reaches only its own hit's f16 and
-//! f20, which its strike puts on (knight step KN1), and a fan's transforms are yaws and identities
-//! ([`Fan::unread`]). A mob's brain ability runs as its use when it swings whole
-//! ([`Readiness::of_brain_use`]). A creature a zone spawn bears is a mob of its own, judged at its
-//! birth, so a chain stops there ([`Prefabs::reach`]).
+//! item and its chain is in [`RUN`], [`IGNORED`] or [`PASSIVE`] (each entry gives its reason), but
+//! the item's own requirements ([`REQUIREMENTS_COMPONENT`]); the chain names no missing or unparsed
+//! prefab, but a missing one only 0x5C lists name ([`Readiness::skipped`]), each finder and
+//! explosion has a shape, its finders', inline effects', 0x11A places', brains', brain uses' and
+//! conditions' classes are ones it runs ([`FINDER_CLASSES`], [`INLINE_EFFECT_CLASSES`],
+//! [`SPAWN_PLACES`], [`BRAIN_CLASSES`], [`BRAIN_USES`], [`NEVER_HOLDING`]; a chain stops at what
+//! [`OUT_OF_SCOPE_TAGS`] gate), no prefab holds a field it does not run ([`Readiness::unread`]), a
+//! thrower's client predicts its throw (f12) without f22 (UNKNOWN), fuel or a mask in f25
+//! ([`Thrower::runs_all`]), a launcher has no cost or mask ([`Launcher::runs_all`]), a melee use
+//! reaches only its own hit's f16 and f20, which its strike puts on (knight step KN1), and a fan's
+//! transforms are yaws and identities ([`Fan::unread`]), as are a multishot's rows'. A mob's brain
+//! ability runs as its use when it swings whole ([`Readiness::of_brain_use`]). A creature a zone spawn bears is a mob of its
+//! own, judged at its birth, so a chain stops there ([`Prefabs::reach`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,6 +87,9 @@ use crate::{Error, Install};
 pub const SHOOTER_USE: u64 = super::SHOOTER_COMPONENT;
 /// The fan, a 0xBA by another name (index 382; FACT `FUN_140697970`, `FUN_140697cf0`).
 pub const FAN_USE: u64 = 0x2FC;
+/// The multishot shooter, a 0xBA whose shot fires the row of bullets its fuel picks (index 1008;
+/// FACT `FUN_14067e4f0`, `FUN_14067e720`; [`Multishot`]).
+pub const MULTISHOT_USE: u64 = 0x7E0;
 /// The charged shooter (index 95; FACT `FUN_140643850`, `FUN_140642460`; [`Charged`]).
 pub const CHARGED_USE: u64 = 0xBE;
 /// The blast leap (index 100; FACT `FUN_14061ed30`, `FUN_14061f7b0`; [`BlastLeap`]).
@@ -149,8 +152,8 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// so not in [`RUN`] either, and its step GS6 the blast leap 0xC8 ([`BlastLeap`]); the Dracolyte's
 /// step DR1 a player's held channel 0x184 ([`ChannelUse`]), a use alone too, since a 0x184 further
 /// down a chain is a minion's, and its step DR5 the familiar breath 0x198 ([`Breath`]), a use
-/// alone.
-pub const RUN_USES: [u64; 16] = [
+/// alone, as is the Solarion's step SO11 multishot 0x7E0 ([`Multishot`]).
+pub const RUN_USES: [u64; 17] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -167,6 +170,7 @@ pub const RUN_USES: [u64; 16] = [
     BLAST_LEAP_USE,
     CHANNEL_USE,
     BREATH_USE,
+    MULTISHOT_USE,
 ];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
@@ -197,11 +201,12 @@ pub const RUN_USES: [u64; 16] = [
 /// sponge's pick-up 0x1A0; the Dracolyte's step DR7 the polymorph 0x1AA, its look told by troved,
 /// and its step DR10 the drain 0x25E, its health on a minion alone (`drained`, the Tomb Raiser's
 /// step TR4 its energy); the knight's step KN2 the hit override 0x276, on an engine-run melee's
-/// strike, its step KN6 the taunt 0x296, its caster's alone with no finder of its own
-/// (`Readiness::of`), and its step KN7 the damage share 0x32C, of health alone; the Tomb Raiser's
-/// step TR7 the absorb 0x260 and the fuel pools 0x1CC, a minion's ([`MINION_KINDS`]), its
-/// step TR8 a minion's fuel upgrades 0x20E, and its step TR9 the leech 0x232, once a hit.
-pub const RUN: [u64; 72] = [
+/// strike, its step KN6 the taunt 0x296, its caster's alone (`Readiness::of`), with a finder of
+/// its own from the Solarion's step SO7, and its step KN7 the damage share 0x32C, of health alone;
+/// the Tomb Raiser's step TR7 the absorb 0x260 and the fuel pools 0x1CC, a minion's
+/// ([`MINION_KINDS`]), its step TR8 a minion's fuel upgrades 0x20E, and its step TR9 the leech
+/// 0x232, once a hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A.
+pub const RUN: [u64; 74] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -274,6 +279,8 @@ pub const RUN: [u64; 72] = [
     super::FUEL_POOLS_COMPONENT,
     super::FUEL_UPGRADES_COMPONENT,
     super::LEECH_COMPONENT,
+    super::SLOT_COOLDOWN_COMPONENT,
+    super::IMMUNITY_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -485,8 +492,8 @@ pub const PASSIVE: [(u64, &str); 41] = [
 /// ice mage's, the knight's and the boomerang catches' finders in the install); the source
 /// `Physics` since the Shadow Titans' step DN2, the filter `HasTag` since step DN4, each where it
 /// runs whole ([`super::Finder::unrun`]), `preventfiltertag` and the set `SetAny` since the Tomb
-/// Raiser's step TR5.
-pub const FINDER_CLASSES: [&str; 12] = [
+/// Raiser's step TR5, the sort `EntityType` since the Solarion's step SO6.
+pub const FINDER_CLASSES: [&str; 13] = [
     "Chunk",
     "Physics",
     "SetAll",
@@ -499,6 +506,7 @@ pub const FINDER_CLASSES: [&str; 12] = [
     "HasTag",
     "preventfiltertag",
     "SetAny",
+    "EntityType",
 ];
 
 /// The conditions' classes a chain may hold though the engine does not read them, each with its
@@ -1122,6 +1130,18 @@ impl KindList {
     }
 }
 
+/// Whether the prefabs `reach` reached name the path `absent`, and only in 0x5C lists.
+fn listed_only(reach: &super::Reach<'_>, absent: &str) -> bool {
+    let mut naming = (reach.prefabs.iter())
+        .filter(|prefab| (prefab.reaches().into_iter()).any(|path| prefab_key(path) == absent))
+        .peekable();
+    naming.peek().is_some()
+        && naming.all(|prefab| {
+            matches!(prefab.effect.as_ref().map(|effect| &effect.detail),
+                Some(EffectDetail::Apply(list)) if list.effects.iter().any(|path| path == absent))
+        })
+}
+
 /// What the engine would need to run one ability ([`AbilityUses::readiness`], module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readiness {
@@ -1131,6 +1151,9 @@ pub struct Readiness {
     pub kinds: BTreeMap<u64, KindList>,
     /// Prefabs the chain names that are missing.
     pub missing: Vec<String>,
+    /// Those of them that only 0x5C lists name, which the engine skips, applying the rest of each
+    /// list (the Solarion's step SO2): not missing.
+    pub skipped: Vec<String>,
     /// Prefabs the chain names whose files do not parse ([`Prefabs::unreadable`]).
     pub unreadable: Vec<String>,
     /// The item or the prefabs of the chain with a finder, an explosion, a 0x244 or a 0x158 of no
@@ -1144,7 +1167,8 @@ pub struct Readiness {
     /// it does not run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244
     /// not run whole ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not
     /// held, a 0x226 not run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a
-    /// drop it runs whole ([`super::PickupDrop::unread`]) or a sponge's, a 0x156 but one a pickup
+    /// drop it runs whole ([`super::PickupDrop::unread`]), a sponge's or a minion's that only a
+    /// player's 0x11A of f9 false spawns, a 0x156 but one a pickup
     /// puts on its taker, a player, or a minion's upgrade on the minion, and on its body
     /// ([`EffectDetail::Resize`]), a `Basic` place
     /// that turns its spawns, a `ThrowTarget` place or a `Throw` gate it does not run
@@ -1275,6 +1299,7 @@ impl Readiness {
         own: Option<String>,
         mob: bool,
     ) -> Self {
+        let started: BTreeSet<String> = start.iter().map(|path| prefab_key(path)).collect();
         let reach = effects.reach_by(start, mob);
         let mut kinds: BTreeSet<u64> = ability
             .components
@@ -1282,7 +1307,7 @@ impl Readiness {
             .copied()
             .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
             // A melee's, a teleport's, a charge's, a charged shooter's, a blast leap's, a
-            // channel's or a breath's own use is no kind of its chain.
+            // channel's, a breath's or a multishot's own use is no kind of its chain.
             .filter(|kind| match ability.kind {
                 UseKind::Melee(_) => *kind != super::MELEE_COMPONENT,
                 UseKind::Dash(_) | UseKind::Rush(_) => *kind != DASH_COMPONENT,
@@ -1290,6 +1315,7 @@ impl Readiness {
                 UseKind::BlastLeap(_) => *kind != BLAST_LEAP_USE,
                 UseKind::Channel(_) => *kind != CHANNEL_USE,
                 UseKind::Breath(_) => *kind != BREATH_USE,
+                UseKind::Multishot(_) => *kind != MULTISHOT_USE,
                 _ => true,
             })
             .collect();
@@ -1304,6 +1330,7 @@ impl Readiness {
             || matches!(&ability.kind, UseKind::Launcher(launcher) if !launcher.runs_all())
             || (matches!(ability.kind, UseKind::Melee(_)) && !ability.melee_reaches_own())
             || matches!(&ability.kind, UseKind::Fan(fan) if fan.unread)
+            || matches!(&ability.kind, UseKind::Multishot(shot) if shot.unread)
             || matches!(&ability.kind, UseKind::Charged(charged) if !charged.tiers.contains_key(&0))
             || matches!(&ability.kind, UseKind::BlastLeap(leap) if leap.unknown())
             || matches!(&ability.kind, UseKind::Channel(channel) if !channel.runs_whole())
@@ -1367,6 +1394,20 @@ impl Readiness {
             })
             .map(String::as_str)
             .chain(on_found.iter().map(|prefab| prefab.path.as_str()))
+            .collect();
+        // What a player's 0x11A spawns with f9 false alone drops nothing (the Solarion's step SO9).
+        let spawned = |drops: bool| {
+            (reach.prefabs.iter())
+                .filter_map(move |prefab| match &prefab.effect.as_ref()?.detail {
+                    EffectDetail::Spawn(spawn) if spawn.flags[1] == drops => Some(&spawn.prefabs),
+                    _ => None,
+                })
+                .flatten()
+                .map(String::as_str)
+        };
+        let dropping: BTreeSet<&str> = spawned(true).collect();
+        let lootless: BTreeSet<&str> = (spawned(false).filter(|_| !mob))
+            .filter(|path| !dropping.contains(path))
             .collect();
         for prefab in &reach.prefabs {
             let runs_swing = swung.contains(&prefab.path);
@@ -1447,10 +1488,9 @@ impl Readiness {
                 Some(EffectDetail::Polymorph(form)) => form.unread,
                 Some(EffectDetail::Redirect(share)) => share.unread(),
                 Some(EffectDetail::Leech(leech)) => leech.unread(),
-                // Its parent's or source's, or a finder's (the Solarion's), is not run.
-                Some(EffectDetail::Taunt(taunt)) => {
-                    taunt.taunter != super::Taunt::OWNER || prefab.finder.is_some()
-                }
+                // Its parent's or source's is not run; a finder's turns what it finds (the
+                // Solarion's step SO7).
+                Some(EffectDetail::Taunt(taunt)) => taunt.taunter != super::Taunt::OWNER,
                 Some(EffectDetail::Drain(drain)) => {
                     drain.takes_health() && !drained.contains(prefab.path.as_str())
                 }
@@ -1474,9 +1514,11 @@ impl Readiness {
                 _ => false,
             };
             // A sponge's own 0x4E (its item, one, f14 set) is not run: what it drops when is
-            // UNKNOWN (gardening step GD8).
-            let table =
-                prefab.has(super::DROP_TABLE_COMPONENT) && !prefab.has(super::SPONGE_COMPONENT);
+            // UNKNOWN (gardening step GD8). A lootless minion's is read: it drops nothing.
+            let lootless = prefab.is_minion() && lootless.contains(prefab.path.as_str());
+            let table = prefab.has(super::DROP_TABLE_COMPONENT)
+                && !prefab.has(super::SPONGE_COMPONENT)
+                && !lootless;
             let unrun_drop = (prefab.has(super::DROP_COMPONENT) || table)
                 && !matches!(
                     prefab.effect.as_ref().map(|effect| &effect.detail),
@@ -1563,13 +1605,16 @@ impl Readiness {
                 }
             }
         }
+        let skips = |path: &String| !started.contains(path) && listed_only(&reach, path);
+        let (skipped, missing) = reach.absent.iter().cloned().partition(skips);
         Self {
             use_kind: ability.kind.component(),
             kinds: kinds
                 .iter()
                 .map(|&kind| (kind, KindList::of(kind)))
                 .collect(),
-            missing: reach.absent,
+            missing,
+            skipped,
             unreadable: reach.unreadable,
             shapeless,
             unknown_classes,
@@ -1680,6 +1725,10 @@ impl AbilityUse {
         let kind = match use_kind {
             Some(SHOOTER_USE) => UseKind::Shooter(Shooter::read(&section(SHOOTER_USE, 1))),
             Some(FAN_USE) => UseKind::Fan(Fan::read(&section(FAN_USE, 1), &section(FAN_USE, 2))),
+            Some(MULTISHOT_USE) => UseKind::Multishot(Multishot::read(
+                &section(MULTISHOT_USE, 1),
+                &section(MULTISHOT_USE, 2),
+            )),
             Some(CHARGED_USE) => UseKind::Charged(Charged::read(&section(CHARGED_USE, 1))),
             Some(BLAST_LEAP_USE) => {
                 UseKind::BlastLeap(BlastLeap::read(&section(BLAST_LEAP_USE, 1)))
@@ -1789,7 +1838,9 @@ impl AbilityUse {
     #[must_use]
     pub fn reaches(&self) -> Vec<&str> {
         let mut out: Vec<&str> = match &self.kind {
-            UseKind::Shooter(shooter) | UseKind::Fan(Fan { shooter, .. }) => {
+            UseKind::Shooter(shooter)
+            | UseKind::Fan(Fan { shooter, .. })
+            | UseKind::Multishot(Multishot { shooter, .. }) => {
                 shooter.bullets.iter().map(String::as_str).collect()
             }
             UseKind::Charged(charge) => charge.tiers.values().map(|t| t.bullet.as_str()).collect(),
@@ -1835,6 +1886,8 @@ pub enum UseKind {
     Shooter(Shooter),
     /// 0x2FC.
     Fan(Fan),
+    /// 0x7E0.
+    Multishot(Multishot),
     /// 0xBE.
     Charged(Charged),
     /// 0xC8.
@@ -1875,6 +1928,7 @@ impl UseKind {
         match self {
             Self::Shooter(_) => Some(SHOOTER_USE),
             Self::Fan(_) => Some(FAN_USE),
+            Self::Multishot(_) => Some(MULTISHOT_USE),
             Self::Charged(_) => Some(CHARGED_USE),
             Self::BlastLeap(_) => Some(BLAST_LEAP_USE),
             Self::Summon(_) => Some(SUMMON_USE),
@@ -2329,24 +2383,104 @@ pub struct Fan {
 
 impl Fan {
     pub(super) fn read(s1: &Object<'_>, s2: &Object<'_>) -> Self {
-        let transforms = s2.items(0).unwrap_or_default().iter();
-        let transforms = transforms.filter_map(|item| item.as_sections()?.first());
-        let yaw = |transform: &Object<'_>| match transform.str(0) {
-            Some("identity") => Some(0.0),
-            // Its class's name and its base, then its own field, numbered from 0 again.
-            Some("yaw") => transform
-                .fields
-                .iter()
-                .skip(2)
-                .find_map(|field| (field.number == 0).then(|| field.value.as_f32()).flatten()),
-            _ => None,
-        };
-        let yaws: Vec<Option<f32>> = transforms.map(yaw).collect();
+        let (yaws, unread) = yaws(s2.items(0).unwrap_or_default());
         Self {
             shooter: Shooter::read(s1),
-            unread: yaws.contains(&None),
-            yaws: yaws.into_iter().flatten().collect(),
+            yaws,
+            unread,
         }
+    }
+}
+
+/// What each of `transforms` turns a shot's direction by, in degrees, an `identity` 0, and whether
+/// one is of another class or has no degrees ([`Fan`], [`Multishot`]).
+fn yaws(transforms: &[Value<'_>]) -> (Vec<f32>, bool) {
+    let transforms = transforms
+        .iter()
+        .filter_map(|item| item.as_sections()?.first());
+    let yaw = |transform: &Object<'_>| match transform.str(0) {
+        Some("identity") => Some(0.0),
+        // Its class's name and its base, then its own field, numbered from 0 again.
+        Some("yaw") => transform
+            .fields
+            .iter()
+            .skip(2)
+            .find_map(|field| (field.number == 0).then(|| field.value.as_f32()).flatten()),
+        _ => None,
+    };
+    let yaws: Vec<Option<f32>> = transforms.map(yaw).collect();
+    let unread = yaws.contains(&None);
+    (yaws.into_iter().flatten().collect(), unread)
+}
+
+/// The multishot shooter 0x7E0: a 0xBA whose shot fires, from the rows of its s2 f0, the last
+/// whose threshold its player's pool of fuel s1.f15 meets, one bullet and one draw per transform
+/// in order, then spends that pool (FACT `FUN_14067e4f0`, `FUN_14067e720`; [`Multishot::row`],
+/// [`Multishot::spend`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Multishot {
+    /// s1, the fields of a 0xBA's (FACT `FUN_140698490`).
+    pub shooter: Shooter,
+    /// s2 f0, the `MultishotPattern` rows in file order.
+    pub rows: Vec<MultishotRow>,
+    /// Whether a row's transform is one the engine does not run, as a fan's ([`Fan::unread`]), or
+    /// a row does not read as one.
+    pub unread: bool,
+}
+
+/// One row of a [`Multishot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MultishotRow {
+    /// f0: what a shot of this row spends (FACT, +0x68).
+    pub spend: f32,
+    /// f1: the least pool that picks it (FACT, +0x98).
+    pub threshold: f32,
+    /// f2: its transforms as a fan's yaws ([`Fan::yaws`]; the same transform class, FACT).
+    pub yaws: Vec<f32>,
+}
+
+impl Multishot {
+    fn read(s1: &Object<'_>, s2: &Object<'_>) -> Self {
+        let (mut rows, mut unread) = (Vec::new(), false);
+        // A row that is no object, or whose f0 or f1 is no number, is unread too (absent is 0).
+        for row in s2.items(0).unwrap_or_default() {
+            let Some(row) = row.as_object() else {
+                unread = true;
+                continue;
+            };
+            let (yaws, odd) = yaws(row.items(2).unwrap_or_default());
+            let number = |n| row.get(n).map_or(Some(0.0), Value::as_f32);
+            let (spend, threshold) = (number(0), number(1));
+            unread |= odd || spend.is_none() || threshold.is_none();
+            rows.push(MultishotRow {
+                spend: spend.unwrap_or(0.0),
+                threshold: threshold.unwrap_or(0.0),
+                yaws,
+            });
+        }
+        Self {
+            rows,
+            shooter: Shooter::read(s1),
+            unread,
+        }
+    }
+
+    /// The row a shot fires at `pool`: the last whose threshold is at or below it; `None` fires
+    /// nothing (FACT `FUN_14067e720`).
+    #[must_use]
+    pub fn row(&self, pool: f32) -> Option<&MultishotRow> {
+        self.rows.iter().rfind(|row| row.threshold <= pool)
+    }
+
+    /// What a shot of `row` spends after its bullets, fuel f15 by the larger of the row's f0 and
+    /// f16, whether a bullet left or not (FACT `FUN_14067e4f0`); `None` for f15 0 (FACT) and for a
+    /// spend of 0, which changes nothing (ours: the two volleys at radiance 0 of golden `s1` told
+    /// no `OnFuelChanged` of 15, OBSERVED).
+    #[must_use]
+    pub fn spend(&self, row: &MultishotRow) -> Option<(u32, f32)> {
+        let spend = row.spend.max(self.shooter.fuel_amount);
+        #[allow(clippy::float_cmp)]
+        (self.shooter.fuel_type != 0 && spend != 0.0).then_some((self.shooter.fuel_type, spend))
     }
 }
 
@@ -2439,9 +2573,13 @@ pub struct SelfCast {
     pub weapon_check: bool,
     /// Field 16: a bool (UNKNOWN).
     pub field_16: bool,
-    /// Field 17: CanBegin also checks the caster's 0x102 effects holder (FACT `FUN_140742080`,
-    /// the note's section 4.3; what it checks there is UNKNOWN).
-    pub field_17: bool,
+    /// Field 17: a toggle (FACT `FUN_140742080`, `FUN_140742d50`, `FUN_140742470`; the
+    /// Solarion's step SO12). A begin while its caster holds an effect whose source is the item
+    /// is its off press: it passes once `toggle_wait` after the item's last paying begin, with no
+    /// other test, pays and applies nothing, and its end removes those effects.
+    pub toggle: bool,
+    /// Field 18: the seconds after a paying begin before an off press passes.
+    pub toggle_wait: f64,
     /// Field 19: a server-only double (UNKNOWN; set to now at the begin, the note's section 4.3).
     pub field_19: f64,
     /// Field 20 (default true): the effects' source rule. True, each takes its 0x0C from the
@@ -2467,7 +2605,8 @@ impl SelfCast {
             field_11: boolean(object, 11, false),
             weapon_check: boolean(object, 14, false),
             field_16: boolean(object, 16, false),
-            field_17: boolean(object, 17, false),
+            toggle: boolean(object, 17, false),
+            toggle_wait: double(object, 18).unwrap_or(0.0),
             field_19: double(object, 19).unwrap_or(f64::MIN),
             field_20: boolean(object, 20, true),
             charges: whole(object, 23).unwrap_or(1),
@@ -2476,10 +2615,10 @@ impl SelfCast {
 
     /// Whether a mob's use of it runs all of it (Shadow Titans step S3b): its effects at its begin
     /// (f9), its end at its state's `interruptible` (f11), one charge, no cost, which a mob has no
-    /// energy for, and neither of CanBegin's checks (f14, f17).
+    /// energy for, and neither of CanBegin's checks (f14, the toggle f17).
     #[must_use]
     pub fn runs_on_mob(&self) -> bool {
-        let checks = self.weapon_check || self.field_17;
+        let checks = self.weapon_check || self.toggle;
         !self.deferred && !self.field_11 && self.charges <= 1 && self.cost <= 0 && !checks
     }
 
@@ -3866,8 +4005,8 @@ mod tests {
             );
         }
         // The uses it runs are kinds it runs, but a melee's, a teleport's or a charge's, a charged
-        // shooter's, a blast leap's, a channel's and a breath's own (`RUN_USES`); so are both
-        // swaps.
+        // shooter's, a blast leap's, a channel's, a breath's and a multishot's own (`RUN_USES`); so
+        // are both swaps.
         let own = [
             tables::MELEE_COMPONENT,
             DASH_COMPONENT,
@@ -3875,6 +4014,7 @@ mod tests {
             BLAST_LEAP_USE,
             CHANNEL_USE,
             BREATH_USE,
+            MULTISHOT_USE,
         ];
         assert!(
             RUN_USES
@@ -3889,7 +4029,7 @@ mod tests {
         assert_eq!(KindList::of(SUMMON_USE), KindList::Run);
         assert_eq!(KindList::of(0x1F4), KindList::Ignored);
         assert_eq!(KindList::of(0x4A), KindList::Passive);
-        assert_eq!(KindList::of(0x7E0), KindList::Unknown);
+        assert_eq!(KindList::of(0x7E2), KindList::Unknown);
     }
 
     /// The made-up chain of a self-cast: its item, an applier and a snare.
@@ -3954,9 +4094,9 @@ mod tests {
         assert!(!uses.engine_ready("abilities/zq/use"));
         // A kind in no list, anywhere in the chain, makes it not ready.
         let mut odd = prefabs.clone();
-        odd[1].components.push(0x7E0);
+        odd[1].components.push(0x7E2);
         let readiness = readiness_of(&uses, &Prefabs::from_prefabs(odd));
-        assert_eq!(readiness.unknown().collect::<Vec<_>>(), [0x7E0]);
+        assert_eq!(readiness.unknown().collect::<Vec<_>>(), [0x7E2]);
         assert!(!readiness.is_ready());
         // So does a pull, which would land on mobs; a mob's chain, landing it on players, runs it.
         let mut pulling = prefabs.clone();
@@ -3964,13 +4104,16 @@ mod tests {
         let pulling = Prefabs::from_prefabs(pulling);
         assert!(!readiness_of(&uses, &pulling).is_ready());
         assert!(Readiness::of_chain("abilities/zq/applier", &pulling).chain_ready());
-        // So does a prefab the chain names that the install lacks, or one never read.
+        // So does a prefab the item names that the install lacks, or one never read, but not one
+        // only a 0x5C's list names, which is skipped (the Solarion's step SO2).
         let effects =
             Prefabs::from_prefabs(prefabs[..1].to_vec()).with_missing(["abilities/zq/snare"]);
         let readiness = readiness_of(&uses, &effects);
-        assert_eq!(readiness.missing, ["abilities/zq/snare"]);
+        assert!(readiness.missing.is_empty() && readiness.skipped == ["abilities/zq/snare"]);
+        assert!(readiness.is_ready());
+        let readiness = readiness_of(&uses, &Prefabs::default());
+        assert_eq!(readiness.missing, ["abilities/zq/applier"]);
         assert!(!readiness.is_ready());
-        assert!(!readiness_of(&uses, &Prefabs::default()).is_ready());
         // A use the engine does not run, even with a chain it would.
         let other =
             AbilityUses::from_uses([read(vec![(tables::SLOT_SWAP_COMPONENT, body(vec![]))])]);

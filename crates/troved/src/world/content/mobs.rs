@@ -735,6 +735,8 @@ pub struct MinionBirth<'a> {
     /// Its prefab: a rig (0x50) it holds gets its scale, and a lure ([`Prefab::lures`]) names its
     /// owner in 0x0C f2 too and takes a player's body group and mask (0x0A f12, f11).
     pub prefab: Option<&'a Prefab>,
+    /// The tags its spawner added, 0xD4 f1 after 0x0C; empty leaves 0xD4 out.
+    pub tags: &'a [String],
 }
 
 /// The override list of a minion's form-A `WORLD_SPAWN_ENTITY`, in the order of the official
@@ -747,6 +749,7 @@ pub struct MinionBirth<'a> {
 /// 0x178 f1 of one the skin does not dress (the lasher's bulb, its prefab's own parts). One whose
 /// prefab holds no rig gets no 0x50, and a lure's has 0x0C f2 its owner and 0x0A {f11 0xF0, f12 2}
 /// after 0x02 (OBSERVED, G's neon ninja decoys: 0x2E, 0x56, 0x0C {f0, f2}, 0x02, 0x0A, 0xDE, 0x76).
+/// The tags its spawner added follow 0x0C as 0xD4 f1 (OBSERVED: the phoenix's `noloot`, 2 of 2).
 #[must_use]
 pub fn minion_birth(birth: &MinionBirth<'_>) -> Vec<u8> {
     build_minion_birth(birth).expect(FORMS)
@@ -789,6 +792,14 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
         team.set(2, Val::I64(birth.owner as i64))?;
     }
     run.push(&team);
+    if !birth.tags.is_empty() {
+        let mut tags = Body::new(wires::TAGS)?;
+        tags.set(
+            1,
+            Val::List(birth.tags.iter().cloned().map(Val::Str).collect()),
+        )?;
+        run.push(&tags);
+    }
     let mut stats = Delta::new(wires::STATS)?;
     for &(index, value) in birth.stats {
         stats.set_index(0, MOB_STATS, index, Val::F32(value))?;

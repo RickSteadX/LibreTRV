@@ -422,6 +422,16 @@ impl Instance {
         sim.fire(&blocks, fire, now)
     }
 
+    /// [`Sim::fire_volley`] over the world's blocks.
+    pub(crate) fn fire_volley(
+        &mut self,
+        volley: Vec<crate::abilities::Fire>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let (sim, blocks) = self.sim_and_blocks();
+        sim.fire_volley(&blocks, volley, now)
+    }
+
     /// [`Sim::summon`] over the world's blocks.
     pub(crate) fn summon(&mut self, release: Release, now: Instant) -> Vec<Outgoing> {
         let (sim, blocks) = self.sim_and_blocks();

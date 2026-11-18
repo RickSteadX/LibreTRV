@@ -306,7 +306,7 @@ pub struct Dungeons {
 
 /// Hits and health (tuning.yaml's `combat`).
 #[allow(missing_docs)] // tuning.yaml's keys
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Combat {
     pub player_damage: f64,
@@ -321,6 +321,7 @@ pub struct Combat {
     pub respawn_delay: Duration,
     #[serde(rename = "hit_window_ms", deserialize_with = "millis")]
     pub hit_window: Duration,
+    pub respawn_protection: String,
 }
 
 /// A player's allies (tuning.yaml's `allies`).

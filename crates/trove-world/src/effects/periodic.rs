@@ -76,9 +76,10 @@ impl Sim {
     }
 
     /// The periodic kinds' part of the tick at `now`, after the effects' ends: each held 0x13C or
-    /// 0x108, a delayed 0x5C, or a drain ([`super::drain`]), whose next fire `now` reached
-    /// fires, in id order (module docs); what the players are told and the spawns asked for. The
-    /// damage over time's hits these queue land with the tick's own ([`Sim::tick_damage`]).
+    /// 0x108, a delayed 0x5C, a drain ([`super::drain`]) or a taunt's finder ([`super::taunt`]),
+    /// whose next fire `now` reached fires, in id order (module docs); what the players are told
+    /// and the spawns asked for. The damage over time's hits these queue land with the tick's own
+    /// ([`Sim::tick_damage`]).
     pub(crate) fn tick_periodic(&mut self, now: Instant) -> Landed {
         let mut landed = Landed::default();
         let due: Vec<EntityId> = self
@@ -114,19 +115,27 @@ impl Sim {
                     landed.events.extend(self.drain(id, drain, now));
                     continue;
                 }
+                Some(EffectDetail::Taunt(_)) => {
+                    self.find_turned(id, now);
+                    continue;
+                }
                 Some(EffectDetail::Apply(list)) => {
                     effect.state.next_fire = None;
-                    let who = (effect.holder, effect.caster, effect.source);
+                    let (holder, caster, source) = (effect.holder, effect.caster, effect.source);
                     let ends = !list.held || effect.end.is_some_and(|end| now > end);
-                    for next in &list.effects {
-                        // Not once a child ended it (`Sim::apply_list`).
-                        if list.held && self.effects.get(id).is_none() {
-                            break;
+                    // With s1.f4 its holder's owner's, none without one (`Sim::list_holder`).
+                    if let Some(holder) = self.list_holder(holder, list) {
+                        for next in &list.effects {
+                            // Not once a child ended it (`Sim::apply_list`).
+                            if list.held && self.effects.get(id).is_none() {
+                                break;
+                            }
+                            let parent = list.held.then_some(id);
+                            let who = (holder, caster, source);
+                            let applied = self.apply_under(who, parent, next, Via::Applier, now);
+                            landed.events.extend(applied.events);
+                            landed.spawns.extend(applied.spawns);
                         }
-                        let parent = list.held.then_some(id);
-                        let applied = self.apply_under(who, parent, next, Via::Applier, now);
-                        landed.events.extend(applied.events);
-                        landed.spawns.extend(applied.spawns);
                     }
                     if ends {
                         self.end_effect(id, true, &mut landed.events);

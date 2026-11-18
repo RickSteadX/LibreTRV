@@ -17,7 +17,8 @@
 //! target with no vitals (an ability entity, a Cursed Skulls totem, which a player's hit starts:
 //! [`Sim::struck_totems`]), lands nothing: `land` answers `None`, and neither its f16 nor a spawn
 //! follows. Nor does one on a minion, but an effect's cast by no one, its own death's
-//! ([`Sim::minion_hurt`]). An effect's cast by no one lands on a player as a trap's.
+//! ([`Sim::minion_hurt`]), and the mob side's on one the mobs fight ([`Sim::fought`], solarion
+//! step SO8). An effect's cast by no one lands on a player as a trap's.
 //!
 //! A mob lives while its health is above 0, and every player present is told of each landing on
 //! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 is first
@@ -33,7 +34,8 @@
 //! +0x2a8; OBSERVED 103-463 capture 2026-11-14: no two effect hits on the player 0.324 s or less
 //! apart, 19 of 19, and every other autocannon copy told nothing; the f16 and f20 ours). Mobs
 //! and familiars have none (OBSERVED: hits on the Titans 0.04 s apart, 221 times, and on a
-//! familiar every 0.12 s).
+//! familiar every 0.12 s). A held 0x17A does the same for its holder of any kind, a share's
+//! landing too (FACT: its bits go in +0x590; solarion step SO5).
 //!
 //! A dealer is on one of two paths ([`HitPath`]). On the engine's, damage type 4 takes the dealer's
 //! class's ([`crate::combat::class_preferred`]), and a landing that takes nothing tells only the
@@ -69,8 +71,10 @@
 //!
 //! A heal ([`Sim::heal`]) raises anything with vitals that lives by its `HealingParameters`, up to
 //! its most (FACT `FUN_140765970`, role 0 only); its callers put its effects on first. The target's
-//! triggers hear each heal, and the dealer's each landing that took health ([`Heard`]), and the
-//! target's each one of at least 1 it lives through ([`Hit::heard`]; knight step KN5).
+//! triggers hear each heal, and the dealer's each landing that took health ([`Heard`]), and an
+//! entity of a player's chain's player's too, a minion's or an ability entity's (INFERRED; the
+//! Solarion's step SO9), and the target's each one of at least 1 it lives through
+//! ([`Hit::heard`]; knight step KN5).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -612,8 +616,8 @@ impl Sim {
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
     /// player's chain dealt, nor a player in its hit window, though all answer `Some`. `None` for
     /// a target with no vitals, a minion or a fuse but for a hit dealt by no one (or on a fuse on
-    /// the mob side, by a player's chain), or a hit its dealer deals nothing of; each lands
-    /// nothing, f16 and spawns included. A Cursed Skulls
+    /// the mob side, by a player's chain, or on a minion the mobs fight, by a mob's), or a hit its
+    /// dealer deals nothing of; each lands nothing, f16 and spawns included. A Cursed Skulls
     /// totem, which has none, is noted as struck by a player's chain ([`Sim::struck_totems`]).
     /// Its holder's triggers hear a death it deals.
     pub(crate) fn land(
@@ -657,7 +661,8 @@ impl Sim {
         }
         // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
         // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's,
-        // and a player's chain's on a fuse on the mob side (ours).
+        // a player's chain's on a fuse on the mob side (ours) and a mob's on a minion the mobs
+        // fight.
         // Nor does a zone spawn's mob yet unhurt.
         let unhurt = self
             .ents
@@ -675,8 +680,13 @@ impl Sim {
         }
         let minion = self.ents.owner.contains_key(&target);
         let sided = self.ents.sided.contains_key(&target) && self.player_of(root).is_some();
-        if minion && dealer.entity != NO_CASTER && !sided {
+        let fought = minion && self.ents.brain.contains_key(&root) && self.fought(target);
+        if minion && dealer.entity != NO_CASTER && !sided && !fought {
             return None;
+        }
+        // Nor does one that would land on a holder of an immunity, a share's too (`Sim::immune`).
+        if self.immune(target, now) {
+            return Some(landing);
         }
         // A mob or a minion first, as the engine's hits always asked (`None` below means one);
         // else a player by its session.
@@ -767,6 +777,12 @@ impl Sim {
                     .events
                     .extend(self.leech(dealer.entity, amount, now, None));
                 self.hear(dealer.entity, dealt);
+                // A minion's or an ability entity's is its chain's player's too (the Solarion's
+                // step SO9).
+                let root = root_of(&self.ents, dealer.entity);
+                if root != dealer.entity && self.player_of(root).is_some() {
+                    self.hear(root, dealt);
+                }
             }
             // Its own triggers hear a landing of at least 1 it lives through (knight step KN5).
             if !ended && amount >= 1.0 && hit.heard() {
@@ -1213,7 +1229,7 @@ impl Sim {
         (amount, saveless, moved): (f64, bool, bool),
         now: Instant,
     ) -> Option<(f64, f64, Wounded)> {
-        let combat = self.content.data.tuning().combat;
+        let combat = &self.content.data.tuning().combat;
         let deaths = self.deaths;
         let player = self.players.get_mut(&session)?;
         let vitals = self.ents.vitals.get_mut(&player.entity)?;
@@ -1372,6 +1388,7 @@ impl Sim {
                     energy,
                 };
                 events.push(Outgoing::new(session, set));
+                self.hear_energy(target, energy, stats.max_integer());
             }
         }
         events

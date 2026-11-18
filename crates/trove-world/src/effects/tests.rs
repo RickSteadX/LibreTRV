@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use trove_content::tables::{
     Applies, ApplyEffects, AtSpawn, BlockPalette, ClassInfo, Condition, DamageInfo, Drain,
     Effect as Component, EffectBase, EffectDetail, FuelDef, FuelDefs, FuelMode, HealingParameters,
-    Intercept, InterceptEntry, Modifier, PaletteEntry, Periodic, Prefab, Prefabs, Requirements,
-    Shield, SpawnPrefabs, StatEffect, Stun, Trigger, prefab_key,
+    Intercept, InterceptEntry, Modifier, OwnerCheck, PaletteEntry, Periodic, Prefab, Prefabs,
+    Remove, Requirements, Shield, SpawnPrefabs, StatEffect, Stun, Trigger, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId, WorldKind};
 
@@ -54,9 +54,11 @@ fn base(duration: f32) -> EffectBase {
 const NEVER: f32 = f32::MIN;
 
 fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> Prefab {
+    // A bare one shows a particle effect (0x2C), so that it is told.
+    let shown = (component == 0x1D2).then_some(0x2C);
     Prefab {
         path: prefab_key(path),
-        components: vec![component],
+        components: [component].into_iter().chain(shown).collect(),
         effect: Some(Component {
             component,
             base,
@@ -140,7 +142,7 @@ fn applier(path: &str, list: &[&str]) -> Prefab {
 }
 
 /// An intercept (0x1B4) of `mode`, each entry (what it applies, what it catches), with its
-/// same-source flag (f3, f6) and its self-removal (f10).
+/// same-caster flag (f6) and its removal after a fire (f3).
 fn intercept(
     path: &str,
     duration: f32,
@@ -155,8 +157,8 @@ fn intercept(
         base(duration),
         EffectDetail::Intercept(Intercept {
             mode,
-            field_3: same_caster,
-            field_6: same_caster,
+            removes,
+            own_caster: same_caster,
             entries: entries
                 .iter()
                 .map(|(into, catches)| InterceptEntry {
@@ -168,8 +170,8 @@ fn intercept(
                     intercepts: vec![prefab_key(catches)],
                 })
                 .collect(),
-            field_9: true,
-            field_10: removes,
+            cast: true,
+            sourced: false,
         }),
     )
 }
@@ -242,8 +244,13 @@ impl Rig {
             rate: 0.0,
             flags: Vec::new(),
         };
+        let solarion = ClassInfo {
+            id: "solarion".into(),
+            ..knight.clone()
+        };
+        let classes = ClassCatalog::from_classes(&[knight, solarion]).unwrap();
         let content = Arc::new(
-            WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
+            WorldContent::new(blocks, classes)
                 .with_prefabs(Prefabs::from_prefabs(prefabs))
                 .with_fuels(FuelDefs::from_defs([(SOULS, souls)])),
         );
@@ -1783,6 +1790,140 @@ fn a_class_switch_ends_the_effects_whose_source_is_an_item_of_the_old_bar() {
     assert_eq!(rig.held(alice), [prefab_key("abilities/test/kept")]);
 }
 
+// ----- intercepts at a removal, and class-bound effects (the Solarion's step SO1) -----
+
+/// The prefabs of the adds among `events` to `session`.
+fn adds_to(events: &[Outgoing], session: u64) -> Vec<&str> {
+    let adds = to(events, session).into_iter();
+    adds.filter_map(|event| match event {
+        WorldEvent::EffectAdded { prefab, .. } => Some(prefab.as_str()),
+        _ => None,
+    })
+    .collect()
+}
+
+/// Whether `events` tell `session` of a refresh of `effect`, else of its end.
+fn tells(events: &[Outgoing], session: u64, effect: EntityId, refresh: bool) -> bool {
+    to(events, session).iter().any(|event| match event {
+        WorldEvent::EffectRefreshed { effect: e, .. } => refresh && *e == effect,
+        WorldEvent::EffectRemoved { effect: e, .. } => !refresh && *e == effect,
+        _ => false,
+    })
+}
+
+/// The Solarion's step SO1. A mode-2 intercept applies its entry when the effect it lists leaves
+/// its holder, at its expiry or a 0x2F6, a held copy refreshed, and with f3 goes after one fire,
+/// applied or not; a death fires none. A mode-1 one with f10 and no f3 catches every heal, and
+/// with f6 its own caster's effect alone. An effect whose 0x210 names the old class ends at a
+/// switch. Intercepts are told to no one.
+#[test]
+fn a_removal_fires_mode_2_a_heal_intercept_stays_and_a_switch_ends_the_old_class_effects() {
+    let clear = Remove {
+        paths: vec!["wing".into()],
+        tags: Vec::new(),
+    };
+    let mut bound = bare("bound", NEVER);
+    let class = Some(5);
+    bound.owner_check = Some(OwnerCheck {
+        range: 0.0,
+        class,
+        with_owner: false,
+    });
+    let mut healer = intercept("healer", NEVER, 1, false, false, &[("heal18", "heal5")]);
+    if let Some(EffectDetail::Intercept(catch)) = healer.effect.as_mut().map(|e| &mut e.detail) {
+        catch.sourced = true;
+    }
+    // It shows a particle effect, which would tell any other server-only kind.
+    let mut catch = intercept("catch", NEVER, 2, false, false, &[("tail", "wing")]);
+    catch.components.push(0x2C);
+    let mut rig = Rig::new([
+        catch,
+        intercept("once", NEVER, 2, false, true, &[("tail", "spark")]),
+        intercept("dud", NEVER, 2, false, true, &[("none", "spark")]),
+        intercept("own", NEVER, 1, true, false, &[("", "mark")]),
+        prefab("clear", 0x2F6, base(NEVER), EffectDetail::Remove(clear)),
+        bare("wing", 2.0),
+        bare("tail", 4.0),
+        bare("spark", 1.0),
+        bare("mark", NEVER),
+        bound,
+        healer,
+        heal("heal5", 0.05),
+        heal("heal18", 0.18),
+    ]);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let put = |rig: &mut Rig, (holder, caster), path, ms| {
+        rig.apply(holder, caster, None, path, Via::Hit, ms).events
+    };
+    let (own, bobs) = ((alice, alice), (alice, bob));
+    // At the wing's expiry its tail comes; the intercept itself is told to no one.
+    assert!(put(&mut rig, own, "catch", 0).is_empty());
+    put(&mut rig, own, "wing", 0);
+    let expired = rig.tick_effects(2_100);
+    assert_eq!(adds_to(&expired, 2), ["tail"]);
+    let tail = *rig.effects().on(alice).last().map(|tail| &tail.id).unwrap();
+    // A second wing's 0x2F6 refreshes the tail, one copy, to 4 s after that removal.
+    put(&mut rig, own, "wing", 3_000);
+    let cleared = put(&mut rig, own, "clear", 3_100);
+    assert!(adds_to(&cleared, 2).is_empty() && tells(&cleared, 2, tail, true));
+    assert!(!tells(&rig.tick_effects(7_000), 2, tail, false));
+    assert!(tells(&rig.tick_effects(7_200), 2, tail, false));
+    // With f3 the intercept goes after its first fire, its entry refused or not.
+    for path in ["once", "dud", "spark"] {
+        put(&mut rig, (bob, bob), path, 8_000);
+    }
+    assert_eq!(adds_to(&rig.tick_effects(9_100), 1), ["tail"]);
+    put(&mut rig, (bob, bob), "spark", 9_200);
+    assert!(adds_to(&rig.tick_effects(10_300), 1).is_empty());
+    assert_eq!(rig.held(bob), ["tail"]);
+    // Without f3 the heal intercept turns each heal into the bigger one.
+    put(&mut rig, own, "healer", 11_000);
+    for ms in [11_100, 11_300] {
+        assert_eq!(adds_to(&put(&mut rig, bobs, "heal5", ms), 2), ["heal18"]);
+        rig.tick_effects(ms + 100);
+    }
+    // With f6 it catches its caster's effect alone.
+    put(&mut rig, own, "own", 12_000);
+    assert_eq!(adds_to(&put(&mut rig, bobs, "mark", 12_100), 2), ["mark"]);
+    assert!(put(&mut rig, own, "mark", 12_200).is_empty());
+    // A switch away from the class its 0x210 names ends the effect.
+    let classes = &rig.registry.content().classes;
+    let [knight, solarion] = ["knight", "solarion"].map(|key| classes.by_key(key).unwrap().id);
+    rig.registry
+        .set_class_blocks([(knight, 5), (solarion, 17)].into());
+    put(&mut rig, own, "bound", 13_000);
+    let bound = *rig
+        .effects()
+        .on(alice)
+        .last()
+        .map(|bound| &bound.id)
+        .unwrap();
+    let switched = rig
+        .registry
+        .switch_class(&mut rig.store, SessionId(1), solarion);
+    assert!(tells(&switched.unwrap(), 2, bound, false));
+    // A death ends the wing with its tail's intercept held, and no tail comes.
+    put(&mut rig, own, "wing", 14_000);
+    let admin = Actor::Admin { uid: 1000, pid: 1 };
+    let pvp = rig
+        .registry
+        .set_pvp(&mut rig.store, admin, rig.world, true, None);
+    pvp.unwrap();
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let window = Data::builtin().tuning().combat.hit_window;
+    for at in [rig.at(14_100) - window, rig.at(14_100)] {
+        let strike = rig
+            .registry
+            .strike(SessionId(2), Strike::Ability, Some(&lethal), at, &|_| true);
+        strike.unwrap();
+    }
+    assert!(adds_to(&rig.tick_effects(14_200), 2).is_empty());
+    assert!(rig.held(alice).is_empty());
+}
+
 #[test]
 fn an_effects_events_carry_its_start_on_the_instances_clock_and_its_casters_team() {
     let mut rig = Rig::new([bare(MARK, 1.0)]);
@@ -2430,6 +2571,8 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
         health_share: 0.0,
         on_begin: -1,
         removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
         chance: 1.0,
         cooldown: 0.0,
         on_holder: true,

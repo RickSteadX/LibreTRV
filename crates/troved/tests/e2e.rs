@@ -1427,7 +1427,11 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
         flying(ICE_BULLET, hit(0, ICE_SNARE), 0.0),
         icicle,
         blast,
-        effect(ICE_SNARE, 0x1D2, 3.5, EffectDetail::Bare),
+        // A particle effect (0x2C): a bare 0x1D2 with no shape is told to no one.
+        Prefab {
+            components: vec![0x1D2, 0x2C],
+            ..effect(ICE_SNARE, 0x1D2, 3.5, EffectDetail::Bare)
+        },
         effect(ICE_SHIELD, 0x106, 6.0, ward),
     ];
 
@@ -1464,7 +1468,8 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
         field_11: false,
         weapon_check: false,
         field_16: false,
-        field_17: false,
+        toggle: false,
+        toggle_wait: 0.0,
         field_19: f64::MIN,
         field_20: true,
         charges: 1,

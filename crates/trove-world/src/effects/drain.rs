@@ -52,13 +52,15 @@ impl Sim {
                 .filter(|_| drain.takes_energy())
         {
             let stats = player.energy_stats();
-            let left = whole - drain.taken_energy(stats.max_integer());
+            let most = stats.max_integer();
+            let left = whole - drain.taken_energy(most);
             if let Some(energy) = player.energy(now).set(left, stats) {
                 let set = WorldEvent::EnergySet {
                     player: holder,
                     energy,
                 };
                 events.push(Outgoing::new(session, set));
+                self.hear_energy(holder, energy, most);
             }
         }
         events

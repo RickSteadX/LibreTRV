@@ -27,8 +27,9 @@
 //!
 //! Each set gives the new whole number when it changed, which the interaction reports
 //! ([`crate::WorldEvent::EnergySet`], [`crate::abilities`]) and the host sends as
-//! `SetCombatEnergyLocal` (plan step 8); regeneration gives nothing, since the client
-//! regenerates by itself.
+//! `SetCombatEnergyLocal` (plan step 8), and which the player's triggers hear as a share (f33,
+//! f34; the Solarion's step SO4); regeneration gives nothing, since the client regenerates by
+//! itself (FACT: it does not go through the set).
 //!
 //! # Lazily, from the elapsed time
 //!
