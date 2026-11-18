@@ -2847,6 +2847,16 @@ impl WorldHost {
         Some(walker)
     }
 
+    /// Where `session`'s player stands once the world's blink from `feet` has run, as the blink
+    /// recorded it: a puppet's own move after its Blink. `None` when the world kept it at `feet`, as
+    /// a refused blink does, or it is in no world.
+    pub(crate) fn blinked_to(&self, session: SessionId, feet: [f32; 3]) -> Option<[f32; 3]> {
+        let world = self.registry.world_of(session)?;
+        let at = self.registry.instance(world)?.player(session)?.position;
+        let at = [at.x, at.y, at.z];
+        (at != feet).then_some(at)
+    }
+
     /// The ability bar of `session`'s player as the others' entity of it names it, the locked
     /// items too but no gem swaps ([`HubEntry::ability_bar`]): troved's tests.
     #[cfg(test)]
@@ -3536,7 +3546,9 @@ impl WorldHost {
         // items' effects follow the new bar.
         if changed {
             let slots = if self.engine_classes.contains(&key.as_str()) {
-                self.entry.switch_slots(wire, self.level(session))
+                let (level, swaps) = (self.level(session), self.swap_ins(session));
+                // Tiers: the engine runs this class (`WorldHost::engine_class`).
+                self.entry.switch_slots(wire, level, &swaps, true)
             } else {
                 Vec::new()
             };

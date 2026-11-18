@@ -358,6 +358,9 @@ pub const SET_TARGET: &str = "SetTarget";
 /// payload, on 0x16E (FACT, its handler `FUN_14079efd0`; OBSERVED 56 for the ice mage's 28
 /// icicledrops, docs/research/abilities-icemage.md section 3.3).
 pub const SET_DIRECTION: &str = "SetDirection";
+/// The blink 0xE6's index, on which its `SetDirection (vec3f direction)` comes, one vector where a
+/// summon's has two (FACT `FUN_1407a4550`; the Fae Trickster's step FT4).
+pub const BLINK_COMPONENT: i64 = 115;
 /// The item RPC of a throw, `(vec3f aim)` in its payload, on 0x72, field 4 the container (OBSERVED,
 /// s7-net-events section 9.1; FACT `FUN_1407aaa60`).
 pub const SET_AIM_DIRECTION_AND_FIRE: &str = "SetAimDirectionAndFire";

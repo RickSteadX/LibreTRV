@@ -154,12 +154,12 @@ fn crash() -> AbilityUse {
     }
 }
 
-/// The summon with an f13 other than 1, which summons at a point the note does not give.
+/// The summon with an f13 neither 0 nor 1, which summons at a point the note does not give.
 fn hold() -> AbilityUse {
     let mut hold = crash();
     hold.path = prefab_key(HOLD);
     if let UseKind::Summon(summon) = &mut hold.kind {
-        summon.release = 0;
+        summon.release = 2;
     }
     hold
 }
@@ -430,6 +430,7 @@ fn trigger(path: &str, applies: &str, hears: impl FnOnce(&mut Trigger)) -> Prefa
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -1289,7 +1290,7 @@ fn a_begin_the_engine_does_not_run_is_an_other() {
     assert!(unknown.is_empty());
     assert_eq!(rig.interaction().current(), 3);
     assert!(rig.interaction().running().is_none());
-    // A summon whose f13 is not 1: engine-ready, but the engine begins none.
+    // A summon whose f13 is neither 0 nor 1: engine-ready, but the engine begins none.
     let hold = rig.begin(40, HOLD_ITEM, 4, HOLD);
     assert!(hold.is_empty(), "no start, no spend, no cooldown: {hold:?}");
     assert_eq!(rig.interaction().current(), 4);

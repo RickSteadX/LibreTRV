@@ -2565,6 +2565,7 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,

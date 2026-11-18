@@ -1626,16 +1626,15 @@ fn glow(tier: u32) -> String {
     format!("abilities/test/glow_{tier}")
 }
 
-/// A 0x12C of hits taken that fills pool 9 by one at most once a second, and fuel tiers on it
-/// putting on `glow_1` at 1 and `glow_2` at 2.
-fn taken_fills() -> [Prefab; 5] {
-    let trigger = Trigger {
+/// A 0x12C at `path` putting `effect` on its holder, cast by it, its events set by `hears`.
+fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab {
+    let mut trigger = Trigger {
         applies: Applies {
-            effect: prefab_key(FILL),
+            effect: prefab_key(effect),
             by_holder: true,
             ..Applies::default()
         },
-        on_taken: true,
+        on_taken: false,
         on_dealt: false,
         on_death: false,
         on_critical: false,
@@ -1644,6 +1643,7 @@ fn taken_fills() -> [Prefab; 5] {
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -1653,10 +1653,21 @@ fn taken_fills() -> [Prefab; 5] {
         energy_at_most: None,
         energy_at_least: None,
         chance: 1.0,
-        cooldown: 1.0,
+        cooldown: 0.0,
         on_holder: true,
         unread: Vec::new(),
     };
+    hears(&mut trigger);
+    prefab(path, 0x12C, base(f32::MIN), EffectDetail::Trigger(trigger))
+}
+
+/// A 0x12C of hits taken that fills pool 9 by one at most once a second, and fuel tiers on it
+/// putting on `glow_1` at 1 and `glow_2` at 2.
+fn taken_fills() -> [Prefab; 5] {
+    let proc = trigger(PROC, FILL, |trigger| {
+        trigger.on_taken = true;
+        trigger.cooldown = 1.0;
+    });
     let tiers = EffectDetail::FuelTiers(FuelTiers {
         kind: POOL,
         tiers: vec![
@@ -1672,7 +1683,7 @@ fn taken_fills() -> [Prefab; 5] {
         amount: 1.0,
     };
     [
-        prefab(PROC, 0x12C, base(f32::MIN), EffectDetail::Trigger(trigger)),
+        proc,
         prefab(FILL, 0x20C, base(0.0), one),
         prefab(GLOWS, 0x1CE, base(f32::MIN), tiers),
         prefab(&glow(1), 0x1D2, base(f32::MIN), EffectDetail::Bare),
@@ -1754,6 +1765,116 @@ fn a_hit_taken_fills_a_pool_once_a_second_but_a_shielded_one_or_a_spikes() {
     assert_eq!(
         pool.collect::<Vec<_>>(),
         [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)]
+    );
+}
+
+/// The made-up triggers of faetrickster step FT1, and the marks they put on.
+const FELL: &str = "abilities/test/fell";
+const SECOND: &str = "abilities/test/second";
+const FELL_MARK: &str = "abilities/test/fell_mark";
+const SECOND_MARK: &str = "abilities/test/second_mark";
+
+/// Faetrickster step FT1. Alice, at CooldownSpeed 100, wears a 0x12C of her health falling through
+/// 20 % (f3, f7 0.2) with a 45 s cooldown, Bob one of every second hit taken (f0, f23 2), each
+/// putting on a mark. Mob hits take Alice from 100 % to 65 % and 30 %, then to 15 %: the mark
+/// comes at the tick after the crossing alone. From 50 %, a hit to 10 % 10 s on puts on none,
+/// cooling, and the same at 50 s does. Bob's comes after his hits 2 and 4; his trigger taken off
+/// after hit 5 and put on again counts from 0, so hit 6 brings none and hit 7 one. A mob wearing
+/// Alice's trigger still hears its own fall.
+#[test]
+fn a_player_falling_through_a_share_fires_once_a_cooldown_and_f23_fires_every_second_hit() {
+    let fell = trigger(FELL, FELL_MARK, |trigger| {
+        trigger.on_fell = true;
+        trigger.health_share = 0.2;
+        trigger.cooldown = 45.0;
+    });
+    let second = trigger(SECOND, SECOND_MARK, |trigger| {
+        trigger.on_taken = true;
+        trigger.every = 2;
+    });
+    let marks =
+        [FELL_MARK, SECOND_MARK].map(|path| prefab(path, 0x1D2, base(0.5), EffectDetail::Bare));
+    let mut rig = Rig::new([fell, second].into_iter().chain(marks), Some(1));
+    let speedy = |mut seed: PlayerSeed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    };
+    let (alice, bob) = (rig.join_seeded(1, speedy), rig.join_seeded(2, speedy));
+    let mob = rig.mob(1, PLAYER_HEALTH);
+    for session in [1, 2] {
+        let here = rig.view().player(SessionId(session)).unwrap().position;
+        rig.place(session, here.x + 60.0, here.z);
+    }
+    rig.apply(alice, alice, FELL, Via::Applier, 0);
+    let worn = rig.apply(bob, bob, SECOND, Via::Applier, 0);
+    // A hit of `by` on `target` at `ms` of `share` of its most, no factor applied: the marks put
+    // on in the ticks to 80 ms on, each with its tick and holder.
+    let blow = |rig: &mut Rig, (by, target): (EntityId, EntityId), share: f32, ms: u64| {
+        let now = rig.at(ms);
+        let sim = &mut rig.instance().sim;
+        let damage = DamageInfo {
+            health_share: share,
+            damage_type: -1,
+            flags: crate::combat::NO_DAMAGE_FACTORS,
+            ..DamageInfo::DEFAULT
+        };
+        let hit = Hit {
+            dealer: sim.dealer_of(by, None, now).unwrap(),
+            damage,
+            form: HitForm::Direct,
+            tags: &[],
+            spike: false,
+        };
+        sim.land(target, &hit, now, Rolls::Never);
+        let events = rig.run(ms, ms + 80);
+        let marked = timed(&events, 1)
+            .into_iter()
+            .filter_map(|(ms, event)| match event {
+                WorldEvent::EffectAdded { holder, prefab, .. } => {
+                    Some((ms, *holder, prefab.clone()))
+                }
+                _ => None,
+            });
+        marked.collect::<Vec<_>>()
+    };
+    let at_half = |rig: &mut Rig| {
+        let vitals = rig.instance().sim.ents.vitals.get_mut(&alice).unwrap();
+        *vitals = crate::instance::Vitals::born(0.5 * vitals.max, vitals.max).unwrap();
+    };
+    let fell_mark = |ms: u64, holder: EntityId| vec![(ms, holder, prefab_key(FELL_MARK))];
+    assert!(blow(&mut rig, (mob, alice), 0.35, 0).is_empty());
+    assert!(blow(&mut rig, (mob, alice), 0.35, 1_000).is_empty());
+    assert_eq!(
+        blow(&mut rig, (mob, alice), 0.15, 2_000),
+        fell_mark(2_040, alice)
+    );
+    at_half(&mut rig);
+    assert!(blow(&mut rig, (mob, alice), 0.4, 12_000).is_empty());
+    rig.run(12_080, 49_960);
+    at_half(&mut rig);
+    assert_eq!(
+        blow(&mut rig, (mob, alice), 0.4, 50_000),
+        fell_mark(50_040, alice)
+    );
+    // Bob's every second hit, his trigger's count starting again when it is put on anew.
+    let mut seconds = Vec::new();
+    for hit in 1..=7_u64 {
+        let ms = 50_000 + 1_000 * hit;
+        if hit == 6 {
+            let ended = vec![added(worn.outcome())];
+            rig.instance().sim.end_effects(ended, true);
+            rig.apply(bob, bob, SECOND, Via::Applier, ms);
+        }
+        if !blow(&mut rig, (mob, bob), 0.01, ms).is_empty() {
+            seconds.push(hit);
+        }
+    }
+    assert_eq!(seconds, [2, 4, 7]);
+    // A mob's own fall, as before.
+    rig.apply(mob, mob, FELL, Via::Applier, 60_000);
+    assert_eq!(
+        blow(&mut rig, (alice, mob), 0.85, 60_000),
+        fell_mark(60_040, mob)
     );
 }
 

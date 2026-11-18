@@ -3179,6 +3179,7 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -3396,6 +3397,7 @@ fn a_fuse_on_the_mob_side_takes_every_players_hits_within_its_clamp_and_its_deat
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -3690,6 +3692,7 @@ fn a_players_spawns_go_quietly_when_their_owner_leaves_their_class_or_dies() {
             fell_unheard_effects: false,
             on_saved: false,
             on_low_victim: false,
+            every: 1,
             dealt_tag: String::new(),
             blocked_tags: Vec::new(),
             on_healed: false,
@@ -3862,6 +3865,7 @@ fn body_of(path: &str, dying: &str, tags: &[&str]) -> Prefab {
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -5086,6 +5090,7 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: true,
@@ -5513,6 +5518,7 @@ fn bloom_rig() -> Rig {
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: BASIC_TAG.into(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -8119,7 +8125,7 @@ fn a_cooling_ability_holds_the_creature_and_a_type_4_hit_lands_as_its_owners_cla
 
 // ----- a walker's channel and its drain (the Dracolyte's step DR10) -----
 
-use trove_content::tables::{ChannelUse, Drain};
+use trove_content::tables::{BrainShape, ChannelUse, Drain};
 
 const FLAME: &str = "abilities/test/minion_flame";
 const DRAIN: &str = "abilities/test/minion_drain";
@@ -8298,6 +8304,150 @@ fn a_walkers_channel_flames_within_its_reach_and_its_drain_ends_it_at_12_s() {
             assert!(!hurt, "{event:?}");
         }
     }
+}
+
+// ----- a walker's self-cast on touch (the Fae Trickster's step FT7) -----
+
+const EXPLODE: &str = "abilities/test/ft7_explode";
+const EXPLODE_SPAWNER: &str = "abilities/test/ft7_explosion_spawner";
+const EXPLOSION: &str = "abilities/test/ft7_explosion";
+const EXPLODE_END: &str = "abilities/test/ft7_lifetime";
+
+/// A `minionMelee` of reach 2 whose one use is a 0x10E {f8, f11, f20} behind `gate`, its f2 an
+/// explosion of 3 at itself and a 0x220 of 0.001 s, thrown 1 from its owner at x 0.5, and a mob
+/// at x 7.5: the rig, the walker and the mob.
+fn exploding_walker(gate: BrainShape) -> (Rig, EntityId, EntityId) {
+    let cast = SelfCast {
+        state: "ranged_shoot".into(),
+        effects: vec![prefab_key(EXPLODE_SPAWNER), prefab_key(EXPLODE_END)],
+        cooldown: 0.0,
+        cooldown_vfx: String::new(),
+        cooldown_sound: String::new(),
+        cost: 0,
+        field_8: true,
+        deferred: false,
+        field_11: true,
+        weapon_check: false,
+        field_16: false,
+        toggle: false,
+        toggle_wait: 0.0,
+        field_19: f64::MIN,
+        field_20: true,
+        charges: 1,
+    };
+    let explode = Prefab {
+        path: prefab_key(EXPLODE),
+        components: vec![SELF_CAST_USE, 0x11E],
+        self_cast: Some(cast),
+        brain_use: Some("AreaPhysics".into()),
+        brain_shape: Some(gate),
+        ..Prefab::default()
+    };
+    let end = Prefab {
+        path: prefab_key(EXPLODE_END),
+        components: vec![0x220],
+        sets_removal: Some(0.001),
+        ..Prefab::default()
+    };
+    let base = chicken();
+    // Its 0x140 makes it a holder, as the decoy's.
+    let creature = Prefab {
+        components: [base.components.as_slice(), &[0x140]].concat(),
+        behaviour: Some(Behaviour {
+            class: "minionMelee".into(),
+            reach: 2.0,
+            give_up: 5.0,
+            ..Behaviour::DEFAULT
+        }),
+        sequences: vec![brain_sequence(&[EXPLODE], 1)],
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: Vec::new(),
+        }),
+        ..base
+    };
+    let ring = Ring {
+        radius: 1.0,
+        velocity: [0.0; 3],
+        offset: [0.0; 3],
+    };
+    let more = vec![
+        explode,
+        end,
+        spawner(EXPLODE_SPAWNER, EXPLOSION, &[]),
+        blast(EXPLOSION, 3.0, 10),
+    ];
+    let (mut rig, alice) = wearing_ring((ring, 1), (creature, 30.0), (&[], more));
+    assert!(rig.view().content().abilities.engine_ready(CHARM));
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let mob = rig.mob_at(standing_mob(), 7.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let id = sown(&told)[0].entity;
+    (rig, id, mob)
+}
+
+/// The Fae Trickster's step FT7. A walker whose use is a self-cast behind a sphere of 1 at its
+/// bone, born beside its owner, the mob 7 blocks on, closes on the mob and uses it once there:
+/// its explosion hits the mob once, and the walker goes in the next tick with no death. Behind a
+/// sphere of 0.1 at its feet, it closes within its reach of the mob, asking for the use, but the
+/// sphere never meets the mob: it uses nothing in 4 s and lives.
+#[test]
+fn a_walkers_self_cast_on_touch_explodes_once_at_the_mob_and_removes_it() {
+    let at_bone = BrainShape {
+        shape: MeleeShape::Sphere { radius: 1.0 },
+        bone: Some("VFX_muzzle_right".into()),
+        offset: [0.0; 3],
+    };
+    let (mut rig, id, mob) = exploding_walker(at_bone);
+    let (mut used, mut hits, mut gone, mut death) = (Vec::new(), Vec::new(), None, false);
+    for tick in 1..100u64 {
+        let ms = 10 + tick * 40;
+        let before = rig.view().sim.at(id, rig.at(ms));
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::MinionUsed { minion, .. } if *minion == id => {
+                    used.push((ms, before));
+                }
+                WorldEvent::MobHit { mob: hit, .. } if *hit == mob => hits.push(ms),
+                WorldEvent::MobHit { mob, died, .. } if *mob == id => death |= *died,
+                WorldEvent::AbilityEntityGone { entity, .. } if *entity == id => {
+                    gone.get_or_insert(ms);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(used.len(), 1, "{used:?}");
+    let (at, place) = used[0];
+    // It walked from beside its owner to within its hand's reach of the mob.
+    let x = place.expect("placed")[0];
+    assert!(at > 500 && (5.0..7.5).contains(&x), "{at} {x}");
+    // Its explosion hits at its first tick, the use's next.
+    assert_eq!(hits, [at + 40], "{hits:?}");
+    assert_eq!(gone, Some(at + 40));
+    assert!(!death);
+    // At its feet, 0.1 wide: it closes within its reach of 2, asking, but not to the gate's 0.6.
+    let at_feet = BrainShape {
+        shape: MeleeShape::Sphere { radius: 0.1 },
+        bone: None,
+        offset: [0.0; 3],
+    };
+    let (mut rig, id, _) = exploding_walker(at_feet);
+    let mut nearest = f32::MIN;
+    for tick in 1..100u64 {
+        let ms = 10 + tick * 40;
+        for event in to(&rig.tick(ms), 1) {
+            let acts = match event {
+                WorldEvent::MinionUsed { minion, .. } => *minion == id,
+                WorldEvent::AbilityEntityGone { entity, .. } => *entity == id,
+                _ => false,
+            };
+            assert!(!acts, "{event:?}");
+        }
+        nearest = nearest.max(rig.view().sim.at(id, rig.at(ms)).expect("placed")[0]);
+    }
+    assert!((5.5..6.9).contains(&nearest), "{nearest}");
 }
 
 // ----- the drain on a player's energy and on any minion (the Tomb Raiser's step TR4) -----
@@ -8792,6 +8942,7 @@ fn mobs_fight_a_players_minion_of_0x02_f6_its_lure_first_and_never_one_without()
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -9020,6 +9171,7 @@ fn a_minions_hits_are_its_owners_and_her_spawn_of_f9_false_is_born_noloot() {
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: "t".into(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -9257,7 +9409,7 @@ fn turned_ready(real: &WorldContent, before: impl Fn(&[&Prefab]) -> bool) -> Tur
     let own: BTreeSet<&str> = own
         .map(String::as_str)
         .filter(|path| {
-            Readiness::of_chain(path, prefabs).mob_ready()
+            Readiness::of_chain(path, prefabs).chain_ready()
                 && before(&prefabs.reach_mob([*path]).prefabs)
         })
         .collect();
@@ -9396,6 +9548,7 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
             fell_unheard_effects: false,
             on_saved: false,
             on_low_victim: false,
+            every: 1,
             dealt_tag: String::new(),
             blocked_tags: Vec::new(),
             on_healed: false,
@@ -11504,7 +11657,7 @@ fn the_stat_transmutations_are_printed() {
 
 /// The bard's step BD2 on the install: each class's f30 and which entries are ready. A listed
 /// class's are only the armor listeners, unready, so it wears nothing new; the bard's listener and
-/// the Fae Trickster's dodge listener are ready, both classes unlisted.
+/// the Fae Trickster's dodge listener are ready, and since its step FT3 its jump trigger.
 #[test]
 fn the_class_f30_entries_are_printed() {
     use trove_content::tables::Readiness;
@@ -11526,9 +11679,149 @@ fn the_class_f30_entries_are_printed() {
     }
     let own = [
         "abilities/bard/basic_attack_listener",
+        "abilities/trickster/jump_trigger",
         "abilities/trickster/dodge_slowfall_listener",
     ];
     assert_eq!(ready, own);
+}
+
+/// The Fae Trickster's step FT3 on the install: every 0x388 and whether its chain reads ready, the
+/// jump thrusters' unready by s2 f1. They turn no use, brain use nor mob's own effect ready: the
+/// Fae Trickster's is worn by its class alone, and the opal dragon's and the slow-fall potion's by
+/// nothing troved serves.
+#[test]
+fn the_jump_triggers_are_printed() {
+    use trove_content::tables::{JUMP_TRIGGER_COMPONENT, Readiness};
+    let Some(real) = installed() else {
+        return;
+    };
+    let jumps = |prefab: &&Prefab| {
+        (prefab.effect.as_ref()).is_some_and(|effect| effect.component == JUMP_TRIGGER_COMPONENT)
+    };
+    let all: Vec<(&str, bool)> = (real.prefabs.iter().filter(jumps))
+        .map(|prefab| {
+            let path = prefab.path.as_str();
+            (path, Readiness::of_chain(path, &real.prefabs).chain_ready())
+        })
+        .collect();
+    eprintln!("0x388 (ready): {all:?}");
+    let thrusters = all
+        .iter()
+        .filter(|(path, _)| path.contains("jump_thruster"));
+    assert_eq!(
+        thrusters.map(|(_, ready)| *ready).collect::<Vec<_>>(),
+        [false, false]
+    );
+    let turned = turned_ready(&real, |reach| reach.iter().any(jumps));
+    assert!(turned.uses.is_empty() && turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// The Fae Trickster's step FT4 on the install: every 0xE6 the classes hold and whether it is
+/// ready, the trickster's Blink and its prestige Bliiiiink among them, unlisted; the kamikaze
+/// blink ready since step FT7, the bard's prestige teleport unready. What a 0x154 turns ready is
+/// the Blinks and the Tricky Fae-scape gems (and a test gem holding one); no listed class's item,
+/// brain use nor mob's own effect turns.
+#[test]
+fn the_blinks_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    let blinks: BTreeMap<&str, bool> = (uses.iter())
+        .filter(|held| matches!(held.kind, UseKind::Blink(_)))
+        .map(|held| (held.path.as_str(), uses.engine_ready(&held.path)))
+        .collect();
+    eprintln!("0xE6 (ready): {blinks:?}");
+    let want = [
+        ("abilities/mods_01/bard/singing_crystal_teleport", false),
+        (
+            "abilities/mods_02/trickster/primaryability_bigblink_ability",
+            true,
+        ),
+        ("abilities/trickster/blink", true),
+        ("abilities/trickster/blink_kamikaze", true),
+    ];
+    assert_eq!(blinks.into_iter().collect::<Vec<_>>(), want);
+    let copies = |reach: &[&Prefab]| reach.iter().any(|found| found.components.contains(&0x154));
+    let turned = turned_ready(&real, copies);
+    let shields = ["blue", "red", "yellow"].into_iter().flat_map(|colour| {
+        (110..=112).map(move |tier| format!("item/gem/large/{colour}_trickster_shield_t{tier}"))
+    });
+    let gems = ["item/gem/large/blue_noah_test".to_owned()].into_iter();
+    let blinks = ["blink", "blink_kamikaze"].map(|name| format!("abilities/trickster/{name}"));
+    let want: Vec<String> = blinks.into_iter().chain(gems.chain(shields)).collect();
+    assert!(turned.uses.iter().copied().eq(&want), "{:?}", turned.uses);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// The Fae Trickster's step FT7 on the install: what a walker's self-cast on touch turns ready,
+/// Faerocious Facsimile's blink alone of the abilities; no brain use nor mob's own effect.
+#[test]
+fn the_walkers_self_casts_on_touch_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let prefabs = &real.prefabs;
+    let casts = |reach: &[&Prefab]| {
+        let walks = |found: &&&Prefab| found.behaviour.as_ref().is_some_and(Behaviour::walks);
+        let cast = |path: &String| prefabs.get(path).is_some_and(|u| u.self_cast.is_some());
+        let uses = |found: &&Prefab| found.sequences.iter().any(|s| s.abilities.iter().any(cast));
+        reach.iter().filter(walks).any(uses)
+    };
+    let turned = turned_ready(&real, casts);
+    assert_eq!(turned.uses, ["abilities/trickster/blink_kamikaze"]);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// The Fae Trickster's step FT5 on the install: the 0x16E items with f13 0, now begun when ready:
+/// Faerie Dance and the crime fighter's `energy_blast_melee`, unlisted, the prestige Mobilize
+/// unready. The swaps of listed classes' items at slot types 1 to 3, whose items a switch now
+/// cools in their place, are printed; of the class gems, the five of the knight, the Dracolyte,
+/// the gunslinger, the Tomb Raiser and the Solarion.
+#[test]
+fn the_summons_of_f13_0_and_the_swaps_a_switch_cools_are_printed() {
+    use crate::abilities::engine_begins;
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    // The Bard too, listed since bard step BD7, after `listed_class`'s tests were pinned.
+    let listed = |path: &str| listed_class(class_of(path)) || class_of(path) == "bard";
+    let mut zero = BTreeMap::new();
+    for held in uses.iter() {
+        if let UseKind::Summon(summon) = &held.kind {
+            eprintln!("0x16E {} f13 {}", held.path, summon.release);
+            if summon.release == 0 {
+                let begun = uses.engine_ready(&held.path) && engine_begins(held);
+                zero.insert(held.path.as_str(), begun);
+            }
+        }
+    }
+    eprintln!("0x16E with f13 0 (begun): {zero:?}");
+    let want = [
+        ("abilities/crimefighter/energy_blast_melee", true),
+        ("abilities/mods_01/trickster/mod_01_summon_turrets", false),
+        ("abilities/trickster/summon_turrets", true),
+    ];
+    assert_eq!(zero.into_iter().collect::<Vec<_>>(), want);
+    let mut gems = BTreeSet::new();
+    for prefab in real.prefabs.iter() {
+        let Some(EffectDetail::Swap(pairs)) = prefab.effect.as_ref().map(|e| &e.detail) else {
+            continue;
+        };
+        for pair in pairs {
+            let slot = uses.get(&pair.from).and_then(|from| from.slot_type);
+            if listed(&pair.from) && matches!(slot, Some(1..=3)) {
+                let (from, to, ready) = (&pair.from, &pair.to, uses.engine_ready(&pair.to));
+                eprintln!("{}: {from} -> {to} (ready {ready})", prefab.path);
+                if prefab.path.starts_with("abilities/gems/") {
+                    gems.insert(class_of(&pair.from));
+                }
+            }
+        }
+    }
+    let gems = gems.into_iter().collect::<Vec<_>>().join(" ");
+    assert_eq!(gems, "dracolyte gunslinger knight solarion tombraiser");
 }
 
 /// The bard's step BD3 on the install: what a 0x2BA of mode 0 turns ready, and the effects of
@@ -11656,6 +11949,43 @@ fn the_finders_of_type_39_are_printed() {
     let reach = prefabs.reach(uses.get(&bard[1]).expect("held").reaches());
     let dance = "abilities/bard/jubilant_song/dance";
     assert!(reach.prefabs.iter().any(|prefab| prefab.path == dance));
+}
+
+/// Faetrickster step FT1 on the install: a 0x12C's f3 is heard on players and its f23 counts.
+/// What either turns ready is printed, each worn by none: Fae-go my Ego (the trickster is
+/// unlisted), the large Battle Frenzy gems (troved wears no gem of all classes) and since step
+/// FT4 the Tricky Fae-scape gems (unlisted); no brain use; the mobs' own effects printed are the
+/// Pinata God's 18 f3 waves alone, run on mobs since Shadow Titans step PG3.
+#[test]
+fn the_falls_through_a_share_and_every_nth_triggers_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let holds = |prefab: &Prefab, new: &dyn Fn(&Trigger) -> bool| {
+        let details = prefab.effect.iter().map(|effect| &effect.detail);
+        (details.chain(prefab.inline_details()))
+            .any(|detail| matches!(detail, EffectDetail::Trigger(trigger) if new(trigger)))
+    };
+    let new = |trigger: &Trigger| trigger.on_fell || trigger.every != 1;
+    let turned = turned_ready(&real, |reach| {
+        reach.iter().any(|prefab| holds(prefab, &new))
+    });
+    eprintln!("worn by none: {:?}", turned.uses);
+    let frenzy = (109..=112).map(|tier| format!("item/gem/large/opal_battle_frenzy_t{tier}"));
+    // Since step FT4 the Tricky Fae-scape gems too, their decoy's 0x154 run.
+    let shields = ["blue", "red", "yellow"].into_iter().flat_map(|colour| {
+        (110..=112).map(move |tier| format!("item/gem/large/{colour}_trickster_shield_t{tier}"))
+    });
+    let mut uses = vec![
+        "abilities/trickster/egobuff_effect_passive_attack_swap".to_owned(),
+        "item/gem/large/blue_noah_test".to_owned(),
+    ];
+    uses.extend(frenzy.chain(shields));
+    uses.sort();
+    assert!(turned.uses.iter().copied().eq(&uses), "{:?}", turned.uses);
+    let waves =
+        |path: &&str| path.starts_with("abilities/npc/shadowtitan/pinatagod_spawn_minions_");
+    assert!(turned.brain.is_empty() && turned.own.len() == 18 && turned.own.iter().all(waves));
 }
 
 /// The bard's step BD6 on the install: every inline `spawneffectseffect` is now the 0x5C it is.
@@ -15431,6 +15761,174 @@ fn a_dash_clamped_to_15_hits_each_mob_on_its_way_once_roots_all_but_a_noroot_one
     assert!(!to(&bare_end, 1).iter().any(acted));
 }
 
+// ----- a blink (the Fae Trickster's step FT4) -----
+
+const BLINK: &str = "abilities/test/blink";
+const BLINK_DECOY: &str = "abilities/test/blink_decoy";
+const BLINK_ITEM: u64 = 9_040;
+
+/// Faetrickster step FT4. A blink {8 blocks, 40, 0.5 s} acts at its `SetDirection`, not its begin:
+/// Alice at 50 energy with no regeneration pays 40, her decoy is born where she stood facing +x,
+/// her 0.5 s cooldown is told, and she is recorded 8 along with no word of it. A begin at 0.3 s is
+/// refused, cooling; at 0.6 s her 10 pays and leaves −30; at 1.2 s, cooled, a begin is refused,
+/// her energy not above 0. Her first decoy goes at 4 s, with no hit nor death. Bob's begin, end and
+/// `SetDirection` in one pass blink him too, short of a wall 5 blocks ahead, and a second
+/// `SetDirection` does nothing.
+#[test]
+fn a_blink_pays_above_zero_at_its_direction_leaves_its_decoy_and_stops_short_of_a_wall() {
+    use trove_content::tables::{BLINK_USE, Blink, SPAWNER_COMPONENT};
+    let blink = AbilityUse {
+        path: prefab_key(BLINK),
+        components: vec![BLINK_USE, SPAWNER_COMPONENT],
+        kind: UseKind::Blink(Blink {
+            distance: 8.0,
+            cost: 40,
+            cooldown: 0.5,
+            cooldown_vfx: String::new(),
+            cooldown_sound: String::new(),
+            aim_3d: true,
+            unread: false,
+        }),
+        spawner: Some(Spawner {
+            prefab: prefab_key(BLINK_DECOY),
+            ..Spawner::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let mut lure = decoy();
+    lure.path = prefab_key(BLINK_DECOY);
+    lure.components.push(0x154);
+    lure.lifetime = Some(4.0);
+    let mut rig = Rig::new(vec![blink], vec![lure]);
+    assert!(rig.view().content().abilities.engine_ready(BLINK));
+    let seeded = |mut seed: PlayerSeed| {
+        seed.base_stats[MAX_ENERGY] = 100.0;
+        seed.base_stats[ENERGY_REGEN] = 0.0;
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    };
+    let (alice, bob) = (rig.join_seeded(1, seeded), rig.join_seeded(2, seeded));
+    rig.place(2, 0.5, 10.5);
+    rig.outside(0, |instance, now| {
+        let player = instance.sim.players.get_mut(&SessionId(1)).unwrap();
+        let stats = player.energy_stats();
+        let _ = player.energy(now).set(50, stats);
+    });
+    let begin = |counter| AbilityInput::Begin {
+        item: BLINK_ITEM,
+        counter,
+        path: BLINK.into(),
+        hit: ShotHit::Full,
+    };
+    let aim = |counter| AbilityInput::Blink {
+        counter,
+        direction: [1.0, 0.0, 0.0],
+    };
+    let end = |counter| AbilityInput::End {
+        counter,
+        path: BLINK.into(),
+    };
+    let energy = |events: &[Outgoing]| -> Vec<i32> {
+        (to(events, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EnergySet { energy, .. } => Some(*energy),
+                _ => None,
+            })
+            .collect()
+    };
+    let cooled = |events: &[Outgoing]| {
+        (to(events, 1).into_iter()).any(|event| {
+            matches!(event, WorldEvent::CooldownStarted { player, started }
+                if *player == alice && started.cooldown.duration == 0.5)
+        })
+    };
+    let at = |rig: &Rig, session| rig.registry.player(SessionId(session)).unwrap().position;
+    let moved = |events: &[Outgoing]| {
+        let moved = |event: &&WorldEvent| matches!(event, WorldEvent::PlayerMoved { .. });
+        to(events, 1).iter().any(moved)
+    };
+    // The cooldowns run from the first tick.
+    let run = |rig: &mut Rig, ms: std::ops::RangeInclusive<u64>| -> Vec<Outgoing> {
+        ms.step_by(40).flat_map(|ms| rig.tick(ms)).collect()
+    };
+    rig.tick(0);
+    // The begin alone does nothing; the direction pays, bears the decoy, starts the cooldown and
+    // moves her, untold.
+    let begun = rig.input(1, 0, begin(1));
+    assert!(energy(&begun).is_empty() && sown(&begun).is_empty());
+    let blinked = rig.input(1, 20, aim(1));
+    rig.input(1, 30, end(1));
+    assert_eq!(energy(&blinked), [10]);
+    assert!(cooled(&blinked) && !moved(&blinked), "{blinked:?}");
+    let [decoy] = sown(&blinked)[..] else {
+        panic!("{blinked:?}");
+    };
+    let ([x, y, z], decoy, yaw) = (decoy.position, decoy.entity, decoy.yaw.unwrap());
+    assert!(
+        (x, z) == (0.5, 0.5) && (y - GROUND).abs() < 0.01,
+        "{:?}",
+        [x, y, z]
+    );
+    assert!((yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-5, "{yaw}");
+    assert_eq!(at(&rig, 1), Position::new(8.5, GROUND, 0.5));
+    // Cooling at 0.3 s, then paid at 0.6 s down to −30, then refused at 1.2 s by her energy.
+    let mut late = rig.input(1, 300, begin(2));
+    late.extend(rig.input(1, 310, aim(2)));
+    late.extend(run(&mut rig, 40..=580));
+    late.extend(rig.input(1, 600, begin(3)));
+    late.extend(rig.input(1, 610, aim(3)));
+    rig.input(1, 620, end(3));
+    late.extend(run(&mut rig, 640..=1_160));
+    late.extend(rig.input(1, 1_200, begin(4)));
+    late.extend(rig.input(1, 1_210, aim(4)));
+    late.extend(run(&mut rig, 1_240..=1_480));
+    assert_eq!(energy(&late), [-30]);
+    assert_eq!(sown(&late).len(), 1);
+    let refused = (to(&late, 1).into_iter())
+        .filter_map(|event| match event {
+            WorldEvent::InteractionCancelled { counter, .. } => Some(*counter),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refused, [2, 4]);
+    // Her first decoy goes 4 s after its birth, neither hit nor dead before.
+    let mut gone = None;
+    for ms in (1_520..=4_200).step_by(40) {
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::AbilityEntityGone { entity, .. } if *entity == decoy => {
+                    gone = gone.or(Some(ms));
+                }
+                WorldEvent::MobHit { mob, .. } | WorldEvent::MobRemoved { mob, .. } => {
+                    assert_ne!(*mob, decoy, "{event:?}");
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        gone.is_some_and(|ms| (4_020..=4_080).contains(&ms)),
+        "{gone:?}"
+    );
+    // Bob in one pass, his direction after his end, a wall 5 ahead: stopped short of its face by
+    // his box's half width; a second direction does nothing.
+    rig.wall(&[[5, 32, 10], [5, 33, 10]]);
+    let mut pass = rig.input(2, 4_300, begin(1));
+    pass.extend(rig.input(2, 4_300, end(1)));
+    pass.extend(rig.input(2, 4_300, aim(1)));
+    let born =
+        |event: &&WorldEvent| matches!(event, WorldEvent::MinionSpawned(view) if view.owner == bob);
+    let paid = |event: &&WorldEvent| matches!(event, WorldEvent::EnergySet { .. });
+    assert_eq!(to(&pass, 2).into_iter().filter(born).count(), 1);
+    assert_eq!(to(&pass, 2).into_iter().filter(paid).count(), 1);
+    let x = at(&rig, 2).x;
+    let half = crate::motion::PLAYER_BOUNDS[0] * 0.99 / 2.0;
+    assert!((5.0 - half - x).abs() < 0.01, "{x}");
+    let again = rig.input(2, 4_300, aim(1));
+    let none = !to(&again, 2).iter().any(|event| born(event) || paid(event));
+    assert!(none, "{again:?}");
+}
+
 // ----- a charge (the knight's step KN8) -----
 
 const RUSH: &str = "abilities/test/rush";
@@ -16028,6 +16526,128 @@ fn lucky_shots_triggers_skip_a_blocked_hit_execute_a_low_victim_once_and_a_dodge
     assert_eq!(other(7, "ability_dodge", Some(20), 880), (vec![], vec![]));
 }
 
+/// The Fae Trickster's step FT3: Alice wears a jump trigger of `Started` that puts a 5 s glide on
+/// her, one of `Landed` that puts another, and a trigger that removes the glide at a begin of slot
+/// type 20 (0x2F6). A jump adds the glide at once, told to Bob, the triggers never; a jump 3 s on
+/// refreshes it, one copy, which ends 5 s after that jump, not after the first; the `Landed` one
+/// never fires; a dodge ends a glide.
+#[test]
+fn a_jump_adds_or_refreshes_the_glide_and_a_dodge_ends_it() {
+    const JUMP: &str = "abilities/test/jump_trigger";
+    const LANDED: &str = "abilities/test/landed_trigger";
+    const GLIDE: &str = "abilities/test/glide";
+    const LANDING: &str = "abilities/test/landing";
+    const ON_DODGE: &str = "abilities/test/on_dodge";
+    const REMOVE: &str = "abilities/test/remove";
+    let jump = |path, applies, phase| {
+        let applies = Applies {
+            effect: prefab_key(applies),
+            by_holder: true,
+            ..Applies::default()
+        };
+        let detail = EffectDetail::JumpTrigger {
+            applies,
+            phase,
+            field_1: false,
+        };
+        effect(path, 0x388, -1.0, &[], detail)
+    };
+    let (_, on_dodge) = worn_trigger(ON_DODGE, REMOVE, |heard| heard.on_begin = 20);
+    let remove = EffectDetail::Remove(Remove {
+        paths: vec![prefab_key(GLIDE)],
+        tags: Vec::new(),
+    });
+    let charm = AbilityUse {
+        path: prefab_key(CHARM),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: [JUMP, LANDED, ON_DODGE].map(prefab_key).to_vec(),
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let prefabs = vec![
+        jump(JUMP, GLIDE, 0),
+        jump(LANDED, LANDING, 2),
+        on_dodge,
+        effect(GLIDE, 0x1F8, 5.0, &[], EffectDetail::Other),
+        bare(LANDING, 5.0),
+        effect(REMOVE, 0x2F6, -1.0, &[], remove),
+    ];
+    let mut rig = Rig::new(vec![charm], prefabs);
+    let (alice, _bob) = (rig.join(1), rig.join(2));
+    let worn = rig.registry.wear(
+        SessionId(1),
+        vec![(1, prefab_key(CHARM))],
+        Vec::new(),
+        rig.at(0),
+    );
+    // What Bob is told of effects on Alice: the prefab of each add, the id of each refresh and
+    // each removal.
+    let told = |events: &[Outgoing]| {
+        let (mut added, mut refreshed, mut removed) = (Vec::new(), Vec::new(), Vec::new());
+        for event in to(events, 2) {
+            match event {
+                WorldEvent::EffectAdded {
+                    holder,
+                    prefab,
+                    effect,
+                    ..
+                } if *holder == alice => {
+                    added.push((prefab.clone(), *effect));
+                }
+                WorldEvent::EffectRefreshed { holder, effect, .. } if *holder == alice => {
+                    refreshed.push(*effect);
+                }
+                WorldEvent::EffectRemoved { holder, effect, .. } if *holder == alice => {
+                    removed.push(*effect);
+                }
+                _ => {}
+            }
+        }
+        (added, refreshed, removed)
+    };
+    let worn = told(&worn).0;
+    assert!(
+        worn.iter()
+            .all(|(prefab, _)| *prefab == prefab_key(ON_DODGE)),
+        "{worn:?}"
+    );
+    let jumped = told(&rig.input(1, 400, AbilityInput::Jumped));
+    let [(ref prefab, glide)] = jumped.0[..] else {
+        panic!("{jumped:?}")
+    };
+    assert!(*prefab == prefab_key(GLIDE) && jumped.1.is_empty() && jumped.2.is_empty());
+    // A second jump 3 s on refreshes it in place; it ends at 8.4 s, within a tick.
+    let mut later = told(&ticks(&mut rig, 440, 3_360));
+    assert_eq!(later, (vec![], vec![], vec![]));
+    assert_eq!(
+        told(&rig.input(1, 3_400, AbilityInput::Jumped)),
+        (vec![], vec![glide], vec![])
+    );
+    later = told(&ticks(&mut rig, 3_440, 8_360));
+    assert_eq!(later, (vec![], vec![], vec![]));
+    assert_eq!(
+        told(&ticks(&mut rig, 8_400, 8_440)),
+        (vec![], vec![], vec![glide])
+    );
+    // The next jump adds a fresh one, which the dodge ends.
+    let again = told(&rig.input(1, 9_000, AbilityInput::Jumped)).0;
+    let [(_, glide)] = again[..] else {
+        panic!("{again:?}")
+    };
+    let dodge = AbilityInput::Other {
+        counter: 1,
+        path: "ability_dodge".to_owned(),
+        slot_type: Some(20),
+    };
+    rig.input(1, 9_100, dodge);
+    assert_eq!(
+        told(&ticks(&mut rig, 9_120, 9_160)),
+        (vec![], vec![], vec![glide])
+    );
+}
+
 /// The Dracolyte's step DR3, events only: Alice wears a trigger with f20 of her begins at slot type
 /// 18 that puts a converter on her, of a filter without `Supported` that refuses flag 2, and begins
 /// her shooter there. At the next tick the converter is held, told to Bob, and turns the stone
@@ -16058,6 +16678,7 @@ fn a_triggers_f20_takes_off_what_its_begin_put_on_at_any_end_of_that_use() {
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,

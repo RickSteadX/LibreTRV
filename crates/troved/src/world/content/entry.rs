@@ -1205,11 +1205,17 @@ impl HubEntry {
         self.players.usable_bar_at(class, level, swaps, tiers, ids)
     }
 
-    /// The items a switch to class `class` at `level` starts the cooldowns of
-    /// ([`PlayerBuilder::switch_slots`]).
+    /// The items a switch to class `class` at `level`, with `swaps` and `tiers`, starts the
+    /// cooldowns of ([`PlayerBuilder::switch_slots`]).
     #[must_use]
-    pub fn switch_slots(&self, class: i64, level: u64) -> Vec<String> {
-        self.players.switch_slots(class, level)
+    pub fn switch_slots(
+        &self,
+        class: i64,
+        level: u64,
+        swaps: &BTreeMap<String, Equippable>,
+        tiers: bool,
+    ) -> Vec<String> {
+        self.players.switch_slots(class, level, swaps, tiers)
     }
 
     /// How many fresh entity ids each entry's own entity needs besides the player's: the

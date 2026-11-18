@@ -34,6 +34,7 @@
 //! | 0x1D0 fuel picker (s1) | 0 fuel type, 1 tiers, 2 cooldown, 3 | [`FuelPick`] |
 //! | 0x78 dash of movement 16 = 1, a teleport (s1) | 1 hit, 4 slow, 5 cost, 24 cooldown | [`Dash`] |
 //! | 0x78 dash of movement 16 = 0, a charge (s1) | 1 end hit, 3 radius, 4 slow, 5 cost, 12 path hit, 24 cooldown | [`Rush`] |
+//! | 0xE6 blink (s1) | 0 distance, 1 cost, 6 cooldown, 7 and 8 its VFX and sound, 9 to 12 (unread when set), 13 the 3-D aim | [`Blink`] |
 //! | 0x184 channel, held (s1) | 0 state, 3 bone, 7 period, 14 its user's mods, 15 shape, 17 cooldown, 22 heal, 23 health a tick, 24 start event, 25 most | [`ChannelUse`] |
 //! | 0x198 familiar breath (s1) | 0 the tiers by key (0 the fuel needed, 3 shot, 6 speed), 5 the familiar's bone, 6 health cost, 7 fuel type, 8 spend | [`Breath`] |
 //! | 0x9A familiar (s0) | 0 its NPC | [`AbilityUse::familiar`] |
@@ -116,6 +117,8 @@ pub const TIMED_USE: u64 = 0x164;
 pub const CHANNEL_USE: u64 = 0x184;
 /// The familiar breath (index 204; FACT `FUN_140658dc0`, `FUN_140658390`; [`Breath`]).
 pub const BREATH_USE: u64 = 0x198;
+/// The blink (index 115; FACT `FUN_1407a3760`, `FUN_1407a4990`; [`Blink`]).
+pub const BLINK_USE: u64 = 0xE6;
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -153,8 +156,9 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// so not in [`RUN`] either, and its step GS6 the blast leap 0xC8 ([`BlastLeap`]); the Dracolyte's
 /// step DR1 a player's held channel 0x184 ([`ChannelUse`]), a use alone too, since a 0x184 further
 /// down a chain is a minion's, and its step DR5 the familiar breath 0x198 ([`Breath`]), a use
-/// alone, as is the Solarion's step SO11 multishot 0x7E0 ([`Multishot`]).
-pub const RUN_USES: [u64; 17] = [
+/// alone, as is the Solarion's step SO11 multishot 0x7E0 ([`Multishot`]) and the Fae Trickster's
+/// step FT4 blink 0xE6 ([`Blink`]).
+pub const RUN_USES: [u64; 18] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -172,6 +176,7 @@ pub const RUN_USES: [u64; 17] = [
     CHANNEL_USE,
     BREATH_USE,
     MULTISHOT_USE,
+    BLINK_USE,
 ];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
@@ -207,8 +212,9 @@ pub const RUN_USES: [u64; 17] = [
 /// the Tomb Raiser's step TR7 the absorb 0x260 and the fuel pools 0x1CC, a minion's
 /// ([`MINION_KINDS`]), its step TR8 a minion's fuel upgrades 0x20E, and its step TR9 the leech
 /// 0x232, once a hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A; the
-/// bard's step BD1 the stat transmutation 0x3E6, a player's alone.
-pub const RUN: [u64; 75] = [
+/// bard's step BD1 the stat transmutation 0x3E6, a player's alone; the Fae Trickster's step FT3
+/// the jump trigger 0x388, its s2 f1 unread.
+pub const RUN: [u64; 76] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -284,6 +290,7 @@ pub const RUN: [u64; 75] = [
     super::SLOT_COOLDOWN_COMPONENT,
     super::IMMUNITY_COMPONENT,
     super::TRANSMUTE_COMPONENT,
+    super::JUMP_TRIGGER_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -297,7 +304,7 @@ pub const IGNORED: [(u64, &str); 1] = [(
 /// Components with no behaviour for the server, each with why and its mark (their data is read
 /// where the engine needs it). An ability that reaches one runs; the census reports which ready
 /// abilities rest on an INFERRED reason.
-pub const PASSIVE: [(u64, &str); 41] = [
+pub const PASSIVE: [(u64, &str); 42] = [
     (
         0x0,
         "the entity's own sections: its prefab path and two constants (FACT, the schema)",
@@ -488,6 +495,11 @@ pub const PASSIVE: [(u64, &str); 41] = [
          its player may end the effect (`UserRequestRemoveEffect`, FACT `FUN_1406bd780`), which \
          troved serves (`Prefab::removable`)",
     ),
+    (
+        0x154,
+        "a copy of its owner's look each client makes from 0x0C f0 at its start, with no role \
+         check (FACT `FUN_140673380`), so troved sends none (the Fae Trickster's step FT4)",
+    ),
 ];
 
 /// The finder classes the engine runs (plan step 6): the source `Chunk`, the filters `Hostile`,
@@ -639,9 +651,30 @@ fn swings_whole(used: &Prefab) -> bool {
     swings(used) && used.melee.is_some() && used.swing.as_ref().is_some_and(|swing| !swing.unread)
 }
 
+/// Whether a walker casts `used` on itself when its [`AREA_PHYSICS`] shape meets a hostile, its
+/// filter unread as every `AreaPhysics` on the install is hostile (the Fae Trickster's step FT7):
+/// a self-cast with no finder behind a shape, run as a mob's but for its f11, which holds the use
+/// to its end (FACT `FUN_1407426d0`) and so passes only where an effect of its f2 has its holder
+/// removed, its end.
+fn casts_on_touch(used: &Prefab, effects: &Prefabs) -> bool {
+    let Some(cast) = used.self_cast.as_ref() else {
+        return false;
+    };
+    let removes = |path: &String| effects.get(path).is_some_and(|e| e.sets_removal.is_some());
+    let held = cast.field_11 && !cast.effects.iter().any(removes);
+    let runs = SelfCast {
+        field_11: false,
+        ..cast.clone()
+    }
+    .runs_on_mob();
+    let gated = swings(used) && used.brain_shape.is_some() && used.finder.is_none();
+    gated && runs && !held
+}
+
 /// The abilities a walker's brain uses, by their prefab keys; `None` for anything else: another
 /// brain, a condition that may not hold, or an ability that neither swings whole, shoots as a
-/// brain's use nor channels whole (`walker`, trove-world; the Dracolyte's step DR10).
+/// brain's use, channels whole nor casts on touch (`walker`, trove-world; the Dracolyte's step
+/// DR10).
 fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     if !prefab.behaviour.as_ref()?.walks() || prefab.sequences.is_empty() {
         return None;
@@ -667,7 +700,7 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
                     .as_deref()
                     .is_some_and(|class| class.eq_ignore_ascii_case("Shoot"));
             let channels = used.channel.as_ref().is_some_and(ChannelUse::runs_whole);
-            if !(whole || shoots || channels) {
+            if !(whole || shoots || channels || casts_on_touch(used, effects)) {
                 return None;
             }
             uses.push(prefab_key(ability));
@@ -1228,9 +1261,6 @@ pub struct Readiness {
     /// ([`super::Drain::takes_health`]), or a damage share of energy ([`super::Redirect::unread`]),
     /// or a leech not run ([`super::Leech::unread`]).
     pub unread: Vec<String>,
-    /// Those of them whose one such field is a 0x12C's f3 ([`super::Trigger::fell_only`]), which
-    /// a mob's own effects run ([`Readiness::mob_ready`]).
-    pub fell: Vec<String>,
 }
 
 impl Readiness {
@@ -1341,7 +1371,7 @@ impl Readiness {
             .copied()
             .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
             // A melee's, a teleport's, a charge's, a charged shooter's, a blast leap's, a
-            // channel's, a breath's or a multishot's own use is no kind of its chain.
+            // channel's, a breath's, a multishot's or a blink's own use is no kind of its chain.
             .filter(|kind| match ability.kind {
                 UseKind::Melee(_) => *kind != super::MELEE_COMPONENT,
                 UseKind::Dash(_) | UseKind::Rush(_) => *kind != DASH_COMPONENT,
@@ -1350,13 +1380,14 @@ impl Readiness {
                 UseKind::Channel(_) => *kind != CHANNEL_USE,
                 UseKind::Breath(_) => *kind != BREATH_USE,
                 UseKind::Multishot(_) => *kind != MULTISHOT_USE,
+                UseKind::Blink(_) => *kind != BLINK_USE,
                 _ => true,
             })
             .collect();
         let mut classes: BTreeSet<&str> = BTreeSet::new();
         let mut finders: Vec<&Finder> = ability.finder.iter().collect();
         let mut shapeless = Vec::new();
-        let (mut unread, mut fell) = (Vec::new(), Vec::new());
+        let mut unread = Vec::new();
         // Classes of places, brains, brain uses and conditions, each with the classes the engine
         // runs.
         let mut named: Vec<(&str, &[&str])> = Vec::new();
@@ -1369,6 +1400,7 @@ impl Readiness {
             || matches!(&ability.kind, UseKind::BlastLeap(leap) if leap.unknown())
             || matches!(&ability.kind, UseKind::Channel(channel) if !channel.runs_whole())
             || matches!(&ability.kind, UseKind::Breath(breath) if breath.unread())
+            || matches!(&ability.kind, UseKind::Blink(blink) if blink.unread)
         {
             unread.push(ability.path.clone());
         }
@@ -1471,13 +1503,10 @@ impl Readiness {
             if let Some(at_spawn) = &prefab.at_spawn {
                 classes.extend(at_spawn.inline.iter().map(|inline| inline.class.as_str()));
             }
-            let unrun_trigger = |fell: bool| {
-                let details = prefab.effect.iter().map(|effect| &effect.detail);
-                details.chain(prefab.inline_details()).any(|detail| {
-                    matches!(detail, EffectDetail::Trigger(trigger)
-                        if !trigger.unread.is_empty() && !(fell && trigger.fell_only()))
-                })
-            };
+            let details = prefab.effect.iter().map(|effect| &effect.detail);
+            let unrun_trigger = details.chain(prefab.inline_details()).any(|detail| {
+                matches!(detail, EffectDetail::Trigger(trigger) if !trigger.unread.is_empty())
+            });
             let finder_shapeless = (prefab.finder.iter().chain(shaped)).any(Finder::shapeless);
             let explosion_shapeless = prefab
                 .explosion
@@ -1524,6 +1553,7 @@ impl Readiness {
                 Some(EffectDetail::Polymorph(form)) => form.unread,
                 Some(EffectDetail::Redirect(share)) => share.unread(),
                 Some(EffectDetail::Leech(leech)) => leech.unread(),
+                Some(EffectDetail::JumpTrigger { field_1, .. }) => *field_1,
                 // Its parent's or source's is not run; a finder's turns what it finds (the
                 // Solarion's step SO7).
                 Some(EffectDetail::Taunt(taunt)) => taunt.taunter != super::Taunt::OWNER,
@@ -1584,12 +1614,8 @@ impl Readiness {
                 || held_hide
                 || unrun_brain
                 || unrun_drop;
-            let (unrun_trigger, unrun_but_fell) = (unrun_trigger(false), unrun_trigger(true));
             if others || unrun_trigger {
                 unread.push(prefab.path.clone());
-            }
-            if !others && unrun_trigger && !unrun_but_fell {
-                fell.push(prefab.path.clone());
             }
             if let Some(behaviour) = &prefab.behaviour {
                 named.push((behaviour.class.as_str(), &BRAIN_CLASSES[..]));
@@ -1655,7 +1681,6 @@ impl Readiness {
             shapeless,
             unknown_classes,
             unread,
-            fell,
         }
     }
 
@@ -1674,20 +1699,6 @@ impl Readiness {
             && self.shapeless.is_empty()
             && self.unknown_classes.is_empty()
             && self.unread.is_empty()
-    }
-
-    /// Whether the engine can run all of it but its use as a mob's own effect, on which it hears
-    /// the hits that take its health (Shadow Titans step PG3): [`Readiness::chain_ready`], but a
-    /// 0x12C's f3 ([`Readiness::fell`]).
-    #[must_use]
-    pub fn mob_ready(&self) -> bool {
-        let unread = self.unread.iter().filter(|path| !self.fell.contains(path));
-        let unread = unread.cloned().collect();
-        Self {
-            unread,
-            ..self.clone()
-        }
-        .chain_ready()
     }
 
     /// The kinds in no list, in order.
@@ -1792,6 +1803,7 @@ impl AbilityUse {
             }
             Some(CHANNEL_USE) => UseKind::Channel(ChannelUse::read(&section(CHANNEL_USE, 1))),
             Some(BREATH_USE) => UseKind::Breath(Breath::read(&section(BREATH_USE, 1))),
+            Some(BLINK_USE) => UseKind::Blink(Blink::read(&section(BLINK_USE, 1))),
             Some(other) => UseKind::Other(other),
             None => UseKind::None,
         };
@@ -1898,6 +1910,7 @@ impl AbilityUse {
             | UseKind::Dash(_)
             | UseKind::Rush(_)
             | UseKind::Channel(_)
+            | UseKind::Blink(_)
             | UseKind::Other(_)
             | UseKind::None => Vec::new(),
         };
@@ -1950,6 +1963,8 @@ pub enum UseKind {
     Channel(ChannelUse),
     /// 0x198.
     Breath(Breath),
+    /// 0xE6.
+    Blink(Blink),
     /// A use not read in detail: its component.
     Other(u64),
     /// No use component.
@@ -1977,6 +1992,7 @@ impl UseKind {
             Self::Dash(_) | Self::Rush(_) => Some(DASH_COMPONENT),
             Self::Channel(_) => Some(CHANNEL_USE),
             Self::Breath(_) => Some(BREATH_USE),
+            Self::Blink(_) => Some(BLINK_USE),
             Self::Other(kind) => Some(*kind),
             Self::None => None,
         }
@@ -2539,7 +2555,8 @@ pub struct Summon {
     /// Field 12's `ModDataGroup` f0: the caster's modifiers while it casts, with the item as
     /// source (FACT `FUN_14079f120`).
     pub cast_modifiers: Vec<Modifier>,
-    /// Field 13: when it summons; 1 on release (FACT `FUN_14079ed30`).
+    /// Field 13: when it summons; 1 on release (FACT `FUN_14079ed30`), 0 at its animation's event
+    /// 5 (FACT `FUN_14079eee0`).
     pub release: i64,
     /// Field 14: the animation state at its end (`idle`).
     pub end_state: String,
@@ -2596,14 +2613,15 @@ pub struct SelfCast {
     /// [`SelfCast::cost_with`]); it begins only with energy of 0 or more when the cost is above 0
     /// (FACT `FUN_140742080`).
     pub cost: i64,
-    /// Field 8: a bool (UNKNOWN; true for the ice mage's).
+    /// Field 8: a bool (UNKNOWN; true for the ice mage's; no code of the 0x10E reads it, FT7).
     pub field_8: bool,
     /// Field 9: false, its effects apply at once, in its begin (FACT `FUN_140742d50` →
     /// `FUN_1407428b0`, the note's section 4.3); true, later (UNKNOWN; INFERRED: at its
     /// animation's event).
     pub deferred: bool,
     /// Field 11: false, the ability finishes at its animation's event 3 (FACT `FUN_1407426d0`,
-    /// the note's section 4.3); what true does is UNKNOWN.
+    /// the note's section 4.3); true, only at its end, held on its holder's 0x81 till then (FACT
+    /// `FUN_140742d50`, `FUN_140742470`; the Fae Trickster's step FT7).
     pub field_11: bool,
     /// Field 14: it needs a weapon (FACT `FUN_140742080`, interface `+0x550`).
     pub weapon_check: bool,
@@ -2931,6 +2949,46 @@ impl Dash {
             slow: float(object, 4).unwrap_or(1.0),
             cost: whole(object, 5).unwrap_or(0),
             cooldown: double(object, 24).unwrap_or(0.0),
+        }
+    }
+}
+
+/// The blink 0xE6 (s1; FACT `FUN_1407a4ca0`, `FUN_1407a4990`, `FUN_1407a40d0`; the Fae
+/// Trickster's step FT4): its begin does nothing on the authority; its client sends its direction
+/// in `SetDirection` and moves itself, and the authority then pays f1 by the above-zero rule, or
+/// does nothing at all, spawns its 0x146 where its player stood, moves its player f0 along the
+/// direction to the first block, and starts f6. Each field at the schema's default when left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blink {
+    /// f0: how far it moves its player, in blocks.
+    pub distance: f32,
+    /// f1: its energy, paid whole while the whole number is above 0.
+    pub cost: i64,
+    /// f6: its cooldown in seconds, from its move.
+    pub cooldown: f64,
+    /// f7 and f8: its cooldown's VFX and sound.
+    pub cooldown_vfx: String,
+    /// See [`Blink::cooldown_vfx`].
+    pub cooldown_sound: String,
+    /// f13 (default 0): whether its direction is its client's 3-D aim (1), rather than its
+    /// player's facing made flat (0).
+    pub aim_3d: bool,
+    /// Whether it holds what the engine does not run: f9 (a blink to a found entity), f10 (its
+    /// 0x146 after the move), f11 (the found entity destroyed) or f12 (an animation to wait for).
+    pub unread: bool,
+}
+
+impl Blink {
+    fn read(object: &Object<'_>) -> Self {
+        let set = |field| boolean(object, field, false);
+        Self {
+            distance: float(object, 0).unwrap_or(0.0),
+            cost: whole(object, 1).unwrap_or(0),
+            cooldown: double(object, 6).unwrap_or(0.0),
+            cooldown_vfx: text(object, 7),
+            cooldown_sound: text(object, 8),
+            aim_3d: whole(object, 13) == Some(1),
+            unread: set(9) || set(10) || set(11) || !text(object, 12).is_empty(),
         }
     }
 }
@@ -4047,8 +4105,8 @@ mod tests {
             );
         }
         // The uses it runs are kinds it runs, but a melee's, a teleport's or a charge's, a charged
-        // shooter's, a blast leap's, a channel's, a breath's and a multishot's own (`RUN_USES`); so
-        // are both swaps.
+        // shooter's, a blast leap's, a channel's, a breath's, a multishot's and a blink's own
+        // (`RUN_USES`); so are both swaps.
         let own = [
             tables::MELEE_COMPONENT,
             DASH_COMPONENT,
@@ -4057,6 +4115,7 @@ mod tests {
             CHANNEL_USE,
             BREATH_USE,
             MULTISHOT_USE,
+            BLINK_USE,
         ];
         assert!(
             RUN_USES
@@ -4454,9 +4513,9 @@ mod tests {
         };
         let places = vec![field(15, object(vec![string(0, "basic")]))];
         let spawn = || (0x11A, body(vec![base(0.0), places.clone()]));
-        assert!(holding(1, spawn()).is_ready());
-        let every_other = holding(2, spawn());
-        assert_eq!(every_other.unread, ["abilities/zq/snare"]);
+        assert!(holding(1, spawn()).is_ready() && holding(2, spawn()).is_ready());
+        let never = holding(0, spawn());
+        assert_eq!(never.unread, ["abilities/zq/snare"]);
         // Any effect runs on its dead holder since the Tomb Raiser's step TR6.
         let stats = (tables::STAT_EFFECT_COMPONENT, body(vec![base(2.0)]));
         assert!(holding(1, stats).is_ready());

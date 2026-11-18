@@ -44,13 +44,17 @@
 //! a window opens or a use begins, so `hit`s of one use take a target once (FACT `FUN_14076f7f0`,
 //! `FUN_14076e410`). A use of a 0xBA fires one bullet at each shot event, as a mob's, by a turret's
 //! volley at its target (INFERRED, a creature's never seen), and a use of a 0x184 channels as a
-//! mob's does (`uses`), its f14 mods left out (ours; the Dracolyte's step DR10). The f23 of a 0x6C,
-//! or the f17 of a 0x184, holds that ability from its use, and at its end its 0x112 tells
-//! `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on phoenixes). What its mind asks
-//! waits for the last use's end or a cooled ability while it has a target (ours; OBSERVED, a
-//! phoenix's next use in the frame of that `CooldownComplete`). Left out: the animation's
-//! `movespeed_` and `rotate_off` events, and the `redirectaggro` tag that wins a pick at once (FACT
-//! `FUN_14077a140`), held only by player-side minions such as decoys, so it matters only in PvP.
+//! mob's does (`uses`), its f14 mods left out (ours; the Dracolyte's step DR10). A use of a 0x10E
+//! is drawn only while its 0x11E shape, a hand's reach about its bone (ours, its skeleton unposed),
+//! meets its target, and puts its f2 on itself at once, as a mob's (FACT `FUN_140702120` runs the
+//! shape as a finder, INFERRED as the server's pick, and `FUN_140742d50`; testing only the brain's
+//! target is ours; the Fae Trickster's step FT7). The f23 of a 0x6C, or the f17 of a 0x184, holds
+//! that ability from its use, and at its end its 0x112 tells `CooldownComplete` with two empty
+//! strings (OBSERVED 5 of 5 on phoenixes). What its mind asks waits for the last use's end or a
+//! cooled ability while it has a target (ours; OBSERVED, a phoenix's next use in the frame of that
+//! `CooldownComplete`). Left out: the animation's `movespeed_` and `rotate_off` events, and the
+//! `redirectaggro` tag that wins a pick at once (FACT `FUN_14077a140`), held only by player-side
+//! minions such as decoys, so it matters only in PvP.
 //!
 //! The stat effects of its spawn's 0x11A f14 go on its sheet, unended, told in its birth's frame as a
 //! mob's sheet's above its slows' keys, each effect under an id of its own; no 0x102 names them
@@ -66,7 +70,7 @@ use trove_content::tables::{EffectDetail, Prefab, StatEffect};
 use super::turret::ACTION_TIME_MOD;
 use super::uses::Uses;
 use super::{EntitySpawn, distance};
-use crate::combat::Dice;
+use crate::combat::{Dice, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
 use crate::content::WorldContent;
 use crate::cooldowns::COOLDOWN_COMPONENT;
 use crate::data::{Ai, Data};
@@ -264,9 +268,14 @@ impl Walker {
             .position(|(_, path)| path.eq_ignore_ascii_case(ability))
     }
 
-    /// The slots of the sequence of `creature` it uses at `now` (module docs): `dice` are asked only
-    /// between two.
-    fn draw(&self, creature: &Prefab, now: Instant, dice: &mut Dice) -> VecDeque<usize> {
+    /// The slots of the sequence of `creature` it uses at `now` among those whose first ability
+    /// `opens` (module docs): `dice` are asked only between two.
+    fn draw(
+        &self,
+        creature: &Prefab,
+        (now, opens): (Instant, impl Fn(&str) -> bool),
+        dice: &mut Dice,
+    ) -> VecDeque<usize> {
         let cools = |ability: &String| {
             let until = self.slot_of(ability).and_then(|at| self.cooling.get(&at));
             until.is_some_and(|until| now < *until)
@@ -275,6 +284,7 @@ impl Walker {
             .sequences
             .iter()
             .filter(|sequence| sequence.weight > 0 && !sequence.abilities.iter().any(cools))
+            .filter(|sequence| sequence.abilities.first().is_none_or(|first| opens(first)))
             .collect();
         let mut roll = match open.as_slice() {
             [_, _, ..] => dice.unit() * open.iter().map(|s| s.weight).sum::<u32>() as f32,
@@ -403,9 +413,29 @@ impl Sim {
             }
             !over
         });
+        // A self-cast's shape about its bone must meet the target (module docs).
+        let (here, yaw) = (walker.brain.position(now), walker.brain.yaw());
+        let target = walker.brain.target();
+        let target = target.and_then(|target| foes.iter().find(|(foe, _)| *foe == target));
+        let touches = |ability: &str| {
+            let used = content.prefabs.get(ability);
+            let cast = used.filter(|used| used.self_cast.is_some());
+            cast.and_then(|used| used.brain_shape.as_ref())
+                .is_none_or(|gate| {
+                    let reach = MeleeReach {
+                        shape: gate.shape,
+                        on_bone: gate.bone.is_some(),
+                        sweep: None,
+                    };
+                    let meets = |&(_, at): &(EntityId, [f32; 3])| {
+                        reach.reaches(here, Some(yaw), at, TARGET_RADIUS, MOB_HEIGHT)
+                    };
+                    target.is_some_and(meets)
+                })
+        };
         if walker.asked && !walker.uses.busy() && walker.next.is_empty() {
             walker.next = creature.map_or_else(VecDeque::new, |creature| {
-                walker.draw(creature, now, &mut self.dice)
+                walker.draw(creature, (now, touches), &mut self.dice)
             });
             walker.asked = walker.next.is_empty();
         }
@@ -418,18 +448,21 @@ impl Sim {
         let mut slow = None;
         if let Some((slot, _, path, ability)) = using {
             let lasts = content.swings.get(spawned, path).is_some()
-                || content.shots.get(spawned, path).is_some();
+                || content.shots.get(spawned, path).is_some()
+                || ability.is_some_and(|ability| ability.self_cast.is_some());
             if lasts {
                 walker.uses.begin(slot, now);
                 slow = ability.and_then(|ability| ability.swing.as_ref()?.slow);
             }
             let cooldown = ability.and_then(|ability| {
                 let channel = ability.channel.as_ref().map(|channel| channel.cooldown);
+                let cast = ability.self_cast.as_ref().map(|cast| cast.cooldown);
                 ability
                     .swing
                     .as_ref()
                     .map(|swing| swing.cooldown)
                     .or(channel)
+                    .or(cast)
             });
             let cooldown = cooldown.and_then(|secs| Duration::try_from_secs_f64(secs).ok());
             if let Some(cooldown) = cooldown.filter(|cooldown| !cooldown.is_zero()) {

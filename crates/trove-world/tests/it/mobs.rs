@@ -4176,10 +4176,9 @@ fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares
     let wave = "autumn_pinman autumn_pinman primordial_pinman spring_pinman".split(' ');
     assert_eq!(kinds(&hit(&mut t, 0.02, &mut now).0), Vec::from_iter(wave));
     assert!(hit(&mut t, 1.0, &mut now).0.is_empty());
-    // A player's chain of an f3 trigger stays off the engine.
+    // A player's chain of an f3 trigger runs too (faetrickster step FT1).
     let tier1 = "abilities/subclass/adventurer/adventurer_effect_tier1";
-    let ready = Readiness::of_chain(tier1, &content.prefabs);
-    assert!(!ready.chain_ready() && ready.mob_ready());
+    assert!(Readiness::of_chain(tier1, &content.prefabs).chain_ready());
 }
 
 /// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG4): the first Primordial

@@ -86,7 +86,11 @@
 //! of its target while its client moves its player, hitting on its way at each position reported
 //! (`Sim::rush_path`), and stops with its end hit (`Sim::rush_end`) at the exe's three rules, no
 //! closer tested at a new position alone, or before its player's next begin (the knight's step KN8,
-//! its design's D14 and D15); what drops a blast drops it with no hit.
+//! its design's D14 and D15); what drops a blast drops it with no hit. A blink 0xE6 starts nothing
+//! at its begin; its first `SetDirection` ([`AbilityInput::Blink`]), before its end or after it,
+//! pays its f1 by the above-zero rule or does nothing at all, then its 0x146 is born where its
+//! player stood and its player recorded where its box swept along the direction stops, with no
+//! word to its client (`Sim::blink`), and its f6 starts (the Fae Trickster's step FT4).
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
@@ -97,8 +101,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, CHANNEL_USE, Dash, Fan, Melee, Modifier, Multishot, Readiness, Rush,
-    SelfCast, Thrower, UseKind, prefab_key,
+    AbilityUse, AbilityUses, Blink, CHANNEL_USE, Dash, Fan, Melee, Modifier, Multishot, Readiness,
+    Rush, SelfCast, Thrower, UseKind, prefab_key,
 };
 
 use crate::ability_entities::{EntitySpawn, ShotHit};
@@ -144,11 +148,13 @@ pub(crate) const FINDER_CAST_SOURCE: i64 = -1;
 /// ends and item RPCs count, and are queued with no cap of their own.
 pub(crate) const QUEUE_HELD_LIMIT: usize = 9;
 
-/// The f13 of a 0x16E the engine begins: it summons on release, at its end (FACT, the authority's
-/// OnEnd `FUN_14079ed30` with f13 1, note section 4.2). Where a 0x16E with another f13 summons is
+/// The f13s of a 0x16E the engine begins, each summoning at its end: 1 on release (FACT, the
+/// authority's OnEnd `FUN_14079ed30`, note section 4.2), and 0 at its animation's event 5, where
+/// the client's use ends, so the end comes a frame or two after it (FACT `FUN_14079eee0`;
+/// INFERRED the lag; the Fae Trickster design's D9). Where a 0x16E with another f13 summons is
 /// UNKNOWN, so the engine begins none (the plan's rule: the engine runs an ability only when it
 /// can run all of it).
-pub(crate) const RELEASE_ON_END: i64 = 1;
+pub(crate) const RELEASE_AT_END: [i64; 2] = [0, 1];
 
 /// The charges of a launcher's f6 cooldown, which has no charges field of its own (FACT
 /// `FUN_140659d10` passes 1 to `FUN_14065ca10`).
@@ -321,6 +327,14 @@ pub enum AbilityInput {
         /// Where its client had it.
         position: [f32; 3],
     },
+    /// The item RPC `SetDirection` of a blink, on its component 115: the direction its client
+    /// moves it (FACT `FUN_1407a4550`).
+    Blink {
+        /// The RPC's counter.
+        counter: i64,
+        /// The direction.
+        direction: [f32; 3],
+    },
     /// The item RPC `SetDirection` of a summon.
     Aim {
         /// The RPC's counter.
@@ -347,6 +361,10 @@ pub enum AbilityInput {
         /// Its path.
         path: String,
     },
+    /// `BeginJumpWithId`: its player's jump, whose start each held 0x388 hears at once
+    /// (`Sim::hear_jump`; faetrickster step FT3). troved has no jump check (the exe's asks the
+    /// jump provider, `FUN_140764330`).
+    Jumped,
     /// A begin troved does not run on the engine: it interrupts the running ability and becomes
     /// the current counter.
     Other {
@@ -487,6 +505,11 @@ pub enum RunningKind {
         /// Whether it fired, which it does once.
         fired: bool,
     },
+    /// A 0xE6's blink (module docs).
+    Blink {
+        /// Whether its `SetDirection` came, which it takes once.
+        blinked: bool,
+    },
 }
 
 /// A charge's flight ([`RunningKind::Rush`]; FACT `FUN_14075a930`, `FUN_14075d820`).
@@ -547,6 +570,8 @@ pub enum ItemRpc {
     },
     /// `SetDirection`.
     Aim(Aim),
+    /// `SetDirection` of a blink: its direction.
+    Blink([f32; 3]),
     /// `SetPositionTarget`: the target and the client's position.
     PositionTarget([f32; 3], [f32; 3]),
     /// troved's [`AbilityInput::Retier`], which goes with the shot behind it.
@@ -821,6 +846,15 @@ pub(crate) enum Handed {
         /// Where it lands.
         to: [f32; 3],
     },
+    /// A blink's paid move along its unit direction (`Sim::blink`).
+    Blink {
+        /// The player's entity.
+        owner: EntityId,
+        /// Its ability's path.
+        path: String,
+        /// The direction.
+        direction: [f32; 3],
+    },
     /// A blast leap's blast over ground: its explosion's spawn, carrying its draw (module docs).
     Blast(Box<EntitySpawn>),
     /// A breath's spend of its owner's pool of its fuel type at its arrival, or a multishot's after
@@ -994,8 +1028,8 @@ impl<'a> Scene<'a> {
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
 /// shooter, a 0x2FC fan, a 0x7E0 multishot, a 0xBE charged shooter, a 0x72 thrower, a 0x222
 /// launcher, a 0x78 teleport, a 0x184 channel, a 0x198 breath, a 0x6C melee, which troved swings,
-/// a 0x16E summon with f13 1 (`RELEASE_ON_END`) or a 0x10E self-cast with f9 false and, with a
-/// finder, f20 true.
+/// a 0x16E summon with f13 0 or 1 (`RELEASE_AT_END`) or a 0x10E self-cast with f9 false and, with a
+/// finder, f20 true, or a 0xE6 blink.
 /// Not a self-cast with f9 true, since when its effects apply is UNKNOWN (note section 4.3), nor
 /// one with a finder and f20 false, whose refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
@@ -1011,9 +1045,10 @@ pub fn engine_begins(ability: &AbilityUse) -> bool {
         | UseKind::Rush(_)
         | UseKind::Channel(_)
         | UseKind::Breath(_)
+        | UseKind::Blink(_)
         | UseKind::Melee(_) => true,
         UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
-        UseKind::Summon(summon) => summon.release == RELEASE_ON_END,
+        UseKind::Summon(summon) => RELEASE_AT_END.contains(&summon.release),
         UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => false,
     }
 }
@@ -1215,6 +1250,9 @@ impl Player {
                 direction,
                 target,
             } => self.rpc_arrived(scene, counter, ItemRpc::Aim(Aim { direction, target })),
+            AbilityInput::Blink { counter, direction } => {
+                self.rpc_arrived(scene, counter, ItemRpc::Blink(direction));
+            }
             AbilityInput::PositionTarget {
                 counter,
                 target,
@@ -1234,6 +1272,8 @@ impl Player {
                 path,
                 slot_type,
             } => self.other(scene, counter, path, slot_type),
+            // Heard by the instance alone (`Instance::ability_input`).
+            AbilityInput::Jumped => {}
         }
     }
 
@@ -1406,7 +1446,9 @@ impl Player {
                 .energy(now)
                 .may_begin(throw_cost(ability, throw), EnergyRule::AboveZero),
             #[allow(clippy::cast_precision_loss)]
-            UseKind::Dash(Dash { cost, .. }) | UseKind::Rush(Rush { cost, .. }) => self
+            UseKind::Dash(Dash { cost, .. })
+            | UseKind::Rush(Rush { cost, .. })
+            | UseKind::Blink(Blink { cost, .. }) => self
                 .energy(now)
                 .may_begin(*cost as f32, EnergyRule::AboveZero),
             #[allow(clippy::cast_precision_loss)]
@@ -1617,6 +1659,8 @@ impl Player {
             }
             // No cost and no cooldown (FACT, no field); it waits for its RPC.
             UseKind::Breath(_) => RunningKind::Breath { fired: false },
+            // Nothing on the authority until its `SetDirection` (FACT `FUN_1407a48b0`).
+            UseKind::Blink(_) => RunningKind::Blink { blinked: false },
             UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => {
                 return;
             }
@@ -1812,6 +1856,7 @@ impl Player {
             | RunningKind::BlastLeap { .. }
             | RunningKind::Channel { .. }
             | RunningKind::Breath { .. }
+            | RunningKind::Blink { .. }
             | RunningKind::Swings => (None, None),
         };
         trace!(session = %scene.owner, "an ability ended");
@@ -1819,7 +1864,7 @@ impl Player {
             player: self.entity,
         });
         self.heard_end(scene, heard);
-        // A summon the engine runs releases at its end (RELEASE_ON_END).
+        // A summon the engine runs releases at its end (RELEASE_AT_END).
         if let Some(aim) = aim {
             let owner = self.entity;
             scene
@@ -2155,6 +2200,39 @@ impl Player {
                     scene.handed.push(Handed::Fire(fire));
                 }
                 self.end_now(scene, counter);
+            }
+            // Its first, also after its end (the Fae Trickster design's D5): paid, its decoy and
+            // move handed off, its f6 started (FACT `FUN_1407a4990`); a refused spend does nothing.
+            (ItemRpc::Blink(sent), RunningKind::Blink { blinked }) if !*blinked => {
+                *blinked = true;
+                let path = running.path.clone();
+                let Some(UseKind::Blink(blink)) = scene.abilities.get(&path).map(|use_| &use_.kind)
+                else {
+                    return;
+                };
+                let way = if blink.aim_3d {
+                    sent
+                } else {
+                    [sent[0], 0.0, sent[2]]
+                };
+                let Some(direction) = crate::ability_entities::unit(way) else {
+                    trace!(session = %scene.owner, "a blink of no direction; dropped");
+                    return;
+                };
+                #[allow(clippy::cast_precision_loss)]
+                let cost = blink.cost as f32;
+                if !self.spend(scene, cost, EnergyRule::AboveZero) {
+                    debug!(session = %scene.owner, "a blink the owner's energy cannot pay; not run");
+                    return;
+                }
+                let owner = self.entity;
+                let strings = (blink.cooldown_vfx.as_str(), blink.cooldown_sound.as_str());
+                self.start_cooldown(scene, &path, blink.cooldown, strings, 1);
+                scene.handed.push(Handed::Blink {
+                    owner,
+                    path,
+                    direction,
+                });
             }
             _ => trace!(session = %scene.owner, "an item RPC of another kind; dropped"),
         }
@@ -2541,8 +2619,8 @@ impl Instance {
     /// each release summons ([`Instance::summon`]), each cast puts its effects on its finder's
     /// targets ([`Instance::cast`]), each blast spawns its explosion, each breath's spend spends
     /// its pool, each begin's item goes to the owner's held 0x5C with s1.f6 and its slot type to
-    /// the owner's triggers and slot swaps, and each spend's energy to its triggers. What they
-    /// tell, in order.
+    /// the owner's triggers and slot swaps, each spend's energy to its triggers, and each jump to
+    /// its 0x388. What they tell, in order.
     fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for handed in handed {
@@ -2562,17 +2640,19 @@ impl Instance {
                     from,
                     to,
                 } => {
-                    // Where it lands, recorded with no word to its client, whose own move took it
-                    // there; not past the world's bounds, as a move (`Instance::move_player`).
-                    let landed = Position::new(to[0], to[1], to[2]);
-                    let config = self.config();
-                    if landed.is_near(&config.bounds, config.movement_margin) {
-                        let mut players = self.sim.players.values_mut();
-                        if let Some(player) = players.find(|player| player.entity == owner) {
-                            player.position = landed;
-                        }
-                    }
+                    self.land(owner, to);
                     events.extend(self.dash(owner, &path, (from, to), now));
+                }
+                Handed::Blink {
+                    owner,
+                    path,
+                    direction,
+                } => {
+                    let (born, to) = self.blink(owner, &path, direction, now);
+                    events.extend(born);
+                    if let Some(to) = to {
+                        self.land(owner, to);
+                    }
                 }
                 Handed::Cast { owner, path } => events.extend(self.cast(owner, &path, now)),
                 Handed::Blast(spawn) => {
@@ -2611,11 +2691,24 @@ impl Instance {
         events
     }
 
+    /// Records `owner` at `to` with no word to its client, whose own move took it there; not past
+    /// the world's bounds, as a move (`Instance::move_player`).
+    fn land(&mut self, owner: EntityId, to: [f32; 3]) {
+        let landed = Position::new(to[0], to[1], to[2]);
+        let config = self.config();
+        if landed.is_near(&config.bounds, config.movement_margin) {
+            let mut players = self.sim.players.values_mut();
+            if let Some(player) = players.find(|player| player.entity == owner) {
+                player.position = landed;
+            }
+        }
+    }
+
     /// `input` of `session`'s player at `now` (module docs): what it makes for whom, the player's
     /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet, a
     /// release's summons, a cast's effects), then a self-cast's effects' on its caster and their
-    /// spawns', then the Cursed Skulls its hits struck ([`Instance::skulls_struck`]). Nothing for
-    /// a player not here.
+    /// spawns', then the Cursed Skulls its hits struck ([`Instance::skulls_struck`]); a jump, what
+    /// its held 0x388 apply alone (`Sim::hear_jump`). Nothing for a player not here.
     pub(crate) fn ability_input(
         &mut self,
         session: SessionId,
@@ -2625,6 +2718,12 @@ impl Instance {
         let Some(holder) = self.player_state(session).map(|player| player.entity) else {
             return Vec::new();
         };
+        if let AbilityInput::Jumped = input {
+            let landed = self.sim.hear_jump(holder, now);
+            let mut events = landed.events;
+            events.extend(self.run_spawns(landed.spawns, now));
+            return events;
+        }
         let mut events = self.channel_due(session, now);
         let arriving = match &input {
             AbilityInput::Begin { path, .. } | AbilityInput::Picked { path, .. } => {
@@ -3211,8 +3310,8 @@ pub(crate) fn familiar_of(
 }
 
 /// An ability's own cooldown as a class switch starts it: a 0xBA's, a 0x2FC's or a 0x7E0's f19, a
-/// 0x16E's f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24
-/// (INFERRED for the 0x72 and the 0x222 from what their uses start, `FUN_1407a9b70`,
+/// 0x16E's f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24,
+/// a 0xE6's f6 (INFERRED for the 0x72 and the 0x222 from what their uses start, `FUN_1407a9b70`,
 /// `FUN_140659d10`); 0, so 4 s, for another use, whose own the switch does not read, a 0xBE's f14
 /// and a 0xC8's f16 among them (ours); none without a use, which the switch skips (FACT,
 /// `FUN_1406479d0`).
@@ -3226,9 +3325,9 @@ fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
         UseKind::Thrower(throw) => Some(throw.cooldown_with(&ability.modifiers)),
         UseKind::Launcher(launcher) => Some(f64::from(launcher.cooldown)),
         UseKind::FuelPick(pick) => Some(pick.cooldown),
-        UseKind::Dash(Dash { cooldown, .. }) | UseKind::Rush(Rush { cooldown, .. }) => {
-            Some(*cooldown)
-        }
+        UseKind::Dash(Dash { cooldown, .. })
+        | UseKind::Rush(Rush { cooldown, .. })
+        | UseKind::Blink(Blink { cooldown, .. }) => Some(*cooldown),
         UseKind::ItemEffects(_)
         | UseKind::Melee(_)
         | UseKind::Charged(_)

@@ -5,9 +5,10 @@
 //! none), with f13 a critical one (FACT census exe section 1; the Tomb Raiser's step TR9), and
 //! with f28 one that leaves its victim at or below f7 × its most, both truncated as
 //! f3's, but above 0 (FACT `FUN_140655720`, after the hit's health write), a heal that takes
-//! it from below f7 × its most to at least that, a hit a mob holder lives through that takes its
-//! health from above f7 × its most, as an int64, to at or below it, with f25 not an effect's (f3,
-//! FACT `FUN_1406554e0`; Shadow Titans step PG3), a hit of at least 1 it lives through, but a
+//! it from below f7 × its most to at least that, a hit it lives through, a death save's too
+//! (INFERRED), of at least 1 that takes its health from above f7 × its most, as an int64, to at or
+//! below it, with f25 not an effect's (f3, FACT `FUN_1406554e0`; Shadow Titans step PG3, on a
+//! player since faetrickster step FT1), a hit of at least 1 it lives through, but a
 //! fall's, a spike's, one of flag 2 or with f25 an effect's, f16 and f30 read as f1's (f0, FACT
 //! the same; knight step KN5), its begin of an item at the slot type f14 above 0, an engine-run
 //! item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
@@ -23,6 +24,10 @@
 //! still lingers ([`crate::ability_entities::DEATH_LINGER`] for a minion) the holder counts as live
 //! for that one apply and what it applies to it, so a 0x108 put on it fires at once with the place
 //! it fell, and goes with it; nothing else adds to a dead holder.
+//!
+//! With f23 above 1 only every f23rd of the events it hears queues a fire, the count kept on the
+//! held trigger, from 0 at its add, through its refreshes (FACT `FUN_1406561e0`, after the event's
+//! own tests and before the queue; INFERRED that a refresh keeps it; faetrickster step FT1).
 //!
 //! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
@@ -41,12 +46,17 @@
 //! its fires still queued, as a begin and its end may come in one tick (the Dracolyte's design,
 //! D16; `Sim::hear_end`); its own end takes it with it too (ours: an effect that never ends stays
 //! nowhere without its trigger).
+//!
+//! The jump trigger (0x388) fires at its holder's jump, in the listener's own call, so in the
+//! jump's tick: one of phase `Started` applies its effect to its holder, through CanApply, a held
+//! copy from the same caster refreshed; any other phase never fires, nor does a landing end what
+//! it applied (FACT `FUN_140687030`, `FUN_1406c16c0`; faetrickster step FT3).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use trove_content::tables::{EffectDetail, NEAR_DEATH_REACH};
+use trove_content::tables::{EffectDetail, JUMP_STARTED, NEAR_DEATH_REACH};
 
 use super::{Outcome, SpawnRequest, Via, has_tag};
 use crate::ability_entities::root_of;
@@ -84,8 +94,8 @@ pub(crate) enum Heard<'a> {
         after: f64,
         max: f64,
     },
-    /// A hit of `by`, an effect's or not, took its health, a mob's, from `before` to `after` of
-    /// its most `max`.
+    /// A hit of `by`, an effect's or not, took its health from `before` to `after` of its most
+    /// `max`.
     Fell {
         by: EntityId,
         effect: bool,
@@ -134,7 +144,7 @@ impl Sim {
             Heard::NearDeath { dead } => self.ents.tags.get(&dead).map_or(&[][..], Vec::as_slice),
             _ => &[],
         };
-        let fires: Vec<Fire> = self
+        let heard: Vec<(Fire, u32)> = self
             .effects
             .on(holder)
             .filter_map(|held| {
@@ -201,14 +211,28 @@ impl Sim {
                 let target = if trigger.on_holder { holder } else { other };
                 let death =
                     matches!(event, Heard::Died { .. }).then(|| (holder, held.prefab.clone()));
-                fires.then_some(Fire {
+                let fire = Fire {
                     trigger: held.id,
                     target,
                     death,
-                })
+                };
+                fires.then_some((fire, trigger.every))
             })
             .collect();
-        self.effects.fires.extend(fires);
+        for (fire, every) in heard {
+            // Every f23rd event alone fires, counted on the trigger (module docs).
+            if every > 1 {
+                let Some(held) = self.effects.get_mut(fire.trigger) else {
+                    continue;
+                };
+                held.state.heard += 1;
+                if held.state.heard < every {
+                    continue;
+                }
+                held.state.heard = 0;
+            }
+            self.effects.fires.push(fire);
+        }
     }
 
     /// `holder`'s whole energy set, changed, to `energy` of its integer maximum `most`, heard as
@@ -331,6 +355,37 @@ impl Sim {
                     .events
                     .extend(self.cool_down(holder, path, trigger.cooldown));
             }
+        }
+        landed
+    }
+
+    /// `holder`'s jump at `now` (module docs): what its held 0x388 of `Started` apply to it, told,
+    /// and the spawns they ask for.
+    pub(crate) fn hear_jump(&mut self, holder: EntityId, now: Instant) -> Landed {
+        let mut landed = Landed::default();
+        let content = Arc::clone(&self.content);
+        let jumps: Vec<_> = (self.effects.on(holder))
+            .filter_map(
+                |held| match &content.prefabs.get(&held.prefab)?.effect.as_ref()?.detail {
+                    EffectDetail::JumpTrigger { applies, phase, .. } if *phase == JUMP_STARTED => {
+                        Some(applies)
+                    }
+                    _ => None,
+                },
+            )
+            .collect();
+        for applies in jumps {
+            let path = &applies.effect;
+            let Some(effect) = content.prefabs.get(path) else {
+                continue;
+            };
+            if !self.live(holder) || self.check(holder, path, effect, now).is_err() {
+                continue;
+            }
+            let who = (holder, self.cast_by(holder, applies), None);
+            let applied = self.apply_under(who, None, path, Via::of(applies), now);
+            landed.events.extend(applied.events);
+            landed.spawns.extend(applied.spawns);
         }
         landed
     }

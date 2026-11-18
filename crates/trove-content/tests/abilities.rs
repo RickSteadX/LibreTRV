@@ -1279,13 +1279,15 @@ fn delays_refreshes_and_f7_ends_move_only_the_printed_chains() {
         }
     }
     assert!(by_ends.is_empty(), "{by_ends:?}");
-    // Shadow Flip's, the gatlings' full heals' and Empowered Growth's: no gem's (the battle frenzy
-    // and the kill aura are not ready, and of any class).
+    // Shadow Flip's, the gatlings' full heals' and Empowered Growth's, and the large battle
+    // frenzy's since faetrickster step FT1, a gem of any class troved does not wear (the kill aura
+    // is not ready).
     let chloromancer = |name: &str| format!("abilities/chloromancer/{name}");
     let moves = [
         chloromancer("big_effect_spawn_default"),
         chloromancer("chloromancer_gatling_effect_fullhealth_spawner"),
         chloromancer("ultimate/big_chloromancer_gatling_effect_fullhealth_spawner"),
+        "abilities/gems/battle_frenzy_effect_spawner".to_owned(),
         "abilities/neonninja/shadow_flip_effect_spawn".to_owned(),
     ];
     assert!(moved_held.iter().eq(&moves), "{moved_held:?}");

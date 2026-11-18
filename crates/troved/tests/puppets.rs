@@ -2558,3 +2558,219 @@ async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_wit
     act(&harness, gem.id, face).await;
     dealt_on(&harness, gem.id, &swing, &mob).await;
 }
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_fae_trickster`. A level 5 puppet of the install's Fae Trickster, listed since
+/// faetrickster step FT6, with its staff, by a fae that neither dies nor moves. The switch tells
+/// its dodge listener. Its left mouse shoots the plain bullet; after the fae's hit the weak one,
+/// and the plain one again once 4 s pass with no hit. Two jumps 2 s apart add the glide, which
+/// goes 5 s after the second. Blink leaves its decoy where it stood, gone 4 s on, moves the puppet
+/// where the world's blink put it and tells it its energy. Glitterbomb at the fae blasts and stuns
+/// it 0.5 s; Faerie Dance plants 3 staves, gone 15 s on. A switch to the knight ends the dodge
+/// listener at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_fae_trickster_shoots_weakly_when_hit_glides_blinks_bombs_and_dances() {
+    use std::sync::Arc;
+    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const FAE: &str = "abilities/trickster";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor move, and hurt little.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let knight = 0;
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players.with_world(&content), Some(knight)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let me = puppet.entity;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 5,
+        class: Some(ClassName::new("faetrickster").unwrap()),
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let class = |name: &str| PuppetAction::Class {
+        class: ClassName::new(name).unwrap(),
+    };
+    let ability = |name: &str, aim: Option<[f32; 3]>| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{FAE}/{name}")).unwrap()),
+        aim,
+    };
+    // The spawns of `name` in `log`, each's id and place; whether `log` despawns `id`; the entry of
+    // the effect `name` that `log` adds to `holder`, and whether it removes `entry`.
+    let spawns = |log: &[RawMessage], name: &str| -> Vec<(u64, [f32; 3])> {
+        let path = Some(format!("{FAE}/{name}"));
+        let shown = log.iter().filter_map(reading::parse_object_spawn);
+        let named = shown.filter(|shown| shown.asset_path == path);
+        named
+            .filter_map(|it| Some((it.entity, it.position?)))
+            .collect()
+    };
+    let gone = |log: &[RawMessage], id| {
+        log.iter()
+            .any(|m| reading::parse_object_despawn(m) == Some(id))
+    };
+    let held = |log: &[RawMessage], holder, name: &str| {
+        let path = format!("{FAE}/{name}");
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path)?)))
+    };
+    let ended =
+        |log: &[RawMessage], holder, (map, id)| removed_from(log, holder, map, id).then_some(());
+    let first = |log: &[RawMessage], name: &str| spawns(log, name).first().copied();
+    let world = &mut player.world;
+
+    // The switch tells the dodge listener; a staff on, 24 blocks off, the plain bullet.
+    act(&harness, puppet.id, class("faetrickster")).await;
+    let switched = std::time::Instant::now();
+    let listener = |log: &[RawMessage]| held(log, me, "dodge_slowfall_listener");
+    let (_, listener) = until_seen(world, TIMEOUT, listener).await;
+    let staff = PrefabPath::new("equipment/starterweapon_trickster").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(staff.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: None,
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    act(&harness, puppet.id, PuppetAction::Equip { prefab: staff }).await;
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    let teleport = |x, y, z| PuppetAction::Teleport { x, y, z };
+    act(&harness, puppet.id, teleport(x + 24.0, y, z)).await;
+    act(&harness, puppet.id, ability("basic_attack", None)).await;
+    until_seen(world, TIMEOUT, |log| first(log, "bullet_basic_attack")).await;
+
+    // Landed, two jumps 2 s apart: the glide, which goes 5 s after the second.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    act(&harness, puppet.id, PuppetAction::Jump).await;
+    let (_, glide) = until_seen(world, TIMEOUT, |log| held(log, me, "jump_slowfall")).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    act(&harness, puppet.id, PuppetAction::Jump).await;
+    let jumped = std::time::Instant::now();
+    until_seen(world, TIMEOUT, |log| ended(log, me, glide)).await;
+    let glided = jumped.elapsed().as_secs_f32();
+    assert!((4.75..=5.5).contains(&glided), "{glided}");
+
+    // Blink: its decoy where it stood, gone 4 s on, its energy told.
+    let before = energy_told(&harness, puppet.id).await;
+    let from = status(&harness, puppet.id).await.position;
+    act(&harness, puppet.id, ability("blink", None)).await;
+    let (_, (decoy, at)) = until_seen(world, TIMEOUT, |log| first(log, "blink_effect_decoy")).await;
+    let born = std::time::Instant::now();
+    let apart =
+        |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
+    assert!(apart(at, from) < 0.5, "{at:?} {from:?}");
+    until_seen(world, TIMEOUT, |log| gone(log, decoy).then_some(())).await;
+    let lasted = born.elapsed().as_secs_f32();
+    assert!((3.75..=4.5).contains(&lasted), "{lasted}");
+    assert!(apart(status(&harness, puppet.id).await.position, from) > 1.0);
+    assert!(energy_told(&harness, puppet.id).await > before);
+
+    // A fae 1.5 blocks ahead: its hit, then the weak bullet; Glitterbomb blasts and stuns it 0.5 s.
+    let fae = PuppetAction::Spawn {
+        mob: MobName::new("fae").unwrap(),
+        count: 1,
+    };
+    act(&harness, puppet.id, fae).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mob = status(&harness, puppet.id).await.mobs[0].clone();
+    let [x, y, z] = mob.position;
+    act(&harness, puppet.id, teleport(x, y, z - 1.5)).await;
+    act(&harness, puppet.id, PuppetAction::Face { yaw_degrees: 0.0 }).await;
+    let swap = |log: &[RawMessage]| held(log, me, "effect_trickster_evade_debuff");
+    let (_, swap) = until_seen(world, TIMEOUT * 3, swap).await;
+    let middle = Some([x, y + 1.0, z]);
+    act(&harness, puppet.id, ability("basic_attack", middle)).await;
+    let weak = |log: &[RawMessage]| first(log, "bullet_basic_attack_debuffed");
+    until_seen(world, TIMEOUT, weak).await;
+    act(&harness, puppet.id, ability("glitterbomb", middle)).await;
+    let stun = |log: &[RawMessage]| held(log, mob.entity, "glitterbomb_effect_stun");
+    let (bombed, stun) = until_seen(world, TIMEOUT, stun).await;
+    let stunned = std::time::Instant::now();
+    assert!(first(&bombed, "glitterbomb_effect_explosion").is_some());
+    until_seen(world, TIMEOUT, |log| ended(log, mob.entity, stun)).await;
+    let stun_lasted = stunned.elapsed().as_secs_f32();
+    assert!((0.25..=1.0).contains(&stun_lasted), "{stun_lasted}");
+    // 24 blocks off it, 4 s on, the plain bullet again.
+    act(&harness, puppet.id, teleport(x + 24.0, y, z)).await;
+    until_seen(world, TIMEOUT, |log| ended(log, me, swap)).await;
+    act(&harness, puppet.id, ability("basic_attack", None)).await;
+    until_seen(world, TIMEOUT, |log| first(log, "bullet_basic_attack")).await;
+
+    // Faerie Dance, once the switch's start of its own 30 s has run (FACT `FUN_1406479d0`): 3
+    // staves, gone 15 s on.
+    tokio::time::sleep(Duration::from_secs(31).saturating_sub(switched.elapsed())).await;
+    act(&harness, puppet.id, ability("summon_turrets", None)).await;
+    let staves = |log: &[RawMessage]| Some(spawns(log, "summon_turrets_effect_turret"));
+    let (_, staves) = until_seen(world, TIMEOUT, |l| staves(l).filter(|s| s.len() == 3)).await;
+    let planted = std::time::Instant::now();
+    let all_gone = |log: &[RawMessage]| staves.iter().all(|(id, _)| gone(log, *id)).then_some(());
+    until_seen(world, TIMEOUT * 2, all_gone).await;
+    let stood = planted.elapsed().as_secs_f32();
+    assert!((14.5..=16.0).contains(&stood), "{stood}");
+
+    // A switch to the knight ends the dodge listener in the switch.
+    let switched = std::time::Instant::now();
+    act(&harness, puppet.id, class("knight")).await;
+    until_seen(world, TIMEOUT, |log| ended(log, me, listener)).await;
+    assert!(switched.elapsed() <= Duration::from_millis(500));
+}
+
+/// The messages `conn` reads, a mob's chatter too, until `found` finds something in them all,
+/// within `within`: them and what it found.
+async fn until_seen<T>(
+    conn: &mut Client,
+    within: Duration,
+    found: impl Fn(&[RawMessage]) -> Option<T>,
+) -> (Vec<RawMessage>, T) {
+    let (deadline, mut log) = (std::time::Instant::now() + within, Vec::new());
+    loop {
+        if let Some(it) = found(&log) {
+            return (log, it);
+        }
+        let late = std::time::Instant::now() >= deadline;
+        assert!(!late, "not seen in {within:?}");
+        match conn.read(Duration::from_secs(1)).await {
+            Some(Read::Message(message)) => log.push(message),
+            Some(Read::Closed) => panic!("the server closed the connection"),
+            None => {}
+        }
+    }
+}

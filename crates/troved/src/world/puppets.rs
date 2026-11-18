@@ -63,8 +63,8 @@ use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_content::tables::{
-    BREATH_USE, CHARGED_USE, FAN_USE, MULTISHOT_USE, SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind,
-    prefab_key,
+    BLINK_USE, BREATH_USE, CHARGED_USE, FAN_USE, MULTISHOT_USE, SHOOTER_USE, SUMMON_USE,
+    THROWER_USE, UseKind, prefab_key,
 };
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
@@ -1180,6 +1180,9 @@ enum UseRpc {
         target: [f32; 3],
         position: [f32; 3],
     },
+    /// A blink's (0xE6): `SetDirection (vec3f direction)` on 115 (FACT `FUN_1407a4550`), its own
+    /// move then made to where the world's blink put it ([`Puppet::blink`]; faetrickster step FT6).
+    Blink { direction: [f32; 3] },
 }
 
 /// What a picker plays, as the bar's 0x144 tells a client ([`WorldHost::picked_item`]).
@@ -1282,6 +1285,23 @@ impl Routing {
         self.actions
             .carry_out(shared, host, session, inbox, answer, now)
             .await
+    }
+
+    /// Hands the world its jump numbered `jump` at `now` as the game connection hands a client's
+    /// `BeginJumpWithId`: the inputs alone, the puppet relaying the jump itself (faetrickster step
+    /// FT6, the world's jump triggers).
+    fn jumped(
+        &mut self,
+        (host, session): (&WorldHandle, SessionId),
+        jump: i64,
+        objects: &ObjectCatalog,
+        now: Instant,
+    ) {
+        let params = [Param::Int64(jump)];
+        let answer = self.route(objects, now, net_event::BEGIN_JUMP_WITH_ID, &params);
+        if let (Some(answer), Some(inbox)) = (answer, &self.inbox) {
+            (self.actions).post_inputs(host, session, inbox, answer.inputs, now);
+        }
     }
 
     /// Posts the strikes of its uses that fell due by `now`, as the game connection posts a
@@ -1390,6 +1410,11 @@ fn use_events(
             u64::from(net_event::LEAP_COMPONENT),
             vec![Param::Vec3f(target), Param::Vec3f(position)],
         )),
+        UseRpc::Blink { direction } => Some((
+            net_event::SET_DIRECTION,
+            BLINK_USE / 2,
+            vec![Param::Vec3f(direction)],
+        )),
         UseRpc::Held { .. } => None,
     });
     if let Some((name, component, params)) = sent {
@@ -1411,6 +1436,7 @@ fn use_events(
 /// facing or towards `aim`, and a thrower's throw the same way; a summon's aim, its facing or the
 /// way to `aim` on the ground plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height,
 /// and a charge's target the same way; a channel's hold of [`CHANNEL_HOLD`]; none for another use.
+/// A blink's direction goes as a throw's, or its facing for one of f13 0.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
@@ -1444,6 +1470,9 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             direction: towards_aim,
         }),
         UseKind::Channel(_) => Some(UseRpc::Held { hold: CHANNEL_HOLD }),
+        UseKind::Blink(blink) => Some(UseRpc::Blink {
+            direction: if blink.aim_3d { towards_aim } else { facing },
+        }),
         UseKind::Summon(_) | UseKind::Rush(_) => {
             let direction = aim
                 .and_then(|[ax, _, az]| normalized([ax - x, 0.0, az - z]))
@@ -1738,8 +1767,9 @@ impl Puppet {
     /// on its weapon ([`Played`]), aimed at `aim` or ahead ([`use_rpc`]), facing where it does,
     /// through the game connection's routing ([`Routing`]), each carried out before the next, as a
     /// melee pick's end needs its begin's swings, a charged shot or a channel's end after its hold
-    /// ([`Puppet::hold`]), and a charge's line walked after its end ([`Puppet::rush`]); its own
-    /// frames read as its client reads them. A note of the interaction, or why it was refused.
+    /// ([`Puppet::hold`]), and a charge's line walked or a blink's move made after its end
+    /// ([`Puppet::rush`], [`Puppet::blink`]); its own frames read as its client reads them. A note
+    /// of the interaction, or why it was refused.
     async fn use_ability(
         &mut self,
         path: &str,
@@ -1803,10 +1833,24 @@ impl Puppet {
                 .await;
             self.perceive(own.iter().flatten(), now);
         }
-        if let Some(UseRpc::Rush { target, .. }) = rpc {
-            self.rush(target).await;
+        match rpc {
+            Some(UseRpc::Rush { target, .. }) => self.rush(target).await,
+            Some(UseRpc::Blink { .. }) => self.blink().await,
+            _ => {}
         }
         Ok(format!("used {path} on interaction {counter}"))
+    }
+
+    /// Moves itself where the world's blink put it, as its own client moves after its
+    /// `SetDirection`, and tells where it stands ([`WorldHost::blinked_to`]); nowhere when the
+    /// world refused the blink. The world runs the direction's drain, queued before this call,
+    /// first: its decoy is born where the puppet stood.
+    async fn blink(&mut self) {
+        let (session, feet) = (self.session, self.pilot.walker.position);
+        let stop = (self.host).call_world(move |_, host| host.blinked_to(session, feet));
+        if let Ok(Some(to)) = stop.await {
+            self.land_at(to, Instant::now());
+        }
     }
 
     /// Walks a charge's line from where it stands to `target` by [`RUSH_STRIDE`]s, telling each as
@@ -2234,6 +2278,8 @@ impl Puppet {
             self.jumps += 1;
             frame.extend(protocol::jump_begin_relay(self.entity, self.jumps));
             self.jump_key = Some(now + JUMP_KEY);
+            let objects = &self.shared.world_content.objects;
+            (self.routing).jumped((&self.host, self.session), self.jumps, objects, now);
         }
         self.send(frame, inputs.yaw);
         if inputs.jump {

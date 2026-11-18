@@ -120,6 +120,9 @@ pub const COOLDOWN_CHANGE_COMPONENT: u64 = 0x22C;
 pub const PERIODIC_COMPONENT: u64 = 0x13C;
 /// The combat-event trigger (index 150; FACT `FUN_140655ec0`, census exe section 1).
 pub const TRIGGER_COMPONENT: u64 = 0x12C;
+/// The jump trigger, on the 0x12C's base: a jump of its holder applies its s1 (index 452; FACT
+/// `FUN_140687030`, `FUN_1406c16c0`; faetrickster step FT3).
+pub const JUMP_TRIGGER_COMPONENT: u64 = 0x388;
 /// The periodic spawner, which applies its effect to what its finder picks (index 132; FACT
 /// `FUN_1405fc500`, census exe section 6).
 pub const PULSE_COMPONENT: u64 = 0x108;
@@ -604,8 +607,8 @@ pub struct Prefab {
     pub shooter: Option<super::Shooter>,
     /// 0x11E f0's class: how a brain uses it ([`BRAIN_USE_COMPONENT`]).
     pub brain_use: Option<String>,
-    /// 0x11E s1: an `AreaPhysics` use's shape, which must find the brain's target (FACT
-    /// `FUN_1407022a0`).
+    /// 0x11E s1: an `AreaPhysics` use's shape, which must find the brain's target (ours; FACT
+    /// `FUN_140702120` runs it as a finder, INFERRED as the server's pick).
     pub brain_shape: Option<BrainShape>,
     /// A `Throw` use's own f1: the spawner whose `ThrowTarget` lob must reach the brain's target
     /// (FACT `FUN_140702450`); empty where its f0 is 0 or its f1 empty (the user's own thrower),
@@ -1773,6 +1776,11 @@ impl Effect {
                 at_once: boolean(section(2), 2, false),
             }),
             TRIGGER_COMPONENT => EffectDetail::Trigger(Trigger::read(section(1), section(2))),
+            JUMP_TRIGGER_COMPONENT => EffectDetail::JumpTrigger {
+                applies: Applies::read(section(1)),
+                phase: whole(section(2), 0).unwrap_or(0),
+                field_1: boolean(section(2), 1, false),
+            },
             PULSE_COMPONENT => EffectDetail::Pulse(Pulse {
                 applies: Applies::read(section(1)),
                 period: double(section(2), 1).unwrap_or(1.0),
@@ -1996,6 +2004,7 @@ impl Effect {
             EffectDetail::Once(applies)
             | EffectDetail::Periodic(Periodic { applies, .. })
             | EffectDetail::Trigger(Trigger { applies, .. })
+            | EffectDetail::JumpTrigger { applies, .. }
             | EffectDetail::Pulse(Pulse { applies, .. }) => out.push(&applies.effect),
             EffectDetail::Stats(_)
             | EffectDetail::Shield { .. }
@@ -2125,6 +2134,17 @@ pub enum EffectDetail {
     Periodic(Periodic),
     /// 0x12C.
     Trigger(Trigger),
+    /// 0x388: what a jump of its holder applies to it, at once, a held copy from the same caster
+    /// refreshed (FACT `FUN_140687030`, `FUN_1406c16c0`).
+    JumpTrigger {
+        /// s1.
+        applies: Applies,
+        /// s2 f0: the jump's phase it fires at, `Started` 0 alone ever heard ([`JUMP_STARTED`];
+        /// FACT: its listener leaves the slots of `Ended` 1 and `Landed` 2 empty).
+        phase: i64,
+        /// s2 f1, unread (UNKNOWN; the jump thruster's alone sets it).
+        field_1: bool,
+    },
     /// 0x108.
     Pulse(Pulse),
     /// 0x2BC.
@@ -3002,9 +3022,12 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f0, f1, f2, f9, f10, f13, f14, f15 and f28, f14's removal f21, run as f20, and f33 and f34 as
-/// shares.
-const UNRUN_EVENTS: [u64; 13] = [3, 8, 11, 12, 17, 18, 26, 32, 35, 36, 37, 38, 39];
+/// f0, f1, f2, f3, f9, f10, f13, f14, f15 and f28, f14's removal f21, run as f20, and f33 and f34
+/// as shares.
+const UNRUN_EVENTS: [u64; 12] = [8, 11, 12, 17, 18, 26, 32, 35, 36, 37, 38, 39];
+
+/// A jump's start, the one phase of 0x388's s2 f0 that fires (FACT, its names `0x1413576c0`).
+pub const JUMP_STARTED: i64 = 0;
 
 /// How near f9's death must be, in blocks, 3D (FACT `FUN_140655a20`: distance² under 400).
 pub const NEAR_DEATH_REACH: f32 = 20.0;
@@ -3029,7 +3052,7 @@ pub struct Trigger {
     /// killed it (FACT `FUN_140655a20`).
     pub on_near_death: bool,
     /// Field 3: a hit takes its holder's health from above f7 × its most to at or below it, the
-    /// holder living (FACT `FUN_1406554e0`); run on a mob alone ([`Trigger::fell_only`]).
+    /// holder living (FACT `FUN_1406554e0`).
     pub on_fell: bool,
     /// Field 25: f0 and f3 hear no effect's hit (FACT `FUN_1406554e0`, its flag 1).
     pub fell_unheard_effects: bool,
@@ -3064,11 +3087,14 @@ pub struct Trigger {
     pub chance: f64,
     /// Field 4 (default 0): its holder's cooldown in seconds, keyed by the effect's path.
     pub cooldown: f64,
+    /// Field 23 (default 1): it fires on every Nth of its events, N this, counted on the held
+    /// trigger from its add (FACT `FUN_1406561e0`; its counter f24 is 0 on every install 0x12C).
+    pub every: u32,
     /// Field 6 (default true): the effect goes on its holder, else on the event's other side,
     /// the victim of a hit, the healer of a heal.
     pub on_holder: bool,
     /// Its fields set away from their defaults that the engine does not run: every other event,
-    /// the every-Nth f23 and the tag gate f22.
+    /// an f23 below 1 and the tag gate f22.
     pub unread: Vec<u64>,
 }
 
@@ -3078,9 +3104,10 @@ impl Trigger {
             .into_iter()
             .filter(|&field| boolean(s2, field, false))
             .collect();
+        let every = whole(s2, 23).unwrap_or(1);
         let set = [
             (31, whole(s2, 31).unwrap_or(-1) >= 0),
-            (23, whole(s2, 23).unwrap_or(1) != 1),
+            (23, every < 1),
             (22, !text(s2, 22).is_empty()),
         ];
         unread.extend(
@@ -3108,16 +3135,10 @@ impl Trigger {
             energy_at_least: float(s2, 34).filter(|share| *share >= 0.0),
             chance: double(s2, 5).unwrap_or(1.0),
             cooldown: double(s2, 4).unwrap_or(0.0),
+            every: u32::try_from(every).unwrap_or(1),
             on_holder: boolean(s2, 6, true),
             unread,
         }
-    }
-
-    /// Whether the one event or gate the engine does not run is f3, which a mob's hits are heard
-    /// for alone (Shadow Titans step PG3; [`super::Readiness::mob_ready`]).
-    #[must_use]
-    pub fn fell_only(&self) -> bool {
-        self.unread == [3]
     }
 }
 
@@ -3807,7 +3828,9 @@ impl Explosion {
     }
 }
 
-/// The effects 0x140 applies when its entity spawns (FACT `FUN_1406be050`).
+/// The effects 0x140 applies when its entity spawns (FACT `FUN_1406be050`). An ability item's own
+/// 0x140 lands on the item, not its player (FACT), so it does nothing and the engine runs none; its
+/// readiness still passes (Faerie Dance's; the Fae Trickster design's D10).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AtSpawn {
     /// Field 0: effects written inline, each a `polymorphicobject`.
@@ -4615,11 +4638,11 @@ pub(super) mod tests {
         assert_eq!(flags, (true, false, false));
         assert_eq!((on_hit.dealt_tag.as_str(), on_hit.chance), ("zqshot", 0.25));
         assert!(on_hit.on_low_victim && on_hit.blocked_tags == ["zqblocked"]);
-        // Left out: no heal, no begin, no cooldown; its crit event runs, its every-Nth does not.
+        // Left out: no heal, no begin, no cooldown; its crit event and its every-Nth run.
         let rest = (on_hit.on_healed, on_hit.on_begin, on_hit.cooldown);
         assert_eq!(rest, (false, -1, 0.0));
-        assert!(on_hit.on_critical);
-        assert_eq!(on_hit.unread, [23]);
+        assert!(on_hit.on_critical && on_hit.every == 2);
+        assert!(on_hit.unread.is_empty());
         assert_eq!(trigger.reaches(), ["abilities/zq/seed"]);
         // The Solarion's step SO4: f21 removes as f20, and f33 and f34 are energy shares.
         let shares = vec![int(14, 1), int(21, 1), real(33, 0.0), real(34, 0.5)];

@@ -79,10 +79,11 @@
 //! first, refreshed or not (FACT `FUN_1406ed5f0`): a mob's cast since Shadow Titans step HK6,
 //! every caster's since the Tomb Raiser's step TR12, so a one-fire 0x108 fires again at its next
 //! add. The stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which
-//! fires first at its add), the trigger (0x12C), the shaped hit (0x2FE), the scale by health
-//! (0x2BC) and the leech (0x232) have their own files; a refresh leaves a kind's state as it was, but a
-//! leech's spent use, which it renews (`leech`). A played animation (0x2BA) goes as a heal does
-//! (FACT `FUN_1405fba90`), its state played on a minion (`crate::ability_entities`), and so do a
+//! fires first at its add), the triggers (0x12C, and 0x388, a jump's), the shaped hit (0x2FE), the
+//! scale by health (0x2BC) and the leech (0x232) have their own files; a refresh leaves a kind's
+//! state as it was, but a leech's spent use, which it renews (`leech`). A played animation (0x2BA)
+//! goes as a heal does (FACT `FUN_1405fba90`), its state played on a minion
+//! (`crate::ability_entities`), and so do a
 //! fuel change (0x20C), its holder's pool changed first (FACT `FUN_1406de0e0`, [`crate::fuel`]), an
 //! absorb (0x260), its receiver's pool first, the receiver its holder's owner or, for `Parent`, the
 //! holder of the first effect up its chain of parents (else its caster) where it holds pools, and
@@ -188,10 +189,12 @@ pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 /// birth (OBSERVED: its birth carries no 0x102), and the scale 0x156 it derives from (ours: a told
 /// one's end would shrink the shape a client has, unasked, FACT `FUN_140737490`), and the bare
 /// effect (OBSERVED: the Solarion's `familiar_rebirth_delay` never, in five goldens; its D31), but
-/// one that holds a [`VFX_MODULE`]. A held 0x5C with an icon is told all the same
+/// one that holds a [`VFX_MODULE`], and the jump trigger (OBSERVED: the Fae Trickster's never, 0 of
+/// 4 switch frames). A held 0x5C with an icon is told all the same
 /// ([`trove_content::tables::ApplyEffects::icon`]).
-pub(crate) const SERVER_ONLY: [u64; 9] =
-    [0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2];
+pub(crate) const SERVER_ONLY: [u64; 10] = [
+    0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2, 0x388,
+];
 
 /// The VFX module, which names a `.pkfx` particle: a bare effect (0x1D2) holding one is told as
 /// before the Solarion's step SO2 (INFERRED: D31's untold ones hold none; 10 of the install's,
@@ -347,6 +350,8 @@ pub struct KindState {
     /// The tiers fuel tiers (0x1CE) put on, by index, each with the effects it added or refreshed
     /// (`kinds`).
     pub tiers: BTreeMap<usize, Vec<EntityId>>,
+    /// A trigger's (0x12C) events heard since its last fire, toward its f23 (`trigger`).
+    pub heard: u32,
 }
 
 /// One held effect (module docs).
@@ -2162,9 +2167,9 @@ impl Sim {
 
     /// The mob `id`'s own effects at its birth, before its spawn is told (Shadow Titans steps S3a
     /// and B5): what its prefab's 0x140 applies, as an ability entity's does (FACT
-    /// `FUN_1406be050`), cast by itself, each that the engine runs whole as a mob's
-    /// ([`Readiness::mob_ready`], its 0x12C's f3 too) on it, once, its health keeping its share of
-    /// the most they leave it (ours). Their adds are told to no one, and their mods and that most
+    /// `FUN_1406be050`), cast by itself, each that the engine runs whole
+    /// ([`Readiness::chain_ready`]) on it, once, its health keeping its share of the most they
+    /// leave it (ours). Their adds are told to no one, and their mods and that most
     /// go in its spawn ([`MobView::mods`], [`MobView::health`]; OBSERVED 103-463 capture
     /// 2026-11-14: the Dreadnought's MaxHealth × 3, 3 of 3, and the snakes' × 0.5, 17 of 17, in the
     /// spawn's 0x0E f1 with the whole health in 0x02 and no 0x102 entry). What the players are
@@ -2181,7 +2186,7 @@ impl Sim {
         let before = self.ents.vitals.get(&id).copied();
         let mut out = Application::default();
         for path in paths.unwrap_or_default() {
-            if !Readiness::of_chain(path, &content.prefabs).mob_ready() {
+            if !Readiness::of_chain(path, &content.prefabs).chain_ready() {
                 debug!(effect = %path, "a mob's own effect the engine does not run whole");
                 continue;
             }
@@ -2254,7 +2259,7 @@ impl Sim {
         let before = self.ents.vitals.get(&id).copied();
         let mut events = Vec::new();
         for path in attached {
-            if !Readiness::of_chain(path, &content.prefabs).mob_ready() {
+            if !Readiness::of_chain(path, &content.prefabs).chain_ready() {
                 debug!(effect = %path, "a mob's zone spawn's effect the engine does not run whole");
                 continue;
             }

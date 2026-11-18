@@ -450,6 +450,18 @@ impl Instance {
         sim.dash(&blocks, owner, path, way, now)
     }
 
+    /// [`Sim::blink`] over the world's blocks.
+    pub(crate) fn blink(
+        &mut self,
+        owner: EntityId,
+        path: &str,
+        direction: [f32; 3],
+        now: Instant,
+    ) -> (Vec<Outgoing>, Option<[f32; 3]>) {
+        let (sim, blocks) = self.sim_and_blocks();
+        sim.blink(&blocks, owner, path, direction, now)
+    }
+
     /// [`Sim::run_spawns`] over the world's blocks.
     pub(crate) fn run_spawns(
         &mut self,

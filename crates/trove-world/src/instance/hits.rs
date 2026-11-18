@@ -1210,6 +1210,22 @@ impl Sim {
         if saved {
             self.hear(struck.target, Heard::Saved);
         }
+        // Its 0x12C's f3 hears a hit of at least 1 it lives through, a save's too, as a mob's.
+        let max = self
+            .ents
+            .vitals
+            .get(&struck.target)
+            .map(|vitals| vitals.max);
+        if let Some(max) = max.filter(|_| !ended && amount >= 1.0 && struck.hit.heard()) {
+            let fell = Heard::Fell {
+                by: dealer.entity,
+                effect: struck.hit.damage.flags & EFFECT_HIT_FLAG != 0,
+                before,
+                after,
+                max,
+            };
+            self.hear(struck.target, fell);
+        }
         ended
     }
 

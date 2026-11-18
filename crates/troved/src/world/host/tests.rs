@@ -7562,6 +7562,26 @@ fn engine_fixture_with(
     (f, to_alice, to_bob, item, path)
 }
 
+/// Grants Alice (session 1) one `gem` from the server: the request that sockets it from her bag
+/// into her first gem slot.
+fn gem_socket(f: &mut Fixture, gem: &str) -> GemRequest {
+    let alice = f.host.members[&SessionId(1)].account;
+    let stack = trove_world::ItemStack::new(gem, 1);
+    f.host
+        .grant_items(&mut f.store, Actor::server(), "grant", alice, &[stack], "")
+        .unwrap();
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    let (kind, at, _) = inventory
+        .items()
+        .find(|(.., held)| held.item.prefab == gem)
+        .unwrap();
+    GemRequest::Socket {
+        index: 0,
+        slot: at as i64,
+        container: i64::from(kind.index()),
+    }
+}
+
 /// `input` arrived at `at` in Alice's inbox.
 fn push(f: &Fixture, input: trove_world::abilities::AbilityInput, at: Instant) {
     assert!(f.host.inbox(SessionId(1)).unwrap().push(input, at));
@@ -8125,27 +8145,9 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     drain(&mut to_alice);
     assert_eq!(fired(&drain(&mut to_bob)), 1);
     // She sockets the gem from her bag.
-    let alice = f.host.members[&SessionId(1)].account;
-    let stack = trove_world::ItemStack::new(GEM, 1);
-    f.host
-        .grant_items(
-            &mut f.store,
-            Actor::server(),
-            "inventory.grant",
-            alice,
-            &[stack],
-            "test",
-        )
-        .unwrap();
-    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
-    let (kind, at, _) = inventory
-        .items()
-        .find(|(.., held)| held.item.prefab == GEM)
-        .unwrap();
-    let socket = GemRequest::Socket {
-        index: 0,
-        slot: at as i64,
-        container: i64::from(kind.index()),
+    let socket = gem_socket(&mut f, GEM);
+    let GemRequest::Socket { slot: at, .. } = socket else {
+        unreachable!("a socket request");
     };
     drain(&mut to_alice);
     drain(&mut to_bob);
@@ -8211,7 +8213,7 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
         index: 0,
         gem: gem.item.id.0 as i64,
         keep: true,
-        target: at as i64,
+        target: at,
     };
     f.host
         .gem_request(&mut f.store, SessionId(1), remove)
@@ -8233,6 +8235,149 @@ fn a_class_gem_swaps_its_ability_in_place_and_its_removal_swaps_back() {
     assert_eq!(fired(&seen), 0);
     assert!(told.contains(&protocol::cancel_interaction(41, 4)));
     assert!(seen.contains(&protocol::begin_interaction(41, basic_id as i64)));
+}
+
+/// Faetrickster step FT5: the ice mage's summon made a 0x16E with f13 0 (Faerie Dance's) of two
+/// entities begins on the engine and summons both at its end, none at its aim; and with a class
+/// gem socketed that swaps it for an item of a 6 s cooldown, a switch back into the class starts
+/// that item's 6 s, not the summon's 4 s.
+#[test]
+fn a_summon_of_f13_0_summons_at_its_end_and_a_switch_cools_the_socketed_swap() {
+    use trove_content::tables::{
+        AbilityUse, Effect, EffectBase, EffectDetail, Gem, GemSlot, GemSlots, ITEM_EFFECTS_USE,
+        ItemCatalog, ItemDef, ItemEffects, Prefab, Prefabs, SWAP_COMPONENT, Spawner, Swap, UseKind,
+        prefab_key,
+    };
+    use trove_world::abilities::AbilityInput;
+    const GEM: &str = "item/gem/zq_dance_gem";
+    const AUGMENT: &str = "abilities/gems/zqmage_dance";
+    const STAFF: &str = "abilities/zqmage/staff";
+    const SWAPPED: &str = "abilities/zqmage/crash_gem";
+    let fixture = ice_mage_fixture_with(|uses, content| {
+        let dance = &mut uses[0];
+        dance.components.push(0x146);
+        dance.spawner = Some(Spawner {
+            prefab: prefab_key(STAFF),
+            ..Spawner::default()
+        });
+        let UseKind::Summon(summon) = &mut dance.kind else {
+            panic!("not the summon");
+        };
+        summon.release = 0;
+        (summon.count, summon.width, summon.use_target) = (2, 4.0, false);
+        let mut swapped = AbilityUse {
+            path: prefab_key(SWAPPED),
+            slot_type: Some(1),
+            ..dance.clone()
+        };
+        if let UseKind::Summon(summon) = &mut swapped.kind {
+            summon.cooldown = 6.0;
+        }
+        uses.push(swapped);
+        uses.push(AbilityUse {
+            path: prefab_key(GEM),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![prefab_key(AUGMENT)],
+                casts: false,
+            }),
+            ..AbilityUse::default()
+        });
+        let pair = Swap {
+            from: prefab_key(ICE_MAGE_BAR[1].1),
+            to: prefab_key(SWAPPED),
+        };
+        let swap = Prefab {
+            path: prefab_key(AUGMENT),
+            components: vec![SWAP_COMPONENT],
+            effect: Some(Effect {
+                component: SWAP_COMPONENT,
+                base: EffectBase {
+                    world_check: true,
+                    duration: -1.0,
+                    player_factor: 1.0,
+                    unique: false,
+                    immunity: Vec::new(),
+                    removable: false,
+                    factor: 1.0,
+                },
+                detail: EffectDetail::Swap(vec![pair]),
+            }),
+            ..Prefab::default()
+        };
+        let staff = Prefab {
+            path: prefab_key(STAFF),
+            components: vec![0x2E],
+            ..Prefab::default()
+        };
+        let prefabs = content.prefabs.iter().cloned().chain([swap, staff]);
+        content.prefabs = Prefabs::from_prefabs(prefabs);
+        // Bound to the ice mage, wire 6: a class gem.
+        let gem = Gem {
+            tier: 3,
+            colours: Vec::new(),
+            class: 6,
+            level: -1,
+            pool: Vec::new(),
+            augments: vec![AUGMENT.into()],
+        };
+        content.items = ItemCatalog::from_items(vec![ItemDef {
+            category: "Items".into(),
+            gem: Some(gem),
+            ..ItemDef::new(GEM)
+        }])
+        .into();
+        content.gem_slots = GemSlots {
+            groups: vec![vec![GemSlot {
+                min_tier: 0,
+                max_tier: 99,
+                unlock_level: 1,
+                needs_unlock: false,
+                colour: -1,
+            }]],
+        };
+    });
+    let (mut f, mut to_alice, mut to_bob, bar, _) = fixture;
+    let staff = prefab_key(STAFF);
+    let staves = |messages: &[RawMessage]| {
+        let spawns = messages
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        (spawns.filter(|spawn| spawn.asset_path.as_deref() == Some(&staff))).count()
+    };
+    // Its begin and its aim summon nothing, its end both, which Bob is shown.
+    let (dance, item) = bar[1].clone();
+    let (direction, target) = ([1.0, 0.0, 0.0], [0.0; 3]);
+    let aim = AbilityInput::Aim {
+        counter: 1,
+        direction,
+        target,
+    };
+    let end = AbilityInput::End {
+        counter: 1,
+        path: dance.clone(),
+    };
+    let t0 = Instant::now();
+    for (inputs, staves_told) in [(vec![begin(item, 1, &dance), aim], 0), (vec![end], 2)] {
+        for input in inputs {
+            push(&f, input, t0);
+        }
+        f.host.drain_inbox(&mut f.store, SessionId(1));
+        assert_eq!(staves(&drain(&mut to_bob)), staves_told);
+    }
+    // She sockets the gem, buys the knight and switches back.
+    let socket = gem_socket(&mut f, GEM);
+    f.host
+        .gem_request(&mut f.store, SessionId(1), socket)
+        .unwrap();
+    // It is on her bar (`bar_id` finds it).
+    bar_id(&f, SWAPPED);
+    let bought = f.host.purchase_class(&mut f.store, SessionId(1), "knight");
+    assert!(bought.unwrap().is_some_and(|switch| switch.changed));
+    drain(&mut to_alice);
+    f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    let told = drain(&mut to_alice);
+    assert_eq!(cooldowns_started(&told, 41), [(prefab_key(SWAPPED), 6.0)]);
 }
 
 /// A made-up Empowered Growth (chloromancer step C9): the ice mage's summon becomes a self-cast
@@ -8330,6 +8475,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             fell_unheard_effects: false,
             on_saved: false,
             on_low_victim: false,
+            every: 1,
             dealt_tag: String::new(),
             blocked_tags: Vec::new(),
             on_healed: false,
@@ -8408,29 +8554,8 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
     });
     let (mut f, mut to_alice, mut to_bob, bar, _) = fixture;
     // Alice sockets the gem; Bob, 2 away, is hurt in a moment of PvP.
-    let alice = f.host.members[&SessionId(1)].account;
-    let stack = trove_world::ItemStack::new(GEM, 1);
+    let socket = gem_socket(&mut f, GEM);
     let actor = Actor::server();
-    f.host
-        .grant_items(
-            &mut f.store,
-            actor,
-            "inventory.grant",
-            alice,
-            &[stack],
-            "test",
-        )
-        .unwrap();
-    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
-    let (kind, at, _) = inventory
-        .items()
-        .find(|(.., held)| held.item.prefab == GEM)
-        .unwrap();
-    let socket = GemRequest::Socket {
-        index: 0,
-        slot: at as i64,
-        container: i64::from(kind.index()),
-    };
     f.host
         .gem_request(&mut f.store, SessionId(1), socket)
         .unwrap();
@@ -11816,6 +11941,7 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
         fell_unheard_effects: false,
         on_saved: false,
         on_low_victim: false,
+        every: 1,
         dealt_tag: String::new(),
         blocked_tags: Vec::new(),
         on_healed: false,
@@ -12493,6 +12619,7 @@ fn a_listed_class_wears_its_ready_f30_from_its_join_switch_and_respawn() {
             fell_unheard_effects: false,
             on_saved: false,
             on_low_victim: false,
+            every: 1,
             dealt_tag: String::new(),
             blocked_tags: Vec::new(),
             on_healed: false,

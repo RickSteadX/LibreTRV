@@ -36,7 +36,8 @@
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
 //! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9, the
-//! Tomb Raiser's since TR12, the Solarion's since SO14 and the Bard's since BD7.
+//! Tomb Raiser's since TR12, the Solarion's since SO14, the Bard's since BD7 and the Fae
+//! Trickster's since faetrickster step FT6.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -205,9 +206,10 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
 /// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
 /// since its step DR11, the knight, the starter class, since its step KN9, the Tomb Raiser since its
-/// step TR12, the Solarion since its step SO14, the Bard since its step BD7. Every class not listed
-/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 10] = [
+/// step TR12, the Solarion since its step SO14, the Bard since its step BD7, the Fae Trickster
+/// since faetrickster step FT6. Every class not listed keeps today's path, but for a basic shot
+/// [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 11] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -218,6 +220,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 10] = [
     "tombraiser",
     "solarion",
     "bard",
+    "faetrickster",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -1177,11 +1180,12 @@ impl Actions {
             }
             net_event::SET_INPUT => self.set_input(context, params),
             net_event::BEGIN_JUMP_WITH_ID => {
+                // Relayed, and heard by the world's jump triggers (faetrickster step FT3).
                 let jump = params.first()?.as_i64()?;
-                Some(Answer::for_others(
-                    protocol::jump_begin_relay(entity, jump),
-                    Delivery::Lossy,
-                ))
+                Some(Answer {
+                    inputs: vec![AbilityInput::Jumped],
+                    ..Answer::for_others(protocol::jump_begin_relay(entity, jump), Delivery::Lossy)
+                })
             }
             net_event::END_JUMP_WITH_ID => {
                 let jump = params.first()?.as_i64()?;
@@ -1816,6 +1820,15 @@ impl Actions {
         }
         let shot = rpc[..] == *net_event::SET_PROJECTILE_ORIGIN.as_bytes();
         let aim = rpc[..] == *net_event::SET_DIRECTION.as_bytes();
+        if aim
+            && component.as_i64() == Some(net_event::BLINK_COMPONENT)
+            && let Some(counter) = counter.as_i64()
+            && self.engine_item(item.as_i64(), counter)
+        {
+            let input =
+                one_vector(payload).map(|direction| AbilityInput::Blink { counter, direction });
+            return input.map_or_else(Answer::default, Answer::for_inbox);
+        }
         if (shot || aim)
             && let Some(counter) = counter.as_i64()
             && self.engine_item(item.as_i64(), counter)
@@ -2661,6 +2674,16 @@ fn ride_frames(
     );
 }
 
+/// The one vector an item RPC's payload is, `(vec3f)`: a blink's direction; `None` for another
+/// layout (as [`two_vectors`]).
+fn one_vector(payload: &[u8]) -> Option<[f32; 3]> {
+    let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
+    match net_event::parse_params(inner).ok()?[..] {
+        [Param::Vec3f(only)] => Some(only),
+        _ => None,
+    }
+}
+
 /// The two vectors an item RPC's payload leads with, `(vec3f, vec3f, ..)`: a shot's origin and
 /// direction, an aim's direction and target; `None` for another layout. The payload is parameters
 /// of its own, then one 0x00 (s7-net-events section 3.1).
@@ -3167,7 +3190,7 @@ mod tests {
         let begin = f
             .on(net_event::BEGIN_JUMP_WITH_ID, &[Param::Int64(3)])
             .unwrap();
-        assert!(begin.own.is_empty());
+        assert!(begin.own.is_empty() && begin.inputs == [AbilityInput::Jumped]);
         assert_eq!(
             begin.others,
             [(protocol::jump_begin_relay(ENTITY, 3), Delivery::Lossy)]
@@ -3603,6 +3626,17 @@ rings:
             target: [5.0, 85.0, 2.0],
         };
         assert_eq!(answer.inputs, [aim]);
+        // A blink's has one vector, on 115.
+        let blink = [Param::Vec3f([0.0, 0.0, 1.0])];
+        let answer = f
+            .on(name, &item_rpc_params("SetDirection", 115, 17, &blink))
+            .unwrap();
+        let direction = [0.0, 0.0, 1.0];
+        let blink = AbilityInput::Blink {
+            counter: 17,
+            direction,
+        };
+        assert_eq!(answer.inputs, [blink]);
         // ... and its end, with no `EndInteraction` relayed.
         let end = [Param::Int64(17), text(ENGINE_ABILITY)];
         let answer = f.on(net_event::END_OR_QUEUE_INTERACTION, &end).unwrap();
@@ -3657,6 +3691,10 @@ rings:
     /// swaps in, its passive worn with its three, its left mouse's manager, its gem's swap and
     /// its f30 listener, and none unready but that crystal's blink; Nimble Dance a bare swing
     /// with a cost, Battle Song the taunt, Epic Riff and the passive the dodge's slot type 20.
+    /// Since faetrickster step FT6 the Fae Trickster's two shots, Blink, Glitterbomb, Faerie
+    /// Dance and the prestige ring's blink, Ego Blast worn, the glide's f30 and the three gems,
+    /// Ego Blast and its gem the hits taken, and none unready but Mobilize (Facsimile's blink runs
+    /// since step FT7).
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3728,6 +3766,7 @@ rings:
             "mods_01/bard/singing_crystal",
             "mods_02/dracolyte/primaryability_nova_ability mods_02/knight/ability2_buff_ability",
             "mods_02/tombraiser/basicattack_360_ability",
+            "mods_02/trickster/primaryability_bigblink_ability",
             "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
             "neonninja/shadow_flip neonninja/shadow_flip_effect_shoot_1",
             "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
@@ -3738,6 +3777,8 @@ rings:
             "tombraiser/basic_attack_ghost tombraiser/basic_attack_normal tombraiser/ghost_form",
             "tombraiser/heal_minion tombraiser/primary_minionfuel_1 tombraiser/primary_minionfuel_2",
             "tombraiser/primary_minionfuel_3 tombraiser/ultimate_minion",
+            "trickster/basic_attack_debuffed trickster/basic_attack_normal trickster/blink",
+            "trickster/blink_kamikaze trickster/glitterbomb trickster/summon_turrets",
         ]
         .iter()
         .flat_map(|names| names.split(' '))
@@ -4106,8 +4147,8 @@ rings:
         );
         assert!(turned.is_empty());
         // Hits taken, heard (knight step KN5): the listed knight's passive alone wears a trigger
-        // of them (step KN9); the items and brain uses wearing one are printed, with whether each
-        // is ready.
+        // of them (step KN9), and the Fae Trickster's Ego Blast and its gem's (step FT6); the
+        // items and brain uses wearing one are printed, with whether each is ready.
         let taking = |path: &str| {
             (and_worn(path).iter()).any(|worn| triggers(worn).iter().any(|t| t.on_taken))
         };
@@ -4115,7 +4156,10 @@ rings:
         let listed_taking: Vec<&String> = (listed_taking)
             .filter(|path| abilities.engine_ready(path) && taking(path))
             .collect();
-        assert_eq!(listed_taking, retribution.iter().collect::<Vec<_>>());
+        let ego = ["egobuff_effect_passive_attack_swap", "passive_attack_swap"];
+        let ego = ego.map(|name| format!("abilities/trickster/{name}"));
+        let taking_want = [&retribution[..], &ego[..]].concat();
+        assert_eq!(listed_taking, taking_want.iter().collect::<Vec<_>>());
         let items = abilities.iter().map(|ability| ability.path.as_str());
         let items = items.filter(|path| taking(path));
         let items: Vec<(&str, bool)> = items
@@ -4413,8 +4457,8 @@ rings:
         // The Boomeranger's three, the ninja's sword picker and its shuriken's two fuel pickers,
         // the class gem's big one since step NN10, the gunslinger's right mouse since GS7 and the
         // Dracolyte's left mouse since DR11, the Tomb Raiser's two since TR12, the Bard's left mouse
-        // and its ultimate key since BD7.
-        assert_eq!(engine.pickers.len(), 12);
+        // and its ultimate key since BD7, the Fae Trickster's left mouse since FT6.
+        assert_eq!(engine.pickers.len(), 13);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -4491,6 +4535,27 @@ rings:
         let gems: Vec<Vec<String>> = gems.map(|item| wears(&item.path)).collect();
         let swap = vec!["abilities/gems/bard_swap_basic_attack".to_owned()];
         assert_eq!(gems, vec![swap; 9]);
+        // The Fae Trickster's (step FT6): Ego Blast, of its class's f30 the glide's two, and its
+        // three class gems' worn effects, Faerocious Facsimile's swap too, whose blink runs since
+        // faetrickster step FT7.
+        let trickster = |name: &str| format!("abilities/trickster/{name}");
+        assert_eq!(worn("faetrickster"), [trickster("passive_attack_swap")]);
+        let f30: Vec<&str> = abilities.class_worn("faetrickster").filter(ready).collect();
+        let glide = ["jump_trigger", "dodge_slowfall_listener"];
+        assert_eq!(f30, glide.map(trickster));
+        let ready_gem = |path: &str| abilities.readiness(path).is_some_and(Readiness::is_ready);
+        let fae = (CLASS_NUMBERS.iter()).find(|(_, stem)| *stem == "faetrickster");
+        let bound = |item: &&trove_content::tables::ItemDef| {
+            let gem = item.gem.as_ref().map(|gem| gem.class);
+            gem.is_some_and(|gem| fae.is_some_and(|(wire, _)| *wire == gem))
+        };
+        let gems = catalog.items.iter().filter(bound);
+        let gems = gems.filter(|item| ready_gem(&item.path));
+        let gems: BTreeSet<String> = gems.flat_map(|item| wears(&item.path)).collect();
+        let want = "gems/trickster_swap_blink_to_blink_kamikaze gems/trickster_swap_ego_to_egobuff \
+                    trickster/shield_effect_spawner";
+        let want = want.split(' ').map(|path| format!("abilities/{path}"));
+        assert_eq!(gems, want.collect());
         assert_eq!(
             worn("adventurer"),
             [
@@ -4557,9 +4622,13 @@ rings:
         eprintln!("unready: the Tomb Raiser's {tomb_refused:?}, the Solarion's {solar_refused:?}");
         assert!(solar_refused.is_empty(), "{solar_refused:?}");
         // The Bard's, the prestige crystal's blink (0xE6), out of its design's scope, which only a
-        // test ring swaps in (step BD7).
-        let blink = ["mods_01/bard/singing_crystal_teleport: 0xe6"];
+        // test ring swaps in (step BD7), unread by its own fields since faetrickster step FT4.
+        let blink = ["mods_01/bard/singing_crystal_teleport: "];
         assert_eq!(refused("bard"), blink);
+        // The Fae Trickster's: the prestige ring's Mobilize, out of its design's scope
+        // (Faerocious Facsimile's blink runs since faetrickster step FT7).
+        let mobilize = "mods_01/trickster/mod_01_summon_turrets: ";
+        assert_eq!(refused("faetrickster"), [mobilize]);
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");

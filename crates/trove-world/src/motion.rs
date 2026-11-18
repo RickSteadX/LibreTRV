@@ -130,6 +130,80 @@ pub fn sweep((low, high): Aabb, axis: usize, delta: f32, terrain: &impl Terrain)
     (delta, false)
 }
 
+/// The longest step [`sweep_line`] tests a box at, in blocks (ours).
+const LINE_STEP: f32 = 0.25;
+
+/// How often [`sweep_line`] halves the step it found a block in (ours: 1/4096 of a step).
+const LINE_HALVINGS: u32 = 12;
+
+/// How far the box moves along `delta` before a block stops it, and whether one did: tested at
+/// steps of at most a quarter block, then between the last free one and the first blocked one, as a
+/// blink's move (FACT `FUN_140885d60`, which sweeps its holder's box shrunk to 0.99 about its
+/// centre, the caller's to shrink). A box that starts in a block does not move.
+#[must_use]
+pub fn sweep_line((low, high): Aabb, delta: [f32; 3], terrain: &impl Terrain) -> ([f32; 3], bool) {
+    let blocked_at = |t: f32| {
+        let at = |corner: [f32; 3]| [0, 1, 2].map(|k| corner[k] + delta[k] * t);
+        overlaps((at(low), at(high)), terrain)
+    };
+    let length = delta.iter().map(|k| k * k).sum::<f32>().sqrt();
+    if !length.is_finite() || length == 0.0 {
+        return ([0.0; 3], false);
+    }
+    if blocked_at(0.0) {
+        return ([0.0; 3], true);
+    }
+    let steps = (length / LINE_STEP).ceil().max(1.0) as u32;
+    let Some(blocked) = (1..=steps).find(|&step| blocked_at(step as f32 / steps as f32)) else {
+        return (delta, false);
+    };
+    let (mut free, mut stopped) = (
+        (blocked - 1) as f32 / steps as f32,
+        blocked as f32 / steps as f32,
+    );
+    for _ in 0..LINE_HALVINGS {
+        let half = (free + stopped) / 2.0;
+        if blocked_at(half) {
+            stopped = half;
+        } else {
+            free = half;
+        }
+    }
+    (delta.map(|k| k * free), true)
+}
+
+/// What a blink shrinks its holder's box by about its centre before its sweep (FACT
+/// `FUN_140885d60`).
+const BLINK_SHRINK: f32 = 0.99;
+
+/// A blink's move no longer than this, in blocks, keeps its holder where it was (FACT
+/// `FUN_140885d60`).
+const BLINK_REST: f32 = 0.001;
+
+/// Where a blink of `delta` takes a body `bounds` wide and tall standing on `feet`: its box, shrunk
+/// to [`BLINK_SHRINK`] about its centre, swept along `delta` to the first block ([`sweep_line`]), a
+/// move under [`BLINK_REST`] keeping `feet` (FACT `FUN_140885d60`).
+#[must_use]
+pub(crate) fn blink_stop(
+    feet: [f32; 3],
+    bounds: [f32; 3],
+    delta: [f32; 3],
+    terrain: &impl Terrain,
+) -> [f32; 3] {
+    let lift = bounds[1] * (1.0 - BLINK_SHRINK) / 2.0;
+    let shrunk = body_box(
+        [feet[0], feet[1] + lift, feet[2]],
+        bounds.map(|side| side * BLINK_SHRINK),
+    );
+    let (moved, _) = sweep_line(shrunk, delta, terrain);
+    let length = moved.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+    if length <= BLINK_REST {
+        feet
+    } else {
+        [0, 1, 2].map(|axis| feet[axis] + moved[axis])
+    }
+}
+
 /// Where a box of `bounds` stopped at `at` by a block ends up when it climbs onto it, moving on by
 /// `rest` on the ground plane, as the client climbs (FACT, `FUN_1408d8420`): lifted by [`STEP_UP`]
 /// where nothing is above it, moved on without touching a block, and set down on one; `None` when

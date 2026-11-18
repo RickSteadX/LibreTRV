@@ -1626,12 +1626,7 @@ impl PlayerBuilder {
         tiers: bool,
         path: &str,
     ) -> Option<i64> {
-        let ids = OwnIds {
-            entity: 0,
-            embedded: Vec::new(),
-        };
-        let Layout { bar, locked } =
-            self.layout(class, level, self.chosen(None), swaps, tiers, &ids);
+        let Layout { bar, locked } = self.bare_layout(class, level, swaps, tiers);
         let path = tables::prefab_key(path);
         let mut usable = bar.into_iter().filter(|(slot, ..)| !locked.contains(slot));
         let (_, item, _) = usable.find(|(_, item, _)| tables::prefab_key(&item.path) == path)?;
@@ -1640,24 +1635,43 @@ impl PlayerBuilder {
 
     /// The items a switch to class `class` at `level` starts the cooldowns of
     /// ([`trove_world::Registry::switch_cooldowns`]): for each of slot types 1, 2 and 3 in order
-    /// (`SWITCH_SLOT_TYPES`), the class's first ability of that slot type, as the bindings take
-    /// it, unless the level has not unlocked it (FACT: a locked item is skipped, `FUN_1406479d0`).
+    /// (`SWITCH_SLOT_TYPES`), the first item of that slot type on the bar `swaps` and `tiers` lay
+    /// out ([`PlayerBuilder::usable_bar_at`]), a gem's swap too, unless the level has not unlocked
+    /// it (FACT: the bar's item, a locked one skipped, `FUN_1406479d0`).
     #[must_use]
-    pub fn switch_slots(&self, class: i64, level: u64) -> Vec<String> {
-        let Some(body) = self.classes.get(&class) else {
-            return Vec::new();
-        };
+    pub fn switch_slots(
+        &self,
+        class: i64,
+        level: u64,
+        swaps: &BTreeMap<String, Equippable>,
+        tiers: bool,
+    ) -> Vec<String> {
+        let Layout { bar, locked } = self.bare_layout(class, level, swaps, tiers);
         SWITCH_SLOT_TYPES
             .iter()
             .filter_map(|&t| {
                 let t = usize::try_from(t).ok()?;
-                let (unlocked, item) = body
-                    .abilities
-                    .iter()
-                    .find(|(_, item)| item.slot_type == Some(t))?;
-                (*unlocked <= level).then(|| item.path.clone())
+                let (slot, item, _) = bar.iter().find(|(_, item, _)| item.slot_type == Some(t))?;
+                (!locked.contains(slot)).then(|| item.path.clone())
             })
             .collect()
+    }
+
+    /// The bar `swaps` and `tiers` lay out for class `class` at `level`, with no ids and nothing
+    /// chosen: what its slots bind ([`PlayerBuilder::usable_slot_type`],
+    /// [`PlayerBuilder::switch_slots`]).
+    fn bare_layout<'a>(
+        &'a self,
+        class: i64,
+        level: u64,
+        swaps: &'a BTreeMap<String, Equippable>,
+        tiers: bool,
+    ) -> Layout<'a> {
+        let ids = OwnIds {
+            entity: 0,
+            embedded: Vec::new(),
+        };
+        self.layout(class, level, self.chosen(None), swaps, tiers, &ids)
     }
 
     /// The base stats.

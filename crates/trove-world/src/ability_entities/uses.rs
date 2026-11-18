@@ -9,18 +9,19 @@
 //! too meets what it may hit at each moment, one hit set for both (FACT `FUN_14076e360`, Shadow
 //! Titans step WP3). A mob's 0x10E puts its f2 on itself at its begin, cast by itself (FACT
 //! `FUN_1407428b0`), told to no one (`Sim::apply_untold`; Shadow Titans step T6); its brain times
-//! its end. A mob's 0xBA ends at its shooting animation's
-//! `interruptible`, its f11 mods on its sheet under its ability from its begin to its end, or to
-//! the begin of a use that replaces it (FACT `FUN_14078ecd0`, `FUN_14078dfb0`; Shadow Titans step
-//! WP6b). A mob's 0x184 ticks from its start and each f7 after while it runs, each tick its shape
-//! at its bone posed then, turned by the bone, hitting the players in it, up to f25, and wearing
-//! its blocks; it ends at its release, its f14 mods on its sheet as a 0xBA's (FACT
-//! `FUN_1406d9120`, `FUN_1406d84c0`; [`trove_content::tables::ChannelUse`], Shadow Titans step
-//! PG1). A tick due at or past its release does not run (ours). A player's held 0x184 ticks
-//! through the same `Sim::shape_hits`, its shape at its class rig's bone (the Dracolyte's step
-//! DR2). A mob's 0x6C's f19 slow is on its sheet from its begin to its end, as a 0xBA's mods
-//! (Shadow Titans step PG3, as a walker's `swing_slow`). A mob's 0x78 slows it and tells its aim at
-//! its begin; its states run the rest (`crate::mobs`'s `leap`, Shadow Titans step DN5).
+//! its end. A walker's does too, its use ending there (the Fae Trickster's step FT7). A mob's 0xBA
+//! ends at its shooting animation's `interruptible`, its f11 mods on its sheet under its ability
+//! from its begin to its end, or to the begin of a use that replaces it (FACT `FUN_14078ecd0`,
+//! `FUN_14078dfb0`; Shadow Titans step WP6b). A mob's 0x184 ticks from its start and each f7 after
+//! while it runs, each tick its shape at its bone posed then, turned by the bone, hitting the
+//! players in it, up to f25, and wearing its blocks; it ends at its release, its f14 mods on its
+//! sheet as a 0xBA's (FACT `FUN_1406d9120`, `FUN_1406d84c0`; [`trove_content::tables::ChannelUse`],
+//! Shadow Titans step PG1). A tick due at or past its release does not run (ours). A player's held
+//! 0x184 ticks through the same `Sim::shape_hits`, its shape at its class rig's bone (the
+//! Dracolyte's step DR2). A mob's 0x6C's f19 slow is on its sheet from its begin to its end, as a
+//! 0xBA's mods (Shadow Titans step PG3, as a walker's `swing_slow`). A mob's 0x78 slows it and
+//! tells its aim at its begin; its states run the rest (`crate::mobs`'s `leap`, Shadow Titans step
+//! DN5).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -185,7 +186,7 @@ impl Sim {
         let (mut struck, mut worn, mut fired) = (swing.struck, swing.worn, swing.fired);
         let channel = ability.and_then(|ability| ability.channel.as_ref());
         let cast = ability.and_then(|ability| ability.self_cast.as_ref());
-        if let Some(cast) = cast.filter(|_| fired == 0 && self.ents.brain.contains_key(&id)) {
+        if let Some(cast) = cast.filter(|_| fired == 0) {
             fired = 1;
             for effect in &cast.effects {
                 let applied = self.apply_untold(id, effect, now);
