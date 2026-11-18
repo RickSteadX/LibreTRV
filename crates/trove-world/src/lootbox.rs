@@ -816,8 +816,13 @@ pub fn thrown_creatures<'a>(
         return vec![impact];
     }
     let at_spawn = impact.at_spawn.as_ref();
-    let mut applied =
-        at_spawn.map_or_else(Vec::new, |at| ability_entities::spawn_effects(at, false));
+    let applied = at_spawn.map_or_else(Vec::new, |at| ability_entities::spawn_effects(at, false));
+    // An inline spawn list is a 0x5C of its own: what it lists is the impact's (bard step BD6).
+    let listed = |path: &'a String| {
+        let list = prefabs.get(path).and_then(Prefab::inline_list);
+        list.unwrap_or(std::slice::from_ref(path))
+    };
+    let mut applied: Vec<&String> = applied.into_iter().flat_map(listed).collect();
     let mut creatures = Vec::new();
     for _ in 0..NESTING {
         let effects = applied

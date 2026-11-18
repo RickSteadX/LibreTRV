@@ -36,7 +36,7 @@
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
 //! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9, the
-//! Tomb Raiser's since TR12 and the Solarion's since SO14.
+//! Tomb Raiser's since TR12, the Solarion's since SO14 and the Bard's since BD7.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -205,9 +205,9 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// its step C8, its Empowered Growth since C9 and its Mini Bloom since C10, the Boomeranger since
 /// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
 /// since its step DR11, the knight, the starter class, since its step KN9, the Tomb Raiser since its
-/// step TR12, the Solarion since its step SO14. Every class not listed keeps today's path, but for
-/// a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 9] = [
+/// step TR12, the Solarion since its step SO14, the Bard since its step BD7. Every class not listed
+/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 10] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -217,6 +217,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 9] = [
     "knight",
     "tombraiser",
     "solarion",
+    "bard",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -833,7 +834,7 @@ pub(crate) struct PickedSwings {
 pub(crate) struct PlannedSwing {
     /// Its hits' times.
     pub(crate) hits: Vec<f32>,
-    /// The text keys it plays that its player wears, in time order: seconds, key.
+    /// The text keys it plays that a 0x278 of the content names, in time order: seconds, key.
     pub(crate) keys: Vec<(f32, String)>,
     /// When the next swing begins.
     pub(crate) next_at: f32,
@@ -3652,7 +3653,10 @@ rings:
     /// too, its 0x2F6 ending its buff. Since step SO14 the Solarion's five, its passive worn and
     /// none unready, Solar Flare and the passive's wings reaching the slow fall, Solar Flare the
     /// taunt, the passive the dodge's slot type 20, and the passive and both Blasts the stacks'
-    /// quiet pool.
+    /// quiet pool. Since step BD7 the Bard's six and its prestige crystal, which only a test ring
+    /// swaps in, its passive worn with its three, its left mouse's manager, its gem's swap and
+    /// its f30 listener, and none unready but that crystal's blink; Nimble Dance a bare swing
+    /// with a cost, Battle Song the taunt, Epic Riff and the passive the dodge's slot type 20.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3708,6 +3712,8 @@ rings:
             "adventurer/revamp/bawk_bomb_melee adventurer/revamp/bomb_bow",
             "adventurer/revamp/bomb_melee adventurer/revamp/boomerang_bow",
             "adventurer/revamp/boomerang_melee adventurer/revamp/random_throw",
+            "bard/battle_song bard/epic_riff bard/jubilant_song bard/peaceful_song",
+            "bard/singing_crystal bard/singing_crystal_teleport",
             "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
             "chloromancer/spawn_random_seedlings",
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
@@ -3719,6 +3725,7 @@ rings:
             "gunslinger/revamp/fast_attack",
             "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
             "icemage/icicledrop knight/charge knight/shield_heal",
+            "mods_01/bard/singing_crystal",
             "mods_02/dracolyte/primaryability_nova_ability mods_02/knight/ability2_buff_ability",
             "mods_02/tombraiser/basicattack_360_ability",
             "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
@@ -3935,8 +3942,8 @@ rings:
         // A bare 0x6C on the engine (knight step KN4) moves no readiness: the listed classes' melee
         // items it begins bare, none while a picker plays each, and those it begins through their
         // pickers are printed, none with a cost or a cooldown but the knight's Smash and horse shot
-        // (step KN9); the engine runs every picker of theirs, so none of their melee strikes goes
-        // another way.
+        // (step KN9) and the Bard's Nimble Dance (step BD7); the engine runs every picker of
+        // theirs, so none of their melee strikes goes another way.
         let free =
             |kind: &UseKind| matches!(kind, UseKind::Melee(m) if m.cost == 0 && m.cooldown == 0.0);
         let costly = |path: &&String| !abilities.get(path).is_some_and(|a| free(&a.kind));
@@ -3955,10 +3962,31 @@ rings:
             engine.swings
         );
         let costly: Vec<&String> = engine.swings.iter().chain(&picked).filter(costly).collect();
-        assert_eq!(
-            costly,
-            knight(&["horse_shot", "smash"]).iter().collect::<Vec<_>>()
-        );
+        let mut dance = vec!["abilities/bard/nimble_dance".to_owned()];
+        dance.extend(knight(&["horse_shot", "smash"]));
+        assert_eq!(costly, dance.iter().collect::<Vec<_>>());
+        // Since the Bard's step BD7 an engine-run melee's type 4 takes its class's type: the
+        // Bard's melee alone is of type 4; every melee item of type 4 is printed.
+        let class_typed = |path: &&String| {
+            let hit = abilities.get(path).and_then(|ability| ability.melee_hit());
+            hit.is_some_and(|hit| hit.hit.damage_type == trove_world::combat::CLASS_PREFERRED)
+        };
+        let typed: BTreeSet<&String> = (engine.swings.iter().chain(&picked))
+            .filter(class_typed)
+            .collect();
+        let all = abilities.iter().map(|ability| &ability.path);
+        let all: Vec<&String> = all
+            .filter(|path| {
+                let held = abilities.get(path).map(|ability| &ability.kind);
+                matches!(held, Some(UseKind::Melee(_))) && class_typed(path)
+            })
+            .collect();
+        eprintln!("every melee of type 4 {all:?}");
+        let swings = ["01", "02", "03", "gem_01", "gem_02", "gem_03"];
+        let tiers = swings.map(|tier| format!("abilities/bard/basic_attack_{tier}"));
+        let mut bard = tiers.to_vec();
+        bard.push("abilities/bard/nimble_dance".to_owned());
+        assert_eq!(typed, bard.iter().collect());
         let unrun = own().filter(|path| abilities.picker(path).is_some());
         let unrun: Vec<&str> = unrun
             .filter(|path| !engine.pickers.contains_key(*path))
@@ -4002,7 +4030,9 @@ rings:
         let (mut gems_worn, mut lucky_kit, mut listed_gems) = (0, Vec::new(), Vec::new());
         for class in listed {
             let kit: Vec<String> = abilities.class_abilities(class).map(prefab_key).collect();
-            let run = kit.iter().filter(|path| engine.runs.contains_key(*path));
+            // A bare swing begins on the engine too (the Bard's Nimble Dance, step BD7).
+            let begins = |p: &&String| engine.runs.contains_key(*p) || engine.swings.contains(*p);
+            let run = kit.iter().filter(begins);
             let begun: BTreeSet<i64> = run.filter_map(|p| abilities.get(p)?.slot_type).collect();
             let heard =
                 |trigger: &Trigger| trigger.on_begin < 1 || begun.contains(&trigger.on_begin);
@@ -4048,8 +4078,9 @@ rings:
         // Lucky Shot, whose dodge trigger hears slot type 20, which none of the class's begins is,
         // Fireborn, whose burn reads f30 (the Dracolyte's step DR11), the knight's prestige
         // ring's Iron Will, whose removal 0x2F6 ends its own buff (step KN9), the Tomb Raiser's
-        // Grave Goliath, whose 0x2F6 names a buff its skeletons never hold (its D19), and the
-        // Solarion's passive, whose wings end at a dodge, slot type 20 (step SO14).
+        // Grave Goliath, whose 0x2F6 names a buff its skeletons never hold (its D19), the
+        // Solarion's passive, whose wings end at a dodge, slot type 20 (step SO14), and the Bard's
+        // Epic Riff and passive, whose Bardsong's dodge window hears slot type 20 (step BD7).
         assert_eq!(
             lucky_kit,
             [
@@ -4057,7 +4088,9 @@ rings:
                 (fireborn.to_owned(), vec![]),
                 (momentum.to_owned(), vec![]),
                 (goliath.to_owned(), vec![]),
-                ("abilities/solarion/passive".to_owned(), vec![20])
+                ("abilities/solarion/passive".to_owned(), vec![20]),
+                ("abilities/bard/passive".to_owned(), vec![20]),
+                ("abilities/bard/epic_riff".to_owned(), vec![20])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4093,13 +4126,15 @@ rings:
         let brains: Vec<(&&String, bool)> = brains.map(|path| (path, ready(path))).collect();
         eprintln!("items wearing a trigger of hits taken (ready) {items:?}, brain uses {brains:?}");
         // The taunt 0x296 (knight step KN6) and the damage share 0x32C (step KN7): the listed
-        // knight's Charge! and Smash alone reach the taunt, and the Solarion's Solar Flare, whose
-        // taunt turns its phoenixes (step SO14), and Iron Will alone the share (step KN9); the
-        // items and brain uses reaching each are printed, with whether each is ready.
+        // knight's Charge! and Smash, the Solarion's Solar Flare, whose taunt turns its phoenixes
+        // (step SO14), and the Bard's Battle Song (step BD7) alone reach the taunt, and Iron Will
+        // alone the share (step KN9); the items and brain uses reaching each are printed, with
+        // whether each is ready.
         use trove_content::tables::{REDIRECT_COMPONENT as SHARE, TAUNT_COMPONENT as TAUNT};
         let knights = [
             (TAUNT, {
-                let mut taunts = knight(&["charge", "smash"]);
+                let mut taunts = vec!["abilities/bard/battle_song".to_owned()];
+                taunts.extend(knight(&["charge", "smash"]));
                 taunts.push("abilities/solarion/solar_flare".to_owned());
                 taunts
             }),
@@ -4377,8 +4412,9 @@ rings:
         assert_eq!(slow, Some(0.5));
         // The Boomeranger's three, the ninja's sword picker and its shuriken's two fuel pickers,
         // the class gem's big one since step NN10, the gunslinger's right mouse since GS7 and the
-        // Dracolyte's left mouse since DR11, the Tomb Raiser's two since TR12.
-        assert_eq!(engine.pickers.len(), 10);
+        // Dracolyte's left mouse since DR11, the Tomb Raiser's two since TR12, the Bard's left mouse
+        // and its ultimate key since BD7.
+        assert_eq!(engine.pickers.len(), 12);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -4433,6 +4469,28 @@ rings:
             ["abilities/tombraiser/passive_soulbuff"]
         );
         assert_eq!(worn("solarion"), ["abilities/solarion/passive"]);
+        // The Bard's (step BD7): its passive's three, its left mouse's Melody manager, its class
+        // gem's swap and, of its class's f30, the crit listener alone ready.
+        let bard = |name: &str| format!("abilities/bard/{name}");
+        let wears = |path: &str| match abilities.get(path).map(|ability| &ability.kind) {
+            Some(UseKind::ItemEffects(worn)) => worn.effects.clone(),
+            _ => Vec::new(),
+        };
+        assert_eq!(worn("bard"), [bard("passive")]);
+        let passive_worn = [
+            "nimble_dance_trigger",
+            "passive_weapon_conversion",
+            "passive_bardsong_intercept",
+        ];
+        assert_eq!(wears(&bard("passive")), passive_worn.map(bard));
+        assert_eq!(wears(&bard("basic_attack")), [bard("basic_attack_manager")]);
+        let ready = |path: &&str| Readiness::of_chain(path, &prefabs).chain_ready();
+        let f30: Vec<&str> = abilities.class_worn("bard").filter(ready).collect();
+        assert_eq!(f30, [bard("basic_attack_listener")]);
+        let gems = (catalog.items.iter()).filter(|item| item.path.contains("_bard_attackswap_"));
+        let gems: Vec<Vec<String>> = gems.map(|item| wears(&item.path)).collect();
+        let swap = vec!["abilities/gems/bard_swap_basic_attack".to_owned()];
+        assert_eq!(gems, vec![swap; 9]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -4498,6 +4556,10 @@ rings:
         let (tomb_refused, solar_refused) = (refused("tombraiser"), refused("solarion"));
         eprintln!("unready: the Tomb Raiser's {tomb_refused:?}, the Solarion's {solar_refused:?}");
         assert!(solar_refused.is_empty(), "{solar_refused:?}");
+        // The Bard's, the prestige crystal's blink (0xE6), out of its design's scope, which only a
+        // test ring swaps in (step BD7).
+        let blink = ["mods_01/bard/singing_crystal_teleport: 0xe6"];
+        assert_eq!(refused("bard"), blink);
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");

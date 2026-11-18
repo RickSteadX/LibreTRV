@@ -10476,10 +10476,11 @@ fn a_pickers_begin_runs_the_bows_shooter_until_a_wrong_slot_cancels_it() {
     assert!(drain(&mut to_bob).is_empty());
 }
 
-/// Boomeranger step A6. A swing's plan holds the keys its player wears and no other event, and a
-/// key the connection reports applies what they name, the others told.
+/// Boomeranger step A6. A swing's plan holds the keys a 0x278 names, worn or not (the bard's step
+/// BD3), and no other event, and a key the connection reports applies what they name once worn,
+/// the others told.
 #[test]
-fn a_swings_plan_holds_the_keys_its_player_wears() {
+fn a_swings_plan_holds_the_keys_a_0x278_names() {
     let (mut f, _to_alice, mut to_bob) = picker_fixture();
     let alice = SessionId(1);
     let keys = |f: &mut Fixture| {
@@ -10488,7 +10489,7 @@ fn a_swings_plan_holds_the_keys_its_player_wears() {
             .swing_plan(alice, PICKED_BLADE.as_bytes(), Instant::now());
         plan.unwrap().variants.remove(0).keys
     };
-    assert!(keys(&mut f).is_empty());
+    assert_eq!(keys(&mut f), [(0.1, PICKED_KEY.to_owned())]);
     let worn = vec![(1, prefab_key(KEYS_CHARM))];
     f.host
         .registry
@@ -10680,6 +10681,8 @@ fn an_engine_cancel_of_a_picked_melee_stops_its_swings() {
 /// other.
 const BARE_PICKER: &str = "abilities/zq/left_hand";
 const BARE_SWORD: &str = "abilities/zq/sword";
+/// The sword's swing's text key, at its hit.
+const BARE_KEY: &str = "melee_zq";
 
 /// A host whose new players are the class `bard` (wire 16), listed when `listed`, with a bare
 /// picker (slot type 17, a 0x144 alone, its own strike 250 + 2 x the stat) that plays a sword (18,
@@ -10746,7 +10749,9 @@ fn bare_picker_kit_with(
         bone: "AP_r_prop".to_owned(),
         duration: 0.8,
         at_attack_speed: true,
-        events: vec![(0.3, "hit".to_owned())],
+        events: [(0.3, "hit"), (0.3, BARE_KEY), (0.5, "VFX_zq")]
+            .map(|(at, event)| (at, event.to_owned()))
+            .to_vec(),
         samples: Vec::new(),
     };
     let melee = more
@@ -12436,6 +12441,264 @@ fn an_attached_familiar_comes_and_goes_in_the_switchs_frame_and_is_told_nothing_
     assert!(names(&told).iter().any(|name| name == "OnPlayerResurrect"));
     assert_eq!(about(&told, dragon), 0);
     drain(&mut to_alice);
+}
+
+/// The bard's step BD2 (the Fae Trickster's FT2). A class's prefab f30 lists A (a 0x12C on a
+/// begin at 20 holding a 0x2C, to a marker), B (a 0x12C on f38, which the engine does not run) and
+/// C (a bare 0x1D2 tagged `transient`). A listed class wears A and C from the join: a switch out
+/// ends A, to her and to Bob, and the knight, not listed, wears none of its own same list; the
+/// switch back tells A alone, s0 {f0 Alice, f1 0}, cast by her; after a death and a respawn she
+/// holds one A and one C.
+#[test]
+fn a_listed_class_wears_its_ready_f30_from_its_join_switch_and_respawn() {
+    use trove_content::tables::{
+        Applies, Effect, EffectBase, EffectDetail, Prefab, TAGS_COMPONENT, Trigger, prefab_key,
+    };
+    use trove_entity::{ComponentView, Val};
+    const A: &str = "abilities/zq/class_listener";
+    const B: &str = "abilities/zq/class_armor";
+    const C: &str = "abilities/zq/class_bare";
+    const MARKER: &str = "abilities/zq/class_marker";
+    let effect = |path: &str, component, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration: -1.0,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable: false,
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let trigger = |unread| {
+        EffectDetail::Trigger(Trigger {
+            applies: Applies {
+                effect: prefab_key(MARKER),
+                by_holder: true,
+                ..Applies::default()
+            },
+            on_taken: false,
+            on_dealt: false,
+            on_death: false,
+            on_critical: false,
+            on_near_death: false,
+            on_fell: false,
+            fell_unheard_effects: false,
+            on_saved: false,
+            on_low_victim: false,
+            dealt_tag: String::new(),
+            blocked_tags: Vec::new(),
+            on_healed: false,
+            health_share: 0.0,
+            on_begin: 20,
+            removes_at_end: false,
+            energy_at_most: None,
+            energy_at_least: None,
+            chance: 1.0,
+            cooldown: 0.0,
+            on_holder: true,
+            unread,
+        })
+    };
+    let mut listener = effect(A, 0x12C, trigger(Vec::new()));
+    listener.components.push(0x2C);
+    let mut bare = effect(C, 0x1D2, EffectDetail::Bare);
+    bare.components.push(TAGS_COMPONENT);
+    bare.tags = vec!["transient".to_owned()];
+    let prefabs = vec![
+        listener,
+        effect(B, 0x12C, trigger(vec![38])),
+        bare,
+        effect(MARKER, 0x1D2, EffectDetail::Bare),
+    ];
+    let (mut f, mut to_alice, mut to_bob) =
+        bare_picker_kit_with(true, vec![], prefabs, |content| {
+            let f30 = [A, B, C];
+            content.abilities = std::mem::take(&mut content.abilities)
+                .with_class_worn("bard", f30)
+                .with_class_worn("knight", f30);
+        });
+    let alice = SessionId(1);
+    let held = |f: &Fixture| -> Vec<String> {
+        let instance = f.host.registry().instance(f.hub).unwrap();
+        let on = instance.effects().on(trove_world::EntityId(41));
+        let mut held: Vec<String> = on.map(|effect| effect.prefab.clone()).collect();
+        held.sort();
+        held
+    };
+    let worn = [prefab_key(C), prefab_key(A)];
+    assert_eq!(held(&f), worn);
+    // A switch out: A ends, as the class's other worn effects do; the knight wears none of its
+    // f30.
+    f.host
+        .purchase_class(&mut f.store, alice, "knight")
+        .unwrap();
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    let ended = |told: &[RawMessage]| f1_changes(told, 41).1.len();
+    assert_eq!((ended(&told), ended(&seen)), (1, 1));
+    assert!(held(&f).is_empty(), "{:?}", held(&f));
+    // The switch back: A alone is told, s0 {f0 Alice, f1 0}, and 0x0C names her its caster.
+    f.host.switch_class(&mut f.store, alice, 16).unwrap();
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    for messages in [&told, &seen] {
+        let (added, _) = f1_patches(messages, 41);
+        let [(_, path, overrides)] = &added[..] else {
+            panic!("not A alone: {added:?}");
+        };
+        assert_eq!(path, &prefab_key(A));
+        let (kind, body) = &overrides[0];
+        let section = ComponentView::parse_delta(*kind, body).unwrap();
+        let s0 = (section.get(0, 0), section.get(0, 1));
+        assert_eq!(s0, (Some(Val::I64(41)), Some(Val::I64(0))), "{kind:#x}");
+        let (_, team) = overrides.iter().find(|(wire, _)| *wire == 0x0C).unwrap();
+        let team = ComponentView::parse_delta(0x0C, team).unwrap();
+        assert_eq!(team.get(0, 0), Some(Val::I64(41)));
+    }
+    assert_eq!(held(&f), worn);
+    // Bob's hits kill her and she lives again: one A and one C.
+    let at = [f.spawn[0] + 4.0, f.spawn[1], f.spawn[2]];
+    f.moved(1, at);
+    f.moved(2, [at[0] + 0.5, at[1], at[2]]);
+    let mut hit = Instant::now();
+    let mut told = Vec::new();
+    for _ in 0..20 {
+        hit += tuning().combat.hit_window;
+        f.host
+            .strike(&mut f.store, SessionId(2), Strike::Ability, None, hit);
+        told.extend(drain(&mut to_bob));
+        if names(&told).iter().any(|name| name == "OnPlayerDeath") {
+            break;
+        }
+    }
+    assert!(names(&told).iter().any(|name| name == "OnPlayerDeath"));
+    f.host
+        .think(&mut f.store, hit + tuning().combat.respawn_delay);
+    f.host.respawn(alice);
+    f.host
+        .think(&mut f.store, hit + tuning().combat.respawn_delay);
+    assert!(
+        names(&drain(&mut to_bob))
+            .iter()
+            .any(|n| n == "OnPlayerResurrect")
+    );
+    assert_eq!(held(&f), worn);
+    drain(&mut to_alice);
+}
+
+/// The bard's step BD3. A listed class's swing plans `melee_zq`, which a 0x278 of the content
+/// names, before any 0x278 is worn, and not its unnamed `VFX_zq`. A cast after the begin puts on
+/// the 0x278 {`melee_zq` → E}, E a told bare effect of base f9 2 s tagged `silentcooldown`: the
+/// key at the swing's hit applies E and starts E's path cooldown on Alice's 0x112, 2 s and
+/// silent; a key 1 s on applies nothing; one 2.1 s on applies E again. A cast applying a 0x2BA of
+/// mode 0 is ready: its begin tells Bob its add, and the next tick its end.
+#[test]
+fn a_swing_plans_every_named_key_and_a_base_f9_cools_its_players_path() {
+    use trove_content::tables::{
+        Effect, EffectBase, EffectDetail, NAMED_MODE, PlayAnimation, Prefab, TAGS_COMPONENT,
+        TextKey, UseKind, prefab_key,
+    };
+    const KEYS: &str = "abilities/zq/window_keys";
+    const E: &str = "abilities/zq/window_pay";
+    const DANCE: &str = "abilities/zq/dance";
+    const KEY_CAST: &str = "abilities/zq/window";
+    const DANCER: &str = "abilities/zq/dancer";
+    let effect = |path: &str, component, duration, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable: false,
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let mut pay = effect(E, 0x1D2, 0.5, EffectDetail::Bare);
+    pay.components.push(TAGS_COMPONENT);
+    (pay.tags, pay.apply_cooldown) = (vec!["silentcooldown".to_owned()], 2.0);
+    let key = TextKey {
+        key: BARE_KEY.to_owned(),
+        effect: prefab_key(E),
+    };
+    let play = PlayAnimation {
+        mode: NAMED_MODE,
+        state: "emote_dance".to_owned(),
+    };
+    let prefabs = vec![
+        pay,
+        effect(KEYS, 0x278, -1.0, EffectDetail::Keys(vec![key])),
+        effect(DANCE, 0x2BA, -1.0, EffectDetail::Animation(play)),
+    ];
+    let cast = |path: &str, slot, applies: &str| {
+        let mut cast = engine_cast(path);
+        cast.slot_type = Some(slot);
+        if let UseKind::SelfCast(own) = &mut cast.kind {
+            (own.effects, own.cost, own.cooldown) = (vec![prefab_key(applies)], 0, 0.0);
+        }
+        cast
+    };
+    let more = vec![cast(KEY_CAST, 1, KEYS), cast(DANCER, 2, DANCE)];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, prefabs);
+    assert!(f.host.registry.content().abilities.engine_ready(DANCER));
+    let (alice, mut client) = (SessionId(1), PickerClient::new(&f));
+    let t0 = client.base;
+    let plan = f.host.swing_plan(alice, BARE_SWORD.as_bytes(), t0).unwrap();
+    assert_eq!(plan.variants[0].keys, [(0.3, BARE_KEY.to_owned())]);
+    let (window, dancer) = (bar_id(&f, KEY_CAST), bar_id(&f, DANCER));
+    client.begin(&mut f, window, 1, KEY_CAST);
+    client.end(&mut f, 1);
+    drain(&mut to_alice);
+    let paid = prefab_key(E);
+    let entry = protocol::CooldownEntry {
+        path: &paid,
+        duration: 2.0,
+        vfx: "",
+        sound: "",
+        remaining: 2.0,
+        charges: 0,
+        max_charges: 1,
+        no_reduction: false,
+    };
+    let silent = protocol::cooldowns_update(41, &[protocol::CooldownChange::Started(entry)], 1);
+    let mut key = |f: &mut Fixture, ms| {
+        let at = t0 + Duration::from_millis(ms);
+        f.host.think(&mut f.store, at);
+        f.host.text_key(&mut f.store, alice, BARE_KEY, at);
+        let told = drain(&mut to_alice);
+        let (added, _) = map_patches(&told, 41, 0);
+        let paid = added.iter().filter(|(_, path, _)| *path == prefab_key(E));
+        (paid.count(), told.contains(&silent))
+    };
+    assert_eq!(key(&mut f, 300), (1, true));
+    assert_eq!(key(&mut f, 1_300), (0, false));
+    assert_eq!(key(&mut f, 2_400), (1, true));
+    // The dance: added, told, and ended at the next tick.
+    drain(&mut to_bob);
+    client.late = Duration::from_secs(3);
+    client.begin(&mut f, dancer, 2, DANCER);
+    let (added, _) = f1_changes(&drain(&mut to_bob), 41);
+    let danced = added
+        .iter()
+        .find(|(_, path, ..)| *path == prefab_key(DANCE));
+    let (danced, ..) = danced.expect("the dance told");
+    f.host
+        .think(&mut f.store, t0 + Duration::from_millis(3_100));
+    let (_, removed) = f1_changes(&drain(&mut to_bob), 41);
+    assert_eq!(removed, [*danced]);
 }
 
 /// The Dracolyte's step DR6. A listed class's made-up breath at 1 {key 0: need 0, no shot; key 1:

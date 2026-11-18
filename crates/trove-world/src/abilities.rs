@@ -97,8 +97,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, CHANNEL_USE, Dash, Fan, Melee, Modifier, Multishot, Rush, SelfCast,
-    TextKey, Thrower, UseKind, prefab_key,
+    AbilityUse, AbilityUses, CHANNEL_USE, Dash, Fan, Melee, Modifier, Multishot, Readiness, Rush,
+    SelfCast, Thrower, UseKind, prefab_key,
 };
 
 use crate::ability_entities::{EntitySpawn, ShotHit};
@@ -129,6 +129,11 @@ pub(crate) const QUEUE_DEADLINE: Duration = Duration::from_millis(200);
 /// note section 4.3); the item as caster is ours for the self path, whose exe caster is −1
 /// (docs/backlog.md).
 pub(crate) const ITEM_CAST_SOURCE: i64 = 0;
+
+/// The item id of a class's own entry in what a player wears ([`Registry::wear`]): no item, its
+/// path the class file stem, whose prefab's f30 it puts on
+/// ([`trove_content::tables::AbilityUses::class_worn`]).
+pub const CLASS_WORN: u64 = 0;
 
 /// The source, section 0 f1, a 0x10E's finder cast with f20 true stores on its effects: −1, its
 /// caster (0x0C f0) the caster (FACT `FUN_1407428b0` → `FUN_1406c22a0`, note section 4.3).
@@ -2907,12 +2912,13 @@ impl Instance {
         bar: Vec<String>,
         (now, switch): (Instant, bool),
     ) -> Vec<Outgoing> {
-        // A 0x9A's asks for its familiar; only a 0x12A's item is kept.
+        // A 0x9A's asks for its familiar; only a 0x12A's item and the class's own are kept.
         let content = self.content();
         let familiar = familiar_of(&content.abilities, &worn);
-        worn.retain(|(_, path)| {
+        worn.retain(|(item, path)| {
             let kind = content.abilities.get(path).map(|ability| &ability.kind);
             matches!(kind, Some(UseKind::ItemEffects(_)))
+                || (*item == CLASS_WORN && content.abilities.class_worn(path).next().is_some())
         });
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
@@ -2957,7 +2963,9 @@ impl Instance {
     /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
     /// `FUN_1406cfa10`): what an item put on before ends, then each effect of its 0x12A f0 goes on
     /// (`Sim::apply_worn`), its spawns made, and the item keeps the ids it added. An item of
-    /// another use puts nothing on.
+    /// another use puts nothing on. The class's own entry ([`CLASS_WORN`]) puts on each effect of
+    /// its f30 whose chain is ready, cast by the player with the source 0
+    /// (`Sim::apply_class_worn`).
     pub(crate) fn put_on_worn(
         &mut self,
         session: SessionId,
@@ -2970,18 +2978,30 @@ impl Instance {
         // Out of the player while their effects go on.
         let (holder, mut worn) = (player.entity, std::mem::take(&mut player.worn));
         let content = Arc::clone(self.content());
+        // How an effect goes on: as its item's, cast as its 0x12A's f1 says, or as the class's.
+        enum By {
+            Item { casts: bool },
+            Class,
+        }
         let mut events = Vec::new();
         for on in worn.iter_mut().filter(|on| put(on)) {
             events.extend(self.sim.end_effects(std::mem::take(&mut on.effects), true));
-            let Some(UseKind::ItemEffects(uses)) =
-                content.abilities.get(&on.path).map(|ability| &ability.kind)
-            else {
-                continue;
-            };
-            for effect in &uses.effects {
-                let applied = self
-                    .sim
-                    .apply_worn(holder, on.item, uses.casts, effect, now);
+            let effects: Vec<(&str, By)> =
+                match content.abilities.get(&on.path).map(|ability| &ability.kind) {
+                    Some(UseKind::ItemEffects(uses)) => (uses.effects.iter())
+                        .map(|effect| (effect.as_str(), By::Item { casts: uses.casts }))
+                        .collect(),
+                    _ if on.item == CLASS_WORN => (content.abilities.class_worn(&on.path))
+                        .filter(|path| Readiness::of_chain(path, &content.prefabs).chain_ready())
+                        .map(|effect| (effect, By::Class))
+                        .collect(),
+                    _ => continue,
+                };
+            for (effect, by) in effects {
+                let applied = match by {
+                    By::Item { casts } => self.sim.apply_worn(holder, on.item, casts, effect, now),
+                    By::Class => self.sim.apply_class_worn(holder, effect, now),
+                };
                 let added = applied.steps.iter().filter_map(|step| match step.outcome {
                     Outcome::Added(id) => Some(id),
                     _ => None,
@@ -2999,7 +3019,8 @@ impl Instance {
 }
 
 /// An item a player wears ([`Registry::wear`]): its id, the path of its 0x12A ability, and the
-/// effects it put on, which its take-off ends (FACT `FUN_1406cf620`, `FUN_1406cf860`).
+/// effects it put on, which its take-off ends (FACT `FUN_1406cf620`, `FUN_1406cf860`); or its
+/// class's own, [`CLASS_WORN`] and the class file stem.
 #[derive(Clone, Debug)]
 pub(crate) struct Worn {
     pub(crate) item: u64,
@@ -3134,12 +3155,13 @@ impl Registry {
     /// What `session`'s player wears from now on, `worn`: each item's id and the path of its
     /// 0x12A ability, as troved reads them off its bar (docs/abilities-plan.md step 8) and its
     /// class gems ([`Registry::class_gems`]), a 0x9A's asking for its familiar
-    /// (`crate::allies`); an entry of another use is not kept. The effects the
-    /// items that left the list put on end with their removals, and the new items' go on at `now`
-    /// (a dead player's at its respawn; `Instance::put_on_worn`); a respawn puts them all on
-    /// again. `bar` are the paths of its bar's items, whose tags a requirement's `Tags` counts as
-    /// its own and whose slot types a 0x322 starts ([`crate::effects`]). What that tells every
-    /// player of its world; nothing for a player in no world.
+    /// (`crate::allies`), and [`CLASS_WORN`] with its class file stem for the class's own; an
+    /// entry of another use is not kept. The effects the items that left the list put on end
+    /// with their removals, and the new items' go on at `now` (a dead player's at its respawn;
+    /// `Instance::put_on_worn`); a respawn puts them all on again. `bar` are the paths of its
+    /// bar's items, whose tags a requirement's `Tags` counts as its own and whose slot types a
+    /// 0x322 starts ([`crate::effects`]). What that tells every player of its world; nothing for a
+    /// player in no world.
     pub fn wear(
         &mut self,
         session: SessionId,
@@ -3173,16 +3195,6 @@ impl Registry {
         };
         let holder = instance.player_state(session).map(|player| player.entity);
         holder.map_or_else(Vec::new, |holder| instance.text_key(holder, key, now))
-    }
-
-    /// The text keys `session`'s player wears, none for a player in no world (`Sim::worn_keys`).
-    #[must_use]
-    pub fn worn_keys(&self, session: SessionId) -> Vec<TextKey> {
-        let Ok((_, instance)) = self.located(session) else {
-            return Vec::new();
-        };
-        let holder = instance.player_state(session).map(|player| player.entity);
-        holder.map_or_else(Vec::new, |holder| instance.sim.worn_keys(holder))
     }
 }
 

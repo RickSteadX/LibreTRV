@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -143,6 +143,9 @@ pub const SLOT_COOLDOWN_COMPONENT: u64 = 0x322;
 /// `FUN_1406e7e20`, `FUN_1406e7e70`, `FUN_1408bfb90`; solarion step SO5):
 /// [`EffectDetail::Immunity`].
 pub const IMMUNITY_COMPONENT: u64 = 0x17A;
+/// The stat transmutation: while held, the stats of the item its holder wears at a slot type
+/// count as other stats (FACT ctor `0x1407b47a0`, `FUN_1407b4a10`; bard step BD1): [`Transmute`].
+pub const TRANSMUTE_COMPONENT: u64 = 0x3E6;
 /// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
 /// section 18): one field, no effect base, so not one of [`EFFECT_COMPONENTS`].
 pub const SET_REMOVAL_COMPONENT: u64 = 0x220;
@@ -195,6 +198,9 @@ pub const FUEL_POOLS_COMPONENT: u64 = 0x1CC;
 pub const HOLDER_HIDE_COMPONENT: u64 = 0x216;
 /// The 0x2BA mode that asks its holder's animation graph for its node (FACT `FUN_1405fab00`).
 pub const GRAPH_MODE: i64 = 1;
+/// The 0x2BA mode that plays its animation by name on its holder, which the client does (FACT
+/// `FUN_1405fab80`, no role check): the jubilant song's dance (the bard's step BD3).
+pub const NAMED_MODE: i64 = 0;
 /// The effects a creature's text keys apply (index 145; FACT `FUN_1405f38c0`, map-exe section 6).
 pub const TEXT_KEYS_COMPONENT: u64 = 0x122;
 /// The text keys a player wears (s1 f0, as [`TEXT_KEYS_COMPONENT`]'s s0 f0; FACT `FUN_1405f3800`).
@@ -242,6 +248,8 @@ pub struct Prefabs {
     missing: BTreeSet<String>,
     /// Paths a chain names whose files do not parse as entity prefabs.
     unreadable: BTreeSet<String>,
+    /// The keys its 0x278s name, ASCII case folded.
+    player_keys: BTreeSet<String>,
 }
 
 impl Prefabs {
@@ -255,6 +263,29 @@ impl Prefabs {
             by_path,
             ..Self::default()
         }
+        .keyed()
+    }
+
+    /// This table with its [`Prefabs::player_keys`] read.
+    fn keyed(mut self) -> Self {
+        let details = self
+            .by_path
+            .values()
+            .filter_map(|p| Some(&p.effect.as_ref()?.detail));
+        let keys = details.filter_map(|detail| match detail {
+            EffectDetail::Keys(keys) => Some(keys.iter().map(|on| on.key.to_ascii_lowercase())),
+            _ => None,
+        });
+        self.player_keys = keys.flatten().collect();
+        self
+    }
+
+    /// Whether a 0x278 of the table names the animation text key `text` (ASCII case ignored): a
+    /// player's swing plans those keys whatever it wears at its begin, the key's moment judging
+    /// what it applies (the bard's step BD3).
+    #[must_use]
+    pub fn names_player_key(&self, text: &str) -> bool {
+        self.player_keys.contains(&text.to_ascii_lowercase())
     }
 
     /// The table with `paths` as named by a chain but not in the install, for tests.
@@ -411,7 +442,7 @@ impl Prefabs {
                 }
             }
         }
-        Ok(table)
+        Ok(table.keyed())
     }
 }
 
@@ -1256,6 +1287,16 @@ impl Prefab {
         self.path.contains(INLINE_MARK)
     }
 
+    /// What it lists, when it is an inline 0x5C: a spawn list with no time of its own, whose list
+    /// is what lands (bard step BD6).
+    #[must_use]
+    pub fn inline_list(&self) -> Option<&[String]> {
+        match &self.effect.as_ref()?.detail {
+            EffectDetail::Apply(list) if self.is_inline() => Some(&list.effects),
+            _ => None,
+        }
+    }
+
     /// Whether a spawn of it is a player's minion: it holds a behaviour (0xDE) and health (0x02).
     #[must_use]
     pub fn is_minion(&self) -> bool {
@@ -1324,18 +1365,24 @@ impl Prefab {
         }
     }
 
-    /// Whether a spawn of it is a fuse: health and no brain, an inline 0x13C and an inline 0x12C
-    /// that fires at its death (OBSERVED, the bombs; strike step B4).
+    /// Whether a spawn of it is a body: health and no brain, and an inline 0x12C that fires at its
+    /// death (FACT, the install: the bard's crystal, the Battle Royale bear trap, the turret mines;
+    /// ours, that it stands as a fuse does, `trove_world::ability_entities`; the bard's step BD4).
     #[must_use]
-    pub fn is_fuse(&self) -> bool {
-        let mut inline = self.inline_details();
+    pub fn is_body(&self) -> bool {
         self.health.is_some()
             && self.behaviour.is_none()
             && self.max_health().is_some_and(|max| max > 0.0)
-            && inline
-                .clone()
-                .any(|detail| matches!(detail, EffectDetail::Periodic(_)))
-            && inline.any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.on_death))
+            && (self.inline_details())
+                .any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.on_death))
+    }
+
+    /// Whether a spawn of it is a fuse: a body with an inline 0x13C too (OBSERVED, the bombs;
+    /// strike step B4).
+    #[must_use]
+    pub fn is_fuse(&self) -> bool {
+        self.is_body()
+            && (self.inline_details()).any(|detail| matches!(detail, EffectDetail::Periodic(_)))
     }
 
     /// Whether a spawn of it is a fuse on the mob side: a fuse whose 0x0C f1 is 2, the mob team,
@@ -1362,13 +1409,12 @@ impl Prefab {
         }
         if let Some(at_spawn) = &self.at_spawn {
             for inline in &at_spawn.inline {
-                out.extend(inline.effects.iter().map(String::as_str));
                 // A ranked creature's runs at its birth alone ([`super::RANKED_INLINE_CLASS`]).
                 let ranked = inline.class == super::RANKED_INLINE_CLASS;
-                let held = inline.prefab.as_ref().filter(|_| !ranked);
-                let held = held.and_then(|held| held.effect.as_ref());
-                if let Some(effect) = held {
-                    effect.reaches(&mut out);
+                match inline.prefab.as_ref().and_then(|held| held.effect.as_ref()) {
+                    Some(effect) if !ranked => effect.reaches(&mut out),
+                    Some(_) => {}
+                    None => out.extend(inline.effects.iter().map(String::as_str)),
                 }
             }
             out.extend(at_spawn.effects.iter().map(String::as_str));
@@ -1792,6 +1838,16 @@ impl Effect {
             IMMUNITY_COMPONENT => EffectDetail::Immunity {
                 bits: whole(section(1), 0).unwrap_or(1),
             },
+            TRANSMUTE_COMPONENT => EffectDetail::Transmute(Transmute {
+                slot_type: whole(section(1), 1).unwrap_or(-1),
+                entries: objects(section(1), 0)
+                    .map(|entry| Transmutation {
+                        to: whole(entry, 0).unwrap_or(0),
+                        from: whole(entry, 1).unwrap_or(0),
+                        mode: whole(entry, 2).unwrap_or(0),
+                    })
+                    .collect(),
+            }),
             REDIRECT_COMPONENT => EffectDetail::Redirect(Redirect {
                 health: float(section(1), 0).unwrap_or(1.0),
                 energy: float(section(1), 1).unwrap_or(1.0),
@@ -1967,6 +2023,7 @@ impl Effect {
             | EffectDetail::Leech(_)
             | EffectDetail::SlotCooldown(_)
             | EffectDetail::Immunity { .. }
+            | EffectDetail::Transmute(_)
             | EffectDetail::Other => {}
         }
     }
@@ -2140,6 +2197,8 @@ pub enum EffectDetail {
         /// s1 f0.
         bits: i64,
     },
+    /// 0x3E6.
+    Transmute(Transmute),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
 }
@@ -2401,8 +2460,8 @@ impl Drain {
         }
     }
 
-    /// Whether it takes health, which troved takes of a minion alone (ours, the Tomb Raiser design's
-    /// D7: no listed chain drains a player's or a mob's health).
+    /// Whether it takes health, which troved takes of a minion or a body alone (ours, the Tomb
+    /// Raiser design's D7: no listed chain drains a player's or a mob's health).
     #[must_use]
     pub fn takes_health(&self) -> bool {
         self.health != 0 || self.health_share != 0.0
@@ -2598,6 +2657,29 @@ impl SlotCooldown {
             self.slots.clone()
         }
     }
+}
+
+/// The 0x3E6 (s1; FACT `FUN_1407b4a10`, `FUN_1407b4db0`, `FUN_1407b50f0`, `FUN_1407b5140`):
+/// at its start and at each change of the item its holder wears at `slot_type`, that item's
+/// modifiers of each entry's `from` stat are copied to its `to` stat, and in mode 0 cancelled on
+/// `from`; its end takes them away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Transmute {
+    /// Field 1: the slot type of the item (0 the weapon).
+    pub slot_type: i64,
+    /// Field 0: the entries.
+    pub entries: Vec<Transmutation>,
+}
+
+/// One entry of a [`Transmute`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Transmutation {
+    /// Field 0: the stat the copies become.
+    pub to: i64,
+    /// Field 1: the stat they are taken from.
+    pub from: i64,
+    /// Field 2: 0 cancels the copies on `from` too, 1 only copies.
+    pub mode: i64,
 }
 
 /// The 0x224 (FACT `FUN_1406cc050`, `FUN_1406cbea0`): while the holder's active class is
@@ -3774,9 +3856,9 @@ impl AtSpawn {
 /// An effect written inline in 0x140 f0.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InlineEffect {
-    /// Its class (`spawneffectseffect` in the ice mage's, which applies a list as 0x5C does).
+    /// Its class (`spawneffectseffect` in the ice mage's, a 0x5C written inline).
     pub class: String,
-    /// The effect prefabs it names.
+    /// The effect prefabs it names; one with a [`InlineEffect::prefab`] applies them through it.
     pub effects: Vec<String>,
     /// For a class that is an effect component's own fields, the effect it is, a prefab of its
     /// own at `{holder}#{index}` ([`Prefabs::get`]).
@@ -3790,8 +3872,11 @@ const INLINE_MARK: char = '#';
 /// base first, then what is its s1, then its other sections (OBSERVED, the install's bombs: the
 /// same fields as a prefab's 0x12C and 0x13C; FACT, a melee boomerang's bytes, a 0x108's; the
 /// Hydrakken's pool's 0x236 and 0x226, FACT the schema's `SpawnRandomEffect.EffectEntry`; the
-/// Moon Pistol's 0x11A, INFERRED from its fields, [`super::RANKED_INLINE_CLASS`]).
-const INLINE_COMPONENTS: [(&str, u64); 6] = [
+/// Moon Pistol's 0x11A, INFERRED from its fields, [`super::RANKED_INLINE_CLASS`]; the spawn list's
+/// 0x5C, FACT its s1 fields 0 to 12 in the 53 the engine loads (57 in the dump), INFERRED the
+/// class, bard step BD6).
+const INLINE_COMPONENTS: [(&str, u64); 7] = [
+    ("spawneffectseffect", APPLY_EFFECTS_COMPONENT),
     ("combateventeffectspawner", TRIGGER_COMPONENT),
     ("periodiceffectspawner", PERIODIC_COMPONENT),
     ("aoeeffectspawner", PULSE_COMPONENT),
@@ -3874,7 +3959,7 @@ pub struct Finder {
     /// f1's object's f2: the shape's offset, in the bone's frame.
     pub offset: [f32; 3],
     /// A `Chunk` source's f0, beside its base in f1's object (module docs): the world entity types
-    /// it takes (FACT `FUN_1406c80e0`; [`CANDIDATE_TYPES`], [`SERVER_ENTITY`]).
+    /// it takes (FACT `FUN_1406c80e0`; [`CANDIDATE_TYPES`], [`SERVER_ENTITY`], [`CHUNK_ENTITY`]).
     pub types: Vec<i64>,
     /// A `Chunk` source's f1, beside its types: for its type 0 it takes every player of the world,
     /// whatever its shape (FACT `FUN_1406c80e0`, its +0x1E0 list; INFERRED the players).
@@ -3929,10 +4014,12 @@ impl Finder {
     }
 
     /// The class of it the engine does not run whole (ours; Shadow Titans step DN4): a `Chunk`
-    /// taking a type but [`CANDIDATE_TYPES`] and [`SERVER_ENTITY`].
+    /// taking a type but [`CANDIDATE_TYPES`], [`SERVER_ENTITY`] and [`CHUNK_ENTITY`].
     #[must_use]
     pub fn unrun(&self) -> Option<&'static str> {
-        let known = |kind: &i64| CANDIDATE_TYPES.contains(kind) || *kind == SERVER_ENTITY;
+        let known = |kind: &i64| {
+            CANDIDATE_TYPES.contains(kind) || [SERVER_ENTITY, CHUNK_ENTITY].contains(kind)
+        };
         (self.source == "Chunk" && !self.types.iter().all(known)).then_some("Chunk")
     }
 
@@ -4069,6 +4156,10 @@ pub const CANDIDATE_TYPES: [i64; 2] = [0, 44];
 /// The world entity type `ServerEntity` (FACT, the same table), a stationary target's: the client
 /// has no class of it, so none is ever told.
 pub const SERVER_ENTITY: i64 = 40;
+
+/// The world entity type `ChunkEntity` (FACT, the same table): in troved the bodies and fuses
+/// ([`Prefab::is_body`]) alone (ours, the bard's step BD5).
+pub const CHUNK_ENTITY: i64 = 39;
 
 /// The filter class of the candidates whose tags hold its tag (FACT `FUN_1406c5b10`).
 pub const HAS_TAG: &str = "HasTag";
@@ -4886,8 +4977,8 @@ pub(super) mod tests {
 
     #[test]
     fn effects_at_spawn_read_their_list_and_their_inline_effects() {
-        // An inline effect as the tree reads it: its class and base, then its own list, which
-        // lands in the holder's first section (module docs), and an empty last section.
+        // An inline effect as the tree reads it: its class and base, then its own list and
+        // flags, which land in the holder's first section (module docs), and an empty last one.
         let inline = Value::Sections(vec![
             Object {
                 fields: vec![
@@ -4895,6 +4986,8 @@ pub(super) mod tests {
                     field(1, object(base(1.0))),
                     strings_of(0, &["abilities/zq/Puddle"]),
                     int(1, 1),
+                    int(2, 0),
+                    int(4, 1),
                 ],
             },
             Object::default(),
@@ -4907,13 +5000,20 @@ pub(super) mod tests {
             ]]),
         )]);
         let at_spawn = impact.at_spawn.as_ref().unwrap();
+        let [inline] = &at_spawn.inline[..] else {
+            panic!("{at_spawn:?}");
+        };
+        assert_eq!(inline.class, "spawneffectseffect");
+        assert_eq!(inline.effects, ["abilities/zq/puddle"]);
+        // A 0x5C of its own, held and on its holder's owner (bard step BD6).
+        let held = inline.prefab.as_ref().and_then(|held| held.effect.as_ref());
+        let Some(EffectDetail::Apply(list)) = held.map(|held| &held.detail) else {
+            panic!("{inline:?}");
+        };
+        let flags = (list.held, list.ends_children, list.to_owner);
         assert_eq!(
-            at_spawn.inline,
-            [InlineEffect {
-                class: "spawneffectseffect".into(),
-                effects: vec!["abilities/zq/puddle".into()],
-                prefab: None,
-            }]
+            (&list.effects[..], flags),
+            (&inline.effects[..], (true, false, true))
         );
         assert_eq!(at_spawn.effects, ["abilities/zq/blast_spawner"]);
         assert_eq!(

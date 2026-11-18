@@ -138,7 +138,7 @@ use trove_content::tables::{
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, Wallet, World, WorldId, WorldKind,
 };
-use trove_world::abilities::{AbilityInput, PickedBy, engine_begins};
+use trove_world::abilities::{AbilityInput, CLASS_WORN, PickedBy, engine_begins};
 use trove_world::ability_entities::ShotHit;
 use trove_world::adventure::Decorations;
 use trove_world::attack::{AttackReach, converter_tool};
@@ -2896,11 +2896,18 @@ impl WorldHost {
     /// Whether `session`'s player's active class is one the engine runs
     /// ([`WorldHost::engine_classes`]).
     fn engine_class(&self, session: SessionId) -> bool {
+        self.engine_class_key(session).is_some()
+    }
+
+    /// The file stem of `session`'s player's active class when the engine runs it
+    /// ([`WorldHost::engine_class`]).
+    fn engine_class_key(&self, session: SessionId) -> Option<String> {
         self.registry
             .world_of(session)
             .and_then(|world| self.registry.instance(world)?.player(session))
             .and_then(|view| self.registry.content().classes.get(view.class))
-            .is_some_and(|class| self.engine_classes.contains(&class.key.as_str()))
+            .filter(|class| self.engine_classes.contains(&class.key.as_str()))
+            .map(|class| class.key.clone())
     }
 
     /// What `session`'s player's pickers play with `kept` their last, as the worn 0x224s write it
@@ -3167,12 +3174,12 @@ impl WorldHost {
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
     /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`];
     /// chloromancer step C9), whose use is a 0x12A or a 0x9A the engine can run, each by its id and path,
-    /// for a class in [`WorldHost::engine_classes`]; none otherwise (docs/abilities-plan.md step
-    /// 8).
+    /// then the class's own f30 ([`CLASS_WORN`]; the bard's step BD2), for a class in
+    /// [`WorldHost::engine_classes`]; none otherwise (docs/abilities-plan.md step 8).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
-        if !self.engine_class(session) {
+        let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
-        }
+        };
         let abilities = &self.registry.content().abilities;
         let wears = |path: &str| {
             abilities.engine_ready(path)
@@ -3185,6 +3192,7 @@ impl WorldHost {
         bar.map(|(path, id)| (id, path))
             .chain(gems)
             .filter(|(_, path)| wears(path))
+            .chain([(CLASS_WORN, class)])
             .collect()
     }
 
@@ -5196,9 +5204,10 @@ impl WorldHost {
         );
         let rate = self.attack_rate(session);
         trace!(session = %session, ability = %source, rate, start, "an attack's swing plan");
-        // Only what it wears: an event of another's swing asks nothing of the world.
-        let worn = self.registry.worn_keys(session);
-        let worn = |text: &str| worn.iter().any(|on| on.key.eq_ignore_ascii_case(text));
+        // Every key a 0x278 names, whatever is worn now: one put on mid-hold hears it, the key's
+        // moment judging what it applies (`Registry::text_key`); another event asks nothing.
+        let prefabs = &self.registry.content().prefabs;
+        let named = |text: &str| prefabs.names_player_key(text);
         Some(SwingPlan {
             start,
             variants: set
@@ -5210,7 +5219,7 @@ impl WorldHost {
                     keys: variant
                         .events
                         .iter()
-                        .filter(|(_, text)| worn(text))
+                        .filter(|(_, text)| named(text))
                         .cloned()
                         .collect(),
                     next_at: variant.next_at,

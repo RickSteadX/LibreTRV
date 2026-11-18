@@ -26,6 +26,11 @@
 //! | [`Source::Patron`] | the host's (troved: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]; shop design section 4.3) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`], docs/abilities-plan.md step 4), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
+//! A held stat transmutation (0x3E6) adds the copies [`transmuted`] makes of one slot's gear
+//! modifiers ([`StatSheet::transmute`]): they count in the values but stay out of the keyed map,
+//! so the client is told none (FACT the rule, `FUN_1407b4a10`; INFERRED that the client runs it on
+//! the effect it is told; the bard's step BD1).
+//!
 //! The context is the world's bits, 1 in every troved world (no combat mode, not a Discovery nor
 //! a Delve world; FACT, `FUN_1408f5f70`, which the client applies when its player joins a world),
 //! and bit 3 while the active class is owned (FACT, `FUN_140645890`), which collection bonuses
@@ -38,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use trove_content::tables::{
     ArmorStat, ClassGear, CollectionBonus, ItemDef, MasteryTable, Modifier, PowerRankTable,
-    StatRoll, slot_type,
+    StatRoll, Transmute, slot_type,
 };
 
 use crate::class::ClassId;
@@ -270,6 +275,9 @@ pub struct StatSheet {
     sources: BTreeMap<Source, Vec<u64>>,
     next_key: u64,
     context: i64,
+    /// The held stat transmutations by effect id, each with the copies it makes now (module
+    /// docs).
+    transmutes: BTreeMap<u64, (Transmute, Vec<Modifier>)>,
 }
 
 impl StatSheet {
@@ -285,6 +293,7 @@ impl StatSheet {
             sources: BTreeMap::new(),
             next_key: 0,
             context: Self::DEFAULT_CONTEXT,
+            transmutes: BTreeMap::new(),
         }
     }
 
@@ -341,6 +350,9 @@ impl StatSheet {
             self.sources
                 .insert(source, added.iter().map(|(key, _)| *key).collect());
         }
+        if let Source::Equipment(slot) = source {
+            self.retransmute(slot);
+        }
         StatChange {
             removed,
             added,
@@ -349,9 +361,49 @@ impl StatSheet {
         }
     }
 
-    /// Drops every effect's modifiers ([`Source::Effect`]), the other sources' keys kept: what it
-    /// removed.
-    pub(crate) fn clear_effects(&mut self) -> StatChange {
+    /// Holds the stat transmutation `rule` of the effect `effect`, or drops it with `None`: its
+    /// copies of the modifiers of the gear at its slot type ([`transmuted`]) count in the values
+    /// and follow that gear, but are no change the client is told (module docs).
+    pub fn transmute(&mut self, effect: u64, rule: Option<&Transmute>) {
+        match rule {
+            Some(rule) => {
+                let copies = transmuted(rule, self.of(Source::Equipment(rule.slot_type)));
+                self.transmutes.insert(effect, (rule.clone(), copies));
+            }
+            None => {
+                self.transmutes.remove(&effect);
+            }
+        }
+    }
+
+    /// Makes again the copies of the transmutations of slot type `slot` (FACT `FUN_1407b50f0`: at
+    /// each change of the item there).
+    fn retransmute(&mut self, slot: i64) {
+        let gear: Vec<Modifier> = self.of(Source::Equipment(slot)).cloned().collect();
+        for (rule, copies) in self.transmutes.values_mut() {
+            if rule.slot_type == slot {
+                *copies = transmuted(rule, &gear);
+            }
+        }
+    }
+
+    /// The modifiers `source` holds.
+    fn of(&self, source: Source) -> impl Iterator<Item = &Modifier> {
+        let keys = self.sources.get(&source).into_iter().flatten();
+        keys.filter_map(|key| self.modifiers.get(key))
+    }
+
+    /// Every modifier that counts in the values: the keyed map's, then the transmutations'.
+    fn counting(&self) -> impl Iterator<Item = &Modifier> {
+        let copies = self.transmutes.values().flat_map(|(_, copies)| copies);
+        self.modifiers.values().chain(copies)
+    }
+
+    /// Drops every effect's modifiers ([`Source::Effect`]) and transmutations, the other sources'
+    /// keys kept: whether it dropped any.
+    pub(crate) fn clear_effects(&mut self) -> bool {
+        let transmuted = !self.transmutes.is_empty();
+        self.transmutes.clear();
         let effects: Vec<Source> = self
             .sources
             .keys()
@@ -362,7 +414,7 @@ impl StatSheet {
         for source in effects {
             change.merge(self.set(source, Vec::new()));
         }
-        change
+        transmuted || !change.is_empty()
     }
 
     /// Sets the context mask.
@@ -424,8 +476,7 @@ impl StatSheet {
     fn recompute<T: Running>(&self, stat: usize, base: T) -> T {
         let stat_number = i64::try_from(stat).unwrap_or(i64::MAX);
         let counted: Vec<&Modifier> = self
-            .modifiers
-            .values()
+            .counting()
             .filter(|m| m.stat == stat_number && self.applies(stat, m))
             .collect();
         let nullified: Vec<&str> = counted
@@ -519,7 +570,7 @@ impl StatSheet {
     #[must_use]
     pub fn experience_factor(&self) -> f64 {
         let stat = i64::try_from(EXPERIENCE_BOOST).unwrap_or_default();
-        let counted = self.modifiers.values();
+        let counted = self.counting();
         let counted = counted.filter(|m| m.stat == stat && self.applies(EXPERIENCE_BOOST, m));
         let added = counted.map(|m| match m.op {
             op::ADD => f64::from(m.amount + m.added) / 100.0,
@@ -572,6 +623,41 @@ pub fn merged(modifiers: Vec<Modifier>) -> Vec<Modifier> {
         }
     }
     out
+}
+
+/// The copies the stat transmutation `rule` makes of `gear`, its slot's modifiers (FACT
+/// `FUN_1407b4a10`, `FUN_1407b4db0`): each modifier of an entry's `from` stat moves to its `to`,
+/// and in mode 0 a second copy stays on `from` that cancels it, an Add's amount negated and any
+/// other operation's inverted.
+#[must_use]
+pub fn transmuted<'a>(
+    rule: &Transmute,
+    gear: impl IntoIterator<Item = &'a Modifier>,
+) -> Vec<Modifier> {
+    let mut copies = Vec::new();
+    for modifier in gear {
+        let entries = rule.entries.iter();
+        for entry in entries.filter(|entry| entry.from == modifier.stat) {
+            if entry.mode == 0 {
+                let whole = modifier.amount + modifier.added;
+                let (amount, added) = match modifier.op {
+                    op::ADD => (-modifier.amount, -modifier.added),
+                    _ if whole != 0.0 => (1.0 / whole, 0.0),
+                    _ => (0.0, 0.0),
+                };
+                copies.push(Modifier {
+                    amount,
+                    added,
+                    ..modifier.clone()
+                });
+            }
+            copies.push(Modifier {
+                stat: entry.to,
+                ..modifier.clone()
+            });
+        }
+    }
+    copies
 }
 
 /// One stage's running values: the first stage's add starts at the base.

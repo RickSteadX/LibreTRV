@@ -1536,8 +1536,8 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     let loaded = PlayerBuilder::load(&install, base).expect("the classes load");
     let loaded = loaded.with_world(&content);
     let players = (loaded.clone()).with_swapped_swings(&install, &content.abilities);
-    // What swaps put on the listed bars adds the horse shot's swing alone, hitting 1/6 s into its
-    // animation (D17); every other ability swings as before.
+    // What swaps put on the listed bars adds the horse shot's swing, hitting 1/6 s into its
+    // animation (D17), and the Bard's gem swings (step BD7); every other ability swings as before.
     let hits = |players: &PlayerBuilder, path: &str| {
         let (source, set) = players.swing_set(path)?;
         let variants = set.variants.iter();
@@ -1548,8 +1548,10 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
         .map(|ability| ability.path.as_str())
         .filter(|path| hits(&loaded, path) != hits(&players, path))
         .collect();
-    assert_eq!(moved, [format!("{KNIGHT}/horse_shot")]);
-    let horse = hits(&players, moved[0]).map(|(_, hits)| hits.concat());
+    let swapped = ["01", "02", "03"].map(|n| format!("abilities/bard/basic_attack_gem_{n}"));
+    let swapped = [&swapped[..], &[format!("{KNIGHT}/horse_shot")]].concat();
+    assert_eq!(moved, swapped);
+    let horse = hits(&players, &format!("{KNIGHT}/horse_shot")).map(|(_, hits)| hits.concat());
     let read = |at: f32| (at - 1.0 / 6.0).abs() < 1e-3;
     assert!(
         matches!(horse.as_deref(), Some(&[at]) if read(at)),
@@ -2285,4 +2287,274 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
         "held after the switch: {:?}",
         held.values().collect::<Vec<_>>()
     );
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_bard`. Two level 5 puppets of the install's Bard, listed since step BD7, with a fist
+/// weapon, the second with the class gem Melody Master socketed, beside a fae that stands still,
+/// with energy enough. The switch tells the Melody manager and the weapon conversion, nothing else
+/// of the passive or the class's f30, and the swing then deals the weapon's damage as Spell. The
+/// ultimate key at Melody 0 begins Epic Riff: Melody 1 and Bardsong. With Bardsong's windows made
+/// the primary one alone, a Nimble Dance in each of two gives Melody 2, then 3, the second tier's
+/// swap told, and the swing deals ×4.5 where it dealt ×2.5. A thrown crystal stands and puts
+/// Crystal Pop on the bar; Crystal Pop kills it, its swap's end told, and Singing Crystal is back.
+/// 4 blocks off the fae, the gem's swing, 6 long, hits it, and the plain one, 2 long, does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_with_the_gem() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath, StatGiven, StatName};
+    use trove_content::tables::{EffectDetail, Prefabs};
+    use trove_entity::{Change, Val};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const BARD: &str = "abilities/bard";
+    // A little past the switch's 4 s on the bar's keys 1 to 3.
+    const SWITCHED: Duration = Duration::from_millis(4500);
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die, move nor hurt much.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    // Bardsong's windows, the primary one alone, so that no dice choose them.
+    let selector = format!("{BARD}/bardsong_spawn_selector");
+    let (missing, unreadable): (Vec<String>, Vec<String>) = (
+        content.prefabs.missing().map(str::to_owned).collect(),
+        content.prefabs.unreadable().map(str::to_owned).collect(),
+    );
+    let mut prefabs: Vec<_> = content.prefabs.iter().cloned().collect();
+    let held = prefabs.iter_mut().find(|prefab| prefab.path == selector);
+    let detail = held.and_then(|held| Some(&mut held.effect.as_mut()?.detail));
+    let Some(EffectDetail::Random(windows)) = detail else {
+        panic!("Bardsong's 0x226");
+    };
+    for (path, weight) in &mut windows.entries {
+        *weight = if path.ends_with("_primary") { 1.0 } else { 0.0 };
+    }
+    content.prefabs = Prefabs::from_prefabs(prefabs)
+        .with_missing(missing.iter().map(String::as_str))
+        .with_unreadable(unreadable.iter().map(String::as_str));
+    let content = Arc::new(content);
+    // Energy enough for every use at once, and no critical hit, whose chance the class's levels
+    // raise, to blur a swing's damage.
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
+    base.0[trove_world::combat::CRITICAL_HIT_CHANCE] = -1_000.0;
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = (players.with_world(&content)).with_swapped_swings(&install, &content.abilities);
+    // The second puppet's account, the class gem in the Bard's first gem slot.
+    let gemmed = Arc::new(AtomicU64::new(0));
+    let id_of = Arc::clone(&gemmed);
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        let glyph = FRIEND_ACCOUNT.to_string();
+        let allowed = store.accounts().allow(admin, &glyph, Some("Gemmed"));
+        let id = allowed.unwrap().id;
+        store.import().skip(admin, id).unwrap();
+        let gem = trove_store::ItemRow {
+            container: trove_world::inventory::ContainerKind::Gems.index(),
+            slot: 16 << 16,
+            prefab: "item/gem/large/blue_bard_attackswap_t110".into(),
+            count: 1,
+            data: None,
+        };
+        store.items().write(id, &[gem], &[]).unwrap();
+        id_of.store(id.0 as u64, Ordering::SeqCst);
+    };
+    let knight = 0;
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(Arc::clone(&content)),
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let plain = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let gemmed = gemmed.load(Ordering::SeqCst);
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    // The class's own fist (class f2, Weapon_Fist).
+    let fist = "equipment/starterweapon_bard";
+    let stats = [
+        StatName::PhysicalDamage,
+        StatName::MaximumHealth,
+        StatName::Stability,
+        StatName::Light,
+        StatName::Jump,
+    ]
+    .map(|stat| StatGiven {
+        stat,
+        amount: Some(2_000.0),
+    });
+    let class = || PuppetAction::Class {
+        class: ClassName::new("bard").unwrap(),
+    };
+    let ability = |name: &str| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{BARD}/{name}")).unwrap()),
+        aim: None,
+    };
+    // A level 5 Bard with a fist weapon on.
+    let bard = async |account: u64, log: &mut Vec<RawMessage>, world: &mut Client| {
+        let puppet = add(&harness, account, true).await;
+        let owner = AccountRef::Id(AccountId(account));
+        let level = Request::LevelSet(LevelSetParams {
+            account: owner.clone(),
+            level: 5,
+            class: Some(ClassName::new("bard").unwrap()),
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+        act(&harness, puppet.id, class()).await;
+        let switched = std::time::Instant::now();
+        let settled = switched + Duration::from_secs(1);
+        while let Some(left) = settled.checked_duration_since(std::time::Instant::now()) {
+            if let Some(Read::Message(message)) = world.read(left).await {
+                log.push(message);
+            }
+        }
+        let prefab = PrefabPath::new(fist).unwrap();
+        let grant = Request::GearGrant(GearGrantParams {
+            account: owner,
+            prefab: Some(prefab.clone()),
+            item_type: None,
+            rarity: Some(0),
+            level: None,
+            stats: stats.to_vec(),
+            style: None,
+            unchecked: true,
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+        let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
+        assert_eq!(equipped.note.as_deref(), Some("equipped"));
+        (puppet, switched)
+    };
+    let mut log = Vec::new();
+    let (puppet, switched) = bard(plain, &mut log, &mut player.world).await;
+    let me = puppet.entity;
+    // What `log` adds to the puppet's effects of the Bard's.
+    let added = |log: &[RawMessage]| -> BTreeMap<u64, String> {
+        let patches = (log.iter()).flat_map(|m| (0..3).filter_map(|map| effects_of(m, me, map)));
+        let entries = patches.flat_map(|patch| patch.entries);
+        let added = entries.filter_map(|(id, change)| match change {
+            Change::Replace(Val::Obj(entry)) => match entry.get(0, 0)? {
+                Val::Prefab { path, .. } => Some((id, path.clone())),
+                _ => None,
+            },
+            _ => None,
+        });
+        added.filter(|(_, path)| path.starts_with(BARD)).collect()
+    };
+    // The switch tells the Melody manager and the conversion alone of the passive and the f30.
+    let mut told: Vec<String> = added(&log).into_values().collect();
+    told.sort();
+    let told_want = ["basic_attack_manager", "passive_weapon_conversion"];
+    assert_eq!(told, told_want.map(|name| format!("{BARD}/{name}")));
+
+    // A still fae, the puppet 1.5 blocks off it, facing it.
+    let fae = MobName::new("fae").unwrap();
+    let spawn = PuppetAction::Spawn { mob: fae, count: 1 };
+    act(&harness, puppet.id, spawn).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mob = status(&harness, puppet.id).await.mobs[0].clone();
+    let [x, y, z] = mob.position;
+    let stand = |off: f32| PuppetAction::Teleport { x, y, z: z - off };
+    let face = PuppetAction::Face { yaw_degrees: 0.0 };
+    act(&harness, puppet.id, stand(1.5)).await;
+    act(&harness, puppet.id, face.clone()).await;
+    let swing = format!("{BARD}/basic_attack");
+    let first = dealt_on(&harness, puppet.id, &swing, &mob).await;
+    // Its Spell: the weapon's Physical, converted, and the base.
+    let spell = (first - 250.0) / 2.5;
+    eprintln!("the first tier dealt {first}, Spell {spell}");
+    assert!(spell > 2_000.0, "{spell}");
+
+    // The fuel 14 changes and the window adds the watcher sees, as they come.
+    let melody = |m: &RawMessage| {
+        let event = m.type_id == wire::WorldNetEvent::TYPE_ID;
+        let (who, name, params) = event.then(|| server_event(m))?;
+        match (name.as_str(), params.as_slice()) {
+            ("OnFuelChanged", [Param::Uint(14), _, Param::F32(new)]) if who == me => Some(*new),
+            _ => None,
+        }
+    };
+    let at = |want: f32| move |log: &[RawMessage]| log.iter().any(|m| melody(m) == Some(want));
+    let window = format!("{BARD}/bardsong_trigger_primary");
+    let windowed = |log: &[RawMessage]| added(log).values().any(|path| *path == window);
+    // Epic Riff, once the switch's 4 s on the bar's keys 1 to 3 have run (FACT `FUN_1406479d0`):
+    // Melody 1 and Bardsong.
+    tokio::time::sleep(SWITCHED.saturating_sub(switched.elapsed())).await;
+    act(&harness, puppet.id, ability("ultimate_song")).await;
+    let bardsong = format!("{BARD}/bardsong");
+    let mut log = until_all(&mut player.world, |log| {
+        at(1.0)(log) && added(log).values().any(|path| *path == bardsong)
+    })
+    .await;
+    // A Nimble Dance in each of two windows: Melody 2, then 3 and the second tier's swap.
+    for want in [2.0, 3.0] {
+        log = until_all(&mut player.world, windowed).await;
+        act(&harness, puppet.id, ability("nimble_dance")).await;
+        log.extend(until_all(&mut player.world, at(want)).await);
+    }
+    let swap = format!("{BARD}/basic_attack_swap_2");
+    let swapped = |log: &[RawMessage]| added(log).values().any(|path| *path == swap);
+    if !swapped(&log) {
+        until_all(&mut player.world, swapped).await;
+    }
+    let second = dealt_on(&harness, puppet.id, &swing, &mob).await;
+    assert!((second - (250.0 + spell * 4.5)).abs() <= 5.0, "{second}");
+
+    // A crystal stands and puts Crystal Pop on the bar; Crystal Pop kills it, its swap's end told.
+    act(&harness, puppet.id, stand(4.0)).await;
+    act(&harness, puppet.id, ability("singing_crystal")).await;
+    let crystal = format!("{BARD}/singing_crystal_npc");
+    let born = |log: &[RawMessage]| {
+        let spawned = log.iter().filter_map(reading::parse_object_spawn);
+        let mut crystals = spawned.filter(|shown| shown.asset_path.as_deref() == Some(&crystal));
+        crystals.next().map(|shown| shown.entity)
+    };
+    let pop = format!("{BARD}/singing_crystal_ability_swap");
+    let popper = |log: &[RawMessage]| added(log).into_iter().find(|(_, path)| *path == pop);
+    let log = until_all(&mut player.world, |log| {
+        born(log).is_some() && popper(log).is_some()
+    })
+    .await;
+    let (crystal, (held, _)) = (born(&log).unwrap(), popper(&log).unwrap());
+    act(&harness, puppet.id, ability("singing_crystal_teleport")).await;
+    until_all(&mut player.world, |log| {
+        let gone = (log.iter()).any(|m| reading::parse_object_despawn(m) == Some(crystal));
+        gone && (0..3).any(|map| removed_from(log, me, map, held))
+    })
+    .await;
+    let back = act(&harness, puppet.id, ability("singing_crystal")).await;
+    assert!(back.note.is_some_and(|note| note.starts_with("used")));
+
+    // 4 blocks off the fae: the plain swing, 2 long, does not reach it; the gem's, 6 long, does.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let before = status(&harness, puppet.id).await.hits_dealt;
+    act(&harness, puppet.id, ability("basic_attack")).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(status(&harness, puppet.id).await.hits_dealt, before);
+    let (gem, _) = bard(gemmed, &mut Vec::new(), &mut player.world).await;
+    act(&harness, gem.id, stand(4.0)).await;
+    act(&harness, gem.id, face).await;
+    dealt_on(&harness, gem.id, &swing, &mob).await;
 }

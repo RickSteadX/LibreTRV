@@ -5,8 +5,9 @@
 //! The abilities are those of the class bars and those swapped onto them. FACT, the install: a
 //! class prefab lists its abilities per level in field 7 (each entry's f1) and by role in f11 (the
 //! two actives), f12 (the passive) and f13 (the ultimate) (protocol-map/player-build.md section
-//! 2.5); a 0x282 effect swaps one ability for another (the ice mage's class gem swaps
-//! `basic_attack` for `iceshards`). What any 0x282 under [`super::ABILITY_PREFABS`] swaps in counts
+//! 2.5), and in f30 the effects the class puts on its player ([`AbilityUses::class_worn`]); a
+//! 0x282 effect swaps one ability for another (the ice mage's class gem swaps `basic_attack` for
+//! `iceshards`). What any 0x282 under [`super::ABILITY_PREFABS`] swaps in counts
 //! as an ability of each class whose bar holds what it swaps out, a superset (the ice mage gains
 //! `abilities/mods_02/icemage/primaryability_aoe_ability`, which only a 0x282 names) whose
 //! abilities run on the engine only when they pass the check below. Not read yet: the subclass
@@ -77,8 +78,8 @@ use super::effects::{
 };
 use super::{
     ABILITY_PREFABS, Behaviour, CLASS_DIR, Condition, DASH_COMPONENT, DamageParameters,
-    EffectDetail, EquipmentAbility, Finder, GRAPH_MODE, ItemCatalog, MeleeVolume, Modifier, Prefab,
-    Prefabs, Sequence, Spawner, SwingPath,
+    EffectDetail, EquipmentAbility, Finder, GRAPH_MODE, ItemCatalog, MeleeVolume, Modifier,
+    NAMED_MODE, Prefab, Prefabs, Sequence, Spawner, SwingPath,
 };
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
@@ -205,8 +206,9 @@ pub const RUN_USES: [u64; 17] = [
 /// its own from the Solarion's step SO7, and its step KN7 the damage share 0x32C, of health alone;
 /// the Tomb Raiser's step TR7 the absorb 0x260 and the fuel pools 0x1CC, a minion's
 /// ([`MINION_KINDS`]), its step TR8 a minion's fuel upgrades 0x20E, and its step TR9 the leech
-/// 0x232, once a hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A.
-pub const RUN: [u64; 74] = [
+/// 0x232, once a hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A; the
+/// bard's step BD1 the stat transmutation 0x3E6, a player's alone.
+pub const RUN: [u64; 75] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -281,6 +283,7 @@ pub const RUN: [u64; 74] = [
     super::LEECH_COMPONENT,
     super::SLOT_COOLDOWN_COMPONENT,
     super::IMMUNITY_COMPONENT,
+    super::TRANSMUTE_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -530,8 +533,8 @@ pub const OUT_OF_SCOPE_TAGS: [(&str, &str); 1] = [(
     "the Dracolyte's prestige ring gives it (Spit Fire's nova); prestige is out of scope",
 )];
 
-/// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, which applies its
-/// list as 0x5C does (INFERRED from its fields, the note's section 4.2), and a fuse's 0x12C and
+/// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, a 0x5C with its own
+/// flags (INFERRED from its fields, the note's section 4.2; bard step BD6), and a fuse's 0x12C and
 /// 0x13C (strike step B4), a melee boomerang's aura, the 0x108 inlined (Boomeranger step A5b), the
 /// Hydrakken's pool's 0x236 and 0x226 (Shadow Titans step HK3), and a lure's
 /// [`REDIRECT_AGGRO_EFFECT`], which applies nothing (neon ninja step NN7).
@@ -691,7 +694,7 @@ fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
 }
 
 /// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
-/// fuse ([`Prefab::is_fuse`]): elsewhere health is born without vitals, a brain does not act, and
+/// body ([`Prefab::is_body`]): elsewhere health is born without vitals, a brain does not act, and
 /// the text keys go unread (chloromancer steps C4 to C7), and no absorb fills its pools (the Tomb
 /// Raiser's step TR7) and none upgrades (its step TR8).
 pub const MINION_KINDS: [u64; 6] = [
@@ -711,6 +714,8 @@ pub struct AbilityUses {
     /// Per class file stem: its bar's abilities in level order, then the role lists', then what
     /// swaps put on it.
     classes: BTreeMap<String, Vec<String>>,
+    /// Per class file stem: the effects its prefab's f30 lists.
+    class_worn: BTreeMap<String, Vec<String>>,
     /// The abilities the class prefabs name, without what swaps put on their bars.
     bar: BTreeSet<String>,
     /// Abilities a class or a swap names that the install does not hold.
@@ -746,6 +751,18 @@ impl AbilityUses {
             stem.to_owned(),
             abilities.into_iter().map(prefab_key).collect(),
         );
+        self
+    }
+
+    /// The table with `effects` as the class `stem`'s f30, for tests.
+    #[must_use]
+    pub fn with_class_worn<'a>(
+        mut self,
+        stem: &str,
+        effects: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        let effects = effects.into_iter().map(prefab_key).collect();
+        self.class_worn.insert(stem.to_owned(), effects);
         self
     }
 
@@ -839,13 +856,15 @@ impl AbilityUses {
         catalog: &ItemCatalog,
         more: impl IntoIterator<Item = String>,
     ) -> Result<(Self, Prefabs), Error> {
-        let mut classes = BTreeMap::new();
+        let (mut classes, mut class_worn) = (BTreeMap::new(), BTreeMap::new());
         let selected = install
             .entries_in_dir(CLASS_DIR)
             .filter(|entry| entry.extension() == Some("binfab"));
         for (entry, data) in install.scan(selected) {
             let stem = entry.name().strip_suffix(".binfab").unwrap_or(entry.name());
-            classes.insert(stem.to_owned(), class_abilities(&data?));
+            let data = data?;
+            classes.insert(stem.to_owned(), class_abilities(&data));
+            class_worn.insert(stem.to_owned(), class_effects_worn(&data));
         }
         // Every ability prefab, parsed once: the swaps are found among them and the table takes
         // them, and the bytes are kept for the ability items (copied, so that the archive
@@ -878,7 +897,10 @@ impl AbilityUses {
                 None => Ok(None),
             }
         };
-        let mut table = Self::default();
+        let mut table = Self {
+            class_worn,
+            ..Self::default()
+        };
         for (stem, mut abilities) in classes {
             table.bar.extend(abilities.iter().cloned());
             // What a swap puts on the bar and a fuel picker's tiers, until nothing more comes (a
@@ -938,6 +960,7 @@ impl AbilityUses {
             .keys()
             .cloned()
             .chain(more)
+            .chain(table.class_worn.values().flatten().cloned())
             .chain(
                 table
                     .by_path
@@ -976,6 +999,17 @@ impl AbilityUses {
     /// know.
     pub fn class_abilities(&self, stem: &str) -> impl Iterator<Item = &str> {
         self.classes
+            .get(stem)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    /// The effects the class `stem`'s prefab puts on its player, its f30 in order (INFERRED
+    /// `FUN_1406449d0`; OBSERVED the Fae Trickster's switch frames), each worn when its chain is
+    /// ready ([`Readiness::of_chain`]); none for a class it does not know.
+    pub fn class_worn(&self, stem: &str) -> impl Iterator<Item = &str> {
+        self.class_worn
             .get(stem)
             .into_iter()
             .flatten()
@@ -1164,11 +1198,11 @@ pub struct Readiness {
     /// run.
     pub unknown_classes: Vec<String>,
     /// The prefabs of the chain with a field the engine does not run: a 0x12C with an event or gate
-    /// it does not run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`], a 0x244
-    /// not run whole ([`super::Beam::runs_all`]), a 0x298 that shows, a 0x216 but on a 0x5C not
-    /// held, a 0x226 not run whole ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a
-    /// drop it runs whole ([`super::PickupDrop::unread`]), a sponge's or a minion's that only a
-    /// player's 0x11A of f9 false spawns, a 0x156 but one a pickup
+    /// it does not run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`] and
+    /// [`NAMED_MODE`], a 0x244 not run whole ([`super::Beam::runs_all`]), a 0x298 that shows, a
+    /// 0x216 but on a 0x5C not held, a 0x226 not run whole ([`super::RandomEffect::runs_all`]), a
+    /// 0x1D4 or a 0x4E but of a drop it runs whole ([`super::PickupDrop::unread`]), a sponge's or
+    /// a minion's that only a player's 0x11A of f9 false spawns, a 0x156 but one a pickup
     /// puts on its taker, a player, or a minion's upgrade on the minion, and on its body
     /// ([`EffectDetail::Resize`]), a `Basic` place
     /// that turns its spawns, a `ThrowTarget` place or a `Throw` gate it does not run
@@ -1483,7 +1517,9 @@ impl Readiness {
                     let expires = prefab.effect.iter().any(|e| e.base.duration >= 0.0);
                     expires && !swap.ends_mid_use && !swap.ends_at_begin
                 }
-                Some(EffectDetail::Animation(play)) => play.mode != GRAPH_MODE,
+                Some(EffectDetail::Animation(play)) => {
+                    ![GRAPH_MODE, NAMED_MODE].contains(&play.mode)
+                }
                 Some(EffectDetail::SlotHide(hide)) => !hide.hides,
                 Some(EffectDetail::Polymorph(form)) => form.unread,
                 Some(EffectDetail::Redirect(share)) => share.unread(),
@@ -1532,7 +1568,7 @@ impl Readiness {
             let stray = !prefab.is_minion()
                 && MINION_KINDS
                     .iter()
-                    .filter(|kind| !(**kind == HEALTH && prefab.is_fuse()))
+                    .filter(|kind| !(**kind == HEALTH && prefab.is_body()))
                     .any(|kind| prefab.has(*kind));
             let unrun_beam = prefab.beam.as_ref().is_some_and(|beam| !beam.runs_all());
             let unrun_gate = throws_unrun(prefab, effects);
@@ -3239,6 +3275,12 @@ fn class_abilities(data: &[u8]) -> Vec<String> {
     out
 }
 
+/// A class prefab's f30: the effects it puts on its player ([`AbilityUses::class_worn`]).
+fn class_effects_worn(data: &[u8]) -> Vec<String> {
+    let doc = binfab::parse_sections(data);
+    doc.root().map(|root| paths(root, 30)).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4719,6 +4761,7 @@ mod tests {
                     },
                 ),
                 strings_of(11, &["abilities/zq/cast"]),
+                strings_of(30, &["effects/zq/aura"]),
             ],
         }]);
         let pair = object(vec![
@@ -4754,6 +4797,7 @@ mod tests {
                 ("prefabs/abilities/zq/cast.binfab", cast),
                 ("prefabs/abilities/zq/bullet.binfab", bullet),
                 ("prefabs/abilities/gems/zq_swap.binfab", swap),
+                ("prefabs/effects/zq/aura.binfab", snare.clone()),
                 ("prefabs/effects/zq/snare.binfab", snare),
                 (
                     "prefabs/item/Zq_Lob.binfab",
@@ -4797,8 +4841,12 @@ mod tests {
         assert_eq!(uses.len(), 5);
         assert_eq!(uses.missing().collect::<Vec<_>>(), ["abilities/zq/gone"]);
         assert_eq!(uses.class_abilities("other").count(), 0);
-        // Every ability prefab and the snare outside their directory are read; the second
-        // shooter's bullet is missing.
+        assert_eq!(
+            uses.class_worn("zq").collect::<Vec<_>>(),
+            ["effects/zq/aura"]
+        );
+        // Every ability prefab and the class's worn effect and the snare outside their directory
+        // are read; the second shooter's bullet is missing.
         assert_eq!(
             effects
                 .iter()
@@ -4810,6 +4858,7 @@ mod tests {
                 "abilities/zq/cast",
                 "abilities/zq/shoot",
                 "abilities/zq/shoot2",
+                "effects/zq/aura",
                 "effects/zq/snare"
             ]
         );

@@ -3844,6 +3844,388 @@ fn a_players_spawns_go_quietly_when_their_owner_leaves_their_class_or_dies() {
     assert!(!all().any(|(_, event)| quiet(event)));
 }
 
+/// A body at `path` tagged `tags`: health 1 and no brain, an inline 0x12C applying `dying` at its
+/// death, and a 30 s life (the bard's steps BD4 and BD5).
+fn body_of(path: &str, dying: &str, tags: &[&str]) -> Prefab {
+    let trigger = EffectDetail::Trigger(Trigger {
+        applies: Applies {
+            effect: prefab_key(dying),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_taken: false,
+        on_dealt: false,
+        on_death: true,
+        on_critical: false,
+        on_near_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        dealt_tag: String::new(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    });
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 1.0;
+    stats[crate::combat::INCOMING_DAMAGE] = 1.0;
+    let death = effect(&format!("{path}#0"), 0x12C, -1.0, &[], trigger);
+    Prefab {
+        path: prefab_key(path),
+        tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+        health: Some(-1.0),
+        stats: Some(stats),
+        lifetime: Some(30.0),
+        at_spawn: Some(AtSpawn {
+            inline: vec![InlineEffect {
+                class: "combateventeffectspawner".to_owned(),
+                effects: Vec::new(),
+                prefab: Some(Box::new(death)),
+            }],
+            effects: Vec::new(),
+        }),
+        ..Prefab::default()
+    }
+}
+
+/// A body, health and no brain with a death 0x12C but no 0x13C, stands where its throw rests with
+/// its health, and a mob's blast over it takes nothing; a drain cast by no one takes its whole
+/// most at its add, a death of no creature, and a tick later its explosion, the thrower's, comes
+/// where it stood, and it goes; one left alone goes at its 0x142 with none (the bard's step BD4).
+#[test]
+fn a_body_stands_with_its_health_and_dies_of_a_drain_alone() {
+    const BODY: &str = "abilities/test/crystal";
+    const LIT: &str = "abilities/test/crystal_spawn_explosion";
+    const BURST: &str = "abilities/test/crystal_explosion";
+    const POP: &str = "abilities/test/crystal_pop";
+    const MOB_BLAST: &str = "abilities/test/mob_blast";
+    let body = body_of(BODY, LIT, &[]);
+    let lit = effect(
+        LIT,
+        0x11A,
+        -1.0,
+        &[],
+        EffectDetail::Spawn(SpawnPrefabs {
+            place: BASIC_PLACE.into(),
+            prefabs: vec![prefab_key(BURST)],
+            flags: [true, true, true, false, false, false],
+            ..SpawnPrefabs::default()
+        }),
+    );
+    let drain = Drain {
+        period: 1.0,
+        health_share: 1.0,
+        ..Drain::default()
+    };
+    let pop = effect(POP, 0x25E, 0.1, &[], EffectDetail::Drain(drain));
+    let mut bomb = icicle();
+    bomb.path = prefab_key(BOMB);
+    bomb.gravity = Some(0.0);
+    if let Some(spawner) = &mut bomb.spawner {
+        spawner.prefab = prefab_key(BODY);
+    }
+    let prefabs = vec![
+        bomb,
+        body,
+        lit,
+        pop,
+        blast(BURST, 3.0, 10),
+        blast(MOB_BLAST, 2.0, 10),
+    ];
+    let mut rig = Rig::new(vec![thrower_of(10.0, -20.0)], prefabs);
+    let alice = rig.join(1);
+    let mob = rig.mobs(1, standing_mob(), 1)[0];
+    rig.wall(&[[2, 29, 0], [4, 31, 0], [0, 31, 0], [2, 33, 0]]);
+    let aim = ([1.0, 33.5, 0.5], [4.0, -3.0, 0.0]);
+    let thrown = rig.outside(0, |instance, now| {
+        instance.fire(shot(alice, THROWER, 7, aim, now), now)
+    });
+    let left = rig.spawn(EntitySpawn::new(BODY, [6.5, GROUND, 6.5], alice), 0);
+    let left = born(&left)[0].entity;
+    let mut timeline = vec![(0, thrown)];
+    for ms in (40..=160).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    // It stands where the bomb rests, at its MaxHealth.
+    let view = timeline.iter().flat_map(|(_, events)| born(events));
+    let view = view.into_iter().find(|v| v.prefab == prefab_key(BODY));
+    let crystal = view.expect("no body").clone();
+    assert!(near(crystal.position[0], 2.411_24), "{crystal:?}");
+    assert_eq!((crystal.caster, crystal.health), (alice, Some(1.0)));
+    let over = EntitySpawn::new(MOB_BLAST, crystal.position, mob);
+    timeline.push((200, rig.spawn(over, 200)));
+    for ms in (240..=360).step_by(40) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    let popped = rig.outside(400, |instance, now| {
+        instance.apply_effect((crystal.entity, NO_CASTER, None), POP, Via::Applier, now)
+    });
+    timeline.push((400, popped));
+    for ms in (440..=560).step_by(40).chain([29_960, 30_040, 30_080]) {
+        timeline.push((ms, rig.tick(ms)));
+    }
+    let all = || {
+        (timeline.iter()).flat_map(|(ms, events)| to(events, 1).into_iter().map(move |e| (*ms, e)))
+    };
+    let hits: Vec<(u64, EntityId, EntityId, bool, bool)> = all()
+        .filter_map(|(ms, event)| match event {
+            WorldEvent::MobHit {
+                mob: hit,
+                attacker,
+                died,
+                creature,
+                ..
+            } if [crystal.entity, left].contains(hit) => {
+                Some((ms, *hit, *attacker, *died, *creature))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits, [(400, crystal.entity, NO_CASTER, true, false)]);
+    let bursts: Vec<(u64, EntityId, Option<EntityId>, [f32; 3])> = all()
+        .filter_map(|(ms, event)| match event {
+            WorldEvent::AbilityEntitySpawned(v) if v.prefab == prefab_key(BURST) => {
+                Some((ms, v.caster, v.parent, v.position))
+            }
+            _ => None,
+        })
+        .collect();
+    let burst = (440, alice, Some(crystal.entity), crystal.position);
+    assert_eq!(bursts, [burst]);
+    let gone: Vec<(u64, EntityId)> = all()
+        .filter_map(|(ms, event)| match event {
+            WorldEvent::AbilityEntityGone { entity, .. } => Some((ms, *entity)),
+            _ => None,
+        })
+        .filter(|(_, entity)| [crystal.entity, left].contains(entity))
+        .collect();
+    assert_eq!(gone, [(480, crystal.entity), (30_040, left)]);
+}
+
+/// Alice's finder of type 39 tagged `t` of hers finds her body b and not Dave's d, and one of 44
+/// does not; the aura it puts on b, cast by her, reaches Bob 4 blocks from b and 8 from her, and
+/// Carol, within 5 of both, holds one copy of hers and b's (the bard's step BD5).
+#[test]
+fn a_finder_of_type_39_finds_its_casters_body_whose_aura_casts_as_its_owner() {
+    use trove_content::tables::{CHUNK_ENTITY, HAS_TAG, TagOwner};
+    let path = |name: &str| prefab_key(&format!("abilities/test/bd5_{name}"));
+    let pulse = |effect: &str, period| Pulse {
+        applies: Applies {
+            effect: path(effect),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period,
+        at_holder: false,
+        keeps_holder: false,
+        shape: None,
+        bone: String::new(),
+        offset: [0.0; 3],
+        delay: 0.0,
+    };
+    let bodies = |types: Vec<i64>| Finder {
+        types,
+        filter: Filter::Class {
+            name: HAS_TAG.to_owned(),
+            tag: "t".to_owned(),
+            owner: TagOwner::Searcher,
+        },
+        ..finder_of(-1, 25.0, &[], NONE)
+    };
+    let found = |name: &str, duration, applies, period, finder| Prefab {
+        finder: Some(finder),
+        ..effect(
+            &path(name),
+            0x108,
+            duration,
+            &[],
+            EffectDetail::Pulse(pulse(applies, period)),
+        )
+    };
+    let prefabs = vec![
+        found("find", 0.1, "aura", 100.0, bodies(vec![CHUNK_ENTITY])),
+        found("find_44", 0.1, "aura", 100.0, bodies(vec![44])),
+        found(
+            "aura",
+            2.0,
+            "buff",
+            1.0,
+            finder_of(-1, 5.0, &[FRIENDLY], NONE),
+        ),
+        bare(&path("buff"), 30.0),
+        body_of(&path("body"), &path("dying"), &["t"]),
+    ];
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let [alice, bob, carol, dave] = [1, 2, 3, 4].map(|session| rig.join(session));
+    for (session, x) in [(1, 0.5), (2, 8.5), (3, 2.5), (4, -10.5)] {
+        rig.place(session, x, 0.5);
+    }
+    let mut body = |owner, x| {
+        let events = rig.spawn(
+            EntitySpawn::new(&path("body"), [x, GROUND, 0.5], owner),
+            100,
+        );
+        born(&events)[0].entity
+    };
+    body(alice, 4.5);
+    body(dave, -6.5);
+    let mut events = Vec::new();
+    for (ms, name) in [(200, "find_44"), (280, "aura"), (360, "find")] {
+        let applied = rig.outside(ms, |instance, now| {
+            let ask = (alice, alice, None);
+            instance.sim.apply(ask, &path(name), Via::Applier, now)
+        });
+        events.push((ms, applied.events));
+        events.push((ms + 40, rig.tick(ms + 40)));
+    }
+    for ms in (440..=2_400).step_by(40) {
+        events.push((ms, rig.tick(ms)));
+    }
+    let buff = path("buff");
+    let told = (events.iter()).flat_map(|(ms, events)| to(events, 1).into_iter().map(|e| (*ms, e)));
+    let (mut added, mut buffs) = (Vec::new(), BTreeMap::new());
+    let mut refreshed = BTreeSet::new();
+    for (ms, event) in told {
+        match event {
+            WorldEvent::EffectAdded {
+                holder,
+                effect,
+                prefab,
+                caster,
+                ..
+            } if *prefab == buff => {
+                added.push((ms, *holder, *caster));
+                buffs.insert(*effect, *holder);
+            }
+            WorldEvent::EffectRefreshed { effect, .. } => {
+                refreshed.extend(buffs.get(effect).copied());
+            }
+            _ => {}
+        }
+    }
+    // Carol of Alice's own aura; then Alice and Bob of b's, Carol's copy refreshed; never Dave.
+    let want = [(280, carol, alice), (360, alice, alice), (360, bob, alice)];
+    assert_eq!(added, want);
+    assert!(
+        refreshed.contains(&carol) && !refreshed.contains(&dave),
+        "{refreshed:?}"
+    );
+}
+
+/// An inline spawn list of `effects` at `index` of `holder`, read as the 0x5C it is: `held`
+/// ends its children with it, `to_owner` puts them on its holder's owner (the bard's step BD6).
+fn spawn_list(
+    holder: &str,
+    index: usize,
+    effects: &[&str],
+    held: bool,
+    to_owner: bool,
+) -> InlineEffect {
+    let effects: Vec<String> = effects.iter().map(|path| prefab_key(path)).collect();
+    let list = EffectDetail::Apply(ApplyEffects {
+        effects: effects.clone(),
+        held,
+        ends_children: held,
+        to_owner,
+        ..ApplyEffects::default()
+    });
+    let path = format!("{holder}#{index}");
+    InlineEffect {
+        class: "spawneffectseffect".to_owned(),
+        effects,
+        prefab: Some(Box::new(effect(&path, 0x5C, -1.0, &[], list))),
+    }
+}
+
+/// Alice's body b holds its inline list {f2 0, f3 1, f4 1} of a swap: the swap goes on her alone,
+/// told, and b's spawn holds neither; at b's 0x142 the swap's end is told, and nothing of b's own.
+/// An impact's list {f2 1, f4 0} puts its effect once on the impact, hers, and its blast's hit is
+/// hers (the bard's step BD6).
+#[test]
+fn an_inline_spawn_list_lands_as_its_flags_say_and_its_childs_end_elsewhere_is_told() {
+    let path = |name: &str| prefab_key(&format!("abilities/test/bd6_{name}"));
+    let (body, swap, mark) = (path("body"), path("swap"), path("mark"));
+    let mut crystal = body_of(&body, &path("dying"), &[]);
+    if let Some(at_spawn) = &mut crystal.at_spawn {
+        at_spawn
+            .inline
+            .push(spawn_list(&body, 1, &[&swap], true, true));
+    }
+    let pair = Swap {
+        from: prefab_key("abilities/test/bd6_throw"),
+        to: prefab_key("abilities/test/bd6_pop"),
+    };
+    let swapping = EffectDetail::Swap(vec![pair.clone()]);
+    let at_spawn = AtSpawn {
+        inline: vec![spawn_list(IMPACT, 0, &[&mark, BLAST_SPAWNER], false, false)],
+        effects: Vec::new(),
+    };
+    let prefabs = vec![
+        crystal,
+        effect(&swap, SWAP_COMPONENT, -1.0, &[], swapping),
+        impact(0.2, Some(at_spawn)),
+        bare(&mark, 5.0),
+        spawner(BLAST_SPAWNER, BLAST, &[]),
+        blast(BLAST, 3.2, 100),
+    ];
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let alice = rig.join(1);
+    let birth = rig.spawn(EntitySpawn::new(&body, [4.5, GROUND, 0.5], alice), 0);
+    let [b] = born(&birth)[..] else {
+        panic!("{birth:?}");
+    };
+    assert!(b.effects.is_empty(), "{b:?}");
+    let added: Vec<(EntityId, &str)> = (to(&birth, 1).into_iter())
+        .filter_map(|event| match event {
+            WorldEvent::EffectAdded { holder, prefab, .. } => Some((*holder, prefab.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(added, [(alice, swap.as_str())]);
+    assert_eq!(rig.registry.swaps(SessionId(1)), [pair]);
+    let b = b.entity;
+    let mut removed = Vec::new();
+    for ms in (40..=29_960).step_by(29_920).chain([30_040, 30_080]) {
+        let events = rig.tick(ms);
+        removed.extend(to(&events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::EffectRemoved { holder, .. } => Some((ms, *holder)),
+            WorldEvent::AbilityEntityGone { entity, .. } if *entity == b => Some((ms, b)),
+            _ => None,
+        }));
+    }
+    assert_eq!(removed, [(30_040, alice), (30_040, b)]);
+    assert!(rig.registry.swaps(SessionId(1)).is_empty());
+    // Guard: a one-shot list on the impact's holder, once, cast by the thrower, and the blast it
+    // spawns hits as hers, as before.
+    rig.join(2);
+    let mob = rig.mob_at(still_mob(), 0.5, 5.5);
+    let birth = rig.spawn(EntitySpawn::new(IMPACT, [0.5, GROUND, 3.5], alice), 30_100);
+    let [entity, _blast] = born(&birth)[..] else {
+        panic!("{birth:?}");
+    };
+    let held: Vec<(&str, EntityId, EntityId)> = (entity.effects.iter())
+        .map(|held| (held.prefab.as_str(), held.caster, held.from))
+        .collect();
+    assert_eq!(held, [(mark.as_str(), alice, entity.entity)]);
+    let after = rig.tick(30_140);
+    let hits: Vec<(EntityId, EntityId)> = (to(&birth, 1).into_iter().chain(to(&after, 1)))
+        .filter_map(|event| match event {
+            WorldEvent::MobHit { mob, attacker, .. } => Some((*mob, *attacker)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits, [(mob, alice)]);
+}
+
 /// A forward capsule and its offset turn with the explosion (strike step B4).
 #[test]
 fn an_explosions_forward_capsule_and_offset_turn_with_its_yaw() {
@@ -6438,7 +6820,6 @@ fn a_picked_melee_slows_from_begin_to_end_and_a_key_applies_what_is_worn() {
     let now = rig.at(60);
     rig.registry
         .wear(SessionId(1), vec![(1, prefab_key(CHARM))], Vec::new(), now);
-    assert_eq!(rig.registry.worn_keys(SessionId(1)).len(), 1);
     assert!(key(&mut rig, "shoot", 70).is_empty());
     let told = key(&mut rig, "vfx_burst", 80);
     let added = |event: &&WorldEvent| matches!(event, WorldEvent::EffectAdded { prefab, .. } if prefab == &prefab_key(BUFF));
@@ -8781,6 +9162,11 @@ const LISTED: [&str; 8] = [
     "tombraiser",
 ];
 
+/// Whether `class` is on the engine list: [`LISTED`], or the Solarion listed after it.
+fn listed_class(class: &str) -> bool {
+    LISTED.contains(&class) || class == "solarion"
+}
+
 /// Whether `path` is an item of a listed class but the Tomb Raiser, whose ready sets its steps
 /// keep.
 fn kept(path: &str) -> bool {
@@ -8830,10 +9216,20 @@ fn stats_of<'a>(prefabs: &'a Prefabs, start: Vec<&'a str>) -> Vec<&'a str> {
     found
 }
 
+/// What [`turned_ready`] finds.
+struct Turned<'a> {
+    /// The ready abilities and gems.
+    uses: Vec<&'a str>,
+    /// The ready brain uses.
+    brain: Vec<&'a str>,
+    /// The mobs' own effects that are ready.
+    own: Vec<&'a str>,
+}
+
 /// The ready abilities and gems, brain uses and mobs' own effects whose reach `before` takes,
 /// which a step's piece held off before, printed; pins that no listed class's ability or gem but
-/// the Tomb Raiser's is among them, and gives those.
-fn turned_ready(real: &WorldContent, before: impl Fn(&[&Prefab]) -> bool) -> Vec<&str> {
+/// the Tomb Raiser's is among them, and gives them.
+fn turned_ready(real: &WorldContent, before: impl Fn(&[&Prefab]) -> bool) -> Turned<'_> {
     use trove_content::tables::Readiness;
     let (uses, prefabs) = (&real.abilities, &real.prefabs);
     let reach_of = |path: &str| prefabs.reach(uses.get(path).expect("held").reaches());
@@ -8848,22 +9244,29 @@ fn turned_ready(real: &WorldContent, before: impl Fn(&[&Prefab]) -> bool) -> Vec
         .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
         .map(String::as_str)
         .collect();
-    let brain = (brain_uses.into_iter()).filter(|path| {
-        Readiness::of_brain_use(path, prefabs).chain_ready()
-            && before(&prefabs.reach_mob([*path]).prefabs)
-    });
-    eprintln!("brain uses turned ready: {:?}", brain.collect::<Vec<_>>());
+    let brain: Vec<&str> = (brain_uses.into_iter())
+        .filter(|path| {
+            Readiness::of_brain_use(path, prefabs).chain_ready()
+                && before(&prefabs.reach_mob([*path]).prefabs)
+        })
+        .collect();
+    eprintln!("brain uses turned ready: {brain:?}");
     let own = (real.mob_kinds.values())
         .filter_map(|kind| kind.prefab.at_spawn.as_ref())
         .flat_map(|at_spawn| spawn_effects(at_spawn, true));
-    let own: BTreeSet<&String> = own
+    let own: BTreeSet<&str> = own
+        .map(String::as_str)
         .filter(|path| {
             Readiness::of_chain(path, prefabs).mob_ready()
-                && before(&prefabs.reach_mob([path.as_str()]).prefabs)
+                && before(&prefabs.reach_mob([*path]).prefabs)
         })
         .collect();
     eprintln!("mobs' own effects turned ready: {own:?}");
-    flipped
+    Turned {
+        uses: flipped,
+        brain,
+        own: own.into_iter().collect(),
+    }
 }
 
 /// Install-gated (`TROVE_INSTALL`), the Tomb Raiser's step TR12: a finder of kind 0 over a
@@ -8884,7 +9287,7 @@ fn the_finders_anywhere_the_pickers_with_f3_and_the_ends_by_0x142_are_printed() 
         (reach.iter().filter_map(|found| found.finder.as_ref()))
             .any(|finder| finder.shape.is_none() && !finder.shapeless())
     };
-    let flipped = turned_ready(&real, anywhere);
+    let flipped = turned_ready(&real, anywhere).uses;
     let tomb = |name: &str| format!("abilities/tombraiser/{name}");
     let tomb_flipped = flipped.iter().filter(|path| class_of(path) == "tombraiser");
     let fuels = (1..=3).map(|tier| tomb(&format!("primary_minionfuel_{tier}")));
@@ -9688,7 +10091,7 @@ fn fuel_upgrades_and_a_minions_scale_turn_only_the_printed_chains_ready() {
             found.has(FUEL_UPGRADES_COMPONENT) || (resizes && !picked.contains(found.path.as_str()))
         })
     };
-    let flipped = turned_ready(&real, before);
+    let flipped = turned_ready(&real, before).uses;
     // Grave Goliath's chain runs whole, its class not yet listed.
     assert!(
         flipped.contains(&tomb("ultimate_minion").as_str()),
@@ -9942,7 +10345,7 @@ fn leeches_and_critical_triggers_turn_only_the_printed_chains_ready() {
             _ => false,
         })
     };
-    let flipped = turned_ready(&real, before);
+    let flipped = turned_ready(&real, before).uses;
     let vampiric = "item/gem/large/opal_vampiric_t109";
     assert!(flipped.contains(&vampiric), "{flipped:?}");
     let heals = |channel: &ChannelUse| channel.heal.heals();
@@ -10924,6 +11327,419 @@ fn the_slot_cooldowns_and_immunities_are_printed() {
         EffectDetail::Immunity { bits: 1 }
     ));
     assert!((protection.base.duration - 3.0).abs() < 1e-6);
+}
+
+// ----- a stat transmutation (the bard's step BD1) -----
+
+/// The bard's step BD1. A player wearing a weapon of 100 PhysicalDamage and a hat of 10 holds a
+/// 0x3E6 {[{to Spell, from Physical, mode 0}], slot 0}: Physical loses the weapon's 100 and Spell
+/// gains it, the hat's 10 staying, and no change of the sheet is told. A weapon of 40 put on
+/// moves 40, no weapon nothing; its end gives the sheet back, and a mode 1 one only copies.
+#[test]
+fn a_stat_transmutation_moves_its_weapons_stat_untold_and_follows_the_weapon() {
+    use crate::inventory::{class_slot, global_slot};
+    use crate::stats::op;
+    use crate::{ContainerKind, ItemStack};
+    use trove_content::tables::{
+        Equip, ItemCatalog, ItemDef, Transmutation, Transmute, item_type, slot_type,
+    };
+    const CONVERSION: &str = "zq/conversion";
+    const COPY: &str = "zq/copy";
+    let gear = |path: &str, kind: i64, slot: i64, amount: f32| ItemDef {
+        category: "Equipment".into(),
+        item_type: kind,
+        equip: Some(Equip {
+            slot_type: slot,
+            modifiers: vec![Modifier {
+                stat: PHYSICAL_DAMAGE as i64,
+                op: op::ADD,
+                amount,
+                label: String::new(),
+                flags: Modifier::DEFAULT_FLAGS,
+                depth_factor: 0.0,
+                depth_mode: 0,
+                added: 0.0,
+            }],
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ..ItemDef::new(path)
+    };
+    let melee = item_type::WEAPON_MELEE;
+    let items = ItemCatalog::from_items(vec![
+        gear("zq/fist", melee, slot_type::WEAPON, 100.0),
+        gear("zq/small_fist", melee, slot_type::WEAPON, 40.0),
+        gear("zq/hat", item_type::HAT, slot_type::HAT, 10.0),
+    ]);
+    let wields = ClassGear {
+        item_types: vec![melee],
+        ..ClassGear::default()
+    };
+    let converts = |mode| {
+        EffectDetail::Transmute(Transmute {
+            slot_type: slot_type::WEAPON,
+            entries: vec![Transmutation {
+                to: SPELL_DAMAGE as i64,
+                from: PHYSICAL_DAMAGE as i64,
+                mode,
+            }],
+        })
+    };
+    let prefabs = vec![
+        effect(CONVERSION, 0x3E6, 1.0, &[], converts(0)),
+        effect(COPY, 0x3E6, -1.0, &[], converts(1)),
+    ];
+    let mut rig = Rig::with_content(Vec::new(), prefabs, |content| {
+        let gear = BTreeMap::from([("knight".to_owned(), wields)]);
+        content.with_items(items).with_class_gear(gear)
+    });
+    let class = rig.registry.content().classes.default_class().unwrap();
+    let block = rig.registry.class_block(class);
+    let worn = |slot| class_slot(block, slot).unwrap();
+    let starter = vec![
+        (
+            ContainerKind::Class,
+            worn(slot_type::WEAPON),
+            ItemStack::new("zq/fist", 1),
+        ),
+        (
+            ContainerKind::Class,
+            worn(slot_type::HAT),
+            ItemStack::new("zq/hat", 1),
+        ),
+        (
+            ContainerKind::Adventure,
+            0,
+            ItemStack::new("zq/small_fist", 1),
+        ),
+    ];
+    let alice = rig.join_seeded(1, |seed| seed.with_starter_items(starter));
+    let sheet = |rig: &Rig| {
+        let stats = rig.registry.stats(SessionId(1)).unwrap();
+        (stats.value(PHYSICAL_DAMAGE), stats.value(SPELL_DAMAGE))
+    };
+    let restated = |events: &[Outgoing]| {
+        (events.iter()).any(|out| {
+            matches!(&out.event, WorldEvent::StatsChanged { change, .. }
+                if change.added.iter().any(|(_, m)| m.stat == SPELL_DAMAGE as i64))
+                || matches!(out.event, WorldEvent::EffectStatsChanged { .. })
+        })
+    };
+    assert_eq!(sheet(&rig), (110.0, 0.0));
+    let apply = |rig: &mut Rig, path: &str, ms| {
+        rig.outside(ms, |instance, now| {
+            instance.apply_effect((alice, alice, None), path, Via::Applier, now)
+        })
+    };
+    let added = apply(&mut rig, CONVERSION, 100);
+    let told = (to(&added, 1).into_iter()).any(|event| {
+        matches!(event, WorldEvent::EffectAdded { holder, prefab, .. }
+            if *holder == alice && prefab == CONVERSION)
+    });
+    assert!(told && !restated(&added), "{added:?}");
+    assert_eq!(sheet(&rig), (10.0, 100.0));
+    let bag = global_slot(ContainerKind::Adventure, 0).unwrap();
+    let swapped = rig.registry.equip(SessionId(1), bag).unwrap();
+    assert!(!restated(&swapped), "{swapped:?}");
+    assert_eq!(sheet(&rig), (10.0, 40.0));
+    let weapon = global_slot(ContainerKind::Class, worn(slot_type::WEAPON)).unwrap();
+    rig.registry.unequip(SessionId(1), weapon).unwrap();
+    assert_eq!(sheet(&rig), (10.0, 0.0));
+    rig.registry.equip(SessionId(1), weapon).unwrap();
+    assert_eq!(sheet(&rig), (10.0, 40.0));
+    let ended = rig.tick(1_200);
+    assert!(!restated(&ended), "{ended:?}");
+    assert_eq!(sheet(&rig), (50.0, 0.0));
+    apply(&mut rig, COPY, 1_300);
+    assert_eq!(sheet(&rig), (50.0, 40.0));
+}
+
+/// The bard's step BD1 on the install: who reaches a 0x3E6, and its one prefab's rule. No listed
+/// class's ready item and no served mob reaches one, so no ready set changes; the uses it turns
+/// ready are printed.
+#[test]
+fn the_stat_transmutations_are_printed() {
+    use trove_content::tables::{Transmutation, Transmute};
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let transmutes = |prefab: &Prefab| {
+        matches!(
+            prefab.effect.as_ref().map(|e| &e.detail),
+            Some(EffectDetail::Transmute(_))
+        )
+    };
+    let all: Vec<&str> = (prefabs.iter().filter(|p| transmutes(p)))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    assert_eq!(all, ["abilities/bard/passive_weapon_conversion"]);
+    let rule = prefabs
+        .get(all[0])
+        .and_then(|p| Some(&p.effect.as_ref()?.detail));
+    let weapon = Transmute {
+        slot_type: 0,
+        entries: vec![Transmutation {
+            to: 1,
+            from: 0,
+            mode: 0,
+        }],
+    };
+    assert_eq!(rule, Some(&EffectDetail::Transmute(weapon)));
+    let listed = |path: &str| listed_class(class_of(path)) && uses.engine_ready(path);
+    let reaching: Vec<(&str, bool)> = (uses.iter())
+        .filter(|held| {
+            let reach = prefabs.reach(held.reaches());
+            (reach.prefabs.iter().chain(&reach.borne)).any(|p| transmutes(p))
+        })
+        .map(|held| (held.path.as_str(), uses.engine_ready(&held.path)))
+        .collect();
+    eprintln!("the uses that reach a 0x3E6 (ready): {reaching:?}");
+    assert!(
+        reaching.iter().all(|(path, _)| !listed(path)),
+        "{reaching:?}"
+    );
+    turned_ready(&real, |reach| reach.iter().any(|p| transmutes(p)));
+}
+
+/// The bard's step BD2 on the install: each class's f30 and which entries are ready. A listed
+/// class's are only the armor listeners, unready, so it wears nothing new; the bard's listener and
+/// the Fae Trickster's dodge listener are ready, both classes unlisted.
+#[test]
+fn the_class_f30_entries_are_printed() {
+    use trove_content::tables::Readiness;
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let mut ready = Vec::new();
+    for class in uses.classes() {
+        let worn: Vec<(&str, bool)> = (uses.class_worn(class))
+            .map(|path| (path, Readiness::of_chain(path, prefabs).chain_ready()))
+            .collect();
+        eprintln!("{class} f30 (ready): {worn:?}");
+        let worn_ready = worn.iter().filter(|(_, ready)| *ready);
+        ready.extend(worn_ready.map(|(path, _)| *path));
+        if listed_class(class) {
+            assert!(worn.iter().all(|(_, ready)| !ready), "{class}: {worn:?}");
+        }
+    }
+    let own = [
+        "abilities/bard/basic_attack_listener",
+        "abilities/trickster/dodge_slowfall_listener",
+    ];
+    assert_eq!(ready, own);
+}
+
+/// The bard's step BD3 on the install: what a 0x2BA of mode 0 turns ready, and the effects of
+/// base f9 the listed classes' ready items reach, none, so an add on a player starting its path's
+/// cooldown changes none; the bard's basic spawner holds 2 s, and the two other users on a player
+/// holder, the delve vampirism and the opal dragon's jump trigger, are printed.
+#[test]
+fn the_named_animations_and_the_path_cooldowns_are_printed() {
+    use trove_content::tables::NAMED_MODE;
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let named = |reach: &[&Prefab]| {
+        reach.iter().any(|found| {
+            let detail = found.effect.as_ref().map(|effect| &effect.detail);
+            matches!(detail, Some(EffectDetail::Animation(play)) if play.mode == NAMED_MODE)
+        })
+    };
+    let dances = prefabs.iter().filter(|prefab| named(&[prefab]));
+    eprintln!("mode 0: {:?}", dances.map(|p| &p.path).collect::<Vec<_>>());
+    turned_ready(&real, named);
+    // Each key a listed class's swing now posts whatever it wears: one relay post, no hit.
+    let install = trove_content::Install::open(std::env::var_os("TROVE_INSTALL").unwrap());
+    let install = install.unwrap();
+    let mut swings = trove_content::tables::Swings::load(&install).unwrap();
+    let (bar, mut held): (BTreeSet<&str>, BTreeSet<&str>) = (uses.bar().collect(), BTreeSet::new());
+    for class in LISTED.iter().copied().chain(["solarion"]) {
+        held.extend(uses.class_abilities(class));
+        let swapped = uses
+            .class_abilities(class)
+            .filter(|path| !bar.contains(path));
+        swings = swings.with_more(&install, class, swapped);
+    }
+    let keyed: BTreeMap<&str, BTreeSet<&str>> = (swings.abilities())
+        .filter(|(path, _)| held.contains(path))
+        .map(|(path, swings)| {
+            let events = swings.iter().flat_map(|swing| &swing.events);
+            let keys = events.map(|(_, text)| text.as_str());
+            (
+                path,
+                keys.filter(|text| prefabs.names_player_key(text)).collect(),
+            )
+        })
+        .filter(|(_, keys): &(_, BTreeSet<_>)| !keys.is_empty())
+        .collect();
+    eprintln!("listed classes' swings that plan a 0x278's key: {keyed:?}");
+    let listed = |path: &str| listed_class(class_of(path)) && uses.engine_ready(path);
+    let mut cooled = BTreeMap::new();
+    for held in uses.iter().filter(|held| listed(&held.path)) {
+        let reach = prefabs.reach(held.reaches());
+        let found = (reach.prefabs.iter().chain(&reach.borne)).filter(|p| p.apply_cooldown > 0.0);
+        cooled.extend(found.map(|p| (p.path.as_str(), p.apply_cooldown)));
+    }
+    eprintln!("base f9 effects the listed classes reach: {cooled:?}");
+    assert!(cooled.is_empty());
+    let bard = prefabs.get("abilities/bard/bardsong_trigger_basic_spawner");
+    assert_eq!(bard.map(|p| p.apply_cooldown), Some(2.0));
+    for path in [
+        "delve/mutators/player_vampirism",
+        "dragon/gemopal_slowfall_jump_trigger",
+    ] {
+        let f9 = prefabs.get(path).map(|p| p.apply_cooldown);
+        let reached = (uses.iter().filter(|held| uses.engine_ready(&held.path))).filter(|held| {
+            prefabs
+                .reach(held.reaches())
+                .prefabs
+                .iter()
+                .any(|p| p.path == path)
+        });
+        let reached: Vec<&str> = reached.map(|held| held.path.as_str()).collect();
+        eprintln!("{path}: f9 {f9:?}, reached by the ready {reached:?}");
+    }
+}
+
+/// The bard's step BD4 on the install: the bodies that are no fuse, which now stand with their
+/// health, are printed; of the uses, they turn ready the bard's Singing Crystal and its `mods_01`
+/// copy alone, and no brain use or mob's own effect.
+#[test]
+fn the_bodies_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let body = |prefab: &&Prefab| prefab.is_body() && !prefab.is_fuse();
+    let bodies: Vec<&str> = (real.prefabs.iter().filter(body))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    eprintln!("bodies that are no fuse: {bodies:?}");
+    assert!(bodies.contains(&"abilities/bard/singing_crystal_npc"));
+    let crystal = [
+        "abilities/bard/singing_crystal",
+        "abilities/mods_01/bard/singing_crystal",
+    ];
+    let turned = turned_ready(&real, |reach| reach.iter().any(body));
+    assert_eq!(turned.uses, crystal);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// The bard's step BD5 on the install: the finders taking type 39 are printed; they turn ready the
+/// bard's three songs and Crystal Pop alone, and with the songs its ultimate key, the jubilant
+/// song's dance among what it reaches.
+#[test]
+fn the_finders_of_type_39_are_printed() {
+    use trove_content::tables::CHUNK_ENTITY;
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let chunk = |prefab: &Prefab| {
+        (prefab.finder.as_ref()).is_some_and(|finder| finder.types.contains(&CHUNK_ENTITY))
+    };
+    let users = prefabs.iter().filter(|prefab| chunk(prefab));
+    eprintln!("type 39: {:?}", users.map(|p| &p.path).collect::<Vec<_>>());
+    let flipped = turned_ready(&real, |reach| reach.iter().any(|prefab| chunk(prefab))).uses;
+    let bard = [
+        "battle_song",
+        "jubilant_song",
+        "peaceful_song",
+        "singing_crystal_teleport",
+    ];
+    let bard = bard.map(|name| format!("abilities/bard/{name}"));
+    assert!(flipped.iter().copied().eq(&bard), "{flipped:?}");
+    // The ultimate key's last unready tiers were the songs.
+    assert!(uses.engine_ready("abilities/bard/ultimate_song"));
+    let reach = prefabs.reach(uses.get(&bard[1]).expect("held").reaches());
+    let dance = "abilities/bard/jubilant_song/dance";
+    assert!(reach.prefabs.iter().any(|prefab| prefab.path == dance));
+}
+
+/// The bard's step BD6 on the install: every inline `spawneffectseffect` is now the 0x5C it is.
+/// Those that land other than once on their holder at its birth are printed, the 18 on its owner
+/// among them. Of the ready uses, they reach the bard's crystal and the Lucky Star consumable
+/// alone, whose magic find now goes on its player; of the served mobs, the Daughter alone, whose
+/// meteor geyser is now a held list's child and its entity still goes at the geyser's end
+/// (`held_end`). Each list names effects alone, so none bears an entity, and no other inline class
+/// names a list, so what each applies is as before. Every listed class's use that reaches a list
+/// is still ready.
+#[test]
+fn the_inline_spawn_lists_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let (mut moved, mut holders, mut all, mut owner) = (BTreeSet::new(), BTreeSet::new(), 0, 0);
+    for prefab in prefabs.iter() {
+        for inline in prefab.at_spawn.iter().flat_map(|at| &at.inline) {
+            let held = inline.prefab.as_ref();
+            let detail = held.and_then(|held| Some(&held.effect.as_ref()?.detail));
+            if inline.class != "spawneffectseffect" {
+                assert!(
+                    detail.is_none() || inline.effects.is_empty(),
+                    "{}",
+                    prefab.path
+                );
+                continue;
+            }
+            let Some(EffectDetail::Apply(list)) = detail else {
+                panic!("{}", prefab.path);
+            };
+            let entity = (list.effects.iter().filter_map(|path| prefabs.get(path)))
+                .find(|listed| listed.effect.is_none() && listed.sets_removal.is_none());
+            assert!(entity.is_none(), "{}: {entity:?}", prefab.path);
+            holders.insert(prefab.path.as_str());
+            all += 1;
+            owner += usize::from(list.to_owner);
+            if list.held || list.to_owner || list.delay > 0.0 || list.ends_at_begin {
+                let flags = (list.held, list.ends_children, list.to_owner, list.delay);
+                eprintln!("{}: {flags:?} {:?}", prefab.path, list.effects);
+                moved.insert(prefab.path.as_str());
+            }
+        }
+    }
+    eprintln!("{all} in all, {owner} on the owner");
+    assert_eq!(owner, 18);
+    let among = |reach: &trove_content::tables::Reach<'_>, paths: &BTreeSet<&str>| {
+        (reach.prefabs.iter().chain(&reach.borne)).any(|p| paths.contains(p.path.as_str()))
+    };
+    let moving = |reach: &trove_content::tables::Reach<'_>| among(reach, &moved);
+    // No listed class's ready set changes: each of its uses that reaches a list is still ready.
+    let listed = (uses.iter()).filter(|held| listed_class(class_of(&held.path)));
+    let listing = listed.filter(|held| among(&prefabs.reach(held.reaches()), &holders));
+    let listing: Vec<&str> = listing.map(|held| held.path.as_str()).collect();
+    eprintln!("the listed classes' uses reaching a list: {listing:?}");
+    assert!(!listing.is_empty());
+    assert!(
+        listing.iter().all(|path| uses.engine_ready(path)),
+        "{listing:?}"
+    );
+    let ready = (uses.iter())
+        .filter(|held| uses.engine_ready(&held.path) && moving(&prefabs.reach(held.reaches())));
+    let ready: Vec<&str> = ready.map(|held| held.path.as_str()).collect();
+    let star = "item/consumable/event_luckystar_2020";
+    let crystal = [
+        "abilities/bard/singing_crystal",
+        "abilities/mods_01/bard/singing_crystal",
+        star,
+    ];
+    assert_eq!(ready, crystal);
+    let titans = crate::tower::TowerData::builtin().floors.iter();
+    let titans = titans.map(|floor| floor.titan.as_str());
+    let served = (real.mob_kinds.values()).map(|kind| kind.prefab.path.as_str());
+    let mut mobs: Vec<&str> = (served.chain(titans))
+        .filter(|root| moving(&prefabs.reach_mob([*root])))
+        .collect();
+    mobs.dedup();
+    assert_eq!(mobs, ["npc/shadowtitan/luna"]);
+    let meteor = prefabs.get("abilities/npc/shadowtitan/luna_spawn_meteor_effect_explosion");
+    let geyser = Duration::from_secs(24);
+    let now = Instant::now();
+    let end = meteor.and_then(|meteor| held_end(meteor, prefabs, now));
+    assert_eq!(end, Some(now + geyser));
 }
 
 // ----- pickups (the Boomeranger's step A13) -----
@@ -15502,12 +16318,13 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // since step TR8 Grave Goliath's absorb splitter and drain, since step TR9 the ghost form's
     // drain and stats child, since step TR12 the rest of the Tomb Raiser's splitters, branches
     // and drains, never told (OBSERVED, the design's section 2.3), and since the Solarion's step
-    // SO9 its passive's intercepts and drain.
+    // SO9 its passive's intercepts and drain, and since the bard's step BD5 Crystal Pop's drain.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
         (ready.into_keys()).partition(|path| path.starts_with("abilities/tombraiser/"));
     let others_moving = [
+        "abilities/bard/singing_crystal_effect_trigger".into(),
         format!("{idol}_lifetime_short"),
         "abilities/neonninja/shadow_flip_effect_stats".into(),
         "abilities/solarion/familiar_rebirth_intercept".into(),

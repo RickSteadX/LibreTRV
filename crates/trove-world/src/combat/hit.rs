@@ -11,9 +11,10 @@
 //!    5 and 6 take the class's default type (the class definition's `+0x1390`); no ability of
 //!    103-457 has either (FACT, the install: 313 of type 0, 111 of 1, 322 of −1, 30 of 4 and 1 of
 //!    3, field 26 −1 in all), so troved gives them none. Type 4 adds no stat here: on the
-//!    engine's hits it takes the attacker's class's preferred type before both halves
-//!    ([`class_preferred`]; docs/abilities-plan.md step 5), which every class of 103-457 writes
-//!    in its f18, 0 or 1 (FACT, the install, 20 of 20 class prefabs). A critical hit, when field
+//!    engine's hits and an engine-run melee's strike (Bard step BD7) it takes the attacker's
+//!    class's preferred type before both halves ([`class_preferred`]; docs/abilities-plan.md
+//!    step 5), which every class of 103-457 writes in its f18, 0 or 1 (FACT, the install, 20 of
+//!    20 class prefabs). A critical hit, when field
 //!    25 is above 0 and a roll in `[0, 1)` is at most stat 7 × 0.001 plus field 28: the amount
 //!    gains itself times stat 22 × 0.01 × field 25. The attacker is the owner of the hitting
 //!    entity (component 0x0C), so an ally hits with its player's stats.

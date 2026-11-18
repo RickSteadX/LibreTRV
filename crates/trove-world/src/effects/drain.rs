@@ -2,10 +2,10 @@
 //! 11; the Dracolyte's step DR10, the Tomb Raiser's TR4): held, it takes at its add and at the
 //! first tick at or past each period on from it. Each take first ends it, taking nothing, with f5
 //! when its holder's whole energy is under 1 (a holder not a player's has none, INFERRED); else,
-//! unless its holder is tagged [`NO_DRAIN`], a minion loses f2 + f7 × its most health, at under 1
-//! dying of it ([`Sim::drain_minion`]), and a player f3 + f8 × its whole most energy, set into debt
-//! and told to it ([`crate::energy`]). Readiness keeps a health drain off any other holder
-//! ([`trove_content::tables::Drain::takes_health`]).
+//! unless its holder is tagged [`NO_DRAIN`], a minion or a body (the bard's step BD4) loses f2 +
+//! f7 × its most health, at under 1 dying of it ([`Sim::drain_minion`]), and a player f3 + f8 ×
+//! its whole most energy, set into debt and told to it ([`crate::energy`]). Readiness keeps a
+//! health drain off any other holder ([`trove_content::tables::Drain::takes_health`]).
 
 use std::time::{Duration, Instant};
 
@@ -41,8 +41,10 @@ impl Sim {
         if ends || self.holds_tag(holder, NO_DRAIN) {
             return events;
         }
+        // A holder with vitals that is no player and no mob: a minion or a body.
         let most = self.ents.vitals.get(&holder).map(|vitals| vitals.max);
-        if let Some(most) = most.filter(|_| self.ents.minion.contains_key(&holder)) {
+        let body = session.is_none() && !self.ents.brain.contains_key(&holder);
+        if let Some(most) = most.filter(|_| body) {
             events.extend(self.drain_minion(holder, drain.taken(most), now));
         }
         if let (Some(session), Some(whole)) = (session, whole)

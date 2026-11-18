@@ -90,9 +90,9 @@ pub use effects::{
     BodyCapsule, Condition, DAMAGE_OVER_TIME_COMPONENT, DamageOverTime, EFFECT_COMPONENTS, Effect,
     EffectBase, EffectDetail, Explosion, FINDER_COMPONENT, Finder, GRAPH_MODE, GrowthScale,
     HEAL_COMPONENT, INTERCEPT_COMPONENT, InlineEffect, Intercept, InterceptEntry, MODEL_COMPONENT,
-    Model, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULL_COMPONENT, PULSE_COMPONENT, Periodic,
-    PlayAnimation, Prefab, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity, Reach,
-    Refreshes, Requirements, RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT,
+    Model, NAMED_MODE, PERIODIC_COMPONENT, PLAYER_KEYS_COMPONENT, PULL_COMPONENT, PULSE_COMPONENT,
+    Periodic, PlayAnimation, Prefab, Prefabs, Projectile, Pulse, RANDOM_VELOCITY, RandomVelocity,
+    Reach, Refreshes, Requirements, RigidBody, SCALE_COMPONENT, SET_REMOVAL_COMPONENT,
     SHIELD_EFFECT_COMPONENT, SLOT_SWAP_COMPONENT, SPAWN_PREFABS_COMPONENT, SPAWNER_COMPONENT,
     STAT_EFFECT_COMPONENT, STUN_COMPONENT, SWAP_COMPONENT, Sequence, Shield, SpawnPrefabs, Spawner,
     StatEffect, Stun, Swap, TAGS_COMPONENT, TEXT_KEYS_COMPONENT, TIMED_REMOVAL_COMPONENT,
@@ -102,7 +102,9 @@ pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace}
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
 pub use effects::{ATTACHED_COMPONENT, FamiliarForm, HitClamp, OwnerCheck};
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
-pub use effects::{CANDIDATE_TYPES, Filter, HAS_TAG, PREVENT_FILTER_TAG, SERVER_ENTITY};
+pub use effects::{
+    CANDIDATE_TYPES, CHUNK_ENTITY, Filter, HAS_TAG, PREVENT_FILTER_TAG, SERVER_ENTITY,
+};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
@@ -120,6 +122,7 @@ pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{REMOVE_COMPONENT, Remove};
 pub use effects::{SET_ALL, SET_ANY, TagOwner};
+pub use effects::{TRANSMUTE_COMPONENT, Transmutation, Transmute};
 pub use enums::{
     SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,
     gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule, profession,

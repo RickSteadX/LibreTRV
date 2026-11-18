@@ -41,7 +41,8 @@
 //! class's ([`crate::combat::class_preferred`]), and a landing that takes nothing tells only the
 //! dealer's player ([`WorldEvent::NothingDealt`]) and leaves the target as it was, unprovoked. On
 //! today's, a strike's and a mob's swing or bullet, both stay as they were before step 5: type 4
-//! as it is, and a landing of 0 lands as a hit of 0, unless a shield took it to nothing.
+//! as it is (but an engine-run melee's, the class's since the Bard's step BD7), and a landing of 0
+//! lands as a hit of 0, unless a shield took it to nothing.
 //!
 //! An engine hit's dealer is [`Sim::dealer_of`]'s: its caster, a player of the instance (its
 //! class's type, [`HitKind::Ability`]) or one of its mobs until its removal ([`HitKind::Mob`]),
@@ -1034,10 +1035,11 @@ impl Sim {
         left.is_none()
     }
 
-    /// A drain's tick of `amount` on the minion `target` at `now` ([`crate::effects`]): it loses
-    /// it, its health told to those who see it, or, left under 1, it dies a minion's death, heard
-    /// by its triggers and told as its own death's hit, the kill of no one (FACT `FUN_140674200`;
-    /// how the exe's kill of cause 4/7 shows is UNKNOWN).
+    /// A drain's tick of `amount` on the minion or body `target` at `now` ([`crate::effects`]): it
+    /// loses it, its health told to those who see it, or, left under 1, it dies a minion's death,
+    /// heard by its triggers and told as its own death's hit, the kill of no one, a creature's
+    /// for a minion alone (FACT `FUN_140674200`; how the exe's kill of cause 4/7 shows is
+    /// UNKNOWN).
     pub(crate) fn drain_minion(
         &mut self,
         target: EntityId,
@@ -1074,7 +1076,7 @@ impl Sim {
                         flags: 0,
                     },
                     owner: None,
-                    creature: true,
+                    creature: self.ents.minion.contains_key(&target),
                 }
             }
         };

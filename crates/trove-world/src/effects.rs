@@ -58,7 +58,8 @@
 //! source would move). Not checked: base f3's world flag, which no troved world sets. A mob's
 //! cooldown of a path is the one an add of an effect of base f9 starts on it (INFERRED the writer,
 //! census section 33; Shadow Titans step DN1), its end told as its abilities' are, where its prefab
-//! holds 0x112 (`WorldEvent::MobCooled`; Shadow Titans T5).
+//! holds 0x112 (`WorldEvent::MobCooled`; Shadow Titans T5); a player's is an entry of its 0x112,
+//! started as a 0x322's start is (the bard's step BD3).
 //!
 //! An effect lasts f4 × f25 seconds, × f7 on a player, and a negative one never ends. It ends at
 //! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
@@ -111,10 +112,10 @@
 //! familiar's with it (`crate::allies`), a held block converter acts as `periodic` says, a
 //! held drain (0x25E) takes from its add its minion's health or its player's energy as `drain`
 //! says, a held taunt (0x296) turns its mob to its caster, or with a finder the minds that finds
-//! to its holder, as `taunt` says, and a held leech
-//! (0x232) heals its holder at the hits it deals as `leech` says. Any other kind is
-//! held and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
-//! ([`crate::Registry::swaps`]).
+//! to its holder, as `taunt` says, a held leech (0x232) heals its holder at the hits it deals as
+//! `leech` says, and a held stat transmutation (0x3E6) counts its player's gear stats as others,
+//! untold ([`StatSheet::transmute`]; bard step BD1). Any other kind is held and does nothing more;
+//! a held ability swap (0x282) puts its pairs on its player's bar ([`crate::Registry::swaps`]).
 //!
 //! Every player of the instance is told of an add, a refresh and a removal, except for the
 //! server-only kinds (`SERVER_ONLY`) but a held 0x5C with an icon or one with a shape the players
@@ -125,7 +126,9 @@
 //! tombraiser step TR3); a mob's cast on itself that its 0x142 ends is told too (OBSERVED 103-463
 //! capture 2026-11-14: the Hydrakken's two magnet auras in f1 from its splitter's tick to their
 //! 3 s). A player who comes later is shown what is held, and the mods of a player's untold ones
-//! (`show`). A mob's death or a holder's removal drops its effects silently. A player's death ends
+//! (`show`). A mob's death or a holder's removal drops its effects silently, but the end of a child
+//! one parented on another live holder is told (ours, as every removal of a told effect is; bard
+//! step BD6). A player's death ends
 //! all its effects with their removals at the next tick, a leave drops them with the player, a
 //! class switch ends those of its old bar's items and those whose 0x210 names another class (FACT
 //! the fields; INFERRED that a held effect's owner is its holder; the Solarion's D6), and a click
@@ -150,7 +153,7 @@ use trove_content::tables::{
 
 use crate::abilities::NO_REDUCTION;
 use crate::ability_entities::{life_end, root_of, spawn_effects};
-use crate::cooldowns::{SILENT, START_SOUND};
+use crate::cooldowns::{Cooldowns, SILENT, START_SOUND, Started};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Sim, Vitals};
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, MobModifier, MobSheet, SheetChange};
@@ -748,6 +751,22 @@ impl Sim {
     }
 }
 
+/// The start of `path`'s cooldown in `cooldowns` for `seconds` with one charge, silent when
+/// `tags` hold [`SILENT`] ([`Cooldowns::start`]).
+fn start_one(
+    cooldowns: &mut Cooldowns,
+    path: &str,
+    seconds: f32,
+    tags: &[String],
+) -> Option<Started> {
+    let sound = if has_tag(tags, SILENT) {
+        ""
+    } else {
+        START_SOUND
+    };
+    cooldowns.start(path, f64::from(seconds), "", sound, 1, NO_REDUCTION)
+}
+
 /// Whether `tags` hold `tag`, compared without case (ours).
 fn has_tag(tags: &[String], tag: &str) -> bool {
     tags.iter().any(|held| held.eq_ignore_ascii_case(tag))
@@ -1174,9 +1193,7 @@ impl Sim {
     }
 
     /// Who the 0x5C `list` that `holder` holds applies its list to (module docs): `holder`, or
-    /// with s1.f4 its owner, none without one. A held one's children on the owner end silently
-    /// when its minion goes, so its owner's client keeps a told child; all three install 0x5Cs
-    /// with s1.f4 are one-shot, so none reaches that.
+    /// with s1.f4 its owner, none without one.
     pub(crate) fn list_holder(&self, holder: EntityId, list: &ApplyEffects) -> Option<EntityId> {
         if list.to_owner {
             self.ents.owner.get(&holder).copied()
@@ -1285,18 +1302,28 @@ impl Sim {
                 if !player.cooldowns().ready(&item.path) {
                     continue;
                 }
-                let sound = if has_tag(&item.tags, SILENT) {
-                    ""
-                } else {
-                    START_SOUND
-                };
-                let seconds = f64::from(cooldown.seconds);
-                let cooldowns = player.cooldowns_mut();
-                let started = cooldowns.start(&item.path, seconds, "", sound, 1, NO_REDUCTION);
+                let started = start_one(
+                    player.cooldowns_mut(),
+                    &item.path,
+                    cooldown.seconds,
+                    &item.tags,
+                );
                 events.extend(started.map(|started| Outgoing::new(session, started.told(holder))));
             }
         }
         events
+    }
+
+    /// The start of `holder`'s cooldown of the path `key`, a player's or nothing, at the add of
+    /// `found`, whose base f9 is above 0 (module docs): for f9 seconds with one charge, silent
+    /// under [`SILENT`], its owner told (FACT `FUN_14065ccf0`; INFERRED the add, the bard's step
+    /// BD3).
+    fn start_path(&mut self, holder: EntityId, key: &str, found: &Prefab) -> Option<Outgoing> {
+        let session = *self.ents.session.get(&holder)?;
+        let player = self.players.get_mut(&session)?;
+        let cooldowns = player.cooldowns_mut();
+        let started = start_one(cooldowns, key, found.apply_cooldown, &found.tags)?;
+        Some(Outgoing::new(session, started.told(holder)))
     }
 
     /// Who casts what `applies` puts on for `holder`: its owner, or itself without one, else no
@@ -1558,6 +1585,8 @@ impl Sim {
         let cools = cools.filter(|cools| !cools.is_zero());
         if let (Some(cools), Some(mind)) = (cools, self.ents.brain.get_mut(&ask.holder)) {
             mind.cooling.insert(key.to_owned(), now + cools);
+        } else if cools.is_some() {
+            events.extend(self.start_path(ask.holder, key, found));
         }
         if told {
             let event = WorldEvent::EffectAdded {
@@ -1586,6 +1615,13 @@ impl Sim {
         if let Some(stats) = stat_effect(found) {
             let source = mods_source(stats, ask.holder, id);
             self.put_mods(id, ask.holder, source, &stats.modifiers, events);
+        }
+        if let Some(EffectDetail::Transmute(rule)) = found.effect.as_ref().map(|e| &e.detail)
+            && let Some(&session) = self.ents.session.get(&ask.holder)
+            && let Some(player) = self.players.get_mut(&session)
+        {
+            player.stats.transmute(id.0, Some(rule));
+            self.follow_max_health(session);
         }
         // Step 5: a stun's, a damage over time's start.
         self.kind_started(id, now, events);
@@ -1728,14 +1764,18 @@ impl Sim {
             _ => false,
         };
         if ends_children {
-            let children: Vec<EntityId> = self
+            // One on another live holder is told its end, whatever the parent's (module docs).
+            let children: Vec<(EntityId, bool)> = self
                 .effects
                 .iter()
                 .filter(|child| child.parent == Some(id))
-                .map(|child| child.id)
+                .map(|child| {
+                    let elsewhere = child.holder != effect.holder && self.live(child.holder);
+                    (child.id, told || elsewhere)
+                })
                 .collect();
-            for child in children {
-                self.end_effect(child, told, events);
+            for (child, tell) in children {
+                self.end_effect(child, tell, events);
             }
         }
         // Step 5: a stun's, a damage over time's end.
@@ -1745,6 +1785,7 @@ impl Sim {
             let Some(player) = self.players.get_mut(&session) else {
                 return;
             };
+            player.stats.transmute(id.0, None);
             let change = player.stats.set(Source::Effect(id.0), Vec::new());
             let entity = player.entity;
             self.follow_max_health(session);
@@ -1873,7 +1914,7 @@ fn lists_due(effect: &Effect, now: Instant) -> bool {
 /// maximum they then give when they held any: a player takes its stats and health to its next
 /// world without the effects it left behind (module docs).
 pub(crate) fn without_effects(mut stats: StatSheet, mut vitals: Vitals) -> (StatSheet, Vitals) {
-    if !stats.clear_effects().is_empty() {
+    if stats.clear_effects() {
         vitals.follow(stats.max_health());
     }
     (stats, vitals)
@@ -1954,11 +1995,11 @@ impl Sim {
         events
     }
 
-    /// Drops the effects `holder` holds, telling nothing: its leave, its world change, its logout
-    /// (module docs).
-    pub(crate) fn drop_effects_of(&mut self, holder: EntityId) {
+    /// Drops the effects `holder` holds, telling nothing but the ends of their children on other
+    /// holders: its leave, its world change, its logout, its going (module docs).
+    pub(crate) fn drop_effects_of(&mut self, holder: EntityId) -> Vec<Outgoing> {
         let held: Vec<EntityId> = self.effects.on(holder).map(|effect| effect.id).collect();
-        self.end_bulk(held, false);
+        self.end_bulk(held, false)
     }
 
     /// Ends, with their removals, the effects `holder` holds that come from one of `items`
@@ -2072,6 +2113,26 @@ impl Sim {
             holder,
             caster,
             source,
+            refresh: Refresh::Never,
+            parent: None,
+        };
+        self.apply_asked(ask, prefab, Via::Applier, now)
+    }
+
+    /// Applies `prefab` to `holder` as its class prefab's f30 puts it on (INFERRED
+    /// `FUN_1406449d0`): as [`Sim::apply_worn`] does, cast by the holder with the source 0
+    /// (OBSERVED: the Fae Trickster's switch frames tell s0 {f0 the player, f1 0}; the bard's
+    /// design D4).
+    pub(crate) fn apply_class_worn(
+        &mut self,
+        holder: EntityId,
+        prefab: &str,
+        now: Instant,
+    ) -> Application {
+        let ask = Ask {
+            holder,
+            caster: holder,
+            source: Some(crate::abilities::ITEM_CAST_SOURCE),
             refresh: Refresh::Never,
             parent: None,
         };

@@ -2776,3 +2776,27 @@ fn the_chloromancers_plants_are_creatures_that_start_at_1_of_100_and_grow_and_ca
         "{at:?}"
     );
 }
+
+/// The bard's step BD3, its first step: its three swings, read as troved reads a listed class's
+/// swapped swings, each play the three animations, whose hit falls with the `melee_0N` key of
+/// Bardsong's basic window.
+#[test]
+fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
+    let (install, _, _) = require_tables!();
+    let paths: Vec<String> = (1..=3)
+        .map(|n| format!("abilities/bard/basic_attack_0{n}"))
+        .collect();
+    let swings =
+        tables::Swings::default().with_more(install, "bard", paths.iter().map(String::as_str));
+    assert!(swings.skipped.is_empty(), "{:?}", swings.skipped);
+    for path in &paths {
+        let swings = swings.get(path);
+        assert_eq!(swings.len(), 3, "{path}");
+        for (n, swing) in (1..).zip(swings) {
+            let key = swing.event(&format!("melee_0{n}"));
+            let hits: Vec<f32> = swing.hits().collect();
+            eprintln!("{path} {}: hits {hits:?}, key {key:?}", swing.variant);
+            assert!(key.is_some() && hits == [key.unwrap()], "{path} {n}");
+        }
+    }
+}

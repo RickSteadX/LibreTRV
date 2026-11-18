@@ -18,13 +18,16 @@
 //! after f0 seconds, but one that neither flies nor blasts goes at its spawner's f8 where that is
 //! set, else a mob's chain's at the end of the last finite timed thing its 0x140 puts on it
 //! (`held_end`; Shadow Titans T5). A 0x140 makes the entity an effect holder that applies its
-//! lists to itself, an ability entity in f1 born at it (FACT `FUN_1406be050`; Shadow Titans step
+//! lists to itself, an inline `spawneffectseffect` as the 0x5C it is, flags and all (bard step
+//! BD6), an ability entity in f1 born at it (FACT `FUN_1406be050`; Shadow Titans step
 //! DN1), in a mob's chain told to no one, its hits kept (OBSERVED 103-463 capture 2026-11-14:
 //! none of the Dreadnought's 24 salvo bursts was told; its hit FACT data, none seen in 2 chances;
 //! step T5). A fuse ([`Prefab::is_fuse`]) stands where its projectile
 //! rests with its prefab's health and stats, its 0x13C's effect ends it, cast by no one, nothing
 //! else hits it (ours), its 0x12C spawns what follows at the next tick, and it goes a tick after
-//! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). One on the mob side
+//! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). So does any body
+//! ([`Prefab::is_body`]), one with no 0x13C killed by a drain or a hit dealt by no one alone, its
+//! 0x142 no death (ours; the bard's step BD4). One on the mob side
 //! ([`Prefab::on_mob_side`]) that a player's chain casts shows its prefab's team and is a side of
 //! its own: every player's chain takes it, its thrower's and their minions' too, no mob's or
 //! trap's, each hit within its 0x02 clamp, and its death is no kill (ours, INFERRED from the
@@ -441,7 +444,8 @@ pub(crate) fn life_end(prefab: &Prefab, born: Instant) -> Option<Instant> {
 /// for good counts for nothing (ours, INFERRED: an effect's expiry is server code, FACT stub; the
 /// Daughter's L9). Its own timed class counts for nothing: the World Ender's reticle, of base f4
 /// 1, stood until its player left (OBSERVED 103-463 capture 2026-11-14, 3 of 3 lived 20 to 82 s;
-/// Shadow Titans T5). `None` for none.
+/// Shadow Titans T5). An inline 0x5C has no time of its own: what it lists counts (the Daughter's
+/// meteor geyser; bard step BD6). `None` for none.
 pub(crate) fn held_end(prefab: &Prefab, prefabs: &Prefabs, born: Instant) -> Option<Instant> {
     let lasts = |held: &Prefab| {
         let base = &held.effect.as_ref()?.base;
@@ -455,6 +459,8 @@ pub(crate) fn held_end(prefab: &Prefab, prefabs: &Prefabs, born: Instant) -> Opt
         .iter()
         .flat_map(|at| spawn_effects(at, false));
     born_with
+        .filter_map(|path| prefabs.get(path))
+        .flat_map(|held| (held.inline_list()).unwrap_or(std::slice::from_ref(&held.path)))
         .filter_map(|path| prefabs.get(path))
         .filter_map(lasts)
         .max()
@@ -781,8 +787,8 @@ pub(crate) fn pulled_back(blocks: &Blocks, axis: [f32; 3], bone: [f32; 3]) -> [f
 }
 
 /// What the 0x140 `at_spawn` applies, in order: each inline of a class the engine runs, a
-/// `ranked` creature's [`RANKED_INLINE_CLASS`] too, its own effect then its list, then the paths
-/// of f1.
+/// `ranked` creature's [`RANKED_INLINE_CLASS`] too, its own effect, or its list when it is none
+/// (one read as an effect applies its list itself; bard step BD6), then the paths of f1.
 pub(crate) fn spawn_effects(at_spawn: &AtSpawn, ranked: bool) -> Vec<&String> {
     let inline = at_spawn.inline.iter().filter(|inline| {
         let class = inline.class.as_str();
@@ -794,9 +800,9 @@ pub(crate) fn spawn_effects(at_spawn: &AtSpawn, ranked: bool) -> Vec<&String> {
         runs
     });
     inline
-        .flat_map(|inline| {
-            let held = inline.prefab.iter().map(|held| &held.path);
-            held.chain(inline.effects.iter())
+        .flat_map(|inline| match &inline.prefab {
+            Some(held) => vec![&held.path],
+            None => inline.effects.iter().collect(),
         })
         .chain(at_spawn.effects.iter())
         .collect()
@@ -887,6 +893,16 @@ impl Sim {
             .filter_map(|&id| Some(target(id, self.ents.place.get(&id)?.at)));
         let things = sided.chain(props);
         mobs.chain(players).chain(minions).chain(things).collect()
+    }
+
+    /// Whether `id` is a live body or fuse ([`Prefab::is_body`]): an ability entity born with
+    /// vitals, no mob and no minion, its health left (the bard's step BD5).
+    pub(crate) fn is_body(&self, id: EntityId) -> bool {
+        let ents = &self.ents;
+        ents.spawned.contains_key(&id)
+            && ents.vitals.get(&id).is_some_and(Vitals::alive)
+            && !ents.brain.contains_key(&id)
+            && !ents.minion.contains_key(&id)
     }
 
     /// Whether a player's hit takes the prop `id` (`crate::dungeon_runs`, `crate::skulls`): a chest
@@ -1522,7 +1538,7 @@ impl Sim {
     }
 
     /// The impact (0x146) of the projectile of `walk` facing `yaw`, spawned at `at` (module docs);
-    /// a minion, a fuse or a zone impact's mob where the projectile rests, off the face it met, a
+    /// a minion, a body or a zone impact's mob where the projectile rests, off the face it met, a
     /// minion to stand below it.
     fn impact(&mut self, walk: &Walk<'_>, yaw: Option<f32>, at: [f32; 3]) -> Vec<Outgoing> {
         let Some(impact) = &walk.prefab.spawner else {
@@ -1534,7 +1550,7 @@ impl Sim {
         let chain = self.ents.spawned.get(&walk.id).is_some_and(|s| s.mob);
         let ranked = chain && impact.spawn_type == NPC_RANKED;
         let zone = (impact.spawn_type == NPC_ZONE || ranked) && creature == Some(CREATURE_KIND);
-        let stands = |prefab: &Prefab| prefab.is_minion() || prefab.is_fuse();
+        let stands = |prefab: &Prefab| prefab.is_minion() || prefab.is_body();
         let at = match rest {
             Some(rest) if zone || content.prefabs.get(&impact.prefab).is_some_and(stands) => rest,
             _ => at,
@@ -2372,7 +2388,7 @@ impl Sim {
         } else {
             self.players.keys().copied().collect()
         };
-        let sheet = prefab.is_fuse().then(|| minion::sheet_of(prefab));
+        let sheet = prefab.is_body().then(|| minion::sheet_of(prefab));
         let birth = Birth::Ability {
             prefab,
             spawn: &spawn,
@@ -2541,7 +2557,8 @@ impl Sim {
 
     /// Takes the cast entity `id` away (rule 4 of `entities.rs`), never a mob, a player, a prop or
     /// an ally (`Sim::remove_mob`, `Sim::take_player`, `Sim::remove_prop`, `Sim::ally_gone`): its
-    /// effects go silently, and the players told of its birth who are still present are told it is
+    /// effects go silently but for their children's ends elsewhere (`Sim::drop_effects_of`), and
+    /// the players told of its birth who are still present are told it is
     /// gone where it stopped, else where it was ([`crate::events`]).
     pub(crate) fn despawn(&mut self, id: EntityId) -> Vec<Outgoing> {
         debug_assert!(
@@ -2554,15 +2571,17 @@ impl Sim {
         let Some(gone) = self.ents.despawn(id) else {
             return Vec::new();
         };
+        let mut events = Vec::new();
         if gone.held {
-            self.drop_effects_of(id);
+            events = self.drop_effects_of(id);
         }
         trace!(entity = %id, "ability entity gone");
         let event = WorldEvent::AbilityEntityGone {
             entity: id,
             position: gone.at,
         };
-        self.to_told(&gone.told, &event)
+        events.extend(self.to_told(&gone.told, &event));
+        events
     }
 
     /// `event` about `entity` to those who see it: the players told of its birth, for an entity

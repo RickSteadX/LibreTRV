@@ -38,7 +38,7 @@ use crate::columns::{
 };
 use crate::combat::{
     CombatStats, Dice, EngineMelee, HitForm, HitKind, PreferredType, RespawnRefusal,
-    SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, shot_hits, strike_reaches,
+    SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, class_preferred, shot_hits, strike_reaches,
 };
 use crate::content::WorldContent;
 use crate::cooldowns::{COOLDOWN_COMPONENT, Cooldowns};
@@ -1295,11 +1295,11 @@ impl Instance {
     /// Removes a player and tells the others. `None` when the session is not here.
     pub(crate) fn remove_player(&mut self, session: SessionId) -> Option<(Player, Vec<Outgoing>)> {
         let player = self.sim.take_player(session)?;
-        self.sim.drop_effects_of(player.entity);
+        let mut events = self.sim.drop_effects_of(player.entity);
         self.in_range.retain(|&(a, b)| a != session && b != session);
         self.views.close(session);
         // Its bullets and ability entities go with it (crate::ability_entities).
-        let mut events = self.sim.drop_ability_entities_of(player.entity);
+        events.extend(self.sim.drop_ability_entities_of(player.entity));
         for gone in player.followers() {
             if let Some(gone) = self.sim.ally_gone(gone, self.last_tick) {
                 events.extend(self.to_all(&gone));
@@ -3511,8 +3511,13 @@ impl Instance {
             .and_then(|slot| self.sim.hit_override(attacker_entity, slot, damage));
         let damage = overridden.as_ref().map_or(damage, |over| &over.hit);
         let own_hit = overridden.as_ref().or(melee.map(|melee| melee.hit));
-        // docs/abilities-plan.md step 5: each hit's target side is `hits`', on today's path, so
-        // type 4 stays as it is and a hit of 0 lands as one (crate::combat).
+        // docs/abilities-plan.md step 5: each hit's target side is `hits`', on today's path, so a
+        // hit of 0 lands as one and type 4 stays as it is (crate::combat), but an engine-run
+        // melee's takes its class's type, as the exe's both halves do (FACT `FUN_140765e60`,
+        // `FUN_1408bfb90`; the Bard's swings, step BD7).
+        let preferred = preferred_type(&self.content, attacker_class);
+        let resolved = melee.and_then(|_| class_preferred(damage, preferred));
+        let damage = resolved.as_ref().unwrap_or(damage);
         let dealer = Dealer {
             entity: attacker_entity,
             session: Some(session),
@@ -3520,7 +3525,7 @@ impl Instance {
             at: Some(at),
             along: None,
             kind,
-            preferred: preferred_type(&self.content, attacker_class),
+            preferred,
             path: HitPath::Today,
             by: None,
         };

@@ -1748,6 +1748,16 @@ impl Puppet {
     ) -> Result<String, String> {
         let shared = Arc::clone(&self.shared);
         let content = &shared.world_content;
+        // Its bar as it is now: a held swap may have put another item on it (the Bard's Crystal
+        // Pop, step BD7).
+        let session = self.session;
+        if let Ok(Some(bar)) = self
+            .host
+            .call_world(move |_, host| host.usable_bar(session))
+            .await
+        {
+            self.bar = bar;
+        }
         let played = if content.abilities.picker(path).is_some() {
             let (session, path) = (self.session, path.to_owned());
             self.host
