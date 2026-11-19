@@ -1305,6 +1305,7 @@ mod tests {
             damage_dealt: 340,
             kills: 2,
             hits_taken: 5,
+            energy: None,
             mobs: vec![
                 trove_admin::results::SeenMob {
                     entity: 4_242,

@@ -8,9 +8,9 @@
 //! - At that state's `leap` event the slow goes, and it takes the first its gate's finder finds
 //!   while its brain's target is a player in play (asm `0x14075ab83`), at its box centre, else
 //!   where it stands. Within [`NO_JUMP`] of it, it plays f15 and its use ends with no hit (asm
-//!   `0x14075b418`). Else it lobs from its feet at f20 under its gravity, the high arc where one
-//!   passes the blocks, else along the bisector of its way and up (`FUN_140886900`,
-//!   `FUN_1408865d0`), facing its target. With none, the point its last leap aimed at stands in
+//!   `0x14075b418`), where a player's slams (`abilities`' module docs; docs/refactor.md). Else it
+//!   lobs from its feet at f20 under its gravity, the high arc where one passes the blocks, else
+//!   along the bisector of its way and up (`FUN_140886900`, `FUN_1408865d0`), facing its target. With none, the point its last leap aimed at stands in
 //!   for it in the 1-block test and the facing, and it rises at f21 (FACT, exe reads row 12); with
 //!   none stored it faces as it did (ours: the exe's is (0, 0, 0)). Its players are told
 //!   `SetLeapVelocity` on its ability, then its move, which turns it to its flight's heading

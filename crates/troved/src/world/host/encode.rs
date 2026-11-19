@@ -28,7 +28,10 @@ use std::sync::Arc;
 
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
-use trove_content::tables::{Category, FamiliarForm, FuelDef, SLOT_SWAP_COMPONENT, slot_type};
+use trove_content::tables::{
+    Category, EffectDetail, FamiliarForm, FuelDef, GRAPPLE_ATTACH_COMPONENT, SLOT_SWAP_COMPONENT,
+    slot_type,
+};
 use trove_entity::{Body, UpdateBuilder, Val};
 use trove_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
 use trove_world::allies::AllyView;
@@ -45,6 +48,9 @@ use super::{Delivery, Member, WorldHost};
 
 /// The world service component of the world health bar's list, `worldhealthservice`'s (FACT).
 const WORLD_HEALTH: u64 = 0x2CE;
+
+/// The prefab a grapple's attach's 0x27E is told over (OBSERVED 4 of 4 attaches, the goldens).
+const GRAPPLE_CARRIER: &str = "abilities/npc/affixes/affix";
 
 /// What each player's equip changed of its look, by its entity id: the overrides of its styled
 /// class inventory pieces and its look's deltas (`WorldHost::look_change`), worked out once before
@@ -436,7 +442,7 @@ impl WorldHost {
     /// | `ChestChanged` | `WORLD_ENTITY_UPDATE` of the chest with its FlatInventory's (0x16) changed slots ([`protocol::chest_update`]) | world, reliable | ours (no golden holds a community chest; the slot form is a player container's, OBSERVED) |
     /// | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C, the ally tag and a mob's stats ([`protocol::ally_spawn`]), then its activation ([`protocol::ally_activation`]), in one frame; an attached familiar's form A alone, its owner's skin's parts on it ([`familiar_birth`]) | world, reliable | OBSERVED forms (S1's 94 form-A ally spawns, 78 with the activation in their frame; the tag STUB; the dragon's 5 of 5); the official activation's 0x9E left out, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`) |
     /// | `AllyMoved` | a mob's start or stop with the change of its pace's modifiers ([`protocol::ally_motion`]) | world, reliable | OBSERVED (S1's and the hub-world golden's allies, gear-items.md section 6.3) |
-    /// | `SlotHidden` | `WORLD_ENTITY_UPDATE` of the player with its slot's 0x84 f2 ([`protocol::slot_hide_update`]) | world, reliable | FACT form (`FUN_1407c1db0`), never seen for a slot of 28 |
+    /// | `SlotHidden` | `WORLD_ENTITY_UPDATE` of the player with its slot's 0x84 f2 ([`protocol::slot_hide_update`]), the face's with its helmet's hide and the weapon's with its own client's hides | world, reliable | FACT form (`FUN_1407c1db0`), never seen for a slot of 28 |
     /// | `AllyGone` | `WORLD_ENTITY_POSITION` with its cell ([`protocol::object_despawn`]) | world, reliable | INFERRED (a mob's removal) |
     /// | `LootSpawned` | the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 with its own section's field 7 false, true on a drop's, and its item's own values ([`protocol::loot_cube_spawn`]) and its toss `SetVelocity` | world, reliable | OBSERVED forms (S1's 57 cubes that did not collect themselves; gear-inventory.md section 5.2; a drop's, 45 cubes of 103-459) |
     /// | `LootPickedUp` | the cube's collection by its looter, as for `LootCollected` ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED (S1: 1.75 to 11.75 s after the spawn, once the player looted) |
@@ -446,6 +452,7 @@ impl WorldHost {
     /// | `ChestBroken` | nothing: the host pays the player's daily claim ([`WorldHost::daily_claims`]) | | ours (shop step SH7) |
     /// | `InteractionStarted`, `InteractionEnded` | `BeginInteraction (item)`, `EndInteraction ()` on the player ([`protocol::begin_interaction`], [`protocol::end_interaction`]), to the others | world, reliable | FACT mode 2 (docs/research/abilities-icemage.md section 3.2) |
     /// | `DashAimed` | `ReceiveItemRPC` of the teleport's item, `SetPositionTarget (target, position)` on its 0x78 ([`protocol::dash_aim`]), to the others | world, reliable | FACT mode 2 (`FUN_14075cb10`); the field 4 ours |
+    /// | `DashLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::dash_leap`]), to the others | world, reliable | FACT mode 2 (`FUN_14075c980`); the field 4 ours |
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
     /// | `FuelChanged` | `OnFuelChanged (type, old, new)` ([`protocol::on_fuel_changed`]); after a route's events, one 0x1CC update of each holder's pools they changed ([`protocol::fuel_update`], `WorldHost::route`) | world, reliable | FACT, OBSERVED (the ninja design's section 2.5) |
@@ -1113,15 +1120,18 @@ impl WorldHost {
                 ),
                 world,
             )],
-            // The face's element also holds a helmet's hide, which the look keeps.
+            // The face's element also holds a helmet's hide, which the look keeps, and the
+            // weapon's the hides its own client set.
             WorldEvent::SlotHidden { player, slot, mask } => {
-                let helmet = (*slot == slot_type::FACE)
-                    .then(|| self.member_of(*player)?.look.as_ref().map(Look::face_hide))
-                    .flatten()
-                    .unwrap_or(0);
+                let member = self.member_of(*player);
+                let own = match *slot {
+                    slot_type::FACE => member.and_then(|m| m.look.as_ref().map(Look::face_hide)),
+                    slot_type::WEAPON => member.map(|member| member.weapon_hidden),
+                    _ => None,
+                };
                 let slot = u64::try_from(*slot).unwrap_or(0);
                 one(
-                    protocol::slot_hide_update(player.0, slot, *mask | helmet),
+                    protocol::slot_hide_update(player.0, slot, *mask | own.unwrap_or(0)),
                     world,
                 )
             }
@@ -1794,9 +1804,15 @@ impl WorldHost {
                 target,
                 position,
             } if !own(*player) => one(protocol::dash_aim(player.0, *item, *target, *position)),
+            WorldEvent::DashLeapt {
+                player,
+                item,
+                velocity,
+            } if !own(*player) => one(protocol::dash_leap(player.0, *item, *velocity)),
             WorldEvent::InteractionStarted { .. }
             | WorldEvent::InteractionEnded { .. }
-            | WorldEvent::DashAimed { .. } => Vec::new(),
+            | WorldEvent::DashAimed { .. }
+            | WorldEvent::DashLeapt { .. } => Vec::new(),
             WorldEvent::InteractionCancelled {
                 player, counter, ..
             } => one(protocol::cancel_interaction(player.0, *counter)),
@@ -2145,10 +2161,12 @@ impl WorldHost {
             .effects
             .iter()
             .map(|effect| {
-                (
-                    wire_map(effect.map),
-                    self.effect_add(to, view.entity, effect),
-                )
+                // A grapple's attach goes in f0 (OBSERVED 4 of 4), as `effect_add` tells it.
+                let map = match effect.component {
+                    GRAPPLE_ATTACH_COMPONENT => protocol::EffectMap::F0,
+                    _ => wire_map(effect.map),
+                };
+                (map, self.effect_add(to, view.entity, effect))
             })
             .collect();
         // Its team where its prefab holds another (OBSERVED: S1's seed, team 1 over its prefab's
@@ -2253,14 +2271,38 @@ impl WorldHost {
     }
 
     /// The 0x102 add of `effect` on `holder` ([`protocol::effects_update`]), its times in `to`'s
-    /// world clock: an `EffectAdded`'s, or one an ability entity holds from its birth.
+    /// world clock: an `EffectAdded`'s, or one an ability entity holds from its birth. A grapple's
+    /// attach is told as the official told it: as `GRAPPLE_CARRIER` with its 0x27E over it, its
+    /// source its holder, its s1.f1 its slot types, no 0xD4 nor 0x0C (OBSERVED 4 of 4; lunarlancer
+    /// step LL8).
     fn effect_add<'a>(
-        &self,
+        &'a self,
         to: SessionId,
         holder: EntityId,
         effect: &'a BirthEffect,
     ) -> protocol::EffectAdd<'a> {
         let at = |instant| self.world_time_at(to, instant);
+        let prefabs = &self.registry.content().prefabs;
+        let found = (effect.component == GRAPPLE_ATTACH_COMPONENT)
+            .then(|| prefabs.get(&effect.prefab))
+            .flatten();
+        if let Some(EffectDetail::GrappleAttach(attach)) =
+            found.and_then(|found| Some(&found.effect.as_ref()?.detail))
+        {
+            return protocol::EffectAdd {
+                id: effect.effect.0,
+                prefab: GRAPPLE_CARRIER,
+                component: effect.component,
+                holder: holder.0,
+                source: Some(holder.0),
+                start: at(effect.start),
+                next_tick: None,
+                swapped_from: None,
+                slot_types: &attach.slot_types,
+                transient: false,
+                caster: None,
+            };
+        }
         protocol::EffectAdd {
             id: effect.effect.0,
             prefab: &effect.prefab,
@@ -2273,6 +2315,7 @@ impl WorldHost {
             swapped_from: (effect.component == SLOT_SWAP_COMPONENT)
                 .then(|| self.swapped_from(holder, &effect.prefab))
                 .flatten(),
+            slot_types: &[],
             transient: effect.transient,
             // Only with a non-zero caster, team or origin (FACT `FUN_1406c20d0`): a worn item's
             // with 0x12A f1 false has none.

@@ -2847,10 +2847,11 @@ impl WorldHost {
         Some(walker)
     }
 
-    /// Where `session`'s player stands once the world's blink from `feet` has run, as the blink
-    /// recorded it: a puppet's own move after its Blink. `None` when the world kept it at `feet`, as
-    /// a refused blink does, or it is in no world.
-    pub(crate) fn blinked_to(&self, session: SessionId, feet: [f32; 3]) -> Option<[f32; 3]> {
+    /// Where `session`'s player stands once the world has moved it from `feet`, as a blink, a
+    /// grapple's pull or a leap's flight recorded it: a puppet's own move after its Blink, and its
+    /// ride of the pull or the flight. `None` when the world kept it at `feet`, as a refused blink
+    /// does, or it is in no world.
+    pub(crate) fn moved_to(&self, session: SessionId, feet: [f32; 3]) -> Option<[f32; 3]> {
         let world = self.registry.world_of(session)?;
         let at = self.registry.instance(world)?.player(session)?.position;
         let at = [at.x, at.y, at.z];
@@ -3183,9 +3184,10 @@ impl WorldHost {
 
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
     /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`];
-    /// chloromancer step C9), whose use is a 0x12A or a 0x9A the engine can run, each by its id and path,
-    /// then the class's own f30 ([`CLASS_WORN`]; the bard's step BD2), for a class in
-    /// [`WorldHost::engine_classes`]; none otherwise (docs/abilities-plan.md step 8).
+    /// chloromancer step C9), whose use is a 0x12A, or a 0x6C with one beside it, or a 0x9A the
+    /// engine can run, each by its id and path, then the class's own f30 ([`CLASS_WORN`]; the
+    /// bard's step BD2), for a class in [`WorldHost::engine_classes`]; none otherwise
+    /// (docs/abilities-plan.md step 8).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
@@ -3194,7 +3196,7 @@ impl WorldHost {
         let wears = |path: &str| {
             abilities.engine_ready(path)
                 && abilities.get(path).is_some_and(|ability| {
-                    matches!(ability.kind, UseKind::ItemEffects(_)) || ability.familiar.is_some()
+                    ability.worn_effects().is_some() || ability.familiar.is_some()
                 })
         };
         let bar = self.usable_bar(session).unwrap_or_default().into_iter();
@@ -4091,15 +4093,20 @@ impl WorldHost {
                 ..damage
             });
         // An engine-run melee's own hit puts on its f16 and f20 (knight step KN1), and a hit
-        // override held for its slot type swaps it (step KN2).
+        // override held for its slot type swaps it (step KN2); its hits carry its item's tags
+        // (the Lunar Lancer's step LL3).
         let content = Arc::clone(self.registry.content());
         let ability = path
             .filter(|_| engine)
             .and_then(|path| content.abilities.get(path));
         let melee = ability.and_then(|ability| {
-            let hit = ability.melee_hit()?;
+            let (hit, tags) = (ability.melee_hit()?, &ability.tags[..]);
             let slot_type = ability.slot_type;
-            Some(trove_world::EngineMelee { hit, slot_type })
+            Some(trove_world::EngineMelee {
+                hit,
+                slot_type,
+                tags,
+            })
         });
         let damage = (damage.as_ref(), melee);
         let outcome = match self

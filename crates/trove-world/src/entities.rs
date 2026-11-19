@@ -49,7 +49,7 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use trove_content::tables::HitClamp;
+use trove_content::tables::{HitClamp, SlotHide};
 
 use crate::ability_entities::sweep::Body;
 use crate::ability_entities::{Blast, Fall, Flight, Minion};
@@ -91,6 +91,8 @@ pub(crate) struct Entities {
     pub(crate) ally: BTreeMap<EntityId, Follow>,
     pub(crate) marker: BTreeMap<EntityId, Marked>,
     pub(crate) sided: BTreeMap<EntityId, Option<HitClamp>>,
+    /// An ability entity's 0x216 that hides, and whose flags it sets (its owner's or its own).
+    pub(crate) hide: BTreeMap<EntityId, (EntityId, SlotHide)>,
 }
 
 /// What a stationary target goes with: the woken dungeon at this origin, or this mob.
@@ -136,6 +138,8 @@ pub(crate) struct Gone {
     pub(crate) told: Vec<SessionId>,
     /// Whether it held effects.
     pub(crate) held: bool,
+    /// Its 0x216's hide, with whose flags it set.
+    pub(crate) hide: Option<(EntityId, SlotHide)>,
 }
 
 impl Entities {
@@ -168,6 +172,7 @@ impl Entities {
             ally,
             marker,
             sided,
+            hide,
         } = self;
         let cast = owner.remove(&id).is_some();
         spawned.remove(&id);
@@ -193,6 +198,7 @@ impl Entities {
         ally.remove(&id);
         marker.remove(&id);
         sided.remove(&id);
+        let hide = hide.remove(&id);
         let at = stop.or(last);
         // Every cast is placed at its birth, so no despawn tells the origin for want of a place.
         debug_assert!(!cast || at.is_some(), "{id} had no place");
@@ -200,6 +206,7 @@ impl Entities {
             at: at.unwrap_or_default(),
             told,
             held,
+            hide,
         })
     }
 

@@ -14,15 +14,16 @@ use std::time::{Duration, Instant};
 use trove_content::tables::{
     AbilityUse, AbilityUses, Applies, ApplyEffects, AreaCap, AtSpawn, BARE_EFFECT_COMPONENT, Beam,
     Behaviour, BlockPalette, BodyCapsule, BrainSwing, ClassGear, ClassInfo, Clip, Condition,
-    CooldownChange, DamageInfo, DamageOverTime, DamageParameters, Effect as Component, EffectBase,
-    EffectDetail, Explosion, FAN_USE, FINDER_COMPONENT, Fan, Filter, Finder, GRAPH_MODE,
-    GrowthScale, HealingParameters, ITEM_EFFECTS_USE, InlineEffect, Intercept, InterceptEntry,
-    ItemEffects, KeyTimes, LAUNCHER_USE, Launcher, MELEE_COMPONENT, Melee, MeleeShape, MeleeVolume,
-    Modifier, PULL_COMPONENT, PaletteEntry, Periodic, PickupDrop, PlayAnimation, Prefab, Prefabs,
-    Projectile, Pulse, RandomEffect, Readiness, Remove, Requirements, Returner, RigidBody, Ring,
-    SELF_CAST_USE, SUMMON_USE, SWAP_COMPONENT, SelfCast, Sequence, Shield, Shooter, ShotEvent,
-    ShotTimes, SlotHide, SpawnPrefabs, Spawner, StatEffect, Stun, Summon, Swap, SwingPath,
-    SwingSample, THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger, UseKind, prefab_key,
+    CooldownChange, DamageInfo, DamageOverTime, DamageParameters, ENERGY_SET_COMPONENT,
+    Effect as Component, EffectBase, EffectDetail, Explosion, FAN_USE, FINDER_COMPONENT, Fan,
+    Filter, Finder, GRAPH_MODE, GrowthScale, HealingParameters, ITEM_EFFECTS_USE, InlineEffect,
+    Intercept, InterceptEntry, ItemEffects, KeyTimes, LAUNCHER_USE, Launcher, MELEE_COMPONENT,
+    Melee, MeleeShape, MeleeVolume, Modifier, PULL_COMPONENT, PaletteEntry, Periodic, PickupDrop,
+    PlayAnimation, Prefab, Prefabs, Projectile, Pulse, RandomEffect, Readiness, Remove,
+    Requirements, Returner, RigidBody, Ring, SELF_CAST_USE, SUMMON_USE, SWAP_COMPONENT, SelfCast,
+    Sequence, Shield, Shooter, ShotEvent, ShotTimes, SlotHide, SpawnPrefabs, Spawner, StatEffect,
+    Stun, Summon, Swap, SwingPath, SwingSample, THROWER_USE, TextKey, ThrowPoint, Thrower, Trigger,
+    UseKind, prefab_key,
 };
 use trove_store::{Actor, Store, WorldId};
 
@@ -9319,6 +9320,12 @@ fn listed_class(class: &str) -> bool {
     LISTED.contains(&class) || class == "solarion"
 }
 
+/// Whether `class` is on the engine list the Lunar Lancer's steps find: [`listed_class`], the Bard
+/// or the Fae Trickster.
+fn listed_before_lancer(class: &str) -> bool {
+    listed_class(class) || ["bard", "faetrickster"].contains(&class)
+}
+
 /// Whether `path` is an item of a listed class but the Tomb Raiser, whose ready sets its steps
 /// keep.
 fn kept(path: &str) -> bool {
@@ -11773,6 +11780,626 @@ fn the_walkers_self_casts_on_touch_are_printed() {
     assert!(turned.brain.is_empty() && turned.own.is_empty());
 }
 
+/// The Lunar Lancer's step LL1 on the install: every energy set (0x7D8) and whether it is ready,
+/// the Lancer's two; every blast leap that gains or pays at any energy, the Lancer's Lunar Leap
+/// alone; what they turn ready, the Lancer's alone, unlisted; no brain use nor mob's own effect.
+#[test]
+fn the_energy_sets_and_the_gaining_leaps_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let sets: BTreeMap<&str, bool> = (prefabs.iter())
+        .filter(|found| found.components.contains(&ENERGY_SET_COMPONENT))
+        .map(|found| {
+            let ready = Readiness::of_chain(&found.path, prefabs).chain_ready();
+            (found.path.as_str(), ready)
+        })
+        .collect();
+    eprintln!("0x7D8 (ready): {sets:?}");
+    let lancer = |name: &str| format!("abilities/lunarlancer/revamp/{name}");
+    let want = ["energy_remove_ondeath_effect", "energy_zero"].map(lancer);
+    assert!(sets.keys().copied().eq(&want) && sets.values().all(|ready| *ready));
+    let gains = |held: &&AbilityUse| matches!(&held.kind, UseKind::BlastLeap(leap) if leap.pays_always || leap.cost < 0);
+    let leaps: BTreeMap<&str, bool> = (uses.iter().filter(gains))
+        .map(|held| (held.path.as_str(), uses.engine_ready(&held.path)))
+        .collect();
+    eprintln!("0xC8 with f18 or a gain (ready): {leaps:?}");
+    let leap = lancer("lunar_leap");
+    assert_eq!(
+        leaps.into_iter().collect::<Vec<_>>(),
+        [(leap.as_str(), true)]
+    );
+    let sets_energy = |reach: &[&Prefab]| {
+        (reach.iter()).any(|found| found.components.contains(&ENERGY_SET_COMPONENT))
+    };
+    let turned = turned_ready(&real, sets_energy);
+    // The Lancer's passive and its gem's, ready since its step LL4.
+    assert!(
+        turned
+            .uses
+            .iter()
+            .all(|path| class_of(path) == "lunarlancer")
+    );
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// Whether `condition` can change while its tester stays: a health, tag, zone, phase, power rank,
+/// fuel, energy or mode test, or a set holding one.
+fn changes(condition: &Condition) -> bool {
+    match condition {
+        Condition::SetNone(inner) | Condition::SetAll(inner) => inner.iter().any(changes),
+        Condition::Always | Condition::WorldType { .. } | Condition::Other(_) => false,
+        _ => true,
+    }
+}
+
+/// The Lunar Lancer's step LL2 on the install: the class items with an own 0x1DE, which troved now
+/// tests on the bar, Lunarform's delegate alone, at 99 % energy; no 0x13C with an own 0x1DE on a
+/// listed class's ready chain, and those of the install whose conditions can change, the Lancer's
+/// mode gate and four troved never runs; the Lancer's two mode gates, which read mode 0; the 0x7DA
+/// holders and the prefabs asking `EnergyPercent` or
+/// `quickslotmode`, and what they turn ready, no listed class's; and the told effects that never
+/// end on listed classes' ready chains, whose refreshes that change nothing go untold now.
+#[test]
+fn the_own_requirements_the_mode_gates_and_the_untold_refreshes_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let listed = |path: &str| listed_before_lancer(class_of(path));
+    let (class, other): (Vec<&AbilityUse>, Vec<&AbilityUse>) = (uses.iter())
+        .filter(|held| !held.requirements.conditions.is_empty())
+        .partition(|held| held.path.starts_with("abilities/"));
+    let own: BTreeMap<&str, bool> = (class.into_iter())
+        .map(|held| {
+            let read = held.requirements.conditions.iter().all(Condition::is_read);
+            (held.path.as_str(), read)
+        })
+        .collect();
+    eprintln!("class items with an own 0x1DE (tested on the bar): {own:?}");
+    eprintln!("other items with one, left to the client: {}", other.len());
+    let delegate = "abilities/lunarlancer/revamp/moon_blessing_delegate";
+    assert_eq!(own.into_iter().collect::<Vec<_>>(), [(delegate, true)]);
+    let reached: BTreeMap<&str, &Prefab> = (uses.iter())
+        .filter(|held| listed(&held.path) && uses.engine_ready(&held.path))
+        .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
+        .map(|found| (found.path.as_str(), found))
+        .collect();
+    let gated: Vec<&str> = (reached.values())
+        .filter(|found| found.components.contains(&0x13C) && found.requirements.is_some())
+        .map(|found| found.path.as_str())
+        .collect();
+    assert!(gated.is_empty(), "{gated:?}");
+    // Every 0x13C of the install with an own 0x1DE whose conditions can change while it is held,
+    // which the fire gate covers too: the Lancer's mode gate and four that troved never runs (the
+    // prophet cat is not in its data, and nothing it runs applies the critters' tags).
+    let changing: BTreeSet<&str> = (prefabs.iter())
+        .filter(|found| found.components.contains(&0x13C))
+        .filter(|found| (found.requirements.iter()).any(|r| r.conditions.iter().any(changes)))
+        .map(|found| found.path.as_str())
+        .collect();
+    eprintln!("0x13C gated by a condition that can change: {changing:?}");
+    let lancer = |name: &str| format!("abilities/lunarlancer/revamp/{name}");
+    let (cat, geode) = ("abilities/npc/prophet_cat", "abilities/crafting/geode");
+    let want: BTreeSet<String> = [
+        lancer("energy_vfx_projector_trigger_reapply"),
+        format!("{cat}/fireshield_strong_burn_periodic"),
+        format!("{cat}/fireshield_weak_burn_periodic"),
+        format!("{geode}/cave_food_periodic"),
+        format!("{geode}/cave_healer_periodic"),
+    ]
+    .into();
+    assert!(changing.iter().copied().eq(want.iter().map(String::as_str)));
+    // Both mode gates read mode 0, a single number on the install, and the delegate 99 % energy.
+    for name in [
+        "energy_vfx_projector_trigger_reapply",
+        "energy_vfx_projector_trigger_spawner",
+    ] {
+        let gate = prefabs
+            .get(&lancer(name))
+            .and_then(|found| found.requirements.as_ref());
+        assert_eq!(
+            gate.map(|r| &r.conditions[..]),
+            Some(&[Condition::QuickSlotMode(vec![0])][..])
+        );
+    }
+    let energy = Condition::EnergyPercent {
+        low: 0.99,
+        high: 0.0,
+        mode: 0,
+    };
+    let asks = &uses.get(delegate).expect("held").requirements.conditions;
+    assert_eq!(asks, &[energy]);
+    let new_kind = |found: &Prefab| {
+        let mut conditions = found.requirements.iter().flat_map(|r| &r.conditions);
+        found.components.contains(&0x7DA)
+            || conditions.any(|condition| {
+                matches!(
+                    condition,
+                    Condition::EnergyPercent { .. } | Condition::QuickSlotMode(_)
+                )
+            })
+    };
+    let users: Vec<&str> = (prefabs.iter().filter(|found| new_kind(found)))
+        .map(|found| found.path.as_str())
+        .collect();
+    eprintln!("0x7DA, EnergyPercent and quickslotmode: {users:?}");
+    let turned = turned_ready(&real, |reach| reach.iter().any(|found| new_kind(found)));
+    assert!(turned.uses.iter().all(|path| !listed(path)));
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+    let never_ends = |found: &&&Prefab| {
+        found.effect.as_ref().is_some_and(|effect| {
+            let base = &effect.base;
+            let seconds = base.duration * base.factor * base.player_factor;
+            !crate::effects::SERVER_ONLY.contains(&effect.component)
+                && !(seconds.is_finite() && seconds >= 0.0)
+        }) && !found.is_inline()
+    };
+    let untold: Vec<&str> = reached
+        .values()
+        .filter(never_ends)
+        .map(|f| f.path.as_str())
+        .collect();
+    eprintln!("told effects of listed classes that never end: {untold:?}");
+}
+
+/// The Lunar Lancer's step LL3 on the install: the items with a 0x12A beside their 0x6C, the
+/// Lancer's alone; the 0x12A lists naming a missing prefab and whether a class names their item;
+/// what both turn ready, no listed class's; the pickers with an own cooldown, Lunar Leap's on a
+/// class bar alone; and the 0x12C triggers whose f16 or f30 names a listed class's swung item's
+/// tag, none on a listed class's ready chain, so no worn trigger of theirs changes.
+#[test]
+fn the_worn_lists_beside_swings_the_pickers_cooldowns_and_the_swing_tags_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let listed = |path: &str| listed_before_lancer(class_of(path));
+    let beside: Vec<&str> = (uses.iter().filter(|held| held.worn_list.is_some()))
+        .map(|held| held.path.as_str())
+        .collect();
+    eprintln!("0x12A beside a 0x6C: {beside:?}");
+    assert!(beside.iter().all(|path| class_of(path) == "lunarlancer"));
+    let bar: BTreeSet<&str> = uses.bar().collect();
+    let gaps: BTreeMap<&str, bool> = (uses.iter())
+        .filter(|held| {
+            let worn = held
+                .worn_effects()
+                .map_or(&[][..], |worn| &worn.effects[..]);
+            worn.iter().any(|path| prefabs.get(path).is_none())
+        })
+        .map(|held| (held.path.as_str(), bar.contains(held.path.as_str())))
+        .collect();
+    eprintln!("0x12A lists with a missing prefab (on a class): {gaps:?}");
+    let turned: BTreeSet<&str> = (beside.iter().chain(gaps.keys()).copied())
+        .filter(|path| uses.engine_ready(path))
+        .collect();
+    eprintln!("turned ready: {turned:?}");
+    assert!(turned.iter().all(|path| !listed(path)));
+    // The gems among them are bound to no class, so no class wears them.
+    let bound = |path: &&str| {
+        let item = real.items.items.iter().find(|item| item.path == *path);
+        item.and_then(|item| item.gem.as_ref())
+            .is_some_and(|gem| gem.class >= 0)
+    };
+    assert!(!turned.iter().any(bound));
+    let cooling: BTreeMap<&str, f64> = (uses.iter().filter(|held| held.pick_cooldown > 0.0))
+        .map(|held| (held.path.as_str(), held.pick_cooldown))
+        .collect();
+    eprintln!("pickers' own cooldowns: {cooling:?}");
+    let on_bar: Vec<_> = (cooling.iter())
+        .filter(|(path, _)| bar.contains(*path))
+        .collect();
+    let leap = "abilities/lunarlancer/revamp/lunar_leap_delegate";
+    assert_eq!(on_bar, [(&leap, &5.0)]);
+    // Per listed class: the 0x12C on its ready chains or its f30 whose f16 or f30 names a tag of
+    // its swung items.
+    let stems = (uses.classes()).filter(|stem| listed(&format!("abilities/{stem}")));
+    for stem in stems {
+        let kit: Vec<&AbilityUse> = (uses.class_abilities(stem))
+            .filter(|path| uses.engine_ready(path))
+            .filter_map(|path| uses.get(path))
+            .collect();
+        let swung = kit
+            .iter()
+            .filter(|held| matches!(held.kind, UseKind::Melee(_)));
+        let tags: BTreeSet<&str> = swung
+            .flat_map(|held| &held.tags)
+            .map(String::as_str)
+            .collect();
+        let names = |trigger: &Trigger| {
+            let blocked = trigger.blocked_tags.iter().map(String::as_str);
+            std::iter::once(trigger.dealt_tag.as_str())
+                .chain(blocked)
+                .any(|tag| tags.contains(tag))
+        };
+        let roots = kit.iter().flat_map(|held| held.reaches());
+        let reach = prefabs.reach(roots.chain(uses.class_worn(stem)));
+        let hearing: Vec<&str> = (reach.prefabs.iter())
+            .filter(|found| {
+                let details = found.effect.iter().map(|effect| &effect.detail);
+                let mut details = details.chain(found.inline_details());
+                details.any(|detail| matches!(detail, EffectDetail::Trigger(t) if names(t)))
+            })
+            .map(|found| found.path.as_str())
+            .collect();
+        eprintln!("{stem}: swung tags {tags:?}, its 0x12C naming one {hearing:?}");
+        assert!(hearing.is_empty());
+    }
+}
+
+/// The Lunar Lancer's step LL4 on the install: Lunarform's chain and the gem's passive read ready
+/// (unlisted); the polymorphs the engine runs and their rigs, of which a listed class reaches the
+/// Dracolyte's alone; what a polymorph's f15 or a 0x156 an item puts on its own player turns
+/// ready, the Lancer's three alone; the fuel tiers an effect applies, which an apply beside a held
+/// copy restarts, none on a listed class's ready chain; and the death triggers on listed
+/// classes' ready chains, whose dead player's fires now run before its effects end.
+#[test]
+fn the_form_rigs_the_scales_the_applied_tiers_and_the_death_triggers_are_printed() {
+    use trove_content::tables::{FuelUpgrades, RESIZE_COMPONENT};
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let listed = |path: &str| listed_before_lancer(class_of(path));
+    let lancer = |name: &str| format!("abilities/lunarlancer/revamp/{name}");
+    for name in [
+        "madness",
+        "madness_minion",
+        "moon_blessing_delegate",
+        "transform_ult",
+    ] {
+        let path = lancer(name);
+        assert!(uses.engine_ready(&path), "{:?}", uses.readiness(&path));
+    }
+    let forms: BTreeMap<&str, &str> = (prefabs.iter())
+        .filter_map(|found| {
+            let form = found.polymorph().filter(|form| !form.unread)?;
+            Some((found.path.as_str(), form.skeleton.as_str()))
+        })
+        .collect();
+    eprintln!("polymorphs run, with their rigs: {forms:?}");
+    let own = lancer("madness_effect_polymorph");
+    let rig = "lunar_lancer_transform.skeleton.gr2";
+    assert_eq!(forms.get(own.as_str()), Some(&rig));
+    let dragon = "abilities/dracolyte/dragonman_effect_polymorph";
+    let ready_listed: Vec<&AbilityUse> = (uses.iter())
+        .filter(|held| listed(&held.path) && uses.engine_ready(&held.path))
+        .collect();
+    for held in &ready_listed {
+        let reach = prefabs.reach(held.reaches()).prefabs;
+        for found in reach.iter().filter(|f| forms.contains_key(f.path.as_str())) {
+            assert_eq!(
+                (class_of(&held.path), found.path.as_str()),
+                ("dracolyte", dragon)
+            );
+        }
+    }
+    // Held off before: a polymorph with f15, or a 0x156 but a pickup's or a minion's upgrade's.
+    let new_piece = |reach: &[&Prefab]| {
+        let taken: BTreeSet<&str> = (reach.iter())
+            .flat_map(|found| {
+                let minion = found.upgrades.as_ref().filter(|_| found.is_minion());
+                let upgraded = minion.into_iter().flat_map(FuelUpgrades::effects);
+                found
+                    .pickup_effects
+                    .iter()
+                    .map(String::as_str)
+                    .chain(upgraded)
+            })
+            .collect();
+        reach.iter().any(|found| {
+            let scale = found.has(RESIZE_COMPONENT) && !taken.contains(found.path.as_str());
+            scale || (forms.contains_key(found.path.as_str()) && found.path != dragon)
+        })
+    };
+    let turned = turned_ready(&real, new_piece);
+    let own_ready = ["madness", "madness_minion", "transform_ult"].map(lancer);
+    assert_eq!(turned.uses, own_ready);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+    // The fuel tiers a self-cast, a 0x5C or a trigger applies.
+    let named = (uses.iter()).flat_map(|held| match &held.kind {
+        UseKind::SelfCast(cast) => cast.effects.iter().collect(),
+        _ => Vec::new(),
+    });
+    let named = named.chain(prefabs.iter().flat_map(|found| {
+        let details = found.effect.iter().map(|effect| &effect.detail);
+        details
+            .chain(found.inline_details())
+            .flat_map(|detail| match detail {
+                EffectDetail::Apply(list) => list.effects.iter().collect(),
+                EffectDetail::Trigger(trigger) => vec![&trigger.applies.effect],
+                _ => Vec::new(),
+            })
+    }));
+    let applied: BTreeSet<&str> = named
+        .map(String::as_str)
+        .filter(|path| prefabs.get(path).and_then(Prefab::fuel_tiers).is_some())
+        .collect();
+    eprintln!("fuel tiers an effect applies: {applied:?}");
+    assert!(applied.contains(lancer("madness_effect_manager").as_str()));
+    let reached: BTreeSet<&str> = (ready_listed.iter())
+        .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
+        .map(|found| found.path.as_str())
+        .collect();
+    assert!(applied.is_disjoint(&reached));
+    let deaths: BTreeSet<&str> = (ready_listed.iter())
+        .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
+        .filter(|found| {
+            let detail = found.effect.as_ref().map(|effect| &effect.detail);
+            matches!(detail, Some(EffectDetail::Trigger(trigger)) if trigger.on_death)
+        })
+        .map(|found| found.path.as_str())
+        .collect();
+    eprintln!("death triggers on listed classes' ready chains: {deaths:?}");
+}
+
+/// What a player is told of Alice in the Lunarform test below: her fuel 7 and her energy, as told
+/// last, her effects held, by id, the fuel tiers added and the effects refreshed.
+struct ToldOfAlice {
+    alice: EntityId,
+    fuel: f32,
+    energy: Option<i32>,
+    held: BTreeMap<EntityId, String>,
+    tiers_added: usize,
+    refreshed: Vec<String>,
+}
+
+impl ToldOfAlice {
+    fn of(alice: EntityId) -> Self {
+        Self {
+            alice,
+            fuel: 0.0,
+            energy: None,
+            held: BTreeMap::new(),
+            tiers_added: 0,
+            refreshed: Vec::new(),
+        }
+    }
+
+    fn see(&mut self, events: &[Outgoing]) {
+        for event in to(events, 1) {
+            match event {
+                WorldEvent::FuelChanged {
+                    entity,
+                    kind: 7,
+                    new,
+                    ..
+                } if *entity == self.alice => self.fuel = *new,
+                WorldEvent::EnergySet { energy, .. } => self.energy = Some(*energy),
+                WorldEvent::EffectAdded {
+                    holder,
+                    effect,
+                    prefab,
+                    component,
+                    ..
+                } if *holder == self.alice => {
+                    self.tiers_added += usize::from(*component == 0x1CE);
+                    self.held.insert(*effect, prefab.clone());
+                }
+                WorldEvent::EffectRefreshed { effect, .. } => {
+                    self.refreshed.extend(self.held.get(effect).cloned());
+                }
+                WorldEvent::EffectRemoved { effect, .. } => {
+                    self.held.remove(effect);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn holds(&self, path: &str) -> bool {
+        self.held.values().any(|held| held == path)
+    }
+}
+
+/// The Lunar Lancer's step LL4, install-gated (`TROVE_INSTALL`): Alice, a Lunar Lancer, wears the
+/// install's `madness`, Lunarform's delegate on her bar. Her energy goes to 0, told. At 99 her
+/// press puts on the form: fuel 7 at 1, its two told 30 s pieces held, its rig the transform
+/// skeleton, her size × 1.5 told to Bob. Its drain ends it between 23 s and 24 s on, fuel 7 back
+/// to 0 and the energy VFX held again.
+/// Killed in the form, by the next tick her energy and fuel 7 are 0, and her respawn starts no
+/// form. Switched out in the form, no energy is told and the form ends, fuel 7 kept at 1; switched
+/// back at 0 energy, by the next tick fuel 7 is 0 and no piece is held. At 100 with no form, a
+/// switch out tells no energy. Left at fuel 1 with no form after the pieces' 30 s, a press plays
+/// `transform_ult` and the form comes back, and so again: the worn manager starts afresh, and no
+/// other is added, so a later form's pieces go on once, none told refreshed.
+#[test]
+fn lunarform_starts_at_99_ends_by_its_drain_a_death_or_a_switch_and_comes_back_when_stuck() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let lancer = |name: &str| format!("abilities/lunarlancer/revamp/{name}");
+    let class = |key| real.classes.by_key(key).expect("held").id;
+    let (moon, knight) = (class("lunarlancer"), class("knight"));
+    let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    });
+    rig.join(2);
+    rig.pvp();
+    let mut told = ToldOfAlice::of(alice);
+    let (worn, bar) = (
+        vec![(1, lancer("madness"))],
+        vec![lancer("moon_blessing_delegate")],
+    );
+    let switch = |rig: &mut Rig, class, ms| {
+        let mut told = (rig.registry)
+            .switch_class(&mut rig.store, SessionId(1), class)
+            .unwrap();
+        let (worn, bar) = if class == moon {
+            (worn.clone(), bar.clone())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let now = rig.at(ms);
+        told.extend(rig.registry.switch_wear(SessionId(1), worn, bar, now));
+        told
+    };
+    let sets = |events: &[Outgoing]| -> Vec<i32> {
+        (to(events, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EnergySet { energy, .. } => Some(*energy),
+                _ => None,
+            })
+            .collect()
+    };
+    let set = |rig: &mut Rig, ms, value| {
+        let now = rig.at(ms);
+        let player = rig.registry.player_mut(SessionId(1)).unwrap();
+        let stats = player.energy_stats();
+        let _ = player.energy(now).set(value, stats);
+    };
+    // The form's told 30 s pieces: its polymorph and its swap.
+    let pieces = ["madness_effect_polymorph", "madness_effect_swap_abilities"].map(lancer);
+    let formed = |told: &ToldOfAlice| pieces.iter().filter(|piece| told.holds(piece)).count();
+    // At 99 a press of the delegate at `ms` playing `tier`, its end 10 ms on.
+    let press = |rig: &mut Rig, ms, counter, tier: &str| {
+        set(rig, ms, 99);
+        let picker = PickedBy {
+            item: 2,
+            path: lancer("moon_blessing_delegate"),
+            fuel: Some(lancer("moon_blessing_delegate")),
+        };
+        let path = lancer(tier);
+        let begin = AbilityInput::Picked {
+            item: 3,
+            counter,
+            path: path.clone(),
+            hit: ShotHit::Full,
+            picker,
+        };
+        let mut told = rig.input(1, ms, begin);
+        told.extend(rig.input(1, ms + 10, AbilityInput::End { counter, path }));
+        told
+    };
+    let ticks = |rig: &mut Rig, from: u64, to: u64| -> Vec<Outgoing> {
+        (from..=to)
+            .step_by(40)
+            .flat_map(|ms| rig.tick(ms))
+            .collect()
+    };
+    let switched = (rig.registry)
+        .switch_class(&mut rig.store, SessionId(1), moon)
+        .unwrap();
+    told.see(&switched);
+    let now = rig.at(10);
+    set(&mut rig, 10, 100);
+    let on = rig
+        .registry
+        .wear(SessionId(1), worn.clone(), bar.clone(), now);
+    assert_eq!(sets(&on), [0]);
+    told.see(&on);
+    // The form.
+    told.see(&ticks(&mut rig, 40, 200));
+    told.see(&press(&mut rig, 240, 1, "transform_basic"));
+    assert_eq!(told.fuel, 1.0);
+    let formed_at = ticks(&mut rig, 280, 360);
+    told.see(&formed_at);
+    assert_eq!(formed(&told), 2);
+    let form = rig.registry.polymorph(SessionId(1)).expect("a form");
+    assert_eq!(form.skeleton, "lunar_lancer_transform.skeleton.gr2");
+    let resized = WorldEvent::PlayerResized {
+        player: alice,
+        factor: 1.5,
+    };
+    assert!(to(&formed_at, 2).contains(&&resized));
+    // Its drain, 4 a second.
+    told.see(&ticks(&mut rig, 400, 1_240));
+    assert!(
+        told.energy
+            .is_some_and(|energy| (93..=96).contains(&energy))
+    );
+    let mut ms = 1_280;
+    while told.fuel > 0.0 {
+        assert!(ms < 25_000);
+        told.see(&rig.tick(ms));
+        ms += 40;
+    }
+    assert!((23_000..24_000).contains(&(ms - 280)), "{ms}");
+    assert_eq!(formed(&told), 0);
+    assert!(told.holds(&lancer("energy_vfx_projector_trigger")));
+    // A death in the form, and the respawn.
+    told.see(&press(&mut rig, 25_000, 2, "transform_basic"));
+    told.see(&ticks(&mut rig, 25_040, 25_120));
+    assert_eq!(formed(&told), 2);
+    let lethal = DamageInfo {
+        flat: 1_000_000,
+        ..DamageInfo::DEFAULT
+    };
+    let window = Data::builtin().tuning().combat.hit_window;
+    for at in [rig.at(25_130) - window, rig.at(25_130)] {
+        let struck = rig
+            .registry
+            .strike(SessionId(2), Strike::Ability, Some(&lethal), at, &|_| true);
+        told.see(&struck.unwrap().events);
+    }
+    told.see(&rig.tick(25_160));
+    assert_eq!((told.energy, told.fuel), (Some(0), 0.0));
+    told.see(&ticks(&mut rig, 25_200, 28_400));
+    let now = rig.at(28_410);
+    told.see(&rig.registry.respawn(SessionId(1), now).unwrap());
+    told.see(&ticks(&mut rig, 28_440, 28_600));
+    assert!(told.holds(&lancer("madness_effect_manager")));
+    assert_eq!((formed(&told), told.fuel), (0, 0.0));
+    // A switch out of the form and back at 0 energy.
+    told.see(&press(&mut rig, 29_000, 3, "transform_basic"));
+    told.see(&ticks(&mut rig, 29_040, 29_120));
+    assert_eq!(formed(&told), 2);
+    let out = switch(&mut rig, knight, 29_130);
+    assert!(sets(&out).is_empty());
+    told.see(&out);
+    assert_eq!((formed(&told), told.fuel), (0, 1.0));
+    set(&mut rig, 29_200, 0);
+    told.see(&switch(&mut rig, moon, 29_200));
+    told.see(&rig.tick(29_240));
+    assert_eq!(told.fuel, 0.0);
+    told.see(&ticks(&mut rig, 29_280, 29_400));
+    assert_eq!(formed(&told), 0);
+    // At 100 with no form, a switch out.
+    set(&mut rig, 29_500, 100);
+    let out = switch(&mut rig, knight, 29_500);
+    assert!(sets(&out).is_empty());
+    told.see(&out);
+    told.see(&switch(&mut rig, moon, 29_600));
+    told.see(&ticks(&mut rig, 29_640, 29_960));
+    // A manager at each wear: the first, the respawn's and the two switches back.
+    assert_eq!(told.tiers_added, 4);
+    // Stuck at fuel 1 with no form, twice: the moon kept above the drain by hand for 31 s.
+    let mut ms = 30_000;
+    for (counter, tier) in [
+        (4, "transform_basic"),
+        (5, "transform_ult"),
+        (6, "transform_ult"),
+    ] {
+        told.see(&press(&mut rig, ms, counter, tier));
+        told.see(&ticks(&mut rig, ms + 40, ms + 120));
+        assert_eq!(formed(&told), 2, "{tier} at {ms}");
+        for second in 0..31 {
+            let from = ms + 160 + second * 1_000;
+            set(&mut rig, from, 99);
+            told.see(&ticks(&mut rig, from, from + 960));
+        }
+        assert_eq!((formed(&told), told.fuel), (0, 1.0));
+        ms += 32_000;
+    }
+    // Once more stuck, the drain left to end the form; then a press at 99 starts it afresh.
+    told.see(&press(&mut rig, ms, 7, "transform_ult"));
+    while told.fuel > 0.0 {
+        assert!(ms < 160_000);
+        ms += 40;
+        told.see(&rig.tick(ms));
+    }
+    told.refreshed.clear();
+    told.see(&press(&mut rig, ms + 1_000, 8, "transform_basic"));
+    told.see(&ticks(&mut rig, ms + 1_040, ms + 1_120));
+    assert_eq!(formed(&told), 2);
+    assert_eq!(told.tiers_added, 4);
+    assert_eq!(told.refreshed, Vec::<String>::new());
+}
+
 /// The Fae Trickster's step FT5 on the install: the 0x16E items with f13 0, now begun when ready:
 /// Faerie Dance and the crime fighter's `energy_blast_melee`, unlisted, the prestige Mobilize
 /// unready. The swaps of listed classes' items at slot types 1 to 3, whose items a switch now
@@ -11991,11 +12618,12 @@ fn the_falls_through_a_share_and_every_nth_triggers_are_printed() {
 /// The bard's step BD6 on the install: every inline `spawneffectseffect` is now the 0x5C it is.
 /// Those that land other than once on their holder at its birth are printed, the 18 on its owner
 /// among them. Of the ready uses, they reach the bard's crystal and the Lucky Star consumable
-/// alone, whose magic find now goes on its player; of the served mobs, the Daughter alone, whose
-/// meteor geyser is now a held list's child and its entity still goes at the geyser's end
-/// (`held_end`). Each list names effects alone, so none bears an entity, and no other inline class
-/// names a list, so what each applies is as before. Every listed class's use that reaches a list
-/// is still ready.
+/// alone, whose magic find now goes on its player, and since the Lunar Lancer's step LL6 the
+/// Blessing of the Moon (unlisted), whose list puts on its auras' 0x108s, and since its step LL8 a
+/// battle royale hookshot no player holds; of the served mobs, the Daughter alone, whose meteor
+/// geyser is now a held list's child and its entity still goes at the geyser's end (`held_end`).
+/// Each list names effects alone, so none bears an entity, and no other inline class names a list,
+/// so what each applies is as before. Every listed class's use that reaches a list is still ready.
 #[test]
 fn the_inline_spawn_lists_are_printed() {
     let Some(real) = installed() else {
@@ -12053,8 +12681,10 @@ fn the_inline_spawn_lists_are_printed() {
     let star = "item/consumable/event_luckystar_2020";
     let crystal = [
         "abilities/bard/singing_crystal",
+        "abilities/lunarlancer/revamp/moon_blessing_transformed",
         "abilities/mods_01/bard/singing_crystal",
         star,
+        "pvp/battleroyale/pvp_mobility_hookshot",
     ];
     assert_eq!(ready, crystal);
     let titans = crate::tower::TowerData::builtin().floors.iter();
@@ -15546,6 +16176,7 @@ fn a_taunted_mob_chases_its_taunter_through_hits_and_lures_until_its_end_then_pi
         let melee = Some(crate::EngineMelee {
             hit: &hit,
             slot_type: Some(1),
+            tags: &[],
         });
         let now = rig.at(ms);
         let damage = (Some(&hit.hit), melee);
@@ -16075,6 +16706,180 @@ fn a_charge_hits_each_mob_on_its_way_once_and_where_it_stops_by_its_three_rules(
     let way = step(&mut rig, 13.15, 6_200);
     assert_eq!(way, [(a, 30), (b, 30), (c, 30)]);
     assert_eq!(step(&mut rig, 13.35, 6_250), [(c, 70)]);
+}
+
+// ----- a player's leap (the Lunar Lancer's step LL7) -----
+
+const SLAM: &str = "abilities/test/slam";
+
+/// The Lunar Lancer's step LL7, made up: Alice at 50 energy leaps with a 0x78 of movement 2 {f1 a
+/// hit of 70 with a stun, f3 3, f4 0.5, f5 10, f20 1, f21 15, f24 15}, aimed 10 ahead. Bob is told
+/// its aim, and at its end its jump at (1, 15, 0), its slow gone; her 40 is told. Her copy flies
+/// under the players' gravity and slams within a tick of 2 × 15 / 29 s on: the mob 2 ahead takes
+/// the hit and the stun, the one 6 ahead nothing. One aimed within a block pays nothing and slams
+/// where she stands, and a begin 10 s after it is not started.
+#[test]
+fn a_leap_jumps_at_its_release_flies_and_slams_where_it_lands_and_one_that_does_not_jump_slams_at_once()
+ {
+    use trove_content::tables::{DASH_COMPONENT, LeapUse};
+    let slam = hit(70, STUN);
+    let leap = AbilityUse {
+        path: prefab_key(SLAM),
+        components: vec![DASH_COMPONENT],
+        kind: UseKind::Leap(LeapUse {
+            states: Default::default(),
+            hit: slam.clone(),
+            radius: 3.0,
+            slow: 0.5,
+            speed: 1.0,
+            rise: 15.0,
+            cost: 10,
+            carry: 1.0,
+            sweep: 1.0,
+            cooldown: 15.0,
+            unread: true,
+        }),
+        hits: vec![(DASH_COMPONENT, 1, slam)],
+        ..AbilityUse::default()
+    };
+    let stun = EffectDetail::Stun(Stun {
+        freezes_animation: true,
+        field_3: false,
+    });
+    let mut rig = Rig::new(vec![leap], vec![effect(STUN, 0x1E4, 4.0, &[], stun)]);
+    assert!(rig.view().content().abilities.engine_ready(SLAM));
+    // No mob fights them, so the mobs stand.
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[MAX_ENERGY] = 50.0;
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed.with_loading(true)
+    });
+    rig.join_seeded(2, |seed| seed.with_loading(true));
+    let [near, far] = [2.5, 6.5].map(|x| rig.mob_at(testmob(), x, 0.5));
+    rig.place(1, 0.5, 0.5);
+    let leap = |rig: &mut Rig, counter, x: f32, ms| {
+        let begin = AbilityInput::Begin {
+            item: DASH_ITEM,
+            counter,
+            path: SLAM.into(),
+            hit: ShotHit::Full,
+        };
+        let begun = rig.input(1, ms, begin);
+        let (target, position) = ([x, GROUND, 0.5], [0.5, GROUND, 0.5]);
+        let aim = AbilityInput::PositionTarget {
+            counter,
+            target,
+            position,
+        };
+        let aimed = rig.input(1, ms + 10, aim);
+        let end = AbilityInput::End {
+            counter,
+            path: SLAM.into(),
+        };
+        (begun, aimed, rig.input(1, ms + 20, end))
+    };
+    let (begun, aimed, ended) = leap(&mut rig, 1, 10.5, 10);
+    let relayed = WorldEvent::DashAimed {
+        player: alice,
+        item: DASH_ITEM,
+        target: [10.5, GROUND, 0.5],
+        position: [0.5, GROUND, 0.5],
+    };
+    assert_eq!(to(&aimed, 2), [&relayed]);
+    let jumped = WorldEvent::DashLeapt {
+        player: alice,
+        item: DASH_ITEM,
+        velocity: [1.0, 15.0, 0.0],
+    };
+    assert!(to(&ended, 2).contains(&&jumped));
+    let paid = WorldEvent::EnergySet {
+        player: alice,
+        energy: 40,
+    };
+    assert!(to(&ended, 1).contains(&&paid));
+    let slowed = |events: &[Outgoing]| -> Vec<StatChange> {
+        let hers = |event: &WorldEvent| match event {
+            WorldEvent::StatsChanged { player, change } if *player == alice => Some(change.clone()),
+            _ => None,
+        };
+        to(events, 2).into_iter().filter_map(hers).collect()
+    };
+    let [StatChange { added, .. }] = &slowed(&begun)[..] else {
+        panic!("not one slow");
+    };
+    let [(key, _)] = &added[..] else {
+        panic!("{added:?}");
+    };
+    assert!(slowed(&ended).iter().any(|change| change.removed == [*key]));
+    // Its flight: the slam within a tick of 2 × 15 / 29 s from its jump at 30.
+    let stunned = |events: &[Outgoing]| {
+        to(events, 1).into_iter().any(|event| {
+            matches!(event, WorldEvent::EffectAdded { holder, prefab, .. }
+                if *holder == near && *prefab == prefab_key(STUN))
+        })
+    };
+    let mut slammed = Vec::new();
+    for ms in (70..=1_400).step_by(40) {
+        let events = rig.tick(ms);
+        if !hurt(&events).is_empty() {
+            slammed.push((ms, hurt(&events), stunned(&events)));
+        }
+    }
+    let [(at, hits, true)] = &slammed[..] else {
+        panic!("{slammed:?}");
+    };
+    assert!((990..=1_110).contains(at), "{at}");
+    assert_eq!(hits, &[(near, 70)]);
+    assert!(!hits.iter().any(|(mob, _)| *mob == far));
+    // Aimed within a block, past its cooldown: nothing paid, the slam at once.
+    rig.tick(15_080);
+    rig.place(1, 0.5, 0.5);
+    let (_, _, ended) = leap(&mut rig, 2, 1.0, 15_100);
+    let pays = |event: &&WorldEvent| matches!(event, WorldEvent::EnergySet { .. });
+    assert!(!to(&ended, 1).iter().any(pays));
+    assert_eq!(hurt(&ended), [(near, 70)]);
+    // Cooling 10 s on: not started.
+    let (begun, _, _) = leap(&mut rig, 3, 10.5, 25_100);
+    let started = |event: &&WorldEvent| matches!(event, WorldEvent::InteractionStarted { .. });
+    assert!(!to(&begun, 2).iter().any(started));
+}
+
+/// The Lunar Lancer's step LL7 on the install: every leap 0x78 an item uses is printed with
+/// whether it runs, and those that do are pinned: Lunar Slam alone (unlisted). The candy
+/// barbarian's two stay unready by their hits' candy drop, and the mobs' leaps are brain uses,
+/// read apart.
+#[test]
+fn the_players_leaps_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    let leaps: Vec<(&str, bool)> = (uses.iter())
+        .filter(|held| matches!(held.kind, UseKind::Leap(_)))
+        .map(|held| (held.path.as_str(), uses.engine_ready(&held.path)))
+        .collect();
+    eprintln!("leaps, whether each is ready: {leaps:?}");
+    let ready = leaps
+        .iter()
+        .filter(|(_, ready)| *ready)
+        .map(|(path, _)| *path);
+    assert!(
+        ready
+            .clone()
+            .all(|path| !listed_before_lancer(class_of(path)))
+    );
+    let slam = "abilities/lunarlancer/revamp/lunar_leap_transformed";
+    assert_eq!(ready.collect::<Vec<_>>(), [slam]);
+    let prefabs = &real.prefabs;
+    let brain: BTreeSet<&str> = (prefabs.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .filter(|path| prefabs.get(path).is_some_and(|used| used.leap.is_some()))
+        .collect();
+    let brain: Vec<(&str, bool)> = (brain.into_iter())
+        .map(|path| (path, Readiness::of_brain_use(path, prefabs).chain_ready()))
+        .collect();
+    eprintln!("brain leaps (the Dreadnought's), read apart, whether each is ready: {brain:?}");
 }
 
 /// The mobs hit among `events` to session 1, with how much.
@@ -16939,7 +17744,9 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // since step TR8 Grave Goliath's absorb splitter and drain, since step TR9 the ghost form's
     // drain and stats child, since step TR12 the rest of the Tomb Raiser's splitters, branches
     // and drains, never told (OBSERVED, the design's section 2.3), and since the Solarion's step
-    // SO9 its passive's intercepts and drain, and since the bard's step BD5 Crystal Pop's drain.
+    // SO9 its passive's intercepts and drain, since the bard's step BD5 Crystal Pop's drain, and
+    // since the Lunar Lancer's step LL4, unlisted, its form's stats child and drain and its clone's
+    // drain.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
@@ -16947,6 +17754,9 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     let others_moving = [
         "abilities/bard/singing_crystal_effect_trigger".into(),
         format!("{idol}_lifetime_short"),
+        "abilities/lunarlancer/revamp/madness_effect_stats".into(),
+        "abilities/lunarlancer/revamp/madness_minion_effect_minion_lifetime".into(),
+        "abilities/lunarlancer/revamp/transform_drain".into(),
         "abilities/neonninja/shadow_flip_effect_stats".into(),
         "abilities/solarion/familiar_rebirth_intercept".into(),
         "abilities/solarion/passive_start_empty_energy".into(),
@@ -17010,4 +17820,539 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         .map(|held| held.component)
         .collect();
     assert_eq!(held, [trove_content::tables::DRAIN_COMPONENT]);
+}
+
+// ----- the Lunar Lancer's step LL5 -----
+
+const METEOR_SPAWNER: &str = "abilities/test/meteor_spawner";
+const METEOR_SCATTER: &str = "abilities/test/meteor_scatter";
+
+/// The Lunar Lancer's step LL5, made up: Alice's bomb holds a 0x216 of her weapon's slot, reason
+/// bit 1, as Eclipse Spear's projectile does. At the throw her weapon's hide flags are 1, told to
+/// Bob, and when the bomb is gone they are 0, told in that tick and not before. Her self-cast of a
+/// 0x5C listing a `RandomInRadius` 0x11A of 1 to 6 spawns its eight impacts about her, each within
+/// its cell of that ring, not all at one place.
+#[test]
+fn a_thrown_bomb_hides_its_owners_weapon_till_it_goes_and_a_players_scatter_spawns_about_her() {
+    use trove_content::tables::{HOLDER_HIDE_COMPONENT, HolderHide, RANDOM_IN_RADIUS, Scatter};
+    let mut bomb = icicle();
+    bomb.path = prefab_key(BOMB);
+    bomb.components.push(HOLDER_HIDE_COMPONENT);
+    bomb.holder_hide = Some(HolderHide {
+        hide: SlotHide {
+            slot: 0,
+            reason: 1,
+            hides: true,
+        },
+        owners: true,
+    });
+    let spawner = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(METEOR_SCATTER)],
+        ..ApplyEffects::default()
+    });
+    let scatter = EffectDetail::Spawn(SpawnPrefabs {
+        place: RANDOM_IN_RADIUS.into(),
+        scatter: Some(Box::new(Scatter {
+            radius: [1.0, 6.0],
+            drops: false,
+        })),
+        prefabs: vec![prefab_key(IMPACT); 8],
+        flags: [true, true, true, false, false, false],
+        ..SpawnPrefabs::default()
+    });
+    let prefabs = vec![
+        bomb,
+        impact(1.0, None),
+        effect(METEOR_SPAWNER, 0x5C, f32::MIN, &[], spawner),
+        effect(METEOR_SCATTER, 0x11A, f32::MIN, &[], scatter),
+    ];
+    let uses = vec![thrower_of(10.0, -20.0), item_burst(METEOR_SPAWNER)];
+    let mut rig = Rig::new(uses, prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 40.5, 40.5);
+    let hidden = |events: &[Outgoing]| -> Vec<(i64, i64)> {
+        let told = to(events, 2).into_iter();
+        told.filter_map(|event| match *event {
+            WorldEvent::SlotHidden { player, slot, mask } if player == alice => Some((slot, mask)),
+            _ => None,
+        })
+        .collect()
+    };
+    let thrown = throw_whole(&mut rig, 0, 1);
+    assert_eq!(hidden(&thrown), [(0, 1)], "{thrown:?}");
+    let bullet = to(&thrown, 1).into_iter().find_map(|event| match event {
+        WorldEvent::BulletFired { bullet, .. } => Some(*bullet),
+        _ => None,
+    });
+    let bullet = bullet.expect("thrown");
+    let went = (40..=2_000).step_by(40).any(|ms| {
+        let ticked = rig.tick(ms);
+        let gone = gone(&ticked).iter().any(|(id, _)| *id == bullet);
+        assert_eq!(hidden(&ticked), if gone { vec![(0, 0)] } else { vec![] });
+        gone
+    });
+    assert!(went, "the bomb went");
+    // Eight impacts, each within its cell of the ring from 1 to 6 about her.
+    let cast = burst(&mut rig, 1, 2_100);
+    let meteors: Vec<[f32; 3]> = (born(&cast).into_iter())
+        .filter(|view| view.prefab == prefab_key(IMPACT))
+        .map(|view| view.position)
+        .collect();
+    assert_eq!(meteors.len(), 8, "{cast:?}");
+    let cell = std::f32::consts::FRAC_1_SQRT_2;
+    for at in &meteors {
+        let off = (at[0] - 40.5).hypot(at[2] - 40.5);
+        assert!((1.0 - cell..=6.0 + cell).contains(&off), "{at:?}");
+    }
+    assert!(meteors.iter().any(|at| *at != meteors[0]), "{meteors:?}");
+}
+
+/// The Lunar Lancer's step LL5 on the install: Eclipse Spear reads ready (unlisted); what an
+/// ability entity's 0x216 that hides, or a player's chain's `RandomInRadius`, turns ready is
+/// printed: Eclipse Spear and its dead pre-revamp twin, and since step LL6's auras the Blessing, no
+/// brain use and no mob's own effect. Their other users (the dead pre-revamp throw, the pirate
+/// captain's cannons and four flower-power gems) stay held off by other pieces, printed.
+#[test]
+fn the_entity_hides_and_the_players_scatters_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    let spear = "abilities/lunarlancer/revamp/spear_throw_transformed_throw";
+    assert!(uses.engine_ready(spear), "{:?}", uses.readiness(spear));
+    let new_piece = |reach: &[&Prefab]| {
+        reach.iter().any(|found| {
+            let entity = found.effect.is_none() && !found.is_minion();
+            let hides = found.holder_hide.is_some_and(|own| own.hide.hides);
+            let scatters = matches!(
+                found.effect.as_ref().map(|effect| &effect.detail),
+                Some(EffectDetail::Spawn(spawn)) if spawn.scatter.is_some()
+            );
+            (entity && hides) || scatters
+        })
+    };
+    let held_off: Vec<&str> = (uses.iter())
+        .filter(|held| !uses.engine_ready(&held.path))
+        .filter(|held| new_piece(&real.prefabs.reach(held.reaches()).prefabs))
+        .map(|held| held.path.as_str())
+        .collect();
+    eprintln!("still held off by another piece: {held_off:?}");
+    let turned = turned_ready(&real, new_piece);
+    let twin = "abilities/lunarlancer/spear_throw_transformed_throw";
+    let blessing = "abilities/lunarlancer/revamp/moon_blessing_transformed";
+    assert_eq!(turned.uses, [blessing, spear, twin]);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+// ----- the Lunar Lancer's step LL6 -----
+
+/// The Lunar Lancer's step LL6, made up: Alice's ward holds two 0x108s that fire every 0.0667 s,
+/// at the friends within 6 of it, an aura whose list is a +10 speed buff, as the Blessing of the
+/// Moon's area does. Bob inside holds one buff from the first fire though both fire, and the aura
+/// itself is never told; he walks out and the buff goes within a fire, comes back with him within
+/// a fire, and goes when the 0x108s end.
+#[test]
+fn an_aura_holds_its_buff_on_a_friend_while_its_pulse_finds_him() {
+    use trove_content::tables::Aura;
+    let path = |name: &str| prefab_key(&format!("abilities/test/ll6_{name}"));
+    let pulse = |name: &str| Prefab {
+        finder: Some(finder_of(10, 6.0, &[FRIENDLY], NONE)),
+        ..effect(
+            &path(name),
+            0x108,
+            2.0,
+            &[],
+            EffectDetail::Pulse(Pulse {
+                applies: Applies {
+                    effect: path("aura"),
+                    by_holder: true,
+                    ..Applies::default()
+                },
+                period: 0.0667,
+                at_holder: false,
+                keeps_holder: false,
+                shape: None,
+                bone: String::new(),
+                offset: [0.0; 3],
+                delay: 0.0,
+            }),
+        )
+    };
+    let aura = EffectDetail::Aura(Aura {
+        list: ApplyEffects {
+            effects: vec![path("buff")],
+            held: true,
+            ends_children: true,
+            ..ApplyEffects::default()
+        },
+        one_per_caster: false,
+        keeps_with_source: false,
+    });
+    let buff = EffectDetail::Stats(StatEffect {
+        modifiers: vec![Modifier {
+            stat: 8,
+            op: 1,
+            amount: 10.0,
+            label: "ll6".to_owned(),
+            flags: 3,
+            depth_factor: 0.0,
+            depth_mode: 0,
+            added: 0.0,
+        }],
+        holder_is_source: false,
+    });
+    let at_spawn = AtSpawn {
+        inline: Vec::new(),
+        effects: vec![path("pulse"), path("twin")],
+    };
+    let prefabs = vec![
+        impact(3.0, Some(at_spawn)),
+        pulse("pulse"),
+        pulse("twin"),
+        effect(&path("aura"), 0x240, f32::MIN, &[], aura),
+        effect(&path("buff"), 0x110, f32::MIN, &[], buff),
+    ];
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    rig.place(1, 40.5, 40.5);
+    rig.place(2, 2.5, 0.5);
+    // How many buffs Bob holds by the mods he is told of; the aura is never told.
+    let mut held = BTreeSet::new();
+    let mut count = |events: &[Outgoing]| {
+        for event in to(events, 2) {
+            match event {
+                WorldEvent::EffectStatsChanged {
+                    player,
+                    effect,
+                    change,
+                    ..
+                } if *player == bob => {
+                    if !change.added.is_empty() {
+                        held.insert(*effect);
+                    } else if !change.removed.is_empty() {
+                        held.remove(effect);
+                    }
+                }
+                WorldEvent::EffectAdded { prefab, .. } => assert_ne!(*prefab, path("aura")),
+                _ => {}
+            }
+        }
+        held.len()
+    };
+    let spawned = rig.spawn(EntitySpawn::new(IMPACT, [0.5, GROUND, 0.5], alice), 0);
+    let mut counts = vec![(0, count(&spawned))];
+    for ms in (40..=2_400).step_by(40) {
+        match ms {
+            640 => rig.place(2, 20.5, 0.5),
+            1_040 => rig.place(2, 2.5, 0.5),
+            _ => {}
+        }
+        let ticked = rig.tick(ms);
+        counts.push((ms, count(&ticked)));
+    }
+    // A fire every 80 ms on the rig's 40 ms ticks: each change within 80 ms of its cause.
+    let at = |range: std::ops::RangeInclusive<u64>| -> BTreeSet<usize> {
+        let within = counts.iter().filter(|(ms, _)| range.contains(ms));
+        within.map(|(_, count)| *count).collect()
+    };
+    assert_eq!(at(0..=600), [1].into(), "{counts:?}");
+    assert_eq!(at(720..=1_000), [0].into(), "{counts:?}");
+    assert_eq!(at(1_120..=2_000), [1].into(), "{counts:?}");
+    assert_eq!(at(2_080..=2_400), [0].into(), "{counts:?}");
+}
+
+/// The Lunar Lancer's step LL6 on the install: Blessing of the Moon reads ready (unlisted); every
+/// aura is printed with whether it runs, and those applied but by a 0x108's s1.f0, unread; no
+/// intercept catches one; and what an aura turns ready is printed and pinned, with no listed
+/// class's item, brain use or mob's own effect among it (the design's D22).
+#[test]
+fn the_auras_and_what_they_turn_ready_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    let blessing = "abilities/lunarlancer/revamp/moon_blessing_transformed";
+    assert!(
+        uses.engine_ready(blessing),
+        "{:?}",
+        uses.readiness(blessing)
+    );
+    let aura = |found: &Prefab| match found.effect.as_ref().map(|effect| &effect.detail) {
+        Some(EffectDetail::Aura(aura)) => Some(aura.unread()),
+        _ => None,
+    };
+    let auras: Vec<(&str, bool)> = (real.prefabs.iter())
+        .filter_map(|found| Some((found.path.as_str(), aura(found)?)))
+        .collect();
+    eprintln!("auras and whether each is unread: {auras:?}");
+    assert_eq!(auras.len(), 16);
+    // Those an item or a prefab names but as a 0x108's s1.f0, unread: they would never end.
+    let pulsed = |found: &Prefab| match found.effect.as_ref().map(|effect| &effect.detail) {
+        Some(EffectDetail::Pulse(pulse)) => Some(prefab_key(&pulse.applies.effect)),
+        _ => None,
+    };
+    let named = (real.prefabs.iter()).flat_map(|found| {
+        let pulsed = pulsed(found);
+        let named = found.reaches().into_iter().map(prefab_key);
+        named.filter(move |path| pulsed.as_ref() != Some(path))
+    });
+    let named = named.chain(
+        uses.iter()
+            .flat_map(|held| held.reaches().into_iter().map(prefab_key)),
+    );
+    let otherwise: BTreeSet<String> = named
+        .filter(|path| auras.iter().any(|(aura, _)| aura == path))
+        .collect();
+    eprintln!("auras applied but by a 0x108's s1.f0: {otherwise:?}");
+    // No intercept catches an aura: a held one's 15 Hz finds, which meet the intercepts before
+    // the held copy refuses them, fire none.
+    let catches = (real.prefabs.iter()).filter(|found| {
+        let detail = found.effect.as_ref().map(|effect| &effect.detail);
+        let Some(EffectDetail::Intercept(intercept)) = detail else {
+            return false;
+        };
+        let caught = intercept.entries.iter().flat_map(|entry| &entry.intercepts);
+        caught
+            .map(|path| prefab_key(path))
+            .any(|path| auras.iter().any(|(aura, _)| *aura == path))
+    });
+    assert_eq!(catches.count(), 0);
+    let turned = turned_ready(&real, |reach| {
+        reach.iter().any(|found| aura(found).is_some())
+    });
+    assert!(
+        turned
+            .uses
+            .iter()
+            .all(|path| !listed_before_lancer(class_of(path)))
+    );
+    assert_eq!(turned.uses, [blessing]);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+// ----- the Lunar Lancer's step LL8 -----
+
+/// The Lunar Lancer's step LL8 on the install: Grapple and the Lunar Infused Grapple read ready
+/// (unlisted); every 0x27C is printed with whether it runs, and what an attach's 0x27E turns ready
+/// is pinned: the two and a battle royale hookshot no player holds, with no listed class's item,
+/// brain use or mob's own effect among it.
+#[test]
+fn the_grapples_and_what_their_attaches_turn_ready_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    let grapples: Vec<(&str, bool, f32, bool)> = (uses.iter())
+        .filter_map(|held| match &held.kind {
+            UseKind::Grapple(grapple) => Some((
+                held.path.as_str(),
+                grapple.unread,
+                grapple.pull_speed,
+                grapple.pays_always,
+            )),
+            _ => None,
+        })
+        .collect();
+    eprintln!("grapples, whether each is unread, its pull and f33: {grapples:?}");
+    let attaches = |reach: &[&Prefab]| {
+        let mut details = reach.iter().flat_map(|found| found.inline_details());
+        details.any(|detail| matches!(detail, EffectDetail::GrappleAttach(_)))
+    };
+    let turned = turned_ready(&real, attaches);
+    assert!(
+        turned
+            .uses
+            .iter()
+            .all(|path| !listed_before_lancer(class_of(path)))
+    );
+    let [plain, buffed] = ["", "_buffed"]
+        .map(|tail| format!("abilities/lunarlancer/revamp/spear_throw_grapple{tail}"));
+    // A battle royale throw (0x72) whose hook's attach holds no grapple of its own.
+    let hookshot = "pvp/battleroyale/pvp_mobility_hookshot".to_owned();
+    assert_eq!(turned.uses, [plain, buffed, hookshot]);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+// ----- the Lunar Lancer's step LL9 -----
+
+const GRAPPLE: &str = "abilities/test/grapple";
+const GRAPPLE_ITEM: u64 = 9_050;
+const HOOK: &str = "abilities/test/hook";
+const ATTACH: &str = "abilities/test/attach";
+const LANDING: &str = "abilities/test/landing";
+
+/// The Lunar Lancer's step LL9, made up: Alice at 0 energy grapples a wall 19.5 ahead with a
+/// grapple {f0 80, f1 0.6, f2 −8, f9 6, f15 1, f17 35, f33 1, f34 1} whose hook's attach holds a
+/// 0x27E of [19] and whose 0x146 is a blast. Once held, her copy nears the wall at 35 a second,
+/// told to no one, and lands in the tick its next step would pass the point, within a tick of the
+/// distance / 35 and under 1.4 short of the attach: the blast is born at her, undrawn, and her 8 is
+/// told in that tick; the attach goes a tick later and the blast a tick after it. A second
+/// grapple, cut short by a jump 0.2 s after its hold, bears no blast, stops her, pays 8 and its
+/// cooldown completes at the next tick.
+#[test]
+fn a_held_grapple_pulls_its_player_and_lands_with_its_blast_and_a_jump_cuts_it_short() {
+    use trove_content::tables::{GRAPPLE_USE, Grapple, GrappleAttach, SPAWNER_COMPONENT};
+    let grapple = AbilityUse {
+        path: prefab_key(GRAPPLE),
+        components: vec![GRAPPLE_USE, SPAWNER_COMPONENT],
+        slot_type: Some(19),
+        kind: UseKind::Grapple(Grapple {
+            speed: 80.0,
+            life: 0.6,
+            cost: -8,
+            cooldown: 6.0,
+            unheld: 1.0,
+            pull_speed: 35.0,
+            hook: prefab_key(HOOK),
+            pays_always: true,
+            miss_cut: Some(0.0),
+            unread: false,
+        }),
+        spawner: Some(Spawner {
+            prefab: prefab_key(LANDING),
+            ..Spawner::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let mut hook = projectile(HOOK, 0x40F, None, hit(0, ""), 0.0);
+    hook.spawner = Some(Spawner {
+        prefab: prefab_key(ATTACH),
+        ..Spawner::default()
+    });
+    let holds = EffectDetail::GrappleAttach(GrappleAttach {
+        slot_types: vec![19],
+        takes_off: false,
+    });
+    let mut held = effect(ATTACH, 0x27E, -1.0, &[], holds);
+    held.path = format!("{}#0", prefab_key(ATTACH));
+    let inline = vec![InlineEffect {
+        class: "grappleattachedeffect".into(),
+        effects: Vec::new(),
+        prefab: Some(Box::new(held)),
+    }];
+    let mut attach = impact(
+        8.0,
+        Some(AtSpawn {
+            inline,
+            effects: Vec::new(),
+        }),
+    );
+    attach.path = prefab_key(ATTACH);
+    let prefabs = vec![hook, attach, blast(LANDING, 3.5, 10)];
+    let mut rig = Rig::new(vec![grapple], prefabs);
+    assert!(rig.view().content().abilities.engine_ready(GRAPPLE));
+    rig.join_seeded(1, |mut seed| {
+        seed.base_stats[MAX_ENERGY] = 100.0;
+        seed.base_stats[ENERGY_REGEN] = 0.0;
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    });
+    rig.place(1, 0.5, 0.5);
+    rig.wall(&[[20, 32, 0], [20, 33, 0], [20, 34, 0]]);
+    rig.outside(0, |instance, now| {
+        let player = instance.sim.players.get_mut(&SessionId(1)).unwrap();
+        let stats = player.energy_stats();
+        let _ = player.energy(now).set(0, stats);
+    });
+    let begin = |counter| AbilityInput::Begin {
+        item: GRAPPLE_ITEM,
+        counter,
+        path: GRAPPLE.into(),
+        hit: ShotHit::Full,
+    };
+    let shot = |counter| AbilityInput::Shot {
+        counter,
+        origin: [0.5, GROUND + 1.0, 0.5],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let end = |counter| AbilityInput::End {
+        counter,
+        path: GRAPPLE.into(),
+    };
+    let feet = |rig: &Rig| {
+        rig.registry
+            .player(SessionId(1))
+            .unwrap()
+            .position
+            .to_array()
+    };
+    // Each tick from `from` to `to` (ms): its events to Alice and where she stood after it.
+    let run = |rig: &mut Rig, from: u64, to: u64| -> Vec<(u64, Vec<Outgoing>, [f32; 3])> {
+        let ticks = (from..=to).step_by(40);
+        ticks.map(|ms| (ms, rig.tick(ms), feet(rig))).collect()
+    };
+    let born = |ticks: &[(u64, Vec<Outgoing>, [f32; 3])], prefab: &str| {
+        let views = ticks.iter().flat_map(|(ms, events, _)| {
+            born(events)
+                .into_iter()
+                .map(move |view| (*ms, view.clone()))
+        });
+        (views.filter(|(_, view)| view.prefab == prefab_key(prefab))).collect::<Vec<_>>()
+    };
+    let told = |events: &[Outgoing], what: &dyn Fn(&WorldEvent) -> bool| {
+        to(events, 1).into_iter().any(what)
+    };
+    let gone = |ticks: &[(u64, Vec<Outgoing>, [f32; 3])], id: EntityId| {
+        let went = |e: &WorldEvent| matches!(e, WorldEvent::AbilityEntityGone { entity, .. } if *entity == id);
+        (ticks.iter().find(|(_, events, _)| told(events, &went))).map(|(ms, ..)| *ms)
+    };
+    let energy = |events: &[Outgoing]| -> Vec<i32> {
+        (to(events, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EnergySet { energy, .. } => Some(*energy),
+                _ => None,
+            })
+            .collect()
+    };
+    let distance = |a: [f32; 3], b: [f32; 3]| -> f32 {
+        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()
+    };
+    rig.tick(0);
+    rig.input(1, 20, begin(1));
+    rig.input(1, 100, shot(1));
+    rig.input(1, 100, end(1));
+    // A jump while the hook flies cuts nothing (FACT `FUN_1406e3ad0`).
+    rig.input(1, 110, AbilityInput::Jumped);
+    let ticks = run(&mut rig, 120, 1_400);
+    let [(held, ref attach)] = born(&ticks, ATTACH)[..] else {
+        panic!("not one attach");
+    };
+    let [(landed, ref landing)] = born(&ticks, LANDING)[..] else {
+        panic!("not one landing");
+    };
+    let due = held as f32 + distance([0.5, GROUND, 0.5], attach.position) / 35.0 * 1000.0;
+    assert!((landed as f32 - due).abs() <= 40.0, "{landed} {due}");
+    let short = distance(landing.position, attach.position);
+    assert!(short > 0.0 && short < 1.4, "{short}");
+    let (_, events, at) = ticks.iter().find(|(ms, ..)| *ms == landed).unwrap();
+    assert_eq!((energy(events), *at), (vec![8], landing.position));
+    let moved = |e: &WorldEvent| matches!(e, WorldEvent::PlayerMoved { .. });
+    assert!(!ticks.iter().any(|(_, events, _)| told(events, &moved)));
+    assert_eq!(gone(&ticks, attach.entity), Some(landed + 40));
+    assert_eq!(gone(&ticks, landing.entity), Some(landed + 80));
+    // The second from the start, cut short by a jump 0.2 s after its hold: 16, no blast, no
+    // more pull, and its cooldown done at the next tick.
+    rig.place(1, 0.5, 0.5);
+    rig.input(1, 6_500, begin(2));
+    rig.input(1, 6_520, shot(2));
+    rig.input(1, 6_520, end(2));
+    let ticks = run(&mut rig, 6_520, 6_880);
+    let [(held, _)] = born(&ticks, ATTACH)[..] else {
+        panic!("not one attach");
+    };
+    let jumped = rig.input(1, held + 200, AbilityInput::Jumped);
+    assert_eq!(energy(&jumped), [16]);
+    let stood = feet(&rig);
+    let ticks = run(&mut rig, held + 240, held + 1_000);
+    assert!(born(&ticks, LANDING).is_empty() && ticks.iter().all(|(.., at)| *at == stood));
+    let done = |e: &WorldEvent| {
+        matches!(e, WorldEvent::CooldownCompleted { completion, .. }
+            if completion.path == prefab_key(GRAPPLE))
+    };
+    let completed = ticks.iter().filter(|(_, events, _)| told(events, &done));
+    assert_eq!(
+        completed.map(|(ms, ..)| *ms).collect::<Vec<_>>(),
+        [held + 240]
+    );
 }

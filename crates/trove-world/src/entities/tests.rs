@@ -119,7 +119,7 @@ fn mob() -> (MobSeed, MobView) {
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 24] {
+fn sizes(ents: &Entities) -> [usize; 25] {
     let Entities {
         spawned,
         place,
@@ -145,6 +145,7 @@ fn sizes(ents: &Entities) -> [usize; 24] {
         ally,
         marker,
         sided,
+        hide,
     } = ents;
     [
         spawned.len(),
@@ -171,6 +172,7 @@ fn sizes(ents: &Entities) -> [usize; 24] {
         ally.len(),
         marker.len(),
         sided.len(),
+        hide.len(),
     ]
 }
 
@@ -213,7 +215,13 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     ents.ally.insert(ID, follow());
     ents.marker.insert(ID, super::Marked::Mob(ID));
     ents.sided.insert(ID, None);
-    assert_eq!(sizes(&ents), [1; 24]);
+    let hide = SlotHide {
+        slot: 0,
+        reason: 1,
+        hides: true,
+    };
+    ents.hide.insert(ID, (ID, hide));
+    assert_eq!(sizes(&ents), [1; 25]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -221,9 +229,10 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             at: [4.0, 5.0, 6.0],
             told: vec![SessionId(1)],
             held: true,
+            hide: Some((ID, hide)),
         })
     );
-    assert_eq!(sizes(&ents), [0; 24]);
+    assert_eq!(sizes(&ents), [0; 25]);
     assert_eq!(ents.despawn(ID), None);
     // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
     // nothing.
@@ -236,9 +245,9 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             born,
         },
     );
-    assert_ne!(sizes(&ents), [0; 24]);
+    assert_ne!(sizes(&ents), [0; 25]);
     assert_eq!(ents.despawn(ID), None);
-    assert_eq!(sizes(&ents), [0; 24]);
+    assert_eq!(sizes(&ents), [0; 25]);
 }
 
 #[test]
@@ -290,7 +299,7 @@ fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_tak
     );
     // Its place, team and follow state alone: neither cast, hit, holding effects nor thinking.
     let ally = [
-        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
     ];
     assert_eq!(sizes(&ents), ally);
     assert_eq!((ents.place[&ID].at, ents.team[&ID]), (at, 3));

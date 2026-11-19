@@ -163,7 +163,7 @@ pub use events::{
     COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, deconstruct_failed,
     leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
 };
-pub use events::{active_interactable, aim_direction, dash_aim};
+pub use events::{active_interactable, aim_direction, dash_aim, dash_leap};
 pub use inventory::{
     DECONSTRUCTED, KARMA, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,
     container_body, container_body_with, container_delta, container_delta_with, container_wire,

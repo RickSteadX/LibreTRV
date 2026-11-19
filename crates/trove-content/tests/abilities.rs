@@ -824,8 +824,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert!(remove.paths == falls && remove.tags.is_empty());
     // With its swap, f16 false beside f2, the passive is ready (gunslinger step GS5).
     assert!(uses.engine_ready("abilities/gunslinger/revamp/passive_instant_charge_shot"));
-    // Blast Jump's leap is ready; the lunar lancer's, with f18 and a gain, is not (gunslinger
-    // step GS6).
+    // Blast Jump's leap is ready; the lunar lancer's, with f18 and a gain, is too since its step
+    // LL1 (gunslinger step GS6).
     let leap = |path: &str| match uses.get(path).map(|held| &held.kind) {
         Some(UseKind::BlastLeap(leap)) => leap.clone(),
         other => panic!("{path}: {other:?}"),
@@ -837,7 +837,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert_eq!((jump.cast_modifiers.len(), jump.effects.len()), (1, 1));
     assert!(uses.engine_ready("abilities/gunslinger/revamp/blast_jump"));
     let lunar = "abilities/lunarlancer/revamp/lunar_leap";
-    assert!(leap(lunar).unknown() && !uses.engine_ready(lunar));
+    let gains = leap(lunar);
+    assert!(gains.pays_always && gains.cost == -13 && !gains.unknown() && uses.engine_ready(lunar));
     // The bounce-bomb ball's jump (f6 0, f15, f17) reads as one it could run, but the table holds
     // no conveyance's 0xC8: only a conveyance's launchers run.
     let bounce = "abilities/mount/ball_bouncebomb_jump";
@@ -985,8 +986,9 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         .map(|held| held.path.as_str())
         .collect();
     assert_eq!(breaths, ready[..2]);
-    // Avatar of Flame (the Dracolyte's step DR7): its polymorph reads, so it is ready; the
-    // install's only polymorph the engine runs is its own, which no listed class reaches, and the
+    // Avatar of Flame (the Dracolyte's step DR7): its polymorph reads, so it is ready; of the
+    // install's polymorphs the engine runs, its own, the dino tamer's mount's and the Lunar
+    // Lancer's two (its rig f15 since its step LL4), no listed class reaches the dragon's, and the
     // abilities and the mobs' brain uses that reach it are printed.
     let avatar = "abilities/dracolyte/dragonman";
     assert!(uses.engine_ready(avatar), "{:?}", uses.readiness(avatar));
@@ -1003,7 +1005,13 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         unread: false,
     };
     let own = "abilities/dracolyte/dragonman_effect_polymorph";
-    assert_eq!(form.collect::<Vec<_>>(), [(own, Some(&dragon))]);
+    let form: Vec<_> = form.collect();
+    let paths: Vec<&str> = form.iter().map(|(path, _)| *path).collect();
+    let lancer = "abilities/lunarlancer/madness_effect_polymorph";
+    let revamp = "abilities/lunarlancer/revamp/madness_effect_polymorph";
+    let mount = "abilities/dinotamer/dinomount_effect_polymorph";
+    assert_eq!(paths, [mount, own, lancer, revamp]);
+    assert!(form.contains(&(own, Some(&dragon))));
     let reaching = |path: &str| {
         let reach = effects.reach(uses.get(path).expect("held").reaches());
         reach.prefabs.iter().any(|prefab| prefab.path == own)
@@ -1701,8 +1709,13 @@ fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
             let path = minion.path.as_str();
             if !listed.contains(&class) {
                 if fought(minion) {
-                    // The Solarion's passive runs since its phoenix drops nothing (step SO9).
-                    let passive = held.path == "abilities/solarion/passive";
+                    // The Solarion's passive runs since its phoenix drops nothing (step SO9), and
+                    // the Lunar Lancer's gem passive since its step LL4, its clone fought by mobs.
+                    let passive = [
+                        "abilities/solarion/passive",
+                        "abilities/lunarlancer/revamp/madness_minion",
+                    ]
+                    .contains(&held.path.as_str());
                     assert!(
                         passive || !uses.engine_ready(&held.path),
                         "{}: {path}",

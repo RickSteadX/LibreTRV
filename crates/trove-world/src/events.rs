@@ -74,7 +74,7 @@
 //! | a player's stats change ([`crate::stats`]: a class switch, a level up) | [`WorldEvent::StatsChanged`] | every player present, that player included |
 //! | an equip, an unequip ([`crate::gear`]) or an inventory change of the active class's gear slots | [`WorldEvent::EquipmentChanged`], in place of [`WorldEvent::InventoryChanged`] | every player present: the player every changed slot, the others the containers they are shown |
 //! | a player's power rank changes | [`WorldEvent::PowerRankChanged`], after the [`WorldEvent::StatsChanged`] that changed it | that player |
-//! | an ability input ([`crate::Registry::ability_input`]) or the tick's queue ([`crate::abilities`]): an ability starts or ends; a teleport's or a charge's target | [`WorldEvent::InteractionStarted`], [`WorldEvent::InteractionEnded`]; [`WorldEvent::DashAimed`] | every other player present |
+//! | an ability input ([`crate::Registry::ability_input`]) or the tick's queue ([`crate::abilities`]): an ability starts or ends; a teleport's, a charge's or a leap's target; a leap's jump | [`WorldEvent::InteractionStarted`], [`WorldEvent::InteractionEnded`]; [`WorldEvent::DashAimed`]; [`WorldEvent::DashLeapt`] | every other player present |
 //! | an ability input or the tick's interactions: a cancel, a refusal, or a queued begin cleared (an Other, the owner's death) | [`WorldEvent::InteractionCancelled`] | the owner alone, or every player present, as its `to` says |
 //! | an ability input or the tick's queue: a spend, a cooldown's start | [`WorldEvent::EnergySet`], [`WorldEvent::CooldownStarted`], or [`WorldEvent::CooldownChanged`] for a charge spent on a live entry | the owner |
 //! | an ability input or the tick's queue: a summon's cast modifiers added or removed | [`WorldEvent::StatsChanged`] | every player present, that player included |
@@ -979,8 +979,8 @@ pub enum WorldEvent {
         /// Where it was.
         position: [f32; 3],
     },
-    /// A held 0x298 or polymorph came or went: `player`'s slot type `slot` has the hide flags
-    /// `mask` now.
+    /// A held 0x298 or polymorph, or an ability entity's 0x216, came or went: `player`'s slot
+    /// type `slot` has the hide flags `mask` now.
     SlotHidden {
         /// The player.
         player: EntityId,
@@ -1160,6 +1160,16 @@ pub enum WorldEvent {
         target: [f32; 3],
         /// Where its client had it.
         position: [f32; 3],
+    },
+    /// A player's leap 0x78 jumped at `velocity`: the others' copies of its item are told it
+    /// (`SetLeapVelocity`; FACT `FUN_14075c980`, mode 2; the Lunar Lancer's step LL7).
+    DashLeapt {
+        /// The player entity.
+        player: EntityId,
+        /// The leap's item's entity id.
+        item: u64,
+        /// Its velocity, in blocks per second.
+        velocity: [f32; 3],
     },
     /// A player's interaction of `counter` was cancelled or refused: `CancelInteractionRPC
     /// (counter)` to its owner alone or to every viewer, as `to` says (FACT, modes 1 and 3).

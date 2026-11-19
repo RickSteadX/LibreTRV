@@ -774,6 +774,9 @@ pub struct PuppetStatus {
     pub kills: u64,
     /// Hits it took from mobs.
     pub hits_taken: u64,
+    /// Its energy from the last `SetCombatEnergyLocal` it got, if any came.
+    #[serde(default)]
+    pub energy: Option<i64>,
     /// The mobs it was shown that are still there, nearest first.
     #[serde(default)]
     pub mobs: Vec<SeenMob>,
@@ -1245,6 +1248,7 @@ mod tests {
             damage_dealt: 340,
             kills: 2,
             hits_taken: 5,
+            energy: None,
             mobs: vec![SeenMob {
                 entity: 4_242,
                 asset_path: Some("mobs/trex".to_owned()),

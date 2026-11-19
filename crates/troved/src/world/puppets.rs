@@ -63,8 +63,8 @@ use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_content::tables::{
-    BLINK_USE, BREATH_USE, CHARGED_USE, FAN_USE, MULTISHOT_USE, SHOOTER_USE, SUMMON_USE,
-    THROWER_USE, UseKind, prefab_key,
+    BLINK_USE, BREATH_USE, CHARGED_USE, FAN_USE, GRAPPLE_USE, MULTISHOT_USE, SHOOTER_USE,
+    SUMMON_USE, THROWER_USE, UseKind, prefab_key,
 };
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
@@ -143,6 +143,16 @@ const RUSH_STRIDE: f32 = 1.5;
 
 /// How often a puppet's charge moves it ([`RUSH_STRIDE`]); ours.
 const RUSH_PERIOD: Duration = Duration::from_millis(100);
+
+/// How long a ridden use waits for its copy's first move ([`Puppet::ride`]): a grapple's 0.5 s for
+/// its origin and 1 s for its bite (lunarlancer step LL8), and a tick; ours.
+const RIDE_WAIT: Duration = Duration::from_millis(1_600);
+
+/// How many still polls of its copy end a ride ([`Puppet::ride`]); ours.
+const RIDE_REST: u32 = 4;
+
+/// The longest a puppet rides ([`Puppet::ride`]): a leap's 5 s and a little more; ours.
+const RIDE_LONGEST: Duration = Duration::from_secs(6);
 
 /// How long a puppet holds a channel's key (0x184) used by path before its End; ours, clear of the
 /// Dracolyte's flame ticks at either rate (0.25 s and 0.2 s from 0.2 s, its step DR11).
@@ -301,6 +311,8 @@ pub(crate) struct PuppetReport {
     pub(crate) kills: u64,
     /// Hits it took from mobs.
     pub(crate) hits_taken: u64,
+    /// Its energy as its last `SetCombatEnergyLocal` told it.
+    pub(crate) energy: Option<i64>,
     /// The mobs it was shown that are still there, nearest first.
     pub(crate) mobs: Vec<SeenMob>,
     /// Messages received, by name (net events by event name, others by message type), most first.
@@ -767,6 +779,7 @@ struct View {
     damage_dealt: i64,
     kills: u64,
     hits_taken: u64,
+    energy: Option<i64>,
     mobs: HashMap<u64, Seen>,
     /// The players it was shown, carried along their last relayed velocity between transforms.
     players: HashMap<u64, Carried>,
@@ -791,6 +804,7 @@ impl View {
             damage_dealt: 0,
             kills: 0,
             hits_taken: 0,
+            energy: None,
             mobs: HashMap::new(),
             players: HashMap::new(),
             received: HashMap::new(),
@@ -847,6 +861,7 @@ impl View {
             damage_dealt: self.damage_dealt,
             kills: self.kills,
             hits_taken: self.hits_taken,
+            energy: self.energy,
             mobs,
             received,
             note: self.note.clone(),
@@ -966,6 +981,11 @@ impl View {
                 }
             }
             net_event::DAMAGE_RECEIVED if actor == own => self.hits_taken += 1,
+            net_event::SET_COMBAT_ENERGY_LOCAL if actor == own => {
+                if let Some(Param::Int(energy)) = params.first() {
+                    self.energy = Some(*energy);
+                }
+            }
             net_event::ON_PLAYER_DEATH if actor == own => self.died = Some(now),
             net_event::ON_PLAYER_RESURRECT if actor == own => self.died = None,
             net_event::TELEPORT_TO if actor == own => {
@@ -1183,6 +1203,19 @@ enum UseRpc {
     /// A blink's (0xE6): `SetDirection (vec3f direction)` on 115 (FACT `FUN_1407a4550`), its own
     /// move then made to where the world's blink put it ([`Puppet::blink`]; faetrickster step FT6).
     Blink { direction: [f32; 3] },
+    /// A grapple's (0x27C): `SetProjectileOrigin (vec3f origin, vec3f direction)` on 318 in its
+    /// release's frame (OBSERVED 3 of 3), then the pull ridden ([`Puppet::ride`]; lunarlancer step
+    /// LL10).
+    Grapple {
+        origin: [f32; 3],
+        direction: [f32; 3],
+    },
+    /// A leap's (a 0x78 of movement 2): a charge's `SetPositionTarget` alone (FACT
+    /// `FUN_14075c820`), then the flight ridden ([`Puppet::ride`]; lunarlancer step LL10).
+    Leap {
+        target: [f32; 3],
+        position: [f32; 3],
+    },
 }
 
 /// What a picker plays, as the bar's 0x144 tells a client ([`WorldHost::picked_item`]).
@@ -1405,7 +1438,7 @@ fn use_events(
             BREATH_USE / 2,
             vec![Param::Vec3f(origin), Param::Vec3f(direction)],
         )),
-        UseRpc::Rush { target, position } => Some((
+        UseRpc::Rush { target, position } | UseRpc::Leap { target, position } => Some((
             net_event::SET_POSITION_TARGET,
             u64::from(net_event::LEAP_COMPONENT),
             vec![Param::Vec3f(target), Param::Vec3f(position)],
@@ -1414,6 +1447,11 @@ fn use_events(
             net_event::SET_DIRECTION,
             BLINK_USE / 2,
             vec![Param::Vec3f(direction)],
+        )),
+        UseRpc::Grapple { origin, direction } => Some((
+            net_event::SET_PROJECTILE_ORIGIN,
+            GRAPPLE_USE / 2,
+            vec![Param::Vec3f(origin), Param::Vec3f(direction)],
         )),
         UseRpc::Held { .. } => None,
     });
@@ -1435,8 +1473,9 @@ fn use_events(
 /// [`SHOT_HEIGHT`], the charged one held to its full charge and one [`DRIVE`] more, along its
 /// facing or towards `aim`, and a thrower's throw the same way; a summon's aim, its facing or the
 /// way to `aim` on the ground plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height,
-/// and a charge's target the same way; a channel's hold of [`CHANNEL_HOLD`]; none for another use.
-/// A blink's direction goes as a throw's, or its facing for one of f13 0.
+/// and a charge's or a leap's target the same way; a channel's hold of [`CHANNEL_HOLD`]; none for
+/// another use. A blink's direction goes as a throw's, or its facing for one of f13 0, and a
+/// grapple's origin and direction as a shot's.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
@@ -1469,11 +1508,15 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             origin,
             direction: towards_aim,
         }),
+        UseKind::Grapple(_) => Some(UseRpc::Grapple {
+            origin,
+            direction: towards_aim,
+        }),
         UseKind::Channel(_) => Some(UseRpc::Held { hold: CHANNEL_HOLD }),
         UseKind::Blink(blink) => Some(UseRpc::Blink {
             direction: if blink.aim_3d { towards_aim } else { facing },
         }),
-        UseKind::Summon(_) | UseKind::Rush(_) => {
+        UseKind::Summon(_) | UseKind::Rush(_) | UseKind::Leap(_) => {
             let direction = aim
                 .and_then(|[ax, _, az]| normalized([ax - x, 0.0, az - z]))
                 .unwrap_or(facing);
@@ -1485,6 +1528,7 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             let target = aim.unwrap_or(ahead);
             Some(match kind {
                 UseKind::Rush(_) => UseRpc::Rush { target, position },
+                UseKind::Leap(_) => UseRpc::Leap { target, position },
                 _ => UseRpc::Aim { direction, target },
             })
         }
@@ -1768,8 +1812,9 @@ impl Puppet {
     /// through the game connection's routing ([`Routing`]), each carried out before the next, as a
     /// melee pick's end needs its begin's swings, a charged shot or a channel's end after its hold
     /// ([`Puppet::hold`]), and a charge's line walked or a blink's move made after its end
-    /// ([`Puppet::rush`], [`Puppet::blink`]); its own frames read as its client reads them. A note
-    /// of the interaction, or why it was refused.
+    /// ([`Puppet::rush`], [`Puppet::blink`]), or a grapple's pull or a leap's flight ridden
+    /// ([`Puppet::ride`]); its own frames read as its client reads them. A note of the
+    /// interaction, or why it was refused.
     async fn use_ability(
         &mut self,
         path: &str,
@@ -1836,20 +1881,46 @@ impl Puppet {
         match rpc {
             Some(UseRpc::Rush { target, .. }) => self.rush(target).await,
             Some(UseRpc::Blink { .. }) => self.blink().await,
+            Some(UseRpc::Grapple { .. } | UseRpc::Leap { .. }) => self.ride().await,
             _ => {}
         }
         Ok(format!("used {path} on interaction {counter}"))
     }
 
     /// Moves itself where the world's blink put it, as its own client moves after its
-    /// `SetDirection`, and tells where it stands ([`WorldHost::blinked_to`]); nowhere when the
+    /// `SetDirection`, and tells where it stands ([`WorldHost::moved_to`]); nowhere when the
     /// world refused the blink. The world runs the direction's drain, queued before this call,
     /// first: its decoy is born where the puppet stood.
     async fn blink(&mut self) {
         let (session, feet) = (self.session, self.pilot.walker.position);
-        let stop = (self.host).call_world(move |_, host| host.blinked_to(session, feet));
+        let stop = (self.host).call_world(move |_, host| host.moved_to(session, feet));
         if let Ok(Some(to)) = stop.await {
             self.land_at(to, Instant::now());
+        }
+    }
+
+    /// Rides a grapple's pull or a leap's flight as its own client moves itself, telling nothing
+    /// (troved moves its copy the same way, lunarlancer steps LL7 and LL9): it follows the world's
+    /// copy from its first move within [`RIDE_WAIT`] until the copy rests [`RIDE_REST`] polls,
+    /// then tells where it stands. Nothing moves for a miss or a refused use.
+    async fn ride(&mut self) {
+        let session = self.session;
+        let (start, mut at, mut rest) = (Instant::now(), self.pilot.walker.position, 0);
+        let mut moved = false;
+        while rest < RIDE_REST && (moved || start.elapsed() < RIDE_WAIT) {
+            self.hold(DRIVE).await;
+            let feet = at;
+            let to = (self.host).call_world(move |_, host| host.moved_to(session, feet));
+            match to.await {
+                Ok(Some(to)) => (at, moved, rest) = (to, true, 0),
+                _ => rest += u32::from(moved),
+            }
+            if start.elapsed() > RIDE_LONGEST {
+                break;
+            }
+        }
+        if moved {
+            self.land_at(at, Instant::now());
         }
     }
 

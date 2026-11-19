@@ -15,7 +15,7 @@
 //! | A set ([`Energy::set`]) | below −75 becomes −75, else above the integer maximum becomes it; the value becomes that whole number, reported when the old value truncated differs from it | `FUN_1408c2030` |
 //! | The costs | 0x16E's f4 a float, 0xBA's f3 a whole number, both as they are; 0x72's f11 through the item's `useCost` modifier, a float; 0x10E's f7 through it, truncated toward zero | `FUN_14079ec80`, `FUN_14078d640`, `FUN_1407a98b0`; `FUN_1407423e0` → `FUN_1407b7620` |
 //! | The begin rules ([`EnergyRule`], [`Energy::may_begin`]) | 0x16E, 0xBA and 0x72: a cost of 0 or less, or a whole number above 0; 0x10E: refused only when its whole cost is above 0 and the whole number below 0 | `FUN_14079eb20`, `FUN_14078d640`, `FUN_1407a98b0`, `FUN_140742080` |
-//! | A spend ([`Energy::spend`]) | 0x16E, 0xBA and 0x72: only with a cost above 0 and a whole number above 0, the whole number less the cost, truncated toward zero, is set; with a cost of 0 or less nothing is spent and the use goes on; otherwise nothing is spent and the use fails ([`Spend::Refused`]), but a throw goes on all the same. 0x10E: always the whole number less its whole cost, so even a cost of 0 drops the fraction | 0x16E `FUN_14079ec80`, 0xBA `FUN_14078d640`, 0x72 `FUN_1407a9a20` (which `FUN_1407a9b70` asks), 0x10E `FUN_140742d50` |
+//! | A spend ([`Energy::spend`]) | 0x16E, 0xBA and 0x72: only with a cost above 0 and a whole number above 0, the whole number less the cost, truncated toward zero, is set; with a cost of 0 or less nothing is spent and the use goes on; otherwise nothing is spent and the use fails ([`Spend::Refused`]), but a throw goes on all the same. 0x10E, and a 0xC8 with f18: always the whole number less its whole cost, so even a cost of 0 drops the fraction and a negative one is a gain | 0x16E `FUN_14079ec80`, 0xBA `FUN_14078d640`, 0x72 `FUN_1407a9a20` (which `FUN_1407a9b70` asks), 0x10E `FUN_140742d50`, 0xC8 `FUN_14061f6c0` |
 //! | A refill ([`Energy::refill`]) | sets the integer maximum | `FUN_1408c1af0` |
 //! | A rescale ([`Energy::rescale`]) | when stat 3 changes from a maximum above 0 while energy is above 0: the whole number over the old maximum times the new one, at least 1, truncated, then set | `FUN_1408c25c0` |
 //!
@@ -117,7 +117,8 @@ pub enum EnergyRule {
     /// The self-cast 0x10E's, whose cost is the item's `useCost` modifier truncated toward zero
     /// (FACT, `FUN_1407423e0` → `FUN_1407b7620`). Begin: refused only when that whole cost is
     /// above 0 and the whole number below 0 (FACT, `FUN_140742080`). Spend: always, so a cost
-    /// of 0 still drops the fraction (FACT, `FUN_140742d50`).
+    /// of 0 still drops the fraction (FACT, `FUN_140742d50`), the spend of a 0xC8 with f18 too,
+    /// whose negative cost is a gain (FACT, `FUN_14061f6c0`).
     NotBelowZero,
 }
 

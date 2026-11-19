@@ -6,7 +6,8 @@
 //! s2.f2, then one period after the tick it fired on, at the first tick at or past that (OBSERVED:
 //! a plant's heals 0.36 s apart at the 0.33 s period, golden C), not on the damage over time's
 //! grid. A holder with a brain, a mob or a minion, fires only with s2.f1 (ours: the exe's brain
-//! state 2, in which it fires too, is not followed).
+//! state 2, in which it fires too, is not followed), and one whose own 0x1DE its holder fails
+//! skips the fire (FACT, as CanApply asks it; the Lunar Lancer's step LL2).
 //!
 //! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section 6)
 //! fires at its add, or s2.f6 seconds later, then on the same rule. Each fire runs its prefab's
@@ -16,9 +17,10 @@
 //! s2.f7 in world axes (FACT `FUN_1405fc160`; none without a shape, ours; Shadow Titans steps S2b
 //! and DN3), and its s1.f0 goes on each entity found, or with
 //! s2.f3 on its holder once, cast and mapped as its s1 says
-//! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11. By its
-//! own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED a
-//! melee boomerang's entry never stretched, why UNKNOWN); a mob's fire, either way, as `apply`
+//! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11, or
+//! always when an aura, which also ends at the first fire that does not find its holder (`aura`).
+//! By its own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED
+//! a melee boomerang's entry never stretched, why UNKNOWN); a mob's fire, either way, as `apply`
 //! says of a mob's 0x108, its damage copy held about 0.1 s past its life (Shadow Titans steps HK5
 //! and B4). A refresh moves neither kind's fires.
 //!
@@ -94,10 +96,8 @@ impl Sim {
             let Some(effect) = self.effects.get_mut(id) else {
                 continue;
             };
-            let detail = content
-                .prefabs
-                .get(&effect.prefab)
-                .and_then(|found| Some(&found.effect.as_ref()?.detail));
+            let found = content.prefabs.get(&effect.prefab);
+            let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
             let periodic = match detail {
                 Some(EffectDetail::Periodic(periodic)) => periodic,
                 Some(EffectDetail::Pulse(_)) => {
@@ -149,7 +149,10 @@ impl Sim {
             let (holder, source) = (effect.holder, effect.source);
             let brain =
                 self.ents.brain.contains_key(&holder) || self.ents.minion.contains_key(&holder);
-            if !periodic.always && brain {
+            let gated = found.and_then(|found| found.requirements.as_ref());
+            if (!periodic.always && brain)
+                || gated.is_some_and(|gate| !self.meets_all(holder, gate, now))
+            {
                 continue;
             }
             let who = (holder, self.cast_by(holder, &periodic.applies), source);
@@ -239,12 +242,15 @@ impl Sim {
             parent: Some(id),
         };
         let via = Via::of(&pulse.applies);
-        for target in targets {
+        for &target in &targets {
             let ask = Ask {
                 holder: target,
                 ..ask
             };
             self.apply_step(ask, &pulse.applies.effect, via, now, depth, out);
+        }
+        if self.spreads_aura(&pulse.applies) {
+            self.end_unfound(id, &targets, &mut out.events);
         }
     }
 }

@@ -2,16 +2,16 @@
 //! census exe section 1). Its holder's events queue a fire ([`Heard`]): a hit it deals that takes
 //! health, with f16's tag and none of f30's among its entity's prefab tags or an effect's hit's
 //! prefab's (INFERRED: a hit carries its bullet's tags or its effect's; a strike, of neither,
-//! none), with f13 a critical one (FACT census exe section 1; the Tomb Raiser's step TR9), and
-//! with f28 one that leaves its victim at or below f7 × its most, both truncated as
-//! f3's, but above 0 (FACT `FUN_140655720`, after the hit's health write), a heal that takes
-//! it from below f7 × its most to at least that, a hit it lives through, a death save's too
-//! (INFERRED), of at least 1 that takes its health from above f7 × its most, as an int64, to at or
-//! below it, with f25 not an effect's (f3, FACT `FUN_1406554e0`; Shadow Titans step PG3, on a
-//! player since faetrickster step FT1), a hit of at least 1 it lives through, but a
-//! fall's, a spike's, one of flag 2 or with f25 an effect's, f16 and f30 read as f1's (f0, FACT
-//! the same; knight step KN5), its begin of an item at the slot type f14 above 0, an engine-run
-//! item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
+//! none, but an engine-run swing its item's, the Lunar Lancer's step LL3), with f13 a critical one
+//! (FACT census exe section 1; the Tomb Raiser's step TR9), and with f28 one that leaves its victim
+//! at or below f7 × its most, both truncated as f3's, but above 0 (FACT `FUN_140655720`, after the
+//! hit's health write), a heal that takes it from below f7 × its most to at least that, a hit it
+//! lives through, a death save's too (INFERRED), of at least 1 that takes its health from above f7
+//! × its most, as an int64, to at or below it, with f25 not an effect's (f3, FACT `FUN_1406554e0`;
+//! Shadow Titans step PG3, on a player since faetrickster step FT1), a hit of at least 1 it lives
+//! through, but a fall's, a spike's, one of flag 2 or with f25 an effect's, f16 and f30 read as
+//! f1's (f0, FACT the same; knight step KN5), its begin of an item at the slot type f14 above 0, an
+//! engine-run item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
 //! design's D24), none at f14's −1 (FACT: no listener on the combat input then), its death by
 //! a hit or a drain (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it, its death
 //! save (f10), a mob's death, whoever killed it, within [`NEAR_DEATH_REACH`] of it, 3D, a
@@ -19,11 +19,15 @@
 //! tags among its own (INFERRED, as f1's hit tags), and a set of its player holder's whole
 //! energy, a spend's, a heal's or a drain's but not regeneration's, to a share of the integer
 //! maximum at or below f33 or at or above f34 (FACT `FUN_140655980`, `FUN_1408c2030`; the
-//! Solarion's step SO4). On its dead holder an f2's effect runs at the next tick, a spawn where it
-//! fell, and anything else by a carve-out (ours, the Tomb Raiser's design section 2.6): while it
-//! still lingers ([`crate::ability_entities::DEATH_LINGER`] for a minion) the holder counts as live
-//! for that one apply and what it applies to it, so a 0x108 put on it fires at once with the place
-//! it fell, and goes with it; nothing else adds to a dead holder.
+//! Solarion's step SO4). On its dead holder an f2's effect runs at the next tick, a dead player's
+//! before that tick ends its effects, a spawn where it fell, and anything else by a carve-out
+//! (ours, the Tomb Raiser's design section 2.6): while it still lingers
+//! ([`crate::ability_entities::DEATH_LINGER`] for a minion) the holder counts as live for that one
+//! apply and what it applies to it, so a 0x108 put on it fires at once with the place it fell, and
+//! goes with it; on a dead player the fires its triggers hear from that apply run so too, in that
+//! tick or the next (ours, the Lunar Lancer's D32: a death's energy set ends the Lancer's form and
+//! its fuel; a listed class's other player death triggers, the Boomeranger chicken pack's, only
+//! spawn); nothing else adds to a dead holder.
 //!
 //! With f23 above 1 only every f23rd of the events it hears queues a fire, the count kept on the
 //! held trigger, from 0 at its add, through its refreshes (FACT `FUN_1406561e0`, after the event's
@@ -144,6 +148,10 @@ impl Sim {
             Heard::NearDeath { dead } => self.ents.tags.get(&dead).map_or(&[][..], Vec::as_slice),
             _ => &[],
         };
+        // What a death trigger's effect sets off on its dead player outlives the triggers too.
+        let mourned =
+            self.effects.mourned == Some(holder) && self.ents.session.contains_key(&holder);
+        let mourning = matches!(event, Heard::Died { .. }) || mourned;
         let heard: Vec<(Fire, u32)> = self
             .effects
             .on(holder)
@@ -209,8 +217,7 @@ impl Sim {
                     }
                 };
                 let target = if trigger.on_holder { holder } else { other };
-                let death =
-                    matches!(event, Heard::Died { .. }).then(|| (holder, held.prefab.clone()));
+                let death = mourning.then(|| (holder, held.prefab.clone()));
                 let fire = Fire {
                     trigger: held.id,
                     target,
@@ -280,9 +287,28 @@ impl Sim {
     /// the last, in order (module docs); what the players are told and the spawns asked for. The
     /// damage over time's hits they queue land with the tick's own ([`Sim::tick_damage`]).
     pub(crate) fn tick_triggers(&mut self, now: Instant) -> Landed {
+        let fires = std::mem::take(&mut self.effects.fires);
+        self.run_fires(fires, now)
+    }
+
+    /// The fires of dead players' death triggers queued since the last tick, run at `now` before
+    /// the effects' part ends those players' effects (module docs).
+    pub(crate) fn tick_deaths(&mut self, now: Instant) -> Landed {
+        let (deaths, rest) = std::mem::take(&mut self.effects.fires)
+            .into_iter()
+            .partition(|fire| {
+                let dead = fire.death.as_ref().map(|(holder, _)| holder);
+                dead.is_some_and(|holder| self.ents.session.contains_key(holder))
+            });
+        self.effects.fires = rest;
+        self.run_fires(deaths, now)
+    }
+
+    /// Runs `fires` at `now`, in order (module docs).
+    fn run_fires(&mut self, fires: Vec<Fire>, now: Instant) -> Landed {
         let mut landed = Landed::default();
         let content = Arc::clone(&self.content);
-        for fire in std::mem::take(&mut self.effects.fires) {
+        for fire in fires {
             let (holder, prefab) = match (&fire.death, self.effects.get(fire.trigger)) {
                 (Some((holder, prefab)), _) => (*holder, prefab.as_str()),
                 (None, Some(held)) => (held.holder, held.prefab.as_str()),

@@ -105,9 +105,12 @@
 //! `FUN_14086bbc0`; step DN3); a `Target` place stands entry i at what its finder found i-th about
 //! its holder plus f2, at rest, heading 0 (FACT `FUN_14086ca40`; step DN4), and a
 //! `RandomInRadius` place each entry on a cell's floor about its holder (`Sim::scattered`; step
-//! LU4). A Titan's zone spawns' mobs count apart, within the world's `titan_summons` (PG6). A
-//! player's throw's creature whose tags name a piñata's rolls is born so too, of no owner
-//! ([`crate::lootbox`]), as is such a creature of a 0x11A of a player's chain (a Bobble Pod's).
+//! LU4), a player's chain's too (the Lunar Lancer's step LL5). An entity's 0x216 that hides sets
+//! its bits in the hide flags of its owner (f2) or itself from its birth to its removal
+//! (`Sim::hide_mask`, step LL5). A Titan's zone spawns' mobs count apart, within the world's
+//! `titan_summons` (PG6). A player's throw's creature whose tags name a piñata's rolls is born so
+//! too, of no owner ([`crate::lootbox`]), as is such a creature of a 0x11A of a player's chain (a
+//! Bobble Pod's).
 //! A 0x1A0, a thrown sponge's, asks its thrower's world at its first tick to take the liquid about
 //! it (`crate::instance::Soak`) and goes a tick later, as an explosion does. A breath's
 //! (0x198) is the f3 of the tier its owner's pool met at its RPC ([`crate::abilities`]) at f6 for
@@ -177,6 +180,7 @@ pub(crate) mod cells;
 mod contact;
 mod dash;
 pub mod finder;
+mod grapple;
 mod minion;
 mod summon;
 pub mod sweep;
@@ -1222,6 +1226,28 @@ impl Sim {
                 mask: Some(SHOT_MASK),
                 pierce: None,
             },
+            // Its hook at f0 for f1 from the client's origin brought within √10 of its owner's
+            // middle (FACT `FUN_1406e2980`, `FUN_1406e3ee0`; ours the middle, the design's D15).
+            Some(UseKind::Grapple(grapple)) => {
+                let way = [0, 1, 2].map(|k| origin[k] - bone[k]);
+                let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
+                Launch {
+                    bullet: Some(grapple.hook.as_str()),
+                    speed: grapple.speed,
+                    way: unit(direction),
+                    origin: match length {
+                        length if length <= ORIGIN_REACH => origin,
+                        length if length.is_finite() => {
+                            [0, 1, 2].map(|k| bone[k] + way[k] / length * ORIGIN_REACH)
+                        }
+                        _ => bone,
+                    },
+                    gravity: None,
+                    life: Some(grapple.life),
+                    mask: Some(SHOT_MASK),
+                    pierce: None,
+                }
+            }
             Some(UseKind::Thrower(throw)) => Launch {
                 bullet: Some(throw.bullet.as_str()),
                 speed: throw.speed,
@@ -2401,6 +2427,7 @@ impl Sim {
                 .flatten(),
         };
         self.ents.spawn(id, birth);
+        let hides = self.ents.hide.get(&id).copied();
         // A fuse on the mob side shows its prefab's team (module docs).
         let team = (prefab.team.filter(|_| self.ents.sided.contains_key(&id))).unwrap_or(team);
         // The flight's life when it flies, as `Entities::spawn` clamped it.
@@ -2457,6 +2484,9 @@ impl Sim {
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
+        if let Some((on, hide)) = hides {
+            events.extend(self.tell_hidden(on, hide.slot));
+        }
         events.extend(self.cap(id, prefab));
         events.extend(later);
         events.extend(self.run_spawns_at(blocks, spawns, now, depth + 1));
@@ -2581,6 +2611,9 @@ impl Sim {
             position: gone.at,
         };
         events.extend(self.to_told(&gone.told, &event));
+        if let Some((on, hide)) = gone.hide {
+            events.extend(self.tell_hidden(on, hide.slot));
+        }
         events
     }
 

@@ -11194,6 +11194,238 @@ fn a_listed_bare_melee_runs_on_the_engine_with_its_cost_cooldown_and_slow() {
     assert_eq!(inbox.take_stopped(), [6]);
 }
 
+/// The Lunar Lancer's step LL3. The bare picker's sword {tags [`tagm`], a 0x12A beside its 0x6C
+/// [W, a missing path]} wears W while it is on the bar, and a passive wears EnergyRegen Set 0 and
+/// a trigger {f16 `tagm`} of +1 % energy. A picker {f1 5} at 2 plays a self-cast {cost 30, 2 s}:
+/// the picker's 5 s and the cast's 2 s are told, and its 1 s 0x282 takes the sword off, so W ends,
+/// and back. The sword's swing on a mob then gives 1 energy, told. The picker's begin at 3 s,
+/// the cast cooled, is cancelled; at 5.1 s it plays.
+#[test]
+fn a_swords_own_list_is_worn_its_hits_carry_its_tags_and_a_picker_cools_itself() {
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, Applies, DamageInfo, DamageParameters, Effect, EffectBase,
+        EffectDetail, HealingParameters, ITEM_EFFECTS_USE, ItemEffects, MELEE_COMPONENT, Modifier,
+        Prefab, SWAP_COMPONENT, SelfCast, StatEffect, Swap, Trigger, UseKind, VARIANT_COMPONENT,
+        prefab_key,
+    };
+    const PASSIVE: &str = "abilities/zq/passive";
+    const WORN: &str = "abilities/zq/sword_worn";
+    const STILL: &str = "abilities/zq/no_regen";
+    const HEARS: &str = "abilities/zq/hears_tagm";
+    const GAIN: &str = "abilities/zq/gain";
+    const DELEGATE: &str = "abilities/zq/delegate";
+    const CAST: &str = "abilities/zq/cast";
+    const SWAP: &str = "abilities/zq/swap";
+    const PLAIN: &str = "abilities/zq/plain_sword";
+    let effect = |path: &str, components: Vec<u64>, duration, detail| Prefab {
+        path: prefab_key(path),
+        effect: Some(Effect {
+            component: components[0],
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable: false,
+                factor: 1.0,
+            },
+            detail,
+        }),
+        components,
+        ..Prefab::default()
+    };
+    let still = EffectDetail::Stats(StatEffect {
+        modifiers: vec![Modifier {
+            stat: 5,
+            op: 2,
+            amount: 0.0,
+            ..Modifier::read(&Default::default())
+        }],
+        holder_is_source: false,
+    });
+    let hears = EffectDetail::Trigger(Trigger {
+        applies: Applies {
+            effect: prefab_key(GAIN),
+            by_holder: true,
+            ..Applies::default()
+        },
+        on_taken: false,
+        on_dealt: true,
+        on_death: false,
+        on_critical: false,
+        on_near_death: false,
+        on_fell: false,
+        fell_unheard_effects: false,
+        on_saved: false,
+        on_low_victim: false,
+        every: 1,
+        dealt_tag: "tagm".into(),
+        blocked_tags: Vec::new(),
+        on_healed: false,
+        health_share: 0.0,
+        on_begin: -1,
+        removes_at_end: false,
+        energy_at_most: None,
+        energy_at_least: None,
+        chance: 1.0,
+        cooldown: 0.0,
+        on_holder: true,
+        unread: Vec::new(),
+    });
+    let gain = EffectDetail::Heal(HealingParameters {
+        energy_share: 0.01,
+        ..HealingParameters::default()
+    });
+    let swap = EffectDetail::Swap(vec![Swap {
+        from: prefab_key(BARE_SWORD),
+        to: prefab_key(PLAIN),
+    }]);
+    let prefabs = vec![
+        effect(WORN, vec![0x1D2, 0x2C], -1.0, EffectDetail::Bare),
+        effect(STILL, vec![0x110], -1.0, still),
+        effect(HEARS, vec![0x12C], f32::MIN, hears),
+        effect(GAIN, vec![0x1D6], f32::MIN, gain),
+        effect(SWAP, vec![SWAP_COMPONENT], 1.0, swap),
+    ];
+    let mut cast = engine_cast(CAST);
+    if let UseKind::SelfCast(own) = &mut cast.kind {
+        *own = SelfCast {
+            effects: vec![prefab_key(SWAP)],
+            cooldown: 2.0,
+            cost: 30,
+            ..own.clone()
+        };
+    }
+    let worn = |effects: Vec<&str>| ItemEffects {
+        effects: effects.into_iter().map(prefab_key).collect(),
+        casts: false,
+    };
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(PASSIVE),
+            components: vec![ITEM_EFFECTS_USE],
+            slot_type: Some(15),
+            kind: UseKind::ItemEffects(worn(vec![STILL, HEARS])),
+            ..AbilityUse::default()
+        },
+        AbilityUse {
+            path: prefab_key(DELEGATE),
+            components: vec![VARIANT_COMPONENT],
+            slot_type: Some(2),
+            kind: UseKind::Other(VARIANT_COMPONENT),
+            plays: Some(3),
+            pick_cooldown: 5.0,
+            ..AbilityUse::default()
+        },
+        AbilityUse {
+            slot_type: Some(3),
+            ..cast
+        },
+    ];
+    let tweak = |content: &mut trove_world::WorldContent| {
+        let mut uses: Vec<AbilityUse> = content.abilities.iter().cloned().collect();
+        let kit: Vec<String> = uses.iter().map(|ability| ability.path.clone()).collect();
+        let sword = uses.iter_mut().find(|a| a.path == prefab_key(BARE_SWORD));
+        let sword = sword.unwrap();
+        let plain = AbilityUse {
+            path: prefab_key(PLAIN),
+            ..sword.clone()
+        };
+        sword.components.extend([0xD4, ITEM_EFFECTS_USE]);
+        sword.tags = vec!["tagm".into()];
+        let hit = DamageParameters {
+            hit: DamageInfo {
+                damage_type: 0,
+                ..DamageInfo::DEFAULT
+            },
+            on_hit: String::new(),
+            second_effect: String::new(),
+        };
+        sword.hits = vec![(MELEE_COMPONENT, 0, hit)];
+        sword.worn_list = Some(worn(vec![WORN, "abilities/zq/not_in_the_install"]));
+        uses.push(plain);
+        content.abilities = AbilityUses::from_uses(uses)
+            .with_class("bard", kit.iter().map(String::as_str))
+            .with_readiness(&content.prefabs);
+    };
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit_with(true, more, prefabs, tweak);
+    let mut client = PickerClient::new(&f);
+    let alice = SessionId(1);
+    let account = f.host.members[&alice].account;
+    let (_, [x, y, z]) = f
+        .host
+        .spawn_objects(account, mob("fae"), 1)
+        .unwrap()
+        .entities[0];
+    f.moved(1, [x - 0.5, y, z]);
+    f.moved(2, [x, y, z + 11.0]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let (ms, began) = (Duration::from_millis, client.base);
+    let [picker, delegate] = [BARE_PICKER, DELEGATE].map(|path| bar_id(&f, path));
+    let worn_ids = |messages: &[RawMessage]| {
+        let (added, removed) = f1_patches(messages, 41);
+        let on = added
+            .iter()
+            .filter(|(_, path, _)| *path == prefab_key(WORN));
+        (on.count(), removed.len())
+    };
+    // The delegate plays the cast: 30 spent, both cooldowns told, W off with the sword; at 1 s
+    // both are back. The cooldowns tick from a think at the start.
+    f.host.think(&mut f.store, began);
+    drain(&mut to_alice);
+    client.begin(&mut f, delegate, 1, DELEGATE);
+    client.verify(&mut f, delegate, 1, 3);
+    let told = drain(&mut to_alice);
+    assert!(told.contains(&protocol::set_combat_energy_local(41, 70)));
+    let mut started = cooldowns_started(&told, 41);
+    started.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        started,
+        [(prefab_key(CAST), 2.0), (prefab_key(DELEGATE), 5.0)]
+    );
+    assert_eq!(worn_ids(&told), (0, 1), "W off");
+    f.host.think(&mut f.store, began + ms(1100));
+    assert_eq!(worn_ids(&drain(&mut to_alice)).0, 1, "W on");
+    // The sword's swing on the fae carries `tagm`: 71 at the next tick.
+    client.late = ms(1200);
+    client.begin(&mut f, picker, 2, BARE_PICKER);
+    client.verify(&mut f, picker, 2, 18);
+    let attack = client
+        .actions
+        .attacks(tokio::time::Instant::from_std(began + ms(1600)));
+    let attack = attack.into_iter().next().unwrap();
+    let path = attack.ability.clone().unwrap();
+    assert_eq!(&path[..], BARE_SWORD.as_bytes());
+    let hits = f.host.strike(
+        &mut f.store,
+        alice,
+        attack.strike,
+        Some(&path),
+        Instant::now(),
+    );
+    assert_eq!(hits, 1);
+    f.host.think(&mut f.store, began + ms(1600));
+    let told = drain(&mut to_alice);
+    assert!(told.contains(&protocol::set_combat_energy_local(41, 71)));
+    client.late = ms(1600);
+    client.end(&mut f, 2);
+    // The delegate's begin at 3 s, the cast cooled, is cancelled at its deadline by its own 5 s;
+    // at 5.1 s it plays.
+    f.host.think(&mut f.store, began + ms(3000));
+    client.late = ms(3000);
+    client.begin(&mut f, delegate, 3, DELEGATE);
+    client.verify(&mut f, delegate, 3, 3);
+    f.host.think(&mut f.store, began + ms(3300));
+    assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 3)));
+    f.host.think(&mut f.store, began + ms(5100));
+    client.late = ms(5100);
+    client.begin(&mut f, delegate, 4, DELEGATE);
+    client.verify(&mut f, delegate, 4, 3);
+    assert!(drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 41)));
+}
+
 /// The made-up kit of the neon ninja's step NN4 beside the bare picker: two items the picker may
 /// be swapped to, at 23 and 19, and self-casts that swap it to them.
 const SWAP_BLADES: &str = "abilities/zq/blades";
@@ -16319,4 +16551,192 @@ fn perf_a_join_into_sixty_three() {
         off.as_secs_f64() * 1e3,
         built.len(),
     );
+}
+
+/// The Lunar Lancer's step LL8, made up: Alice's grapple {f0 80, f1 0.6, f2 −8, f9 6, f15 1,
+/// f34 1} at slot type 19, whose hook's impact holds a 0x27E of [19]. Its begin fires nothing;
+/// its origin and release 1.12 s on fire its hook, in form A with her and her first draw; aimed at
+/// the ground 10 ahead, its attach is born there within a tick past 10 / 80 s, told as the carrier
+/// with its 0x27E over it, and the hook goes a tick after; its cooldown completes 6 s after the
+/// release. A release with no origin within 0.5 s fires nothing and its cooldown completes then; a
+/// hook into open air goes at its 0.6 s, and its cooldown completes 1 s after its fire.
+#[test]
+fn a_grapple_fires_at_its_release_its_attach_holds_and_a_miss_costs_no_cooldown() {
+    use trove_content::tables::{AbilityUse, AbilityUses, AtSpawn, Effect, EffectBase};
+    use trove_content::tables::{EffectDetail, GRAPPLE_USE, Grapple, GrappleAttach, InlineEffect};
+    use trove_content::tables::{Prefab, Prefabs, Spawner, UseKind, prefab_key};
+    use trove_world::abilities::AbilityInput;
+    let [hook, attach] = ["hook", "attach"].map(|name| prefab_key(&format!("abilities/zq/{name}")));
+    let (mut f, mut to_alice, _to_bob, item, path) = engine_fixture_with(|path, content| {
+        let base = EffectBase {
+            world_check: true,
+            duration: -1.0,
+            player_factor: 1.0,
+            unique: false,
+            immunity: Vec::new(),
+            removable: false,
+            factor: 1.0,
+        };
+        let detail = EffectDetail::GrappleAttach(GrappleAttach {
+            slot_types: vec![19],
+            takes_off: false,
+        });
+        let effect = Some(Effect {
+            component: 0x27E,
+            base,
+            detail,
+        });
+        let held = Prefab {
+            path: format!("{attach}#0"),
+            components: vec![0x27E],
+            effect,
+            ..Prefab::default()
+        };
+        let inline = vec![InlineEffect {
+            class: "grappleattachedeffect".into(),
+            effects: Vec::new(),
+            prefab: Some(Box::new(held)),
+        }];
+        let spawner = Some(Spawner {
+            prefab: attach.clone(),
+            ..Spawner::default()
+        });
+        let at_spawn = Some(AtSpawn {
+            inline,
+            effects: Vec::new(),
+        });
+        let made = [
+            Prefab {
+                path: hook.clone(),
+                spawner,
+                ..wearing_bullet()
+            },
+            Prefab {
+                path: attach.clone(),
+                components: vec![0x2E, 0x140, 0x142],
+                lifetime: Some(8.0),
+                at_spawn,
+                ..Prefab::default()
+            },
+        ];
+        content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(made));
+        let kind = UseKind::Grapple(Grapple {
+            speed: 80.0,
+            life: 0.6,
+            cost: -8,
+            cooldown: 6.0,
+            unheld: 1.0,
+            pull_speed: 35.0,
+            hook: hook.clone(),
+            pays_always: true,
+            miss_cut: Some(0.0),
+            unread: false,
+        });
+        let grapple = AbilityUse {
+            path: prefab_key(path),
+            components: vec![GRAPPLE_USE],
+            slot_type: Some(19),
+            kind,
+            ..AbilityUse::default()
+        };
+        content.abilities = AbilityUses::from_uses([grapple]).with_readiness(&content.prefabs);
+    });
+    let t0 = Instant::now();
+    let origin = [f.spawn[0], f.spawn[1] + 1.0, f.spawn[2]];
+    let shot = |counter, direction| AbilityInput::Shot {
+        counter,
+        origin,
+        direction,
+    };
+    let end = |counter| AbilityInput::End {
+        counter,
+        path: path.clone(),
+    };
+    // Each 40 ms tick from `from` to `to` (ms), the inputs of each pushed first, with what Alice
+    // was told by it.
+    let mut run = |f: &mut Fixture, inputs: &[(u64, AbilityInput)], from: u64, to: u64| {
+        let mut told = Vec::new();
+        for at in (from..=to).step_by(40) {
+            let now = t0 + Duration::from_millis(at);
+            for (_, input) in inputs.iter().filter(|(when, _)| *when == at) {
+                push(f, input.clone(), now);
+                f.host.drain_inbox(&mut f.store, SessionId(1));
+            }
+            f.host.think(&mut f.store, now);
+            told.extend(drain(&mut to_alice).into_iter().map(|m| (at, m)));
+        }
+        told
+    };
+    let spawned =
+        |told: &[(u64, RawMessage)], prefab: &str| -> Vec<(u64, wire::WorldSpawnEntity)> {
+            (told.iter())
+                .filter_map(|(at, m)| Some((*at, wire::WorldSpawnEntity::from_raw(m).ok()?)))
+                .filter(|(_, spawn)| spawn.asset_path.as_deref() == Some(prefab))
+                .collect()
+        };
+    let gone = |told: &[(u64, RawMessage)], spawn: &wire::WorldSpawnEntity| {
+        let mut gone = told
+            .iter()
+            .filter(|(_, m)| reading::parse_object_despawn(m) == spawn.entity_id);
+        gone.next().map(|(at, _)| *at)
+    };
+    let complete = protocol::cooldown_complete(41, bytes::Bytes::from(path.clone()), "", "");
+    let completed = |told: &[(u64, RawMessage)]| -> Vec<u64> {
+        (told.iter())
+            .filter(|(_, m)| *m == complete)
+            .map(|(at, _)| *at)
+            .collect()
+    };
+    // The first: its origin and release together 1.12 s after its begin, at the ground 10 ahead.
+    let down = [1.0, -0.1, 0.0];
+    let inputs = [
+        (0, begin(item, 1, &path)),
+        (1_120, shot(1, down)),
+        (1_120, end(1)),
+    ];
+    let told = run(&mut f, &inputs, 0, 7_200);
+    let [(1_120, spawn)] = &spawned(&told, &hook)[..] else {
+        panic!("not one hook at the release");
+    };
+    let draw = trove_world::abilities::Prediction::new(41).next_u64() as i64;
+    assert_eq!(
+        (spawn.owner_entity_id, spawn.unknown_7),
+        (Some(41), Some(draw))
+    );
+    let [(held, at)] = &spawned(&told, &attach)[..] else {
+        panic!("not one attach");
+    };
+    assert!((1_120..=1_120 + 125 + 40).contains(held), "{held}");
+    let carrier = b"abilities/npc/affixes/affix";
+    assert!(at.owner_entity_id.is_none() && at.entity.windows(27).any(|w| w == carrier));
+    assert_eq!(gone(&told, spawn), Some(held + 40));
+    // Within a tick of 6 s after the release: a start's tick takes its whole step.
+    let [done] = completed(&told)[..] else {
+        panic!("not one completion");
+    };
+    assert!((7_080..=7_120).contains(&done), "{done}");
+    // A release with no origin: its origin 0.6 s after it fires nothing.
+    let inputs = [
+        (7_400, begin(item, 2, &path)),
+        (7_600, end(2)),
+        (8_200, shot(2, down)),
+    ];
+    let told = run(&mut f, &inputs, 7_240, 8_400);
+    assert!(spawned(&told, &hook).is_empty());
+    assert_eq!(completed(&told), [8_120]);
+    // Into open air: its hook goes at its life, its cooldown at the first tick past 1 s after its
+    // fire.
+    let up = [0.0, 1.0, 0.0];
+    let inputs = [
+        (8_800, begin(item, 3, &path)),
+        (9_000, shot(3, up)),
+        (9_000, end(3)),
+    ];
+    let told = run(&mut f, &inputs, 8_440, 10_200);
+    let [(9_000, spawn)] = &spawned(&told, &hook)[..] else {
+        panic!("not one hook at the release");
+    };
+    assert_eq!(gone(&told, spawn), Some(9_640));
+    assert!(spawned(&told, &attach).is_empty());
+    assert_eq!(completed(&told), [10_040]);
 }

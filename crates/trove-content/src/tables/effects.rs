@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -149,6 +149,20 @@ pub const IMMUNITY_COMPONENT: u64 = 0x17A;
 /// The stat transmutation: while held, the stats of the item its holder wears at a slot type
 /// count as other stats (FACT ctor `0x1407b47a0`, `FUN_1407b4a10`; bard step BD1): [`Transmute`].
 pub const TRANSMUTE_COMPONENT: u64 = 0x3E6;
+/// The energy set (index 1004; FACT `FUN_1405df1a0`, `FUN_1405df250`; lunarlancer step LL1):
+/// [`SetEnergy`].
+pub const ENERGY_SET_COMPONENT: u64 = 0x7D8;
+/// The aura (FACT `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`; lunarlancer step LL6):
+/// [`Aura`].
+pub const AURA_COMPONENT: u64 = 0x240;
+/// The energy VFX (FACT `FUN_1405d72b0`, `FUN_1405d7500`; lunarlancer step LL2): the client draws
+/// its tiers from the energy it is told, and the authority runs its s1.f0 alone.
+pub const ENERGY_VFX_COMPONENT: u64 = 0x7DA;
+/// The grapple's attach, written inline as [`GRAPPLE_ATTACHED_EFFECT`] (FACT ctor `0x1406e0900`,
+/// `FUN_1406e0bc0`, `FUN_1406e0e30`; lunarlancer step LL8): [`EffectDetail::GrappleAttach`].
+pub const GRAPPLE_ATTACH_COMPONENT: u64 = 0x27E;
+/// The inline class of [`GRAPPLE_ATTACH_COMPONENT`] (OBSERVED 4 of 4 attaches: told as it).
+pub const GRAPPLE_ATTACHED_EFFECT: &str = "grappleattachedeffect";
 /// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
 /// section 18): one field, no effect base, so not one of [`EFFECT_COMPONENTS`].
 pub const SET_REMOVAL_COMPONENT: u64 = 0x220;
@@ -195,9 +209,9 @@ pub const REMOVABLE_COMPONENT: u64 = 0x104;
 /// The fuel pools a player, or a minion whose prefab holds it, keeps (index 230; FACT
 /// `FUN_1406db9a0`, `FUN_1406dc030`): not an effect.
 pub const FUEL_POOLS_COMPONENT: u64 = 0x1CC;
-/// The same hide for its holder's life, beside what else its holder is (FACT `FUN_1406cee90`, X5):
-/// not one of [`EFFECT_COMPONENTS`], and run on a 0x5C that is not held alone, which lives for no
-/// time.
+/// The same hide for its holder's life, beside what else its holder is (FACT `FUN_1406cee90`, X5;
+/// [`HolderHide`]): not one of [`EFFECT_COMPONENTS`], and run on a 0x5C that is not held alone,
+/// which lives for no time, and on an ability entity (the Lunar Lancer's step LL5).
 pub const HOLDER_HIDE_COMPONENT: u64 = 0x216;
 /// The 0x2BA mode that asks its holder's animation graph for its node (FACT `FUN_1405fab00`).
 pub const GRAPH_MODE: i64 = 1;
@@ -554,6 +568,8 @@ pub struct Prefab {
     pub clamp: Option<HitClamp>,
     /// 0x210 f0 to f3: whether its owner keeps it.
     pub owner_check: Option<OwnerCheck>,
+    /// 0x216.
+    pub holder_hide: Option<HolderHide>,
     /// A creature's 0x0 s1 f1 is `WorldHealth` (4): the world's health bar may show it once its
     /// id is in the 0x2CE list (FACT `FUN_14077ca60`, `FUN_1407c99a0`).
     pub world_health: bool,
@@ -651,7 +667,7 @@ pub struct Requirements {
 }
 
 impl Requirements {
-    fn read(object: &Object<'_>) -> Self {
+    pub(crate) fn read(object: &Object<'_>) -> Self {
         let conditions = [0, 1]
             .into_iter()
             .flat_map(|number| object.items(number).unwrap_or_default())
@@ -743,6 +759,20 @@ pub enum Condition {
         /// Field 3.
         mode: i64,
     },
+    /// `EnergyPercent`: the actor's whole energy over its whole stat 3 against f0 and f1 by the
+    /// mode f2, as [`Condition::PowerRank`]'s; never on an actor without energy (FACT
+    /// `FUN_140857c50`, `FUN_1408c0f70`).
+    EnergyPercent {
+        /// Field 0.
+        low: f32,
+        /// Field 1.
+        high: f32,
+        /// Field 2.
+        mode: i64,
+    },
+    /// `quickslotmode`: the actor's quick-slot mode is f0, or one of f0's when it is a list (FACT
+    /// `FUN_140857720`; the install's two give one whole number).
+    QuickSlotMode(Vec<i64>),
     /// Any other class, not read: it never holds (ours).
     Other(String),
 }
@@ -789,6 +819,19 @@ impl Condition {
                 high: float(&own, 2).unwrap_or(0.0),
                 mode: whole(&own, 3).unwrap_or(0),
             }
+        } else if class.eq_ignore_ascii_case("EnergyPercent") {
+            Self::EnergyPercent {
+                low: float(&own, 0).unwrap_or(0.0),
+                high: float(&own, 1).unwrap_or(0.0),
+                mode: whole(&own, 2).unwrap_or(0),
+            }
+        } else if class.eq_ignore_ascii_case("quickslotmode") {
+            // A single mode on the install, a list in the exe's reading.
+            let modes = own.items(0).map_or_else(
+                || whole(&own, 0).into_iter().collect(),
+                |items| items.iter().filter_map(whole_value).collect(),
+            );
+            Self::QuickSlotMode(modes)
         } else {
             Self::Other(class)
         }
@@ -800,20 +843,22 @@ impl Condition {
         first.map_or(Self::Other(String::new()), Self::read)
     }
 
-    /// Whether it reads whole: not an [`Condition::Other`], a power rank, health share or fuel of
-    /// a mode outside 0 to 2, nor a set over one.
+    /// Whether it reads whole: not an [`Condition::Other`], a power rank, health or energy share or
+    /// fuel of a mode outside 0 to 2, nor a set over one.
     #[must_use]
     pub fn is_read(&self) -> bool {
         match self {
             Self::Other(_) => false,
             Self::PowerRank { mode, .. }
             | Self::HealthPercent { mode, .. }
+            | Self::EnergyPercent { mode, .. }
             | Self::Fuel { mode, .. } => (0..=2).contains(mode),
             Self::SetNone(inner) | Self::SetAll(inner) => inner.iter().all(Self::is_read),
             Self::Tags(_)
             | Self::Phase(_)
             | Self::Always
             | Self::ZoneTag(_)
+            | Self::QuickSlotMode(_)
             | Self::WorldType { .. } => true,
         }
     }
@@ -1132,6 +1177,7 @@ impl Prefab {
                 class: boolean(&object, 1, false).then(|| whole(&object, 2).unwrap_or(-1)),
                 with_owner: boolean(&object, 3, false),
             }),
+            holder_hide: first_of(HOLDER_HIDE_COMPONENT).map(|object| HolderHide::read(&object)),
             world_health: entity.kind == CREATURE
                 && doc(OWN).and_then(|doc| whole(doc.sections.get(1)?, 1)) == Some(WORLD_HEALTH),
             stats: first_of(STATS).map(|object| floats(&object, 0)),
@@ -1846,6 +1892,29 @@ impl Effect {
             IMMUNITY_COMPONENT => EffectDetail::Immunity {
                 bits: whole(section(1), 0).unwrap_or(1),
             },
+            ENERGY_SET_COMPONENT => EffectDetail::SetEnergy(SetEnergy {
+                start: float(section(1), 0).unwrap_or(-1.0),
+                end: float(section(1), 3).unwrap_or(-1.0),
+                most: whole(section(1), 4).unwrap_or(-1),
+            }),
+            AURA_COMPONENT => EffectDetail::Aura(Aura {
+                list: ApplyEffects {
+                    effects: paths(section(1), 0),
+                    held: !boolean(section(1), 2, false),
+                    ends_children: boolean(section(1), 3, true),
+                    icon: text(section(0), 16),
+                    ..ApplyEffects::default()
+                },
+                one_per_caster: boolean(section(1), 6, false),
+                keeps_with_source: boolean(section(1), 7, false),
+            }),
+            ENERGY_VFX_COMPONENT => EffectDetail::EnergyVfx {
+                runs: section(1).items(0).is_some_and(|infos| !infos.is_empty()),
+            },
+            GRAPPLE_ATTACH_COMPONENT => EffectDetail::GrappleAttach(GrappleAttach {
+                slot_types: wholes(section(1), 1),
+                takes_off: section(1).items(2).is_some_and(|taken| !taken.is_empty()),
+            }),
             TRANSMUTE_COMPONENT => EffectDetail::Transmute(Transmute {
                 slot_type: whole(section(1), 1).unwrap_or(-1),
                 entries: objects(section(1), 0)
@@ -1966,7 +2035,7 @@ impl Effect {
                     out.push(&hit.second_effect);
                 }
             }
-            EffectDetail::Apply(apply) => {
+            EffectDetail::Apply(apply) | EffectDetail::Aura(Aura { list: apply, .. }) => {
                 out.extend(apply.effects.iter().map(String::as_str));
                 out.extend(apply.field_7.iter().map(String::as_str));
             }
@@ -2033,6 +2102,9 @@ impl Effect {
             | EffectDetail::SlotCooldown(_)
             | EffectDetail::Immunity { .. }
             | EffectDetail::Transmute(_)
+            | EffectDetail::SetEnergy(_)
+            | EffectDetail::EnergyVfx { .. }
+            | EffectDetail::GrappleAttach(_)
             | EffectDetail::Other => {}
         }
     }
@@ -2219,8 +2291,94 @@ pub enum EffectDetail {
     },
     /// 0x3E6.
     Transmute(Transmute),
+    /// 0x7D8.
+    SetEnergy(SetEnergy),
+    /// 0x240.
+    Aura(Aura),
+    /// 0x7DA.
+    EnergyVfx {
+        /// s1 f0 holds an `EnergyEffectInfo`, which the authority runs and troved does not.
+        runs: bool,
+    },
+    /// 0x27E.
+    GrappleAttach(GrappleAttach),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
+}
+
+/// The 0x27E (s1; FACT `FUN_1406e0bc0`, `FUN_1406e3d40`): at its start on an entity, its owner's
+/// bar item at each of `slot_types` whose use is a live grapple is held to where the entity is,
+/// once; its end takes its f2 off the owner, which none on the install lists, so one that does is
+/// unread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GrappleAttach {
+    /// Field 1.
+    pub slot_types: Vec<i64>,
+    /// Field 2 is not empty.
+    pub takes_off: bool,
+}
+
+impl EffectDetail {
+    /// The list of a held 0x5C or an aura, which it holds as its children.
+    #[must_use]
+    pub fn held_list(&self) -> Option<&ApplyEffects> {
+        match self {
+            Self::Apply(list) | Self::Aura(Aura { list, .. }) if list.held => Some(list),
+            _ => None,
+        }
+    }
+}
+
+/// The 0x7D8 (s1; FACT `FUN_1405df1a0`, `FUN_1405df250`, role 0 alone): its start sets its
+/// holder's energy to (int) `start` and its end to (int) `end`, each through the energy set,
+/// whatever their sign; with `most` at 0 or more the integer maximum is capped at it while held
+/// (FACT `FUN_1408c2400`, `FUN_1408c0f00`), which no install 0x7D8 sets, so such a one is unread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetEnergy {
+    /// Field 0 (default −1).
+    pub start: f32,
+    /// Field 3 (default −1).
+    pub end: f32,
+    /// Field 4 (default −1).
+    pub most: i64,
+}
+
+impl SetEnergy {
+    /// The energy its start sets, `start` cast as the exe casts it.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn at_start(&self) -> i32 {
+        self.start as i32
+    }
+
+    /// The energy its end sets, `end` cast so.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn at_end(&self) -> i32 {
+        self.end as i32
+    }
+}
+
+/// The 0x240 (s1; FACT `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`, map-exe section 4): a
+/// held 0x5C of its f0 to f3 whose CanApply refuses a new copy beside a held one of its prefab, and
+/// which ends when its source goes. Its f4 is not read as blocks (every install aura holds 1), nor
+/// f1 (all 1) or f5: its reach is the 0x108 that applied it (the Lunar Lancer's D21).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Aura {
+    /// Fields 0, 2 (default false: held, ours; the 0x5C's is true) and 3 (default true).
+    pub list: ApplyEffects,
+    /// Field 6: only a copy from the same caster refuses one; else any copy.
+    pub one_per_caster: bool,
+    /// Field 7: its timed end waits while its source lives.
+    pub keeps_with_source: bool,
+}
+
+impl Aura {
+    /// Whether it holds what the engine does not run (ours): f7, or f2, an aura gone at its start.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.keeps_with_source || !self.list.held
+    }
 }
 
 /// The 0x276 (s1; FACT `FUN_140734b00`, `FUN_1406f51d0`, census exe section 12): while held, a
@@ -2395,6 +2553,30 @@ pub struct SlotHide {
     pub hides: bool,
 }
 
+/// The 0x216 (s0; FACT `FUN_1406cee90`, `FUN_1406ceee0`, xreads X5): its holder's hide, the slot
+/// type of f0 with the reason bits of f1 set to f3 at its holder's birth and the opposite at its
+/// removal, in its owner's flags with f2. Its f4, the same set again each tick, needs nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HolderHide {
+    /// Fields 0, 1 and 3.
+    pub hide: SlotHide,
+    /// Field 2: its owner's flags, not its own.
+    pub owners: bool,
+}
+
+impl HolderHide {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            hide: SlotHide {
+                slot: whole(object, 0).unwrap_or(0),
+                reason: whole(object, 1).unwrap_or(0),
+                hides: boolean(object, 3, false),
+            },
+            owners: boolean(object, 2, false),
+        }
+    }
+}
+
 /// The slot types a polymorph with f5 hides, the hat and the face, and the reason bit it sets in
 /// their 0x84 f2 elements (FACT, the start's `FUN_1407c1db0` calls at `0x14072b29d`).
 pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
@@ -2406,21 +2588,23 @@ pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
 pub struct Polymorph {
     /// Field 1: the animation set, under `models/`.
     pub animations: String,
-    /// Field 2: the skeleton, under `models/`.
+    /// The skeleton its rig takes, under `models/`: field 15 when set, else field 2 (INFERRED,
+    /// strong: the Lunar Lancer's form and its clone wear f15's; the Lancer's D17).
     pub skeleton: String,
     /// Field 5: whether it hides the hat and the face.
     pub hides: bool,
     /// Field 8: the footsteps' kind, 0xB8 f0.
     pub footsteps: i64,
-    /// Not run: an empty skeleton or set, f15 or f16 (a look copied from another prefab) set, f17
-    /// (the weapon hidden too) true, or f18 (parts of its own) listed.
+    /// Not run: an empty skeleton or set, f16 (a look copied from another prefab) set, f17 (the
+    /// weapon hidden too) true, or f18 (parts of its own) listed.
     pub unread: bool,
 }
 
 impl Polymorph {
     fn read(s1: &Object<'_>) -> Self {
-        let (animations, skeleton) = (text(s1, 1), text(s1, 2));
-        let copies = !text(s1, 15).is_empty() || !text(s1, 16).is_empty();
+        let (animations, rig) = (text(s1, 1), text(s1, 15));
+        let skeleton = if rig.is_empty() { text(s1, 2) } else { rig };
+        let copies = !text(s1, 16).is_empty();
         let parts = s1.items(18).is_some_and(|parts| !parts.is_empty());
         let unread = animations.is_empty() || skeleton.is_empty() || copies || parts;
         Self {
@@ -3898,7 +4082,7 @@ const INLINE_MARK: char = '#';
 /// Moon Pistol's 0x11A, INFERRED from its fields, [`super::RANKED_INLINE_CLASS`]; the spawn list's
 /// 0x5C, FACT its s1 fields 0 to 12 in the 53 the engine loads (57 in the dump), INFERRED the
 /// class, bard step BD6).
-const INLINE_COMPONENTS: [(&str, u64); 7] = [
+const INLINE_COMPONENTS: [(&str, u64); 8] = [
     ("spawneffectseffect", APPLY_EFFECTS_COMPONENT),
     ("combateventeffectspawner", TRIGGER_COMPONENT),
     ("periodiceffectspawner", PERIODIC_COMPONENT),
@@ -3906,6 +4090,7 @@ const INLINE_COMPONENTS: [(&str, u64); 7] = [
     ("onetimeeffectspawner", ONE_TIME_COMPONENT),
     ("spawnrandomeffect", RANDOM_EFFECT_COMPONENT),
     (super::RANKED_INLINE_CLASS, SPAWN_PREFABS_COMPONENT),
+    (GRAPPLE_ATTACHED_EFFECT, GRAPPLE_ATTACH_COMPONENT),
 ];
 
 /// The prefab at `path` of the inline effect `sections`, for a class of [`INLINE_COMPONENTS`].

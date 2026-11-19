@@ -7,13 +7,17 @@
 //! from a tick at 0, as troved's.
 
 use trove_content::tables::{
-    ApplyEffects, BARE_EFFECT_COMPONENT, ClassInfo, DamageInfo, DamageParameters,
-    Effect as Component, EffectBase, EffectDetail, FINDER_COMPONENT, FUEL_CHANGE_COMPONENT,
-    FUEL_TIERS_COMPONENT, Filter, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers,
-    HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef, ItemEffects, MeleeShape,
-    NamedModifier, Prefab, Prefabs, Projectile, REMOVE_COMPONENT, Remove, SELF_CAST_USE,
-    SHOOTER_USE, SUMMON_USE, SelfCast, Shooter, SpawnPrefabs, Spawner, StatEffect, Stun, Summon,
-    Trigger, prefab_key,
+    APPLY_EFFECTS_COMPONENT, Applies, ENERGY_VFX_COMPONENT, PERIODIC_COMPONENT, Periodic,
+    Requirements, VARIANT_COMPONENT,
+};
+use trove_content::tables::{
+    ApplyEffects, BARE_EFFECT_COMPONENT, BLAST_LEAP_USE, BlastLeap, ClassInfo, DamageInfo,
+    DamageParameters, ENERGY_SET_COMPONENT, Effect as Component, EffectBase, EffectDetail,
+    FINDER_COMPONENT, FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, Filter, Finder, FuelDef,
+    FuelDefs, FuelMode, FuelTiers, HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef,
+    ItemEffects, MeleeShape, NamedModifier, Prefab, Prefabs, Projectile, REMOVE_COMPONENT, Remove,
+    SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast, SetEnergy, Shooter, SpawnPrefabs, Spawner,
+    StatEffect, Stun, Summon, Trigger, prefab_key,
 };
 use trove_store::{AccountId, Actor, Store, WorldId};
 
@@ -74,6 +78,15 @@ const TOGGLE: &str = "abilities/test/toggle";
 const TOGGLE_EFFECT: &str = "abilities/test/toggle_effect";
 const TOGGLE_BUFF: &str = "abilities/test/toggle_buff";
 const DOUSE: &str = "abilities/test/douse";
+const MOON: &str = "abilities/test/moon";
+const MOON_SET: &str = "abilities/test/moon_set";
+const LEAP: &str = "abilities/test/leap";
+const SOFT_LEAP: &str = "abilities/test/soft_leap";
+const KEEN: &str = "abilities/test/keen";
+const GLOW: &str = "abilities/test/glow";
+const GLOW_TIMER: &str = "abilities/test/glow_timer";
+const GLOW_SPAWNER: &str = "abilities/test/glow_spawner";
+const GLOW_VFX: &str = "abilities/test/glow_vfx";
 
 const CRASH_ITEM: u64 = 9_001;
 const SHARDS_ITEM: u64 = 9_002;
@@ -97,6 +110,11 @@ const FILL_ITEM: u64 = 9_019;
 const STARS_ITEM: u64 = 9_020;
 const SUN_ITEM: u64 = 9_021;
 const TOGGLE_ITEM: u64 = 9_022;
+const MOON_ITEM: u64 = 9_023;
+const LEAP_ITEM: u64 = 9_024;
+const SOFT_LEAP_ITEM: u64 = 9_025;
+const KEEN_ITEM: u64 = 9_026;
+const GLOW_ITEM: u64 = 9_027;
 
 const VOLLEY: &str = "abilities/test/volley";
 /// The volley's bullets, in turn; the second faces its flight (0xAE f14).
@@ -457,6 +475,18 @@ fn energy_heal(path: &str, energy: i64) -> Prefab {
     effect(path, 0x1D6, f32::MIN, false, EffectDetail::Heal(heal))
 }
 
+/// `prefab` with an own 0x1DE asking for the quick-slot mode 0.
+fn gated(prefab: Prefab) -> Prefab {
+    let gate = Requirements {
+        conditions: vec![Condition::QuickSlotMode(vec![0])],
+        of_controller: false,
+    };
+    Prefab {
+        requirements: Some(gate),
+        ..prefab
+    }
+}
+
 fn effects() -> Prefabs {
     let spawn = SpawnPrefabs {
         spawn_type: 0,
@@ -536,6 +566,55 @@ fn effects() -> Prefabs {
             dusk.cooldown = 3.0;
         }),
         trigger(NOON, NOON_MARK, |noon| noon.energy_at_least = Some(0.5)),
+        // An energy set of 0 at its start and its end.
+        effect(
+            MOON_SET,
+            ENERGY_SET_COMPONENT,
+            f32::MIN,
+            false,
+            EffectDetail::SetEnergy(SetEnergy {
+                start: 0.0,
+                end: 0.0,
+                most: -1,
+            }),
+        ),
+        // A worn timer of 0.5 s and its held spawner, both asked for adventure mode, and the
+        // energy VFX the spawner holds, none ending.
+        gated(effect(
+            GLOW_TIMER,
+            PERIODIC_COMPONENT,
+            f32::MIN,
+            false,
+            EffectDetail::Periodic(Periodic {
+                applies: Applies {
+                    effect: prefab_key(GLOW_SPAWNER),
+                    by_holder: true,
+                    ..Applies::default()
+                },
+                period: 0.5,
+                always: false,
+                at_once: false,
+            }),
+        )),
+        gated(effect(
+            GLOW_SPAWNER,
+            APPLY_EFFECTS_COMPONENT,
+            f32::MIN,
+            false,
+            EffectDetail::Apply(ApplyEffects {
+                effects: vec![prefab_key(GLOW_VFX)],
+                held: true,
+                ends_children: true,
+                ..ApplyEffects::default()
+            }),
+        )),
+        effect(
+            GLOW_VFX,
+            ENERGY_VFX_COMPONENT,
+            f32::MIN,
+            false,
+            EffectDetail::EnergyVfx { runs: false },
+        ),
         energy_heal(SAP, -10),
         energy_heal(SIP, 5),
         energy_heal(GULP, 20),
@@ -664,7 +743,56 @@ fn content() -> (AbilityUses, Prefabs) {
         }),
         ..AbilityUse::default()
     };
+    // Blast leaps that gain 13, with f18 and without.
+    let leap = |path: &str, pays_always| AbilityUse {
+        path: prefab_key(path),
+        components: vec![BLAST_LEAP_USE],
+        kind: UseKind::BlastLeap(BlastLeap {
+            cost: -13,
+            pays_always,
+            ..BlastLeap::default()
+        }),
+        ..AbilityUse::default()
+    };
+    let moon = AbilityUse {
+        path: prefab_key(MOON),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(MOON_SET)],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    // A picker asking for 99 % energy, and a worn item of the timer.
+    let keen = AbilityUse {
+        path: prefab_key(KEEN),
+        components: vec![VARIANT_COMPONENT],
+        plays: Some(3),
+        requirements: Requirements {
+            conditions: vec![Condition::EnergyPercent {
+                low: 0.99,
+                high: 0.0,
+                mode: 0,
+            }],
+            of_controller: false,
+        },
+        ..AbilityUse::default()
+    };
+    let glow = AbilityUse {
+        path: prefab_key(GLOW),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(GLOW_TIMER)],
+            casts: true,
+        }),
+        ..AbilityUse::default()
+    };
     let uses = AbilityUses::from_uses([
+        keen,
+        glow,
+        leap(LEAP, true),
+        leap(SOFT_LEAP, false),
+        moon,
         crash(),
         hold(),
         shards(),
@@ -1634,6 +1762,144 @@ fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
         mark(4_320, NOON_MARK),
     ];
     assert_eq!(marks, want);
+}
+
+/// The Lunar Lancer's step LL1. A worn energy set (0x7D8, 0 at its start and its end) takes the
+/// owner's 100 to 0, told once; its end at 0 tells nothing; worn again at 40 it tells 0. At 60 a
+/// class switch takes it off and tells no energy. Worn at 0 beside a trigger of a share at or below
+/// 0, its start, untold, fires the trigger at the next tick. A leap of cost −13 with f18 gives 13
+/// at 0 and stops at 100 from 95; without f18 it gives nothing, at 0 or at 10.
+#[test]
+fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f18_gains() {
+    let mut rig = Rig::new(100.0);
+    let sets = |events: &[Outgoing]| -> Vec<i32> {
+        (to(events, OWNER).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EnergySet { energy, .. } => Some(*energy),
+                _ => None,
+            })
+            .collect()
+    };
+    let set = |rig: &mut Rig, millis, value| {
+        let now = rig.at(millis);
+        let player = rig.player();
+        let stats = player.energy_stats();
+        let _ = player.energy(now).set(value, stats);
+    };
+    let moon = || vec![(MOON_ITEM, MOON.to_owned())];
+    let worn = rig.registry.wear(OWNER, moon(), Vec::new(), rig.at(10));
+    assert_eq!(sets(&worn), [0]);
+    assert!(
+        to(&worn, VIEWER)
+            .iter()
+            .all(|e| !matches!(e, WorldEvent::EnergySet { .. }))
+    );
+    assert!(sets(&rig.registry.wear(OWNER, Vec::new(), Vec::new(), rig.at(20))).is_empty());
+    set(&mut rig, 30, 40);
+    assert_eq!(
+        sets(&rig.registry.wear(OWNER, moon(), Vec::new(), rig.at(30))),
+        [0]
+    );
+    set(&mut rig, 40, 60);
+    let mut switch = switch_to_mage(&mut rig);
+    switch.extend(
+        rig.registry
+            .switch_wear(OWNER, Vec::new(), Vec::new(), rig.at(40)),
+    );
+    assert!(sets(&switch).is_empty() && !rig.held().contains(&prefab_key(MOON_SET)));
+    let now = rig.at(40);
+    assert_eq!(rig.player().energy(now).integer(), 60);
+    // Its start at 0 changes nothing and is heard all the same.
+    rig.put_on_owner(50, DUSK, None);
+    set(&mut rig, 50, 0);
+    assert!(sets(&rig.registry.wear(OWNER, moon(), Vec::new(), rig.at(60))).is_empty());
+    let marked = to(&rig.tick(80), OWNER).into_iter().any(|event| {
+        matches!(event, WorldEvent::EffectAdded { prefab, .. } if *prefab == prefab_key(DUSK_MARK))
+    });
+    assert!(marked);
+    // The leaps, each begun and ended.
+    let leap = |rig: &mut Rig, millis, energy, (item, path): (u64, &str)| {
+        set(rig, millis, energy);
+        let counter = i64::try_from(millis).unwrap();
+        let gained = sets(&rig.begin(millis, item, counter, path));
+        rig.end(millis + 10, counter, path);
+        gained
+    };
+    assert_eq!(leap(&mut rig, 100, 0, (LEAP_ITEM, LEAP)), [13]);
+    assert_eq!(leap(&mut rig, 200, 95, (LEAP_ITEM, LEAP)), [100]);
+    assert!(leap(&mut rig, 300, 0, (SOFT_LEAP_ITEM, SOFT_LEAP)).is_empty());
+    assert!(leap(&mut rig, 400, 10, (SOFT_LEAP_ITEM, SOFT_LEAP)).is_empty());
+    let now = rig.at(500);
+    assert_eq!(rig.player().energy(now).integer(), 10);
+}
+
+/// The Lunar Lancer's step LL2. A picker whose own 0x1DE asks for 99 % energy is refused at 98, a
+/// cancel to the owner, and plays at 99. A worn timer gated on adventure mode puts on its gated
+/// spawner, whose energy VFX is told once: the refreshes of the next 2 s are not. Build mode ends
+/// the spawner and the VFX, told, the timer kept; back in adventure mode the VFX comes again within
+/// a period and a tick.
+#[test]
+fn an_items_own_requirement_holds_its_begin_and_the_quick_slot_mode_gates_what_was_applied() {
+    let mut rig = Rig::new(100.0);
+    let set = |rig: &mut Rig, millis, value| {
+        let now = rig.at(millis);
+        let player = rig.player();
+        let stats = player.energy_stats();
+        let _ = player.energy(now).set(value, stats);
+    };
+    let pick = |counter| AbilityInput::Picked {
+        item: BRAND_ITEM,
+        counter,
+        path: BRAND.into(),
+        hit: ShotHit::Full,
+        picker: PickedBy {
+            item: KEEN_ITEM,
+            path: prefab_key(KEEN),
+            fuel: None,
+        },
+    };
+    let (worn, bar) = (vec![(GLOW_ITEM, GLOW.to_owned())], vec![prefab_key(KEEN)]);
+    rig.registry.wear(OWNER, worn, bar, rig.at(10));
+    set(&mut rig, 20, 98);
+    assert!(starts(&rig.input(20, pick(1)), VIEWER).is_empty());
+    let cancel = cancelled(1, CancelTo::Owner);
+    let mut ticks = rig.ticks(40, 280).into_iter();
+    assert!(ticks.any(|(_, events)| to(&events, OWNER).contains(&&cancel)));
+    set(&mut rig, 300, 99);
+    assert_eq!(starts(&rig.input(300, pick(2)), VIEWER), [KEEN_ITEM]);
+    // The VFX, by tick.
+    let vfx = |events: &[Outgoing]| -> Vec<&'static str> {
+        (to(events, VIEWER).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::EffectAdded { prefab, .. } if *prefab == prefab_key(GLOW_VFX) => {
+                    Some("added")
+                }
+                WorldEvent::EffectRefreshed { .. } => Some("refreshed"),
+                WorldEvent::EffectRemoved { .. } => Some("removed"),
+                _ => None,
+            })
+            .collect()
+    };
+    let told = |rig: &mut Rig, from, to| -> Vec<(u64, &'static str)> {
+        let ticks = rig.ticks(from, to).into_iter();
+        ticks
+            .flat_map(|(millis, events)| vfx(&events).into_iter().map(move |told| (millis, told)))
+            .collect()
+    };
+    assert_eq!(told(&mut rig, 320, 2_520), [(520, "added")]);
+    let held = |rig: &Rig| {
+        [GLOW_TIMER, GLOW_SPAWNER, GLOW_VFX].map(|path| rig.held().contains(&prefab_key(path)))
+    };
+    assert_eq!(held(&rig), [true; 3]);
+    assert_eq!(vfx(&rig.input(2_530, AbilityInput::Mode(1))), ["removed"]);
+    assert!(told(&mut rig, 2_560, 3_560).is_empty());
+    assert_eq!(held(&rig), [true, false, false]);
+    assert!(vfx(&rig.input(3_570, AbilityInput::Mode(0))).is_empty());
+    let back = told(&mut rig, 3_600, 4_200);
+    assert!(
+        matches!(back[..], [(at, "added")] if at <= 3_570 + 500 + 40),
+        "{back:?}"
+    );
 }
 
 #[test]

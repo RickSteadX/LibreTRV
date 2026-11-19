@@ -11,10 +11,11 @@
 //! The scale 0x156, the class 0x2BC derives from: its s1.f3 times its holder's 0x2E f4, 0x2A f0 and
 //! shape from its start to its end (FACT `FUN_140736f10`, `FUN_140737100`). No capture has one, so
 //! a player's size and box go to those who see it as a growth's do. Its capsule, which the client
-//! takes from its class (FACT `FUN_1406485e0`), stays (ours). The engine runs one on a player, and
-//! on a minion from its 0x20E's upgrade (`Readiness`, trove-content), whose drawn size goes to
-//! those told of it as a 0x2BC's does, its add untold as every 0x156's; its swings reach by its
-//! scale ([`Sim::scale_of`]) and its body stays its prefab's (ours, the Tomb Raiser's step TR8).
+//! takes from its class (FACT `FUN_1406485e0`), stays (ours). The engine runs one on any holder
+//! (the Lunar Lancer's D18): on another than a player, a minion from its 0x20E's upgrade among
+//! them, its drawn size goes to those told of it as a 0x2BC's does, its add untold as every
+//! 0x156's; a minion's swings reach by its scale ([`Sim::scale_of`]) and its body stays its
+//! prefab's (ours, the Tomb Raiser's step TR8).
 
 use std::sync::Arc;
 
@@ -82,23 +83,23 @@ impl Sim {
         events
     }
 
-    /// Tells those who see `effect`'s holder, a player or a minion, its size, when `effect` is a
-    /// 0x156 that just began or ended (module docs).
+    /// Tells those who see `effect`'s holder its size, when `effect` is a 0x156 that just began or
+    /// ended (module docs).
     pub(super) fn tell_resized(&self, effect: &Effect, events: &mut Vec<Outgoing>) {
         if effect.component != RESIZE_COMPONENT {
             return;
         }
         let (holder, factor) = (effect.holder, self.size_factor(effect.holder));
-        let told = if self.ents.minion.contains_key(&holder) {
-            let Some(scaled) = self.scaled(holder, factor) else {
-                return;
-            };
-            scaled
-        } else {
+        let told = if self.ents.session.contains_key(&holder) {
             WorldEvent::PlayerResized {
                 player: holder,
                 factor,
             }
+        } else {
+            let Some(scaled) = self.scaled(holder, factor) else {
+                return;
+            };
+            scaled
         };
         events.extend(self.to_viewers(holder, &told));
     }

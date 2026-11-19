@@ -247,6 +247,11 @@ impl Entities {
                 if prefab.at_spawn.is_some() {
                     self.holder.insert(id, ());
                 }
+                // Its owner is the one `owner` holds, its caster, not the root (ours).
+                if let Some(own) = prefab.holder_hide.filter(|own| own.hide.hides) {
+                    let on = if own.owners { spawn.caster } else { id };
+                    self.hide.insert(id, (on, own.hide));
+                }
                 if let Some(projectile) = &prefab.projectile {
                     let flight = Flight::new(prefab, projectile, spawn);
                     self.projectile.insert(id, flight);

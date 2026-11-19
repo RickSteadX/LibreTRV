@@ -67,6 +67,7 @@ fn puppet_one() -> PuppetStatus {
         damage_dealt: 0,
         kills: 0,
         hits_taken: 0,
+        energy: None,
         mobs: vec![SeenMob {
             entity: 4_242,
             asset_path: Some("\u{202e}mobs/trex".to_owned()),

@@ -12,6 +12,11 @@
 //! those its way hit too, and the cell a block ahead of that centre, along its jump, takes f1's
 //! block damage when a block stands there (ours, the one cell: the exe's block query is unread).
 //!
+//! A leap's slam (the Lunar Lancer's step LL7; FACT `FUN_14075bfc0`, `FUN_14075bdb0`,
+//! `FUN_14075bc40`) hits each hostile body within its f3 of its player's box centre once with its
+//! f1, and with f3 under [`SLAM_WEAR_REACH`] each block cell in that sphere takes f1's block
+//! damage (ours, the cells [`super::cells::shape_cells`] gives: the exe's block query is unread).
+//!
 //! A blink's paid move (the Fae Trickster's step FT4; FACT `FUN_1407a4990`, `FUN_140885d60`) bears
 //! its 0x146 where its player stood, with the stats its f7 lists, facing its direction made flat,
 //! the player's own facing for a straight up or down one (ours); then its player's box is swept f0
@@ -20,7 +25,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use trove_content::tables::{Rush, UseKind};
+use trove_content::tables::{MeleeShape, Rush, UseKind};
 
 use super::{EntitySpawn, Target, sweep, unit};
 use crate::combat::{MOB_HEIGHT, TARGET_RADIUS, segment_segment};
@@ -32,6 +37,9 @@ use crate::motion::{Blocks, PLAYER_BOUNDS, blink_stop};
 /// The radius of a teleport's way, in blocks: its path query is a capsule of 1.0 about it (FACT
 /// `FUN_14075cf80` → `FUN_14090ca10`, `FUN_140f56830`; the ninja's exe check X3).
 pub(crate) const DASH_RADIUS: f32 = 1.0;
+
+/// A leap's slam wears blocks when its f3 is under this (FACT `FUN_14075bc40`: `f3 < 15`).
+const SLAM_WEAR_REACH: f32 = 15.0;
 
 impl Sim {
     /// The hits of `owner`'s teleport at `path` on its way `(from, to)` at `now` over `blocks`
@@ -148,6 +156,43 @@ impl Sim {
         let cell = cell.filter(|cell| blocks.bullet_block(*cell).is_some());
         if let (Some(cell), Some(attack)) = (cell, rush.end.hit.block_attack()) {
             events.extend(self.wear_cell(blocks, owner, cell, attack, now));
+        }
+        events
+    }
+
+    /// The slam of `owner`'s leap at `path` where it stands at `now` over `blocks` (module docs):
+    /// what it tells.
+    pub(crate) fn leap_slam(
+        &mut self,
+        blocks: &Blocks,
+        owner: EntityId,
+        path: &str,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = std::sync::Arc::clone(&self.content);
+        let Some(UseKind::Leap(leap)) = content.abilities.get(path).map(|use_| &use_.kind) else {
+            return Vec::new();
+        };
+        let Some(centre) = self.box_centre(owner, now) else {
+            return Vec::new();
+        };
+        let near = |target: &Target| target.hostile && meets(target, (centre, centre), leap.radius);
+        let targets: Vec<Target> = self.targets(owner, now).into_iter().filter(near).collect();
+        let mut events =
+            self.hit_targets(blocks, (owner, owner, None), (&targets, &leap.hit), now, 0);
+        let attack = leap
+            .hit
+            .hit
+            .block_attack()
+            .filter(|attack| attack.damage > 0);
+        if let Some(attack) = attack.filter(|_| leap.radius < SLAM_WEAR_REACH) {
+            let sphere = MeleeShape::Sphere {
+                radius: leap.radius,
+            };
+            let cells = super::cells::shape_cells(sphere, centre, 0.0).into_iter();
+            for cell in cells.filter(|cell| blocks.bullet_block(*cell).is_some()) {
+                events.extend(self.wear_cell(blocks, owner, cell, attack, now));
+            }
         }
         events
     }

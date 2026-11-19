@@ -22,7 +22,7 @@
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
-//! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]) | the same |
+//! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]); the mode to the inbox | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
 //! | `UserRequestRemoveEffect (i64 effect)` | the world host ends the effect if its player may remove it ([`super::host::WorldHost::click_off`]): the end, which the others see too | the same |
@@ -36,8 +36,8 @@
 //! listed ([`ENGINE_CLASSES`]) and runs in full ([`EngineAbilities`]), and so does the
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
 //! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9, the
-//! Tomb Raiser's since TR12, the Solarion's since SO14, the Bard's since BD7 and the Fae
-//! Trickster's since faetrickster step FT6.
+//! Tomb Raiser's since TR12, the Solarion's since SO14, the Bard's since BD7, the Fae
+//! Trickster's since faetrickster step FT6 and the Lunar Lancer's since lunarlancer step LL10.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -165,16 +165,16 @@ const DRAWING_COMPONENTS: [i64; 5] = [
 /// `FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
 const THROWER_RPC_COMPONENT: i64 = 57;
 
-/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x27C's
-/// draws are unread; the 0x2F8's throws (`FUN_1407a9b70`), the 0xC8 (`FUN_14061f7b0`) and the
-/// 0x198 (`FUN_140658390`) spawn through the combat input's drawing slot +0x100 (FACT), on no RPC
-/// troved draws for. The 0x72's throw draws there too, and troved follows it
-/// ([`Actions::throw_rpc`], strike step B2), as it follows a listed class's 0xC8 at its blast (the
-/// gunslinger's since its step GS7) and a listed class's 0x198 at its fire
-/// ([`AbilityInput::Breath`], step DR6; the Dracolyte's since DR11). An unlisted class whose own
-/// bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]), since a draw
-/// troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
-const UNFOLLOWED_DRAWS: [u64; 4] = [0x198, 0x27C, 0x2F8, 0xC8];
+/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x2F8's
+/// throws (`FUN_1407a9b70`), the 0xC8 (`FUN_14061f7b0`) and the 0x198 (`FUN_140658390`) spawn
+/// through the combat input's drawing slot +0x100 (FACT), on no RPC troved draws for. The 0x72's
+/// throw draws there too, and troved follows it ([`Actions::throw_rpc`], strike step B2), as it
+/// follows a listed class's 0xC8 at its blast (the gunslinger's since its step GS7), a listed
+/// class's 0x198 at its fire ([`AbilityInput::Breath`], step DR6; the Dracolyte's since DR11)
+/// and a 0x27C's one draw at its hook (the Lunar Lancer's steps LL8, LL9). An unlisted class
+/// whose own bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]), since a
+/// draw troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
+const UNFOLLOWED_DRAWS: [u64; 3] = [0x198, 0x2F8, 0xC8];
 
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
 /// section 7.1; its form, section 7.3).
@@ -207,9 +207,9 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
 /// since its step DR11, the knight, the starter class, since its step KN9, the Tomb Raiser since its
 /// step TR12, the Solarion since its step SO14, the Bard since its step BD7, the Fae Trickster
-/// since faetrickster step FT6. Every class not listed keeps today's path, but for a basic shot
-/// [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 11] = [
+/// since faetrickster step FT6, the Lunar Lancer since lunarlancer step LL10. Every class not
+/// listed keeps today's path, but for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 12] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -221,6 +221,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 11] = [
     "solarion",
     "bard",
     "faetrickster",
+    "lunarlancer",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -1416,7 +1417,9 @@ impl Actions {
 
     /// `SetMode (int mode)`: the player switched its quick-slot mode (1 build, 0 adventure); the
     /// player and the others get the quick-slot component with the mode (OBSERVED, s7-net-events
-    /// section 10; the 0x84 hide mask goes with the `HideEquipmentSlot` of the same frame).
+    /// section 10; the 0x84 hide mask goes with the `HideEquipmentSlot` of the same frame), and
+    /// the world its mode for its conditions, through an inbox that never drops it (lunarlancer
+    /// step LL2).
     fn set_mode(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
         let mode = params.first()?.as_i64()?;
         if !(0..=MAX_QUICK_SLOT_MODE).contains(&mode) {
@@ -1427,6 +1430,7 @@ impl Actions {
         Some(Answer {
             own: vec![vec![update.clone()]],
             others: vec![(vec![update], Delivery::Reliable)],
+            inputs: vec![AbilityInput::Mode(mode)],
             ..Answer::default()
         })
     }
@@ -3694,7 +3698,10 @@ rings:
     /// Since faetrickster step FT6 the Fae Trickster's two shots, Blink, Glitterbomb, Faerie
     /// Dance and the prestige ring's blink, Ego Blast worn, the glide's f30 and the three gems,
     /// Ego Blast and its gem the hits taken, and none unready but Mobilize (Facsimile's blink runs
-    /// since step FT7).
+    /// since step FT7). Since lunarlancer step LL10 the Lunar Lancer's grapples, leaps, Eclipse
+    /// Spear, Blessing and Lunarform's two tiers, its four pickers, its passive and swing worn,
+    /// the passive, its gem's copy and the tier that wears the manager again reaching the form's
+    /// swap, Lunar Leap the slow fall, its two swings their worn lists, and none unready.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3763,6 +3770,11 @@ rings:
             "gunslinger/revamp/fast_attack",
             "icemage/basic_attack icemage/freezeblast icemage/iceshards icemage/iceward",
             "icemage/icicledrop knight/charge knight/shield_heal",
+            "lunarlancer/revamp/lunar_leap lunarlancer/revamp/lunar_leap_transformed",
+            "lunarlancer/revamp/moon_blessing_transformed lunarlancer/revamp/spear_throw_grapple",
+            "lunarlancer/revamp/spear_throw_grapple_buffed",
+            "lunarlancer/revamp/spear_throw_transformed_throw lunarlancer/revamp/transform_basic",
+            "lunarlancer/revamp/transform_ult",
             "mods_01/bard/singing_crystal",
             "mods_02/dracolyte/primaryability_nova_ability mods_02/knight/ability2_buff_ability",
             "mods_02/tombraiser/basicattack_360_ability",
@@ -3797,8 +3809,9 @@ rings:
         // GS2 and GS6) reach the listed gunslinger's ready abilities alone, and the f20 Spit
         // Fire's and its ring copy's shot (the Dracolyte's step DR11), and the Tomb Raiser's two
         // beams' and its ring's, the leech (step TR12), and the Solarion's charged Solar Flare and
-        // its passive, whose wings slow its fall (step SO14); the brain uses they turn are printed,
-        // none on 103-457.
+        // its passive, whose wings slow its fall (step SO14), and the Lunar Lancer's Lunar Leap, a
+        // blast leap with a slow fall (lunarlancer step LL10); the brain uses they turn are
+        // printed, none on 103-457.
         let f20_fall_charge_or_leap = |path: &str, ready: &trove_content::tables::Readiness| {
             use trove_content::tables::{BLAST_LEAP_USE, CHARGED_USE};
             // Its prefab's reach and its use's, a breath's tier shots among them (step DR11).
@@ -3829,6 +3842,7 @@ rings:
                 "gunslinger/revamp/blast_jump",
                 "gunslinger/revamp/charge_shot_full_charge",
                 "gunslinger/revamp/charge_shot_normal",
+                "lunarlancer/revamp/lunar_leap",
                 "mods_02/dracolyte/primaryability_nova_ability",
                 "mods_02/tombraiser/basicattack_360_ability",
                 "solarion/passive",
@@ -3863,9 +3877,10 @@ rings:
         // engine begins alone, never an Other's but Lucky Shot's dodge; the brain uses they turn ready, or whose triggers hear a begin,
         // are printed.
         use trove_content::tables::{EffectDetail, REMOVE_COMPONENT, Readiness, Trigger};
-        // A melee's own hit's f16 and f20 (knight step KN1): the listed knight's ready melee alone
-        // reaches one (step KN9); the melee items they turn ready are printed, and the mobs'
-        // spawns that take their stats, stat 12 now their sheet's.
+        // A melee's own hit's f16 and f20 (knight step KN1): the listed knight's ready melee (step
+        // KN9) and the Lunar Lancer's two, which reach their worn lists (lunarlancer step LL10),
+        // alone reach one; the melee items they turn ready are printed, and the mobs' spawns that
+        // take their stats, stat 12 now their sheet's.
         let reaching_melee = |path: &str| {
             let ability = abilities.get(path).filter(|_| abilities.engine_ready(path));
             ability.is_some_and(|a| matches!(a.kind, UseKind::Melee(_)) && !a.reaches().is_empty())
@@ -3876,8 +3891,10 @@ rings:
                 .map(|name| format!("abilities/knight/{name}"))
                 .collect()
         };
-        let knight_melee = knight(&["basic_melee", "horse_shot", "smash"]);
-        assert_eq!(listed_melee, knight_melee.iter().collect::<Vec<_>>());
+        let mut listed_melee_want = knight(&["basic_melee", "horse_shot", "smash"]);
+        let lancer = |name: &str| format!("abilities/lunarlancer/revamp/{name}");
+        listed_melee_want.extend(["basic_melee", "two_hit_combo_transformed"].map(lancer));
+        assert_eq!(listed_melee, listed_melee_want.iter().collect::<Vec<_>>());
         let melee = abilities.iter().map(|ability| ability.path.as_str());
         let melee: Vec<&str> = melee.filter(|path| reaching_melee(path)).collect();
         eprintln!("melee items ready with their hit's f16 or f20: {melee:?}");
@@ -4120,8 +4137,11 @@ rings:
         // Fireborn, whose burn reads f30 (the Dracolyte's step DR11), the knight's prestige
         // ring's Iron Will, whose removal 0x2F6 ends its own buff (step KN9), the Tomb Raiser's
         // Grave Goliath, whose 0x2F6 names a buff its skeletons never hold (its D19), the
-        // Solarion's passive, whose wings end at a dodge, slot type 20 (step SO14), and the Bard's
-        // Epic Riff and passive, whose Bardsong's dodge window hears slot type 20 (step BD7).
+        // Solarion's passive, whose wings end at a dodge, slot type 20 (step SO14), the Bard's
+        // Epic Riff and passive, whose Bardsong's dodge window hears slot type 20 (step BD7), and
+        // the Lunar Lancer's passive, its Shadow Lancer copy and the tier that wears its manager
+        // again, which reach Lunarform's swap of five items and the 0x2F6 that takes the energy
+        // VFX off (lunarlancer step LL10).
         assert_eq!(
             lucky_kit,
             [
@@ -4131,7 +4151,10 @@ rings:
                 (goliath.to_owned(), vec![]),
                 ("abilities/solarion/passive".to_owned(), vec![20]),
                 ("abilities/bard/passive".to_owned(), vec![20]),
-                ("abilities/bard/epic_riff".to_owned(), vec![20])
+                ("abilities/bard/epic_riff".to_owned(), vec![20]),
+                (lancer("madness"), vec![]),
+                (lancer("madness_minion"), vec![]),
+                (lancer("transform_ult"), vec![])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4457,8 +4480,9 @@ rings:
         // The Boomeranger's three, the ninja's sword picker and its shuriken's two fuel pickers,
         // the class gem's big one since step NN10, the gunslinger's right mouse since GS7 and the
         // Dracolyte's left mouse since DR11, the Tomb Raiser's two since TR12, the Bard's left mouse
-        // and its ultimate key since BD7, the Fae Trickster's left mouse since FT6.
-        assert_eq!(engine.pickers.len(), 13);
+        // and its ultimate key since BD7, the Fae Trickster's left mouse since FT6, the Lunar
+        // Lancer's four since LL10.
+        assert_eq!(engine.pickers.len(), 17);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -4492,9 +4516,7 @@ rings:
         let worn = |class| -> Vec<&str> {
             own_bar(&abilities, class)
                 .into_iter()
-                .filter(|ability| {
-                    matches!(ability.kind, UseKind::ItemEffects(_)) || ability.familiar.is_some()
-                })
+                .filter(|ability| ability.worn_effects().is_some() || ability.familiar.is_some())
                 .filter(|ability| abilities.engine_ready(&ability.path))
                 .filter(|ability| abilities.picker(&ability.path).is_none())
                 .map(|ability| ability.path.as_str())
@@ -4556,6 +4578,8 @@ rings:
                     trickster/shield_effect_spawner";
         let want = want.split(' ').map(|path| format!("abilities/{path}"));
         assert_eq!(gems, want.collect());
+        // The Lunar Lancer's (step LL10): its passive, and its swing, whose own 0x12A is worn.
+        assert_eq!(worn("lunarlancer"), ["basic_melee", "madness"].map(lancer));
         assert_eq!(
             worn("adventurer"),
             [
@@ -4629,6 +4653,8 @@ rings:
         // (Faerocious Facsimile's blink runs since faetrickster step FT7).
         let mobilize = "mods_01/trickster/mod_01_summon_turrets: ";
         assert_eq!(refused("faetrickster"), [mobilize]);
+        // The Lunar Lancer's nothing (lunarlancer step LL10).
+        assert_eq!(refused("lunarlancer"), Vec::<String>::new());
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");
@@ -4935,6 +4961,7 @@ rings:
         let update = protocol::build_mode_update(ENTITY, 1);
         assert_eq!(answer.own, own(update.clone()));
         assert_eq!(answer.others, [(vec![update], Delivery::Reliable)]);
+        assert_eq!(answer.inputs, [AbilityInput::Mode(1)]);
         assert_eq!(f.actions.mode(), 1);
         // `5e 03 10 02 1e`, OBSERVED.
         let message = protocol::build_mode_update(ENTITY, 1);

@@ -6,7 +6,8 @@
 //! its relay bound (`crate::world::actions`); the world host drains every inbox again at each
 //! world tick ([`super::host::WorldHost::think`]). A post the bound drops loses nothing: its inputs
 //! wait for the next drain. Past [`INBOX_CAPACITY`] waiting inputs an input is dropped and
-//! counted.
+//! counted, but a quick-slot mode, the world's state, not an act: the latest waits in the place of
+//! any older one (ours; the Lunar Lancer's step LL2).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -37,10 +38,14 @@ struct Waiting {
 
 impl Inbox {
     /// Keeps `input`, arrived at `at`, behind the others; `false`, the input dropped and
-    /// counted, when [`INBOX_CAPACITY`] are waiting.
+    /// counted, when [`INBOX_CAPACITY`] are waiting, but a mode, kept in the place of any waiting
+    /// mode (module docs).
     pub(crate) fn push(&self, input: AbilityInput, at: Instant) -> bool {
         let mut waiting = lock(&self.0);
-        if waiting.inputs.len() >= INBOX_CAPACITY {
+        let full = waiting.inputs.len() >= INBOX_CAPACITY;
+        if full && matches!(input, AbilityInput::Mode(_)) {
+            (waiting.inputs).retain(|(held, _)| !matches!(held, AbilityInput::Mode(_)));
+        } else if full {
             waiting.dropped += 1;
             return false;
         }
@@ -96,7 +101,11 @@ mod tests {
         }
         assert!(!inbox.push(other(-1), now));
         assert_eq!(inbox.dropped(), 1);
+        // A mode is kept all the same, the latest in the place of the one before.
+        assert!(inbox.push(AbilityInput::Mode(1), now) && inbox.push(AbilityInput::Mode(0), now));
+        assert_eq!(inbox.dropped(), 1);
         let taken: Vec<AbilityInput> = inbox.take().into_iter().map(|(input, _)| input).collect();
-        assert_eq!(taken, inputs.collect::<Vec<_>>());
+        let want = inputs.chain([AbilityInput::Mode(0)]);
+        assert_eq!(taken, want.collect::<Vec<_>>());
     }
 }

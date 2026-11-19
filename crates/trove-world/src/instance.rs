@@ -297,6 +297,9 @@ pub(crate) struct Player {
     /// The item and the upgrade type its forge window holds a preview of ([`crate::forge`]): none
     /// at its join, as its own entity's 0x126 holds none.
     pub(crate) previewed: Option<(EntityId, i64)>,
+    /// Its quick-slot mode from its last `SetMode`, 0 adventure and 1 build
+    /// ([`crate::AbilityInput::Mode`]): adventure at its join (OBSERVED).
+    pub(crate) mode: i64,
 }
 
 impl Player {
@@ -313,6 +316,21 @@ impl Player {
         let alive = self.death.is_none();
         self.energy.regenerate(now, stats, alive);
         &mut self.energy
+    }
+
+    /// Its energy as the last regenerate left it, each tick's at least (`Instance::regenerate`):
+    /// for a set that has no clock, an effect's end's ([`crate::effects`]). Its clock stays, so
+    /// with regeneration above 0 the next regenerate adds the time since that tick (ours; the
+    /// Lancer's, the only energy sets, regenerate at 0).
+    pub(crate) fn energy_as_ticked(&mut self) -> &mut Energy {
+        &mut self.energy
+    }
+
+    /// Its energy brought up to `now` as [`Player::energy`] would, for a test that changes nothing.
+    pub(crate) fn energy_at(&self, now: Instant) -> Energy {
+        let mut energy = self.energy.clone();
+        energy.regenerate(now, self.energy_stats(), self.death.is_none());
+        energy
     }
 
     /// The stats its energy follows, stats 3 and 5 of its sheet, which the energy's sets take.
@@ -1231,6 +1249,7 @@ impl Instance {
             liquid: Liquid::default(),
             touching: crate::traps::Touching::default(),
             previewed: None,
+            mode: 0,
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -3401,8 +3420,9 @@ impl Instance {
     /// met neither; then the parts its hits took off, in its own frame as a bullet's go in its tick
     /// (crate::mobs, step PG2). A shot whose origin lies farther than [`SHOT_ORIGIN_SLACK`] from
     /// the attacker hits nothing and rolls nothing. An engine-run melee `melee` puts its hit's
-    /// f16 on each mob and player it lands on and its f20 on the attacker once; a hit override the
-    /// attacker holds for its slot type deals its hit in place of the item's.
+    /// f16 on each mob and player it lands on and its f20 on the attacker once, its hits carrying
+    /// its item's tags; a hit override the attacker holds for its slot type deals its hit in place
+    /// of the item's.
     pub(crate) fn strike(
         &mut self,
         session: SessionId,
@@ -3533,7 +3553,7 @@ impl Instance {
             dealer,
             damage: *damage,
             form: HitForm::Direct,
-            tags: &[],
+            tags: melee.map_or(&[], |melee| melee.tags),
             spike: false,
         };
         // Today's dealer deals every hit, so each lands; an engine-run melee's then puts on its
@@ -3589,11 +3609,15 @@ impl Instance {
         // After the dungeons' look, so that a Pinnacle's wipe takes its dead in its tick.
         events.extend(self.raise_dead(now));
         events.extend(self.tick_spawner(now));
+        // The dead players' death fires, while their effects are held (crate::effects's `trigger`).
+        let mourned = self.sim.tick_deaths(now);
+        events.extend(mourned.events);
         events.extend(self.sim.tick_effects(now));
         events.extend(self.sim.tick_fuel(now));
         // The chloromancer's steps C3 and C2: the triggers' fires queued since the last tick, then
         // the periodic kinds due, after the ends.
-        let fired = self.sim.tick_triggers(now);
+        let mut fired = self.sim.tick_triggers(now);
+        fired.spawns.splice(0..0, mourned.spawns);
         events.extend(fired.events);
         // The parts the hits since the last tick took off, with the waves those fires bear, told
         // after their births (crate::mobs's `parts`, Shadow Titans step T3).

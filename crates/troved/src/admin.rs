@@ -944,6 +944,7 @@ fn puppet_status(report: &PuppetReport) -> PuppetStatus {
         damage_dealt: report.damage_dealt,
         kills: report.kills,
         hits_taken: report.hits_taken,
+        energy: report.energy,
         mobs: report
             .mobs
             .iter()
@@ -2794,6 +2795,7 @@ mod tests {
             damage_dealt: 340,
             kills: 2,
             hits_taken: 5,
+            energy: None,
             mobs: vec![Seen {
                 entity: 4_242,
                 asset_path: None,

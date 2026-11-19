@@ -1,15 +1,21 @@
 //! Where the kinds' own rules meet the store (docs/abilities-plan.md step 5): the state each kind
 //! keeps on a held effect, and the start and end of a stun ([`super::stun`]) and of a damage over
-//! time ([`super::dot`]) at the store's add and end, a taunt's end ([`super::taunt`]), and those
-//! of fuel tiers, which follow their pool's changes too. A shield ([`super::shield`]) needs no
-//! start of its own beyond its state: it acts in the instance's hit application.
+//! time ([`super::dot`]) at the store's add and end, a taunt's end ([`super::taunt`]), those of
+//! fuel tiers, which follow their pool's changes too, and those of an energy set (0x7D8), each a
+//! set of its player holder's energy, told to it when the whole number changed and heard by its
+//! triggers then, its start's heard always (ours, the Lunar Lancer's D29: a switch back in at 0
+//! energy ends a form left on), its end at a bulk end, a class switch's, a death's or a leave's,
+//! setting nothing (ours, D28: a class switch leaves the next class its energy), and of a
+//! grapple's attach (0x27E), which holds its owner's grapple (`Sim::hold_grapple`). A shield
+//! ([`super::shield`]) needs no start of its own beyond its state: it acts in the instance's hit
+//! application.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
-    EffectDetail, FuelTiers, Polymorph, Prefab, SLOT_SWAP_COMPONENT, SlotHide, Taunt, TextKey,
-    prefab_key,
+    EffectDetail, FuelTiers, Polymorph, Prefab, SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt,
+    TextKey, prefab_key,
 };
 
 use super::{Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Via};
@@ -90,12 +96,14 @@ impl Sim {
             .collect()
     }
 
-    /// The reason bits `holder`'s held 0x298s and polymorphs set in its slot type `slot`'s hide
-    /// flags.
+    /// The reason bits `holder`'s held 0x298s and polymorphs, and the 0x216s of the ability
+    /// entities that hide on it, set in its slot type `slot`'s hide flags.
     pub(crate) fn hide_mask(&self, holder: EntityId, slot: i64) -> i64 {
+        let entities = self.ents.hide.values().filter(|(on, _)| *on == holder);
         self.effects
             .on(holder)
             .flat_map(|effect| self.slot_hides(effect))
+            .chain(entities.map(|(_, hide)| *hide))
             .filter(|hide| hide.slot == slot)
             .fold(0, |mask, hide| mask | hide.reason)
     }
@@ -124,17 +132,23 @@ impl Sim {
     /// Tells every player the hide flags that the 0x298 or polymorph `effect` just changed on its
     /// player.
     fn tell_slot_hide(&self, effect: &Effect, events: &mut Vec<Outgoing>) {
-        if !self.ents.session.contains_key(&effect.holder) {
-            return;
-        }
         for hide in self.slot_hides(effect) {
-            let event = WorldEvent::SlotHidden {
-                player: effect.holder,
-                slot: hide.slot,
-                mask: self.hide_mask(effect.holder, hide.slot),
-            };
-            events.extend(self.to_all(&event));
+            events.extend(self.tell_hidden(effect.holder, hide.slot));
         }
+    }
+
+    /// Tells every player the hide flags of `holder`'s slot type `slot`, when `holder` is a player.
+    pub(crate) fn tell_hidden(&self, holder: EntityId, slot: i64) -> Vec<Outgoing> {
+        if !self.ents.session.contains_key(&holder) {
+            return Vec::new();
+        }
+        let mask = self.hide_mask(holder, slot);
+        let event = WorldEvent::SlotHidden {
+            player: holder,
+            slot,
+            mask,
+        };
+        self.to_all(&event)
     }
 
     /// A begin of `holder`'s item of `slot_type`: each slot swap it holds that plays that slot type
@@ -278,6 +292,26 @@ impl Sim {
         }
     }
 
+    /// The held fuel tiers `id` applied again at `now` (ours, the Lunar Lancer's D19): what its
+    /// tiers put on comes off and its start runs again, so that the tier its pool meets goes on
+    /// fresh.
+    pub(super) fn restart_tiers(&mut self, id: EntityId, now: Instant, events: &mut Vec<Outgoing>) {
+        let content = Arc::clone(&self.content);
+        let Some(effect) = self.effects.get(id) else {
+            return;
+        };
+        let holder = effect.holder;
+        let on: Vec<usize> = effect.state.tiers.keys().copied().collect();
+        let Some(tiers) = (content.prefabs.get(&effect.prefab)).and_then(Prefab::fuel_tiers) else {
+            return;
+        };
+        for index in on {
+            self.take_off_tier(id, index, events);
+        }
+        let amount = self.fuel.amount(holder, tiers.kind);
+        self.cross_tiers(id, tiers, (-1.0, amount), now, events);
+    }
+
     /// Whether `holder` holds fuel tiers with s1.f4 one of whose tiers is on, so that it begins
     /// nothing (FACT `FUN_1406deda0`; until the tier comes off, INFERRED).
     pub(crate) fn tiers_hold(&self, holder: EntityId) -> bool {
@@ -315,8 +349,46 @@ impl Sim {
         if effect.component == super::dot::DAMAGE_OVER_TIME {
             self.start_damage(&effect);
         }
+        if let Some(set) = energy_set(content.prefabs.get(&effect.prefab)) {
+            self.set_energy(effect.holder, set.at_start(), Some(now), events);
+        }
         self.tell_slot_hide(&effect, events);
         self.tell_resized(&effect, events);
+        self.hold_grapple(&effect, now);
+    }
+
+    /// Sets the energy of `holder`, where it is a player, to `value` (module docs): at a start, at
+    /// `start`, heard whether it changed or not; at an end, as the tick left it.
+    fn set_energy(
+        &mut self,
+        holder: EntityId,
+        value: i32,
+        start: Option<Instant>,
+        events: &mut Vec<Outgoing>,
+    ) {
+        let session = self.ents.session.get(&holder).copied();
+        let Some((session, player)) =
+            session.and_then(|session| Some((session, self.players.get_mut(&session)?)))
+        else {
+            return;
+        };
+        let stats = player.energy_stats();
+        let energy = match start {
+            Some(now) => player.energy(now),
+            None => player.energy_as_ticked(),
+        };
+        let changed = energy.set(value, stats);
+        let whole = energy.integer();
+        if let Some(energy) = changed {
+            let set = WorldEvent::EnergySet {
+                player: holder,
+                energy,
+            };
+            events.push(Outgoing::new(session, set));
+        }
+        if changed.is_some() || start.is_some() {
+            self.hear_energy(holder, whole, stats.max_integer());
+        }
     }
 
     /// The kind's end of `effect`, just taken from the store, told or silent.
@@ -336,10 +408,22 @@ impl Sim {
                 self.end_effect(*put, told, events);
             }
         }
+        let set = energy_set(self.content.prefabs.get(&effect.prefab));
+        if let Some(set) = set.filter(|_| !self.effects.bulk) {
+            self.set_energy(effect.holder, set.at_end(), None, events);
+        }
         if told {
             self.tell_slot_hide(effect, events);
             self.tell_resized(effect, events);
         }
+    }
+}
+
+/// The energy set `found` is, if it is one.
+fn energy_set(found: Option<&Prefab>) -> Option<SetEnergy> {
+    match &found?.effect.as_ref()?.detail {
+        EffectDetail::SetEnergy(set) => Some(*set),
+        _ => None,
     }
 }
 

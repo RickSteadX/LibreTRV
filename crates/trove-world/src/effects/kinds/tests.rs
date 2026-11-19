@@ -1488,6 +1488,7 @@ fn a_melee_strikes_weakening_halves_a_mobs_own_numbers_while_held_and_leaves_its
             let own = EngineMelee {
                 hit: &melee,
                 slot_type: Some(17),
+                tags: &[],
             };
             let blow = (Some(&melee.hit), Some(own));
             let at = rig.at(from);
@@ -1577,6 +1578,7 @@ fn a_hit_override_deals_its_hit_on_every_target_of_one_swing_whose_landings_spen
         let melee = Some(EngineMelee {
             hit,
             slot_type: Some(slot_type),
+            tags: &[],
         });
         let (at, damage) = (rig.at(ms), (Some(&hit.hit), melee));
         let struck =

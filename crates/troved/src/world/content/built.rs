@@ -78,7 +78,7 @@ use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val, 
 use trove_store::Wallet;
 use trove_world::combat::Sweep;
 use trove_world::inventory::{Container, ContainerKind, Inventory, class_slot, global_slot};
-pub use trove_world::motion::PLAYER_BOUNDS;
+pub use trove_world::motion::{PLAYER_BOUNDS, PLAYER_GRAVITY};
 use trove_world::stats::StatSheet;
 use trove_world::tower::Difficulty;
 use trove_world::{EntityIds, ItemStack};
@@ -237,13 +237,6 @@ const MAX_HEALTH: usize = 2;
 const MAX_ENERGY: usize = 3;
 /// The kind byte of a player entity (OBSERVED: the own entity's).
 const PLAYER_KIND: u8 = 0;
-
-/// A player's gravity, in blocks per second squared: the transform's field 3, which the client's
-/// motion step pulls the player down with (FACT, `FUN_1408d7930`, `FUN_1408fb860`). It was -29 in
-/// every player entity of the four goldens, own and others' (OBSERVED, 2026-10-23), and the
-/// official relay's falls gained 29 blocks per second each second (OBSERVED, s10 section 5); the
-/// client's default, -10, made troved's players fall at a third of that speed.
-pub const PLAYER_GRAVITY: f32 = -29.0;
 
 /// Field 2 of the character motion 0x22: 2 in every player entity of the goldens (OBSERVED). With
 /// the client's default, 0, its motion step hurts a player that lands 20 blocks or more below

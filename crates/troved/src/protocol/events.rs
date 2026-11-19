@@ -243,6 +243,17 @@ pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) ->
     leap_rpc((player, bar), item, net_event::SET_POSITION_TARGET, &aim)
 }
 
+/// `ReceiveItemRPC {0: player, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f
+/// velocity)·00), 4: 202}`: a player's leap 0x78 on its ability `item` as the others see it jump,
+/// field 4 the bar 0x194, as [`dash_aim`]'s (FACT `FUN_14075c980` sends it in mode 2; the Lunar
+/// Lancer's step LL7).
+#[must_use]
+pub fn dash_leap(player: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
+    let bar = trove_world::inventory::ContainerKind::Bar.index();
+    let velocity = [Param::Vec3f(velocity)];
+    leap_rpc((player, bar), item, net_event::SET_LEAP_VELOCITY, &velocity)
+}
+
 /// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f velocity)·00),
 /// 4: 11}`: the item RPC of a mob's leap 0x78 on its ability `item`, which its ability slots 0x16
 /// hold (FACT the RPC; OBSERVED 103-463 capture 2026-11-14, the Dreadnought's 4 of 4 jumps in this

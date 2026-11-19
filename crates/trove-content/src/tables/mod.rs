@@ -51,7 +51,7 @@ pub use abilities::{
     Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse, UseKind,
 };
 pub use abilities::{BLAST_LEAP_USE, BlastLeap, CHARGED_USE, ChargeTier, Charged};
-pub use abilities::{BLINK_USE, Blink};
+pub use abilities::{BLINK_USE, Blink, GRAPPLE_USE, Grapple};
 pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
 pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
@@ -102,23 +102,28 @@ pub use effects::{
 pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace};
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
 pub use effects::{ATTACHED_COMPONENT, FamiliarForm, HitClamp, OwnerCheck};
+pub use effects::{AURA_COMPONENT, Aura};
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
 pub use effects::{
     CANDIDATE_TYPES, CHUNK_ENTITY, Filter, HAS_TAG, PREVENT_FILTER_TAG, SERVER_ENTITY,
 };
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
-    EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, PICKUP_COMPONENT,
-    PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect, SLOT_HIDE_COMPONENT,
-    SlotHide, SlotSwap,
+    EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, HolderHide,
+    PICKUP_COMPONENT, PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect,
+    SLOT_HIDE_COMPONENT, SlotHide, SlotSwap,
 };
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
 pub use effects::{
     DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, TAUNT_COMPONENT, Taunt,
 };
+pub use effects::{
+    ENERGY_SET_COMPONENT, ENERGY_VFX_COMPONENT, IMMUNITY_COMPONENT, SLOT_COOLDOWN_COMPONENT,
+    SetEnergy, SlotCooldown,
+};
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
-pub use effects::{IMMUNITY_COMPONENT, SLOT_COOLDOWN_COMPONENT, SlotCooldown};
+pub use effects::{GRAPPLE_ATTACH_COMPONENT, GRAPPLE_ATTACHED_EFFECT, GrappleAttach};
 pub use effects::{JUMP_STARTED, JUMP_TRIGGER_COMPONENT};
 pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};

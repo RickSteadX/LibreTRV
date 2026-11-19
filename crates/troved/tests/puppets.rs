@@ -1537,7 +1537,8 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     let loaded = loaded.with_world(&content);
     let players = (loaded.clone()).with_swapped_swings(&install, &content.abilities);
     // What swaps put on the listed bars adds the horse shot's swing, hitting 1/6 s into its
-    // animation (D17), and the Bard's gem swings (step BD7); every other ability swings as before.
+    // animation (D17), the Bard's gem swings (step BD7) and the Lunar Lancer's Crescent Combo
+    // (lunarlancer step LL10); every other ability swings as before.
     let hits = |players: &PlayerBuilder, path: &str| {
         let (source, set) = players.swing_set(path)?;
         let variants = set.variants.iter();
@@ -1549,7 +1550,8 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
         .filter(|path| hits(&loaded, path) != hits(&players, path))
         .collect();
     let swapped = ["01", "02", "03"].map(|n| format!("abilities/bard/basic_attack_gem_{n}"));
-    let swapped = [&swapped[..], &[format!("{KNIGHT}/horse_shot")]].concat();
+    let combo = "abilities/lunarlancer/revamp/two_hit_combo_transformed".to_owned();
+    let swapped = [&swapped[..], &[format!("{KNIGHT}/horse_shot"), combo]].concat();
     assert_eq!(moved, swapped);
     let horse = hits(&players, &format!("{KNIGHT}/horse_shot")).map(|(_, hits)| hits.concat());
     let read = |at: f32| (at - 1.0 / 6.0).abs() < 1e-3;
@@ -2773,4 +2775,280 @@ async fn until_seen<T>(
             None => {}
         }
     }
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_lunar_lancer`. A level 5 puppet of the install's Lunar Lancer, listed since
+/// lunarlancer step LL10, with its spear, away from the watcher. Its Grapple at the ground ahead:
+/// the hook, the attach and the landing's blast, and Moon Power 8. Lunar Leap: 21, its slow fall
+/// and the grapple's swap, gone 4 s on. Its swings at a pack of faes that neither die nor move
+/// raise the moon by the targets they hit, to 99. Lunarform: fuel 7 at 1, the form's rig and its
+/// box 1.5 times the player's. In it, Eclipse Spear leaves its spear, the combo hits, Lunar Slam
+/// stuns a fae, each spending, and Blessing of the Moon by a second puppet puts the friends' aura
+/// on it; the drain then ends the form, before its 30 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform() {
+    use std::sync::Arc;
+    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use trove_entity::wires::STATS;
+    use trove_entity::{Change, UpdateView, Val};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const LANCER: &str = "abilities/lunarlancer/revamp";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor move, and hurt little.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = (players.with_world(&content)).with_swapped_swings(&install, &content.abilities);
+    let knight = 0;
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let friend = harness.allow_and_skip(FRIEND_ACCOUNT, "Friend").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let friend = add(&harness, friend, true).await;
+    let me = puppet.entity;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 5,
+        class: Some(ClassName::new("lunarlancer").unwrap()),
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let ability = |name: &str, aim: Option<[f32; 3]>| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{LANCER}/{name}")).unwrap()),
+        aim,
+    };
+    let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
+    // The first spawn of `name` in `log`; the entry of the effect `name` that `log` adds to
+    // `holder`, and whether it removes `entry`; whether `log` tells fuel 7 at `want`; the form's
+    // rig on the puppet, and its box (0x2A f0) made 1.5 times the player's; the friends' aura's
+    // +1000 Stability on the friend's stats.
+    let born = |log: &[RawMessage], name: &str| {
+        let path = Some(format!("{LANCER}/{name}"));
+        let mut shown = log.iter().filter_map(reading::parse_object_spawn);
+        shown
+            .find(|shown| shown.asset_path == path)
+            .map(|it| it.entity)
+    };
+    let held = |log: &[RawMessage], holder, name: &str| {
+        let path = format!("{LANCER}/{name}");
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path)?)))
+    };
+    let ended =
+        |log: &[RawMessage], holder, (map, id)| removed_from(log, holder, map, id).then_some(());
+    let moon = |want: f32| {
+        move |log: &[RawMessage]| {
+            let fuel = |m: &RawMessage| {
+                let event = m.type_id == wire::WorldNetEvent::TYPE_ID;
+                let (who, name, params) = event.then(|| server_event(m))?;
+                match (name.as_str(), params.as_slice()) {
+                    ("OnFuelChanged", [Param::Uint(7), _, Param::F32(new)]) if who == me => {
+                        Some(*new)
+                    }
+                    _ => None,
+                }
+            };
+            log.iter().any(|m| fuel(m) == Some(want)).then_some(())
+        }
+    };
+    let rig = |log: &[RawMessage]| {
+        log.iter().find_map(|m| {
+            let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
+            (update.entity_or_container_id as u64 == me).then_some(())?;
+            let view = UpdateView::parse_lenient(&update.state).ok()?;
+            match view.component(0x50)?.field(0)? {
+                Val::Str(rig) => rig.contains("transform").then_some(()),
+                _ => None,
+            }
+        })
+    };
+    let sized = |log: &[RawMessage]| {
+        let grown = troved::world::content::PLAYER_BOUNDS.map(|side| side * 1.5);
+        log.iter().find_map(|m| {
+            let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
+            (update.entity_or_container_id as u64 == me).then_some(())?;
+            let view = UpdateView::parse_lenient(&update.state).ok()?;
+            match view.component(0x2A)?.field(0)? {
+                Val::Floats(size) => (size.as_slice() == grown).then_some(()),
+                _ => None,
+            }
+        })
+    };
+    let aura = |log: &[RawMessage]| {
+        log.iter().find_map(|m| {
+            let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
+            (update.entity_or_container_id as u64 == friend.entity).then_some(())?;
+            let view = UpdateView::parse_lenient(&update.state).ok()?;
+            let patch = view.component(STATS)?.patch(0, 1)?;
+            patch.entries.iter().find_map(|(_, change)| match change {
+                Change::Replace(Val::Obj(modifier)) => {
+                    (modifier.get(0, 2) == Some(&Val::F32(1_000.0))).then_some(())
+                }
+                _ => None,
+            })
+        })
+    };
+    let energy = async || status(&harness, puppet.id).await.energy;
+    let until_energy = async |want: &dyn Fn(i64) -> bool| {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        loop {
+            let now = energy().await;
+            if now.is_some_and(want) {
+                return now.unwrap();
+            }
+            assert!(std::time::Instant::now() < deadline, "energy {now:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let world = &mut player.world;
+
+    // The switch puts the moon at 0; the spear on, 24 blocks off the watcher.
+    let class = ClassName::new("lunarlancer").unwrap();
+    act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    let switched = std::time::Instant::now();
+    until_energy(&|energy| energy == 0).await;
+    let spear = PrefabPath::new("equipment/starterweapon_lunarlancer").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(spear.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: None,
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    act(&harness, puppet.id, PuppetAction::Equip { prefab: spear }).await;
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    act(&harness, puppet.id, teleport([x + 24.0, y, z])).await;
+    act(&harness, puppet.id, PuppetAction::Face { yaw_degrees: 0.0 }).await;
+
+    // Grapple, once the switch's 4 s have run, at the ground 6 ahead: the hook, its attach, the
+    // landing's blast where it pulled the puppet, and 8.
+    tokio::time::sleep(Duration::from_millis(5_500).saturating_sub(switched.elapsed())).await;
+    let ground = Some([x + 24.0, y - 0.5, z + 6.0]);
+    act(&harness, puppet.id, ability("spear_throw_delegate", ground)).await;
+    let blast = |log: &[RawMessage]| born(log, "spear_throw_grapple_effect_explosion");
+    let (log, _) = until_seen(world, TIMEOUT, blast).await;
+    assert!(born(&log, "spear_throw_grapple_effect_projectile").is_some());
+    assert!(born(&log, "spear_throw_grapple_effect_attach").is_some());
+    assert_eq!(until_energy(&|energy| energy > 0).await, 8);
+    assert!(status(&harness, puppet.id).await.position[2] > z + 3.0);
+
+    // Lunar Leap: 21, its slow fall and the grapple's swap, gone 4 s on.
+    act(&harness, puppet.id, ability("lunar_leap_delegate", None)).await;
+    let swapped = |log: &[RawMessage]| held(log, me, "lunar_leap_effect_grapple_swap");
+    let (log, swap) = until_seen(world, TIMEOUT, swapped).await;
+    let leapt = std::time::Instant::now();
+    assert!(held(&log, me, "lunar_leap_effect_slowfall").is_some());
+    assert_eq!(until_energy(&|energy| energy > 8).await, 21);
+    until_seen(world, TIMEOUT, |log| ended(log, me, swap)).await;
+    let swap_lasted = leapt.elapsed().as_secs_f32();
+    assert!((3.5..=4.75).contains(&swap_lasted), "{swap_lasted}");
+
+    // A pack of faes ahead: each swing raises the moon by the targets it hits, up to 99.
+    let mob = MobName::new("fae").unwrap();
+    let spawn = PuppetAction::Spawn { mob, count: 5 };
+    for _ in 0..2 {
+        act(&harness, puppet.id, spawn.clone()).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let pack = status(&harness, puppet.id).await.mobs;
+    let n = pack.len() as f32;
+    let centre = [0, 1, 2].map(|k| pack.iter().map(|mob| mob.position[k]).sum::<f32>() / n);
+    act(
+        &harness,
+        puppet.id,
+        teleport([centre[0], centre[1], centre[2] - 1.5]),
+    )
+    .await;
+    act(&harness, puppet.id, PuppetAction::Face { yaw_degrees: 0.0 }).await;
+    let swing = async || {
+        let before = status(&harness, puppet.id).await;
+        act(&harness, puppet.id, ability("basic_melee_delegate", None)).await;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let after = status(&harness, puppet.id).await;
+        let gained = after.energy.unwrap_or(0) - before.energy.unwrap_or(0);
+        (gained, after.hits_dealt - before.hits_dealt)
+    };
+    let (gained, hits) = swing().await;
+    eprintln!("the first swing hit {hits} of {n} faes");
+    assert!(hits > 0 && gained == hits as i64, "{gained} {hits}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while energy().await.is_some_and(|energy| energy < 99) {
+        assert!(std::time::Instant::now() < deadline, "{:?}", energy().await);
+        swing().await;
+    }
+
+    // Lunarform: fuel 7 at 1, the form's rig and its size.
+    act(&harness, puppet.id, ability("moon_blessing_delegate", None)).await;
+    let (mut log, ()) = until_seen(world, TIMEOUT, moon(1.0)).await;
+    let formed = std::time::Instant::now();
+    if rig(&log).is_none() {
+        log.extend(until_seen(world, TIMEOUT, rig).await.0);
+    }
+    if sized(&log).is_none() {
+        until_seen(world, TIMEOUT, sized).await;
+    }
+
+    // Eclipse Spear at a fae, its spear; the combo hits; Lunar Slam by a fae stuns it.
+    let fae = pack[0].clone();
+    let [fx, fy, fz] = fae.position;
+    let (before, middle) = (energy().await.unwrap(), Some([fx, fy + 1.0, fz]));
+    act(&harness, puppet.id, ability("spear_throw_delegate", middle)).await;
+    let spear = |log: &[RawMessage]| born(log, "spear_throw_transformed_effect_spear");
+    until_seen(world, TIMEOUT, spear).await;
+    assert!(before - energy().await.unwrap() >= 10);
+    let (_, hits) = swing().await;
+    assert!(hits > 0);
+    let before = energy().await.unwrap();
+    act(&harness, puppet.id, teleport([fx, fy, fz - 1.0])).await;
+    act(&harness, puppet.id, ability("lunar_leap_delegate", None)).await;
+    let stun = |log: &[RawMessage]| held(log, fae.entity, "lunar_leap_transformed_stun");
+    until_seen(world, TIMEOUT, stun).await;
+    assert!(before - energy().await.unwrap() >= 10);
+
+    // Blessing of the Moon by the friend, 24 blocks the other way: the friends' aura on it.
+    let by_friend = [x - 24.0, y, z];
+    act(&harness, friend.id, teleport(by_friend)).await;
+    act(&harness, puppet.id, teleport([x - 22.0, y, z])).await;
+    let blessing = ability("moon_blessing_transformed", Some(by_friend));
+    act(&harness, puppet.id, blessing).await;
+    until_seen(world, TIMEOUT, aura).await;
+
+    // The drain ends the form before its 30 s.
+    until_seen(world, Duration::from_secs(30), moon(0.0)).await;
+    assert!(formed.elapsed() < Duration::from_secs(29));
 }

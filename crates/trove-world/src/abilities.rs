@@ -73,7 +73,9 @@
 //! the effects of its self-casts' and leaps' items ([`Interaction::items`]). An item a gem's swap
 //! takes off the bar cancels its live ability, sending nothing, and its queued begins to the owner
 //! ([`Registry::cancel_gone`]). A picked begin ([`AbilityInput::Picked`]) runs the item a picker
-//! plays, shown under the picker's id and waiting on the picker's cooldown too. A melee, bare or
+//! plays, shown under the picker's id, waiting on the picker's cooldown too and starting its f1
+//! ([`AbilityUse::pick_cooldown`]; the Lunar Lancer's step LL3), and a bar item's own
+//! requirements, all read, hold its begin, a picker's what it plays. A melee, bare or
 //! picked, holds the interaction and its slow, paying its f5 and starting its f23 at its begin
 //! ([`RunningKind::Swings`]), since troved swings it (the knight's step KN4). A pick
 //! through a fuel picker waits on that picker's cooldown too and starts it ([`PickedBy::fuel`]),
@@ -90,7 +92,29 @@
 //! at its begin; its first `SetDirection` ([`AbilityInput::Blink`]), before its end or after it,
 //! pays its f1 by the above-zero rule or does nothing at all, then its 0x146 is born where its
 //! player stood and its player recorded where its box swept along the direction stops, with no
-//! word to its client (`Sim::blink`), and its f6 starts (the Fae Trickster's step FT4).
+//! word to its client (`Sim::blink`), and its f6 starts (the Fae Trickster's step FT4). A
+//! grapple 0x27C starts nothing at its begin and keeps the first origin its client sends; its
+//! end is its release, which the others are told is its end, starts its f9 and fires its hook at
+//! that origin, or at the first within `GRAPPLE_WAIT` of the release, drawn as it came, and leaves
+//! it live (FACT `FUN_1406e26e0`, `FUN_1406e2200`). Its hook's attach holds it
+//! (`Sim::hold_grapple`); one with no origin within `GRAPPLE_WAIT`, or no hold within f15 of its
+//! fire, or cut short unheld, misses: it ends, its cooldown cut by f34 (FACT `FUN_1406e32e0`; the
+//! Lunar Lancer's step LL8). A held one pulls its player's copy at f17 a second (f17 × dt each
+//! tick), told to no one, and lands where its next step would pass the point or the distance
+//! stalls: it pays f2 by f33's rule, its item's 0x146 is born at its player with no draw, and its
+//! attach goes at the next tick (FACT `FUN_1406e40d0`, `FUN_1406e3850`, `FUN_1406e25c0`,
+//! `FUN_1406e32e0`). A begin or any cancel cuts a released one short, and a jump a held one (FACT
+//! `FUN_1406e3ad0`): its cooldown is cut to 0, then unheld it misses; held, it pays f2 but for a
+//! dead player (ours) and its attach goes (FACT `FUN_1406e3610`; INFERRED ready, the design's D14;
+//! step LL9).
+//! A leap 0x78 runs as a charge, but its end, so far and paid, jumps at f28 × its player's velocity
+//! plus f20 at the target and f21 up, at most twice |(f20, f21)|, which the others are told, and
+//! troved flies its copy under the players' gravity, told to no one, until it falls onto a block,
+//! slamming there (`Sim::leap_slam`), or at the charge's other two rules; one that does not jump
+//! slams where it stands, where a mob's does not (`mobs::leap`; FACT `FUN_14075c400`,
+//! `FUN_14075a930`, `FUN_14075c980`, `FUN_14075d820`; INFERRED the slam at once; ours the slam at
+//! the touchdown, as troved reads no leap state's keys on a player's rig, where the official may
+//! hit earlier, after its f23 look-ahead; the Lunar Lancer's step LL7, exe read R2).
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
@@ -101,8 +125,8 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, Blink, CHANNEL_USE, Dash, Fan, Melee, Modifier, Multishot, Readiness,
-    Rush, SelfCast, Thrower, UseKind, prefab_key,
+    AbilityUse, AbilityUses, BlastLeap, Blink, CHANNEL_USE, Condition, Dash, Fan, Grapple, LeapUse,
+    Melee, Modifier, Multishot, Readiness, Rush, SelfCast, Thrower, UseKind, prefab_key,
 };
 
 use crate::ability_entities::{EntitySpawn, ShotHit};
@@ -113,7 +137,7 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::instance::{Instance, Player};
 use crate::mobs::leap::{CHARGE_LABEL, NO_JUMP};
-use crate::motion::Terrain;
+use crate::motion::{FALL_LIMIT, PLAYER_BOUNDS, PLAYER_GRAVITY, Terrain, body_box, sweep};
 use crate::registry::Registry;
 use crate::stats::{COOLDOWN_SPEED, Source, StatChange};
 
@@ -181,7 +205,7 @@ const DASH_REACH: f32 = 15.0;
 /// blocks (FACT `FUN_14075a930`).
 const DASH_SHORT: f32 = 0.5;
 
-/// How long a charge flies at most, from its jump (FACT `FUN_14075d820`: start + 5 < now).
+/// How long a charge or a leap flies at most, from its jump (FACT `FUN_14075d820`: start + 5 < now).
 const RUSH_LONGEST: Duration = Duration::from_secs(5);
 
 /// What a charge's jump adds to its first squared distance, so that a first position no farther
@@ -191,6 +215,17 @@ const RUSH_SLACK: f32 = 0.01;
 /// How far below its player a blast leap's ray looks for ground, in blocks (FACT
 /// `FUN_14061f7b0`).
 const LEAP_RAY: f32 = 50.0;
+
+/// How long after a grapple's release its origin may still come and fire it (FACT
+/// `FUN_1406e40d0`: +0xA08 + 0.5).
+const GRAPPLE_WAIT: Duration = Duration::from_millis(500);
+
+/// A held grapple lands once its distance to the point changes by less than this in a step (FACT
+/// `FUN_1406e40d0`).
+const PULL_STALL: f32 = 0.001;
+
+/// A held grapple's first distance is its player's at the hold plus this (FACT `FUN_1406e3d40`).
+pub(crate) const HOLD_SLACK: f32 = 0.01;
 
 /// Whether a cooldown the interaction starts ignores stat 18: the item's tag
 /// `nocooldownreduction` decides (FACT, `FUN_14065ca10`), which the use tables do not read, so
@@ -362,9 +397,13 @@ pub enum AbilityInput {
         path: String,
     },
     /// `BeginJumpWithId`: its player's jump, whose start each held 0x388 hears at once
-    /// (`Sim::hear_jump`; faetrickster step FT3). troved has no jump check (the exe's asks the
-    /// jump provider, `FUN_140764330`).
+    /// (`Sim::hear_jump`; faetrickster step FT3) and which cuts its player's held grapple short
+    /// (`Player::jump_cuts`). troved has no jump check (the exe's asks the jump provider,
+    /// `FUN_140764330`).
     Jumped,
+    /// `SetMode`: its player's quick-slot mode, 0 adventure and 1 build, which the conditions
+    /// `quickslotmode` ask (`Sim::set_mode`; the Lunar Lancer's step LL2).
+    Mode(i64),
     /// A begin troved does not run on the engine: it interrupts the running ability and becomes
     /// the current counter.
     Other {
@@ -485,6 +524,13 @@ pub enum RunningKind {
         /// Its flight, from its jump at its end until it stops.
         flight: Option<Flight>,
     },
+    /// A leap 0x78 (module docs).
+    Leap {
+        /// Its latest target, clamped, from `SetPositionTarget`.
+        target: Option<[f32; 3]>,
+        /// Its flight, from its jump at its end until it slams.
+        flight: Option<Lob>,
+    },
     /// A 0xBE's charge.
     Charge {
         /// Whether it fired, which it does once.
@@ -510,6 +556,34 @@ pub enum RunningKind {
         /// Whether its `SetDirection` came, which it takes once.
         blinked: bool,
     },
+    /// A 0x27C's grapple (module docs).
+    Grapple(Grappling),
+}
+
+/// A grapple's state ([`RunningKind::Grapple`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grappling {
+    /// Its first origin: where, along what, its draw and when it arrived.
+    pub origin: Option<([f32; 3], [f32; 3], u64, Instant)>,
+    /// When its release came.
+    pub released: Option<Instant>,
+    /// When its hook fired.
+    pub fired: Option<Instant>,
+    /// Where its attach holds it.
+    pub held: Option<Hold>,
+}
+
+/// A grapple's hold and pull ([`Grappling`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hold {
+    /// The point, stored once.
+    pub at: [f32; 3],
+    /// The attach, which goes at the grapple's end.
+    pub attach: EntityId,
+    /// Its player's distance to the point at its last step.
+    pub last: f32,
+    /// When it last stepped.
+    pub pulled: Instant,
 }
 
 /// A charge's flight ([`RunningKind::Rush`]; FACT `FUN_14075a930`, `FUN_14075d820`).
@@ -525,6 +599,17 @@ pub struct Flight {
     pub last: f32,
     /// What its path hit hit, each once a use.
     pub hit: BTreeSet<EntityId>,
+}
+
+/// A leap's flight ([`RunningKind::Leap`]; FACT `FUN_14075a930`, `FUN_14075d820`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lob {
+    /// Its velocity, in blocks per second.
+    pub velocity: [f32; 3],
+    /// When it jumped.
+    pub jumped: Instant,
+    /// When its copy last stepped.
+    pub stepped: Instant,
 }
 
 /// An item RPC in the queue.
@@ -719,6 +804,30 @@ impl Interaction {
         unthrown || self.begin_queued(counter)
     }
 
+    /// Holds its live grapple, fired and not held, by `hold` when the slot type of its item is
+    /// one of `slot_types` (FACT `FUN_1406e0bc0`, `FUN_1406e3d40`: the point stored once): whether
+    /// it did.
+    pub(crate) fn hold_grapple(
+        &mut self,
+        abilities: &AbilityUses,
+        slot_types: &[i64],
+        hold: Hold,
+    ) -> bool {
+        let Some(running) = self.running.as_mut().filter(|running| running.is_live()) else {
+            return false;
+        };
+        let slot_type = abilities.get(&running.path).and_then(|use_| use_.slot_type);
+        let RunningKind::Grapple(grapple) = &mut running.kind else {
+            return false;
+        };
+        let holds = grapple.fired.is_some() && grapple.held.is_none();
+        let holds = holds && slot_type.is_some_and(|slot_type| slot_types.contains(&slot_type));
+        if holds {
+            grapple.held = Some(hold);
+        }
+        holds
+    }
+
     /// Whether `counter` runs as a 0x6C's swings, ended or not ([`Registry::swings`]).
     #[must_use]
     pub fn swings(&self, counter: i64) -> bool {
@@ -846,6 +955,13 @@ pub(crate) enum Handed {
         /// Where it lands.
         to: [f32; 3],
     },
+    /// A leap's slam where its player stands (`Sim::leap_slam`).
+    Slam {
+        /// The player's entity.
+        owner: EntityId,
+        /// Its ability's path.
+        path: String,
+    },
     /// A blink's paid move along its unit direction (`Sim::blink`).
     Blink {
         /// The player's entity.
@@ -855,8 +971,14 @@ pub(crate) enum Handed {
         /// The direction.
         direction: [f32; 3],
     },
-    /// A blast leap's blast over ground: its explosion's spawn, carrying its draw (module docs).
+    /// A blast leap's blast over ground: its explosion's spawn, carrying its draw, or a grapple's
+    /// landing, with none (module docs).
     Blast(Box<EntitySpawn>),
+    /// A grapple's end, whose attach goes at the next tick (module docs).
+    Unhook {
+        /// The attach.
+        attach: EntityId,
+    },
     /// A breath's spend of its owner's pool of its fuel type at its arrival, or a multishot's after
     /// its volley (module docs).
     Spend {
@@ -934,6 +1056,9 @@ struct Asked {
     /// The 0x10E paths whose f2 effects do not all pass CanApply on the owner
     /// ([`Instance::cannot_apply`]).
     cannot_apply: BTreeSet<String>,
+    /// The paths of the owner's bar whose own requirements, all read, it fails
+    /// ([`Instance::unmet`]).
+    unmet: BTreeSet<String>,
     /// The items of the owner's record that an effect it holds comes from
     /// ([`Instance::held_items`]).
     holding: BTreeSet<u64>,
@@ -1027,9 +1152,9 @@ impl<'a> Scene<'a> {
 
 /// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
 /// shooter, a 0x2FC fan, a 0x7E0 multishot, a 0xBE charged shooter, a 0x72 thrower, a 0x222
-/// launcher, a 0x78 teleport, a 0x184 channel, a 0x198 breath, a 0x6C melee, which troved swings,
-/// a 0x16E summon with f13 0 or 1 (`RELEASE_AT_END`) or a 0x10E self-cast with f9 false and, with a
-/// finder, f20 true, or a 0xE6 blink.
+/// launcher, a 0x78 teleport, charge or leap, a 0x184 channel, a 0x198 breath, a 0x6C melee, which
+/// troved swings, a 0x16E summon with f13 0 or 1 (`RELEASE_AT_END`) or a 0x10E self-cast with f9 false and, with a
+/// finder, f20 true, a 0xE6 blink or a 0x27C grapple.
 /// Not a self-cast with f9 true, since when its effects apply is UNKNOWN (note section 4.3), nor
 /// one with a finder and f20 false, whose refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
@@ -1043,9 +1168,11 @@ pub fn engine_begins(ability: &AbilityUse) -> bool {
         | UseKind::Launcher(_)
         | UseKind::Dash(_)
         | UseKind::Rush(_)
+        | UseKind::Leap(_)
         | UseKind::Channel(_)
         | UseKind::Breath(_)
         | UseKind::Blink(_)
+        | UseKind::Grapple(_)
         | UseKind::Melee(_) => true,
         UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
         UseKind::Summon(summon) => RELEASE_AT_END.contains(&summon.release),
@@ -1056,6 +1183,16 @@ pub fn engine_begins(ability: &AbilityUse) -> bool {
 /// The energy rule of `melee`'s f5: above 0, or with f31 not below 0 (FACT census exe 5).
 fn melee_rule(melee: &Melee) -> EnergyRule {
     if melee.debt {
+        EnergyRule::NotBelowZero
+    } else {
+        EnergyRule::AboveZero
+    }
+}
+
+/// The energy rule of a blast leap's spend: with f18 at any energy, a negative f8 a gain, else
+/// above 0 (FACT `FUN_14061f6c0`). Its begin's check stays above 0 (FACT `FUN_14061f5a0`).
+fn leap_rule(leap: &BlastLeap) -> EnergyRule {
+    if leap.pays_always {
         EnergyRule::NotBelowZero
     } else {
         EnergyRule::AboveZero
@@ -1273,7 +1410,7 @@ impl Player {
                 slot_type,
             } => self.other(scene, counter, path, slot_type),
             // Heard by the instance alone (`Instance::ability_input`).
-            AbilityInput::Jumped => {}
+            AbilityInput::Jumped | AbilityInput::Mode(_) => {}
         }
     }
 
@@ -1448,6 +1585,7 @@ impl Player {
             #[allow(clippy::cast_precision_loss)]
             UseKind::Dash(Dash { cost, .. })
             | UseKind::Rush(Rush { cost, .. })
+            | UseKind::Leap(LeapUse { cost, .. })
             | UseKind::Blink(Blink { cost, .. }) => self
                 .energy(now)
                 .may_begin(*cost as f32, EnergyRule::AboveZero),
@@ -1455,6 +1593,12 @@ impl Player {
             UseKind::Melee(melee) => self
                 .energy(now)
                 .may_begin(melee.cost as f32, melee_rule(melee)),
+            // Above 0 for a cost of 1 or more alone (FACT `FUN_1406e2340`).
+            #[allow(clippy::cast_precision_loss)]
+            UseKind::Grapple(Grapple { cost, .. }) => {
+                let energy = self.energy(now);
+                *cost < 1 || energy.may_begin(*cost as f32, EnergyRule::AboveZero)
+            }
             // A channel's f23 health a tick is not run (`ChannelUse::runs_whole`), and a breath
             // costs nothing (FACT, no field).
             UseKind::Launcher(_) | UseKind::Channel(_) | UseKind::Breath(_) => true,
@@ -1464,7 +1608,8 @@ impl Player {
         };
         // A 0x10E's CanApply, asked of its f2 before the player was borrowed (module docs).
         let effects = !scene.asked.cannot_apply.contains(&ability.path);
-        energy && effects && self.cooldowns().ready(&ability.path)
+        let met = !scene.asked.unmet.contains(&ability.path);
+        energy && effects && met && self.cooldowns().ready(&ability.path)
     }
 
     /// Starts `begin` when its check passes, interrupting the live ability first: whether it
@@ -1475,10 +1620,11 @@ impl Player {
             return false;
         };
         let picker = begin.picker.as_ref();
-        let cooling = |path: &String| !self.cooldowns().ready(path);
-        let held = picker.is_some_and(|picker| {
-            cooling(&picker.path) || picker.fuel.as_ref().is_some_and(cooling)
-        });
+        // Its picker's cooldown and own requirements hold it too.
+        let holds =
+            |path: &String| !self.cooldowns().ready(path) || scene.asked.unmet.contains(path);
+        let held = picker
+            .is_some_and(|picker| holds(&picker.path) || picker.fuel.as_ref().is_some_and(holds));
         if held || !self.may_begin(scene, ability, begin.item) {
             return false;
         }
@@ -1519,6 +1665,11 @@ impl Player {
             && let UseKind::FuelPick(pick) = &fuel.kind
         {
             self.start_cooldown(scene, &fuel.path, pick.cooldown, ("", ""), 1);
+        }
+        // A picker's own f1 starts at its begin (FACT `FUN_1406e5610`).
+        let picked = begin.picker.as_ref().and_then(|by| abilities.get(&by.path));
+        if let Some(picker) = picked.filter(|picker| picker.pick_cooldown > 0.0) {
+            self.start_cooldown(scene, &picker.path, picker.pick_cooldown, ("", ""), 1);
         }
         let (owner, item) = (self.entity, item.to_owned());
         scene.handed.push(Handed::Began {
@@ -1618,7 +1769,7 @@ impl Player {
             // Its blast waits for f6 (FACT `FUN_14061fea0`; module docs).
             UseKind::BlastLeap(leap) => {
                 #[allow(clippy::cast_precision_loss)]
-                self.spend(scene, leap.cost as f32, EnergyRule::AboveZero);
+                self.spend(scene, leap.cost as f32, leap_rule(leap));
                 self.start_cooldown(scene, path, f64::from(leap.cooldown), ("", ""), 1);
                 self.set_cast(scene, begin.item, leap.cast_modifiers.clone());
                 if !leap.effects.is_empty() {
@@ -1650,6 +1801,16 @@ impl Player {
                     flight: None,
                 }
             }
+            // So too a leap's (FACT `FUN_14075cd50`).
+            UseKind::Leap(leap) => {
+                let slow = crate::mobs::sheet::slow(leap.slow, CHARGE_LABEL, CHARGE_FLAGS);
+                self.set_cast(scene, begin.item, vec![slow]);
+                self.start_cooldown(scene, path, leap.cooldown, ("", ""), 1);
+                RunningKind::Leap {
+                    target: None,
+                    flight: None,
+                }
+            }
             // Its f14 until its end and its f17 from its begin (FACT `FUN_1406d8fe0`); it ticks
             // at the instance (`Instance::channel_due`).
             UseKind::Channel(channel) => {
@@ -1661,6 +1822,8 @@ impl Player {
             UseKind::Breath(_) => RunningKind::Breath { fired: false },
             // Nothing on the authority until its `SetDirection` (FACT `FUN_1407a48b0`).
             UseKind::Blink(_) => RunningKind::Blink { blinked: false },
+            // Nothing at its begin either (FACT `FUN_1406e4040`).
+            UseKind::Grapple(_) => RunningKind::Grapple(Grappling::default()),
             UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => {
                 return;
             }
@@ -1744,6 +1907,23 @@ impl Player {
         if running.kind == (RunningKind::SelfCast { off: true }) {
             self.toggle_off(scene, running.item);
         }
+        match running.kind {
+            RunningKind::Grapple(Grappling {
+                released: Some(_),
+                held: None,
+                ..
+            }) => {
+                self.cut_cooldown(&running.path, 0.0);
+                self.cut_miss(scene.abilities, &running.path);
+            }
+            RunningKind::Grapple(Grappling {
+                held: Some(hold), ..
+            }) => {
+                self.unhook(scene, &running.path, hold.attach, false);
+                self.cut_cooldown(&running.path, 0.0);
+            }
+            _ => {}
+        }
         Some(running.counter)
     }
 
@@ -1818,9 +1998,9 @@ impl Player {
         queue.retain(|queued| queued.counter() != counter);
     }
 
-    /// Drops the pending blast of the running leap, ended or not, and the flight of the running
-    /// charge, when `drops` says so (module docs): it never blasts, and draws nothing; it hits
-    /// nothing more.
+    /// Drops the pending blast of the running blast leap, ended or not, and the flight of the
+    /// running charge or leap, when `drops` says so (module docs): it never blasts, and draws
+    /// nothing; it hits nothing more.
     fn drop_blast(&mut self, drops: impl FnOnce(&Running) -> bool) {
         let running = self.interaction_mut().running.as_mut();
         match running
@@ -1829,6 +2009,7 @@ impl Player {
         {
             Some(RunningKind::BlastLeap { blasted }) => *blasted = true,
             Some(RunningKind::Rush { flight, .. }) => *flight = None,
+            Some(RunningKind::Leap { flight, .. }) => *flight = None,
             _ => {}
         }
     }
@@ -1843,12 +2024,19 @@ impl Player {
         else {
             return;
         };
+        if matches!(running.kind, RunningKind::Grapple(_)) {
+            self.release(scene);
+            return;
+        }
         running.ended = true;
         let (item, path, heard) = (running.item, running.path.clone(), running.heard);
         let off = running.kind == (RunningKind::SelfCast { off: true });
+        let leaps = matches!(running.kind, RunningKind::Leap { .. });
         let (aim, dash) = match running.kind {
             RunningKind::Summon { aim } => (Some(aim), None),
-            RunningKind::Dash { target } | RunningKind::Rush { target, .. } => (None, target),
+            RunningKind::Dash { target }
+            | RunningKind::Rush { target, .. }
+            | RunningKind::Leap { target, .. } => (None, target),
             RunningKind::ShotLoop { .. }
             | RunningKind::SelfCast { .. }
             | RunningKind::Throw { .. }
@@ -1857,6 +2045,7 @@ impl Player {
             | RunningKind::Channel { .. }
             | RunningKind::Breath { .. }
             | RunningKind::Blink { .. }
+            | RunningKind::Grapple(_)
             | RunningKind::Swings => (None, None),
         };
         trace!(session = %scene.owner, "an ability ended");
@@ -1865,7 +2054,9 @@ impl Player {
         });
         self.heard_end(scene, heard);
         // A summon the engine runs releases at its end (RELEASE_AT_END).
-        if let Some(aim) = aim {
+        if leaps {
+            self.leap(scene, (item, &path), dash);
+        } else if let Some(aim) = aim {
             let owner = self.entity;
             scene
                 .handed
@@ -1972,6 +2163,231 @@ impl Player {
         }
     }
 
+    /// A leap's jump at its end, its item and path `(item, path)`, at `target`, its last
+    /// `SetPositionTarget`'s (FACT `FUN_14075a930`, module docs): farther than [`NO_JUMP`] and paid
+    /// by its f5, it flies from where the authority has the player at f28 × its velocity + f20 at
+    /// the target + f21 up, at most twice |(f20, f21)| (FACT `FUN_14075c980`), which the others are
+    /// told; else it slams where the player stands once released (INFERRED, module docs).
+    fn leap(&mut self, scene: &mut Scene<'_>, (item, path): (u64, &str), target: Option<[f32; 3]>) {
+        let Some(UseKind::Leap(leap)) = scene.abilities.get(path).map(|use_| &use_.kind) else {
+            return;
+        };
+        let at = self.position.to_array();
+        let way = target.map_or([0.0; 3], |target| [0, 1, 2].map(|k| target[k] - at[k]));
+        let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
+        #[allow(clippy::cast_precision_loss)]
+        let cost = leap.cost as f32;
+        let owner = self.entity;
+        if length <= NO_JUMP || !self.spend(scene, cost, EnergyRule::AboveZero) {
+            let path = path.to_owned();
+            scene.handed.push(Handed::Slam { owner, path });
+            return;
+        }
+        let mut velocity =
+            [0, 1, 2].map(|k| leap.carry * self.velocity[k] + leap.speed * way[k] / length);
+        velocity[1] += leap.rise;
+        let (speed, most) = (
+            squared(velocity, [0.0; 3]).sqrt(),
+            2.0 * leap.speed.hypot(leap.rise),
+        );
+        if speed > most {
+            velocity = velocity.map(|k| k * most / speed);
+        }
+        scene.tell_others(&WorldEvent::DashLeapt {
+            player: owner,
+            item,
+            velocity,
+        });
+        let lob = Lob {
+            velocity,
+            jumped: scene.now,
+            stepped: scene.now,
+        };
+        if let Some(Running {
+            kind: RunningKind::Leap { flight, .. },
+            ..
+        }) = self.interaction_mut().running.as_mut()
+        {
+            *flight = Some(lob);
+        }
+    }
+
+    /// The running grapple's release, once (module docs): its end told and heard, its f9 started,
+    /// then its hook.
+    fn release(&mut self, scene: &mut Scene<'_>) {
+        let Some(running) = self.interaction_mut().running.as_mut() else {
+            return;
+        };
+        let RunningKind::Grapple(grapple) = &mut running.kind else {
+            return;
+        };
+        if grapple.released.replace(scene.now).is_some() {
+            return;
+        }
+        let (path, heard) = (running.path.clone(), running.heard.take());
+        scene.tell_others(&WorldEvent::InteractionEnded {
+            player: self.entity,
+        });
+        self.heard_end(scene, heard);
+        if let Some(UseKind::Grapple(grapple)) = scene.abilities.get(&path).map(|use_| &use_.kind) {
+            self.start_cooldown(scene, &path, grapple.cooldown, ("", ""), 1);
+        }
+        self.hook(scene);
+    }
+
+    /// The running grapple's hook, once it is released and holds its origin (module docs).
+    fn hook(&mut self, scene: &mut Scene<'_>) {
+        let owner = self.entity;
+        let Some(running) = self.interaction_mut().running.as_mut() else {
+            return;
+        };
+        let RunningKind::Grapple(grapple) = &mut running.kind else {
+            return;
+        };
+        let (Some(_), Some((origin, direction, draw, arrived)), None) =
+            (grapple.released, grapple.origin, grapple.fired)
+        else {
+            return;
+        };
+        grapple.fired = Some(scene.now);
+        scene.handed.push(Handed::Fire(Fire {
+            owner,
+            item: running.item,
+            path: running.path.clone(),
+            draw,
+            origin,
+            direction,
+            arrived,
+            shot: 0,
+            hit: ShotHit::Full,
+        }));
+    }
+
+    /// The running grapple's miss when due (module docs): no origin within [`GRAPPLE_WAIT`] of its
+    /// release (INFERRED the end, the Lunar Lancer design's section 2.8), or no hold within f15 of
+    /// its fire (FACT `FUN_1406e40d0`).
+    fn grapple_due(&mut self, scene: &mut Scene<'_>) {
+        let Some(running) = self.interaction().live() else {
+            return;
+        };
+        let (RunningKind::Grapple(grapple), Some(UseKind::Grapple(use_))) = (
+            &running.kind,
+            scene.abilities.get(&running.path).map(|use_| &use_.kind),
+        ) else {
+            return;
+        };
+        let unheld = Duration::try_from_secs_f32(use_.unheld).unwrap_or_default();
+        let missed = match (grapple.released, grapple.fired, grapple.held) {
+            (Some(at), None, _) => scene.now >= at + GRAPPLE_WAIT,
+            (_, Some(at), None) => use_.unheld >= 0.0 && scene.now > at + unheld,
+            _ => false,
+        };
+        let path = running.path.clone();
+        if let Some(running) = self.interaction_mut().running.as_mut().filter(|_| missed) {
+            running.ended = true;
+            self.cut_miss(scene.abilities, &path);
+        }
+        self.pull(scene);
+    }
+
+    /// A jump of the owner ([`Instance::jumped`]): its held grapple cut short (module docs); one
+    /// not yet held aims or flies on (FACT `FUN_1406e3ad0`: the jump interrupts only attached).
+    fn jump_cuts(&mut self, scene: &mut Scene<'_>) {
+        if self.holds_grapple() {
+            self.cancel_live(scene);
+        }
+    }
+
+    /// Whether the live ability is a held grapple, which a jump cuts short.
+    fn holds_grapple(&self) -> bool {
+        let live = self.interaction().live().map(|running| &running.kind);
+        matches!(
+            live,
+            Some(RunningKind::Grapple(Grappling { held: Some(_), .. }))
+        )
+    }
+
+    /// The running grapple's pull at the tick once held (module docs): its player's copy moved
+    /// f17 × dt at the point, with no word to anyone, until it lands.
+    fn pull(&mut self, scene: &mut Scene<'_>) {
+        let (feet, now) = (self.position.to_array(), scene.now);
+        let Some(running) = self.interaction_mut().running.as_mut() else {
+            return;
+        };
+        let (
+            RunningKind::Grapple(Grappling {
+                held: Some(hold), ..
+            }),
+            Some(UseKind::Grapple(use_)),
+        ) = (
+            &mut running.kind,
+            scene.abilities.get(&running.path).map(|use_| &use_.kind),
+        )
+        else {
+            return;
+        };
+        let dt = now.saturating_duration_since(hold.pulled).as_secs_f32();
+        if running.ended || dt <= 0.0 {
+            return;
+        }
+        let (left, step) = (squared(feet, hold.at).sqrt(), use_.pull_speed * dt);
+        if left < step || (hold.last - left).abs() < PULL_STALL {
+            running.ended = true;
+            let (path, attach) = (running.path.clone(), hold.attach);
+            self.unhook(scene, &path, attach, true);
+            return;
+        }
+        (hold.last, hold.pulled) = (left, now);
+        let to = [0, 1, 2].map(|k| feet[k] + (hold.at[k] - feet[k]) / left * step);
+        self.position = Position::new(to[0], to[1], to[2]);
+    }
+
+    /// A held grapple's end at `path` (module docs): f2 paid by f33's rule, but by a dead player,
+    /// its attach `attach` gone, and where it `landed` its item's 0x146 born at its player.
+    fn unhook(&mut self, scene: &mut Scene<'_>, path: &str, attach: EntityId, landed: bool) {
+        let Some(ability) = scene.abilities.get(path) else {
+            return;
+        };
+        let UseKind::Grapple(grapple) = &ability.kind else {
+            return;
+        };
+        let rule = if grapple.pays_always {
+            EnergyRule::NotBelowZero
+        } else {
+            EnergyRule::AboveZero
+        };
+        let owner = self.entity;
+        if landed && let Some(spawner) = &ability.spawner {
+            let inherit = (!spawner.stats.is_empty()).then(|| spawner.stats.clone());
+            let spawn = EntitySpawn::new(&spawner.prefab, self.position.to_array(), owner);
+            let spawn = EntitySpawn { inherit, ..spawn };
+            scene.handed.push(Handed::Blast(Box::new(spawn)));
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let cost = grapple.cost as f32;
+        if self.death.is_none() {
+            self.spend(scene, cost, rule);
+        }
+        scene.handed.push(Handed::Unhook { attach });
+    }
+
+    /// A grapple's miss at `path`: its cooldown cut to f35 with f34 (FACT `FUN_1406e32e0`).
+    fn cut_miss(&mut self, abilities: &AbilityUses, path: &str) {
+        if let Some(UseKind::Grapple(Grapple {
+            miss_cut: Some(cut),
+            ..
+        })) = abilities.get(path).map(|use_| &use_.kind)
+        {
+            self.cut_cooldown(path, *cut);
+        }
+    }
+
+    /// `path`'s cooldown cut to `to` seconds left, its completion told at the tick's wrap.
+    fn cut_cooldown(&mut self, path: &str, to: f64) {
+        let left = self.cooldowns().remaining(path);
+        self.cooldowns_mut().change(path, to - left, 1.0, false);
+    }
+
     /// An item RPC of `counter` for the running ability (module docs); dropped when it runs none of
     /// that counter or of the RPC's kind.
     fn rpc_now(&mut self, scene: &mut Scene<'_>, counter: i64, rpc: ItemRpc) {
@@ -1999,7 +2415,9 @@ impl Player {
             // one not finite, or after the end, is dropped.
             (
                 ItemRpc::PositionTarget(sent, position),
-                RunningKind::Dash { target } | RunningKind::Rush { target, .. },
+                RunningKind::Dash { target }
+                | RunningKind::Rush { target, .. }
+                | RunningKind::Leap { target, .. },
             ) if !running.ended && sent.iter().chain(&position).all(|axis| axis.is_finite()) => {
                 if target.replace(clamped(at, sent)).is_some() {
                     return;
@@ -2234,6 +2652,24 @@ impl Player {
                     direction,
                 });
             }
+            // Its first origin, before its release or within GRAPPLE_WAIT of it (module docs).
+            (
+                ItemRpc::Shot {
+                    origin,
+                    direction,
+                    draw,
+                    arrived,
+                },
+                RunningKind::Grapple(grapple),
+            ) if !running.ended
+                && grapple.origin.is_none()
+                && grapple
+                    .released
+                    .is_none_or(|at| arrived <= at + GRAPPLE_WAIT) =>
+            {
+                grapple.origin = Some((origin, direction, draw, arrived));
+                self.hook(scene);
+            }
             _ => trace!(session = %scene.owner, "an item RPC of another kind; dropped"),
         }
     }
@@ -2247,6 +2683,7 @@ impl Player {
             self.end_by_death(scene);
         }
         self.blast(scene, false);
+        self.grapple_due(scene);
         if self.run_queue(scene) {
             return true;
         }
@@ -2429,6 +2866,21 @@ impl Instance {
             .collect()
     }
 
+    /// The paths of `holder`'s bar whose own requirements (0x1DE) are all read and not all met at
+    /// `now` (module docs): a picker's hold the item it plays. Items off the class bar, bombs and
+    /// piñatas among them, are left to their client, as before.
+    fn unmet(&self, holder: EntityId, now: Instant) -> BTreeSet<String> {
+        let abilities = &self.content().abilities;
+        let bar = self.sim.player_of(holder).map(|(_, player)| &player.bar);
+        let items = (bar.into_iter().flatten()).filter_map(|path| abilities.get(path));
+        let items = items.filter(|item| {
+            let own = &item.requirements.conditions;
+            !own.is_empty() && own.iter().all(Condition::is_read)
+        });
+        let fails = |item: &&AbilityUse| !self.sim.meets_all(holder, &item.requirements, now);
+        items.filter(fails).map(|item| item.path.clone()).collect()
+    }
+
     /// What the check of `holder`, a player of the instance, reads of the instance for `begins`,
     /// the paths of the begins it may try, at `now` (module docs): asked before the player is
     /// borrowed.
@@ -2440,14 +2892,15 @@ impl Instance {
     ) -> Asked {
         let begins: Vec<&str> = begins.into_iter().collect();
         let bears = |path: &&str| Some((prefab_key(path), self.bears_pinata(path)?));
-        // Only a begin reads it.
-        let holding = if begins.is_empty() {
-            BTreeSet::new()
+        // Only a begin reads them.
+        let (holding, unmet) = if begins.is_empty() {
+            (BTreeSet::new(), BTreeSet::new())
         } else {
-            self.held_items(holder)
+            (self.held_items(holder), self.unmet(holder, now))
         };
         Asked {
             cannot_apply: self.cannot_apply(holder, begins.iter().copied(), now),
+            unmet,
             holding,
             held: self.sim.effects.holds_stun(holder) || self.sim.tiers_hold(holder),
             pinatas: begins.iter().filter_map(bears).collect(),
@@ -2617,10 +3070,10 @@ impl Instance {
     /// Hands off what one player's part recorded at `now`, in the order it recorded it (module
     /// docs): each shot it let through fires its bullet ([`Instance::fire`], which may fire none),
     /// each release summons ([`Instance::summon`]), each cast puts its effects on its finder's
-    /// targets ([`Instance::cast`]), each blast spawns its explosion, each breath's spend spends
-    /// its pool, each begin's item goes to the owner's held 0x5C with s1.f6 and its slot type to
-    /// the owner's triggers and slot swaps, each spend's energy to its triggers, and each jump to
-    /// its 0x388. What they tell, in order.
+    /// targets ([`Instance::cast`]), each blast spawns its explosion, each unhook's attach goes at
+    /// the next tick, each breath's spend spends its pool, each begin's item goes to the owner's
+    /// held 0x5C with s1.f6 and its slot type to the owner's triggers and slot swaps, each spend's
+    /// energy to its triggers, and each jump to its 0x388. What they tell, in order.
     fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for handed in handed {
@@ -2643,6 +3096,10 @@ impl Instance {
                     self.land(owner, to);
                     events.extend(self.dash(owner, &path, (from, to), now));
                 }
+                Handed::Slam { owner, path } => {
+                    let (sim, blocks) = self.sim_and_blocks();
+                    events.extend(sim.leap_slam(&blocks, owner, &path, now));
+                }
                 Handed::Blink {
                     owner,
                     path,
@@ -2658,6 +3115,9 @@ impl Instance {
                 Handed::Blast(spawn) => {
                     let (sim, blocks) = self.sim_and_blocks();
                     events.extend(sim.spawn_at(&blocks, *spawn, now, 0));
+                }
+                Handed::Unhook { attach } => {
+                    self.sim.ents.removal.insert(attach, now);
                 }
                 Handed::Spend { owner, spend } => {
                     events.extend(self.sim.spend_fuel(owner, spend, now));
@@ -2722,7 +3182,11 @@ impl Instance {
             let landed = self.sim.hear_jump(holder, now);
             let mut events = landed.events;
             events.extend(self.run_spawns(landed.spawns, now));
+            events.extend(self.jumped(session, now));
             return events;
+        }
+        if let AbilityInput::Mode(mode) = input {
+            return self.sim.set_mode(session, mode, now);
         }
         let mut events = self.channel_due(session, now);
         let arriving = match &input {
@@ -2853,8 +3317,11 @@ impl Instance {
     /// `by`: what it tells. At a new position it stops within the root of f3 × 0.5 of where it
     /// flies, no closer than the last, or past [`RUSH_LONGEST`], else hits on its way there; at a
     /// tick it stops past [`RUSH_LONGEST`]; before a later begin it stops. A stop hits where the
-    /// player stands, and the flight goes.
+    /// player stands, and the flight goes. A leap's flight is its own (`Instance::leap_flight`).
     pub(crate) fn fly(&mut self, session: SessionId, by: Fly, now: Instant) -> Vec<Outgoing> {
+        if let Some(events) = self.leap_flight(session, by, now) {
+            return events;
+        }
         let content = Arc::clone(self.content());
         let Some(player) = self.player_mut(session).filter(|p| p.death.is_none()) else {
             return Vec::new();
@@ -2911,6 +3378,53 @@ impl Instance {
         events
     }
 
+    /// The flight of `session`'s living player's leap at `now` by `by`, `None` for none (module
+    /// docs): at a tick its copy steps along its velocity, which the players' gravity pulls down, a
+    /// block stopping it on each axis; once it falls onto one, past [`RUSH_LONGEST`] from its jump,
+    /// or before a later begin, it slams where it stands and the flight goes. A new position steps
+    /// nothing: its report placed the copy.
+    fn leap_flight(&mut self, session: SessionId, by: Fly, now: Instant) -> Option<Vec<Outgoing>> {
+        let player = self.player_mut(session).filter(|p| p.death.is_none())?;
+        let (owner, mut feet) = (player.entity, player.position.to_array());
+        let running = player.interaction_mut().running.as_mut()?;
+        let RunningKind::Leap { flight, .. } = &mut running.kind else {
+            return None;
+        };
+        let (mut lob, path) = (flight.take()?, running.path.clone());
+        let mut lands = by == Fly::Begin || now > lob.jumped + RUSH_LONGEST;
+        if by == Fly::Tick && !lands {
+            let dt = now.saturating_duration_since(lob.stepped).as_secs_f32();
+            lob.velocity[1] = (lob.velocity[1] + PLAYER_GRAVITY * dt).max(FALL_LIMIT);
+            let (sim, blocks) = self.sim_and_blocks();
+            let bounds = PLAYER_BOUNDS.map(|side| side * sim.size_factor(owner));
+            for axis in [0, 2, 1] {
+                let step = lob.velocity[axis] * dt;
+                let (moved, stopped) = sweep(body_box(feet, bounds), axis, step, &blocks);
+                feet[axis] += moved;
+                if stopped {
+                    lands |= axis == 1 && step < 0.0;
+                    lob.velocity[axis] = 0.0;
+                }
+            }
+            lob.stepped = now;
+            self.land(owner, feet);
+        }
+        if lands {
+            trace!(%session, "a leap slammed");
+            let (sim, blocks) = self.sim_and_blocks();
+            return Some(sim.leap_slam(&blocks, owner, &path, now));
+        }
+        let running = self.player_mut(session)?.interaction_mut().running.as_mut();
+        if let Some(Running {
+            kind: RunningKind::Leap { flight, .. },
+            ..
+        }) = running
+        {
+            *flight = Some(lob);
+        }
+        Some(Vec::new())
+    }
+
     /// Drops the interaction of `session`'s player ([`Player::drop_interaction`]): the change of
     /// its stats to every player present, when there was one, then what its live ability's end
     /// tells ([`Handed::Ended`]).
@@ -2937,6 +3451,28 @@ impl Instance {
         if let Some(slot_type) = heard {
             events.extend(self.sim.hear_end(entity, slot_type));
         }
+        events
+    }
+
+    /// A jump of `session`'s player, which cuts its held grapple short (module docs), what it
+    /// records handed off after it.
+    fn jumped(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        let player = self.player_state(session);
+        if !player.is_some_and(Player::holds_grapple) {
+            return Vec::new();
+        }
+        let content = Arc::clone(self.content());
+        let sessions: Vec<SessionId> = self.sessions().collect();
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let asked = Asked::default();
+        let mut scene = Scene::new(session, &sessions, &content.abilities, &asked, now);
+        player.jump_cuts(&mut scene);
+        let Scene {
+            mut events, handed, ..
+        } = scene;
+        events.extend(self.hand_off(handed, now));
         events
     }
 
@@ -3015,8 +3551,8 @@ impl Instance {
         let content = self.content();
         let familiar = familiar_of(&content.abilities, &worn);
         worn.retain(|(item, path)| {
-            let kind = content.abilities.get(path).map(|ability| &ability.kind);
-            matches!(kind, Some(UseKind::ItemEffects(_)))
+            let ability = content.abilities.get(path);
+            ability.is_some_and(|ability| ability.worn_effects().is_some())
                 || (*item == CLASS_WORN && content.abilities.class_worn(path).next().is_some())
         });
         let Some(player) = self.player_mut(session) else {
@@ -3061,9 +3597,9 @@ impl Instance {
 
     /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
     /// `FUN_1406cfa10`): what an item put on before ends, then each effect of its 0x12A f0 goes on
-    /// (`Sim::apply_worn`), its spawns made, and the item keeps the ids it added. An item of
-    /// another use puts nothing on. The class's own entry ([`CLASS_WORN`]) puts on each effect of
-    /// its f30 whose chain is ready, cast by the player with the source 0
+    /// (`Sim::apply_worn`, a missing one skipped), its spawns made, and the item keeps the ids it
+    /// added. An item of another use puts nothing on. The class's own entry ([`CLASS_WORN`]) puts
+    /// on each effect of its f30 whose chain is ready, cast by the player with the source 0
     /// (`Sim::apply_class_worn`).
     pub(crate) fn put_on_worn(
         &mut self,
@@ -3085,17 +3621,20 @@ impl Instance {
         let mut events = Vec::new();
         for on in worn.iter_mut().filter(|on| put(on)) {
             events.extend(self.sim.end_effects(std::mem::take(&mut on.effects), true));
-            let effects: Vec<(&str, By)> =
-                match content.abilities.get(&on.path).map(|ability| &ability.kind) {
-                    Some(UseKind::ItemEffects(uses)) => (uses.effects.iter())
-                        .map(|effect| (effect.as_str(), By::Item { casts: uses.casts }))
-                        .collect(),
-                    _ if on.item == CLASS_WORN => (content.abilities.class_worn(&on.path))
-                        .filter(|path| Readiness::of_chain(path, &content.prefabs).chain_ready())
-                        .map(|effect| (effect, By::Class))
-                        .collect(),
-                    _ => continue,
-                };
+            let effects: Vec<(&str, By)> = match content
+                .abilities
+                .get(&on.path)
+                .and_then(AbilityUse::worn_effects)
+            {
+                Some(uses) => (uses.effects.iter())
+                    .map(|effect| (effect.as_str(), By::Item { casts: uses.casts }))
+                    .collect(),
+                _ if on.item == CLASS_WORN => (content.abilities.class_worn(&on.path))
+                    .filter(|path| Readiness::of_chain(path, &content.prefabs).chain_ready())
+                    .map(|effect| (effect, By::Class))
+                    .collect(),
+                _ => continue,
+            };
             for (effect, by) in effects {
                 let applied = match by {
                     By::Item { casts } => self.sim.apply_worn(holder, on.item, casts, effect, now),
@@ -3312,9 +3851,9 @@ pub(crate) fn familiar_of(
 /// An ability's own cooldown as a class switch starts it: a 0xBA's, a 0x2FC's or a 0x7E0's f19, a
 /// 0x16E's f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24,
 /// a 0xE6's f6 (INFERRED for the 0x72 and the 0x222 from what their uses start, `FUN_1407a9b70`,
-/// `FUN_140659d10`); 0, so 4 s, for another use, whose own the switch does not read, a 0xBE's f14
-/// and a 0xC8's f16 among them (ours); none without a use, which the switch skips (FACT,
-/// `FUN_1406479d0`).
+/// `FUN_140659d10`), a picker's f1 ([`AbilityUse::pick_cooldown`]); 0, so 4 s, for another use,
+/// whose own the switch does not read, a 0xBE's f14, a 0xC8's f16 and a 0x27C's f9 among them
+/// (ours); none without a use, which the switch skips (FACT, `FUN_1406479d0`).
 fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
     match &ability.kind {
         UseKind::Shooter(shooter)
@@ -3327,14 +3866,15 @@ fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
         UseKind::FuelPick(pick) => Some(pick.cooldown),
         UseKind::Dash(Dash { cooldown, .. })
         | UseKind::Rush(Rush { cooldown, .. })
+        | UseKind::Leap(LeapUse { cooldown, .. })
         | UseKind::Blink(Blink { cooldown, .. }) => Some(*cooldown),
-        UseKind::ItemEffects(_)
-        | UseKind::Melee(_)
+        UseKind::ItemEffects(_) | UseKind::Other(_) => Some(ability.pick_cooldown),
+        UseKind::Melee(_)
         | UseKind::Charged(_)
         | UseKind::BlastLeap(_)
         | UseKind::Channel(_)
         | UseKind::Breath(_)
-        | UseKind::Other(_) => Some(0.0),
+        | UseKind::Grapple(_) => Some(0.0),
         UseKind::None => None,
     }
 }

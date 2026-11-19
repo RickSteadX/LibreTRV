@@ -359,6 +359,9 @@ pub struct EffectAdd<'a> {
     /// `shadow_flip_effect_swap`, target/agents/notes/ninja/map-goldens.md section 3); `None`
     /// leaves the prefab's.
     pub swapped_from: Option<i64>,
+    /// A grapple's attach's s1.f1, the slot types it holds (OBSERVED 19 alone, 4 of 4 attaches;
+    /// lunarlancer step LL8); empty leaves it out.
+    pub slot_types: &'a [i64],
     /// Whether 0xD4 f1 carries `transient` (OBSERVED for an applier's effects but iceward's).
     pub transient: bool,
     /// Whose it is, the 0x0C over it; `None` leaves 0x0C out.
@@ -420,6 +423,10 @@ fn effect_body(add: &EffectAdd<'_>) -> Result<Vec<u8>, BuildError> {
     }
     if let Some(swapped_from) = add.swapped_from {
         effect.set_in(1, 10, Val::Int(swapped_from))?;
+    }
+    if !add.slot_types.is_empty() {
+        let slot_types = add.slot_types.iter().map(|&slot| Val::Int(slot)).collect();
+        effect.set_in(1, 1, Val::List(slot_types))?;
     }
     Ok(effect.encode())
 }
