@@ -13,7 +13,7 @@
 //! what drives them (ours). A shooter's are [`ShotKeys`]: the shot events of its state's cycle in
 //! turn, one per `SetProjectileOrigin` (OBSERVED: the Boomeranger's triple's third RPC, against
 //! `shoot_left` closing `ranged_shoot_3`). A swing's are the swing's own events
-//! ([`super::SwingPath::events`]).
+//! ([`super::SwingPath::events`]). An animated use's are its state's ([`MoveKeys`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -300,6 +300,8 @@ impl CreatureKeys {
                     (false, false) if throws.contains(state) => &THROW_EVENTS,
                     (false, false) => &[],
                 };
+                // Only a creature of its own reads its control events.
+                let control = if own.is_some() { control } else { &[] };
                 let keys = (creature.text_keys.as_slice(), control);
                 if let Some(times) = played(install, &file, &sources, state, keys, own) {
                     by.insert((creature.path.clone(), state.to_owned()), times);
@@ -422,6 +424,94 @@ impl FromIterator<(String, Vec<String>)> for ShotKeys {
     }
 }
 
+/// What the state of each class's animated uses plays ([`super::Animated`]), by use path
+/// ([`prefab_key`]): the text keys a 0x278 names, and [`INTERRUPTIBLE`], at which its client's use
+/// ends (FACT `FUN_140672e20`, event 3).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MoveKeys {
+    by: BTreeMap<String, KeyTimes>,
+}
+
+impl MoveKeys {
+    /// What the state of the animated use `path` plays, if read.
+    #[must_use]
+    pub fn get(&self, path: &str) -> Option<&KeyTimes> {
+        self.by.get(&prefab_key(path))
+    }
+
+    /// The keys a begin of `path`, an animated use playing `state`, fires, by seconds from its
+    /// begin: its state's text keys, each animation of its chain once, in order; else, none read,
+    /// its state's own name at once (ours, the Vanguardian design's D5: a 0x278 names its state's
+    /// name, and keys fire only from animation events, FACT `FUN_1405f3800`).
+    #[must_use]
+    pub fn plan(&self, path: &str, state: &str) -> Vec<(f32, String)> {
+        let mut plan = Vec::new();
+        let mut start = 0.0;
+        for clip in self.get(path).into_iter().flat_map(|times| &times.clips) {
+            let keys = clip.keys.iter().filter(|(_, key)| key != INTERRUPTIBLE);
+            plan.extend(keys.map(|(at, key)| (start + at, key.clone())));
+            start += clip.duration;
+        }
+        if plan.is_empty() {
+            plan.push((0.0, state.to_owned()));
+        }
+        plan
+    }
+
+    /// Reads, for each class prefab and each of its class abilities that is an animated use
+    /// ([`AbilityUses::class_abilities`], a fuel picker's tiers among them), what its state plays
+    /// in the class's animation set, with the keys `prefabs`' 0x278s name. A class or a state that
+    /// cannot be read leaves its uses out.
+    #[must_use]
+    pub fn load(install: &Install, prefabs: &Prefabs, uses: &AbilityUses) -> Self {
+        let keys: Vec<TextKey> = (prefabs.iter())
+            .filter_map(|prefab| match &prefab.effect.as_ref()?.detail {
+                EffectDetail::Keys(keys) => Some(keys.iter().cloned()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let mut by = BTreeMap::new();
+        for class in uses.classes() {
+            let data = install.read(&format!("prefabs/class/{class}.binfab"));
+            let Some(look) = data.ok().as_deref().and_then(class_look) else {
+                continue;
+            };
+            let set = install.read(&format!("models/{}", look.animation_set));
+            let Some(file) = set.ok().and_then(|data| GrannyFile::parse(&data).ok()) else {
+                continue;
+            };
+            let Ok(sources) = gsf::sources(&file) else {
+                continue;
+            };
+            for path in uses.class_abilities(class) {
+                let kind = uses.get(path).map(|use_| &use_.kind);
+                let Some(UseKind::Animated(animated)) = kind else {
+                    continue;
+                };
+                let control = (keys.as_slice(), &[INTERRUPTIBLE][..]);
+                if let Some(times) =
+                    played(install, &file, &sources, &animated.state, control, None)
+                {
+                    by.insert(prefab_key(path), times);
+                }
+            }
+        }
+        Self { by }
+    }
+}
+
+impl FromIterator<(String, KeyTimes)> for MoveKeys {
+    fn from_iter<I: IntoIterator<Item = (String, KeyTimes)>>(times: I) -> Self {
+        Self {
+            by: times
+                .into_iter()
+                .map(|(path, times)| (prefab_key(&path), times))
+                .collect(),
+        }
+    }
+}
+
 /// The shot events of `state` of the set `file`, its cycle's variants in turn from its start
 /// ([`gsf::state_cycle`]); `None` when an animation cannot be read or none holds one.
 fn shot_events(
@@ -500,10 +590,10 @@ fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<Strin
 }
 
 /// What `state` of the set `file` plays (module docs), its animations as [`chain`] gives them,
-/// with their events among `keys` kept and, for a creature of its own (`own`: its skeleton and the
-/// bones to follow), its turning and pace, the events `control` ([`CHANNEL`], [`INTERRUPTIBLE`],
-/// [`LEAP_EVENTS`]), and those bones' paths; `None` when the set lacks it, an animation of it
-/// cannot be read, or none holds a key or a path.
+/// with their events among `keys` and `control` ([`CHANNEL`], [`INTERRUPTIBLE`], [`LEAP_EVENTS`])
+/// kept and, for a creature of its own (`own`: its skeleton and the bones to follow), its turning
+/// and pace, and those bones' paths; `None` when the set lacks it, an animation of it cannot be
+/// read, or none holds a key or a path.
 fn played(
     install: &Install,
     file: &GrannyFile,
@@ -518,8 +608,8 @@ fn played(
         let animation = Animation::read(&GrannyFile::parse(&data).ok()?).ok()?;
         let duration = Some(animation.duration).filter(|d| d.is_finite() && *d >= 0.0)?;
         let control = |text: &str| {
-            let control = control.contains(&text);
-            own.is_some() && (ROTATE.contains(&text) || text.starts_with(MOVESPEED) || control)
+            let turns = ROTATE.contains(&text) || text.starts_with(MOVESPEED);
+            control.contains(&text) || (own.is_some() && turns)
         };
         let keyed = animation.events.iter().filter(|event| {
             control(&event.text)

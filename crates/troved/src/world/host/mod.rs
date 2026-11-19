@@ -3042,8 +3042,9 @@ impl WorldHost {
     }
 
     /// Whether the begin of `item`, the picker `path`, plays an item the game connection swings:
-    /// a melee one the engine calls ready, and how its swings fall ([`WorldHost::swing_plan`]).
-    /// `None` for anything else, which the inbox's begin settles ([`WorldHost::picked_begin`]).
+    /// a melee one the engine calls ready, whether while held ([`actions::picked_held`]), and how
+    /// its swings fall ([`WorldHost::swing_plan`]). `None` for anything else, which the inbox's
+    /// begin settles ([`WorldHost::picked_begin`]).
     pub(crate) fn picked_swings(
         &mut self,
         session: SessionId,
@@ -3058,10 +3059,13 @@ impl WorldHost {
         }
         let (picked, ..) = self.picked_item(session, path)?;
         let content = Arc::clone(self.registry.content());
-        let melee = matches!(content.abilities.get(&picked)?.kind, UseKind::Melee(_));
+        let played = content.abilities.get(&picked)?;
+        let melee = matches!(played.kind, UseKind::Melee(_));
+        let held = actions::picked_held(content.abilities.get(path)?, played);
         (melee && content.abilities.engine_ready(&picked)).then(|| PickedSwings {
             plan: self.swing_plan(session, picked.as_bytes(), now),
             path: picked.into_bytes().into(),
+            held,
         })
     }
 
@@ -4518,7 +4522,8 @@ impl WorldHost {
     /// never with a boat), and a sailed boat's particle mappings follow its own in 0x1CA ([`boat_mappings`]). A
     /// change of the bar or of 0x1CA comes back as the updates for the player and the others
     /// ([`HubEntry::changes`]), with the conveyance's when `riding` joins them, in the official
-    /// order ([`class_switch_update`]).
+    /// order ([`class_switch_update`]). The engine hears the ride first
+    /// ([`actions::Riding::ride`]).
     pub(crate) fn ride(
         &mut self,
         store: &mut Store,
@@ -4528,6 +4533,9 @@ impl WorldHost {
         let member = self.members.get_mut(&session)?;
         member.riding = riding.slot;
         let entity = member.entity;
+        let (ride, now) = (AbilityInput::Rode(riding.ride()), Instant::now());
+        let events = self.registry.ability_input(session, ride, now);
+        self.route_engine(store, events, now);
         let conveyance = self.ridden(store, session);
         let content = Arc::clone(self.registry.content());
         let converters = conveyance

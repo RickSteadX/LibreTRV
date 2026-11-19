@@ -55,17 +55,46 @@
 //! jump's tick: one of phase `Started` applies its effect to its holder, through CanApply, a held
 //! copy from the same caster refreshed; any other phase never fires, nor does a landing end what
 //! it applied (FACT `FUN_140687030`, `FUN_1406c16c0`; faetrickster step FT3).
+//!
+//! The ride trigger (0x5A) hears its player holder's ride as the authority's 0xA2 stands
+//! ([`crate::abilities::Ride`]): it fires at its add when the player rides a conveyance of s2's
+//! slot type or kind, and at a ride change to a slot type of s2 f0 or a kind of s2 f1; it unfires
+//! at the ride's end, at a change of kind away from s2 f1 and at its own end. A fire applies s1 to
+//! its holder through CanApply, the trigger its parent, unless the holder holds that effect under
+//! it already; an unfire ends what it applied, told (FACT `FUN_1406fa050`, `FUN_1406f9f20`,
+//! `FUN_1406f9e70`, `FUN_1406c16c0`, `FUN_1406c1650`; the Vanguardian's step CF3).
+//!
+//! The block trigger (0x310) hears the block ids its player holder's last move read
+//! ([`Instance::follow_blocks`]): under the feet, the kind of the cell 0.01 below its position when
+//! that cell stops a player (ours: troved has no grounded flag; FACT the exe's 0.01 query of mask
+//! 0x40E, `FUN_1408f7980`; INFERRED the same bits as `block_kinds::COLLIDING`), and at the body the
+//! liquid its 0x26 names ([`crate::liquids`]), else [`NO_BLOCK`]. At its add and at each move a
+//! list whose id changed from its last, both [`NO_BLOCK`] at the add, first ends what each tracked
+//! entry no longer matching applied, told, then applies each matching entry not held from it,
+//! through CanApply, cast by its caster with f4, else by its holder, the trigger its parent (FACT
+//! `FUN_14062c710`, `FUN_14062c830`, `FUN_14062c590`). The applies come after the walk, as one may
+//! end the trigger (ours: the Vanguardian's Touchdown removes its own 0x310); those after it have
+//! no parent. A mob's never fires (ours: troved reads no mob's block).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use trove_content::tables::{EffectDetail, JUMP_STARTED, NEAR_DEATH_REACH};
+use trove_content::tables::{
+    BLOCK_TRIGGER_COMPONENT, BlockEntry, EffectDetail, JUMP_STARTED, NEAR_DEATH_REACH, NO_BLOCK,
+};
 
 use super::{Outcome, SpawnRequest, Via, has_tag};
+use crate::SessionId;
+use crate::abilities::Ride;
 use crate::ability_entities::root_of;
+use crate::block_kinds;
 use crate::events::{EntityId, Outgoing};
-use crate::instance::{Landed, Sim};
+use crate::geom::Position;
+use crate::instance::{Instance, Landed, Sim};
+
+/// How far below a player's feet the block it stands on is read (FACT `FUN_1408f7980`).
+const FEET_DROP: f32 = 0.01;
 
 /// A fire a trigger's event queued for the next tick (module docs).
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +160,30 @@ pub(crate) enum Heard<'a> {
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn threshold(max: f64, share: f64) -> f64 {
     (max * share) as i64 as f64
+}
+
+/// The s2 slot type and kind of `found`, a 0x5A.
+fn ride_fields(found: &trove_content::tables::Prefab) -> Option<(i64, i64)> {
+    match found.effect.as_ref()?.detail {
+        EffectDetail::RideTrigger { slot, kind, .. } => Some((slot, kind)),
+        _ => None,
+    }
+}
+
+/// What a 0x5A of s2 `(slot, kind)` does at its holder's ride change from `was` to `ride`
+/// (module docs): fire (true), unfire (false) or nothing; −1 names nothing.
+fn ride_change(was: Ride, ride: Ride, (slot, kind): (i64, i64)) -> Option<bool> {
+    let named = |field: i64, value: Option<i64>| field != -1 && value == Some(field);
+    let kind_changed = ride.kind != was.kind;
+    if ride == Ride::FOOT {
+        Some(false)
+    } else if (ride.slot != was.slot && named(slot, ride.slot))
+        || (kind_changed && named(kind, ride.kind))
+    {
+        Some(true)
+    } else {
+        (kind_changed && named(kind, was.kind)).then_some(false)
+    }
 }
 
 impl Sim {
@@ -416,6 +469,147 @@ impl Sim {
         landed
     }
 
+    /// `session`'s player rides `ride` from `now` on (module docs): what its 0x5A fire or unfire
+    /// tells, and the spawns they ask for.
+    pub(crate) fn hear_ride(&mut self, session: SessionId, ride: Ride, now: Instant) -> Landed {
+        let Some(player) = self.players.get_mut(&session) else {
+            return Landed::default();
+        };
+        let (was, holder) = (std::mem::replace(&mut player.ride, ride), player.entity);
+        let content = Arc::clone(&self.content);
+        let heard: Vec<(EntityId, bool)> = (self.effects.on(holder))
+            .filter_map(|held| {
+                let fields = ride_fields(content.prefabs.get(&held.prefab)?)?;
+                Some((held.id, ride_change(was, ride, fields)?))
+            })
+            .collect();
+        let mut landed = Landed::default();
+        for (trigger, fires) in heard {
+            if fires {
+                landed.extend(self.fire_ride(trigger, now));
+            } else {
+                let applied = (self.effects.on(holder))
+                    .filter(|effect| effect.parent == Some(trigger))
+                    .map(|effect| effect.id)
+                    .collect();
+                landed.events.extend(self.end_effects(applied, true));
+            }
+        }
+        landed
+    }
+
+    /// The 0x5A `trigger` just added at `now`: its fire when its player holder rides as its s2
+    /// asks, as a change from foot would fire it (module docs).
+    pub(crate) fn ride_added(&mut self, trigger: EntityId, now: Instant) -> Landed {
+        let held = self.effects.get(trigger);
+        let fields = held.and_then(|held| ride_fields(self.content.prefabs.get(&held.prefab)?));
+        let ride = held.and_then(|held| Some(self.player_of(held.holder)?.1.ride));
+        match ride.zip(fields) {
+            Some((ride, fields)) if ride_change(Ride::FOOT, ride, fields) == Some(true) => {
+                self.fire_ride(trigger, now)
+            }
+            _ => Landed::default(),
+        }
+    }
+
+    /// The 0x5A `trigger`'s fire at `now` (module docs).
+    fn fire_ride(&mut self, trigger: EntityId, now: Instant) -> Landed {
+        let content = Arc::clone(&self.content);
+        let Some(held) = self.effects.get(trigger) else {
+            return Landed::default();
+        };
+        let holder = held.holder;
+        let found = content.prefabs.get(&held.prefab);
+        let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
+        let Some(EffectDetail::RideTrigger { applies, .. }) = detail else {
+            return Landed::default();
+        };
+        let path = &applies.effect;
+        let holds = (self.effects.on(holder))
+            .any(|child| child.parent == Some(trigger) && child.prefab == *path);
+        let Some(effect) = content
+            .prefabs
+            .get(path)
+            .filter(|_| !holds && self.live(holder))
+        else {
+            return Landed::default();
+        };
+        if self.check(holder, path, effect, now).is_err() {
+            return Landed::default();
+        }
+        let who = (holder, self.cast_by(holder, applies), None);
+        let applied = self.apply_under(who, Some(trigger), path, Via::of(applies), now);
+        Landed {
+            events: applied.events,
+            spawns: applied.spawns,
+        }
+    }
+
+    /// The block trigger `trigger`'s run at `now`, at its add or at its player holder's move
+    /// (module docs): what its ends and applies tell, and the spawns they ask for.
+    pub(crate) fn run_blocks(&mut self, trigger: EntityId, now: Instant) -> Landed {
+        let content = Arc::clone(&self.content);
+        let Some(held) = self.effects.get(trigger) else {
+            return Landed::default();
+        };
+        let (holder, caster, was) = (held.holder, held.caster, held.state.blocks);
+        let found = content.prefabs.get(&held.prefab);
+        let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
+        let Some(EffectDetail::BlockTrigger {
+            feet,
+            body,
+            with_caster,
+        }) = detail
+        else {
+            return Landed::default();
+        };
+        let ids = self
+            .player_of(holder)
+            .map_or([NO_BLOCK; 2], |(_, p)| p.blocks);
+        if let Some(held) = self.effects.get_mut(trigger) {
+            held.state.blocks = Some(ids);
+        }
+        let was = was.unwrap_or([NO_BLOCK; 2]);
+        let child = |entry: &BlockEntry| {
+            (self.effects.on(holder))
+                .find(|child| child.parent == Some(trigger) && child.prefab == entry.effect)
+                .map(|child| child.id)
+        };
+        let (mut ends, mut applies) = (Vec::new(), Vec::<&str>::new());
+        for (list, k) in [(feet, 0), (body, 1)] {
+            if was[k] == ids[k] {
+                continue;
+            }
+            for entry in list {
+                match (entry.matches(ids[k]), child(entry)) {
+                    (false, Some(applied)) if entry.tracked => ends.push(applied),
+                    (true, None) if !applies.contains(&entry.effect.as_str()) => {
+                        applies.push(&entry.effect);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut landed = Landed {
+            events: self.end_effects(ends, true),
+            spawns: Vec::new(),
+        };
+        let by = if *with_caster { caster } else { holder };
+        for path in applies {
+            let Some(effect) = content.prefabs.get(path) else {
+                continue;
+            };
+            if !self.live(holder) || self.check(holder, path, effect, now).is_err() {
+                continue;
+            }
+            let parent = self.effects.get(trigger).map(|_| trigger);
+            let applied = self.apply_under((holder, by, None), parent, path, Via::Applier, now);
+            landed.events.extend(applied.events);
+            landed.spawns.extend(applied.spawns);
+        }
+        landed
+    }
+
     /// The end of `holder`'s use of an item of the slot type `slot_type` (module docs): what each of
     /// its triggers with f20 that hears that slot type applied ends, told, and their queued fires
     /// go.
@@ -462,5 +656,45 @@ impl Sim {
             .map(|started| Outgoing::new(session, started.told(holder)))
             .into_iter()
             .collect()
+    }
+}
+
+impl Instance {
+    /// The block ids under `session`'s live player's feet and at its body where it stands, kept,
+    /// and what its block triggers then tell, with their spawns' (module docs); nothing when they
+    /// are the ones kept.
+    pub(crate) fn follow_blocks(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        let player = self.sim.players.get(&session);
+        let Some(player) = player.filter(|player| player.death.is_none()) else {
+            return Vec::new();
+        };
+        let (holder, feet, liquid) = (player.entity, player.position, player.liquid.kind);
+        let was = player.blocks;
+        let under = Position::new(feet.x, feet.y - FEET_DROP, feet.z)
+            .block()
+            .and_then(|pos| self.cell_at(pos, self.is_open()))
+            .filter(|cell| block_kinds::collides(cell.kind));
+        let blocks = [
+            under.map_or(NO_BLOCK, |cell| cell.kind),
+            if liquid == 0 { NO_BLOCK } else { liquid },
+        ];
+        // Each held 0x310 heard the kept ids at its add or the last move.
+        if blocks == was {
+            return Vec::new();
+        }
+        if let Some(player) = self.sim.players.get_mut(&session) {
+            player.blocks = blocks;
+        }
+        let triggers: Vec<EntityId> = (self.sim.effects.on(holder))
+            .filter(|held| held.component == BLOCK_TRIGGER_COMPONENT)
+            .map(|held| held.id)
+            .collect();
+        let mut events = Vec::new();
+        for trigger in triggers {
+            let landed = self.sim.run_blocks(trigger, now);
+            events.extend(landed.events);
+            events.extend(self.run_spawns(landed.spawns, now));
+        }
+        events
     }
 }

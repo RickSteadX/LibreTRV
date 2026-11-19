@@ -189,7 +189,7 @@ impl SwitchItem<'_> {
     /// The duration a switch starts it for: its own cooldown, or 4 s when that is 4 s or less, as
     /// the exe compares, so that a NaN passes on and starts nothing (FACT, `FUN_1406479d0`,
     /// `FUN_1406dd9a0`).
-    fn switch_duration(&self) -> f64 {
+    pub(crate) fn switch_duration(&self) -> f64 {
         if self.cooldown <= SWITCH_MINIMUM {
             SWITCH_MINIMUM
         } else {

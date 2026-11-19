@@ -20,7 +20,7 @@
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
-//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
+//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`], Vanguardian step CF5B), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]); the mode to the inbox | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
@@ -37,7 +37,8 @@
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
 //! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9, the
 //! Tomb Raiser's since TR12, the Solarion's since SO14, the Bard's since BD7, the Fae
-//! Trickster's since faetrickster step FT6 and the Lunar Lancer's since lunarlancer step LL10.
+//! Trickster's since faetrickster step FT6, the Lunar Lancer's since lunarlancer step LL10 and the
+//! Vanguardian's since crimefighter step CF6.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -59,7 +60,7 @@ use trove_content::tables::{
     UseKind, prefab_key, slot_type,
 };
 use trove_store::WorldKind;
-use trove_world::abilities::{AbilityInput, engine_begins};
+use trove_world::abilities::{AbilityInput, Ride as EngineRide, engine_begins};
 use trove_world::ability_entities::ShotHit;
 use trove_world::boosts;
 use trove_world::lootbox::{LootboxBook, thrown_creatures};
@@ -207,9 +208,10 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// its step A9, the neon ninja since its step NN9, the gunslinger since its step GS7, the Dracolyte
 /// since its step DR11, the knight, the starter class, since its step KN9, the Tomb Raiser since its
 /// step TR12, the Solarion since its step SO14, the Bard since its step BD7, the Fae Trickster
-/// since faetrickster step FT6, the Lunar Lancer since lunarlancer step LL10. Every class not
-/// listed keeps today's path, but for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 12] = [
+/// since faetrickster step FT6, the Lunar Lancer since lunarlancer step LL10, the Vanguardian since
+/// crimefighter step CF6. Every class not listed keeps today's path, but for a basic shot
+/// [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 13] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -222,6 +224,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 12] = [
     "bard",
     "faetrickster",
     "lunarlancer",
+    "crimefighter",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -264,8 +267,9 @@ impl EngineAbilities {
         items: &ItemCatalog,
         classes: &[&str],
     ) -> Self {
-        // troved loops a basic attack's or a pick's 0x6C and pays its f5 at the begin alone, so
-        // one that spends at each swing start is not run (the knight's D6; none on 103-457).
+        // troved loops a basic attack's 0x6C, and a basic attack's pick ([`picked_held`]), and pays
+        // its f5 at the begin alone, so one of those that spends at each swing start is not run
+        // (the knight's D6; none on 103-457).
         let spends = |a: &AbilityUse| matches!(&a.kind, UseKind::Melee(melee) if melee.cost > 0);
         let (swings, runs): (Vec<&AbilityUse>, Vec<&AbilityUse>) = classes
             .iter()
@@ -286,37 +290,17 @@ impl EngineAbilities {
         }
         let mut pickers = BTreeMap::new();
         for stem in classes {
-            let own: Vec<&AbilityUse> = abilities
-                .class_abilities(stem)
-                .filter_map(|path| abilities.get(path))
-                .collect();
-            let of_slot = |slot: i64| own.iter().filter(move |a| a.slot_type == Some(slot));
-            let melee = |slot: i64| of_slot(slot).any(|a| matches!(a.kind, UseKind::Melee(_)));
-            // What the class's slot swaps make a picker play (the neon ninja's step NN4).
-            let swaps: Vec<(i64, i64)> = own
-                .iter()
-                .flat_map(|a| prefabs.reach(a.reaches()).prefabs)
-                .filter_map(|prefab| prefab.slot_swap())
-                .map(|swap| (swap.picker, swap.plays))
-                .collect();
-            for ability in &own {
-                let ready = abilities.engine_ready(&ability.path);
-                if ready && let UseKind::FuelPick(_) = ability.kind {
-                    pickers.insert(ability.path.clone(), false);
+            for (picker, plays) in picker_plays(abilities, prefabs, stem) {
+                // What a picker may play swings through it alone, as before step KN4.
+                for played in &plays {
+                    swings.remove(&prefab_key(&played.path));
                 }
-                if let Some(picker) = abilities.picker(&ability.path) {
-                    let swapped = swaps
-                        .iter()
-                        .filter(|(of, _)| ability.slot_type == Some(*of));
-                    let slots: Vec<i64> =
-                        picker.slots().chain(swapped.map(|(_, at)| *at)).collect();
-                    // What a picker may play swings through it alone, as before step KN4.
-                    for played in slots.iter().flat_map(|&slot| of_slot(slot)) {
-                        swings.remove(&prefab_key(&played.path));
-                    }
-                    if ready && !slots.iter().any(|&slot| of_slot(slot).any(|a| spends(a))) {
-                        pickers.insert(ability.path.clone(), slots.into_iter().any(melee));
-                    }
+                // A fuel picker always, whose begin has no other route.
+                let fuel = matches!(picker.kind, UseKind::FuelPick(_));
+                let loops = plays.iter().any(|a| spends(a) && picked_held(picker, a));
+                if abilities.engine_ready(&picker.path) && (fuel || !loops) {
+                    let melee = plays.iter().any(|a| matches!(a.kind, UseKind::Melee(_)));
+                    pickers.insert(picker.path.clone(), melee);
                 }
             }
         }
@@ -414,6 +398,43 @@ impl EngineAbilities {
     fn launches(&self, path: &[u8]) -> bool {
         std::str::from_utf8(path).is_ok_and(|path| self.launchers.contains(&prefab_key(path)))
     }
+}
+
+/// The pickers of the class `stem` with what each may play: a bare one's items of its slot types
+/// and of the class's slot swaps onto it (the neon ninja's step NN4), a fuel picker's tiers.
+fn picker_plays<'a>(
+    abilities: &'a AbilityUses,
+    prefabs: &Prefabs,
+    stem: &str,
+) -> Vec<(&'a AbilityUse, Vec<&'a AbilityUse>)> {
+    let own: Vec<&AbilityUse> = abilities
+        .class_abilities(stem)
+        .filter_map(|path| abilities.get(path))
+        .collect();
+    let swaps: Vec<(i64, i64)> = own
+        .iter()
+        .flat_map(|a| prefabs.reach(a.reaches()).prefabs)
+        .filter_map(|prefab| prefab.slot_swap())
+        .map(|swap| (swap.picker, swap.plays))
+        .collect();
+    let mut all = Vec::new();
+    for &ability in &own {
+        let plays: Vec<&AbilityUse> = if let Some(pick) = ability.fuel_pick() {
+            let tiers = pick.tiers.iter();
+            tiers.filter_map(|(_, tier)| abilities.get(tier)).collect()
+        } else if let Some(picker) = abilities.picker(&ability.path) {
+            let swapped = swaps
+                .iter()
+                .filter(|(of, _)| ability.slot_type == Some(*of));
+            let slots: Vec<i64> = picker.slots().chain(swapped.map(|(_, at)| *at)).collect();
+            let at = |a: &&&AbilityUse| a.slot_type.is_some_and(|slot| slots.contains(&slot));
+            own.iter().filter(at).copied().collect()
+        } else {
+            continue;
+        };
+        all.push((ability, plays));
+    }
+    all
 }
 
 /// The basic shots the engine runs damage only: of each class not in `listed`, the abilities of
@@ -619,6 +640,17 @@ pub(crate) struct Riding {
     /// Whether a change of the bar joins the conveyance's update: when that leaves the hide mask
     /// as it was. Otherwise the two go one after the other ([`ride_frames`]).
     pub(crate) joins: bool,
+}
+
+impl Riding {
+    /// The ride as the engine hears it: the slot as the others are told it, else the one ridden
+    /// before a glide, and the kind, neither on foot (the Vanguardian's D8).
+    pub(crate) fn ride(&self) -> EngineRide {
+        EngineRide {
+            slot: self.shown.or(self.slot),
+            kind: (self.kind != protocol::ON_FOOT).then_some(self.kind),
+        }
+    }
 }
 
 /// An answer due later.
@@ -829,6 +861,8 @@ pub(crate) struct SwingPlan {
 pub(crate) struct PickedSwings {
     /// The item's prefab path, which the strikes hit as.
     pub(crate) path: Bytes,
+    /// Whether it swings while held ([`picked_held`]), else once.
+    pub(crate) held: bool,
     /// How its swings fall.
     pub(crate) plan: Option<SwingPlan>,
 }
@@ -1675,10 +1709,19 @@ impl Actions {
     }
 
     /// The world host's answer to a picker's begin at `began`: its melee item swings on the
-    /// interaction `counter`, as a basic attack's do, and hits as that item.
+    /// interaction `counter` and hits as that item, while held as a basic attack's do, else once
+    /// as a class ability's ([`PickedSwings::held`]).
     pub(super) fn swing_picked(&mut self, counter: i64, picked: PickedSwings, began: Instant) {
         self.open(counter, picked.path, began);
-        self.swings = Some(Swings::waiting(counter, began));
+        if picked.held {
+            self.swings = Some(Swings::waiting(counter, began));
+        } else if self.ability_strikes.len() < MAX_TIMERS {
+            self.ability_strikes.push(AbilityStrike {
+                counter,
+                began,
+                timing: Timing::Waiting,
+            });
+        }
         self.set_plan(counter, picked.plan);
     }
 
@@ -2706,6 +2749,13 @@ fn is_basic_attack(path: &[u8]) -> bool {
         .any(|window| window == b"basic_")
 }
 
+/// Whether `picker`'s pick of the 0x6C `played` swings while held, as a basic attack's: its picker
+/// is the basic attack (slot type 17, FACT `BasicAbility`) or `played` is a `basic_` item. Any
+/// other pick strikes once, as a bare one does (the Vanguardian's D13, the knight's D6).
+pub(crate) fn picked_held(picker: &AbilityUse, played: &AbilityUse) -> bool {
+    picker.slot_type == Some(slot_type::BASIC_ABILITY) || is_basic_attack(played.path.as_bytes())
+}
+
 /// One of a connection's [`RELAYS_IN_FLIGHT`], held until its relay ran.
 struct RelaySlot(Arc<AtomicUsize>);
 
@@ -3079,6 +3129,34 @@ mod tests {
 
     fn mount(state: u64, slot: i64) -> Vec<Param> {
         vec![Param::Uint(state), Param::Int(slot)]
+    }
+
+    /// The Vanguardian's step CF3: the engine hears a glide from foot as the wings' 13 and kind 2,
+    /// its end as foot, a mount as its 12 and kind 0, a glide off it as 12 and kind 2, and that
+    /// glide's end as the mount again.
+    #[test]
+    fn the_engine_hears_a_glide_from_foot_as_the_wings_and_one_off_a_mount_as_the_mount() {
+        let mut f = Fixture::new();
+        let mut rode =
+            |event, params: &[Param]| f.on(event, params).unwrap().riding.map(|r| r.ride());
+        let ride = |slot, kind| {
+            Some(EngineRide {
+                slot: Some(slot),
+                kind: Some(kind),
+            })
+        };
+        let (glide, land) = (
+            net_event::ENABLE_WINGS_MOVEMENT,
+            net_event::DISABLE_WINGS_MOVEMENT,
+        );
+        assert_eq!(rode(glide, &[]), ride(13, 2));
+        assert_eq!(rode(land, &[]), Some(EngineRide::FOOT));
+        assert_eq!(
+            rode(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)),
+            ride(12, 0)
+        );
+        assert_eq!(rode(glide, &[]), ride(12, 2));
+        assert_eq!(rode(land, &[]), ride(12, 0));
     }
 
     #[test]
@@ -3701,7 +3779,11 @@ rings:
     /// since step FT7). Since lunarlancer step LL10 the Lunar Lancer's grapples, leaps, Eclipse
     /// Spear, Blessing and Lunarform's two tiers, its four pickers, its passive and swing worn,
     /// the passive, its gem's copy and the tier that wears the manager again reaching the form's
-    /// swap, Lunar Leap the slow fall, its two swings their worn lists, and none unready.
+    /// swap, Lunar Leap the slow fall, its two swings their worn lists, and none unready. Since
+    /// crimefighter step CF6 the Vanguardian's shots, Plasma Blast, Force Flash, Fired Up and its
+    /// two leaps, its five pickers, its passive worn reaching the stance swap and Touchdown's
+    /// 0x2F6, Eyebeam a costly pick struck once whose f16 it reaches, the gem's f20, its punches
+    /// of type 4, and none unready.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3762,6 +3844,10 @@ rings:
             "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
             "chloromancer/spawn_random_seedlings",
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
+            "crimefighter/basic_attack_ranged crimefighter/energy_blast_melee",
+            "crimefighter/fast_attack_ranged crimefighter/super_buff_melee",
+            "crimefighter/super_buff_ranged crimefighter/transform_backleap",
+            "crimefighter/transform_charge",
             "dracolyte/basic_attack_buffed dracolyte/basic_attack_normal dracolyte/dragon",
             "dracolyte/dragonman dracolyte/idol_bomb dracolyte/idol_bomb2",
             "gunslinger/revamp/always_charge gunslinger/revamp/basic_shoot",
@@ -3809,9 +3895,10 @@ rings:
         // GS2 and GS6) reach the listed gunslinger's ready abilities alone, and the f20 Spit
         // Fire's and its ring copy's shot (the Dracolyte's step DR11), and the Tomb Raiser's two
         // beams' and its ring's, the leech (step TR12), and the Solarion's charged Solar Flare and
-        // its passive, whose wings slow its fall (step SO14), and the Lunar Lancer's Lunar Leap, a
-        // blast leap with a slow fall (lunarlancer step LL10); the brain uses they turn are
-        // printed, none on 103-457.
+        // its passive, whose wings slow its fall (step SO14), the Lunar Lancer's Lunar Leap, a
+        // blast leap with a slow fall (lunarlancer step LL10), and the Vanguardian's Hero's Mantle
+        // punches and shot, whose third hit's f20 cuts cooldowns (crimefighter step CF6); the brain
+        // uses they turn are printed, none on 103-457.
         let f20_fall_charge_or_leap = |path: &str, ready: &trove_content::tables::Readiness| {
             use trove_content::tables::{BLAST_LEAP_USE, CHARGED_USE};
             // Its prefab's reach and its use's, a breath's tier shots among them (step DR11).
@@ -3836,6 +3923,8 @@ rings:
         assert_eq!(
             kit_reaching,
             [
+                "crimefighter/fast_attack",
+                "crimefighter/fast_attack_ranged",
                 "dracolyte/dragon",
                 "gunslinger/revamp/basic_shoot",
                 "gunslinger/revamp/basic_shoot_always_charge",
@@ -3878,9 +3967,10 @@ rings:
         // are printed.
         use trove_content::tables::{EffectDetail, REMOVE_COMPONENT, Readiness, Trigger};
         // A melee's own hit's f16 and f20 (knight step KN1): the listed knight's ready melee (step
-        // KN9) and the Lunar Lancer's two, which reach their worn lists (lunarlancer step LL10),
-        // alone reach one; the melee items they turn ready are printed, and the mobs' spawns that
-        // take their stats, stat 12 now their sheet's.
+        // KN9), the Lunar Lancer's two, which reach their worn lists (lunarlancer step LL10), and
+        // the Vanguardian's Eyebeam, whose f16 raises the damage its targets take (crimefighter
+        // step CF6), alone reach one; the melee items they turn ready are printed, and the mobs'
+        // spawns that take their stats, stat 12 now their sheet's.
         let reaching_melee = |path: &str| {
             let ability = abilities.get(path).filter(|_| abilities.engine_ready(path));
             ability.is_some_and(|a| matches!(a.kind, UseKind::Melee(_)) && !a.reaches().is_empty())
@@ -3891,7 +3981,8 @@ rings:
                 .map(|name| format!("abilities/knight/{name}"))
                 .collect()
         };
-        let mut listed_melee_want = knight(&["basic_melee", "horse_shot", "smash"]);
+        let mut listed_melee_want = vec!["abilities/crimefighter/eye_beam_ranged".to_owned()];
+        listed_melee_want.extend(knight(&["basic_melee", "horse_shot", "smash"]));
         let lancer = |name: &str| format!("abilities/lunarlancer/revamp/{name}");
         listed_melee_want.extend(["basic_melee", "two_hit_combo_transformed"].map(lancer));
         assert_eq!(listed_melee, listed_melee_want.iter().collect::<Vec<_>>());
@@ -4000,8 +4091,9 @@ rings:
         // A bare 0x6C on the engine (knight step KN4) moves no readiness: the listed classes' melee
         // items it begins bare, none while a picker plays each, and those it begins through their
         // pickers are printed, none with a cost or a cooldown but the knight's Smash and horse shot
-        // (step KN9) and the Bard's Nimble Dance (step BD7); the engine runs every picker of
-        // theirs, so none of their melee strikes goes another way.
+        // (step KN9), the Bard's Nimble Dance (step BD7) and the Vanguardian's Eyebeam, struck once
+        // (crimefighter step CF6); the engine runs every picker of theirs, so none of their melee
+        // strikes goes another way.
         let free =
             |kind: &UseKind| matches!(kind, UseKind::Melee(m) if m.cost == 0 && m.cooldown == 0.0);
         let costly = |path: &&String| !abilities.get(path).is_some_and(|a| free(&a.kind));
@@ -4022,9 +4114,11 @@ rings:
         let costly: Vec<&String> = engine.swings.iter().chain(&picked).filter(costly).collect();
         let mut dance = vec!["abilities/bard/nimble_dance".to_owned()];
         dance.extend(knight(&["horse_shot", "smash"]));
+        dance.push("abilities/crimefighter/eye_beam_ranged".to_owned());
         assert_eq!(costly, dance.iter().collect::<Vec<_>>());
         // Since the Bard's step BD7 an engine-run melee's type 4 takes its class's type: the
-        // Bard's melee alone is of type 4; every melee item of type 4 is printed.
+        // Bard's melee and, since crimefighter step CF6, the Vanguardian's punches and Eyebeam
+        // alone are of type 4; every melee item of type 4 is printed.
         let class_typed = |path: &&String| {
             let hit = abilities.get(path).and_then(|ability| ability.melee_hit());
             hit.is_some_and(|hit| hit.hit.damage_type == trove_world::combat::CLASS_PREFERRED)
@@ -4044,6 +4138,8 @@ rings:
         let tiers = swings.map(|tier| format!("abilities/bard/basic_attack_{tier}"));
         let mut bard = tiers.to_vec();
         bard.push("abilities/bard/nimble_dance".to_owned());
+        let punches = ["basic_attack_melee", "eye_beam_ranged", "fast_attack_melee"];
+        bard.extend(punches.map(|name| format!("abilities/crimefighter/{name}")));
         assert_eq!(typed, bard.iter().collect());
         let unrun = own().filter(|path| abilities.picker(path).is_some());
         let unrun: Vec<&str> = unrun
@@ -4053,6 +4149,32 @@ rings:
             unrun.is_empty(),
             "listed pickers the engine does not run: {unrun:?}"
         );
+        // A pick of a 0x6C that is no basic attack's strikes once (the Vanguardian's step CF5B):
+        // no listed picker plays one, nor has a 0x6C tier, so none changes, but for the
+        // Vanguardian's Eyebeam since its step CF6; every such pick and fuel picker's 0x6C tier is
+        // printed.
+        let changed = |stems: &[&str]| -> Vec<(String, String)> {
+            let pickers = stems
+                .iter()
+                .flat_map(|stem| picker_plays(&abilities, &prefabs, stem));
+            let picks =
+                pickers.flat_map(|(picker, plays)| plays.into_iter().map(move |a| (picker, a)));
+            let picks = picks.filter(|(_, played)| matches!(played.kind, UseKind::Melee(_)));
+            let picks = picks.filter(|(picker, played)| {
+                picker.fuel_pick().is_some() || !picked_held(picker, played)
+            });
+            picks
+                .map(|(picker, played)| (picker.path.clone(), played.path.clone()))
+                .collect()
+        };
+        let classes: Vec<&str> = abilities.classes().collect();
+        eprintln!(
+            "0x6C picks that strike once, or by a fuel picker: {:?}",
+            changed(&classes)
+        );
+        let eyebeam = ["energy_blast", "eye_beam_ranged"]
+            .map(|name| format!("abilities/crimefighter/{name}"));
+        assert_eq!(changed(&listed), [eyebeam.into()]);
         let triggers = |path: &str| -> Vec<Trigger> {
             let reach = prefabs.reach([path]);
             let details = reach.prefabs.into_iter().flat_map(|prefab| {
@@ -4141,7 +4263,8 @@ rings:
         // Epic Riff and passive, whose Bardsong's dodge window hears slot type 20 (step BD7), and
         // the Lunar Lancer's passive, its Shadow Lancer copy and the tier that wears its manager
         // again, which reach Lunarform's swap of five items and the 0x2F6 that takes the energy
-        // VFX off (lunarlancer step LL10).
+        // VFX off (lunarlancer step LL10), and the Vanguardian's passive, whose ranged stance's
+        // swap and Touchdown's 0x2F6 it reaches (crimefighter step CF6).
         assert_eq!(
             lucky_kit,
             [
@@ -4154,7 +4277,8 @@ rings:
                 ("abilities/bard/epic_riff".to_owned(), vec![20]),
                 (lancer("madness"), vec![]),
                 (lancer("madness_minion"), vec![]),
-                (lancer("transform_ult"), vec![])
+                (lancer("transform_ult"), vec![]),
+                ("abilities/crimefighter/passive".to_owned(), vec![])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4481,8 +4605,8 @@ rings:
         // the class gem's big one since step NN10, the gunslinger's right mouse since GS7 and the
         // Dracolyte's left mouse since DR11, the Tomb Raiser's two since TR12, the Bard's left mouse
         // and its ultimate key since BD7, the Fae Trickster's left mouse since FT6, the Lunar
-        // Lancer's four since LL10.
-        assert_eq!(engine.pickers.len(), 17);
+        // Lancer's four since LL10, the Vanguardian's four and its gem's left mouse since CF6.
+        assert_eq!(engine.pickers.len(), 22);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -4580,6 +4704,8 @@ rings:
         assert_eq!(gems, want.collect());
         // The Lunar Lancer's (step LL10): its passive, and its swing, whose own 0x12A is worn.
         assert_eq!(worn("lunarlancer"), ["basic_melee", "madness"].map(lancer));
+        // The Vanguardian's (crimefighter step CF6): its passive, worn whole.
+        assert_eq!(worn("crimefighter"), ["abilities/crimefighter/passive"]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -4655,6 +4781,8 @@ rings:
         assert_eq!(refused("faetrickster"), [mobilize]);
         // The Lunar Lancer's nothing (lunarlancer step LL10).
         assert_eq!(refused("lunarlancer"), Vec::<String>::new());
+        // The Vanguardian's nothing (crimefighter step CF6).
+        assert_eq!(refused("crimefighter"), Vec::<String>::new());
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");

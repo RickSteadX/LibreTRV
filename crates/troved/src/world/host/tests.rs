@@ -9269,20 +9269,66 @@ fn a_ridden_conveyances_launcher_fires_and_wears_a_block() {
 /// chose, whose 0xA0 f4 attaches it in flight (kind 2), her take-off answers one update for her
 /// and one for the others that put it on her bar with a fresh id, bind the slot type the
 /// conveyance gives it there and glide; its begin and shot then fire; her landing empties the
-/// slot and unbinds it.
+/// slot and unbinds it. Her bar's first item wears a 0x5A of kind 2 (the Vanguardian's step CF3):
+/// the world hears the take-off, so its told child goes on, and the landing, which ends it.
 #[test]
 fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing() {
     use crate::world::actions::{Actions, Context, ENGINE_CLASSES, EngineAbilities, WorldClock};
     use crate::world::content::SYNTHETIC_MARK;
     use trove_content::tables::{AbilityUse, AbilityUses, IDENTITY_COMPONENT, ItemCatalog};
+    use trove_content::tables::{Applies, BARE_EFFECT_COMPONENT, Effect, EffectBase, EffectDetail};
+    use trove_content::tables::{ITEM_EFFECTS_USE, ItemEffects, Prefab, RIDE_TRIGGER_COMPONENT};
     use trove_content::tables::{ItemDef, LAUNCHER_USE, Launcher, MOUNT_DATA_COMPONENT};
     use trove_content::tables::{MountAccessory, Prefabs, UseKind, prefab_key};
     use trove_entity::{Change, ComponentView, Val};
     use trove_world::abilities::AbilityInput;
     const CANNON: &str = "abilities/zq/cannon";
+    let (rides, child) = ("abilities/zq/rides", "abilities/zq/rides_child");
     let (mut f, mut to_alice, _, _, _) = engine_fixture_with(|path, content| {
+        let effect = |path: &str, components: Vec<u64>, detail| Prefab {
+            path: prefab_key(path),
+            effect: Some(Effect {
+                component: components[0],
+                base: EffectBase {
+                    world_check: true,
+                    duration: -1.0,
+                    player_factor: 1.0,
+                    unique: false,
+                    immunity: Vec::new(),
+                    removable: false,
+                    factor: 1.0,
+                },
+                detail,
+            }),
+            components,
+            ..Prefab::default()
+        };
+        let applies = Applies {
+            effect: prefab_key(child),
+            by_holder: true,
+            ..Applies::default()
+        };
+        let detail = EffectDetail::RideTrigger {
+            applies,
+            slot: -1,
+            kind: protocol::WINGS_KIND,
+        };
+        // A particle effect (0x2C): a bare 0x1D2 with no shape is told to no one.
+        let made = [
+            effect(rides, vec![RIDE_TRIGGER_COMPONENT], detail),
+            effect(child, vec![BARE_EFFECT_COMPONENT, 0x2C], EffectDetail::Bare),
+        ];
         let prefabs = content.prefabs.iter().cloned().chain([wearing_bullet()]);
-        content.prefabs = Prefabs::from_prefabs(prefabs);
+        content.prefabs = Prefabs::from_prefabs(prefabs.chain(made));
+        let worn = AbilityUse {
+            path: prefab_key(path),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![prefab_key(rides)],
+                casts: false,
+            }),
+            ..AbilityUse::default()
+        };
         let cannon = AbilityUse {
             path: prefab_key(CANNON),
             components: vec![LAUNCHER_USE],
@@ -9300,7 +9346,7 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
             }),
             ..AbilityUse::default()
         };
-        let uses = [engine_cast(path), cannon];
+        let uses = [worn, cannon];
         content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
         let mount = ItemDef {
             components: vec![IDENTITY_COMPONENT, MOUNT_DATA_COMPONENT],
@@ -9347,6 +9393,7 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
     };
     let mounted = [Param::Uint(2), Param::Int(12)];
     assert!(act(&mut f, net_event::SET_CLIENT_MOUNTED, &mounted).is_none());
+    assert!(map_patches(&drain(&mut to_alice), 41, 0).0.is_empty());
     let before = f.host.own_ids(EntityId(41)).embedded;
     let [mine, theirs] = act(&mut f, net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
     let components = update_components(&mine);
@@ -9362,6 +9409,11 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
     let told = update_components(&theirs);
     assert_eq!(wires(&told), wires(&components));
     assert_eq!(told[2].1, gliding);
+    let (added, _) = map_patches(&drain(&mut to_alice), 41, 0);
+    let [(on, prefab, _)] = &added[..] else {
+        panic!("not one effect on: {added:?}");
+    };
+    assert_eq!(prefab, &prefab_key(child));
     let bar = ComponentView::parse_delta(0x194, &components[0].1).unwrap();
     let [(slot, Change::Update(Val::Obj(held)))] = &bar.patch(0, 0).unwrap().entries[..] else {
         panic!("one slot changes: {bar:?}");
@@ -9397,6 +9449,7 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
     assert_eq!(fired.count(), 1);
     // Her landing empties the slot and unbinds it, back on the mount.
     let [mine, theirs] = act(&mut f, net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
+    assert_eq!(map_patches(&drain(&mut to_alice), 41, 0).1, [*on]);
     let told = update_components(&theirs);
     assert_eq!(told[2].1, protocol::conveyance_body(0, Some(12)));
     let components = update_components(&mine);
@@ -11194,6 +11247,98 @@ fn a_listed_bare_melee_runs_on_the_engine_with_its_cost_cooldown_and_slow() {
     assert_eq!(inbox.take_stopped(), [6]);
 }
 
+/// The Vanguardian's step CF5B. A listed class's fuel picker {type 2, 0 → B} at 1 plays B, a 0x6C
+/// {f5 30} that is no basic attack: held 2 s, its begin spends 30 and it strikes the mob once, at
+/// its swing's hit (0.3 s), where a basic attack's pick swings while held.
+#[test]
+fn a_fuel_pickers_melee_pick_spends_at_its_begin_and_strikes_once() {
+    use trove_content::tables::{
+        AbilityUse, DamageInfo, DamageParameters, FUEL_PICK_USE, FuelPick, MELEE_COMPONENT, Melee,
+        UseKind, prefab_key,
+    };
+    const PICKER: &str = "abilities/zq/blast";
+    const BEAM: &str = "abilities/zq/eye_beam";
+    let pick = FuelPick {
+        kind: 2,
+        tiers: vec![(0.0, prefab_key(BEAM))],
+        ..FuelPick::default()
+    };
+    let hit = DamageParameters {
+        hit: DamageInfo {
+            flat: 10,
+            damage_type: 0,
+            ..DamageInfo::DEFAULT
+        },
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    let (cost, charges) = (30, 1);
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(PICKER),
+            components: vec![FUEL_PICK_USE],
+            slot_type: Some(1),
+            kind: UseKind::FuelPick(pick),
+            ..AbilityUse::default()
+        },
+        AbilityUse {
+            path: prefab_key(BEAM),
+            components: vec![MELEE_COMPONENT],
+            slot_type: Some(24),
+            kind: UseKind::Melee(Melee {
+                cost,
+                charges,
+                ..Melee::default()
+            }),
+            hits: vec![(MELEE_COMPONENT, 0, hit)],
+            ..AbilityUse::default()
+        },
+    ];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, Vec::new());
+    let mut client = PickerClient::new(&f);
+    let alice = SessionId(1);
+    let account = f.host.members[&alice].account;
+    let (_, [x, y, z]) = f
+        .host
+        .spawn_objects(account, mob("fae"), 1)
+        .unwrap()
+        .entities[0];
+    f.moved(1, [x - 0.5, y, z]);
+    f.moved(2, [x, y, z + 11.0]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let (ms, began) = (Duration::from_millis, client.base);
+    let mut hits = Vec::new();
+    let picker = bar_id(&f, PICKER);
+    client.begin(&mut f, picker, 1, PICKER);
+    let told = drain(&mut to_alice);
+    assert!(told.contains(&protocol::set_combat_energy_local(41, 70)));
+    for late in (100..=2500).step_by(100) {
+        if late == 2000 {
+            client.late = ms(2000);
+            client.end(&mut f, 1);
+        }
+        let attacks = client
+            .actions
+            .attacks(tokio::time::Instant::from_std(began + ms(late)));
+        for attack in attacks {
+            assert_eq!(attack.ability.as_deref(), Some(prefab_key(BEAM).as_bytes()));
+            assert!(
+                !f.host
+                    .unrun_melee(alice, attack.ability.as_deref(), attack.counter)
+            );
+            let ability = attack.ability.as_deref();
+            hits.push((
+                late,
+                f.host
+                    .strike(&mut f.store, alice, attack.strike, ability, Instant::now()),
+            ));
+        }
+    }
+    assert_eq!(hits, [(300, 1)]);
+    assert!(!drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 40)));
+}
+
 /// The Lunar Lancer's step LL3. The bare picker's sword {tags [`tagm`], a 0x12A beside its 0x6C
 /// [W, a missing path]} wears W while it is on the bar, and a passive wears EnergyRegen Set 0 and
 /// a trigger {f16 `tagm`} of +1 % energy. A picker {f1 5} at 2 plays a self-cast {cost 30, 2 s}:
@@ -12949,6 +13094,127 @@ fn a_listed_class_wears_its_ready_f30_from_its_join_switch_and_respawn() {
     );
     assert_eq!(held(&f), worn);
     drain(&mut to_alice);
+}
+
+/// The Vanguardian's step CF5A. A listed class wears fuel tiers T on pool 2 whose tier 0 is S, a
+/// 0x110 of two mods that shows nothing, and has a fuel picker F at 1 whose tiers are A, with no
+/// cooldown, and B, with 20 s. A switch out and back: S is told by its mods alone, each with S's
+/// id as its source, and F and A start the switch's 4 s, B its own 20 s.
+#[test]
+fn a_switch_cools_a_fuel_pickers_tiers_and_a_tiers_stats_are_told_as_their_mods_alone() {
+    use trove_content::tables::{
+        AbilityUse, Effect, EffectBase, EffectDetail, FUEL_PICK_USE, FUEL_TIERS_COMPONENT,
+        FuelPick, FuelTiers, Modifier, Prefab, STAT_EFFECT_COMPONENT, StatEffect, UseKind,
+        prefab_key,
+    };
+    use trove_entity::{Change, ComponentView, Val};
+    const T: &str = "abilities/zq/stance";
+    const S: &str = "abilities/zq/stance_stats";
+    const F: &str = "abilities/zq/stance_pick";
+    const A: &str = "abilities/zq/stance_a";
+    const B: &str = "abilities/zq/stance_b";
+    let effect = |path: &str, component, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration: -1.0,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable: false,
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let tiers = EffectDetail::FuelTiers(FuelTiers {
+        kind: 2,
+        tiers: vec![(0.0, vec![prefab_key(S)])],
+        cumulative: false,
+        holds_begins: false,
+        ends_tiers: true,
+    });
+    let raise = |stat| Modifier {
+        stat,
+        op: 1,
+        amount: 5.0,
+        ..Modifier::read(&Default::default())
+    };
+    let stats = EffectDetail::Stats(StatEffect {
+        modifiers: vec![raise(8), raise(9)],
+        holder_is_source: false,
+    });
+    let prefabs = vec![
+        effect(T, FUEL_TIERS_COMPONENT, tiers),
+        effect(S, STAT_EFFECT_COMPONENT, stats),
+    ];
+    let tier = |path: &str, cooldown| {
+        let mut ability = AbilityUse {
+            slot_type: Some(24),
+            ..engine_cast(path)
+        };
+        if let UseKind::SelfCast(cast) = &mut ability.kind {
+            cast.cooldown = cooldown;
+        }
+        ability
+    };
+    let pick = FuelPick {
+        kind: 2,
+        tiers: vec![(0.0, prefab_key(A)), (1.0, prefab_key(B))],
+        ..FuelPick::default()
+    };
+    let more = vec![
+        AbilityUse {
+            path: prefab_key(F),
+            components: vec![FUEL_PICK_USE],
+            slot_type: Some(1),
+            kind: UseKind::FuelPick(pick),
+            ..AbilityUse::default()
+        },
+        tier(A, 0.0),
+        tier(B, 20.0),
+    ];
+    let (mut f, mut to_alice, _) = bare_picker_kit_with(true, more, prefabs, |content| {
+        content.abilities = std::mem::take(&mut content.abilities).with_class_worn("bard", [T]);
+    });
+    let alice = SessionId(1);
+    f.host
+        .purchase_class(&mut f.store, alice, "knight")
+        .unwrap();
+    drain(&mut to_alice);
+    f.host.switch_class(&mut f.store, alice, 16).unwrap();
+    let told = drain(&mut to_alice);
+    let instance = f.host.registry().instance(f.hub).unwrap();
+    let held = |path: &str| {
+        let on = instance.effects().on(trove_world::EntityId(41));
+        on.map(|effect| (effect.prefab.clone(), effect.id))
+            .find(|(prefab, _)| *prefab == prefab_key(path))
+            .unwrap()
+            .1
+    };
+    let (stance, stats) = (held(T), held(S));
+    let added = |map| map_patches(&told, 41, map).0.into_iter().map(|(id, ..)| id);
+    let added: Vec<u64> = added(0).chain(added(1)).collect();
+    assert_eq!(added, [stance.0], "T told, S not");
+    let sources = deltas(&told, 41, 0x0E).into_iter().flat_map(|body| {
+        let view = ComponentView::parse_delta(0x0E, &body).unwrap();
+        let entries = view.patch(0, 1).map(|patch| patch.entries);
+        entries
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, change)| match change {
+                Change::Replace(Val::Obj(entry)) => entry.get(0, 4).cloned(),
+                _ => None,
+            })
+    });
+    let source = Some(Val::I64(i64::try_from(stats.0).unwrap()));
+    assert_eq!(sources.collect::<Vec<_>>(), [source.clone(), source]);
+    let cooled = [(F, 4.0), (A, 4.0), (B, 20.0)].map(|(path, s)| (prefab_key(path), s));
+    assert_eq!(cooldowns_started(&told, 41), cooled);
 }
 
 /// The bard's step BD3. A listed class's swing plans `melee_zq`, which a 0x278 of the content

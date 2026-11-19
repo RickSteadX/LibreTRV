@@ -1537,8 +1537,9 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     let loaded = loaded.with_world(&content);
     let players = (loaded.clone()).with_swapped_swings(&install, &content.abilities);
     // What swaps put on the listed bars adds the horse shot's swing, hitting 1/6 s into its
-    // animation (D17), the Bard's gem swings (step BD7) and the Lunar Lancer's Crescent Combo
-    // (lunarlancer step LL10); every other ability swings as before.
+    // animation (D17), the Bard's gem swings (step BD7), the Lunar Lancer's Crescent Combo
+    // (lunarlancer step LL10) and the Vanguardian's Eyebeam (crimefighter step CF6); every other
+    // ability swings as before.
     let hits = |players: &PlayerBuilder, path: &str| {
         let (source, set) = players.swing_set(path)?;
         let variants = set.variants.iter();
@@ -1551,7 +1552,10 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
         .collect();
     let swapped = ["01", "02", "03"].map(|n| format!("abilities/bard/basic_attack_gem_{n}"));
     let combo = "abilities/lunarlancer/revamp/two_hit_combo_transformed".to_owned();
-    let swapped = [&swapped[..], &[format!("{KNIGHT}/horse_shot"), combo]].concat();
+    let eyebeam = "abilities/crimefighter/eye_beam_ranged".to_owned();
+    eprintln!("Eyebeam's swing {:?}", hits(&players, &eyebeam));
+    let horse = format!("{KNIGHT}/horse_shot");
+    let swapped = [&swapped[..], &[eyebeam, horse, combo]].concat();
     assert_eq!(moved, swapped);
     let horse = hits(&players, &format!("{KNIGHT}/horse_shot")).map(|(_, hits)| hits.concat());
     let read = |at: f32| (at - 1.0 / 6.0).abs() < 1e-3;
@@ -2310,8 +2314,9 @@ async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_wit
     use trove_entity::{Change, Val};
     use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const BARD: &str = "abilities/bard";
-    // A little past the switch's 4 s on the bar's keys 1 to 3.
-    const SWITCHED: Duration = Duration::from_millis(4500);
+    // A little past the switch's start of Epic Riff, a tier of the ultimate: its own 10 s (FACT
+    // `FUN_1406dd9a0`).
+    const SWITCHED: Duration = Duration::from_millis(10_500);
     let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
         eprintln!("TROVE_INSTALL is not set; skipped");
         return;
@@ -2501,8 +2506,7 @@ async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_wit
     let at = |want: f32| move |log: &[RawMessage]| log.iter().any(|m| melody(m) == Some(want));
     let window = format!("{BARD}/bardsong_trigger_primary");
     let windowed = |log: &[RawMessage]| added(log).values().any(|path| *path == window);
-    // Epic Riff, once the switch's 4 s on the bar's keys 1 to 3 have run (FACT `FUN_1406479d0`):
-    // Melody 1 and Bardsong.
+    // Epic Riff, once the switch's 10 s for it have run: Melody 1 and Bardsong.
     tokio::time::sleep(SWITCHED.saturating_sub(switched.elapsed())).await;
     act(&harness, puppet.id, ability("ultimate_song")).await;
     let bardsong = format!("{BARD}/bardsong");
@@ -3051,4 +3055,298 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
     // The drain ends the form before its 30 s.
     until_seen(world, Duration::from_secs(30), moon(0.0)).await;
     assert!(formed.elapsed() < Duration::from_secs(29));
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_vanguardian`. A level 5 puppet of the install's Vanguardian, listed since crimefighter
+/// step CF6, with its fists, by a fae that neither dies nor walks, watched by a client. Three
+/// punches put the third punch's override on it at the third. Plasma Blast blasts and costs 40.
+/// Force Flash, once the switch's 20 s for its tier have run, pulls the fae from 6 blocks, told
+/// faster than a fae walks, to within 1 block. Laser Leap puts fuel 9 at 1 and the ranged swap on
+/// (its bar rebuild not checked), and fills the energy; the left mouse then shoots and Eyebeam
+/// strikes once for 70, Fired Up puts its buff on. A switch to the knight and back puts the ranged
+/// swap on again. Hero's Charge puts fuel 9 at 0 and the melee boost's mods back, and pulls the
+/// fae from 6 blocks. A puppet clicks, so its shots never reach a hold's fourth, the burst.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_back() {
+    use std::sync::Arc;
+    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use trove_entity::wires::STATS;
+    use trove_entity::{Change, UpdateView, Val};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const CF: &str = "abilities/crimefighter";
+    // A fae's walk in the data (tuning.yaml), which the test turns down.
+    const WALK: f32 = 2.04;
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor walk, and hurt little.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace(&format!("walk_speed: {WALK} "), "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    // No base regeneration, so the energy moves little between two tells.
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::stats::ENERGY_REGEN] = 0.0;
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = (players.with_world(&content)).with_swapped_swings(&install, &content.abilities);
+    let knight = 0;
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let me = puppet.entity;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 5,
+        class: Some(ClassName::new("crimefighter").unwrap()),
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let class = |name: &str| PuppetAction::Class {
+        class: ClassName::new(name).unwrap(),
+    };
+    let ability = |name: &str, aim: Option<[f32; 3]>| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{CF}/{name}")).unwrap()),
+        aim,
+    };
+    let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
+    // Whether `log` spawns `name`; the entry of the effect `name` that `log` adds to `holder`;
+    // whether it tells fuel 9 at `want`; a modifier of stat `stat` by `amount` added to the
+    // puppet's stats; a velocity of `mob` told faster than a fae walks, towards `to` from `from`.
+    let born = |log: &[RawMessage], name: &str| {
+        let path = Some(format!("{CF}/{name}"));
+        let mut shown = log.iter().filter_map(reading::parse_object_spawn);
+        shown.any(|shown| shown.asset_path == path).then_some(())
+    };
+    let held = |log: &[RawMessage], holder, name: &str| {
+        let path = format!("{CF}/{name}");
+        (0..3).find_map(|map| added_to(log, holder, map, &path))
+    };
+    let stance = |want: f32| {
+        move |log: &[RawMessage]| {
+            let fuel = |m: &RawMessage| {
+                let event = m.type_id == wire::WorldNetEvent::TYPE_ID;
+                let (who, name, params) = event.then(|| server_event(m))?;
+                match (name.as_str(), params.as_slice()) {
+                    ("OnFuelChanged", [Param::Uint(9), _, Param::F32(new)]) if who == me => {
+                        Some(*new)
+                    }
+                    _ => None,
+                }
+            };
+            log.iter().any(|m| fuel(m) == Some(want)).then_some(())
+        }
+    };
+    let modded = |log: &[RawMessage], stat: i64, amount: f32| {
+        log.iter().find_map(|m| {
+            let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
+            (update.entity_or_container_id as u64 == me).then_some(())?;
+            let view = UpdateView::parse_lenient(&update.state).ok()?;
+            let patch = view.component(STATS)?.patch(0, 1)?;
+            patch.entries.iter().find_map(|(_, change)| match change {
+                Change::Replace(Val::Obj(modifier)) => (modifier.get(0, 0)
+                    == Some(&Val::Int(stat))
+                    && modifier.get(0, 2) == Some(&Val::F32(amount)))
+                .then_some(()),
+                _ => None,
+            })
+        })
+    };
+    let pulled = |log: &[RawMessage], mob: u64, to: [f32; 3], from: [f32; 3]| {
+        log.iter().find_map(|m| {
+            let event = m.type_id == wire::WorldNetEvent::TYPE_ID;
+            let (who, name, params) = event.then(|| server_event(m))?;
+            let [Param::Vec3f([vx, _, vz])] = params.as_slice() else {
+                return None;
+            };
+            let towards = vx * (to[0] - from[0]) + vz * (to[2] - from[2]) > 0.0;
+            (who == mob && name == "SetVelocity" && vx.hypot(*vz) > WALK && towards).then_some(())
+        })
+    };
+    let energy = async || status(&harness, puppet.id).await.energy;
+    // The energy told after the `since`th `SetCombatEnergyLocal`.
+    let energy_after = async |since: u64| {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while energy_told(&harness, puppet.id).await <= since {
+            assert!(std::time::Instant::now() < deadline, "no energy told");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        energy().await.expect("told")
+    };
+    // The fae's place and its distance from the puppet.
+    let fae_at = async |fae: u64| {
+        let now = status(&harness, puppet.id).await;
+        let seen = now.mobs.iter().find(|mob| mob.entity == fae).expect("seen");
+        (seen.position, seen.distance)
+    };
+    let world = &mut player.world;
+
+    // The switch, the fists on, 24 blocks off the watcher, a fae 1.5 blocks ahead.
+    act(&harness, puppet.id, class("crimefighter")).await;
+    let switched = std::time::Instant::now();
+    let fists = PrefabPath::new("equipment/starterweapon_crimefighter").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(fists.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: None,
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    act(&harness, puppet.id, PuppetAction::Equip { prefab: fists }).await;
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    act(&harness, puppet.id, teleport([x + 24.0, y, z])).await;
+    let fae = PuppetAction::Spawn {
+        mob: MobName::new("fae").unwrap(),
+        count: 1,
+    };
+    act(&harness, puppet.id, fae).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fae = status(&harness, puppet.id).await.mobs[0].entity;
+    let ([fx, fy, fz], _) = fae_at(fae).await;
+    let (ahead, six_off) = ([fx, fy, fz - 1.5], [fx, fy, fz - 6.0]);
+    act(&harness, puppet.id, teleport(ahead)).await;
+    act(&harness, puppet.id, PuppetAction::Face { yaw_degrees: 0.0 }).await;
+
+    // Three punches, each begun while the last plays, each a hit, the third's override put on at
+    // the third.
+    let before = status(&harness, puppet.id).await.hits_dealt;
+    for _ in 0..3 {
+        act(&harness, puppet.id, ability("basic_attack", None)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
+    let third = |log: &[RawMessage]| held(log, me, "basic_attack_melee_third_combo");
+    until_seen(world, TIMEOUT, third).await;
+    assert_eq!(status(&harness, puppet.id).await.hits_dealt - before, 3);
+
+    // Plasma Blast, once the switch's 4 s have run: its explosion, and a spend told.
+    tokio::time::sleep(Duration::from_millis(4_500).saturating_sub(switched.elapsed())).await;
+    let told = energy_told(&harness, puppet.id).await;
+    act(&harness, puppet.id, ability("energy_blast", None)).await;
+    let blasted = energy_after(told).await;
+    until_seen(world, TIMEOUT, |log| {
+        born(log, "energy_blast_ranged_explosion")
+    })
+    .await;
+
+    // Force Flash 6 blocks from the fae, once the switch's 20 s for its melee tier have run
+    // (FACT `FUN_1406dd9a0`): it is told coming faster than it walks, and comes within 1 block in
+    // 1.5 s.
+    tokio::time::sleep(Duration::from_millis(20_500).saturating_sub(switched.elapsed())).await;
+    act(&harness, puppet.id, teleport(six_off)).await;
+    act(&harness, puppet.id, ability("super_buff", None)).await;
+    let flashed = std::time::Instant::now();
+    let pull = |log: &[RawMessage]| pulled(log, fae, six_off, [fx, fy, fz]);
+    until_seen(world, TIMEOUT, pull).await;
+    while fae_at(fae).await.1 > 1.0 {
+        assert!(
+            flashed.elapsed() < Duration::from_millis(1_500),
+            "{:?}",
+            fae_at(fae).await
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Laser Leap, once Force Flash's 6 s of shockwaves have run, so that none hits below: fuel 9
+    // at 1, the ranged swap, the energy full again.
+    tokio::time::sleep(Duration::from_millis(6_500).saturating_sub(flashed.elapsed())).await;
+    let told = energy_told(&harness, puppet.id).await;
+    act(&harness, puppet.id, ability("transform", None)).await;
+    let (log, ()) = until_seen(world, TIMEOUT, stance(1.0)).await;
+    let swap = |log: &[RawMessage]| held(log, me, "effect_swap_abilities");
+    if swap(&log).is_none() {
+        until_seen(world, TIMEOUT, swap).await;
+    }
+    let full = energy_after(told).await;
+    assert!(full > blasted, "{full} {blasted}");
+
+    // Ranged: the left mouse shoots; Eyebeam at the fae strikes once for 70 and puts its debuff
+    // on; Fired Up its buff.
+    let fae_now = fae_at(fae).await.0;
+    act(
+        &harness,
+        puppet.id,
+        teleport([fae_now[0], fy, fae_now[2] - 1.5]),
+    )
+    .await;
+    act(&harness, puppet.id, ability("basic_attack", None)).await;
+    until_seen(world, TIMEOUT, |log| {
+        born(log, "basic_attack_ranged_bullet")
+    })
+    .await;
+    let (told, before) = (
+        energy_told(&harness, puppet.id).await,
+        status(&harness, puppet.id).await.hits_dealt,
+    );
+    act(&harness, puppet.id, ability("energy_blast", None)).await;
+    assert_eq!(full - energy_after(told).await, 70);
+    let debuff = |log: &[RawMessage]| held(log, fae, "energy_blast_melee_damage_multiplier_effect");
+    until_seen(world, TIMEOUT, debuff).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(status(&harness, puppet.id).await.hits_dealt - before, 1);
+    act(&harness, puppet.id, ability("super_buff", None)).await;
+    until_seen(world, TIMEOUT, |log| {
+        held(log, me, "super_buff_ranged_effect")
+    })
+    .await;
+
+    // A switch to the knight and back keeps the ranged stance: the swap is put on again.
+    act(&harness, puppet.id, class("knight")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    act(&harness, puppet.id, class("crimefighter")).await;
+    let back = std::time::Instant::now();
+    until_seen(world, TIMEOUT, swap).await;
+
+    // Hero's Charge 6 blocks from the fae, once the switch's 10 s have run: fuel 9 at 0, the
+    // melee boost's Max Health +50 % back, and the fae told coming faster than it walks.
+    tokio::time::sleep(Duration::from_millis(10_500).saturating_sub(back.elapsed())).await;
+    let ([fx, _, fz], _) = fae_at(fae).await;
+    let six_off = [fx, fy, fz - 6.0];
+    act(&harness, puppet.id, teleport(six_off)).await;
+    act(&harness, puppet.id, ability("transform", None)).await;
+    let boost = |log: &[RawMessage]| modded(log, trove_world::stats::MAX_HEALTH as i64, 0.5);
+    let charged = |log: &[RawMessage]| {
+        stance(0.0)(log)?;
+        boost(log)?;
+        pulled(log, fae, six_off, [fx, fy, fz])
+    };
+    until_seen(world, TIMEOUT, charged).await;
+
+    // Plasma Blast twice more in melee, 0.3 s apart: the second spends 40 of what the first left.
+    let told = energy_told(&harness, puppet.id).await;
+    act(&harness, puppet.id, ability("energy_blast", None)).await;
+    let left = energy_after(told).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let told = energy_told(&harness, puppet.id).await;
+    act(&harness, puppet.id, ability("energy_blast", None)).await;
+    assert_eq!(left - energy_after(told).await, 40);
 }

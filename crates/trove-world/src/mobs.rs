@@ -94,7 +94,8 @@
 //! and with none it neither turns nor steps nor wanders ([`BossPlan::still`]; Shadow Titans step
 //! LU2). A Titan of shadow_tower.yaml's `crowding` and its zone spawns' mobs, of 0x56 f16, add
 //! their crowd's push to their velocity ([`crowding`]; Shadow Titans step PG6), but for a Titan
-//! that stands (step T3).
+//! that stands (step T3). Any mob on the ground adds its pulls' pull too, stunned or standing, but
+//! not on a drive or a leap (`crate::effects`'s `pull`; the Vanguardian's step CF1).
 //!
 //! [`crate::Registry::spawn_mobs`] brings mobs of one kind beside a player, one per offset of
 //! tuning.yaml's `admin_spawn` (one that never walks alone, its `ahead` along the player's facing),
@@ -133,6 +134,10 @@ pub mod sheet;
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
 /// s8-mob-motion section 1). troved runs [`crate::Registry::tick`] this often.
 pub const TICK: Duration = Duration::from_millis(40);
+
+/// How much a pull's velocity changes, in blocks a second, before its mob's velocity is told anew
+/// (the Vanguardian's design, D3), and so the least pull that moves it (ours).
+const PULL_STEP: f32 = 0.5;
 
 /// How long after a swing its hit lands: 0.32 s from `UseItemInSlot` to the damage in the one melee
 /// hit the PS4 server stub measured (INFERRED for PC, docs/research/ps4-stub.md section 3; S1 caught
@@ -1720,6 +1725,12 @@ pub(crate) struct Brain {
     crowd: [f32; 2],
     /// The push in its velocity, which [`Brain::own`] leaves out.
     pushed: [f32; 2],
+    /// The pull its pulls give it at this tick ([`Brain::pull`]), `[x, z]`.
+    pull: [f32; 2],
+    /// The pull in its velocity, which [`Brain::own`] leaves out too.
+    pulled: [f32; 2],
+    /// Per axis, the way (−1 or 1) a block stopped its pull since it last set off, 0 where none did.
+    pull_blocked: [f32; 2],
     /// Whether a block stopped its push since it last set off.
     walled: bool,
     /// Whether it walks ([`MobSeed::walks`]): one that never does only turns (module docs).
@@ -1817,6 +1828,9 @@ impl Brain {
             crowds: seed.crowds,
             crowd: [0.0; 2],
             pushed: [0.0; 2],
+            pull: [0.0; 2],
+            pulled: [0.0; 2],
+            pull_blocked: [0.0; 2],
             walled: false,
             walks: seed.walks,
             ranked: seed.ranked,
@@ -1839,7 +1853,7 @@ impl Brain {
     pub(crate) fn throw(&mut self, from: [f32; 3], velocity: [f32; 3]) {
         self.origin = from;
         self.velocity = velocity;
-        self.grounded = false;
+        (self.grounded, self.pulled, self.pull_blocked) = (false, [0.0; 2], [0.0; 2]);
     }
 
     /// Its chase takes the entity `target` from `now` (a walking minion's pick, a lure's pull).
@@ -2157,6 +2171,7 @@ impl Brain {
         debug_assert!(!self.dead(), "a dead mob died again");
         self.origin = self.position(now);
         self.velocity = [0.0; 3];
+        (self.pull, self.pulled, self.pull_blocked) = ([0.0; 2], [0.0; 2], [0.0; 2]);
         self.drive = None;
         self.since = now;
         self.state = State::Dead;
@@ -2194,9 +2209,13 @@ impl Brain {
             self.over_terrain(now, terrain, &mut acts);
         }
         if self.stunned && !self.dead() {
-            // Its mind stands, and its course stops: a stun's factor is 0.
+            // Its mind stands, and its course stops: a stun's factor is 0. A pull still moves it.
             self.follow_factor(now, &mut acts);
             self.follow_crowd(now, &mut acts);
+            self.follow_pull(now, &mut acts);
+            if self.pulled != [0.0; 2] {
+                self.follow_position(now, &mut acts);
+            }
             return acts;
         }
         if !self.dead() {
@@ -2286,14 +2305,22 @@ impl Brain {
         }
         self.follow_factor(now, &mut acts);
         self.follow_crowd(now, &mut acts);
-        if self.moving()
-            && now.saturating_duration_since(self.told_position) >= self.ai.transform_period
+        self.follow_pull(now, &mut acts);
+        if self.moving() {
+            self.follow_position(now, &mut acts);
+        }
+        acts
+    }
+
+    /// Where it is, told again once its AI's `transform_period` passed since it last was, unless a
+    /// move told it at this tick.
+    fn follow_position(&mut self, now: Instant, acts: &mut Vec<Act>) {
+        if now.saturating_duration_since(self.told_position) >= self.ai.transform_period
             && !acts.iter().any(|act| matches!(act, Act::Move { .. }))
         {
             self.told_position = now;
             acts.push(self.told_place(self.position(now)));
         }
-        acts
     }
 
     /// Its move since the last tick against `terrain` (module docs): the client's sweep of its box,
@@ -2333,13 +2360,18 @@ impl Brain {
             } else {
                 // The course it means loses the blocked axis too; a drive stops.
                 let driven = self.drive.is_some();
+                for (k, hit, v) in [(0, hit_x, vx), (1, hit_z, vz)] {
+                    if hit && self.pulled[k] * v > 0.0 {
+                        self.pull_blocked[k] = v.signum();
+                    }
+                }
                 if hit_x || driven {
                     velocity[0] = 0.0;
-                    (self.meant[0], self.pushed[0]) = (0.0, 0.0);
+                    (self.meant[0], self.pushed[0], self.pulled[0]) = (0.0, 0.0, 0.0);
                 }
                 if hit_z || driven {
                     velocity[2] = 0.0;
-                    (self.meant[2], self.pushed[1]) = (0.0, 0.0);
+                    (self.meant[2], self.pushed[1], self.pulled[1]) = (0.0, 0.0, 0.0);
                 }
                 self.walled = true;
             }
@@ -2386,6 +2418,7 @@ impl Brain {
             // What threw it ends; a course it set stays as it was.
             velocity[0] = self.meant[0] * self.velocity_factor;
             velocity[2] = self.meant[2] * self.velocity_factor;
+            (self.pulled, self.pull_blocked) = ([0.0; 2], [0.0; 2]);
         }
         if at == self.position(now) && velocity == self.velocity && grounded == self.grounded {
             return;
@@ -3222,13 +3255,15 @@ impl Brain {
         // The pace it means, which its decisions compare against, before its effects' factor.
         self.told_speed = velocity[0].hypot(velocity[2]);
         self.meant = velocity;
-        let (factor, push) = (self.factor(), self.push());
+        self.pull_blocked = [0.0; 2];
+        let (factor, push, pull) = (self.factor(), self.push(), self.pulling());
         let velocity = [
-            velocity[0] * factor + push[0],
+            velocity[0] * factor + push[0] + pull[0],
             velocity[1],
-            velocity[2] * factor + push[1],
+            velocity[2] * factor + push[1] + pull[1],
         ];
         (self.velocity_factor, self.pushed, self.walled) = (factor, push, false);
+        self.pulled = pull;
         self.origin = at;
         self.velocity = velocity;
         self.held = None;
@@ -3387,10 +3422,12 @@ impl Brain {
         self.own() != [0.0; 3] || self.meant[0] != 0.0 || self.meant[2] != 0.0
     }
 
-    /// Its velocity less its crowd's push in it ([`Brain::push`]).
+    /// Its velocity less its crowd's push and its pulls' pull in it ([`Brain::push`],
+    /// [`Brain::pulling`]).
     fn own(&self) -> [f32; 3] {
         let [x, y, z] = self.velocity;
-        [x - self.pushed[0], y, z - self.pushed[1]]
+        let (push, pull) = (self.pushed, self.pulled);
+        [x - push[0] - pull[0], y, z - push[1] - pull[1]]
     }
 
     /// The time its mind reads at `now`: while it stands, the time it began to.
@@ -3451,10 +3488,67 @@ impl Brain {
         if !went && (self.walled || change <= self.ai.crowd_step) {
             return;
         }
-        (self.origin, self.since) = (self.position(now), now);
-        self.velocity[0] = self.meant[0] * self.velocity_factor + push[0];
-        self.velocity[2] = self.meant[2] * self.velocity_factor + push[1];
         self.pushed = push;
+        self.tell_terms(now, acts);
+    }
+
+    /// Its pulls at this tick ([`crate::effects`]'s `pull`), `[x, z]`, which its think takes up.
+    pub(crate) fn pull(&mut self, pull: [f32; 2]) {
+        if !self.dead() {
+            self.pull = pull;
+        }
+    }
+
+    /// The pull its velocity takes: its pulls', stunned, rooted, a Titan that stands and blocked
+    /// too (INFERRED: the exe adds it to its motion input, which the stun's lock bit does not
+    /// stop), but none on a drive or a leap, whose root motion or throw moves it, nor in the air
+    /// (ours: it pulls along the ground alone); none into a block that stopped it on its axis, and
+    /// none of [`PULL_STEP`] or less (ours: a pull told stale by that much carries it no further).
+    fn pulling(&self) -> [f32; 2] {
+        if !self.grounded || self.drive.is_some() || self.leaping {
+            return [0.0; 2];
+        }
+        let blocked = |k: usize| self.pull[k] * self.pull_blocked[k] > 0.0;
+        let pull = std::array::from_fn(|k| if blocked(k) { 0.0 } else { self.pull[k] });
+        if pull[0].hypot(pull[1]) > PULL_STEP {
+            pull
+        } else {
+            [0.0; 2]
+        }
+    }
+
+    /// Its velocity takes its pulls' pull anew when that starts, stops or changed by more than
+    /// [`PULL_STEP`] (ours: the crowd's gate would lose the ramp), told as [`Brain::follow_crowd`]
+    /// tells it, with where it is at a stop that leaves it standing. An axis's block holds while
+    /// its pull heads into it.
+    fn follow_pull(&mut self, now: Instant, acts: &mut Vec<Act>) {
+        for k in 0..2 {
+            if self.pull[k] * self.pull_blocked[k] <= 0.0 {
+                self.pull_blocked[k] = 0.0;
+            }
+        }
+        let pull = self.pulling();
+        let change = (pull[0] - self.pulled[0]).hypot(pull[1] - self.pulled[1]);
+        let stops = pull == [0.0; 2] && self.pulled != [0.0; 2];
+        let starts = pull != [0.0; 2] && self.pulled == [0.0; 2];
+        if !(stops || starts || change > PULL_STEP) {
+            return;
+        }
+        self.pulled = pull;
+        self.tell_terms(now, acts);
+        if stops && !self.moving() {
+            self.told_position = now;
+            acts.push(self.told_place(self.position(now)));
+        }
+    }
+
+    /// Its velocity from `now`, the course it means at its factor with the push and the pull in it,
+    /// told as [`Act::Push`] while it moves on, else as the stop it is.
+    fn tell_terms(&mut self, now: Instant, acts: &mut Vec<Act>) {
+        (self.origin, self.since) = (self.position(now), now);
+        let [push, pull] = [self.pushed, self.pulled];
+        self.velocity[0] = self.meant[0] * self.velocity_factor + push[0] + pull[0];
+        self.velocity[2] = self.meant[2] * self.velocity_factor + push[1] + pull[1];
         let velocity = self.velocity;
         acts.push(if self.moving() {
             Act::Push { velocity }

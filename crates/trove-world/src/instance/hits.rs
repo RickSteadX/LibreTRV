@@ -207,7 +207,7 @@ pub(crate) struct Landed {
 
 impl Landed {
     /// `other`'s events and spawns after this one's.
-    fn extend(&mut self, other: Self) {
+    pub(crate) fn extend(&mut self, other: Self) {
         self.events.extend(other.events);
         self.spawns.extend(other.spawns);
     }

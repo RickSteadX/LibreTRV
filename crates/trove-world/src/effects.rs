@@ -80,10 +80,10 @@
 //! first, refreshed or not (FACT `FUN_1406ed5f0`): a mob's cast since Shadow Titans step HK6,
 //! every caster's since the Tomb Raiser's step TR12, so a one-fire 0x108 fires again at its next
 //! add. The stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which
-//! fires first at its add), the triggers (0x12C, and 0x388, a jump's), the shaped hit (0x2FE), the
-//! scale by health (0x2BC) and the leech (0x232) have their own files; a refresh leaves a kind's
-//! state as it was, but a leech's spent use, which it renews (`leech`). A played animation (0x2BA)
-//! goes as a heal does (FACT `FUN_1405fba90`), its state played on a minion
+//! fires first at its add), the triggers (0x12C, 0x388, a jump's, and 0x5A, a ride's), the shaped
+//! hit (0x2FE), the scale by health (0x2BC) and the leech (0x232) have their own files; a refresh
+//! leaves a kind's state as it was, but a leech's spent use, which it renews (`leech`). A played
+//! animation (0x2BA) goes as a heal does (FACT `FUN_1405fba90`), its state played on a minion
 //! (`crate::ability_entities`), and so do a
 //! fuel change (0x20C), its holder's pool changed first (FACT `FUN_1406de0e0`, [`crate::fuel`]), an
 //! absorb (0x260), its receiver's pool first, the receiver its holder's owner or, for `Parent`, the
@@ -116,7 +116,8 @@
 //! familiar's with it (`crate::allies`), a held block converter acts as `periodic` says, a
 //! held drain (0x25E) takes from its add its minion's health or its player's energy as `drain`
 //! says, a held taunt (0x296) turns its mob to its caster, or with a finder the minds that finds
-//! to its holder, as `taunt` says, a held leech (0x232) heals its holder at the hits it deals as
+//! to its holder, as `taunt` says, a held pull (0x23E) on a mob moves it toward its caster as
+//! `pull` says, a held leech (0x232) heals its holder at the hits it deals as
 //! `leech` says, and a held stat transmutation (0x3E6) counts its player's gear stats as others,
 //! untold ([`StatSheet::transmute`]; bard step BD1), an energy set (0x7D8) sets its player's
 //! energy at its start and its end as `kinds` says (lunarlancer step LL1), and an aura (0x240)
@@ -132,7 +133,8 @@
 //! Solarion's D31), nor of an inline effect, which no file names (ours; a grapple's attach 0x27E
 //! is told, OBSERVED, lunarlancer step LL8), a drain (0x25E), whose minion's spawn carries no
 //! effect either, nor of a held 0x5C's stats child (0x110) on a player that shows nothing, whose
-//! mods alone are told (INFERRED: OBSERVED 11 of 11 ghost forms, tombraiser step TR3); a mob's
+//! mods alone are told (INFERRED: OBSERVED 11 of 11 ghost forms, tombraiser step TR3), nor of a
+//! fuel tier's (OBSERVED the Vanguardian's one wear; crimefighter step CF5A); a mob's
 //! cast on itself that its 0x142 ends is told too (OBSERVED 103-463 capture 2026-11-14: the
 //! Hydrakken's two magnet auras in f1 from its splitter's tick to their 3 s). A player who comes
 //! later is shown what is held, and the mods of a player's untold ones (`show`). A mob's death or a
@@ -200,10 +202,11 @@ pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 /// effect (OBSERVED: the Solarion's `familiar_rebirth_delay` never, in five goldens; its D31), but
 /// one that holds a [`VFX_MODULE`], and the jump trigger (OBSERVED: the Fae Trickster's never, 0 of
 /// 4 switch frames), and the aura, as a held 0x5C (ours: no golden holds one; the Lunar Lancer's
-/// step LL6). A held 0x5C or aura with an icon is told all the same
+/// step LL6), and the ride trigger (OBSERVED: the Vanguardian's `divebomb_effect_mount` never; the
+/// Vanguardian's step CF3). A held 0x5C or aura with an icon is told all the same
 /// ([`trove_content::tables::ApplyEffects::icon`]).
-pub(crate) const SERVER_ONLY: [u64; 11] = [
-    0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2, 0x388, 0x240,
+pub(crate) const SERVER_ONLY: [u64; 12] = [
+    0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2, 0x388, 0x240, 0x5A,
 ];
 
 /// The VFX module, which names a `.pkfx` particle: a bare effect (0x1D2) holding one is told as
@@ -362,6 +365,9 @@ pub struct KindState {
     pub tiers: BTreeMap<usize, Vec<EntityId>>,
     /// A trigger's (0x12C) events heard since its last fire, toward its f23 (`trigger`).
     pub heard: u32,
+    /// A block trigger's (0x310) last block ids, under the feet and at the body (`trigger`);
+    /// `None` until its add's.
+    pub blocks: Option<[u16; 2]>,
 }
 
 /// One held effect (module docs).
@@ -1623,12 +1629,14 @@ impl Sim {
         let on_player = self.ents.session.contains_key(&ask.holder);
         let removal = life_end(found, now);
         let lasts = end_of(&component.base, on_player, now);
-        // A held 0x5C's stats child on a player tells its mods alone, and a drain nothing (module
-        // docs).
+        // A held 0x5C's or a fuel tier's stats child on a player tells its mods alone, and a drain
+        // nothing (module docs).
         let parent = ask.parent.and_then(|parent| self.effects.get(parent));
         let parent = parent.and_then(|parent| self.content.prefabs.get(&parent.prefab));
         let in_held = parent.and_then(|parent| Some(&parent.effect.as_ref()?.detail));
-        let in_held = in_held.and_then(EffectDetail::held_list).is_some();
+        let in_held = in_held.is_some_and(|detail| {
+            detail.held_list().is_some() || matches!(detail, EffectDetail::FuelTiers(_))
+        });
         let mods_alone = on_player && in_held && component.component == STAT_EFFECT_COMPONENT;
         let particle = component.component == BARE_EFFECT_COMPONENT && found.has(VFX_MODULE);
         let shown = shows(found) || particle;
@@ -1833,7 +1841,7 @@ impl Sim {
         }
         // A held 0x5C's children go with it when its s1.f3 says so (FACT `FUN_140792900`), a
         // pulse's with its s1.f11 (FACT `FUN_1405fcd40`) or when they are auras (`aura`), a
-        // trigger's with its f20 (`trigger`).
+        // trigger's with its f20 and a ride trigger's always (`trigger`).
         let found = self.content.prefabs.get(&effect.prefab);
         let ends_children = match found.and_then(|found| Some(&found.effect.as_ref()?.detail)) {
             Some(EffectDetail::Apply(list) | EffectDetail::Aura(Aura { list, .. })) => {
@@ -1843,6 +1851,7 @@ impl Sim {
                 pulse.applies.removed_at_end || self.spreads_aura(&pulse.applies)
             }
             Some(EffectDetail::Trigger(trigger)) => trigger.removes_at_end,
+            Some(EffectDetail::RideTrigger { .. }) => true,
             _ => false,
         };
         if ends_children {
@@ -2038,8 +2047,8 @@ impl Instance {
 impl Sim {
     /// The effects' part of the tick at `now` (module docs): the effects of a dead mob or of a
     /// holder that is gone go silently, a dead player's end with their removals, then each effect
-    /// whose end `now` is past ends with its removal, in id order, a damage over time's owed ticks
-    /// queued first.
+    /// whose end `now` is past, or a mob's pull whose caster is gone (`pull`), ends with its
+    /// removal, in id order, a damage over time's owed ticks queued first.
     pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
         if self.effects.is_empty() && self.effects.caught.is_empty() {
             return Vec::new();
@@ -2058,6 +2067,7 @@ impl Sim {
                 silent.push(id);
             } else if effect.state.given_back
                 || effect.state.despawning
+                || self.pull_lost(effect)
                 || effect.end.is_some_and(|end| now > end) && !lists_due(effect, now)
             {
                 due.push(id);
@@ -2465,6 +2475,7 @@ mod kinds;
 mod leech;
 mod periodic;
 mod pickups;
+mod pull;
 #[cfg(test)]
 pub(crate) use pickups::MAX_PICKUPS;
 pub(crate) use pickups::Pickup;

@@ -12,8 +12,8 @@ use trove_content::tables::FuelDefs;
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys, CreatureShots,
     CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
-    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, Plants, PowerRankTable, Prefabs,
-    Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Plants, PowerRankTable,
+    Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 
 use crate::block::BlockCatalog;
@@ -97,6 +97,9 @@ pub struct WorldContent {
     /// The text keys a player's shooters play ([`ShotKeys`]); empty unless read, when a shot fires
     /// no key.
     pub shot_keys: ShotKeys,
+    /// The text keys a player's animated uses play ([`MoveKeys`]); empty unless read, when each
+    /// fires its state's name at its begin.
+    pub move_keys: MoveKeys,
     /// The mobs, biomes and tiers of the data files ([`crate::data`]): the built-in ones.
     pub data: Arc<crate::data::Data>,
     /// Every recipe the client loads ([`RecipeBook`]); empty unless read or given.
@@ -168,6 +171,7 @@ impl WorldContent {
             channels: ClassChannels::default(),
             keys: CreatureKeys::default(),
             shot_keys: ShotKeys::default(),
+            move_keys: MoveKeys::default(),
             data: Arc::clone(crate::data::Data::builtin()),
             recipes: RecipeBook::default(),
             collections: BTreeMap::new(),
@@ -461,6 +465,7 @@ impl WorldContent {
         let claims = Claims::load(install)?;
         let floor_sets = FloorSets::load(install)?;
         let shot_keys = ShotKeys::load(install, &abilities);
+        let move_keys = MoveKeys::load(install, &prefabs, &abilities);
         let (weapon_auras, hat_auras) = auras.counts();
         tracing::info!(
             palette = blocks.palette_len(),
@@ -508,6 +513,7 @@ impl WorldContent {
             channels,
             keys,
             shot_keys,
+            move_keys,
             data,
             recipes,
             collections,

@@ -6,21 +6,22 @@
 //! triggers then, its start's heard always (ours, the Lunar Lancer's D29: a switch back in at 0
 //! energy ends a form left on), its end at a bulk end, a class switch's, a death's or a leave's,
 //! setting nothing (ours, D28: a class switch leaves the next class its energy), and of a
-//! grapple's attach (0x27E), which holds its owner's grapple (`Sim::hold_grapple`). A shield
-//! ([`super::shield`]) needs no start of its own beyond its state: it acts in the instance's hit
-//! application.
+//! grapple's attach (0x27E), which holds its owner's grapple (`Sim::hold_grapple`), and the starts
+//! of a ride trigger (0x5A) and a block trigger (0x310), their fires at their adds
+//! (`super::trigger`). A shield ([`super::shield`]) needs no start of its own beyond its state: it
+//! acts in the instance's hit application.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
-    EffectDetail, FuelTiers, Polymorph, Prefab, SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt,
-    TextKey, prefab_key,
+    BLOCK_TRIGGER_COMPONENT, EffectDetail, FuelTiers, Polymorph, Prefab, RIDE_TRIGGER_COMPONENT,
+    SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt, TextKey, prefab_key,
 };
 
-use super::{Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Via};
+use super::{Ask, Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Refresh, Via};
 use crate::events::{EntityId, Outgoing, WorldEvent};
-use crate::instance::Sim;
+use crate::instance::{Landed, Sim};
 
 impl KindState {
     /// The state of an effect of kind `detail` added at `start`: a damage over time's first tick
@@ -256,8 +257,8 @@ impl Sim {
     }
 
     /// Puts on the tier `index`'s `effects` of the fuel tiers `id`, each as a hit's, cast by its
-    /// holder from `id` (FACT `FUN_1406deda0` → `FUN_1406c21c0`); their spawns wait for the tick
-    /// ([`crate::fuel`]).
+    /// holder from `id` (FACT `FUN_1406deda0` → `FUN_1406c21c0`), its child, so that a stats one
+    /// tells its mods alone (`super`); their spawns wait for the tick ([`crate::fuel`]).
     fn put_on_tier(
         &mut self,
         id: EntityId,
@@ -272,7 +273,14 @@ impl Sim {
         let mut put = Vec::new();
         for path in effects {
             // The id's eight bytes as they are.
-            let applied = self.apply((holder, holder, Some(id.0 as i64)), path, Via::Hit, now);
+            let ask = Ask {
+                holder,
+                caster: holder,
+                source: Some(id.0 as i64),
+                refresh: Refresh::Caster,
+                parent: Some(id),
+            };
+            let applied = self.apply_asked(ask, path, Via::Hit, now);
             if let Some(Outcome::Added(effect) | Outcome::Refreshed(effect)) = applied.outcome() {
                 put.push(*effect);
             }
@@ -355,6 +363,13 @@ impl Sim {
         self.tell_slot_hide(&effect, events);
         self.tell_resized(&effect, events);
         self.hold_grapple(&effect, now);
+        let fired = match effect.component {
+            RIDE_TRIGGER_COMPONENT => self.ride_added(id, now),
+            BLOCK_TRIGGER_COMPONENT => self.run_blocks(id, now),
+            _ => Landed::default(),
+        };
+        events.extend(fired.events);
+        self.effects.spawns.extend(fired.spawns);
     }
 
     /// Sets the energy of `holder`, where it is a player, to `value` (module docs): at a start, at

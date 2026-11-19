@@ -292,6 +292,9 @@ pub(crate) struct Player {
     pub(crate) crafting: Crafting,
     /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
     pub(crate) liquid: Liquid,
+    /// The block ids under its feet and at its body as its last move read them, which its 0x310s
+    /// hear (`crate::effects`): [`trove_content::tables::NO_BLOCK`] each at its join.
+    pub(crate) blocks: [u16; 2],
     /// The trap cells it touches ([`crate::traps`]): none at its join.
     pub(crate) touching: crate::traps::Touching,
     /// The item and the upgrade type its forge window holds a preview of ([`crate::forge`]): none
@@ -300,6 +303,9 @@ pub(crate) struct Player {
     /// Its quick-slot mode from its last `SetMode`, 0 adventure and 1 build
     /// ([`crate::AbilityInput::Mode`]): adventure at its join (OBSERVED).
     pub(crate) mode: i64,
+    /// What it rides from its last ride heard ([`crate::abilities::AbilityInput::Rode`]): on
+    /// foot at its join.
+    pub(crate) ride: crate::abilities::Ride,
 }
 
 impl Player {
@@ -1247,9 +1253,11 @@ impl Instance {
             boosts: BTreeMap::new(),
             crafting: arrival.crafting,
             liquid: Liquid::default(),
+            blocks: [trove_content::tables::NO_BLOCK; 2],
             touching: crate::traps::Touching::default(),
             previewed: None,
             mode: 0,
+            ride: crate::abilities::Ride::FOOT,
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1420,6 +1428,7 @@ impl Instance {
         events.extend(self.explore(session, account, position.to_array(), false));
         if let Some(now) = moved_at.or(self.last_tick) {
             events.extend(self.follow_liquid(session, now));
+            events.extend(self.follow_blocks(session, now));
             events.extend(self.follow_touches(session, now));
             events.extend(self.fly(session, crate::abilities::Fly::Moved, now));
         }
@@ -3813,6 +3822,7 @@ impl Sim {
         events.extend(self.born_health(now));
         let (players, lured) = self.quarry();
         let taunters = self.taunters(&players);
+        let pulls = self.pulls(now);
         // Those that stand: slower than the allies' `speed_step` on the ground plane.
         let step = self.content.data.tuning().allies.speed_step;
         let standing: BTreeSet<EntityId> = self
@@ -3904,6 +3914,8 @@ impl Sim {
             mind.ai.target_stands(stands);
             mind.ai.lure(&lured);
             mind.ai.taunt(taunters.get(&entity).copied());
+            mind.ai
+                .pull(pulls.get(&entity).copied().unwrap_or_default());
             for act in mind.ai.think(now, &players, blocks) {
                 // A `meleeBoss`'s today's move turns and paces as its state plays.
                 if let Act::Swing { slot, .. } = act

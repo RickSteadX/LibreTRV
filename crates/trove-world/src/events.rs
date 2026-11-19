@@ -554,9 +554,9 @@ pub enum WorldEvent {
         /// Its velocity now, in blocks per second.
         velocity: [f32; 3],
     },
-    /// The push of a mob's crowd changed its velocity while it moves on (crate::mobs, Shadow
-    /// Titans step PG6). A client that misses it is put right by the mob's next
-    /// [`WorldEvent::MobPosition`].
+    /// The push of a mob's crowd, or its pulls' pull, changed its velocity while it moves on
+    /// (crate::mobs, Shadow Titans step PG6, the Vanguardian's step CF1). A client that misses it
+    /// is put right by the mob's next [`WorldEvent::MobPosition`].
     MobPushed {
         /// The mob.
         mob: EntityId,

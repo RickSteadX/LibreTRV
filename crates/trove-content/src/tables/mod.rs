@@ -42,6 +42,7 @@ mod tower;
 mod upgrades;
 
 pub use abilities::Picker;
+pub use abilities::{ANIMATED_USE, Animated, BLINK_USE, Blink, GRAPPLE_USE, Grapple};
 pub use abilities::{
     AbilityUse, AbilityUses, BRAIN_CLASSES, FAN_USE, FINDER_CLASSES, Fan, IGNORED,
     INLINE_EFFECT_CLASSES, ITEM_COMPONENTS, ITEM_EFFECTS_USE, ItemEffects, KindList, LAUNCHER_USE,
@@ -51,7 +52,6 @@ pub use abilities::{
     Summon, THROWER_USE, TIMED_USE, Thrower, TimedUse, UseKind,
 };
 pub use abilities::{BLAST_LEAP_USE, BlastLeap, CHARGED_USE, ChargeTier, Charged};
-pub use abilities::{BLINK_USE, Blink, GRAPPLE_USE, Grapple};
 pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
 pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
@@ -103,6 +103,10 @@ pub use effects::{ARC, ArcPlace, RANDOM_IN_RADIUS, Scatter, TARGET, TargetPlace}
 pub use effects::{AREA_EFFECT_COMPONENT, AreaEffect, BASIC, BEAM_COMPONENT, Beam, RING, Ring};
 pub use effects::{ATTACHED_COMPONENT, FamiliarForm, HitClamp, OwnerCheck};
 pub use effects::{AURA_COMPONENT, Aura};
+pub use effects::{
+    BLOCK_TRIGGER_COMPONENT, BlockEntry, JUMP_STARTED, JUMP_TRIGGER_COMPONENT, NO_BLOCK,
+    RIDE_TRIGGER_COMPONENT,
+};
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
 pub use effects::{
     CANDIDATE_TYPES, CHUNK_ENTITY, Filter, HAS_TAG, PREVENT_FILTER_TAG, SERVER_ENTITY,
@@ -115,7 +119,8 @@ pub use effects::{
 };
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
 pub use effects::{
-    DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, TAUNT_COMPONENT, Taunt,
+    DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, Pull, TAUNT_COMPONENT,
+    Taunt,
 };
 pub use effects::{
     ENERGY_SET_COMPONENT, ENERGY_VFX_COMPONENT, IMMUNITY_COMPONENT, SLOT_COOLDOWN_COMPONENT,
@@ -124,7 +129,6 @@ pub use effects::{
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
 pub use effects::{GRAPPLE_ATTACH_COMPONENT, GRAPPLE_ATTACHED_EFFECT, GrappleAttach};
-pub use effects::{JUMP_STARTED, JUMP_TRIGGER_COMPONENT};
 pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{REMOVE_COMPONENT, Remove};
@@ -146,7 +150,7 @@ pub use items::{
 };
 pub use keys::{
     CHANNEL, Clip, CreatureKeys, IDLE_STATE, INTERRUPTIBLE, KeyTimes, LEAP_EVENTS, MOVE_STATE,
-    MOVESPEED, ROTATE, ShotKeys, THROW_EVENTS,
+    MOVESPEED, MoveKeys, ROTATE, ShotKeys, THROW_EVENTS,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use look::{

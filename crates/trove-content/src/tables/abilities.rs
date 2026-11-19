@@ -37,6 +37,7 @@
 //! | 0x78 dash of movement 16 = 2, a leap (s1) | 1 end hit, 3 radius, 4 slow, 5 cost, 20 speed, 21 rise, 24 cooldown, 28 carry | [`UseKind::Leap`] |
 //! | 0xE6 blink (s1) | 0 distance, 1 cost, 6 cooldown, 7 and 8 its VFX and sound, 9 to 12 (unread when set), 13 the 3-D aim | [`Blink`] |
 //! | 0x27C grapple (s1) | 0 hook speed, 1 hook life, 2 attached cost, 9 cooldown, 15 time unattached, 17 pull speed, 30 hook, 33 pay at any energy, 34 and 35 a miss's cooldown; 13, 14, 28, 29 and 32 (unread when set), 7 (unread when 0) | [`Grapple`] |
+//! | 0x14E animated use (s1) | 0 state, 3 cost, 5 cooldown, 6 and 7 its VFX and sound; 4 (unread when set) | [`Animated`] |
 //! | 0x184 channel, held (s1) | 0 state, 3 bone, 7 period, 14 its user's mods, 15 shape, 17 cooldown, 22 heal, 23 health a tick, 24 start event, 25 most | [`ChannelUse`] |
 //! | 0x198 familiar breath (s1) | 0 the tiers by key (0 the fuel needed, 3 shot, 6 speed), 5 the familiar's bone, 6 health cost, 7 fuel type, 8 spend | [`Breath`] |
 //! | 0x9A familiar (s0) | 0 its NPC | [`AbilityUse::familiar`] |
@@ -124,6 +125,9 @@ pub const BREATH_USE: u64 = 0x198;
 pub const BLINK_USE: u64 = 0xE6;
 /// The grapple (index 318; FACT `FUN_1406e0ef0`, `FUN_1406e26e0`, `FUN_1406e40d0`; [`Grapple`]).
 pub const GRAPPLE_USE: u64 = 0x27C;
+/// The animated use, the dodge's and the Vanguardian's leap and charge (index 167; FACT
+/// `FUN_140672ef0`, `FUN_140672b70`; [`Animated`]).
+pub const ANIMATED_USE: u64 = 0x14E;
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -164,8 +168,9 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// 0x184 ([`ChannelUse`]), a use alone too, since a 0x184 further down a chain is a minion's, and
 /// its step DR5 the familiar breath 0x198 ([`Breath`]), a use alone, as is the Solarion's step SO11
 /// multishot 0x7E0 ([`Multishot`]) and the Fae Trickster's step FT4 blink 0xE6 ([`Blink`]), and the
-/// Lunar Lancer's step LL8 grapple 0x27C ([`Grapple`]), a use alone too.
-pub const RUN_USES: [u64; 19] = [
+/// Lunar Lancer's step LL8 grapple 0x27C ([`Grapple`]), a use alone too, as is the Vanguardian's
+/// step CF2 animated use 0x14E ([`Animated`]).
+pub const RUN_USES: [u64; 20] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -185,6 +190,7 @@ pub const RUN_USES: [u64; 19] = [
     MULTISHOT_USE,
     BLINK_USE,
     GRAPPLE_USE,
+    ANIMATED_USE,
 ];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
@@ -203,8 +209,8 @@ pub const RUN_USES: [u64; 19] = [
 /// A7 the beam 0x244; its step A8b the hides 0x298 and 0x216 and the familiar 0x9A; its step A12a
 /// the pick 0x226; its step A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156;
 /// the dungeon traps' step P5 the area 0x158; the Shadow Titans' step HK6 the pull 0x23E, held and
-/// told, a player's own client moving it (a mob's or a minion's the authority would, which troved
-/// does not), so off a player's chain ([`Readiness::of`]); their step DN1 the damage modifier
+/// told, a player's own client moving it, a mob's the authority (the Vanguardian's step CF1, off a
+/// player's chain before it, [`Readiness::of`]); their step DN1 the damage modifier
 /// 0x20A, off a player's chain too where it lands on players (players' shields stay as they are,
 /// the Dreadnought's design's backlog; the neon ninja's step NN10 lets a hit's on a foe run);
 /// their step DN2 the shaped hit 0x2FE; the neon ninja's step NN1 the fuel change 0x20C,
@@ -222,8 +228,9 @@ pub const RUN_USES: [u64; 19] = [
 /// 0x232, once a hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A; the
 /// bard's step BD1 the stat transmutation 0x3E6, a player's alone; the Fae Trickster's step FT3
 /// the jump trigger 0x388, its s2 f1 unread; the Lunar Lancer's step LL1 the energy set 0x7D8, its
-/// f4 unread, and its step LL6 the aura 0x240.
-pub const RUN: [u64; 78] = [
+/// f4 unread, and its step LL6 the aura 0x240; the Vanguardian's step CF3 the ride trigger 0x5A
+/// and its step CF4 the block trigger 0x310.
+pub const RUN: [u64; 80] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -300,6 +307,8 @@ pub const RUN: [u64; 78] = [
     super::IMMUNITY_COMPONENT,
     super::TRANSMUTE_COMPONENT,
     super::JUMP_TRIGGER_COMPONENT,
+    super::RIDE_TRIGGER_COMPONENT,
+    super::BLOCK_TRIGGER_COMPONENT,
     super::ENERGY_SET_COMPONENT,
     super::AURA_COMPONENT,
 ];
@@ -1314,8 +1323,8 @@ pub struct Readiness {
     /// channels (`walker_uses`), or an `AreaPhysics` on another. The item too, as a thrower its
     /// client does not predict, with f22, or with fuel or a mask in f25 the engine does not run yet
     /// ([`Thrower::runs_all`]), or with a 0x11E whose class the table does not hold, or a launcher
-    /// with a cost or a mask ([`Launcher::runs_all`]), or whose chain holds a pull
-    /// ([`super::PULL_COMPONENT`]), a damage modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]) that
+    /// with a cost or a mask ([`Launcher::runs_all`]), or whose chain holds a pull not run
+    /// ([`super::Pull::unread`]), a damage modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]) that
     /// lands on a player, a zone impact's creature, a 0x108 without a finder whose shape sits aside
     /// ([`super::Pulse::sits_aside`]), an `Arc` or `Target` place; or a damage
     /// modifier with a capacity ([`super::DamageModifier::capacity`]), a shaped hit that wears
@@ -1339,8 +1348,9 @@ impl Readiness {
     #[must_use]
     pub fn of(ability: &AbilityUse, effects: &Prefabs) -> Self {
         let mut ready = Self::reaching(ability, ability.reaches(), effects, None, false);
-        // A player's chain puts its pulls on mobs, which the authority moves, and its zone impacts
-        // bear mobs a player would own (Shadow Titans steps HK6 and HK5): troved models neither.
+        // A player's chain puts its pulls on mobs, which the authority moves toward their caster
+        // alone (the Vanguardian's step CF1), and its zone impacts bear mobs a player would own
+        // (Shadow Titans step HK5), which troved does not model.
         // Its damage modifiers on players are players' shields, which stay as they are (step DN1),
         // but one a hit puts on a foe runs (the neon ninja's step NN10, [`lands_shield`]); its
         // pulses at a bone stand where troved poses no player, and its arcs are the gem novas' and
@@ -1367,8 +1377,14 @@ impl Readiness {
         // holds it (the Dracolyte's step DR4).
         let npc = ability.familiar.as_deref().and_then(|npc| effects.get(npc));
         let formless = npc.is_some_and(|npc| npc.familiar_form().is_none());
-        let unrun = modifies || bears || mob_only || formless;
-        if ready.kinds.contains_key(&super::PULL_COMPONENT) || unrun {
+        // A pull behind another effect kind is not run either.
+        let unrun_pull = |p: &&Prefab| {
+            let detail = p.effect.as_ref().map(|e| &e.detail);
+            let runs = matches!(detail, Some(EffectDetail::Pull(pull)) if !pull.unread());
+            p.components.contains(&super::PULL_COMPONENT) && !runs
+        };
+        let pulls = reach.prefabs.iter().any(unrun_pull);
+        if pulls || modifies || bears || mob_only || formless {
             ready.unread.push(ability.path.clone());
         }
         ready
@@ -1453,6 +1469,7 @@ impl Readiness {
                 UseKind::Multishot(_) => *kind != MULTISHOT_USE,
                 UseKind::Blink(_) => *kind != BLINK_USE,
                 UseKind::Grapple(_) => *kind != GRAPPLE_USE,
+                UseKind::Animated(_) => *kind != ANIMATED_USE,
                 _ => true,
             })
             .collect();
@@ -1474,6 +1491,7 @@ impl Readiness {
             || matches!(&ability.kind, UseKind::Breath(breath) if breath.unread())
             || matches!(&ability.kind, UseKind::Blink(blink) if blink.unread)
             || matches!(&ability.kind, UseKind::Grapple(grapple) if grapple.unread)
+            || matches!(&ability.kind, UseKind::Animated(animated) if animated.unread)
         {
             unread.push(ability.path.clone());
         }
@@ -1928,6 +1946,7 @@ impl AbilityUse {
             Some(BREATH_USE) => UseKind::Breath(Breath::read(&section(BREATH_USE, 1))),
             Some(BLINK_USE) => UseKind::Blink(Blink::read(&section(BLINK_USE, 1))),
             Some(GRAPPLE_USE) => UseKind::Grapple(Grapple::read(&section(GRAPPLE_USE, 1))),
+            Some(ANIMATED_USE) => UseKind::Animated(Animated::read(&section(ANIMATED_USE, 1))),
             Some(other) => UseKind::Other(other),
             None => UseKind::None,
         };
@@ -2051,6 +2070,7 @@ impl AbilityUse {
             | UseKind::Leap(_)
             | UseKind::Channel(_)
             | UseKind::Blink(_)
+            | UseKind::Animated(_)
             | UseKind::Other(_)
             | UseKind::None => Vec::new(),
         };
@@ -2116,6 +2136,8 @@ pub enum UseKind {
     Blink(Blink),
     /// 0x27C.
     Grapple(Grapple),
+    /// 0x14E.
+    Animated(Animated),
     /// A use not read in detail: its component.
     Other(u64),
     /// No use component.
@@ -2145,6 +2167,7 @@ impl UseKind {
             Self::Breath(_) => Some(BREATH_USE),
             Self::Blink(_) => Some(BLINK_USE),
             Self::Grapple(_) => Some(GRAPPLE_USE),
+            Self::Animated(_) => Some(ANIMATED_USE),
             Self::Other(kind) => Some(*kind),
             Self::None => None,
         }
@@ -3151,6 +3174,43 @@ impl Blink {
             cooldown_sound: text(object, 8),
             aim_3d: whole(object, 13) == Some(1),
             unread: set(9) || set(10) || set(11) || !text(object, 12).is_empty(),
+        }
+    }
+}
+
+/// The animated use 0x14E (s1; FACT `FUN_140672ef0`, `FUN_140672b70`, `FUN_140672cb0`; the
+/// Vanguardian's step CF2): its begin plays state f0 on its player's client, whose root motion
+/// moves it, pays f3 and starts f5; it may not begin with f3 above 0 and its energy below 0, nor
+/// while its player or an effect it holds is tagged [`Animated::NO_DODGE`]. Its client's
+/// animation event 3 ends it. Each field at the schema's default when left out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Animated {
+    /// f0: the state its player's animation set plays.
+    pub state: String,
+    /// f3: its energy, paid while the whole number is not below 0.
+    pub cost: i64,
+    /// f5: its cooldown in seconds, from its begin.
+    pub cooldown: f64,
+    /// f6 and f7: its cooldown's VFX and sound.
+    pub cooldown_vfx: String,
+    /// See [`Animated::cooldown_vfx`].
+    pub cooldown_sound: String,
+    /// Whether it holds what the engine does not run: f4's mods while it plays.
+    pub unread: bool,
+}
+
+impl Animated {
+    /// The tag that refuses its begin on its player or an effect it holds (FACT `FUN_1407a2390`).
+    pub const NO_DODGE: &'static str = "no dodge";
+
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            state: text(object, 0),
+            cost: whole(object, 3).unwrap_or(0),
+            cooldown: double(object, 5).unwrap_or(0.0),
+            cooldown_vfx: text(object, 6),
+            cooldown_sound: text(object, 7),
+            unread: !mod_group(object, 4).is_empty(),
         }
     }
 }
@@ -4330,8 +4390,8 @@ mod tests {
             );
         }
         // The uses it runs are kinds it runs, but a melee's, a teleport's or a charge's, a charged
-        // shooter's, a blast leap's, a channel's, a breath's, a multishot's, a blink's and a
-        // grapple's own (`RUN_USES`); so are both swaps.
+        // shooter's, a blast leap's, a channel's, a breath's, a multishot's, a blink's, a
+        // grapple's and an animated use's own (`RUN_USES`); so are both swaps.
         let own = [
             tables::MELEE_COMPONENT,
             DASH_COMPONENT,
@@ -4342,6 +4402,7 @@ mod tests {
             MULTISHOT_USE,
             BLINK_USE,
             GRAPPLE_USE,
+            ANIMATED_USE,
         ];
         assert!(
             RUN_USES
@@ -4425,12 +4486,26 @@ mod tests {
         let readiness = readiness_of(&uses, &Prefabs::from_prefabs(odd));
         assert_eq!(readiness.unknown().collect::<Vec<_>>(), [0x7E2]);
         assert!(!readiness.is_ready());
-        // So does a pull, which would land on mobs; a mob's chain, landing it on players, runs it.
-        let mut pulling = prefabs.clone();
-        pulling[1].components.push(tables::PULL_COMPONENT);
-        let pulling = Prefabs::from_prefabs(pulling);
-        assert!(!readiness_of(&uses, &pulling).is_ready());
-        assert!(Readiness::of_chain("abilities/zq/applier", &pulling).chain_ready());
+        // So does a pull but toward its caster, which would land on mobs; a mob's chain, landing
+        // it on players, runs it.
+        let pulling = |mode| {
+            let mut pulling = prefabs.clone();
+            pulling[1].components.push(tables::PULL_COMPONENT);
+            let effect = pulling[1].effect.as_mut().unwrap();
+            let pull = tables::Pull {
+                inner: 0.5,
+                outer: 10.0,
+                speed: 25.0,
+                ramp: 0.5,
+                mode,
+                path: -1,
+            };
+            (effect.component, effect.detail) = (tables::PULL_COMPONENT, EffectDetail::Pull(pull));
+            Prefabs::from_prefabs(pulling)
+        };
+        assert!(!readiness_of(&uses, &pulling(2)).is_ready());
+        assert!(readiness_of(&uses, &pulling(0)).is_ready());
+        assert!(Readiness::of_chain("abilities/zq/applier", &pulling(2)).chain_ready());
         // So does a prefab the item names that the install lacks, or one never read, but not one
         // only a 0x5C's list names, which is skipped (the Solarion's step SO2).
         let effects =

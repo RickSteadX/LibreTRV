@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -123,6 +123,16 @@ pub const TRIGGER_COMPONENT: u64 = 0x12C;
 /// The jump trigger, on the 0x12C's base: a jump of its holder applies its s1 (index 452; FACT
 /// `FUN_140687030`, `FUN_1406c16c0`; faetrickster step FT3).
 pub const JUMP_TRIGGER_COMPONENT: u64 = 0x388;
+/// The ride trigger, on the 0x12C's base: while its holder rides as its s2 asks, its s1 is held
+/// (index 45; FACT `FUN_1406fa050`, `FUN_1406f9f20`, `FUN_1406f9e70`; the Vanguardian's step CF3).
+pub const RIDE_TRIGGER_COMPONENT: u64 = 0x5A;
+/// The block trigger: a change of the block under its holder's feet or at its body applies the
+/// entries that match it (index 392; FACT ctor `0x14062bea0`, `FUN_14062c830`; the Vanguardian's
+/// step CF4).
+pub const BLOCK_TRIGGER_COMPONENT: u64 = 0x310;
+/// The block id a 0x310 reads off the ground, and at a body out of any liquid (ours), which its
+/// last ids start at (FACT `0x14062bea0`).
+pub const NO_BLOCK: u16 = 0xFFFF;
 /// The periodic spawner, which applies its effect to what its finder picks (index 132; FACT
 /// `FUN_1405fc500`, census exe section 6).
 pub const PULSE_COMPONENT: u64 = 0x108;
@@ -1827,6 +1837,16 @@ impl Effect {
                 phase: whole(section(2), 0).unwrap_or(0),
                 field_1: boolean(section(2), 1, false),
             },
+            RIDE_TRIGGER_COMPONENT => EffectDetail::RideTrigger {
+                applies: Applies::read(section(1)),
+                slot: whole(section(2), 0).unwrap_or(-1),
+                kind: whole(section(2), 1).unwrap_or(-1),
+            },
+            BLOCK_TRIGGER_COMPONENT => EffectDetail::BlockTrigger {
+                feet: BlockEntry::read_list(section(1), 0),
+                body: BlockEntry::read_list(section(1), 1),
+                with_caster: boolean(section(1), 4, true),
+            },
             PULSE_COMPONENT => EffectDetail::Pulse(Pulse {
                 applies: Applies::read(section(1)),
                 period: double(section(2), 1).unwrap_or(1.0),
@@ -1870,6 +1890,14 @@ impl Effect {
             })),
             TAUNT_COMPONENT => EffectDetail::Taunt(Taunt {
                 taunter: whole(section(1), 3).unwrap_or(Taunt::OWNER),
+            }),
+            PULL_COMPONENT => EffectDetail::Pull(Pull {
+                inner: float(section(1), 2).unwrap_or(0.5),
+                outer: float(section(1), 3).unwrap_or(10.0),
+                speed: float(section(1), 4).unwrap_or(3.0),
+                ramp: float(section(1), 5).unwrap_or(0.8),
+                mode: whole(section(1), 6).unwrap_or(0),
+                path: whole(section(1), 11).unwrap_or(-1),
             }),
             ABSORB_COMPONENT => EffectDetail::Absorb(Absorb {
                 amount: float(section(1), 0).unwrap_or(0.0),
@@ -2074,7 +2102,11 @@ impl Effect {
             | EffectDetail::Periodic(Periodic { applies, .. })
             | EffectDetail::Trigger(Trigger { applies, .. })
             | EffectDetail::JumpTrigger { applies, .. }
+            | EffectDetail::RideTrigger { applies, .. }
             | EffectDetail::Pulse(Pulse { applies, .. }) => out.push(&applies.effect),
+            EffectDetail::BlockTrigger { feet, body, .. } => {
+                out.extend(feet.iter().chain(body).map(|entry| entry.effect.as_str()));
+            }
             EffectDetail::Stats(_)
             | EffectDetail::Shield { .. }
             | EffectDetail::Stun(_)
@@ -2096,6 +2128,7 @@ impl Effect {
             | EffectDetail::DamageModifier(_)
             | EffectDetail::HitOverride(_)
             | EffectDetail::Taunt(_)
+            | EffectDetail::Pull(_)
             | EffectDetail::Redirect(_)
             | EffectDetail::Absorb(_)
             | EffectDetail::Leech(_)
@@ -2217,6 +2250,32 @@ pub enum EffectDetail {
         /// s2 f1, unread (UNKNOWN; the jump thruster's alone sets it).
         field_1: bool,
     },
+    /// 0x5A: what its holder holds while it rides as s2 asks, applied at its add or at a ride
+    /// change, unless held from it already, and removed at the ride's end, at a change of kind
+    /// away from s2 f1 and at its own end (FACT `FUN_1406fa050`, `FUN_1406c16c0`,
+    /// `FUN_1406c1650`).
+    RideTrigger {
+        /// s1.
+        applies: Applies,
+        /// s2 f0: the slot type of a conveyance whose mount fires it, the wings' 13 (FACT); −1
+        /// none.
+        slot: i64,
+        /// s2 f1: the conveyance kind a change to fires it and a change from removes, the wings'
+        /// 2 (FACT); −1 none.
+        kind: i64,
+    },
+    /// 0x310: at a change of the block id under its holder's feet, or at its body, first ends
+    /// what each tracked entry whose list no longer matches applied, then applies each entry that
+    /// matches and is not held from it (FACT `FUN_14062c830`, `FUN_14062c590`).
+    BlockTrigger {
+        /// s1 f0: the entries the block under the feet runs.
+        feet: Vec<BlockEntry>,
+        /// s1 f1: the entries the block at the body runs, 0x26 f1's.
+        body: Vec<BlockEntry>,
+        /// s1 f4 (default true): what it applies is cast by its own caster, else by its holder
+        /// (ours: troved needs a caster).
+        with_caster: bool,
+    },
     /// 0x108.
     Pulse(Pulse),
     /// 0x2BC.
@@ -2275,6 +2334,8 @@ pub enum EffectDetail {
     HitOverride(Box<HitOverride>),
     /// 0x296.
     Taunt(Taunt),
+    /// 0x23E.
+    Pull(Pull),
     /// 0x32C.
     Redirect(Redirect),
     /// 0x260.
@@ -2406,6 +2467,38 @@ pub struct Taunt {
 impl Taunt {
     /// The taunter its caster, 0x0C f0 (the default).
     pub const OWNER: i64 = 0;
+}
+
+/// The 0x23E (s1; FACT `FUN_1406f3e80`, `FUN_1406f3910`, the Hydrakken's map-exe section 3): at
+/// each tick it moves its holder, unless tagged [`Pull::IMMUNE`], toward its caster, 0x0C f0, by
+/// min(d − `inner`, `speed` × clamp(age ÷ `ramp`, 0, 1) × dt) while `inner` ≤ d ≤ `outer`, d
+/// between their positions, and with no caster it removes itself. On a player its client does it;
+/// a mob's the authority moves. f7 to f10, f12 and f13 are a tether the clients draw.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pull {
+    /// Field 2: how near it brings its holder.
+    pub inner: f32,
+    /// Field 3: how far it reaches.
+    pub outer: f32,
+    /// Field 4: its speed, in blocks a second.
+    pub speed: f32,
+    /// Field 5: the seconds it ramps up over.
+    pub ramp: f32,
+    /// Field 6: 0 toward its caster, 1 away, 2 down.
+    pub mode: i64,
+    /// Field 11: 3 moves a boat.
+    pub path: i64,
+}
+
+impl Pull {
+    /// The tag that keeps a holder still (FACT `FUN_1406f3e80`).
+    pub const IMMUNE: &str = "nomagnetattract";
+
+    /// Whether it pulls but toward its caster, or moves a boat: not run on a mob (ours).
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        self.mode != 0 || self.path == 3
+    }
 }
 
 /// The 0x32C (s1; FACT `FUN_14069abc0`, `FUN_14069ae20`, map-exe section 1): each hit on its
@@ -3175,6 +3268,41 @@ impl TextKey {
                 effect: entry.str(1).map(prefab_key).unwrap_or_default(),
             })
             .collect()
+    }
+}
+
+/// One entry of a 0x310's lists (FACT ctor `0x14062bea0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockEntry {
+    /// Field 0: the effect ([`prefab_key`]).
+    pub effect: String,
+    /// Field 1: the block ids it matches.
+    pub blocks: Vec<i64>,
+    /// Field 2 (default true): what it applied ends when its list stops matching.
+    pub tracked: bool,
+}
+
+impl BlockEntry {
+    /// The entries at `number` of `object`.
+    fn read_list(object: &Object<'_>, number: u64) -> Vec<Self> {
+        objects(object, number)
+            .map(|entry| Self {
+                effect: entry.str(0).map(prefab_key).unwrap_or_default(),
+                blocks: wholes(entry, 1),
+                tracked: boolean(entry, 2, true),
+            })
+            .collect()
+    }
+
+    /// Whether the block id `id` matches: an empty list any but [`NO_BLOCK`], else one in it
+    /// (FACT `FUN_14062c290`).
+    #[must_use]
+    pub fn matches(&self, id: u16) -> bool {
+        if self.blocks.is_empty() {
+            id != NO_BLOCK
+        } else {
+            self.blocks.contains(&i64::from(id))
+        }
     }
 }
 

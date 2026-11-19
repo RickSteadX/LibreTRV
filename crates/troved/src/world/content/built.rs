@@ -1630,7 +1630,8 @@ impl PlayerBuilder {
     /// ([`trove_world::Registry::switch_cooldowns`]): for each of slot types 1, 2 and 3 in order
     /// (`SWITCH_SLOT_TYPES`), the first item of that slot type on the bar `swaps` and `tiers` lay
     /// out ([`PlayerBuilder::usable_bar_at`]), a gem's swap too, unless the level has not unlocked
-    /// it (FACT: the bar's item, a locked one skipped, `FUN_1406479d0`).
+    /// it (FACT: the bar's item, a locked one skipped, `FUN_1406479d0`), with `tiers` a fuel
+    /// picker's tier items after it (FACT, its 0x1D0 list, `FUN_1406dd9a0`), each once (ours).
     #[must_use]
     pub fn switch_slots(
         &self,
@@ -1640,14 +1641,22 @@ impl PlayerBuilder {
         tiers: bool,
     ) -> Vec<String> {
         let Layout { bar, locked } = self.bare_layout(class, level, swaps, tiers);
-        SWITCH_SLOT_TYPES
-            .iter()
-            .filter_map(|&t| {
-                let t = usize::try_from(t).ok()?;
-                let (slot, item, _) = bar.iter().find(|(_, item, _)| item.slot_type == Some(t))?;
-                (!locked.contains(slot)).then(|| item.path.clone())
-            })
-            .collect()
+        let mut slots = Vec::new();
+        for &t in &SWITCH_SLOT_TYPES {
+            let t = usize::try_from(t).ok();
+            let found = bar.iter().find(|(_, item, _)| item.slot_type == t);
+            let Some((_, item, _)) = found.filter(|(slot, ..)| !locked.contains(slot)) else {
+                continue;
+            };
+            slots.push(item.path.clone());
+            let held = self.tiers.items.get(&tables::prefab_key(&item.path));
+            for tier in held.filter(|_| tiers).into_iter().flatten() {
+                if !slots.contains(&tier.path) {
+                    slots.push(tier.path.clone());
+                }
+            }
+        }
+        slots
     }
 
     /// The bar `swaps` and `tiers` lay out for class `class` at `level`, with no ids and nothing

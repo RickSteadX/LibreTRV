@@ -106,7 +106,13 @@
 //! `FUN_1406e32e0`). A begin or any cancel cuts a released one short, and a jump a held one (FACT
 //! `FUN_1406e3ad0`): its cooldown is cut to 0, then unheld it misses; held, it pays f2 but for a
 //! dead player (ours) and its attach goes (FACT `FUN_1406e3610`; INFERRED ready, the design's D14;
-//! step LL9).
+//! step LL9). An animated use 0x14E, refused while its player or an effect it holds is tagged
+//! `no dodge` (so before a picker's cooldown starts), pays f3 by the not-below-zero rule and
+//! starts f5 at its begin, and runs to its client's end; its state's keys
+//! ([`trove_content::tables::MoveKeys`]) fire on troved's clock from its begin, one due after its
+//! end too (ours, for lag), until a death, a class switch or a world change drops them. Nothing
+//! moves its player, whose client's root motion does (FACT `FUN_140672ef0`; the Vanguardian's
+//! step CF2).
 //! A leap 0x78 runs as a charge, but its end, so far and paid, jumps at f28 × its player's velocity
 //! plus f20 at the target and f21 up, at most twice |(f20, f21)|, which the others are told, and
 //! troved flies its copy under the players' gravity, told to no one, until it falls onto a block,
@@ -125,8 +131,9 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, trace};
 use trove_content::tables::{
-    AbilityUse, AbilityUses, BlastLeap, Blink, CHANNEL_USE, Condition, Dash, Fan, Grapple, LeapUse,
-    Melee, Modifier, Multishot, Readiness, Rush, SelfCast, Thrower, UseKind, prefab_key,
+    AbilityUse, AbilityUses, Animated, BlastLeap, Blink, CHANNEL_USE, Condition, Dash, Fan,
+    Grapple, LeapUse, Melee, Modifier, Multishot, Readiness, Rush, SelfCast, Thrower, UseKind,
+    prefab_key,
 };
 
 use crate::ability_entities::{EntitySpawn, ShotHit};
@@ -401,6 +408,10 @@ pub enum AbilityInput {
     /// (`Player::jump_cuts`). troved has no jump check (the exe's asks the jump provider,
     /// `FUN_140764330`).
     Jumped,
+    /// Its player rides as its client told troved (`SetClientMounted`, `EnableWingsMovement`,
+    /// `DisableWingsMovement`), which each held 0x5A hears at once (`Sim::hear_ride`; the
+    /// Vanguardian's step CF3).
+    Rode(Ride),
     /// `SetMode`: its player's quick-slot mode, 0 adventure and 1 build, which the conditions
     /// `quickslotmode` ask (`Sim::set_mode`; the Lunar Lancer's step LL2).
     Mode(i64),
@@ -415,6 +426,25 @@ pub enum AbilityInput {
         /// bar or at 0 or below (FACT `FUN_140654f20`; the gunslinger design's D24).
         slot_type: Option<i64>,
     },
+}
+
+/// What a player rides as the authority's 0xA2 stands ([`AbilityInput::Rode`]): the slot type of
+/// its conveyance as the others are told it, the wings' 13 through a glide from foot, the
+/// conveyance's slot through a glide off one, and its kind; neither on foot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ride {
+    /// The slot type.
+    pub slot: Option<i64>,
+    /// The conveyance kind.
+    pub kind: Option<i64>,
+}
+
+impl Ride {
+    /// On foot.
+    pub const FOOT: Self = Self {
+        slot: None,
+        kind: None,
+    };
 }
 
 /// The picker a begin came under ([`AbilityInput::Picked`]).
@@ -558,6 +588,8 @@ pub enum RunningKind {
     },
     /// A 0x27C's grapple (module docs).
     Grapple(Grappling),
+    /// A 0x14E's animation, played by its client (module docs).
+    Animated,
 }
 
 /// A grapple's state ([`RunningKind::Grapple`]).
@@ -736,6 +768,9 @@ pub struct Interaction {
     charged: Option<i64>,
     /// The counter of the last [`AbilityInput::Breath`] taken.
     breathed: Option<i64>,
+    /// The keys its animated uses will fire, each with when it is due, in time order (module
+    /// docs).
+    keys: Vec<(Instant, String)>,
 }
 
 impl Interaction {
@@ -974,6 +1009,15 @@ pub(crate) enum Handed {
     /// A blast leap's blast over ground: its explosion's spawn, carrying its draw, or a grapple's
     /// landing, with none (module docs).
     Blast(Box<EntitySpawn>),
+    /// An animated use's begin, whose state's keys go on its player's clock (module docs).
+    Animated {
+        /// The player's entity.
+        owner: EntityId,
+        /// Its ability's path.
+        path: String,
+        /// Its state.
+        state: String,
+    },
     /// A grapple's end, whose attach goes at the next tick (module docs).
     Unhook {
         /// The attach.
@@ -1075,6 +1119,8 @@ struct Asked {
     breath: Option<(u64, (u32, f32))>,
     /// The arriving multishot's row ([`Instance::multishot_row`]).
     multishot: Option<Volley>,
+    /// Whether the owner or an effect it holds is tagged [`Animated::NO_DODGE`].
+    no_dodge: bool,
 }
 
 /// A fan's or a multishot's row's yaws, and its spend of a fuel type ([`AbilityInput::FanShot`]).
@@ -1154,7 +1200,7 @@ impl<'a> Scene<'a> {
 /// shooter, a 0x2FC fan, a 0x7E0 multishot, a 0xBE charged shooter, a 0x72 thrower, a 0x222
 /// launcher, a 0x78 teleport, charge or leap, a 0x184 channel, a 0x198 breath, a 0x6C melee, which
 /// troved swings, a 0x16E summon with f13 0 or 1 (`RELEASE_AT_END`) or a 0x10E self-cast with f9 false and, with a
-/// finder, f20 true, a 0xE6 blink or a 0x27C grapple.
+/// finder, f20 true, a 0xE6 blink, a 0x27C grapple or a 0x14E animated use.
 /// Not a self-cast with f9 true, since when its effects apply is UNKNOWN (note section 4.3), nor
 /// one with a finder and f20 false, whose refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
@@ -1173,6 +1219,7 @@ pub fn engine_begins(ability: &AbilityUse) -> bool {
         | UseKind::Breath(_)
         | UseKind::Blink(_)
         | UseKind::Grapple(_)
+        | UseKind::Animated(_)
         | UseKind::Melee(_) => true,
         UseKind::SelfCast(cast) => !cast.deferred && (ability.finder.is_none() || cast.field_20),
         UseKind::Summon(summon) => RELEASE_AT_END.contains(&summon.release),
@@ -1410,7 +1457,7 @@ impl Player {
                 slot_type,
             } => self.other(scene, counter, path, slot_type),
             // Heard by the instance alone (`Instance::ability_input`).
-            AbilityInput::Jumped | AbilityInput::Mode(_) => {}
+            AbilityInput::Jumped | AbilityInput::Rode(_) | AbilityInput::Mode(_) => {}
         }
     }
 
@@ -1598,6 +1645,12 @@ impl Player {
             UseKind::Grapple(Grapple { cost, .. }) => {
                 let energy = self.energy(now);
                 *cost < 1 || energy.may_begin(*cost as f32, EnergyRule::AboveZero)
+            }
+            // Not below 0 with a cost, and never tagged `no dodge` (FACT `FUN_140672b70`).
+            #[allow(clippy::cast_precision_loss)]
+            UseKind::Animated(Animated { cost, .. }) => {
+                let energy = self.energy(now);
+                !scene.asked.no_dodge && energy.may_begin(*cost as f32, EnergyRule::NotBelowZero)
             }
             // A channel's f23 health a tick is not run (`ChannelUse::runs_whole`), and a breath
             // costs nothing (FACT, no field).
@@ -1824,6 +1877,24 @@ impl Player {
             UseKind::Blink(_) => RunningKind::Blink { blinked: false },
             // Nothing at its begin either (FACT `FUN_1406e4040`).
             UseKind::Grapple(_) => RunningKind::Grapple(Grappling::default()),
+            // Its f3 and f5, and its keys from now (FACT `FUN_140672ef0`; module docs).
+            UseKind::Animated(animated) => {
+                if animated.cost != 0 {
+                    #[allow(clippy::cast_precision_loss)]
+                    self.spend(scene, animated.cost as f32, EnergyRule::NotBelowZero);
+                }
+                let strings = (
+                    animated.cooldown_vfx.as_str(),
+                    animated.cooldown_sound.as_str(),
+                );
+                self.start_cooldown(scene, path, animated.cooldown, strings, 1);
+                scene.handed.push(Handed::Animated {
+                    owner: self.entity,
+                    path: path.to_owned(),
+                    state: animated.state.clone(),
+                });
+                RunningKind::Animated
+            }
             UseKind::ItemEffects(_) | UseKind::FuelPick(_) | UseKind::Other(_) | UseKind::None => {
                 return;
             }
@@ -2046,6 +2117,7 @@ impl Player {
             | RunningKind::Breath { .. }
             | RunningKind::Blink { .. }
             | RunningKind::Grapple(_)
+            | RunningKind::Animated
             | RunningKind::Swings => (None, None),
         };
         trace!(session = %scene.owner, "an ability ended");
@@ -2697,7 +2769,9 @@ impl Player {
         let interaction = self.interaction();
         let had = interaction.running.is_some() || !interaction.queue.is_empty();
         self.cancel_live(scene);
-        self.interaction_mut().running = None;
+        let interaction = self.interaction_mut();
+        interaction.running = None;
+        interaction.keys.clear();
         self.clear_queue(scene);
         if had {
             debug!(session = %scene.owner, "the owner died; its interaction ended");
@@ -2828,6 +2902,7 @@ impl Player {
         interaction.queue.clear();
         interaction.items.clear();
         interaction.paid.clear();
+        interaction.keys.clear();
         let running = interaction.running.take();
         match running {
             Some(Running {
@@ -2907,6 +2982,7 @@ impl Instance {
             ground: self.leap_ground(holder),
             breath: None,
             multishot: None,
+            no_dodge: self.sim.holds_tag(holder, Animated::NO_DODGE),
         }
     }
 
@@ -3116,6 +3192,18 @@ impl Instance {
                     let (sim, blocks) = self.sim_and_blocks();
                     events.extend(sim.spawn_at(&blocks, *spawn, now, 0));
                 }
+                Handed::Animated { owner, path, state } => {
+                    let content = Arc::clone(self.content());
+                    let after = |at| Duration::try_from_secs_f32(at).unwrap_or_default();
+                    let plan = content.move_keys.plan(&path, &state).into_iter();
+                    let plan = plan.map(|(at, key)| (now + after(at), key));
+                    let session = self.sim.player_of(owner).map(|(session, _)| session);
+                    if let Some(player) = session.and_then(|session| self.player_mut(session)) {
+                        let keys = &mut player.interaction_mut().keys;
+                        keys.extend(plan);
+                        keys.sort_by_key(|(due, _)| *due);
+                    }
+                }
                 Handed::Unhook { attach } => {
                     self.sim.ents.removal.insert(attach, now);
                 }
@@ -3168,7 +3256,8 @@ impl Instance {
     /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet, a
     /// release's summons, a cast's effects), then a self-cast's effects' on its caster and their
     /// spawns', then the Cursed Skulls its hits struck ([`Instance::skulls_struck`]); a jump, what
-    /// its held 0x388 apply alone (`Sim::hear_jump`). Nothing for a player not here.
+    /// its held 0x388 apply alone (`Sim::hear_jump`), a ride its 0x5A's (`Sim::hear_ride`).
+    /// Nothing for a player not here.
     pub(crate) fn ability_input(
         &mut self,
         session: SessionId,
@@ -3188,7 +3277,14 @@ impl Instance {
         if let AbilityInput::Mode(mode) = input {
             return self.sim.set_mode(session, mode, now);
         }
+        if let AbilityInput::Rode(ride) = input {
+            let landed = self.sim.hear_ride(session, ride, now);
+            let mut events = landed.events;
+            events.extend(self.run_spawns(landed.spawns, now));
+            return events;
+        }
         let mut events = self.channel_due(session, now);
+        events.extend(self.keys_due(session, now));
         let arriving = match &input {
             AbilityInput::Begin { path, .. } | AbilityInput::Picked { path, .. } => {
                 Some(path.as_str())
@@ -3237,6 +3333,7 @@ impl Instance {
         let mut events = Vec::new();
         for &session in &sessions {
             events.extend(self.channel_due(session, now));
+            events.extend(self.keys_due(session, now));
             events.extend(self.fly(session, Fly::Tick, now));
             while let Some(player) = self.player_state(session) {
                 let begins = player.interaction().queued_begins();
@@ -3261,6 +3358,24 @@ impl Instance {
             }
         }
         events
+    }
+
+    /// The keys of `session`'s player's animated uses due by `now`, in order, each through
+    /// [`Instance::text_key`], its player alive (module docs): what they tell. A dead player's go.
+    fn keys_due(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        let (holder, dead) = (player.entity, player.death.is_some());
+        let keys = &mut player.interaction_mut().keys;
+        let due = keys.partition_point(|(at, _)| dead || *at <= now);
+        let due: Vec<(Instant, String)> = keys.drain(..due).collect();
+        if dead {
+            return Vec::new();
+        }
+        (due.iter())
+            .flat_map(|(_, key)| self.text_key(holder, key, now))
+            .collect()
     }
 
     /// The ticks of `session`'s live channel due by `now`, its player alive (module docs): each its
@@ -3850,11 +3965,11 @@ pub(crate) fn familiar_of(
 
 /// An ability's own cooldown as a class switch starts it: a 0xBA's, a 0x2FC's or a 0x7E0's f19, a
 /// 0x16E's f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24,
-/// a 0xE6's f6 (INFERRED for the 0x72 and the 0x222 from what their uses start, `FUN_1407a9b70`,
-/// `FUN_140659d10`), a picker's f1 ([`AbilityUse::pick_cooldown`]); 0, so 4 s, for another use,
-/// whose own the switch does not read, a 0xBE's f14, a 0xC8's f16 and a 0x27C's f9 among them
-/// (ours); none without a use, which the switch skips (FACT, `FUN_1406479d0`).
-fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
+/// a 0xE6's f6, a 0x14E's f5 (INFERRED for the 0x72 and the 0x222 from what their uses start,
+/// `FUN_1407a9b70`, `FUN_140659d10`), a picker's f1 ([`AbilityUse::pick_cooldown`]); 0, so 4 s,
+/// for another use, whose own the switch does not read, a 0xBE's f14, a 0xC8's f16 and a 0x27C's
+/// f9 among them (ours); none without a use, which the switch skips (FACT, `FUN_1406479d0`).
+pub(crate) fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
     match &ability.kind {
         UseKind::Shooter(shooter)
         | UseKind::Fan(Fan { shooter, .. })
@@ -3867,7 +3982,8 @@ fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
         UseKind::Dash(Dash { cooldown, .. })
         | UseKind::Rush(Rush { cooldown, .. })
         | UseKind::Leap(LeapUse { cooldown, .. })
-        | UseKind::Blink(Blink { cooldown, .. }) => Some(*cooldown),
+        | UseKind::Blink(Blink { cooldown, .. })
+        | UseKind::Animated(Animated { cooldown, .. }) => Some(*cooldown),
         UseKind::ItemEffects(_) | UseKind::Other(_) => Some(ability.pick_cooldown),
         UseKind::Melee(_)
         | UseKind::Charged(_)

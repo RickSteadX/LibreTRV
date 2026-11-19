@@ -36,8 +36,8 @@
 //! hit lands as two hits. A hit that takes 1 or more from a player opens its hit window, in which
 //! nothing lands on it for tuning.yaml's `combat.hit_window_ms`; mobs have none
 //! (`instance/hits.rs`). A mob's hit on a player who lives on pushes it by the exe's formula, on
-//! from the player's own velocity ([`knockback`]; none on a save, OBSERVED); nothing pushes a
-//! mob, nor a player's hit in a PvP world (ours).
+//! from the player's own velocity ([`knockback`]; none on a save, OBSERVED); no hit pushes a mob
+//! (a pull moves one, [`crate::effects`]), nor a player's hit in a PvP world (ours).
 //!
 //! The dice for critical and double hits are xorshift64s with a fixed seed, one per registry and
 //! one per instance, so the same hits roll the same way in every run.

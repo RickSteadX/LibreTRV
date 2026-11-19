@@ -12401,10 +12401,10 @@ fn lunarform_starts_at_99_ends_by_its_drain_a_death_or_a_switch_and_comes_back_w
 }
 
 /// The Fae Trickster's step FT5 on the install: the 0x16E items with f13 0, now begun when ready:
-/// Faerie Dance and the crime fighter's `energy_blast_melee`, unlisted, the prestige Mobilize
-/// unready. The swaps of listed classes' items at slot types 1 to 3, whose items a switch now
-/// cools in their place, are printed; of the class gems, the five of the knight, the Dracolyte,
-/// the gunslinger, the Tomb Raiser and the Solarion.
+/// Faerie Dance and the crime fighter's `energy_blast_melee`, listed since crimefighter step CF6,
+/// the prestige Mobilize unready. The swaps of listed classes' items at slot types 1 to 3, whose
+/// items a switch now cools in their place, are printed; of the class gems, the five of the
+/// knight, the Dracolyte, the gunslinger, the Tomb Raiser and the Solarion.
 #[test]
 fn the_summons_of_f13_0_and_the_swaps_a_switch_cools_are_printed() {
     use crate::abilities::engine_begins;
@@ -16241,6 +16241,823 @@ fn a_taunted_mob_chases_its_taunter_through_hits_and_lures_until_its_end_then_pi
     assert!(seen.is_empty(), "{seen:?}");
 }
 
+// ----- a pull on mobs (the Vanguardian's step CF1) -----
+
+const PULL: &str = "abilities/test/pull";
+const VACUUM: &str = "abilities/test/vacuum";
+const HOLD: &str = "abilities/test/hold";
+
+/// The Vanguardian's step CF1's rig, made up: Alice at the spawn, of [`BURST`] casting a 1 s
+/// vacuum (0x108 every 0.45 s, a sphere of 10 of foes) of a pull of 1.5 s {0.5, 10, 25 a second,
+/// a 0.5 s ramp} refused on `nomagnetattract`, and four mobs that see no one and never set off: 8
+/// east, 12 west, one tagged `nomagnetattract` 6 north and one stunned 7 south. Bob stands away.
+fn pull_rig() -> (Rig, EntityId, [EntityId; 4]) {
+    use trove_content::tables::Pull;
+    let pull = EffectDetail::Pull(Pull {
+        inner: 0.5,
+        outer: 10.0,
+        speed: 25.0,
+        ramp: 0.5,
+        mode: 0,
+        path: -1,
+    });
+    let vacuum = EffectDetail::Pulse(Pulse {
+        applies: Applies {
+            effect: prefab_key(PULL),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period: 0.45,
+        at_holder: false,
+        keeps_holder: false,
+        shape: None,
+        bone: String::new(),
+        offset: [0.0; 3],
+        delay: 0.0,
+    });
+    let stun = EffectDetail::Stun(Stun {
+        freezes_animation: true,
+        field_3: false,
+    });
+    let prefabs = vec![
+        Prefab {
+            finder: Some(finder_of(16, 10.0, &[HOSTILE, HURTABLE], NONE)),
+            ..effect(VACUUM, 0x108, 1.0, &[], vacuum)
+        },
+        effect(PULL, PULL_COMPONENT, 1.5, &[Pull::IMMUNE], pull),
+        effect(HOLD, 0x1E4, 10.0, &[], stun),
+    ];
+    let mut rig = Rig::new(vec![item_burst(VACUUM)], prefabs);
+    assert!(rig.view().content().abilities.engine_ready(BURST));
+    let alice = rig.join(1);
+    rig.join(2);
+    let mut still = testmob();
+    (still.ai.aggro_radius, still.ai.p_start) = (0.0, 0.0);
+    let tagged = Prefab {
+        tags: vec![Pull::IMMUNE.into()],
+        ..Prefab::default()
+    };
+    let immune = MobSeed {
+        prefab: Some(Arc::new(tagged)),
+        ..still.clone()
+    };
+    let east = rig.mob_at(still.clone(), 8.5, 0.5);
+    let west = rig.mob_at(still.clone(), -11.5, 0.5);
+    let north = rig.mob_at(immune, 0.5, 6.5);
+    let south = rig.mob_at(still, 0.5, -6.5);
+    rig.place(2, 40.5, 40.5);
+    rig.outside(240, |instance, now| {
+        let put = instance
+            .sim
+            .apply((south, alice, None), HOLD, Via::Hit, now);
+        assert!(matches!(put.outcome(), Some(Outcome::Added(_))));
+    });
+    (rig, alice, [east, west, north, south])
+}
+
+/// The Vanguardian's step CF1, made up ([`pull_rig`]). Alice's vacuum at 0.28 s pulls the mob 8
+/// east under 1.5 in its first 0.1 s, to within 0.75 of her by 1 s and never under 0.4, told; the
+/// stunned one 7 south comes in as well. The one 12 west, holding a pull from her by hand, and the
+/// tagged one, refused it, stay where they are, and a pull on Alice from the west mob moves no
+/// one. With Alice gone at 0.3 s, the east mob's pull ends at the next tick, told, and it stops.
+#[test]
+fn a_pull_brings_mobs_in_reach_to_its_caster_stunned_too_and_ends_with_its_caster_gone() {
+    use crate::mobs::{distance, distance_3d};
+    let (mut rig, alice, [east, west, north, south]) = pull_rig();
+    let at = |rig: &mut Rig, mob, ms| {
+        rig.outside(ms, |instance, now| {
+            instance.sim.ents.brain[&mob].ai.position(now)
+        })
+    };
+    let from_alice = |at: [f32; 3]| distance_3d(at, [0.5, GROUND, 0.5]);
+    rig.tick(240);
+    rig.outside(280, |instance, now| {
+        for (holder, caster) in [(west, alice), (alice, west)] {
+            let put = instance
+                .sim
+                .apply((holder, caster, None), PULL, Via::Hit, now);
+            assert!(matches!(put.outcome(), Some(Outcome::Added(_))));
+        }
+    });
+    let before = [west, north].map(|mob| at(&mut rig, mob, 280));
+    burst(&mut rig, 1, 280);
+    let (mut told, mut nearest) = (0, f32::MAX);
+    for ms in (320..=1_800).step_by(40) {
+        let events = rig.tick(ms);
+        told += (to(&events, 2).into_iter())
+            .filter(|event| match event {
+                WorldEvent::MobPushed { mob, .. } | WorldEvent::MobVelocity { mob, .. } => {
+                    *mob == east
+                }
+                _ => false,
+            })
+            .count();
+        let here = at(&mut rig, east, ms);
+        nearest = nearest.min(from_alice(here));
+        if ms == 400 {
+            assert!(distance(here, [8.5, GROUND, 0.5]) < 1.5, "{here:?}");
+        }
+        if ms == 1_280 {
+            for mob in [east, south] {
+                let near = from_alice(at(&mut rig, mob, ms));
+                assert!(near < 0.75, "{mob}: {near}");
+            }
+        }
+    }
+    assert!(told > 0 && nearest > 0.4, "{told} {nearest}");
+    for (mob, was) in [west, north].into_iter().zip(before) {
+        assert_eq!(at(&mut rig, mob, 1_800), was, "{mob}");
+    }
+    // Alice gone 0.3 s on: her pull on the east mob ends at the next tick, and it stops.
+    let (mut rig, _, [east, ..]) = pull_rig();
+    rig.tick(240);
+    burst(&mut rig, 1, 280);
+    for ms in (320..=560).step_by(40) {
+        rig.tick(ms);
+    }
+    rig.registry.leave(&mut rig.store, SessionId(1)).unwrap();
+    let events = rig.tick(600);
+    let ended = to(&events, 2)
+        .into_iter()
+        .any(|event| matches!(event, WorldEvent::EffectRemoved { holder, .. } if *holder == east));
+    let stopped = to(&events, 2).into_iter().any(|event| match event {
+        WorldEvent::MobVelocity { mob, velocity } => *mob == east && *velocity == [0.0; 3],
+        _ => false,
+    });
+    assert!(ended && stopped, "{events:?}");
+    let still = at(&mut rig, east, 600);
+    assert!(still != [8.5, GROUND, 0.5] && at(&mut rig, east, 900) == still);
+    // Alice a block up: the east mob comes in under her and stays, never told back east.
+    let (mut rig, _, [east, ..]) = pull_rig();
+    rig.tick(240);
+    let up = Position::new(0.5, GROUND + 1.0, 0.5);
+    let moved = rig
+        .registry
+        .move_player(SessionId(1), up, Rotation::default(), [0.0; 3]);
+    moved.unwrap();
+    burst(&mut rig, 1, 280);
+    let mut told = Vec::new();
+    for ms in (320..=2_400).step_by(40) {
+        for event in to(&rig.tick(ms), 2) {
+            match event {
+                WorldEvent::MobPushed { mob, velocity }
+                | WorldEvent::MobVelocity { mob, velocity }
+                | WorldEvent::MobPosition { mob, velocity, .. }
+                    if *mob == east =>
+                {
+                    told.push((ms, velocity[0]));
+                }
+                _ => {}
+            }
+        }
+    }
+    let under = distance(at(&mut rig, east, 2_400), [0.5, GROUND, 0.5]);
+    let settled = told.iter().all(|&(ms, _)| ms < 1_600);
+    let back = told.iter().any(|&(_, x)| x > 0.0);
+    let calm = settled && !back && told.len() < 40;
+    assert!(under < 0.1 && calm, "{under} {told:?}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Vanguardian's step CF1: what a pull on a player's chain
+/// turns ready is printed and pinned by name, Force Flash and, since its 0x310 runs (CF4), the
+/// passive (both unlisted) and the candy barbarian's nine class gems, with no listed class's item,
+/// gem or bag item among it; a mob's chains ran theirs since Shadow Titans step HK6. The Shadow
+/// Titans a pull may move, those not tagged `nomagnetattract`, are printed and pinned.
+#[test]
+fn the_pulls_on_players_chains_and_the_titans_they_move_are_printed() {
+    use trove_content::tables::Pull;
+    let Some(real) = installed() else {
+        return;
+    };
+    let pulls = |reach: &[&Prefab]| {
+        let mut details = reach
+            .iter()
+            .filter_map(|found| Some(&found.effect.as_ref()?.detail));
+        details.any(|detail| matches!(detail, EffectDetail::Pull(_)))
+    };
+    let turned = turned_ready(&real, pulls);
+    let gems = ["blue", "red", "yellow"].into_iter().flat_map(|colour| {
+        (110..=112).map(move |tier| format!("item/gem/large/{colour}_candybarbarian_swap_t{tier}"))
+    });
+    let own = ["passive", "super_buff_melee"].map(|name| format!("abilities/crimefighter/{name}"));
+    let want: Vec<String> = own.into_iter().chain(gems).collect();
+    assert_eq!(turned.uses, want);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+    let tagged =
+        |found: &Prefab, tag: &str| found.tags.iter().any(|own| own.eq_ignore_ascii_case(tag));
+    let titans: Vec<&str> = (real.prefabs.iter())
+        .filter(|found| tagged(found, "shadowtitan") && !tagged(found, Pull::IMMUNE))
+        .map(|found| found.path.as_str())
+        .collect();
+    eprintln!("Shadow Titans a pull moves: {titans:?}");
+    let moved = ["luna", "pinatagod", "pinatahead", "prophet", "spikewalker"];
+    assert_eq!(
+        titans,
+        moved.map(|titan| format!("npc/shadowtitan/{titan}"))
+    );
+    // Those that never walk (turrets, totems) are pulled too, for capture C6 to settle.
+    let still = (real.mob_kinds.values())
+        .filter(|kind| !kind.walks && !tagged(&kind.prefab, Pull::IMMUNE))
+        .count();
+    eprintln!("mob kinds that never walk a pull moves: {still}");
+}
+
+// ----- an animated use (the Vanguardian's step CF2) -----
+
+/// The Vanguardian's step CF2. Alice's fuel picker F (fuel 9, 10 s) plays A, a 0x14E of state
+/// `leap` and 2 s, whose state holds `leap` at 0.3 s, `other` at 0.5 s and `interruptible` at
+/// 0.6 s; she holds K, a 0x278 of `leap` to a 0x20C of fuel 9 +1. Begun at 1 s and ended at
+/// 1.6 s, her fuel 9 goes to 1 within a tick of 1.3 s, once; a begin at 2 s is cancelled to her,
+/// as F and A cool. Afresh, ended at 1.1 s, the key still comes at 1.3 s. Snared by an effect
+/// tagged `no dodge`, her begin is cancelled to her and neither F nor A cools. Switched to another
+/// class 0.1 s after her begin, its key fires nothing.
+#[test]
+fn an_animated_use_fires_its_states_keys_from_its_begin_and_a_snare_holds_it_before_its_picker_cools()
+ {
+    use trove_content::tables::{ANIMATED_USE, Animated, FUEL_PICK_USE, FuelDef, FuelDefs};
+    use trove_content::tables::{FuelMode, FuelPick, INTERRUPTIBLE, MoveKeys};
+    let path = |name: &str| prefab_key(&format!("abilities/test/cf2_{name}"));
+    let used = |name, component, kind| AbilityUse {
+        path: path(name),
+        components: vec![component],
+        kind,
+        ..AbilityUse::default()
+    };
+    let tiers = vec![(0.0, path("leap"))];
+    let pick = FuelPick {
+        kind: 9,
+        tiers,
+        cooldown: 10.0,
+        field_3: false,
+    };
+    let leap = Animated {
+        state: "leap".into(),
+        cooldown: 2.0,
+        ..Animated::default()
+    };
+    let uses = vec![
+        used("picker", FUEL_PICK_USE, UseKind::FuelPick(pick)),
+        used("leap", ANIMATED_USE, UseKind::Animated(leap)),
+    ];
+    let key = TextKey {
+        key: "leap".into(),
+        effect: path("gain"),
+    };
+    let gain = EffectDetail::Fuel {
+        kind: 9,
+        amount: 1.0,
+    };
+    let snare = Prefab {
+        tags: vec![Animated::NO_DODGE.into()],
+        ..bare(&path("snare"), 10.0)
+    };
+    let keys = EffectDetail::Keys(vec![key]);
+    let prefabs = vec![
+        effect(&path("keys"), 0x278, -1.0, &[], keys),
+        effect(&path("gain"), 0x20C, 0.0, &[], gain),
+        snare,
+    ];
+    let keys = [(0.3, "leap"), (0.5, "other"), (0.6, INTERRUPTIBLE)];
+    let clip = Clip {
+        duration: 0.8,
+        keys: keys.map(|(at, key)| (at, key.to_owned())).to_vec(),
+        ..Clip::default()
+    };
+    let class = |id: &str| ClassInfo {
+        id: id.into(),
+        display_key: None,
+        display_name: None,
+        is_variant: false,
+    };
+    // Alice, holding K, and the mage's id.
+    let fresh = || {
+        let pool = FuelDef {
+            max: 1.0,
+            mode: FuelMode::Keep,
+            rate: 0.0,
+            flags: Vec::new(),
+        };
+        let times = KeyTimes {
+            clips: vec![clip.clone()],
+        };
+        let mut rig = Rig::with_content(uses.clone(), prefabs.clone(), |content| {
+            let mut content = content.with_fuels(FuelDefs::from_defs([(9, pool)]));
+            content.classes =
+                ClassCatalog::from_classes(&[class("knight"), class("mage")]).unwrap();
+            content.move_keys = MoveKeys::from_iter([(path("leap"), times)]);
+            content
+        });
+        let alice = rig.join(1);
+        rig.outside(0, |instance, now| {
+            instance.apply_effect((alice, alice, None), &path("keys"), Via::Hit, now)
+        });
+        let mage = rig.registry.content().classes.by_key("mage").unwrap().id;
+        (rig, alice, mage)
+    };
+    let picker = PickedBy {
+        item: 1,
+        path: path("picker"),
+        fuel: Some(path("picker")),
+    };
+    let begin = |counter| AbilityInput::Picked {
+        item: 2,
+        counter,
+        path: path("leap"),
+        hit: ShotHit::Full,
+        picker: picker.clone(),
+    };
+    let end = |counter| AbilityInput::End {
+        counter,
+        path: path("leap"),
+    };
+    let gains = |events: &[Outgoing]| {
+        let gain =
+            |e: &&WorldEvent| matches!(e, WorldEvent::FuelChanged { new, .. } if *new == 1.0);
+        to(events, 1).into_iter().filter(gain).count()
+    };
+    let cancelled = |events: &[Outgoing], counter: i64| {
+        (to(events, 1).into_iter()).any(|event| {
+            matches!(event, WorldEvent::InteractionCancelled { counter: c, .. } if *c == counter)
+        })
+    };
+    let cooled = |events: &[Outgoing]| -> Vec<String> {
+        let started = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::CooldownStarted { started, .. } => Some(started.path.clone()),
+            _ => None,
+        });
+        started.collect()
+    };
+    // Each tick from `from` to `to` ms, and the ms of each that gained.
+    let ticks = |rig: &mut Rig, from: u64, to: u64| -> (Vec<Outgoing>, Vec<u64>) {
+        let (mut all, mut gained) = (Vec::new(), Vec::new());
+        for ms in (from..=to).step_by(40) {
+            let events = rig.tick(ms);
+            gained.extend((gains(&events) > 0).then_some(ms));
+            all.extend(events);
+        }
+        (all, gained)
+    };
+    // In the official order: the key, then the end.
+    let (mut rig, ..) = fresh();
+    assert!(rig.view().content().abilities.engine_ready(&path("leap")));
+    ticks(&mut rig, 40, 960);
+    let begun = rig.input(1, 1_000, begin(1));
+    assert_eq!(cooled(&begun), [path("picker"), path("leap")]);
+    let (mut seen, gained) = ticks(&mut rig, 1_040, 1_560);
+    seen.extend(rig.input(1, 1_600, end(1)));
+    let (later, more) = ticks(&mut rig, 1_640, 1_960);
+    assert_eq!((gained, more), (vec![1_320], vec![]));
+    assert_eq!(gains(&seen) + gains(&later), 1);
+    rig.input(1, 2_000, begin(2));
+    let (refused, _) = ticks(&mut rig, 2_040, 2_280);
+    assert!(cancelled(&refused, 2) && cooled(&refused).is_empty());
+    // Ours: an end before the key.
+    let (mut rig, ..) = fresh();
+    rig.input(1, 1_000, begin(1));
+    rig.input(1, 1_100, end(1));
+    assert_eq!(ticks(&mut rig, 1_040, 1_560).1, [1_320]);
+    // Snared.
+    let (mut rig, alice, _) = fresh();
+    rig.outside(900, |instance, now| {
+        instance.apply_effect((alice, alice, None), &path("snare"), Via::Hit, now)
+    });
+    let held = rig.input(1, 1_000, begin(1));
+    let (after, gained) = ticks(&mut rig, 1_040, 1_560);
+    assert!(cancelled(&after, 1) && gained.is_empty());
+    assert!(cooled(&held).is_empty() && cooled(&after).is_empty());
+    // A class switch drops the key.
+    let (mut rig, _, mage) = fresh();
+    rig.input(1, 1_000, begin(1));
+    let switched = (rig.registry).switch_class(&mut rig.store, SessionId(1), mage);
+    assert_eq!(gains(&switched.unwrap()), 0);
+    assert!(ticks(&mut rig, 1_120, 1_560).1.is_empty());
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Vanguardian's step CF2: each class's animated uses are
+/// printed with the keys their state holds and the time its client's use ends at
+/// ([`trove_content::tables::INTERRUPTIBLE`]). What turns ready, the animated uses and the fuel
+/// pickers that play one, is pinned by name: the Vanguardian's leap, charge and their picker, none
+/// on a listed class's list, and not the dodge, which no class lists.
+#[test]
+fn the_animated_uses_and_their_states_keys_are_printed() {
+    use trove_content::tables::{ANIMATED_USE, INTERRUPTIBLE};
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    let animated = |path: &str| match uses.get(path).map(|held| &held.kind) {
+        Some(UseKind::Animated(animated)) => Some(animated),
+        _ => None,
+    };
+    let plays = |held: &AbilityUse| {
+        let tiers = held.fuel_pick().into_iter().flat_map(|pick| &pick.tiers);
+        animated(&held.path).is_some() || tiers.into_iter().any(|(_, t)| animated(t).is_some())
+    };
+    let turned: Vec<&str> = (uses.iter())
+        .filter(|held| plays(held) && uses.engine_ready(&held.path))
+        .map(|held| held.path.as_str())
+        .collect();
+    eprintln!("abilities turned ready: {turned:?}");
+    let want = ["transform", "transform_backleap", "transform_charge"];
+    let want = want.map(|name| format!("abilities/crimefighter/{name}"));
+    assert_eq!(turned, want);
+    // The dodge, an animated use too, is no class's, so the engine never runs it; no other prefab
+    // holds one, so no brain use or mob's own effect changes.
+    let held = (real.prefabs.iter()).filter(|found| found.components.contains(&ANIMATED_USE));
+    let held: Vec<&str> = held.map(|found| found.path.as_str()).collect();
+    assert_eq!(held, want[1..]);
+    for class in uses.classes() {
+        let own = uses
+            .class_abilities(class)
+            .filter_map(|path| uses.get(path));
+        let listed = listed_before_lancer(class) || class == "lunarlancer";
+        for use_ in own.filter(|held| plays(held)) {
+            assert!(!listed, "{}", use_.path);
+            let Some(animated) = animated(&use_.path) else {
+                continue;
+            };
+            let ends = (real.move_keys.get(&use_.path)).and_then(|t| t.first(INTERRUPTIBLE));
+            let plan = real.move_keys.plan(&use_.path, &animated.state);
+            eprintln!(
+                "{} `{}`: keys {plan:?}, ends {ends:?}",
+                use_.path, animated.state
+            );
+            // Its state's name from its event, before its client's use ends.
+            let [(at, key)] = &plan[..] else {
+                panic!("{plan:?}");
+            };
+            assert!(*key == animated.state && ends.is_some_and(|ends| *at < ends));
+        }
+    }
+}
+
+// ----- a ride trigger (the Vanguardian's step CF3) -----
+
+/// The Vanguardian's step CF3. Alice wears R, a 0x5A of the wings' slot 13 that holds S, a held
+/// 0x5C that ends its children and applies the told T 2 s on. A glide from foot holds S, R and S
+/// untold, and T comes 2 s on; the glide's end takes S and T, T told. A glide ended at 1.5 s
+/// never gives T, nor does a glide off a mount; a second fire while S is held adds no second S.
+/// Worn mid-glide, R2, a 0x5A of the wings' kind 2, holds its told S2 at once; a mount's kind 0
+/// takes it, and a glide off the mount gives it back. R worn again mid-glide gives T 2 s on.
+#[test]
+fn a_ride_trigger_holds_its_effect_while_its_player_glides_from_foot_and_its_end_ends_it() {
+    use crate::abilities::Ride;
+    use trove_content::tables::RIDE_TRIGGER_COMPONENT;
+    let path = |name: &str| prefab_key(&format!("abilities/test/cf3_{name}"));
+    let rides = |name, applies: &str, slot, kind| {
+        let applies = Applies {
+            effect: path(applies),
+            by_holder: true,
+            removed_at_end: true,
+            ..Applies::default()
+        };
+        let detail = EffectDetail::RideTrigger {
+            applies,
+            slot,
+            kind,
+        };
+        effect(&path(name), RIDE_TRIGGER_COMPONENT, -1.0, &[], detail)
+    };
+    let list = EffectDetail::Apply(ApplyEffects {
+        effects: vec![path("t")],
+        held: true,
+        ends_children: true,
+        delay: 2.0,
+        ..ApplyEffects::default()
+    });
+    let charm = |name: &str, effects: &[&str]| AbilityUse {
+        path: path(name),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: effects.iter().map(|name| path(name)).collect(),
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let prefabs = vec![
+        rides("r", "s", 13, -1),
+        rides("r2", "s2", -1, 2),
+        effect(&path("s"), 0x5C, -1.0, &[], list),
+        bare(&path("t"), -1.0),
+        bare(&path("s2"), -1.0),
+    ];
+    let uses = vec![charm("charm", &["r"]), charm("charm2", &["r2"])];
+    let mut rig = Rig::new(uses, prefabs);
+    let (alice, _bob) = (rig.join(1), rig.join(2));
+    // What Bob is told of effects on Alice: the prefab of each add, and how many ended.
+    let told = |events: &[Outgoing]| {
+        let (mut added, mut removed) = (Vec::new(), 0);
+        for event in to(events, 2) {
+            match event {
+                WorldEvent::EffectAdded { holder, prefab, .. } if *holder == alice => {
+                    added.push(prefab.clone());
+                }
+                WorldEvent::EffectRemoved { holder, .. } if *holder == alice => removed += 1,
+                _ => {}
+            }
+        }
+        (added, removed)
+    };
+    let (none, t, s2) = ((vec![], 0), vec![path("t")], vec![path("s2")]);
+    let ride = |slot, kind| AbilityInput::Rode(Ride { slot, kind });
+    let (glide, foot) = (ride(Some(13), Some(2)), AbilityInput::Rode(Ride::FOOT));
+    let worn = vec![(1, path("charm"))];
+    let worn = rig.registry.wear(SessionId(1), worn, Vec::new(), rig.at(0));
+    assert_eq!(told(&worn), none);
+    assert_eq!(told(&rig.input(1, 100, glide.clone())), none);
+    assert_eq!(told(&ticks(&mut rig, 120, 2_080)), none);
+    assert_eq!(told(&ticks(&mut rig, 2_120, 2_160)), (t.clone(), 0));
+    assert_eq!(told(&rig.input(1, 3_100, foot.clone())), (vec![], 1));
+    // Ended 1.5 s in, a glide never gives T; nor does one off a mount, kept at the mount's 12.
+    rig.input(1, 4_000, glide.clone());
+    assert_eq!(told(&ticks(&mut rig, 4_040, 5_480)), none);
+    rig.input(1, 5_500, foot.clone());
+    rig.input(1, 6_000, ride(Some(12), Some(0)));
+    rig.input(1, 6_500, ride(Some(12), Some(2)));
+    assert_eq!(told(&ticks(&mut rig, 6_540, 9_000)), none);
+    rig.input(1, 9_000, foot.clone());
+    // A glide, a ride off it and a glide again: one S, so one T, 2 s after the first.
+    rig.input(1, 10_000, glide.clone());
+    ticks(&mut rig, 10_040, 10_480);
+    rig.input(1, 10_500, ride(Some(12), Some(2)));
+    ticks(&mut rig, 10_540, 10_980);
+    rig.input(1, 11_000, glide.clone());
+    assert_eq!(told(&ticks(&mut rig, 11_040, 13_200)), (t.clone(), 0));
+    // R2 worn mid-glide holds S2 at once, R's end taking S and T; a mount's kind 0 takes S2, and a
+    // glide off the mount gives it back.
+    let wear = |rig: &mut Rig, name: &str, ms| {
+        let worn = vec![(1, path(name))];
+        (rig.registry).wear(SessionId(1), worn, Vec::new(), rig.at(ms))
+    };
+    assert_eq!(told(&wear(&mut rig, "charm2", 13_300)), (s2.clone(), 1));
+    let mounted = rig.input(1, 13_500, ride(Some(12), Some(0)));
+    assert_eq!(told(&mounted), (vec![], 1));
+    assert_eq!(
+        told(&rig.input(1, 14_000, ride(Some(12), Some(2)))),
+        (s2, 0)
+    );
+    // R worn mid-glide from foot holds S at once, so T comes 2 s on.
+    rig.input(1, 14_500, foot);
+    rig.input(1, 15_000, glide);
+    assert_eq!(told(&wear(&mut rig, "charm", 15_500)), (vec![], 1));
+    assert_eq!(told(&ticks(&mut rig, 15_540, 17_700)), (t, 0));
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Vanguardian's step CF3: every 0x5A and whether its chain
+/// reads ready. Touchdown's is ready since its 0x310 runs (CF4), and with it the passive, unlisted;
+/// no other use, brain use nor mob's own effect turns ready, so no listed class's set changes.
+#[test]
+fn the_ride_triggers_are_printed() {
+    use trove_content::tables::RIDE_TRIGGER_COMPONENT;
+    let Some(real) = installed() else {
+        return;
+    };
+    let rides = |prefab: &&Prefab| {
+        (prefab.effect.as_ref()).is_some_and(|effect| effect.component == RIDE_TRIGGER_COMPONENT)
+    };
+    let all: Vec<(&str, bool)> = (real.prefabs.iter().filter(rides))
+        .map(|prefab| {
+            let path = prefab.path.as_str();
+            (path, Readiness::of_chain(path, &real.prefabs).chain_ready())
+        })
+        .collect();
+    eprintln!("0x5A (ready): {all:?}");
+    let touchdown = all
+        .iter()
+        .find(|(path, _)| path.ends_with("divebomb_effect_mount"));
+    assert_eq!(touchdown.map(|(_, ready)| *ready), Some(true));
+    let turned = turned_ready(&real, |reach| reach.iter().any(rides));
+    assert_eq!(turned.uses, ["abilities/crimefighter/passive"]);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+// ----- a block trigger (the Vanguardian's step CF4) -----
+
+/// The Vanguardian's step CF4, synthetic. Alice in the air takes B, a 0x310 whose feet run E1 on
+/// any block, E2 in the air, both tracked, and E3 on the ground's kind, untracked: nothing goes on
+/// at the add, as its last id starts at the air's. On the ground E1 and E3 go on; in the air again
+/// E1 ends and E2 goes on, E3 kept; down again E2 ends, E1 is back and E3 is not put on twice.
+/// Bob, standing, takes B: it fires at its add. Then, install-gated, the real Touchdown: a glide
+/// from foot past 2 s lays its 0x310, the landing explodes ahead of Alice along her yaw and takes
+/// the 0x310, and a second landing does nothing; a glide cut by a jump at 1.5 s lays none.
+#[test]
+fn a_block_trigger_runs_its_lists_as_feet_land_and_touchdown_explodes() {
+    use crate::abilities::Ride;
+    use trove_content::tables::{BLOCK_TRIGGER_COMPONENT, BlockEntry, NO_BLOCK};
+    let path = |name: &str| prefab_key(&format!("abilities/test/cf4_{name}"));
+    let entry = |name: &str, blocks: &[u32], tracked| BlockEntry {
+        effect: path(name),
+        blocks: blocks.iter().map(|&id| i64::from(id)).collect(),
+        tracked,
+    };
+    let feet = vec![
+        entry("e1", &[], true),
+        entry("e2", &[NO_BLOCK.into()], true),
+        entry("e3", &[STONE.0], false),
+    ];
+    let detail = EffectDetail::BlockTrigger {
+        feet,
+        body: Vec::new(),
+        with_caster: true,
+    };
+    let prefabs = vec![
+        effect(&path("b"), BLOCK_TRIGGER_COMPONENT, -1.0, &[], detail),
+        bare(&path("e1"), -1.0),
+        bare(&path("e2"), -1.0),
+        bare(&path("e3"), -1.0),
+    ];
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let east = Rotation::new(std::f32::consts::FRAC_PI_2, 0.0);
+    let step = |rig: &mut Rig, session: u64, ms: u64, y: f32| {
+        let (at, now) = (Position::new(0.5, y, 0.5), rig.at(ms));
+        (rig.registry).move_player_at(SessionId(session), at, east, [0.0; 3], now)
+    };
+    let step = |rig: &mut Rig, session, ms, y| step(rig, session, ms, y).unwrap();
+    // What session 1 is told is held on `holder`, by prefab, B aside.
+    let mut held = BTreeMap::new();
+    let mut follow = |events: &[Outgoing], holder: EntityId| {
+        for event in to(events, 1) {
+            match event {
+                WorldEvent::EffectAdded {
+                    holder: on,
+                    effect,
+                    prefab,
+                    ..
+                } if *prefab != path("b") => {
+                    held.insert(*effect, (*on, prefab.clone()));
+                }
+                WorldEvent::EffectRemoved { effect, .. } => {
+                    held.remove(effect);
+                }
+                _ => {}
+            }
+        }
+        let on = held.values().filter(|(on, _)| *on == holder);
+        on.map(|(_, prefab)| prefab.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    let named = |names: &[&str]| names.iter().map(|name| path(name)).collect::<BTreeSet<_>>();
+    step(&mut rig, 1, 0, GROUND + 5.0);
+    step(&mut rig, 2, 0, GROUND);
+    let put = |rig: &mut Rig, holder, ms| {
+        rig.outside(ms, |instance, now| {
+            instance.apply_effect((holder, holder, None), &path("b"), Via::Hit, now)
+        })
+    };
+    let added = put(&mut rig, alice, 100);
+    assert_eq!(follow(&added, alice), named(&[]));
+    let landed = step(&mut rig, 1, 200, GROUND);
+    assert_eq!(follow(&landed, alice), named(&["e1", "e3"]));
+    let rose = step(&mut rig, 1, 300, GROUND + 2.0);
+    assert_eq!(follow(&rose, alice), named(&["e2", "e3"]));
+    let back = step(&mut rig, 1, 400, GROUND);
+    assert_eq!(follow(&back, alice), named(&["e1", "e3"]));
+    assert_eq!(follow(&put(&mut rig, bob, 500), bob), named(&["e1", "e3"]));
+
+    let Some(real) = installed() else {
+        return;
+    };
+    let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| real);
+    let alice = rig.join(1);
+    rig.join(2);
+    let passive = "abilities/crimefighter/passive".to_owned();
+    rig.registry
+        .wear(SessionId(1), vec![(1, passive)], Vec::new(), rig.at(0));
+    let [ahead, _behind] = [4.5, -3.5].map(|x| rig.mob_at(standing_mob(), x, 0.5));
+    step(&mut rig, 1, 0, GROUND);
+    let small = prefab_key("abilities/crimefighter/divebomb_effect_trigger_small");
+    // The 0x310s laid on Alice and the effects ended, and the mobs hit, among `events`.
+    let seen = |events: &[Outgoing]| {
+        let (mut laid, mut ended) = (Vec::new(), Vec::new());
+        for event in to(events, 1) {
+            match event {
+                WorldEvent::EffectAdded {
+                    holder,
+                    effect,
+                    prefab,
+                    ..
+                } if *holder == alice && *prefab == small => laid.push(*effect),
+                WorldEvent::EffectRemoved { effect, .. } => ended.push(*effect),
+                _ => {}
+            }
+        }
+        (laid, ended, mobs_hit(events))
+    };
+    let glide = AbilityInput::Rode(Ride {
+        slot: Some(13),
+        kind: Some(2),
+    });
+    let foot = AbilityInput::Rode(Ride::FOOT);
+    step(&mut rig, 1, 100, GROUND + 5.0);
+    rig.input(1, 150, glide.clone());
+    let (laid, ..) = seen(&ticks(&mut rig, 160, 2_240));
+    assert_eq!(laid.len(), 1);
+    let mut events = step(&mut rig, 1, 2_300, GROUND);
+    events.extend(ticks(&mut rig, 2_320, 2_600));
+    let (_, ended, hit) = seen(&events);
+    assert!(ended.contains(&laid[0]));
+    assert_eq!(hit, [ahead]);
+    // A second landing, then a glide cut by a jump at 1.5 s: nothing.
+    events = step(&mut rig, 1, 2_700, GROUND + 3.0);
+    events.extend(step(&mut rig, 1, 2_800, GROUND));
+    events.extend(ticks(&mut rig, 2_820, 3_200));
+    rig.input(1, 3_300, foot.clone());
+    events.extend(step(&mut rig, 1, 3_400, GROUND + 5.0));
+    rig.input(1, 3_500, glide);
+    rig.input(1, 5_000, foot);
+    events.extend(ticks(&mut rig, 3_520, 6_000));
+    events.extend(step(&mut rig, 1, 6_000, GROUND));
+    events.extend(ticks(&mut rig, 6_040, 6_400));
+    let (laid, _, hit) = seen(&events);
+    assert!(laid.is_empty() && hit.is_empty());
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Vanguardian's step CF4: every 0x310 and whether its chain
+/// reads ready. Touchdown's passive is ready now, unlisted; no listed class's set changes.
+#[test]
+fn the_block_triggers_are_printed() {
+    use trove_content::tables::BLOCK_TRIGGER_COMPONENT;
+    let Some(real) = installed() else {
+        return;
+    };
+    let blocks = |prefab: &&Prefab| {
+        (prefab.effect.as_ref()).is_some_and(|effect| effect.component == BLOCK_TRIGGER_COMPONENT)
+    };
+    let all: Vec<(&str, bool)> = (real.prefabs.iter().filter(blocks))
+        .map(|prefab| {
+            let path = prefab.path.as_str();
+            (path, Readiness::of_chain(path, &real.prefabs).chain_ready())
+        })
+        .collect();
+    eprintln!("0x310 (ready): {all:?}");
+    let turned = turned_ready(&real, |reach| reach.iter().any(blocks));
+    assert_eq!(turned.uses, ["abilities/crimefighter/passive"]);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Vanguardian's step CF5A: the ready fuel pickers at slot
+/// types 1 to 3 whose tiers a switch now cools, by class, each tier with the duration the switch
+/// starts it for, the listed ones the Bard's, the Vanguardian's, the Lunar Lancer's and the Tomb
+/// Raiser's, and every 0x1CE whose tiers put on a 0x110 that shows nothing, now told by its mods
+/// alone; the Solarion's among them.
+#[test]
+fn the_switch_cooled_tiers_and_the_tier_stats_told_as_mods_are_printed() {
+    use crate::cooldowns::SwitchItem;
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    // The duration a switch starts `path` for.
+    let switched = |path: &str| {
+        let item = SwitchItem {
+            path,
+            cooldown: crate::abilities::own_cooldown(uses.get(path)?)?,
+            no_reduction: false,
+        };
+        Some(item.switch_duration())
+    };
+    type Cooled<'a> = Vec<(&'a str, Option<f64>)>;
+    let mut cooling = Vec::new();
+    for class in uses.classes() {
+        let ready = (uses.class_abilities(class)).filter(|path| uses.engine_ready(path));
+        let pickers = (ready.filter_map(|path| uses.get(path)))
+            .filter(|ability| matches!(ability.slot_type, Some(1..=3)));
+        let pickers: Vec<(&str, Cooled<'_>)> = pickers
+            .filter_map(|ability| match &ability.kind {
+                UseKind::FuelPick(pick) => Some((ability.path.as_str(), pick.tiers.iter())),
+                _ => None,
+            })
+            .map(|(path, tiers)| (path, tiers.map(|(_, tier)| (tier.as_str(), switched(tier)))))
+            .map(|(path, tiers)| (path, tiers.collect()))
+            .collect();
+        let listed =
+            listed_before_lancer(class) || ["lunarlancer", "crimefighter"].contains(&class);
+        if !pickers.is_empty() {
+            eprintln!("{class} (listed {listed}): {pickers:?}");
+            cooling.extend(listed.then_some(class));
+        }
+    }
+    assert_eq!(
+        cooling,
+        ["bard", "crimefighter", "lunarlancer", "tombraiser"]
+    );
+    let mods_alone = |path: &String| {
+        prefabs.get(path).is_some_and(|stats| {
+            let kind = stats.effect.as_ref().map(|effect| effect.component);
+            kind == Some(0x110) && !crate::effects::shows(stats)
+        })
+    };
+    let told: Vec<(&str, Vec<&String>)> = (prefabs.iter())
+        .filter_map(|prefab| Some((prefab.path.as_str(), prefab.fuel_tiers()?)))
+        .map(|(path, tiers)| (path, tiers.tiers.iter().flat_map(|t| &t.1)))
+        .map(|(path, effects)| (path, effects.filter(|path| mods_alone(path)).collect()))
+        .filter(|(_, stats): &(_, Vec<_>)| !stats.is_empty())
+        .collect();
+    eprintln!("0x1CE tier stats told as mods alone: {told:?}");
+    assert!(told.iter().any(|(path, _)| class_of(path) == "solarion"));
+}
+
 // ----- a teleport (the neon ninja's step NN10) -----
 
 const DASH: &str = "abilities/test/dash";
@@ -17676,13 +18493,15 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         let found = prefabs.get(&format!("abilities/{name}")).expect(name);
         assert!(crate::effects::shows(found), "{name}");
     }
+    // A fuel tier's stats child too, since the Vanguardian's step CF5A.
     let held_lists = prefabs
         .iter()
         .filter_map(|prefab| match &prefab.effect.as_ref()?.detail {
-            EffectDetail::Apply(list) if list.held => Some(&list.effects),
+            EffectDetail::Apply(list) if list.held => Some(list.effects.iter().collect()),
+            EffectDetail::FuelTiers(tiers) => Some(tiers.tiers.iter().flat_map(|t| &t.1).collect()),
             _ => None,
         });
-    let in_held: BTreeSet<&String> = held_lists.flatten().collect();
+    let in_held: BTreeSet<&String> = held_lists.flat_map(|list: Vec<_>| list).collect();
     let moved = |found: &Prefab| -> Option<&str> {
         let kind = found.effect.as_ref()?.component;
         let silent = crate::effects::SERVER_ONLY.contains(&kind) || kind == PULSE_COMPONENT;
@@ -17746,13 +18565,17 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // and drains, never told (OBSERVED, the design's section 2.3), and since the Solarion's step
     // SO9 its passive's intercepts and drain, since the bard's step BD5 Crystal Pop's drain, and
     // since the Lunar Lancer's step LL4, unlisted, its form's stats child and drain and its clone's
-    // drain.
+    // drain, and since the Vanguardian's step CF1, unlisted, Force Flash's pulse of a transient tag
+    // alone, and since its step CF5A its stance boost and the Solarion's five Prismatic Burst
+    // stats, fuel tiers' stats children.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
         (ready.into_keys()).partition(|path| path.starts_with("abilities/tombraiser/"));
     let others_moving = [
         "abilities/bard/singing_crystal_effect_trigger".into(),
+        "abilities/crimefighter/effect_boost_melee".into(),
+        "abilities/crimefighter/super_buff_melee_spawn_effects".into(),
         format!("{idol}_lifetime_short"),
         "abilities/lunarlancer/revamp/madness_effect_stats".into(),
         "abilities/lunarlancer/revamp/madness_minion_effect_minion_lifetime".into(),
@@ -17760,6 +18583,11 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         "abilities/neonninja/shadow_flip_effect_stats".into(),
         "abilities/solarion/familiar_rebirth_intercept".into(),
         "abilities/solarion/passive_start_empty_energy".into(),
+        "abilities/solarion/prismatic_burst_effect_stats_01".into(),
+        "abilities/solarion/prismatic_burst_effect_stats_02".into(),
+        "abilities/solarion/prismatic_burst_effect_stats_03".into(),
+        "abilities/solarion/prismatic_burst_effect_stats_04".into(),
+        "abilities/solarion/prismatic_burst_effect_stats_05".into(),
         "abilities/solarion/prismatic_burst_energy_drain".into(),
         "abilities/solarion/solar_wings_intercept".into(),
     ];
