@@ -443,7 +443,7 @@ impl WorldContent {
             .collect();
         let swings = CreatureSwings::load(install, &abilities, &prefabs, &swung);
         let channels = ClassChannels::load(install, &abilities, &prefabs)?;
-        let keys = CreatureKeys::load(install, &prefabs, &swung);
+        let keys = CreatureKeys::load(install, &prefabs, &abilities, &swung);
         let shots = CreatureShots::load(install, &prefabs);
         let mob_kinds =
             crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);

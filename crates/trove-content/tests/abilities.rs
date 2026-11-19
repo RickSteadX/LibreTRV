@@ -973,14 +973,25 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     eprintln!("behind a `setnone` or a cut, ready {ready:?}, not ready {unready:?}");
     // Spit Fire and the prestige ring's copy, which only that ring's swap puts on a bar, the
     // install's breaths; since the Tomb Raiser's step TR9 its beams and their prestige copy too,
-    // whose leeches `setnone` gates by zone (its class listed since TR12).
+    // whose leeches `setnone` gates by zone (its class listed since TR12), and since the
+    // Revenant's step RV1 its stab, Bash and gem Bash, whose leeches of every hit are gated so,
+    // and since its step RV5 its passive, whose spawner `setnone` gates by its cooldown's tag;
+    // since candybarbarian step CB1 the unlisted Shadow Hunter's passive, its drop personal.
     let nova = "abilities/mods_02/dracolyte/primaryability_nova_ability";
-    let beams = [
+    let setnone_gated = [
         "abilities/mods_02/tombraiser/basicattack_360_ability",
+        "abilities/shadowhunter/revamp/passive_shadowwhispers",
+        "abilities/spirittank/active_smash",
+        "abilities/spirittank/active_smash_dot",
+        "abilities/spirittank/basic_melee",
+        "abilities/spirittank/passive_spiritcharge",
         "abilities/tombraiser/basic_attack_ghost",
         "abilities/tombraiser/basic_attack_normal",
     ];
-    assert_eq!(ready, [&[spit.path.as_str(), nova][..], &beams].concat());
+    assert_eq!(
+        ready,
+        [&[spit.path.as_str(), nova][..], &setnone_gated].concat()
+    );
     let breaths: Vec<&str> = (uses.iter())
         .filter(|held| matches!(held.kind, UseKind::Breath(_)))
         .map(|held| held.path.as_str())
@@ -1923,9 +1934,10 @@ fn the_multishot_reads_its_rows_and_moves_only_the_printed_uses() {
 
 /// The Solarion's step SO12, read from the install: the toggles (0x10E f17) are the dinotamer's
 /// two, whose off press waits 2 s (f18), the Solarion's two and the spirit tank's, so no class
-/// listed before the Solarion holds one; only the Solarion's two run.
+/// listed before the Solarion holds one; the Solarion's two run, and the spirit tank's since its
+/// step RV2.
 #[test]
-fn the_toggles_are_the_five_self_casts_and_only_the_solarions_run() {
+fn the_toggles_are_the_five_self_casts_and_the_solarions_and_the_revenants_run() {
     let (_, uses, _) = require_tables!();
     let toggles: Vec<(&str, f64)> = (uses.iter())
         .filter_map(|held| match &held.kind {
@@ -1944,11 +1956,13 @@ fn the_toggles_are_the_five_self_casts_and_only_the_solarions_run() {
     let ready: Vec<&str> = (toggles.iter().map(|(path, _)| *path))
         .filter(|path| uses.engine_ready(path))
         .collect();
-    let solarion = [
+    // The Revenant's Spears since its step RV2 (listed since RV7), its shaped hit's block part read.
+    let want = [
         "abilities/solarion/prismatic_burst",
         "abilities/solarion/prismatic_burst_gem",
+        "abilities/spirittank/active_spears",
     ];
-    assert_eq!(ready, solarion);
+    assert_eq!(ready, want);
 }
 
 /// The Solarion's step SO13, read from the install: a damage over time a player's chain casts
@@ -2781,7 +2795,7 @@ fn the_chloromancers_plants_are_creatures_that_start_at_1_of_100_and_grow_and_ca
         effect: aura.into(),
     };
     assert_eq!(bulb.text_keys, [key]);
-    let keys = tables::CreatureKeys::load(install, prefabs, &[]);
+    let keys = tables::CreatureKeys::load(install, prefabs, &AbilityUses::default(), &[]);
     let times = keys.get(&bulb.path, "spin_begin").unwrap();
     let at: Vec<(f32, &str)> = (0..3).filter_map(|n| times.nth(n)).collect();
     assert!(

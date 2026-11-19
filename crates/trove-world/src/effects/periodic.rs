@@ -19,10 +19,11 @@
 //! s2.f3 on its holder once, cast and mapped as its s1 says
 //! ([`trove_content::tables::Applies`]), each its child, which its end removes with s1.f11, or
 //! always when an aura, which also ends at the first fire that does not find its holder (`aura`).
-//! By its own shape a fire leaves a copy held alone, where a finder's refreshes it (ours; OBSERVED
-//! a melee boomerang's entry never stretched, why UNKNOWN); a mob's fire, either way, as `apply`
-//! says of a mob's 0x108, its damage copy held about 0.1 s past its life (Shadow Titans steps HK5
-//! and B4). A refresh moves neither kind's fires.
+//! By its own shape a fire leaves a copy held alone, where a finder's refreshes it, a player's
+//! as `apply` says of a player's chain (ours; OBSERVED a melee boomerang's entry never stretched,
+//! why UNKNOWN); a mob's fire, either way, as `apply` says of a mob's 0x108, its damage copy held
+//! about 0.1 s past its life (Shadow Titans steps HK5 and B4). A refresh moves neither kind's
+//! fires.
 //!
 //! A delayed 0x5C fires once a delay, at the first tick at or past its time, before its end: its
 //! list goes on its holder, cast as it was, a held one's as its children, and a one-shot one, or

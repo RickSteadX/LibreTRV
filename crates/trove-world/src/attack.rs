@@ -34,7 +34,7 @@
 
 use std::collections::BTreeSet;
 
-use trove_content::tables::BlockConverter;
+use trove_content::tables::{BlockConverter, BlockPart};
 
 use crate::ability_entities::cells::{shape_cells, turned};
 use crate::block_kinds;
@@ -267,9 +267,21 @@ fn walked(
 /// no converter (the owner's decision, 2026-10-27; ours: no filter tells it apart).
 #[must_use]
 pub fn converts(converter: &BlockConverter, kind: u16, data: u32) -> bool {
-    let [low, high] = converter.hardness;
+    filters((converter.hardness, converter.refused_flags), kind, data)
+}
+
+/// Whether a shaped hit's block part `part` takes a block of `kind` in a cell of `data`, as a
+/// converter's filter does ([`converts`]).
+#[must_use]
+pub fn wears(part: &BlockPart, kind: u16, data: u32) -> bool {
+    filters((part.hardness, part.refused_flags), kind, data)
+}
+
+/// Whether a filter of hardness `low` to `high` refusing `refused_flags` takes a block of `kind`
+/// in a cell of `data` ([`converts`]).
+fn filters(([low, high], refused_flags): ([u32; 2], u32), kind: u16, data: u32) -> bool {
     (low..=high).contains(&block_kinds::hardness(kind, block_kinds::variant(data)))
-        && data >> 29 & converter.refused_flags == 0
+        && data >> 29 & refused_flags == 0
         && kind != block_kinds::BOAT_BOOSTER
 }
 

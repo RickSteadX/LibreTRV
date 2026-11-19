@@ -42,6 +42,8 @@ const MOVEMENT_SPEED: i64 = 8;
 pub const MELEE_SHAPE_FIELD: u64 = 22;
 /// The melee component's field naming the bone its shape hangs on (FACT, module docs).
 pub const MELEE_BONE_FIELD: u64 = 15;
+/// The melee component's field naming the bone of its second pass (FACT, module docs).
+pub const MELEE_SECOND_BONE_FIELD: u64 = 20;
 
 /// A `KShape` (module docs), lengths in blocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,7 +182,7 @@ pub(super) fn swing_of(entity: &binfab::Entity<&[u8]>) -> Option<BrainSwing> {
         mods: if other { Vec::new() } else { modifiers },
         cooldown: section.get(23).and_then(Value::as_f64).unwrap_or(0.0),
         unread: other,
-        second: (section.str(20))
+        second: (section.str(MELEE_SECOND_BONE_FIELD))
             .filter(|bone| !bone.is_empty())
             .map(str::to_owned),
     })

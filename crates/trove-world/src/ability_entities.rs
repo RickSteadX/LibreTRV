@@ -121,8 +121,9 @@
 //! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
 //! dealt by the caster or the stats the entity inherited ([`InheritedStats`]). Its f16 goes on the
 //! target with a projectile's id + 1 as source (OBSERVED), even for type −1, which lands nothing
-//! (`NEVER_APPLIED`), and its f20 on the chain's root with that source, once however many it
-//! lands on (ours; `Sim::second_holder`). A kill gives the caster's player a strike's experience. Not run: a
+//! (`NEVER_APPLIED`), on a target it killed only as its drops (the Candy Barbarian's step CB1),
+//! and its f20 on the chain's root with that source, once however many it lands on (ours;
+//! `Sim::second_holder`). A kill gives the caster's player a strike's experience. Not run: a
 //! player's knockback, the f14 bullets' pitch, lag compensation; explosions
 //! and the finder still reach an upright column (`MeleeReach`), their contact tests unread. What a
 //! mob's chain casts, but its bullet, hits in the mob's form, a blast pushing from where it stands
@@ -1712,6 +1713,31 @@ impl Sim {
         events
     }
 
+    /// The block parts the shaped hits queued since the last tick, worn at `now` over `blocks`
+    /// (`crate::effects`'s `shaped`): each cell its shape meets that its filter takes, one hit.
+    pub(crate) fn tick_wearing(&mut self, blocks: &Blocks, now: Instant) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        for wearing in std::mem::take(&mut self.wearing) {
+            let (part, attack) = (wearing.part, wearing.attack);
+            let offset = cells::turned(part.offset, wearing.yaw);
+            let anchor = [0, 1, 2].map(|axis| wearing.at[axis] + offset[axis]);
+            let root = root_of(&self.ents, wearing.caster);
+            // A mob's wears as their hitter, by its f31 alone, as its own use's (`uses`).
+            let mob = self.ents.brain.contains_key(&root);
+            for pos in cells::shape_cells(part.shape, anchor, wearing.yaw) {
+                let shown = blocks.shown_cell(pos);
+                if shown.is_some_and(|cell| crate::attack::wears(&part, cell.kind, cell.data)) {
+                    events.extend(if mob {
+                        self.wear_by(blocks, (root, None), pos, (attack, attack.damage), now)
+                    } else {
+                        self.wear_cell(blocks, root, pos, attack, now)
+                    });
+                }
+            }
+        }
+        events
+    }
+
     /// The hits of the entity `entity` of `caster`, born `depth` spawns deep (0 at the tick), on
     /// `targets` with `hit` at `now` over `blocks` (module docs), its effect's source `source`:
     /// each target's hit, its effect and that effect's spawns, then its f20 once and the kills'
@@ -1833,6 +1859,7 @@ impl Sim {
         .collect();
         for &target in targets {
             let owner = hit.and_then(|hit| self.second_holder(hit, target, caster));
+            let alive = self.live(target);
             if hit.is_none_or(|hit| hit.hit.damage_type != NEVER_APPLIED) {
                 let Some(landing) = land(self, target) else {
                     continue;
@@ -1842,7 +1869,10 @@ impl Sim {
                 took.extend(landing.took);
             }
             if let Some(hit) = hit.filter(|hit| !hit.on_hit.is_empty()) {
+                // A target this hit killed takes its drops alone (`crate::effects`).
+                self.effects.just_killed = (alive && self.ents.dead(target)).then_some(target);
                 let applied = self.apply((target, caster, source), &hit.on_hit, Via::Hit, now);
+                self.effects.just_killed = None;
                 events.extend(applied.events);
                 events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
             }
@@ -1919,8 +1949,8 @@ impl Sim {
             let team = self
                 .ents
                 .team(if team { request.caster } else { request.holder });
-            // At a mob's bone, facing its heading, else at the holder, unturned (`crate::mobs`'s
-            // `played`).
+            // At a mob's or a player's bone, facing its heading, else at the holder, unturned
+            // (`crate::mobs`'s `played`).
             let bone = spawn.bone.as_deref();
             let posed = bone.and_then(|bone| self.spawn_posed(request.holder, bone, now));
             let facing = self.yaw(request.holder);

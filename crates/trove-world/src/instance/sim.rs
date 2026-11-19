@@ -88,6 +88,8 @@ pub(crate) struct Sim {
     pub(crate) pickups: Vec<Pickup>,
     /// The block converters' acts the effects queued for the tick ([`crate::converters`]).
     pub(crate) converting: Vec<crate::converters::Conversion>,
+    /// The shaped hits' block parts the effects queued for the tick (`Sim::tick_wearing`).
+    pub(crate) wearing: Vec<crate::effects::Wearing>,
     /// The mobs zone spawns bore since the last tick, whose activations the instance queues.
     pub(crate) zone_born: Vec<EntityId>,
     /// The dead Titans whose live summons leave, each with when (`Sim::summons_leave`).
@@ -137,6 +139,7 @@ impl Sim {
             struck_totems: Vec::new(),
             pickups: Vec::new(),
             converting: Vec::new(),
+            wearing: Vec::new(),
             zone_born: Vec::new(),
             leaving: Vec::new(),
             health_due: Vec::new(),

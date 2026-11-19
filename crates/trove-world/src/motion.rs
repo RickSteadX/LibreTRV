@@ -327,6 +327,11 @@ impl<'a> Blocks<'a> {
         block_cell(self.catalog, self.block_at(pos))
     }
 
+    /// The cell the client is shown at `pos` in the variant in force ([`Blocks::cell_at`]).
+    pub(crate) fn shown_cell(&self, pos: BlockPos) -> Option<Cell> {
+        self.cell_at(pos, self.open)
+    }
+
     /// The hardness of the block at `pos` when it is one a player's bullet meets: one the client
     /// is shown, in the variant in force, of a kind whose type holds the bullets' flag
     /// ([`block_kinds::stops_bullets`]); `None` for any other, and outside the world's bounds

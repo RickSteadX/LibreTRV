@@ -1538,8 +1538,9 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     let players = (loaded.clone()).with_swapped_swings(&install, &content.abilities);
     // What swaps put on the listed bars adds the horse shot's swing, hitting 1/6 s into its
     // animation (D17), the Bard's gem swings (step BD7), the Lunar Lancer's Crescent Combo
-    // (lunarlancer step LL10) and the Vanguardian's Eyebeam (crimefighter step CF6); every other
-    // ability swings as before.
+    // (lunarlancer step LL10), the Vanguardian's Eyebeam (crimefighter step CF6), Aegis
+    // Assault's Bash (spirittank step RV7) and the Candy Barbarian's prestige spin, which no ring
+    // troved wears swaps in (candybarbarian step CB5); every other ability swings as before.
     let hits = |players: &PlayerBuilder, path: &str| {
         let (source, set) = players.swing_set(path)?;
         let variants = set.variants.iter();
@@ -1554,8 +1555,11 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     let combo = "abilities/lunarlancer/revamp/two_hit_combo_transformed".to_owned();
     let eyebeam = "abilities/crimefighter/eye_beam_ranged".to_owned();
     eprintln!("Eyebeam's swing {:?}", hits(&players, &eyebeam));
+    let aegis = "abilities/spirittank/active_smash_dot".to_owned();
+    eprintln!("Aegis Assault's swing {:?}", hits(&players, &aegis));
     let horse = format!("{KNIGHT}/horse_shot");
-    let swapped = [&swapped[..], &[eyebeam, horse, combo]].concat();
+    let spin = "abilities/mods_01/candybarbarian/spin_to_win_swirlwind".to_owned();
+    let swapped = [&swapped[..], &[eyebeam, horse, combo, spin, aegis]].concat();
     assert_eq!(moved, swapped);
     let horse = hits(&players, &format!("{KNIGHT}/horse_shot")).map(|(_, hits)| hits.concat());
     let read = |at: f32| (at - 1.0 / 6.0).abs() < 1e-3;
@@ -3349,4 +3353,902 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     let told = energy_told(&harness, puppet.id).await;
     act(&harness, puppet.id, ability("energy_blast", None)).await;
     assert_eq!(left - energy_after(told).await, 40);
+}
+
+/// The watcher's messages, each with when it came.
+#[derive(Default)]
+struct Watched {
+    log: Vec<RawMessage>,
+    at: Vec<std::time::Instant>,
+}
+
+impl Watched {
+    /// `conn`'s messages for `wait`.
+    async fn read_for(&mut self, conn: &mut Client, wait: Duration) {
+        let until = std::time::Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            match conn.read(left).await {
+                Some(Read::Message(message)) => {
+                    self.log.push(message);
+                    self.at.push(std::time::Instant::now());
+                }
+                Some(Read::Closed) => panic!("the server closed the connection"),
+                None => return,
+            }
+        }
+    }
+
+    /// `conn`'s messages until `found` finds something in those from `from` on, within a
+    /// [`TIMEOUT`].
+    async fn until<T>(
+        &mut self,
+        conn: &mut Client,
+        from: usize,
+        found: impl Fn(&[RawMessage]) -> Option<T>,
+    ) -> T {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        loop {
+            if let Some(it) = found(&self.log[from..]) {
+                return it;
+            }
+            assert!(std::time::Instant::now() < deadline, "not seen in time");
+            self.read_for(conn, Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// The health `message` tells of `who`: a hit's or a heal's `SetHealthLocal`, or a regeneration's
+/// health bar.
+fn health_of(message: &RawMessage, who: u64) -> Option<f64> {
+    if let Some((entity, health)) = reading::parse_health_update(message) {
+        return (entity == who).then_some(health);
+    }
+    (message.type_id == wire::WorldNetEvent::TYPE_ID).then_some(())?;
+    match server_event(message) {
+        (at, name, params) if at == who && name == "SetHealthLocal" => match params[..] {
+            [Param::Int64(health)] => Some(health as f64),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The parameters of a `DamageReceived` on `target` in `message`.
+fn received_by(message: &RawMessage, target: u64) -> Option<Vec<Param>> {
+    (message.type_id == wire::WorldNetEvent::TYPE_ID).then_some(())?;
+    let (at, name, params) = server_event(message);
+    (at == target && name == "DamageReceived").then_some(params)
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_revenant`. A level 5 puppet of the install's Revenant, listed since spirittank step
+/// RV7, with its spear, by faes that neither die nor walk, watched by a client, its health
+/// regeneration off. Spirit Spears on for 1.2 s at a fae 3 blocks ahead: the fae takes 3 hits or
+/// more, the Revenant's own drain landings, told in the effect form naming it, take 3 % of its
+/// most and then 4 % each, three of its four effects are told, the slow among them, and the off
+/// press ends them. Its stabs then hit a fae, put the debuff on it and heal the Revenant after its
+/// hits; Bulwark Bash taunts two faes, and a second Bash at once is refused, cancelled to its
+/// client alone, and strikes nothing. Spirit Storm, once
+/// the switch's 30 s have run, by two faes with a third 8 blocks off: the third told coming in, a
+/// blast born at the head's height, the first delayed hit on a fae beside it, in the effect form,
+/// 1.9 to 2.5 s on, and a cost of 15 %. The watcher sees each begin and none of the passive's
+/// three worn effects. Health is read as shares of the most alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_storms() {
+    use std::sync::Arc;
+    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const RV: &str = "abilities/spirittank";
+    // A fae's walk in the data (tuning.yaml), which the test turns down.
+    const WALK: f32 = 2.04;
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor walk, and hurt little.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace(&format!("walk_speed: {WALK} "), "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    // No regeneration, so that a told health that rises is a heal.
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = players.with_world(&content);
+    // Main's swing of the stab at attack speed 1, beside the goldens' 0.73 s apart (the design's
+    // RV7 print).
+    let (_, stab) = players
+        .swing_set(&format!("{RV}/basic_melee"))
+        .expect("the stab's swing is read");
+    for variant in &stab.variants {
+        eprintln!(
+            "the stab's swing: {} s, the next swing at {} s, hits at {:?}, at attack speed {}",
+            variant.duration,
+            variant.next_at,
+            variant.hits.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+            variant.at_attack_speed
+        );
+    }
+    let knight = 0;
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let puppet = add(&harness, account, true).await;
+    let me = puppet.entity;
+    let owner = AccountRef::Id(AccountId(account));
+    let level = Request::LevelSet(LevelSetParams {
+        account: owner.clone(),
+        level: 5,
+        class: Some(ClassName::new("spirittank").unwrap()),
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let ability = |name: &str| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{RV}/{name}")).unwrap()),
+        aim: None,
+    };
+    let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
+    let face = |yaw_degrees: f32| PuppetAction::Face { yaw_degrees };
+    let held = |log: &[RawMessage], holder, name: &str| {
+        let path = format!("{RV}/{name}");
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path)?)))
+    };
+    let begun = |log: &[RawMessage]| {
+        let event = |m: &&RawMessage| m.type_id == wire::WorldNetEvent::TYPE_ID;
+        let mut events = log.iter().filter(event).map(server_event);
+        events.any(|(who, name, _)| who == me && name == "BeginInteraction")
+    };
+    // Where in `log` the puppet hits `fae`; whether `m` is such a hit in the effect form, which
+    // names no holder.
+    let hits_on = |log: &[RawMessage], fae: u64| -> Vec<usize> {
+        let mine = |params: &Vec<Param>| params.get(1) == Some(&Param::Int64(me as i64));
+        let hits = log.iter().map(|m| received_by(m, fae).filter(mine));
+        hits.enumerate()
+            .filter_map(|(at, hit)| hit.map(|_| at))
+            .collect()
+    };
+    let effect_hit = |m: &RawMessage, fae: u64| {
+        received_by(m, fae).is_some_and(|params| {
+            params.get(1) == Some(&Param::Int64(me as i64))
+                && params.get(2) == Some(&Param::Int64(0))
+        })
+    };
+    // The share of `most` each of the puppet's landings on itself took, told naming it as their
+    // holder, in `log` from `from` on, each from the health told before it (`most` before any).
+    let own_landings = |log: &[RawMessage], from: usize, most: f64| -> Vec<f64> {
+        let (mut before, mut last, mut taken) = (most, most, Vec::new());
+        for (at, message) in log.iter().enumerate() {
+            if let Some(health) = health_of(message, me) {
+                (before, last) = (last, health);
+            }
+            let named = received_by(message, me)
+                .is_some_and(|params| params.get(2) == Some(&Param::Int64(me as i64)));
+            if named && at >= from {
+                taken.push((before - last) * 100.0 / most);
+            }
+        }
+        taken
+    };
+    // Whether `log` tells, from `from` on, a heal of the puppet after its first hit on `fae`:
+    // a told health above the one before it.
+    let healed_after = |log: &[RawMessage], from: usize, fae: u64| {
+        let Some(&first) = hits_on(&log[from..], fae).first() else {
+            return false;
+        };
+        let mut last = None;
+        for (at, message) in log.iter().enumerate() {
+            let Some(health) = health_of(message, me) else {
+                continue;
+            };
+            let heal = message.type_id == wire::WorldNetEvent::TYPE_ID;
+            if heal && at > from + first && last.is_some_and(|last| health > last) {
+                return true;
+            }
+            last = Some(health);
+        }
+        false
+    };
+    let world = &mut player.world;
+    let mut watched = Watched::default();
+
+    // The switch, the spear on, 24 blocks off the watcher; two faes there, a third 10 blocks on.
+    let class = ClassName::new("spirittank").unwrap();
+    act(&harness, puppet.id, PuppetAction::Class { class }).await;
+    let switched = std::time::Instant::now();
+    let spear = PrefabPath::new("equipment/starterweapon_spirittank").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: owner,
+        prefab: Some(spear.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: Some(0),
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab: spear }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    let faes = |count| PuppetAction::Spawn {
+        mob: MobName::new("fae").unwrap(),
+        count,
+    };
+    act(&harness, puppet.id, teleport([x + 24.0, y, z])).await;
+    act(&harness, puppet.id, faes(2)).await;
+    act(&harness, puppet.id, teleport([x + 24.0, y, z + 10.0])).await;
+    act(&harness, puppet.id, faes(1)).await;
+    watched.read_for(world, Duration::from_millis(300)).await;
+    let mut faes = status(&harness, puppet.id).await.mobs;
+    assert_eq!(faes.len(), 3);
+    faes.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
+    let (one, two, far) = (faes[0].clone(), faes[1].clone(), faes[2].clone());
+    let [fx, fy, fz] = one.position;
+
+    // Spirit Spears, once the switch's 4 s have run, 3 blocks from the first fae facing it: on
+    // for 1.2 s, then off.
+    let wait = Duration::from_millis(4_500).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    act(&harness, puppet.id, teleport([fx - 3.0, fy, fz])).await;
+    act(&harness, puppet.id, face(90.0)).await;
+    let from = watched.log.len();
+    act(&harness, puppet.id, ability("active_spears")).await;
+    watched.read_for(world, Duration::from_millis(1_200)).await;
+    act(&harness, puppet.id, ability("active_spears")).await;
+    let four = [
+        "active_spears_periodic_npc",
+        "active_spears_damage_player_spawner",
+        "active_spears_stat_mods",
+        "active_spears_nullify_knockback",
+    ];
+    let told: Vec<(&str, u64, u64)> = (four.iter())
+        .filter_map(|name| {
+            let (map, id) = held(&watched.log[from..], me, name)?;
+            Some((*name, map, id))
+        })
+        .collect();
+    let names: Vec<&str> = told.iter().map(|told| told.0).collect();
+    eprintln!("the Spears' effects told: {names:?}");
+    // All but the damage spawner, which no one is told of.
+    let untold = "active_spears_damage_player_spawner";
+    let want = four.into_iter().filter(|name| *name != untold);
+    assert!(names.iter().copied().eq(want), "{names:?}");
+    watched
+        .until(world, from, |log| {
+            let ended = told
+                .iter()
+                .all(|(_, map, id)| removed_from(log, me, *map, *id));
+            ended.then_some(())
+        })
+        .await;
+    let spears = &watched.log[from..];
+    assert!(begun(spears));
+    let struck = hits_on(spears, one.entity).len();
+    assert!(struck >= 3, "{struck} hits");
+    // Its most health: its last told health over the share the puppet holds, once neither moves.
+    let share = async || {
+        status(&harness, puppet.id)
+            .await
+            .health_percent
+            .expect("a share")
+    };
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    let most = loop {
+        let first = share().await;
+        let before = watched.log.len();
+        watched.read_for(world, Duration::from_millis(300)).await;
+        let quiet = watched.log[before..]
+            .iter()
+            .all(|m| health_of(m, me).is_none());
+        let again = share().await;
+        let last = watched.log.iter().rev().find_map(|m| health_of(m, me));
+        if let Some(last) = last.filter(|_| quiet && first == again && first < 100.0) {
+            break last * 100.0 / f64::from(first);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the health never stood still"
+        );
+    };
+    let drained = own_landings(&watched.log, from, most);
+    eprintln!("the Spears' drain landings, in % of the most: {drained:?}");
+    assert!(drained.len() >= 3, "{drained:?}");
+    assert!((drained[0] - 3.0).abs() <= 0.5, "{drained:?}");
+    assert!(
+        drained[1..].iter().all(|taken| (taken - 4.0).abs() <= 0.5),
+        "{drained:?}"
+    );
+
+    // The stab, clicked for 2 s at the first fae 1.5 blocks ahead: its hits, its debuff on the
+    // fae, and a heal told after them.
+    act(&harness, puppet.id, teleport([fx - 1.5, fy, fz])).await;
+    let from = watched.log.len();
+    for _ in 0..4 {
+        act(&harness, puppet.id, ability("basic_melee")).await;
+        watched.read_for(world, Duration::from_millis(500)).await;
+    }
+    watched
+        .until(world, from, |log| {
+            let debuffed = held(log, one.entity, "passive_effect_melee_debuff_mod");
+            debuffed.filter(|_| begun(log))
+        })
+        .await;
+    assert!(!hits_on(&watched.log[from..], one.entity).is_empty());
+    let log = &watched.log;
+    assert!(
+        healed_after(log, from, one.entity),
+        "no heal after the stab's hits"
+    );
+
+    // Bulwark Bash, 1.5 blocks back from between the two faes: both taunted; a second at once,
+    // cooling its 5 s, is refused: its client is told the cancel, the watcher no begin, and it
+    // strikes nothing.
+    let [tx, _, tz] = two.position;
+    let between = [(fx + tx) * 0.5 - 1.5, fy, (fz + tz) * 0.5];
+    act(&harness, puppet.id, teleport(between)).await;
+    let from = watched.log.len();
+    act(&harness, puppet.id, ability("active_smash")).await;
+    watched
+        .until(world, from, |log| {
+            let taunted = |fae: u64| held(log, fae, "active_smash_aggro").is_some();
+            (taunted(one.entity) && taunted(two.entity) && begun(log)).then_some(())
+        })
+        .await;
+    let bashed = std::time::Instant::now();
+    let cancels = async || {
+        let (status, name) = (status(&harness, puppet.id).await, "CancelInteractionRPC");
+        let told = status.received.iter().find(|m| m.name == name);
+        told.map_or(0, |told| told.count)
+    };
+    let (from, cancelled) = (watched.log.len(), cancels().await);
+    act(&harness, puppet.id, ability("active_smash")).await;
+    watched.read_for(world, Duration::from_millis(1_500)).await;
+    let again = &watched.log[from..];
+    let struck = hits_on(again, one.entity).len() + hits_on(again, two.entity).len();
+    assert_eq!(struck, 0);
+    assert!(!begun(again), "the refused Bash was relayed");
+    let cancelled = cancels().await > cancelled;
+    assert!(cancelled, "the refused Bash was not cancelled");
+
+    // Spirit Storm, once the switch's 30 s have run and the Bash's leech has gone, 2 blocks past
+    // the second fae towards the third, 8 blocks off: the third told coming in faster than a fae
+    // walks, a blast born at the head's height, the first delayed hit on a fae beside it 1.9 to
+    // 2.5 s on, and 15 % of the most taken.
+    let wait = Duration::from_millis(30_500).saturating_sub(switched.elapsed());
+    let wait = wait.max(Duration::from_millis(1_500).saturating_sub(bashed.elapsed()));
+    watched.read_for(world, wait).await;
+    let here = [tx, fy, tz + 2.0];
+    act(&harness, puppet.id, teleport(here)).await;
+    act(&harness, puppet.id, face(0.0)).await;
+    let feet = status(&harness, puppet.id).await.position[1];
+    let from = watched.log.len();
+    act(&harness, puppet.id, ability("ultimate_spirit_storm")).await;
+    let pressed = std::time::Instant::now();
+    let storm = format!("{RV}/ultimate_spirit_storm_projectile");
+    let blast = |log: &[RawMessage]| {
+        let mut shown = log.iter().filter_map(reading::parse_object_spawn);
+        shown.find(|shown| shown.asset_path.as_deref() == Some(storm.as_str()))
+    };
+    let [ox, _, oz] = far.position;
+    let pulled = |log: &[RawMessage]| {
+        let event = |m: &&RawMessage| m.type_id == wire::WorldNetEvent::TYPE_ID;
+        log.iter()
+            .filter(event)
+            .map(server_event)
+            .any(|(who, name, params)| {
+                let [Param::Vec3f([vx, _, vz])] = params[..] else {
+                    return false;
+                };
+                let towards = vx * (here[0] - ox) + vz * (here[2] - oz) > 0.0;
+                who == far.entity && name == "SetVelocity" && vx.hypot(vz) > WALK && towards
+            })
+    };
+    let delayed = |log: &[RawMessage]| {
+        log.iter()
+            .position(|m| effect_hit(m, one.entity) || effect_hit(m, two.entity))
+    };
+    let first = watched
+        .until(world, from, |log| {
+            let paid = !own_landings(log, 0, 1.0).is_empty();
+            let seen = blast(log).is_some() && pulled(log) && paid && begun(log);
+            seen.then(|| delayed(log)).flatten()
+        })
+        .await;
+    let after = watched.at[from + first].saturating_duration_since(pressed);
+    assert!(
+        (Duration::from_millis(1_900)..=Duration::from_millis(2_500)).contains(&after),
+        "{after:?}"
+    );
+    let born = blast(&watched.log[from..]).and_then(|shown| shown.position);
+    let up = born.expect("the blast's place")[1] - feet;
+    eprintln!("the first blast born {up} above the feet");
+    assert!((0.9..0.99).contains(&up), "{up}");
+    let paid = own_landings(&watched.log, from, most);
+    assert!((paid[0] - 15.0).abs() <= 0.5, "{paid:?}");
+
+    // The watcher was told none of the passive's three worn effects.
+    let worn = [
+        "passive_effect_spawner_on_deathsave",
+        "passive_effect_spawner_on_armor",
+        "passive_effect_show_cooldown",
+    ];
+    for name in worn {
+        assert!(held(&watched.log, me, name).is_none(), "{name}");
+    }
+}
+
+/// A loot cube a spawn in `message` shows: its entity, its item's prefab and its owner.
+fn cube_of(message: &RawMessage) -> Option<(u64, String, u64)> {
+    use trove_content::binfab::{self, Value};
+    (message.type_id == wire::WorldSpawnEntity::TYPE_ID).then_some(())?;
+    let blob = message.field(1)?.value.as_bytes()?;
+    (blob.first() == Some(&troved::protocol::LOOT_KIND_BYTE)).then_some(())?;
+    let entity = binfab::parse_entity(blob).ok()?;
+    let own = binfab::parse_sections(entity.component(0x00)?);
+    let s1 = own.sections.get(1)?;
+    let Some(Value::Fixed64(owner)) = s1.get(2) else {
+        return None;
+    };
+    Some((
+        u64::try_from(entity.id).ok()?,
+        s1.str(5)?.to_owned(),
+        *owner,
+    ))
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_candy_barbarian`. A level 5 puppet of the install's Candy Barbarian, listed since
+/// candybarbarian step CB5, with its axe, 8 blocks off a watching client in play, by faes that
+/// neither die nor walk and hit for 1 % of the most health, its health regeneration off and its
+/// energy full again at once, so that each spend tells the maximum less its cost. Sugar Crash at
+/// a pack 6 blocks off: the watcher told its leap's velocity, a Sour Candy of its own for each fae
+/// the landing hits (one more if a fae's hit lands in that tick), and its buff for about 4 s. Gum
+/// Drop, standing in the pack: Sour Candies of its own, never two within 1 s. Vanilla Swirlwind
+/// between a fae ahead and one behind: both hit, a Sweet Candy of its own for each, none the
+/// watcher's, each picked about 0.53 s on and healing 10 % of the most. Eis-Crom Cone at the pack
+/// once the switch's 35 s have run: 8 Sweet and 1 Sour Candy of its own and 4 and 1 the
+/// watcher's, and a second at once refused. The three spend 35, 55 and 40 of the same maximum. A
+/// second puppet with a Scoop n' Gloop socketed leaps straight up 5 blocks from a fae: told 15 up
+/// and nothing sideways, the fae told coming in faster than it walks while it flies, and snared
+/// at the landing. The watcher sees none of Gum Drop's trigger. Health is read as shares of the
+/// most alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops_a_pack() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const CB: &str = "abilities/candybarbarian";
+    // A fae's walk in the data (tuning.yaml), which the test turns down.
+    const WALK: f32 = 2.04;
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor walk, and hit for 1 % of the most.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.01 ");
+    let tuning = tuning.replace(&format!("walk_speed: {WALK} "), "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    // No health regeneration, so that a told health that rises is a heal, and the energy full
+    // again at once, so that each spend tells the maximum less its cost.
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
+    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = players.with_world(&content);
+    // The second puppet's account, Scoop n' Gloop in the Candy Barbarian's first gem slot.
+    let gemmed = Arc::new(AtomicU64::new(0));
+    let id_of = Arc::clone(&gemmed);
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        let glyph = FRIEND_ACCOUNT.to_string();
+        let allowed = store.accounts().allow(admin, &glyph, Some("Gemmed"));
+        let id = allowed.unwrap().id;
+        store.import().skip(admin, id).unwrap();
+        let gem = trove_store::ItemRow {
+            container: trove_world::inventory::ContainerKind::Gems.index(),
+            slot: 5 << 16,
+            prefab: "item/gem/large/blue_candybarbarian_swap_t110".into(),
+            count: 1,
+            data: None,
+        };
+        store.items().write(id, &[gem], &[]).unwrap();
+        id_of.store(id.0 as u64, Ordering::SeqCst);
+    };
+    let knight = 0;
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let gemmed = gemmed.load(Ordering::SeqCst);
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let watcher = player.entity;
+    let class = || PuppetAction::Class {
+        class: ClassName::new("candybarbarian").unwrap(),
+    };
+    let level = async |account: u64| {
+        let level = Request::LevelSet(LevelSetParams {
+            account: AccountRef::Id(AccountId(account)),
+            level: 5,
+            class: Some(ClassName::new("candybarbarian").unwrap()),
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    };
+    let ability = |name: &str, aim: Option<[f32; 3]>| PuppetAction::Ability {
+        path: Some(PrefabPath::new(format!("{CB}/{name}")).unwrap()),
+        aim,
+    };
+    let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
+    let face = |from: [f32; 3], to: [f32; 3]| PuppetAction::Face {
+        yaw_degrees: (to[0] - from[0]).atan2(to[2] - from[2]).to_degrees(),
+    };
+    let gem = add(&harness, gemmed, true).await;
+    level(gemmed).await;
+    act(&harness, gem.id, class()).await;
+    let puppet = add(&harness, account, true).await;
+    let me = puppet.entity;
+    level(account).await;
+    act(&harness, puppet.id, class()).await;
+    let switched = std::time::Instant::now();
+    let axe = PrefabPath::new("equipment/starterweapon_candybarbarian").unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: AccountRef::Id(AccountId(account)),
+        prefab: Some(axe.clone()),
+        item_type: None,
+        rarity: Some(0),
+        level: Some(0),
+        stats: Vec::new(),
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab: axe }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let held = |log: &[RawMessage], holder, name: &str| {
+        let path = format!("{CB}/{name}");
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path)?)))
+    };
+    // The cubes of `item` in `log` owned by `owner`, with where in `log` each came.
+    let cubes = |log: &[RawMessage], item: &str, owner: u64| -> Vec<(usize, u64)> {
+        let mine = |(id, path, own): (u64, String, u64)| {
+            (own == owner && path.ends_with(&format!("/{item}"))).then_some(id)
+        };
+        let found = log.iter().map(|m| cube_of(m).and_then(mine));
+        (found.enumerate())
+            .filter_map(|(at, id)| Some((at, id?)))
+            .collect()
+    };
+    // Where in `log` the entry `(map, id)` is added to `holder`, or removed.
+    let changed = |log: &[RawMessage], holder, (map, id): (u64, u64), added: bool| {
+        log.iter().position(|m| {
+            effects_of(m, holder, map).is_some_and(|patch| match added {
+                true => patch.entries.iter().any(|entry| entry.0 == id),
+                false => patch.removed.contains(&id),
+            })
+        })
+    };
+    // Where in `log` the puppet `who` hits `fae`.
+    let hits_on = |log: &[RawMessage], who: u64, fae: u64| -> Vec<usize> {
+        let mine = |params: &Vec<Param>| params.get(1) == Some(&Param::Int64(who as i64));
+        let hits = log.iter().map(|m| received_by(m, fae).filter(mine));
+        (hits.enumerate())
+            .filter_map(|(at, hit)| hit.map(|_| at))
+            .collect()
+    };
+    // The leap velocity `log` tells of `who`.
+    let leapt = |log: &[RawMessage], who: u64| {
+        log.iter().find_map(|m| {
+            (m.type_id == wire::WorldNetEvent::TYPE_ID).then_some(())?;
+            let (at, name, params) = server_event(m);
+            let rpc = params.get(1).and_then(Param::as_text);
+            (at == who && name == "ReceiveItemRPC" && rpc == Some(b"SetLeapVelocity"))
+                .then_some(())?;
+            let payload = params.get(3)?.as_text()?;
+            let payload = payload.strip_suffix(&[0]).unwrap_or(payload);
+            match troved::world::net_event::parse_params(payload).ok()?[..] {
+                [Param::Vec3f(velocity)] => Some(velocity),
+                _ => None,
+            }
+        })
+    };
+    let energy_after = async |since: u64| {
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while energy_told(&harness, puppet.id).await <= since {
+            assert!(std::time::Instant::now() < deadline, "no energy told");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        status(&harness, puppet.id).await.energy.expect("told")
+    };
+    let share = async || {
+        let share = status(&harness, puppet.id).await.health_percent;
+        share.expect("a share")
+    };
+    let world = &mut player.world;
+    let mut watched = Watched::default();
+
+    // The watcher, where the puppets came in, tells where it stands: its world is loaded, and it
+    // is in play. 8 blocks off it a pack of three faes; a fae 12 blocks on, another 3 past it.
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    world.send(&movement_update(watcher, [x, y, z], 1.0)).await;
+    let faes = |count| PuppetAction::Spawn {
+        mob: MobName::new("fae").unwrap(),
+        count,
+    };
+    for (at, count) in [(0.0, 3), (12.0, 1), (15.0, 1)] {
+        act(&harness, puppet.id, teleport([x + 8.0, y, z + at])).await;
+        act(&harness, puppet.id, faes(count)).await;
+    }
+    let quiet = [x + 8.0, y, z - 10.0];
+    act(&harness, puppet.id, teleport(quiet)).await;
+    watched.read_for(world, Duration::from_millis(300)).await;
+    let mut seen = status(&harness, puppet.id).await.mobs;
+    assert_eq!(seen.len(), 5);
+    seen.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
+    let (pack, ahead, behind) = (&seen[..3], seen[3].clone(), seen[4].clone());
+    let centre = [0, 1, 2].map(|k| pack.iter().map(|fae| fae.position[k]).sum::<f32>() / 3.0);
+
+    // Sugar Crash, once the switch's 4 s have run, at the pack from 6 blocks off: the watcher
+    // told the leap, a Sour Candy of the puppet's own for each fae its landing hits, the puppet
+    // then off out of reach, holding the buff about 4 s.
+    let wait = Duration::from_millis(4_500).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    let start = [centre[0], centre[1], centre[2] - 6.0];
+    act(&harness, puppet.id, teleport(start)).await;
+    act(&harness, puppet.id, face(start, centre)).await;
+    let (from, told) = (watched.log.len(), energy_told(&harness, puppet.id).await);
+    act(&harness, puppet.id, ability("sugarcrash", Some(centre))).await;
+    act(&harness, puppet.id, teleport(quiet)).await;
+    let crashed = energy_after(told).await;
+    let buff = watched
+        .until(world, from, |log| held(log, me, "ragecandy_effect_buff"))
+        .await;
+    let crash = &watched.log[from..];
+    assert!(leapt(crash, me).is_some(), "no leap velocity told");
+    let struck: Vec<usize> = (pack.iter())
+        .filter_map(|fae| hits_on(crash, me, fae.entity).first().copied())
+        .collect();
+    let landed = *struck.iter().min().expect("a fae hit at the landing");
+    let candies = cubes(&crash[landed..], "ragecandy", me);
+    let slam = watched.at[from + landed];
+    let candies = (candies.iter())
+        .filter(|(at, _)| watched.at[from + landed + at] <= slam + Duration::from_millis(300))
+        .count();
+    eprintln!(
+        "Sugar Crash hit {} faes, {candies} Sour Candies",
+        struck.len()
+    );
+    assert!((struck.len()..=struck.len() + 1).contains(&candies));
+    let bought = from + changed(&watched.log[from..], me, buff, true).expect("the buff's add");
+    let ended = watched
+        .until(world, bought, |log| changed(log, me, buff, false))
+        .await;
+    let lasted = watched.at[bought + ended] - watched.at[bought];
+    eprintln!("the Sour Candy's buff lasted {lasted:?}");
+    assert!(
+        (Duration::from_millis(3_500)..=Duration::from_millis(6_000)).contains(&lasted),
+        "{lasted:?}"
+    );
+
+    // Gum Drop: in the pack for 10 s and until the puppet is down to three quarters, Sour
+    // Candies of its own, none within 1 s of another.
+    act(&harness, puppet.id, teleport(centre)).await;
+    let (from, taken) = (
+        watched.log.len(),
+        status(&harness, puppet.id).await.hits_taken,
+    );
+    watched.read_for(world, Duration::from_secs(10)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while share().await > 75.0 {
+        assert!(std::time::Instant::now() < deadline, "{}", share().await);
+        watched.read_for(world, Duration::from_millis(500)).await;
+    }
+    act(&harness, puppet.id, teleport(quiet)).await;
+    let taken = status(&harness, puppet.id).await.hits_taken - taken;
+    let drops: Vec<std::time::Instant> = (cubes(&watched.log[from..], "ragecandy", me).iter())
+        .map(|(at, _)| watched.at[from + at])
+        .collect();
+    eprintln!(
+        "Gum Drop: {} Sour Candies of {taken} hits taken",
+        drops.len()
+    );
+    assert!(!drops.is_empty());
+    let apart = drops.windows(2).map(|two| two[1] - two[0]);
+    assert!(
+        apart.clone().all(|gap| gap >= Duration::from_millis(900)),
+        "{:?}",
+        apart.collect::<Vec<_>>()
+    );
+
+    // Its most health: its last told health over the share the puppet holds, once neither moves.
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    let most = loop {
+        let first = share().await;
+        let before = watched.log.len();
+        watched.read_for(world, Duration::from_millis(300)).await;
+        let quiet = (watched.log[before..].iter()).all(|m| health_of(m, me).is_none());
+        let again = share().await;
+        let last = watched.log.iter().rev().find_map(|m| health_of(m, me));
+        if let Some(last) = last.filter(|_| quiet && first == again && first < 100.0) {
+            break last * 100.0 / f64::from(first);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the health never stood still"
+        );
+    };
+
+    // Vanilla Swirlwind between a fae ahead and one behind: both hit, 55 spent, a Sweet Candy of
+    // the puppet's own each, none the watcher's, each picked about 0.53 s on and healing 10 %.
+    let between = [0, 1, 2].map(|k| (ahead.position[k] + behind.position[k]) * 0.5);
+    act(&harness, puppet.id, teleport(between)).await;
+    act(&harness, puppet.id, face(between, ahead.position)).await;
+    let (from, told) = (watched.log.len(), energy_told(&harness, puppet.id).await);
+    act(&harness, puppet.id, ability("swirlwind", None)).await;
+    assert_eq!(energy_after(told).await + 55, crashed + 35);
+    watched.read_for(world, Duration::from_millis(1_500)).await;
+    act(&harness, puppet.id, teleport(quiet)).await;
+    let spin = &watched.log[from..];
+    for fae in [&ahead, &behind] {
+        assert!(!hits_on(spin, me, fae.entity).is_empty(), "{}", fae.entity);
+    }
+    let sweet = cubes(spin, "healthcandy", me);
+    assert_eq!(sweet.len(), 2, "{sweet:?}");
+    assert!(cubes(spin, "healthcandy", watcher).is_empty());
+    for (born, cube) in &sweet {
+        let picked = spin.iter().position(|m| {
+            let update = wire::WorldEntityUpdate::from_raw(m).ok();
+            update.is_some_and(|update| update.entity_or_container_id as u64 == *cube)
+        });
+        let picked = picked.expect("the candy picked");
+        let after = watched.at[from + picked] - watched.at[from + born];
+        assert!(
+            (Duration::from_millis(350)..=Duration::from_millis(900)).contains(&after),
+            "{after:?}"
+        );
+    }
+    let told: Vec<f64> = spin.iter().filter_map(|m| health_of(m, me)).collect();
+    // Each rise above a hit's 1 %, which the health bar and a hit told out of turn may show.
+    let heals: Vec<f64> = (told.windows(2))
+        .map(|two| (two[1] - two[0]) * 100.0 / most)
+        .filter(|rise| *rise > 2.0)
+        .collect();
+    eprintln!("the Sweet Candies healed, in % of the most: {heals:?}");
+    assert_eq!(heals.len(), 2, "{heals:?}");
+    assert!(
+        heals.iter().all(|heal| (heal - 10.0).abs() <= 1.1),
+        "{heals:?}"
+    );
+
+    // Eis-Crom Cone at the pack, once the switch's 35 s have run, from out of the faes' reach:
+    // 40 spent, 8 Sweet and 1 Sour Candy of the puppet's own and 4 and 1 the watcher's; a second
+    // at once is refused: cancelled, and no cone falls.
+    let wait = Duration::from_millis(35_500).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    let off = [centre[0], centre[1], centre[2] - 4.5];
+    act(&harness, puppet.id, teleport(off)).await;
+    act(&harness, puppet.id, face(off, centre)).await;
+    let (from, told) = (watched.log.len(), energy_told(&harness, puppet.id).await);
+    act(&harness, puppet.id, ability("eiscromcone", Some(centre))).await;
+    let coned = energy_after(told).await;
+    let counts = |log: &[RawMessage]| {
+        let count = |item, owner| cubes(log, item, owner).len();
+        [
+            count("healthcandy", me),
+            count("ragecandy", me),
+            count("healthcandy", watcher),
+            count("ragecandy", watcher),
+        ]
+    };
+    watched
+        .until(world, from, |log| {
+            (counts(log) == [8, 1, 4, 1]).then_some(())
+        })
+        .await;
+    assert_eq!(coned + 40, crashed + 35);
+    let cancels = async || {
+        let (status, name) = (status(&harness, puppet.id).await, "CancelInteractionRPC");
+        let told = status.received.iter().find(|m| m.name == name);
+        told.map_or(0, |told| told.count)
+    };
+    let (again, cancelled) = (watched.log.len(), cancels().await);
+    act(&harness, puppet.id, ability("eiscromcone", Some(centre))).await;
+    watched.read_for(world, Duration::from_millis(1_500)).await;
+    assert_eq!(counts(&watched.log[from..]), [8, 1, 4, 1]);
+    let cone = format!("{CB}/eiscromcone_effect_cone");
+    let mut shown = watched.log[again..]
+        .iter()
+        .filter_map(reading::parse_object_spawn);
+    assert!(!shown.any(|shown| shown.asset_path.as_deref() == Some(cone.as_str())));
+    assert!(
+        cancels().await > cancelled,
+        "the second cone was not cancelled"
+    );
+
+    // Scoop n' Gloop: the second puppet, 5 blocks from a fae, leaps straight up; the fae is told
+    // coming in faster than it walks while it flies, and the landing snares it.
+    let fae = status(&harness, puppet.id).await.mobs;
+    let fae = (fae.iter())
+        .find(|seen| seen.entity == pack[0].entity)
+        .expect("seen")
+        .clone();
+    let [fx, fy, fz] = fae.position;
+    let scoop = [fx, fy, fz - 5.0];
+    act(&harness, gem.id, teleport(scoop)).await;
+    act(&harness, gem.id, face(scoop, fae.position)).await;
+    let from = watched.log.len();
+    act(&harness, gem.id, ability("sugarcrash2", None)).await;
+    let snare = watched
+        .until(world, from, |log| {
+            held(log, fae.entity, "sugarcrash2_effect_snare")
+        })
+        .await;
+    let flight = &watched.log[from..];
+    let [vx, vy, vz] = leapt(flight, gem.entity).expect("the leap told");
+    eprintln!("Scoop n' Gloop's leap velocity {:?}", [vx, vy, vz]);
+    assert!(vx.hypot(vz) <= 0.5 && (vy - 15.0).abs() <= 0.5);
+    let snared = changed(flight, fae.entity, snare, true).expect("the snare's add");
+    let event = |m: &&RawMessage| m.type_id == wire::WorldNetEvent::TYPE_ID;
+    let mut events = flight[..snared].iter().filter(event).map(server_event);
+    let pulled = events.any(|(who, name, params)| {
+        let [Param::Vec3f([vx, _, vz])] = params[..] else {
+            return false;
+        };
+        who == fae.entity && name == "SetVelocity" && vx.hypot(vz) > WALK && vz < 0.0
+    });
+    assert!(pulled, "the fae was not pulled in");
+
+    // The watcher was told none of Gum Drop's trigger.
+    let trigger = "passive_spawncandy_effect_spawner";
+    assert!(held(&watched.log, me, trigger).is_none());
 }

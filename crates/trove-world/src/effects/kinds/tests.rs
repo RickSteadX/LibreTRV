@@ -170,6 +170,7 @@ fn dot(
             interval,
             modifiers: Vec::new(),
             growth: 0.0,
+            pvp_only: false,
         })),
     )
 }
@@ -1637,6 +1638,7 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
             ..Applies::default()
         },
         on_taken: false,
+        on_taken_by_brain: false,
         on_dealt: false,
         on_death: false,
         on_critical: false,
@@ -1878,6 +1880,84 @@ fn a_player_falling_through_a_share_fires_once_a_cooldown_and_f23_fires_every_se
         blow(&mut rig, (alice, mob), 0.85, 60_000),
         fell_mark(60_040, mob)
     );
+}
+
+/// The Candy Barbarian's step CB2. Alice, at CooldownSpeed 100, wears a 0x12C of hits taken from
+/// a brain (f8) with a 1 s cooldown and one of any hit taken (f0), each putting on a mark. The
+/// mob's 5 at 0 s marks her by f8, its next at 0.5 s does not, cooling, its bullet's at 1.1 s does.
+/// Bob's hit, no one's, and the mob's 0 put on no f8 mark; Bob's still puts on the f0 one.
+#[test]
+fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_not() {
+    use crate::effects::NO_CASTER;
+    use crate::instance::Dealer;
+    let (brain, any) = ("abilities/test/brain", "abilities/test/any");
+    let (brain_mark, any_mark) = ("abilities/test/brain_mark", "abilities/test/any_mark");
+    let triggers = [
+        trigger(brain, brain_mark, |trigger| {
+            trigger.on_taken_by_brain = true;
+            trigger.cooldown = 1.0;
+        }),
+        trigger(any, any_mark, |trigger| trigger.on_taken = true),
+    ];
+    let marks =
+        [brain_mark, any_mark].map(|path| prefab(path, 0x1D2, base(0.05), EffectDetail::Bare));
+    let mut rig = Rig::new(triggers.into_iter().chain(marks), Some(1));
+    let speedy = |mut seed: PlayerSeed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    };
+    let (alice, bob) = (rig.join_seeded(1, speedy), rig.join_seeded(2, speedy));
+    let mob = rig.mob(1, 1e9);
+    for session in [1, 2] {
+        let here = rig.view().player(SessionId(session)).unwrap().position;
+        rig.place(session, here.x + 60.0, here.z);
+    }
+    rig.apply(alice, alice, brain, Via::Applier, 0);
+    rig.apply(alice, alice, any, Via::Applier, 0);
+    // A hit of `amount` on Alice at `ms`, dealt as `dealt` makes `caster`'s (through its entity
+    // `by`), the rig run up to it: the marks put on in the ticks to 80 ms on.
+    type Blow = (EntityId, Option<EntityId>, fn(Dealer) -> Dealer);
+    let mut clock = 0;
+    let mut blow = |rig: &mut Rig, (caster, by, dealt): Blow, amount, ms| {
+        rig.run(clock, ms);
+        clock = ms + 80;
+        let now = rig.at(ms);
+        let sim = &mut rig.instance().sim;
+        let hit = Hit {
+            dealer: dealt(sim.dealer_of(caster, by, now).unwrap()),
+            damage: flat(amount),
+            form: HitForm::Direct,
+            tags: &[],
+            spike: false,
+        };
+        sim.land(alice, &hit, now, Rolls::Never);
+        let events = rig.run(ms, ms + 80);
+        let marked = timed(&events, 1)
+            .into_iter()
+            .filter_map(|(_, event)| match event {
+                WorldEvent::EffectAdded { prefab, .. } => Some(prefab.clone()),
+                _ => None,
+            });
+        marked.collect::<Vec<_>>()
+    };
+    let (both, any_mark) = (
+        [brain_mark, any_mark].map(prefab_key),
+        [prefab_key(any_mark)],
+    );
+    let own: fn(Dealer) -> Dealer = |dealer| dealer;
+    assert_eq!(blow(&mut rig, (mob, None, own), 5, 0), both);
+    assert_eq!(blow(&mut rig, (mob, None, own), 5, 500), any_mark);
+    // A bullet's dealer names its mob (`Sim::dealer_of`).
+    let bullet = Some(EntityId(u64::MAX));
+    assert_eq!(blow(&mut rig, (mob, bullet, own), 5, 1_100), both);
+    // Each past the cooldown: Bob's, no one's, the mob's 0.
+    let nobody: fn(Dealer) -> Dealer = |dealer| Dealer {
+        entity: NO_CASTER,
+        ..dealer
+    };
+    assert_eq!(blow(&mut rig, (bob, None, own), 5, 2_200), any_mark);
+    assert_eq!(blow(&mut rig, (mob, None, nobody), 5, 3_300), any_mark);
+    assert!(blow(&mut rig, (mob, None, own), 0, 4_400).is_empty());
 }
 
 /// Knight step KN7. Bob holds Alice's damage share of a quarter and a ward of −0.25 (a shield that

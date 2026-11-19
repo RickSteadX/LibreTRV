@@ -7304,6 +7304,105 @@ fn a_swing_reaches_as_far_as_its_abilitys_melee_volume() {
     drain(&mut to_alice);
 }
 
+/// The Candy Barbarian's step CB4. A class swing with a second bone (0x6C f20) sweeps both passes
+/// in one window: here f15's bone, which the skeleton lacks, stands at the feet with the capsule
+/// ahead, and f20's circles the attacker through the window. Mob A 2 blocks behind, B 2 to the
+/// left and C ahead, inside both passes, each take one hit. With f20 left out, as before, only C.
+#[test]
+fn a_swing_with_a_second_bone_sweeps_both_passes_one_hit_a_target() {
+    use trove_content::tables::{
+        BlockAttacks, MeleeShape, MeleeVolume, SwingPath, SwingSample, Swings,
+    };
+    const SPIN: &str = "abilities/zq/spin";
+    let capsule = MeleeVolume {
+        shape: MeleeShape::Lengthwise {
+            radius: 0.2,
+            length: 2.45,
+        },
+        bone: Some("AP_r_prop".to_owned()),
+    };
+    let (begin, end) = (1.0 / 3.0, 17.0 / 30.0);
+    let path = |bone: &str, samples| SwingPath {
+        ability: SPIN.to_owned(),
+        state: "whirlwind".to_owned(),
+        variant: "whirlwind".to_owned(),
+        animation: "models/zq@whirlwind.gr2".to_owned(),
+        bone: bone.to_owned(),
+        duration: 0.8,
+        at_attack_speed: false,
+        events: vec![(begin, "hit_begin".to_owned()), (end, "hit_end".to_owned())],
+        samples,
+    };
+    let still = |time| SwingSample {
+        time,
+        position: [0.0; 3],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    };
+    // Half a block out and a block up, turned a full circle through the window.
+    let circling = |k: u16| {
+        let time = f32::from(k) / 60.0;
+        let turn = std::f32::consts::TAU * ((time - begin) / (end - begin)).clamp(0.0, 1.0);
+        SwingSample {
+            time,
+            position: [0.5 * turn.sin(), 1.0, 0.5 * turn.cos()],
+            orientation: [0.0, (turn / 2.0).sin(), 0.0, (turn / 2.0).cos()],
+        }
+    };
+    let first = path("AP_r_prop", vec![still(0.0), still(0.8)]);
+    let second = path("prop_l_JNT", (0..=48).map(circling).collect());
+    let east = std::f32::consts::FRAC_PI_2;
+    let struck = |seconds: Vec<SwingPath>| {
+        let swings = Swings::from_paths([first.clone()]).with_seconds(seconds);
+        let players = crate::world::content::PlayerBuilder::synthetic()
+            .with_attacks(BlockAttacks::default().with_melee([(SPIN, capsule.clone())]))
+            .with_swings(&swings);
+        let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+        let mut f = Fixture::start_with(None, entry, None, FIRST_ID);
+        let alice = f.account("Alice");
+        let (mut to_alice, _) = f.join(1, alice, 41);
+        // Each fae is born 3 blocks east (+x) of Alice; facing east, her left is -z.
+        let (c, at) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+        let born = |f: &mut Fixture, dx: f32, dz: f32| {
+            f.moved(1, [at[0] - 3.0 + dx, at[1], at[2] + dz]);
+            f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0].0
+        };
+        let (a, b) = (born(&mut f, -4.0, 0.0), born(&mut f, -2.0, -2.0));
+        f.moved(1, [at[0] - 2.0, at[1], at[2]]);
+        drain(&mut to_alice);
+        let now = Instant::now();
+        let hit = SwingHit {
+            variant: 0,
+            hit: 0,
+            began: now,
+            rate: 1.0,
+        };
+        let swing = Strike::Swing { yaw: Some(east) };
+        let strike = (f.host).melee_of(
+            SessionId(1),
+            swing,
+            Some(SPIN.as_bytes()),
+            None,
+            now,
+            Some(hit),
+        );
+        f.host.strike(
+            &mut f.store,
+            SessionId(1),
+            strike,
+            Some(SPIN.as_bytes()),
+            now,
+        );
+        let told: Vec<u64> = drain(&mut to_alice)
+            .iter()
+            .filter_map(set_health)
+            .map(|(id, _)| id)
+            .collect();
+        [a, b, c].map(|mob| told.iter().filter(|&&id| id == mob).count())
+    };
+    assert_eq!(struck(vec![second]), [1, 1, 1]);
+    assert_eq!(struck(Vec::new()), [0, 0, 1], "f15 alone: today's read");
+}
+
 /// A swing of an ability whose shape hangs on a bone sweeps where the install's animation takes
 /// the bone, through the variant the client plays
 /// ([`crate::world::content::PlayerBuilder::swing_set`], `trove_world::combat::Sweep`): here a
@@ -8467,6 +8566,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
         let trigger = EffectDetail::Trigger(Trigger {
             applies: applies(AURA),
             on_taken: false,
+            on_taken_by_brain: false,
             on_dealt: false,
             on_death: false,
             on_critical: false,
@@ -11396,6 +11496,7 @@ fn a_swords_own_list_is_worn_its_hits_carry_its_tags_and_a_picker_cools_itself()
             ..Applies::default()
         },
         on_taken: false,
+        on_taken_by_brain: false,
         on_dealt: true,
         on_death: false,
         on_critical: false,
@@ -12310,6 +12411,7 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
             ..Applies::default()
         },
         on_taken: false,
+        on_taken_by_brain: false,
         on_dealt: false,
         on_death: false,
         on_critical: false,
@@ -12988,6 +13090,7 @@ fn a_listed_class_wears_its_ready_f30_from_its_join_switch_and_respawn() {
                 ..Applies::default()
             },
             on_taken: false,
+            on_taken_by_brain: false,
             on_dealt: false,
             on_death: false,
             on_critical: false,

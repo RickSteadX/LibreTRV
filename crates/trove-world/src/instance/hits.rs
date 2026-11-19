@@ -7,7 +7,8 @@
 //! hits of a player's bullets and of the ability entities ([`crate::ability_entities`]); and a
 //! spike's ([`Sim::spiked`]). [`Rolls`] says whose dice roll its critical and double hits: a
 //! strike rolls the registry's, the engine's hits the instance's own (ours: one per instance, as
-//! the deaths switch), a mob none.
+//! the deaths switch), a mob none, nor a player's damage over time on itself, which is no
+//! critical hit at any chance.
 //!
 //! The damage is the dealer's ([`Dealer::deals`], which the hit asks itself): the formula's two
 //! halves, then each landing (two on a double hit) through the target's shields
@@ -81,7 +82,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracing::debug;
-use trove_content::tables::{DamageInfo, DamageParameters, EffectDetail, HealingParameters};
+use trove_content::tables::{
+    DamageInfo, DamageParameters, EffectDetail, HealingParameters, SAVE_BLOCK_COMPONENT,
+};
 
 use super::{Death, Health, Sim};
 use crate::ability_entities::{DEATH_LINGER, root_of};
@@ -759,7 +762,9 @@ impl Sim {
             #[allow(clippy::cast_precision_loss)]
             let amount = kept as f64;
             let ended = match player {
-                Some(session) => self.player_hurt(session, &struck, amount, &mut landing),
+                Some(session) => {
+                    self.player_hurt(session, &struck, (amount, shielded.push), &mut landing)
+                }
                 None if minion => self.minion_hurt(&struck, amount, &mut landing),
                 None => self.mob_hurt(&struck, amount, &mut landing),
             };
@@ -773,10 +778,18 @@ impl Sim {
                 max,
             };
             if moved.is_none() {
-                landing.took.push(amount);
-                landing
-                    .events
-                    .extend(self.leech(dealer.entity, amount, now, None));
+                // A leech hears what names its dealer the attacker ([`crate::effects`]'s `leech`).
+                if !matches!(
+                    hit.form,
+                    HitForm::Effect {
+                        names_holder: false,
+                        ..
+                    }
+                ) {
+                    landing.took.push(amount);
+                    let healed = self.leech(dealer.entity, amount, now, None);
+                    landing.events.extend(healed);
+                }
                 self.hear(dealer.entity, dealt);
                 // A minion's or an ability entity's is its chain's player's too (the Solarion's
                 // step SO9).
@@ -1153,12 +1166,13 @@ impl Sim {
 
     /// A landing of `amount` of `struck` on the player of `session`, every player present told:
     /// it loses health ([`Sim::wound`]), and a death or a knockout follows ([`Sim::fell`]); a save
-    /// is heard by its triggers. Whether the hit ends there.
+    /// is heard by its triggers. A mob's push on it takes `guard`, its damage modifiers' push
+    /// factors ([`crate::effects`]'s shield). Whether the hit ends there.
     fn player_hurt(
         &mut self,
         session: SessionId,
         struck: &Struck<'_>,
-        amount: f64,
+        (amount, guard): (f64, Option<[f32; 2]>),
         out: &mut Landing,
     ) -> bool {
         let dealer = &struck.hit.dealer;
@@ -1178,10 +1192,16 @@ impl Sim {
         // (module docs of crate::combat).
         let away = (dealer.at).map(|from| std::array::from_fn(|k| struck.feet[k] - from[k]));
         let velocity = self.players.get(&session).map_or([0.0; 3], |p| p.velocity);
+        let mut pushed = struck.hit.damage;
+        if let Some([strength, floor]) = guard {
+            pushed.knockback *= strength;
+            pushed.knockback_min *= floor;
+            pushed.knockback_from = 0;
+        }
         let push = match (dealer.along.or(away), self.combat_stats(struck.target)) {
             (Some(away), Some(stats)) if mobs && !struck.moved && wounded == Wounded::Hurt => {
                 knockback(
-                    &struck.hit.damage,
+                    &pushed,
                     before - after,
                     f64::from(stats.stat(MAX_HEALTH)),
                     stats.stat(STABILITY),
@@ -1232,8 +1252,9 @@ impl Sim {
     /// `amount` off the player of `session` at `now` ([`crate::combat`]): its health before and
     /// after as the hit shows it, and what the hit did. It is the only maker of a player's save,
     /// death and knockout. Below 1 it is left at 1 when [`SAVE_GAP`] passed since its last save or
-    /// it had at least [`SAVE_SHARE`] of its most, every player alike (FACT `FUN_1408c2750`, whose
-    /// 0x02 f12 world entry clears). Else it dies (0, its regeneration stopped, its death begun),
+    /// it had at least [`SAVE_SHARE`] of its most, every player alike, and holds no death-save
+    /// block (FACT `FUN_1408c2750`, whose 0x02 f12 world entry clears and a 0x2C4 sets; the
+    /// Revenant's step RV5). Else it dies (0, its regeneration stopped, its death begun),
     /// or with the deaths switch off it is knocked out, whole again and shown at 1; either forgets
     /// its last save (FACT `FUN_1408bfb90`: f11 back to −10). A hurt or a save starts its
     /// regeneration `combat.regen_period_ms` on, unless one is due sooner, and one that took 1 or
@@ -1260,7 +1281,10 @@ impl Sim {
                     || player
                         .last_save
                         .is_none_or(|at| now.duration_since(at) >= SAVE_GAP);
-                let due = due && !saveless;
+                // A held death-save block is the exe's 0x02 f12 bit 4 (FACT `FUN_14066f780`).
+                let blocked = (self.effects.on(player.entity))
+                    .any(|held| held.component == SAVE_BLOCK_COMPONENT);
+                let due = due && !saveless && !blocked;
                 due.then(|| {
                     vitals.now = PLAYER_LEAST;
                     player.last_save = Some(now);
@@ -1471,6 +1495,13 @@ impl Sim {
         // alone.
         let mut info = params.hit;
         info.flags |= EFFECT_HIT_FLAG;
+        // A player's own cost is no critical hit at any chance and rolls no dice, as a trap's, so
+        // it doubles only at a double chance of 100 % or more (ours, INFERRED from the fixed shares
+        // every text gives; the Revenant's step RV3).
+        let own_cost = player && hit.caster == hit.holder;
+        if own_cost {
+            info.critical = 0.0;
+        }
         let form = HitForm::Effect {
             names_holder: hit.caster == hit.holder || hit.caster == NO_CASTER,
             flags: info.flags,
@@ -1486,7 +1517,7 @@ impl Sim {
             tags,
             spike: false,
         };
-        let rolls = if dealer.kind == HitKind::Trap {
+        let rolls = if dealer.kind == HitKind::Trap || own_cost {
             Rolls::Never
         } else {
             Rolls::Own

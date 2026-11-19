@@ -2,8 +2,10 @@
 //! shield its holder holds, in id order, clamps and counts the hits it acts on, and one used up
 //! goes. Before them each damage modifier (0x20A) the holder holds, in id order, scales the hits
 //! of the types it lists (Shadow Titans step DN1); one with a capacity is not run (the readiness
-//! rule), and a mob takes no push here for its push factors to scale. After them its damage
-//! shares (0x32C) move a part of what is left to their casters (`Sim::land`; knight step KN7).
+//! rule). A player's also scale a mob's push on it, its strength by their f3s, its floor by their
+//! f4s, its threshold 0 and its knock-up as it is (FACT `FUN_1406f89d0`; the Revenant's step RV1);
+//! a mob takes no push here for them to scale. After them its damage shares (0x32C) move a part
+//! of what is left to their casters (`Sim::land`; knight step KN7).
 
 use std::cmp::Ordering;
 
@@ -69,6 +71,9 @@ pub(crate) struct Shielded {
     pub(crate) spent: Vec<EntityId>,
     /// The damage modifiers that scaled it and show it ([`DamageModifier::shows`]).
     pub(crate) modified: Vec<EntityId>,
+    /// The products of the f3s and the f4s of the damage modifiers that scaled it, its push's
+    /// strength and floor factors; `None` where none did (module docs).
+    pub(crate) push: Option<[f32; 2]>,
     /// The damage shares the holder holds, in id order, whatever the hit passes: each one's caster
     /// and its share of health (`Sim::share_out`).
     pub(crate) shares: Vec<(EntityId, f32)>,
@@ -136,6 +141,7 @@ impl EffectStore {
             amount: hit.amount,
             spent: Vec::new(),
             modified: Vec::new(),
+            push: None,
             shares: Vec::new(),
         };
         let mut modifiers = Vec::new();
@@ -159,6 +165,8 @@ impl EffectStore {
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let amount = (shielded.amount as f64 * f64::from(modifier.damage)) as i64;
             shielded.amount = amount.max(0);
+            let [strength, floor] = shielded.push.unwrap_or([1.0; 2]);
+            shielded.push = Some([strength * modifier.push, floor * modifier.push_floor]);
             if modifier.shows {
                 shielded.modified.push(id);
             }

@@ -8,18 +8,28 @@
 //! setting nothing (ours, D28: a class switch leaves the next class its energy), and of a
 //! grapple's attach (0x27E), which holds its owner's grapple (`Sim::hold_grapple`), and the starts
 //! of a ride trigger (0x5A) and a block trigger (0x310), their fires at their adds
-//! (`super::trigger`). A shield ([`super::shield`]) needs no start of its own beyond its state: it
-//! acts in the instance's hit application.
+//! (`super::trigger`). A cooldown watcher (0x2B0) on a player hears, at the effects' next tick,
+//! its add while the cooldown of its key runs, no charge and time left, and each start of it,
+//! which apply its s1 through CanApply, cast as s1 says, its child, and each completion, which
+//! ends its children, told, in the order the cooldowns went (FACT `FUN_14065dae0`,
+//! `FUN_14065c660`, `FUN_14065d930`, the listener slots `0x14065d830` and `0x14065d7b0`; the key
+//! compared as [`prefab_key`]s, the exe's without case; the Revenant's step RV5); a mob's hears
+//! nothing (FACT: it needs 0x112). A shield ([`super::shield`]) needs no start of its own beyond
+//! its state: it acts in the instance's hit application, as a death-save block (0x2C4) does in
+//! `Sim::wound`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
-    BLOCK_TRIGGER_COMPONENT, EffectDetail, FuelTiers, Polymorph, Prefab, RIDE_TRIGGER_COMPONENT,
-    SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt, TextKey, prefab_key,
+    Applies, BLOCK_TRIGGER_COMPONENT, COOLDOWN_WATCH_COMPONENT, EffectDetail, FuelTiers, Polymorph,
+    Prefab, RIDE_TRIGGER_COMPONENT, SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt, TextKey,
+    prefab_key,
 };
 
 use super::{Ask, Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Refresh, Via};
+use crate::cooldowns::Watched;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Landed, Sim};
 
@@ -360,6 +370,9 @@ impl Sim {
         if let Some(set) = energy_set(content.prefabs.get(&effect.prefab)) {
             self.set_energy(effect.holder, set.at_start(), Some(now), events);
         }
+        if effect.component == COOLDOWN_WATCH_COMPONENT {
+            self.watch_added(&effect);
+        }
         self.tell_slot_hide(&effect, events);
         self.tell_resized(&effect, events);
         self.hold_grapple(&effect, now);
@@ -431,6 +444,104 @@ impl Sim {
             self.tell_slot_hide(effect, events);
             self.tell_resized(effect, events);
         }
+    }
+
+    /// The cooldown watcher `watcher` just added: due at the next tick when its player holder's
+    /// cooldown of its key runs, and deaf to what that cooldown did before it (module docs).
+    fn watch_added(&mut self, watcher: &Effect) {
+        let Some((_, key)) = watch_of(self.content.prefabs.get(&watcher.prefab)) else {
+            return;
+        };
+        let Some((_, player)) = self.player_of(watcher.holder) else {
+            return;
+        };
+        let cooldowns = player.cooldowns();
+        let running =
+            (cooldowns.iter()).any(|(path, _)| prefab_key(path) == key && !cooldowns.ready(path));
+        let before = cooldowns.unheard();
+        self.effects.watches.push((watcher.id, running, before));
+    }
+
+    /// The cooldown watchers' part of the effects' tick at `now` (module docs): what their fires
+    /// and ends tell; their spawns wait for the tick's.
+    pub(super) fn hear_cooldowns(&mut self, now: Instant) -> Vec<Outgoing> {
+        let mut watched: BTreeMap<EntityId, Vec<Watched>> = BTreeMap::new();
+        for player in self.players.values_mut() {
+            let heard = player.cooldowns_mut().take_watched();
+            if !heard.is_empty() {
+                watched.insert(player.entity, heard);
+            }
+        }
+        let added = std::mem::take(&mut self.effects.watches);
+        if watched.is_empty() && added.iter().all(|(_, due, _)| !due) {
+            return Vec::new();
+        }
+        let watchers: Vec<(EntityId, EntityId, String)> = (self.effects.iter())
+            .filter(|held| held.component == COOLDOWN_WATCH_COMPONENT)
+            .map(|held| (held.id, held.holder, held.prefab.clone()))
+            .collect();
+        let content = Arc::clone(&self.content);
+        let mut events = Vec::new();
+        for (watcher, holder, prefab) in watchers {
+            let Some((applies, key)) = watch_of(content.prefabs.get(&prefab)) else {
+                continue;
+            };
+            let new = added.iter().find(|(id, ..)| *id == watcher);
+            let (due, before) = new.map_or((false, 0), |(_, due, before)| (*due, *before));
+            let due = due.then(|| Watched::Started(key.to_owned()));
+            let heard = watched.get(&holder).map_or(&[][..], |heard| heard);
+            let heard = heard.get(before..).unwrap_or_default();
+            for did in due.iter().chain(heard) {
+                if self.effects.get(watcher).is_none() {
+                    break;
+                }
+                match did {
+                    Watched::Started(path) if prefab_key(path) == key => {
+                        self.fire_watch((watcher, holder), applies, now, &mut events);
+                    }
+                    Watched::Completed(path) if prefab_key(path) == key => {
+                        let applied = (self.effects.on(holder))
+                            .filter(|effect| effect.parent == Some(watcher))
+                            .map(|effect| effect.id)
+                            .collect();
+                        events.extend(self.end_effects(applied, true));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        events
+    }
+
+    /// The fire of the cooldown watcher `watcher` on `holder` at `now`: `applies` goes on it
+    /// through CanApply, its child (module docs).
+    fn fire_watch(
+        &mut self,
+        (watcher, holder): (EntityId, EntityId),
+        applies: &Applies,
+        now: Instant,
+        events: &mut Vec<Outgoing>,
+    ) {
+        let content = Arc::clone(&self.content);
+        let path = &applies.effect;
+        let Some(effect) = content.prefabs.get(path).filter(|_| self.live(holder)) else {
+            return;
+        };
+        if self.check(holder, path, effect, now).is_err() {
+            return;
+        }
+        let who = (holder, self.cast_by(holder, applies), None);
+        let applied = self.apply_under(who, Some(watcher), path, Via::of(applies), now);
+        events.extend(applied.events);
+        self.effects.spawns.extend(applied.spawns);
+    }
+}
+
+/// The cooldown watcher `found` is, if it is one: what it applies and its key.
+fn watch_of(found: Option<&Prefab>) -> Option<(&Applies, &str)> {
+    match &found?.effect.as_ref()?.detail {
+        EffectDetail::CooldownWatch { applies, key } => Some((applies, key.as_str())),
+        _ => None,
     }
 }
 

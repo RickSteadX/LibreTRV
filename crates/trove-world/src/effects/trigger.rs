@@ -10,7 +10,9 @@
 //! × its most, as an int64, to at or below it, with f25 not an effect's (f3, FACT `FUN_1406554e0`;
 //! Shadow Titans step PG3, on a player since faetrickster step FT1), a hit of at least 1 it lives
 //! through, but a fall's, a spike's, one of flag 2 or with f25 an effect's, f16 and f30 read as
-//! f1's (f0, FACT the same; knight step KN5), its begin of an item at the slot type f14 above 0, an
+//! f1's (f0, FACT the same; knight step KN5), and with f8 such a hit whose attacker has a brain,
+//! a mob's bullet's its mob (FACT the same and `FUN_1408d9450`; one fire for f0 and f8 both,
+//! ours; the Candy Barbarian's step CB2), its begin of an item at the slot type f14 above 0, an
 //! engine-run item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
 //! design's D24), none at f14's −1 (FACT: no listener on the combat input then), its death by
 //! a hit or a drain (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it, its death
@@ -205,6 +207,8 @@ impl Sim {
         let mourned =
             self.effects.mourned == Some(holder) && self.ents.session.contains_key(&holder);
         let mourning = matches!(event, Heard::Died { .. }) || mourned;
+        let by_brain = matches!(event, Heard::Taken { attacker, .. }
+            if self.ents.brain.contains_key(&attacker));
         let heard: Vec<(Fire, u32)> = self
             .effects
             .on(holder)
@@ -253,7 +257,8 @@ impl Sim {
                     Heard::Taken {
                         attacker, effect, ..
                     } => {
-                        let heard = trigger.on_taken && !(effect && trigger.fell_unheard_effects);
+                        let heard = (trigger.on_taken || (trigger.on_taken_by_brain && by_brain))
+                            && !(effect && trigger.fell_unheard_effects);
                         (heard && tagged && !blocked, attacker)
                     }
                     Heard::Began(slot_type) => (

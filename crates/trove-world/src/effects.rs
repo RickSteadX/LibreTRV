@@ -9,8 +9,9 @@
 //!
 //! `apply` takes one prefab to one holder in this order. The holder's intercepts (0x1B4) may catch
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
-//! carries one of its immunity tags, a running cooldown of its path, and requirements (0x1DE) its
-//! holder, or with f2 its owner, fails; a `SetMode` asks an applied one's again (`Sim::set_mode`).
+//! carries one of its immunity tags, a running cooldown of its path, requirements (0x1DE) its
+//! holder, or with f2 its owner, fails, and outside a PvP world a PvP-only damage over time or
+//! death-save block; a `SetMode` asks an applied one's again (`Sim::set_mode`).
 //! A 0x5C applies its list at each apply, a refresh's too (OBSERVED: Tomb Raiser soul gains under
 //! 1 s apart; its step TR2), to its holder, or with s1.f4 to its holder's owner and to no one
 //! without one (FACT `FUN_140792a30`; Solarion step SO2), its paths the content lacks skipped and
@@ -36,12 +37,15 @@
 //! same prefab from the same caster is refreshed; of a mob's cast, the first copy its base's
 //! [`trove_content::tables::Refreshes`] lets, and a 0x108's fire leaves a held copy that takes no
 //! refresh alone (FACT `FUN_1406bbd20`; the fire's INFERRED, the Dreadnought's C19; Shadow Titans
-//! step HK5), a mob's damage copy `COPY_HOLD` past its life. Otherwise the effect is added, in map
-//! f0 for a hit's f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast,
-//! a 0x10E with f20 false, refreshes a copy with the source 0 whatever item cast it (ours), so a
-//! client's item ids cannot stack copies; a worn item's refreshes none (FACT), nor a 0x158's by
-//! no one (FACT, `Sim::apply_area`). [`Application`] says what became of each prefab the apply
-//! reached, and `MAX_DEPTH` and `MAX_STEPS` stop content that loops.
+//! step HK5), a mob's damage copy `COPY_HOLD` past its life; of a player's chain's `Caster` apply
+//! where a refresh would lose its work (a shaped hit, a held delayed 0x5C whose list is pending, a
+//! refreshable base with a cap (f8)), its own copy that rule lets (FACT the same; scoped ours, the
+//! Revenant's step RV4). Otherwise the effect is added, in map f0 for a hit's f16 and in f1 with
+//! `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with f20 false, refreshes a
+//! copy with the source 0 whatever item cast it (ours), so a client's item ids cannot stack copies;
+//! a worn item's refreshes none (FACT), nor a 0x158's by no one (FACT, `Sim::apply_area`).
+//! [`Application`] says what became of each prefab the apply reached, and `MAX_DEPTH` and
+//! `MAX_STEPS` stop content that loops.
 //!
 //! A holder's tags are its own prefab's plus those of the effects it holds (INFERRED: a stun's
 //! `no attack` reads as its holder's), so a mob's prefab ([`crate::MobSeed::prefab`]) can keep an
@@ -122,7 +126,8 @@
 //! untold ([`StatSheet::transmute`]; bard step BD1), an energy set (0x7D8) sets its player's
 //! energy at its start and its end as `kinds` says (lunarlancer step LL1), and an aura (0x240)
 //! holds its list as a held 0x5C does while the 0x108 that applied it finds its holder, as `aura`
-//! says (lunarlancer step LL6). Any other kind is held
+//! says (lunarlancer step LL6), and a cooldown watcher (0x2B0) and a death-save block (0x2C4) as
+//! `kinds` says (the Revenant's step RV5). Any other kind is held
 //! and does nothing more; a held ability swap (0x282) puts its pairs on its player's bar
 //! ([`crate::Registry::swaps`]).
 //!
@@ -203,10 +208,11 @@ pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 /// one that holds a [`VFX_MODULE`], and the jump trigger (OBSERVED: the Fae Trickster's never, 0 of
 /// 4 switch frames), and the aura, as a held 0x5C (ours: no golden holds one; the Lunar Lancer's
 /// step LL6), and the ride trigger (OBSERVED: the Vanguardian's `divebomb_effect_mount` never; the
-/// Vanguardian's step CF3). A held 0x5C or aura with an icon is told all the same
-/// ([`trove_content::tables::ApplyEffects::icon`]).
-pub(crate) const SERVER_ONLY: [u64; 12] = [
-    0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2, 0x388, 0x240, 0x5A,
+/// Vanguardian's step CF3), and the cooldown watcher (FACT: its start runs on the authority alone;
+/// OBSERVED: none of the Revenant's passive told, 1 of 1; the Revenant's step RV5). A held 0x5C or
+/// aura with an icon is told all the same ([`trove_content::tables::ApplyEffects::icon`]).
+pub(crate) const SERVER_ONLY: [u64; 13] = [
+    0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2, 0x388, 0x240, 0x5A, 0x2B0,
 ];
 
 /// The VFX module, which names a `.pkfx` particle: a bare effect (0x1D2) holding one is told as
@@ -425,6 +431,9 @@ pub enum Refusal {
     Cooldown,
     /// Its requirements (0x1DE) fail on the holder.
     Requirements,
+    /// It is a PvP-only damage over time ([`trove_content::tables::DamageOverTime::pvp_only`]) or
+    /// death-save block ([`EffectDetail::SaveBlock`]), and the world is not PvP.
+    PvpOnly,
     /// The apply went deeper than `MAX_DEPTH`, or had reached `MAX_STEPS` prefabs.
     TooDeep,
     /// A copy from the same caster is held and stays as it is: a 0x108's fire by its own shape.
@@ -521,6 +530,9 @@ pub struct EffectStore {
     /// The dead holder whose own death trigger's effect applies now, live for that apply alone
     /// (`trigger`).
     mourned: Option<EntityId>,
+    /// The holder the hit whose f16 applies now just killed, which takes that apply's drops alone
+    /// (`Sim::takes_dead`).
+    pub(crate) just_killed: Option<EntityId>,
     /// The replacements mode-2 intercepts queued at removals, each with how it is asked, applied
     /// as soon as an apply or the effects' tick may (`Sim::catch_removal`).
     caught: Vec<(Ask, String)>,
@@ -528,6 +540,10 @@ pub struct EffectStore {
     pub(crate) spawns: Vec<SpawnRequest>,
     /// Whether the ends under way are a bulk end, which fires no mode 2 (module docs).
     bulk: bool,
+    /// The cooldown watchers (0x2B0) added since the effects' last tick: each with whether its add
+    /// found its cooldown running, so it applies its s1 at the next tick, and how many of its
+    /// player's cooldown starts and completions came before it (`kinds`).
+    watches: Vec<(EntityId, bool, usize)>,
 }
 
 impl EffectStore {
@@ -602,6 +618,24 @@ impl Sim {
             && (!self.ents.dead(holder) || self.effects.mourned == Some(holder))
     }
 
+    /// Whether the dead holder of `ask` takes `found` all the same: the hit whose f16 this is just
+    /// killed it, and `found` is a drop or a one-shot 0x5C that adds nothing to it nor sends its
+    /// list to its owner, so a kill still drops its candy and nothing else goes on the corpse or its
+    /// player (INFERRED, the Candy Barbarian's step CB1: the exe puts f16 on after the killing
+    /// damage, FACT `FUN_140765e60`).
+    fn takes_dead(&self, ask: Ask, found: &Prefab) -> bool {
+        let shown = shows(found) && self.ents.brain.contains_key(&ask.caster);
+        self.effects.just_killed == Some(ask.holder)
+            && self.ents.holder.contains_key(&ask.holder)
+            && match found.effect.as_ref().map(|effect| &effect.detail) {
+                Some(EffectDetail::Drop(_)) => true,
+                Some(EffectDetail::Apply(list)) => {
+                    !list.held && !list.to_owner && list.delay <= 0.0 && !shown
+                }
+                _ => false,
+            }
+    }
+
     /// Whether `holder` holds `tag`, among its own prefab's tags or an effect's it holds (FACT
     /// `FUN_1407a2350`, as CanApply's check reads them): a projectile's pierce reads it
     /// (`crate::ability_entities`).
@@ -666,6 +700,14 @@ impl Sim {
             && !self.meets_all(holder, requirements, now)
         {
             return Err(Refusal::Requirements);
+        }
+        let pvp_only = match &effect.detail {
+            EffectDetail::Damage(damage) => damage.pvp_only,
+            EffectDetail::SaveBlock { pvp_only } => *pvp_only,
+            _ => false,
+        };
+        if pvp_only && !self.pvp {
+            return Err(Refusal::PvpOnly);
         }
         Ok(())
     }
@@ -967,7 +1009,7 @@ impl Sim {
             out.steps.push(step(Outcome::Refused(Refusal::Unknown)));
             return;
         };
-        if !self.live(ask.holder) {
+        if !self.live(ask.holder) && !self.takes_dead(ask, found) {
             out.steps.push(step(Outcome::Refused(Refusal::NoHolder)));
             return;
         }
@@ -1032,7 +1074,8 @@ impl Sim {
             }
             EffectDetail::Drop(drop) => {
                 out.steps.push(step(Outcome::Ran));
-                out.events.extend(self.drop_pickups(ask.holder, drop, now));
+                out.events
+                    .extend(self.drop_pickups((ask.holder, ask.caster), drop, now));
                 return;
             }
             EffectDetail::Spawn(_) => {
@@ -1172,8 +1215,17 @@ impl Sim {
             }
             _ => {}
         }
-        // A mob's cast refreshes by its base's rule alone (module docs).
+        // A mob's cast refreshes by its base's rule alone, and so does a player's chain's where a
+        // refresh would lose the effect's work (module docs).
         let (by_mob, rule) = (self.ents.brain.contains_key(&ask.caster), found.refreshes);
+        // A held one: a one-shot one with a delay was added above.
+        let delayed = matches!(&effect.detail, EffectDetail::Apply(list) if list.delay > 0.0);
+        let loses_work = matches!(effect.detail, EffectDetail::ShapedHit(_))
+            || delayed
+            || (rule.refreshable && rule.most > 0);
+        let by_rule = loses_work
+            && matches!(ask.refresh, Refresh::Caster)
+            && self.player_of(root_of(&self.ents, ask.caster)).is_some();
         // Fuel tiers start again whoever cast the held copy, but a worn item's go on (module docs).
         let tiers = matches!(effect.detail, EffectDetail::FuelTiers(_))
             && !matches!(ask.refresh, Refresh::Never);
@@ -1185,6 +1237,12 @@ impl Sim {
                     && match ask.refresh {
                         _ if tiers => true,
                         _ if by_mob => rule.lets(other.refreshes, other.caster == ask.caster),
+                        // A delayed copy whose list went on loses nothing (module docs).
+                        _ if by_rule => {
+                            let fired = delayed && other.state.next_fire.is_none();
+                            other.caster == ask.caster
+                                && (fired || rule.lets(other.refreshes, true))
+                        }
                         Refresh::Caster | Refresh::Keep => other.caster == ask.caster,
                         Refresh::Source => other.caster == ask.caster || other.source == ask.source,
                         Refresh::Never => false,
@@ -1841,7 +1899,8 @@ impl Sim {
         }
         // A held 0x5C's children go with it when its s1.f3 says so (FACT `FUN_140792900`), a
         // pulse's with its s1.f11 (FACT `FUN_1405fcd40`) or when they are auras (`aura`), a
-        // trigger's with its f20 and a ride trigger's always (`trigger`).
+        // trigger's with its f20, a ride trigger's always (`trigger`) and a cooldown watcher's
+        // always (FACT `FUN_14065db90`).
         let found = self.content.prefabs.get(&effect.prefab);
         let ends_children = match found.and_then(|found| Some(&found.effect.as_ref()?.detail)) {
             Some(EffectDetail::Apply(list) | EffectDetail::Aura(Aura { list, .. })) => {
@@ -1851,7 +1910,7 @@ impl Sim {
                 pulse.applies.removed_at_end || self.spreads_aura(&pulse.applies)
             }
             Some(EffectDetail::Trigger(trigger)) => trigger.removes_at_end,
-            Some(EffectDetail::RideTrigger { .. }) => true,
+            Some(EffectDetail::RideTrigger { .. } | EffectDetail::CooldownWatch { .. }) => true,
             _ => false,
         };
         if ends_children {
@@ -2045,13 +2104,15 @@ impl Instance {
 }
 
 impl Sim {
-    /// The effects' part of the tick at `now` (module docs): the effects of a dead mob or of a
-    /// holder that is gone go silently, a dead player's end with their removals, then each effect
-    /// whose end `now` is past, or a mob's pull whose caster is gone (`pull`), ends with its
-    /// removal, in id order, a damage over time's owed ticks queued first.
+    /// The effects' part of the tick at `now` (module docs): first the cooldown watchers hear what
+    /// their players' cooldowns did since the last tick (`kinds`), then the effects of a dead mob
+    /// or of a holder that is gone go silently, a dead player's end with their removals, then
+    /// each effect whose end `now` is past, or a mob's pull whose caster is gone (`pull`), ends
+    /// with its removal, in id order, a damage over time's owed ticks queued first.
     pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
+        let mut events = self.hear_cooldowns(now);
         if self.effects.is_empty() && self.effects.caught.is_empty() {
-            return Vec::new();
+            return events;
         }
         let mut silent = Vec::new();
         let mut told = Vec::new();
@@ -2073,7 +2134,7 @@ impl Sim {
                 due.push(id);
             }
         }
-        let mut events = self.end_bulk(silent, false);
+        events.extend(self.end_bulk(silent, false));
         events.extend(self.end_bulk(told, true));
         // Step 5: a damage over time that expires gives the ticks it still owes before its end
         // hit.
@@ -2487,6 +2548,7 @@ mod taunt;
 mod trigger;
 
 pub(crate) use dot::{EFFECT_HIT_FLAG, EffectHit, MAX_EFFECT_HITS};
+pub(crate) use shaped::Wearing;
 pub(crate) use shield::Incoming;
 pub(crate) use stun::STUN_AI_FLAG;
 pub(crate) use trigger::Heard;

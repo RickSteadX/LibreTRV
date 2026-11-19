@@ -566,16 +566,24 @@ pub struct VariantSwing {
 }
 
 impl VariantSwing {
-    /// The variant of `path`.
+    /// The variant of `path`, each of its sweeps holding the same moments of `second`, the swing
+    /// at its ability's second bone (`tables::Swings::second`): both passes one sweep, a target
+    /// struck once per hit across them (FACT for a creature's, `FUN_14076e360`; INFERRED for a
+    /// player's, one code path in the exe; the Candy Barbarian's step CB4).
     #[must_use]
-    pub fn of(path: &tables::SwingPath) -> Self {
+    pub fn of(path: &tables::SwingPath, second: Option<&tables::SwingPath>) -> Self {
+        let passes: Vec<&tables::SwingPath> = std::iter::once(path).chain(second).collect();
+        let both = |sweep: &dyn Fn(&tables::SwingPath) -> Option<Sweep>| {
+            let anchors = passes.iter().filter_map(|pass| sweep(pass));
+            Sweep::new(anchors.flat_map(|sweep| sweep.anchors().to_vec())).map(Arc::new)
+        };
         let mut hits: Vec<(f32, Option<Arc<Sweep>>)> = path
             .hit_windows()
             .into_iter()
-            .map(|(begin, end)| (end, Sweep::of_window(path, begin, end).map(Arc::new)))
+            .map(|(begin, end)| (end, both(&|pass| Sweep::of_window(pass, begin, end))))
             .chain(
                 path.hits()
-                    .map(|time| (time, Sweep::of_hit(path, time).map(Arc::new))),
+                    .map(|time| (time, both(&|pass| Sweep::of_hit(pass, time)))),
             )
             .collect();
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -589,7 +597,7 @@ impl VariantSwing {
             at_attack_speed: path.at_attack_speed,
             next_at,
             hits,
-            sweep: Sweep::of(std::slice::from_ref(path)).map(Arc::new),
+            sweep: both(&|pass| Sweep::of(std::slice::from_ref(pass))),
             events: path.events.clone(),
         }
     }
@@ -626,7 +634,13 @@ fn swing_sets(swings: &tables::Swings) -> BTreeMap<String, SwingSet> {
         .abilities()
         .map(|(ability, paths)| {
             let set = SwingSet {
-                variants: paths.iter().map(VariantSwing::of).collect(),
+                variants: (paths.iter())
+                    .map(|path| {
+                        let seconds = swings.second(ability);
+                        let second = seconds.iter().find(|second| second.variant == path.variant);
+                        VariantSwing::of(path, second)
+                    })
+                    .collect(),
                 cycle: swings.cycle(ability).cloned(),
             };
             (ability.to_ascii_lowercase(), set)

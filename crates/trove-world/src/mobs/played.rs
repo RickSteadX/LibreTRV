@@ -22,7 +22,9 @@
 //! drawn curl put its mods on). A `Bone` spawn it holds stands at the
 //! bone in the use's state while that plays (FACT `FUN_1405fa2f0`: the playing pose), else at its
 //! rest pose while the mob only walks (step T1), else in its idle, times its 0x2E f4, facing the
-//! bone's heading (FACT `FUN_14086c100`); elsewhere at the holder, as at a bone the skeleton lacks.
+//! bone's heading (FACT `FUN_14086c100`); a player's at its class skeleton's rest, its idle's first
+//! frame, as troved plays it no animation (ours; the Revenant's step RV6); elsewhere at the holder,
+//! as at a bone the skeleton lacks.
 //!
 //! Step S2a: a 0x164's use plays its begin state's chain, the last looping, until its end phase,
 //! then its end state's first animation once from the next tick (FACT `FUN_14063b1b0`; the tick
@@ -91,8 +93,8 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{
-    BrainShape, CHANNEL, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED, Prefab, Prefabs, ROTATE,
-    Readiness, SwingSample, THROW_BONE, THROW_EVENTS, ThrowTarget,
+    BrainShape, CHANNEL, CLASS_DIR, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED, Prefab, Prefabs,
+    ROTATE, Readiness, SwingSample, THROW_BONE, THROW_EVENTS, ThrowTarget,
 };
 
 use super::leap::Leg;
@@ -248,10 +250,20 @@ enum Channel {
     Close,
 }
 
+/// Where `pose`, a bone's in the frame of a body at `at` facing `yaw` drawn at `scale`, stands,
+/// with its heading and its turn.
+fn frame(at: [f32; 3], yaw: f32, scale: f32, pose: SwingSample) -> ([f32; 3], f32, [f32; 4]) {
+    let offset = pose.position.map(|axis| axis * scale);
+    let [dx, dy, dz] = crate::ability_entities::cells::turned(offset, yaw);
+    let [x, y, z] = at;
+    let turn = pose.orientation;
+    ([x + dx, y + dy, z + dz], yaw + heading(turn), turn)
+}
+
 /// The heading of the turn `[x, y, z, w]`: the yaw of its +x axis on the ground less a quarter
 /// turn, so that an unturned bone heads ahead (FACT the exe's Euler heading, `FUN_1409068f0`),
 /// and where +x stands upright its turn about the up axis (ours, for the exe's pole case).
-fn heading([x, y, z, w]: [f32; 4]) -> f32 {
+pub(crate) fn heading([x, y, z, w]: [f32; 4]) -> f32 {
     let (across, ahead) = (2.0 * (w * y - x * z), 1.0 - 2.0 * (y * y + z * z));
     if across.hypot(ahead) < f32::EPSILON.sqrt() {
         2.0 * y.atan2(w)
@@ -523,13 +535,20 @@ impl Sim {
     }
 
     /// Where the mob `id` holds `bone` at `now` for a `Bone` spawn there, as [`Sim::posed`], but at
-    /// its skeleton's rest pose while it only walks (module docs, step T1).
+    /// its skeleton's rest pose while it only walks (module docs, step T1); a player's at its
+    /// class skeleton's rest pose.
     pub(crate) fn spawn_posed(
         &self,
         id: EntityId,
         bone: &str,
         now: Instant,
     ) -> Option<([f32; 3], f32, [f32; 4])> {
+        if let Some((_, player)) = self.player_of(id) {
+            let class = self.content.classes.get(player.class)?;
+            let rest = (self.content.keys).rest(&format!("{CLASS_DIR}/{}", class.key), bone)?;
+            let (at, yaw) = (player.position.to_array(), player.rotation.yaw);
+            return Some(frame(at, yaw, self.scale_of(id), rest));
+        }
         let mind = self.ents.brain.get(&id)?;
         if mind.played.using.is_some() || mind.played.walk.is_none() {
             return self.posed(id, bone, now);
@@ -560,12 +579,8 @@ impl Sim {
         pose: SwingSample,
         now: Instant,
     ) -> ([f32; 3], f32, [f32; 4]) {
-        let (yaw, scale) = (mind.ai.yaw(), self.scale_of(id));
-        let offset = pose.position.map(|axis| axis * scale);
-        let [dx, dy, dz] = crate::ability_entities::cells::turned(offset, yaw);
-        let [x, y, z] = mind.ai.position(now);
-        let turn = pose.orientation;
-        ([x + dx, y + dy, z + dz], yaw + heading(turn), turn)
+        let (at, yaw) = (mind.ai.position(now), mind.ai.yaw());
+        frame(at, yaw, self.scale_of(id), pose)
     }
 
     /// Whether a `Shoot` gate of `range` of the mob `id` finds its target at `now` over `blocks`

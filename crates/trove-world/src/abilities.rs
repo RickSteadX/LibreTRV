@@ -120,7 +120,10 @@
 //! slams where it stands, where a mob's does not (`mobs::leap`; FACT `FUN_14075c400`,
 //! `FUN_14075a930`, `FUN_14075c980`, `FUN_14075d820`; INFERRED the slam at once; ours the slam at
 //! the touchdown, as troved reads no leap state's keys on a player's rig, where the official may
-//! hit earlier, after its f23 look-ahead; the Lunar Lancer's step LL7, exe read R2).
+//! hit earlier, after its f23 look-ahead; the Lunar Lancer's step LL7, exe read R2). Its end is
+//! heard after its slam, or where its flight is dropped (FACT R2: the landing's hit ends the use;
+//! the Candy Barbarian's step CB3); a queued begin stops the queue until its flight slams, as an
+//! arriving begin's does.
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
@@ -495,7 +498,7 @@ pub struct Running {
     /// cancels or interrupts it.
     pub ended: bool,
     /// The slot type its begin was heard at, above 0 (`Handed::Began`), where its end is heard
-    /// too (`Handed::Ended`).
+    /// too (`Handed::Ended`), taken once it is: an ended leap's is heard after its slam.
     pub heard: Option<i64>,
     /// Its use kind and that kind's state.
     pub kind: RunningKind,
@@ -2036,7 +2039,7 @@ impl Player {
         if cancelled.is_some() {
             trace!(session = %scene.owner, "the live ability's item left the bar; cancelled");
         }
-        self.drop_blast(|running| !kept.contains(&running.item));
+        self.drop_blast(scene, |running| !kept.contains(&running.item));
         let mut gone = Vec::new();
         self.interaction_mut().queue.retain(|queued| match queued {
             Queued::Begin { item, counter, .. } if !kept.contains(item) => {
@@ -2061,7 +2064,7 @@ impl Player {
             self.cancel_live(scene);
             scene.cancel(self.entity, counter, CancelTo::Viewers);
         }
-        self.drop_blast(|running| running.counter == counter);
+        self.drop_blast(scene, |running| running.counter == counter);
         if self.interaction().begin_queued(counter) {
             scene.cancel(self.entity, counter, CancelTo::Owner);
         }
@@ -2071,16 +2074,20 @@ impl Player {
 
     /// Drops the pending blast of the running blast leap, ended or not, and the flight of the
     /// running charge or leap, when `drops` says so (module docs): it never blasts, and draws
-    /// nothing; it hits nothing more.
-    fn drop_blast(&mut self, drops: impl FnOnce(&Running) -> bool) {
+    /// nothing; it hits nothing more, and a leap's end is heard.
+    fn drop_blast(&mut self, scene: &mut Scene<'_>, drops: impl FnOnce(&Running) -> bool) {
         let running = self.interaction_mut().running.as_mut();
-        match running
-            .filter(|running| drops(running))
-            .map(|r| &mut r.kind)
-        {
-            Some(RunningKind::BlastLeap { blasted }) => *blasted = true,
-            Some(RunningKind::Rush { flight, .. }) => *flight = None,
-            Some(RunningKind::Leap { flight, .. }) => *flight = None,
+        let Some(running) = running.filter(|running| drops(running)) else {
+            return;
+        };
+        match &mut running.kind {
+            RunningKind::BlastLeap { blasted } => *blasted = true,
+            RunningKind::Rush { flight, .. } => *flight = None,
+            RunningKind::Leap { flight, .. } => {
+                *flight = None;
+                let heard = running.heard.take();
+                self.heard_end(scene, heard);
+            }
             _ => {}
         }
     }
@@ -2100,9 +2107,11 @@ impl Player {
             return;
         }
         running.ended = true;
-        let (item, path, heard) = (running.item, running.path.clone(), running.heard);
-        let off = running.kind == (RunningKind::SelfCast { off: true });
         let leaps = matches!(running.kind, RunningKind::Leap { .. });
+        // A leap's is heard after its slam (`Player::leap`, `Instance::leap_flight`).
+        let heard = running.heard.take_if(|_| !leaps);
+        let (item, path) = (running.item, running.path.clone());
+        let off = running.kind == (RunningKind::SelfCast { off: true });
         let (aim, dash) = match running.kind {
             RunningKind::Summon { aim } => (Some(aim), None),
             RunningKind::Dash { target }
@@ -2239,9 +2248,13 @@ impl Player {
     /// `SetPositionTarget`'s (FACT `FUN_14075a930`, module docs): farther than [`NO_JUMP`] and paid
     /// by its f5, it flies from where the authority has the player at f28 × its velocity + f20 at
     /// the target + f21 up, at most twice |(f20, f21)| (FACT `FUN_14075c980`), which the others are
-    /// told; else it slams where the player stands once released (INFERRED, module docs).
+    /// told; else it slams where the player stands once released (INFERRED, module docs), its end
+    /// heard after.
     fn leap(&mut self, scene: &mut Scene<'_>, (item, path): (u64, &str), target: Option<[f32; 3]>) {
         let Some(UseKind::Leap(leap)) = scene.abilities.get(path).map(|use_| &use_.kind) else {
+            let running = self.interaction_mut().running.as_mut();
+            let heard = running.and_then(|running| running.heard.take());
+            self.heard_end(scene, heard);
             return;
         };
         let at = self.position.to_array();
@@ -2253,6 +2266,9 @@ impl Player {
         if length <= NO_JUMP || !self.spend(scene, cost, EnergyRule::AboveZero) {
             let path = path.to_owned();
             scene.handed.push(Handed::Slam { owner, path });
+            let running = self.interaction_mut().running.as_mut();
+            let heard = running.and_then(|running| running.heard.take());
+            self.heard_end(scene, heard);
             return;
         }
         let mut velocity =
@@ -2763,15 +2779,17 @@ impl Player {
         false
     }
 
-    /// The owner's death: its live ability cancelled, sending nothing (FACT `FUN_1407647e0`), and
-    /// its queue cleared, each begin in it cancelled to the owner (ours; module docs).
+    /// The owner's death: its live ability cancelled, sending nothing (FACT `FUN_1407647e0`), a
+    /// flying leap's end heard, and its queue cleared, each begin in it cancelled to the owner
+    /// (ours; module docs).
     fn end_by_death(&mut self, scene: &mut Scene<'_>) {
         let interaction = self.interaction();
         let had = interaction.running.is_some() || !interaction.queue.is_empty();
         self.cancel_live(scene);
         let interaction = self.interaction_mut();
-        interaction.running = None;
+        let heard = interaction.running.take().and_then(|running| running.heard);
         interaction.keys.clear();
+        self.heard_end(scene, heard);
         self.clear_queue(scene);
         if had {
             debug!(session = %scene.owner, "the owner died; its interaction ended");
@@ -2780,10 +2798,18 @@ impl Player {
 
     /// The queue, from its head (FACT `FUN_1408cdfe0`, module docs), a pending blast set off before
     /// each begin: whether it stopped after a self-cast's start whose effects go on its caster
-    /// before the entries behind it, or a leap's, whose ground is asked again.
+    /// before the entries behind it, or a leap's, whose ground is asked again, or before a begin
+    /// while a leap flies, which slams first.
     fn run_queue(&mut self, scene: &mut Scene<'_>) -> bool {
+        let flies = |running: &Running| match &running.kind {
+            RunningKind::Leap { flight, .. } => flight.is_some(),
+            _ => false,
+        };
         while let Some(head) = self.interaction().queue.front().cloned() {
             match head {
+                Queued::Begin { .. } if self.interaction().running.as_ref().is_some_and(flies) => {
+                    return true;
+                }
                 Queued::Begin {
                     item,
                     counter,
@@ -3326,7 +3352,8 @@ impl Instance {
     /// ([`Instance::hand_off`]: a queued shot's bullet, a queued end's summons, a queued cast's
     /// effects), then its self-casts' effects (module docs). A player's queue stops after each
     /// self-cast whose effects go on its caster and each leap, and goes on once they are on, its
-    /// check and a leap's ground asked again (module docs).
+    /// check and a leap's ground asked again, and at a begin behind a flying leap, which slams
+    /// first (module docs).
     pub(crate) fn tick_abilities(&mut self, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let sessions: Vec<SessionId> = self.sessions().collect();
@@ -3355,6 +3382,8 @@ impl Instance {
                 if !stopped {
                     break;
                 }
+                // A leap still flying slams before the queued begin, as before an arriving one.
+                events.extend(self.fly(session, Fly::Begin, now));
             }
         }
         events
@@ -3496,8 +3525,8 @@ impl Instance {
     /// The flight of `session`'s living player's leap at `now` by `by`, `None` for none (module
     /// docs): at a tick its copy steps along its velocity, which the players' gravity pulls down, a
     /// block stopping it on each axis; once it falls onto one, past [`RUSH_LONGEST`] from its jump,
-    /// or before a later begin, it slams where it stands and the flight goes. A new position steps
-    /// nothing: its report placed the copy.
+    /// or before a later begin, it slams where it stands, its end heard after, and the flight goes.
+    /// A new position steps nothing: its report placed the copy.
     fn leap_flight(&mut self, session: SessionId, by: Fly, now: Instant) -> Option<Vec<Outgoing>> {
         let player = self.player_mut(session).filter(|p| p.death.is_none())?;
         let (owner, mut feet) = (player.entity, player.position.to_array());
@@ -3526,8 +3555,14 @@ impl Instance {
         }
         if lands {
             trace!(%session, "a leap slammed");
+            let running = self.player_mut(session)?.interaction_mut().running.as_mut();
+            let heard = running.and_then(|running| running.heard.take());
             let (sim, blocks) = self.sim_and_blocks();
-            return Some(sim.leap_slam(&blocks, owner, &path, now));
+            let mut events = sim.leap_slam(&blocks, owner, &path, now);
+            if let Some(slot_type) = heard {
+                events.extend(self.sim.hear_end(owner, slot_type));
+            }
+            return Some(events);
         }
         let running = self.player_mut(session)?.interaction_mut().running.as_mut();
         if let Some(Running {
@@ -3541,15 +3576,15 @@ impl Instance {
     }
 
     /// Drops the interaction of `session`'s player ([`Player::drop_interaction`]): the change of
-    /// its stats to every player present, when there was one, then what its live ability's end
-    /// tells ([`Handed::Ended`]).
+    /// its stats to every player present, when there was one, then what its live ability's or
+    /// flying leap's end tells ([`Handed::Ended`]).
     pub(crate) fn drop_interaction(&mut self, session: SessionId) -> Vec<Outgoing> {
         let sessions: Vec<SessionId> = self.sessions().collect();
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
-        let (entity, live) = (player.entity, player.interaction().live());
-        let heard = live.and_then(|running| running.heard);
+        let entity = player.entity;
+        let heard = (player.interaction().running.as_ref()).and_then(|running| running.heard);
         let change = player.drop_interaction();
         let mut events = Vec::new();
         if !change.is_empty() {

@@ -2557,6 +2557,7 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
             ..Applies::default()
         },
         on_taken: false,
+        on_taken_by_brain: false,
         on_dealt: false,
         on_death: false,
         on_critical: false,

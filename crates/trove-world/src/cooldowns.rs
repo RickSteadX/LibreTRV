@@ -67,6 +67,10 @@
 //! first never completes what the second starts.
 //!
 //! Completions come in path order (ours).
+//!
+//! Each start that spends a charge and each completion, a switch's too, is kept in order for the
+//! cooldown watchers (0x2B0) its player holds, which hear them at the effects' next tick
+//! (`Watched`; FACT the 0x112 listener list at +0x180, slots 1 and 3; the Revenant's step RV5).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -198,10 +202,21 @@ impl SwitchItem<'_> {
     }
 }
 
+/// What a player's cooldown did, for its cooldown watchers (module docs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Watched {
+    /// The path's start spent a charge.
+    Started(String),
+    /// The path completed.
+    Completed(String),
+}
+
 /// A player's cooldowns (module docs).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cooldowns {
     entries: BTreeMap<String, Cooldown>,
+    /// What they did since the watchers last heard, in order.
+    watched: Vec<Watched>,
 }
 
 impl Cooldowns {
@@ -266,6 +281,7 @@ impl Cooldowns {
             entry.sound = sound.to_owned();
         }
         entry.charges -= 1;
+        self.watched.push(Watched::Started(path.to_owned()));
         Some(Started {
             path: path.to_owned(),
             cooldown: entry.clone(),
@@ -314,6 +330,7 @@ impl Cooldowns {
             entry.remaining = entry.duration;
             true
         });
+        self.watch_completed(&completed);
         completed
     }
 
@@ -379,10 +396,28 @@ impl Cooldowns {
     /// calls it before [`Cooldowns::start_switch`] of the class entered.
     pub fn switch_away(&mut self) -> Vec<Completion> {
         self.clear_strings();
-        std::mem::take(&mut self.entries)
+        let completed: Vec<Completion> = std::mem::take(&mut self.entries)
             .iter()
             .map(|(path, entry)| completion(path, entry))
-            .collect()
+            .collect();
+        self.watch_completed(&completed);
+        completed
+    }
+
+    /// What they did since the last call, for the cooldown watchers (module docs).
+    pub(crate) fn take_watched(&mut self) -> Vec<Watched> {
+        std::mem::take(&mut self.watched)
+    }
+
+    /// How many starts and completions the watchers have yet to hear.
+    pub(crate) fn unheard(&self) -> usize {
+        self.watched.len()
+    }
+
+    /// Keeps `completed` for the cooldown watchers.
+    fn watch_completed(&mut self, completed: &[Completion]) {
+        let paths = completed.iter().map(|done| done.path.clone());
+        self.watched.extend(paths.map(Watched::Completed));
     }
 
     /// The switch's clear of every entry's VFX and sound (FACT, `FUN_14065c2a0` from

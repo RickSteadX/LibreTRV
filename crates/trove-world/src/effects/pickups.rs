@@ -6,7 +6,9 @@
 //! Near is in play and within its f19 of the holder, ours by the design's D8: of the hub's batch,
 //! extrapolated by last velocity, the farthest of the 5 placed players with cubes stood about 44.5
 //! blocks off, and past reach the nearest without about 46.5. Three within reach got none, why is
-//! UNKNOWN (each last told 4.9 s or more before, the others under 3 s).
+//! UNKNOWN (each last told 4.9 s or more before, the others under 3 s). A personal drop (f14) is
+//! for one player, the one at its caster's chain's root, if near; else for none (INFERRED, the
+//! Candy Barbarian's step CB1: OBSERVED for a player's own drop, 2 of 2).
 //!
 //! The server picks up, with no `Loot` (OBSERVED, 0 on the own set): tuning.yaml's
 //! `loot.pickup_after_ms` on, each cube flies to its player wherever it stands, as a looted cube
@@ -21,6 +23,7 @@ use std::time::{Duration, Instant};
 use trove_content::tables::PickupDrop;
 
 use super::{Application, Via};
+use crate::ability_entities::root_of;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::instance::Sim;
@@ -42,10 +45,10 @@ pub(crate) struct Pickup {
 }
 
 impl Sim {
-    /// `drop`'s cubes round the `holder` at `now` (module docs).
+    /// `drop`'s cubes round the `holder`, cast by `caster`, at `now` (module docs).
     pub(super) fn drop_pickups(
         &mut self,
-        holder: EntityId,
+        (holder, caster): (EntityId, EntityId),
         drop: &PickupDrop,
         now: Instant,
     ) -> Vec<Outgoing> {
@@ -58,11 +61,18 @@ impl Sim {
             z: z.floor() + 0.5,
         };
         let reach = f64::from(drop.reach);
+        // A personal drop's one player: its caster's chain's, if it has one.
+        let mine = (drop.personal)
+            .then(|| self.player_of(root_of(&self.ents, caster)))
+            .flatten()
+            .map(|(session, _)| session);
         let near: Vec<(SessionId, EntityId)> = self
             .players
             .iter()
-            .filter(|(_, player)| {
-                player.in_play() && player.position.distance_squared(at) <= reach * reach
+            .filter(|(session, player)| {
+                (!drop.personal || mine == Some(**session))
+                    && player.in_play()
+                    && player.position.distance_squared(at) <= reach * reach
             })
             .map(|(&session, player)| (session, player.entity))
             .collect();

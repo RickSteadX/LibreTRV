@@ -131,6 +131,9 @@ pub(crate) mod parts;
 mod played;
 pub mod sheet;
 
+#[cfg(test)]
+pub(crate) use played::heading;
+
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
 /// s8-mob-motion section 1). troved runs [`crate::Registry::tick`] this often.
 pub const TICK: Duration = Duration::from_millis(40);

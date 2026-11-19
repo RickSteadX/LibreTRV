@@ -440,6 +440,7 @@ fn trigger(path: &str, applies: &str, hears: impl FnOnce(&mut Trigger)) -> Prefa
             ..Default::default()
         },
         on_taken: false,
+        on_taken_by_brain: false,
         on_dealt: false,
         on_death: false,
         on_critical: false,

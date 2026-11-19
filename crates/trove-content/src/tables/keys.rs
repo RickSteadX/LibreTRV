@@ -21,10 +21,11 @@ use crate::Install;
 use crate::granny::gsf::{self, Source};
 use crate::granny::{Animation, GrannyFile, Skeleton};
 
-use super::swing::{SwingPath, SwingSample, paths};
+use super::swing::{SwingPath, SwingSample, class_rig, paths};
+use super::throw_points::REST_STATE;
 use super::{
-    AbilityUses, EffectDetail, Fan, GRAPH_MODE, Multishot, Prefab, Prefabs, Readiness, SHOT_EVENT,
-    TextKey, UseKind, class_look, prefab_key,
+    AbilityUses, CLASS_DIR, EffectDetail, Fan, GRAPH_MODE, Multishot, Prefab, Prefabs, Readiness,
+    SHOT_EVENT, TextKey, UseKind, class_look, prefab_key,
 };
 
 /// The state a moving creature's client asks its set for (FACT: the exe's one locomotion state
@@ -162,7 +163,8 @@ impl KeyTimes {
 pub struct CreatureKeys {
     by: BTreeMap<(String, String), KeyTimes>,
     /// For a creature of its own, where each bone it follows and each bone of its body stands in
-    /// its skeleton's rest pose, by (creature, bone).
+    /// its skeleton's rest pose, by (creature, bone); a class prefab's by its path
+    /// ([`CreatureKeys::load`]).
     rest: BTreeMap<(String, String), SwingSample>,
     /// The creatures of their own whose set holds no [`MOVE_STATE`] ([`CreatureKeys::walks`]).
     still: BTreeSet<String>,
@@ -175,13 +177,21 @@ impl CreatureKeys {
         self.by.get(&(prefab_key(creature), state.to_owned()))
     }
 
-    /// Where `creature`'s `bone` stands in its skeleton's rest pose, a creature of its own's
-    /// ([`CreatureKeys::load`]).
+    /// Where `creature`'s `bone` stands in its skeleton's rest pose, a creature of its own's or a
+    /// class prefab's ([`CreatureKeys::load`]).
     #[must_use]
     pub fn rest(&self, creature: &str, bone: &str) -> Option<SwingSample> {
         self.rest
             .get(&(prefab_key(creature), bone.to_owned()))
             .copied()
+    }
+
+    /// The table with `creature`'s `bone` standing at `rest`, for tests.
+    #[must_use]
+    pub fn with_rest(mut self, creature: &str, bone: &str, rest: SwingSample) -> Self {
+        self.rest
+            .insert((prefab_key(creature), bone.to_owned()), rest);
+        self
     }
 
     /// Whether `creature` walks: not when it is one of its own whose set holds no [`MOVE_STATE`],
@@ -223,10 +233,18 @@ impl CreatureKeys {
     /// holds one of the keys (for its own, or its turning, pace, [`CHANNEL`], [`INTERRUPTIBLE`],
     /// [`LEAP_EVENTS`], [`THROW_EVENTS`] or a bone it follows: where its chain's `Bone` spawns,
     /// pulses and shaped hits stand, and its brain uses' shapes, [`super::BrainShape`]), and the
-    /// rest pose of its own's followed bones and its body's ([`super::BodyPart`]). A set or an
-    /// animation that cannot be read leaves its creature's state out.
+    /// rest pose of its own's followed bones and its body's ([`super::BodyPart`]). Each class
+    /// prefab of `uses` is one of its own too, its rig its f4 and f5: the bones its class chains'
+    /// `Bone` spawns stand at, at rest in its idle's first frame, as its throw bone is (the
+    /// Revenant's step RV6; a class's bind pose may be in other units). A set or an animation that
+    /// cannot be read leaves its creature's state out.
     #[must_use]
-    pub fn load(install: &Install, prefabs: &Prefabs, creatures: &[&str]) -> Self {
+    pub fn load(
+        install: &Install,
+        prefabs: &Prefabs,
+        uses: &AbilityUses,
+        creatures: &[&str],
+    ) -> Self {
         let states: BTreeSet<&str> = prefabs
             .iter()
             .filter_map(|prefab| match &prefab.effect.as_ref()?.detail {
@@ -306,6 +324,42 @@ impl CreatureKeys {
                 if let Some(times) = played(install, &file, &sources, state, keys, own) {
                     by.insert((creature.path.clone(), state.to_owned()), times);
                 }
+            }
+        }
+        for stem in uses.classes() {
+            // The bones its chains' `Bone` spawns stand at; a class with none reads no rig.
+            let worn = uses.class_worn(stem);
+            let chains = (uses.class_abilities(stem).filter_map(|path| uses.get(path)))
+                .flat_map(super::AbilityUse::reaches);
+            let reach = prefabs.reach(chains.chain(worn)).prefabs.into_iter();
+            let bones: BTreeSet<&str> = (reach.filter_map(|found| found.effect.as_ref()))
+                .filter_map(|effect| match &effect.detail {
+                    EffectDetail::Spawn(spawn) => spawn.bone.as_deref(),
+                    _ => None,
+                })
+                .collect();
+            if bones.is_empty() {
+                continue;
+            }
+            let class = prefab_key(&format!("{CLASS_DIR}/{stem}"));
+            let look = install.read(&format!("{CLASS_DIR}/{stem}.binfab")).ok();
+            let look = look.and_then(|data| class_look(&data));
+            let rig =
+                look.and_then(|look| class_rig(install, &look.skeleton, &look.animation_set).ok());
+            let Some(rig) = rig else { continue };
+            let Some(pose) = rig.first_pose(install, REST_STATE) else {
+                continue;
+            };
+            for bone in bones {
+                let Some(m) = rig.skeleton.bone(bone).and_then(|at| pose.get(at)) else {
+                    continue;
+                };
+                let sample = SwingSample {
+                    time: 0.0,
+                    position: m.translation(),
+                    orientation: m.rotation(),
+                };
+                rest.insert((class.clone(), bone.to_owned()), sample);
             }
         }
         Self { by, rest, still }

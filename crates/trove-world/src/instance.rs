@@ -3664,6 +3664,8 @@ impl Instance {
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).
         self.runs.fallen.extend(fallen);
         events.extend(self.tick_converters(now));
+        let (sim, blocks) = self.sim_and_blocks();
+        events.extend(sim.tick_wearing(&blocks, now));
         events.extend(self.tick_touches(now));
         events.extend(self.tick_vanishing(now));
         events.extend(self.regenerate(now));

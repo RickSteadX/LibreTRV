@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108 and 0x2BC | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E, 0x2B0, 0x2C4 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108, 0x2BC and 0x2B0 | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
@@ -171,6 +171,12 @@ pub const ENERGY_VFX_COMPONENT: u64 = 0x7DA;
 /// The grapple's attach, written inline as [`GRAPPLE_ATTACHED_EFFECT`] (FACT ctor `0x1406e0900`,
 /// `FUN_1406e0bc0`, `FUN_1406e0e30`; lunarlancer step LL8): [`EffectDetail::GrappleAttach`].
 pub const GRAPPLE_ATTACH_COMPONENT: u64 = 0x27E;
+/// The cooldown watcher (index 344; FACT ctor `0x14065d590`; the Revenant's step RV5):
+/// [`EffectDetail::CooldownWatch`].
+pub const COOLDOWN_WATCH_COMPONENT: u64 = 0x2B0;
+/// The death-save block (index 354; FACT ctor `0x14066f630`; the Revenant's step RV5):
+/// [`EffectDetail::SaveBlock`].
+pub const SAVE_BLOCK_COMPONENT: u64 = 0x2C4;
 /// The inline class of [`GRAPPLE_ATTACH_COMPONENT`] (OBSERVED 4 of 4 attaches: told as it).
 pub const GRAPPLE_ATTACHED_EFFECT: &str = "grappleattachedeffect";
 /// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
@@ -1808,6 +1814,7 @@ impl Effect {
                     modifiers: (s1.get(8).and_then(Value::as_object))
                         .map_or_else(Vec::new, |group| Modifier::read_list(group, 0)),
                     growth: float(s1, 11).unwrap_or(0.0),
+                    pvp_only: boolean(s1, 13, false),
                 }))
             }
             APPLY_EFFECTS_COMPONENT => EffectDetail::Apply(ApplyEffects {
@@ -1939,6 +1946,13 @@ impl Effect {
             ENERGY_VFX_COMPONENT => EffectDetail::EnergyVfx {
                 runs: section(1).items(0).is_some_and(|infos| !infos.is_empty()),
             },
+            COOLDOWN_WATCH_COMPONENT => EffectDetail::CooldownWatch {
+                applies: Applies::read(section(1)),
+                key: section(2).str(0).map(prefab_key).unwrap_or_default(),
+            },
+            SAVE_BLOCK_COMPONENT => EffectDetail::SaveBlock {
+                pvp_only: boolean(section(1), 2, false),
+            },
             GRAPPLE_ATTACH_COMPONENT => EffectDetail::GrappleAttach(GrappleAttach {
                 slot_types: wholes(section(1), 1),
                 takes_off: section(1).items(2).is_some_and(|taken| !taken.is_empty()),
@@ -2018,6 +2032,7 @@ impl Effect {
                 EffectDetail::ShapedHit(Box::new(ShapedHit {
                     hit: DamageParameters::read(part(0)),
                     finder: Finder::of(part(1), s1),
+                    blocks: super::converter::shaped_part([s1, section(2)]),
                 }))
             }
             _ => EffectDetail::Other,
@@ -2103,6 +2118,7 @@ impl Effect {
             | EffectDetail::Trigger(Trigger { applies, .. })
             | EffectDetail::JumpTrigger { applies, .. }
             | EffectDetail::RideTrigger { applies, .. }
+            | EffectDetail::CooldownWatch { applies, .. }
             | EffectDetail::Pulse(Pulse { applies, .. }) => out.push(&applies.effect),
             EffectDetail::BlockTrigger { feet, body, .. } => {
                 out.extend(feet.iter().chain(body).map(|entry| entry.effect.as_str()));
@@ -2138,6 +2154,7 @@ impl Effect {
             | EffectDetail::SetEnergy(_)
             | EffectDetail::EnergyVfx { .. }
             | EffectDetail::GrappleAttach(_)
+            | EffectDetail::SaveBlock { .. }
             | EffectDetail::Other => {}
         }
     }
@@ -2363,6 +2380,23 @@ pub enum EffectDetail {
     },
     /// 0x27E.
     GrappleAttach(GrappleAttach),
+    /// 0x2B0: on the authority, at its add while its player holder's cooldown of `key` runs (no
+    /// charge, time left) and at each start of it, `applies` goes on its holder at the next tick,
+    /// its child, and that cooldown's completion ends what it applied (FACT `FUN_14065dae0`, the
+    /// listener slots `0x14065d830` and `0x14065d7b0`, the queue `FUN_14065d930`).
+    CooldownWatch {
+        /// s1.
+        applies: Applies,
+        /// s2 f0: the cooldown's path ([`prefab_key`]; the exe compares it without case).
+        key: String,
+    },
+    /// 0x2C4: while held, its holder has no death save; with `pvp_only` outside a PvP match it
+    /// removes itself at its start (FACT `FUN_14066f780`; "in a PvP match" INFERRED for the
+    /// holder's 0x248 +0x190).
+    SaveBlock {
+        /// s1 f2.
+        pvp_only: bool,
+    },
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
 }
@@ -2540,8 +2574,8 @@ pub struct Absorb {
 
 /// The 0x232 (s1; FACT `FUN_1406eceb0`, the Tomb Raiser's map-exe section 4): each hit its holder
 /// deals that takes health heals the holder int(its damage × `health`), heal type 5, and with
-/// `once` only the first, the leech spent until it ends. Its f5 and f6 are VFX the clients play,
-/// its f7 UNKNOWN.
+/// `once` only the first, the leech spent until it ends; without, every one. Its f5 and f6 are VFX
+/// the clients play, its f7 UNKNOWN.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Leech {
     /// Field 3: the share of a hit's health damage it heals.
@@ -2556,11 +2590,10 @@ pub struct Leech {
 
 impl Leech {
     /// Whether it holds what the engine does not run (ours): energy damage, which troved has none
-    /// of, its base's cooldown, or a heal of every hit, which every install leech leaves off (FACT,
-    /// the dump) and which would tell a heal for each landing of a pass.
+    /// of, or its base's cooldown.
     #[must_use]
     pub fn unread(&self) -> bool {
-        self.energy > 0.0 || self.cooldown > 0.0 || !self.once
+        self.energy > 0.0 || self.cooldown > 0.0
     }
 }
 
@@ -2613,7 +2646,10 @@ pub struct PickupDrop {
     /// Field 19: how near a player must stand, in blocks (the only reach-like field; ours,
     /// INFERRED, the design's D8).
     pub reach: f32,
-    /// A field the engine does not run is off the urn's, f1, f14, f15, f21, f23, f24 or f28, or it
+    /// Field 14: its cubes are for its caster's player alone (INFERRED, the Candy Barbarian's
+    /// step CB1: the `_personal` drops, OBSERVED 2 of 2 subclass candies).
+    pub personal: bool,
+    /// A field the engine does not run is off the urn's, f1, f15, f21, f23, f24 or f28, or it
     /// names no item.
     pub unread: bool,
 }
@@ -2625,8 +2661,9 @@ impl PickupDrop {
             count: whole(object, 0).map_or(10, |count| u32::try_from(count).unwrap_or(0)),
             sound: text(object, 18),
             reach: float(object, 19).unwrap_or(0.0),
+            personal: boolean(object, 14, false),
             unread: item.is_empty()
-                || [1, 14, 15, 21, 23, 24, 28]
+                || [1, 15, 21, 23, 24, 28]
                     .into_iter()
                     .any(|field| boolean(object, field, false)),
             item,
@@ -3137,6 +3174,9 @@ pub struct ShapedHit {
     pub hit: DamageParameters,
     /// Field 1.
     pub finder: Finder,
+    /// Field 2: its block part; `None` for one not read, or with the `Shape`'s air (f2) or cap
+    /// (f3) set (ours: no install part sets them).
+    pub blocks: Option<super::BlockPart>,
 }
 
 /// The stun of 0x1E4 (s1). Whatever its fields, it blocks the holder's new begins (FACT
@@ -3168,6 +3208,9 @@ pub struct DamageOverTime {
     /// Field 11: what each refresh adds to each hit's f12 and f32, a share of their values at its
     /// start (FACT `FUN_140669c90`).
     pub growth: f32,
+    /// Field 13: it is refused outside a PvP world (INFERRED: the install's two holders are the
+    /// `_pvp` twins of PvE ones; the Revenant's step RV3).
+    pub pvp_only: bool,
 }
 
 impl DamageOverTime {
@@ -3334,9 +3377,10 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f0, f1, f2, f3, f9, f10, f13, f14, f15 and f28, f14's removal f21, run as f20, and f33 and f34
-/// as shares.
-const UNRUN_EVENTS: [u64; 12] = [8, 11, 12, 17, 18, 26, 32, 35, 36, 37, 38, 39];
+/// f0, f1, f2, f3, f8, f9, f10, f13, f14, f15 and f28, f14's removal f21, run as f20, and f33 and
+/// f34 as shares, and f37, a lethal hit its armor takes, which is never heard: troved gives no
+/// player armor (FACT `FUN_1408bfb90`; the Revenant's step RV5).
+const UNRUN_EVENTS: [u64; 10] = [11, 12, 17, 18, 26, 32, 35, 36, 38, 39];
 
 /// A jump's start, the one phase of 0x388's s2 f0 that fires (FACT, its names `0x1413576c0`).
 pub const JUMP_STARTED: i64 = 0;
@@ -3353,6 +3397,9 @@ pub struct Trigger {
     /// Field 0: a hit of at least 1 its holder lives through, but a spike's (FACT `FUN_1406554e0`;
     /// knight step KN5).
     pub on_taken: bool,
+    /// Field 8: such a hit whose attacker has a brain, a mob or a minion, a bullet's its owner one
+    /// step up (FACT `FUN_1406554e0`, `FUN_1408d9450`; the Candy Barbarian's step CB2).
+    pub on_taken_by_brain: bool,
     /// Field 1: its holder deals damage.
     pub on_dealt: bool,
     /// Field 2: its holder dies (FACT `FUN_14066c0c0`, the killing hit).
@@ -3429,6 +3476,7 @@ impl Trigger {
         Self {
             applies: Applies::read(s1),
             on_taken: boolean(s2, 0, false),
+            on_taken_by_brain: boolean(s2, 8, false),
             on_dealt: boolean(s2, 1, false),
             on_death: boolean(s2, 2, false),
             on_critical: boolean(s2, 13, false),

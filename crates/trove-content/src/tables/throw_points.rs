@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::granny::{self, Animation, GrannyFile};
 use crate::{Error, Install};
 
 use super::class_look;
@@ -79,12 +78,7 @@ impl ThrowPoints {
             let Some(bone) = rig.skeleton.bone(THROW_BONE) else {
                 continue;
             };
-            let at = |state: &str| {
-                let files = granny::gsf::state_files(&rig.sources, state);
-                let data = install.read(&files.first()?.1).ok()?;
-                let animation = Animation::read(&GrannyFile::parse(&data).ok()?).ok()?;
-                Some(rig.skeleton.pose(Some(&animation), 0.0)[bone].translation())
-            };
+            let at = |state: &str| Some(rig.first_pose(install, state)?[bone].translation());
             let Some(rest) = at(REST_STATE) else {
                 continue;
             };

@@ -210,27 +210,28 @@ pub const RUN_USES: [u64; 20] = [
 /// the pick 0x226; its step A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156;
 /// the dungeon traps' step P5 the area 0x158; the Shadow Titans' step HK6 the pull 0x23E, held and
 /// told, a player's own client moving it, a mob's the authority (the Vanguardian's step CF1, off a
-/// player's chain before it, [`Readiness::of`]); their step DN1 the damage modifier
-/// 0x20A, off a player's chain too where it lands on players (players' shields stay as they are,
-/// the Dreadnought's design's backlog; the neon ninja's step NN10 lets a hit's on a foe run);
-/// their step DN2 the shaped hit 0x2FE; the neon ninja's step NN1 the fuel change 0x20C,
-/// its step NN4 the slot swap 0x12E ([`AbilityUses::with_readiness`] checks what it plays), its
-/// step NN6 the fuel picker 0x1D0 (as it checks its tiers), its step NN8 the fuel tiers 0x1CE, its
-/// step NN11 the renew 0x1C8; the gunslinger's step GS1 the slow fall 0x1F8, held and told, its
-/// holder's own client slowing its fall, its step GS4 the removal 0x2F6; gardening's step GD8 the
-/// sponge's pick-up 0x1A0; the Dracolyte's step DR7 the polymorph 0x1AA, its look told by troved,
-/// and its step DR10 the drain 0x25E, its health on a minion alone (`drained`, the Tomb Raiser's
-/// step TR4 its energy); the knight's step KN2 the hit override 0x276, on an engine-run melee's
-/// strike, its step KN6 the taunt 0x296, its caster's alone (`Readiness::of`), with a finder of
-/// its own from the Solarion's step SO7, and its step KN7 the damage share 0x32C, of health alone;
-/// the Tomb Raiser's step TR7 the absorb 0x260 and the fuel pools 0x1CC, a minion's
-/// ([`MINION_KINDS`]), its step TR8 a minion's fuel upgrades 0x20E, and its step TR9 the leech
-/// 0x232, once a hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A; the
-/// bard's step BD1 the stat transmutation 0x3E6, a player's alone; the Fae Trickster's step FT3
+/// player's chain before it, [`Readiness::of`]); their step DN1 the damage modifier 0x20A, on a
+/// player's chain since the Revenant's step RV1, its push factors scaling a mob's push on a player;
+/// their step DN2 the shaped hit 0x2FE, its block part since the Revenant's step RV2; the neon
+/// ninja's step NN1 the fuel change 0x20C, its step NN4 the slot swap 0x12E
+/// ([`AbilityUses::with_readiness`] checks what it plays), its step NN6 the fuel picker 0x1D0 (as
+/// it checks its tiers), its step NN8 the fuel tiers 0x1CE, its step NN11 the renew 0x1C8; the
+/// gunslinger's step GS1 the slow fall 0x1F8, held and told, its holder's own client slowing its
+/// fall, its step GS4 the removal 0x2F6; gardening's step GD8 the sponge's pick-up 0x1A0; the
+/// Dracolyte's step DR7 the polymorph 0x1AA, its look told by troved, and its step DR10 the drain
+/// 0x25E, its health on a minion alone (`drained`, the Tomb Raiser's step TR4 its energy); the
+/// knight's step KN2 the hit override 0x276, on an engine-run melee's strike, its step KN6 the
+/// taunt 0x296, its caster's alone (`Readiness::of`), with a finder of its own from the Solarion's
+/// step SO7, and its step KN7 the damage share 0x32C, of health alone; the Tomb Raiser's step TR7
+/// the absorb 0x260 and the fuel pools 0x1CC, a minion's ([`MINION_KINDS`]), its step TR8 a
+/// minion's fuel upgrades 0x20E, and its step TR9 the leech 0x232, once a hit or (the Revenant's
+/// step RV1) of every hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A;
+/// the bard's step BD1 the stat transmutation 0x3E6, a player's alone; the Fae Trickster's step FT3
 /// the jump trigger 0x388, its s2 f1 unread; the Lunar Lancer's step LL1 the energy set 0x7D8, its
-/// f4 unread, and its step LL6 the aura 0x240; the Vanguardian's step CF3 the ride trigger 0x5A
-/// and its step CF4 the block trigger 0x310.
-pub const RUN: [u64; 80] = [
+/// f4 unread, and its step LL6 the aura 0x240; the Vanguardian's step CF3 the ride trigger 0x5A and
+/// its step CF4 the block trigger 0x310; the Revenant's step RV5 the cooldown watcher 0x2B0 and the
+/// death-save block 0x2C4.
+pub const RUN: [u64; 82] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -311,6 +312,8 @@ pub const RUN: [u64; 80] = [
     super::BLOCK_TRIGGER_COMPONENT,
     super::ENERGY_SET_COMPONENT,
     super::AURA_COMPONENT,
+    super::COOLDOWN_WATCH_COMPONENT,
+    super::SAVE_BLOCK_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -632,31 +635,7 @@ pub const BRAIN_USES: [&str; 5] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw", "
 /// On any other prefab the engine does not run it.
 const AREA_PHYSICS: &str = "AreaPhysics";
 
-/// Whether a damage modifier of `ability`'s chain lands on a player, a player's shield
-/// ([`Readiness::of`]; ours, the neon ninja's step NN10): one its self-cast's or worn effects
-/// reach, or what a finder that names no `Hostile` or `Hurtable` class, or a projectile that heals
-/// its friends, reaches. One that a hit alone puts on its foe does not.
-fn lands_shield(ability: &AbilityUse, effects: &Prefabs) -> bool {
-    let own = own_effects(ability);
-    let reach = effects.reach(ability.reaches());
-    let friendly = reach.prefabs.iter().filter(|prefab| {
-        let heals = prefab.projectile.as_ref().is_some_and(|p| p.heal.heals());
-        heals
-            || prefab
-                .finder
-                .as_ref()
-                .is_some_and(|finder| !finds_foes(finder))
-    });
-    let roots = own
-        .into_iter()
-        .chain(friendly.map(|prefab| prefab.path.as_str()));
-    let landing = effects.reach(roots).prefabs;
-    landing
-        .iter()
-        .any(|prefab| prefab.has(super::DAMAGE_MODIFIER_COMPONENT))
-}
-
-/// What `ability` puts on its own player ([`lands_shield`]): its self-cast's effects, but through
+/// What `ability` puts on its own player: its self-cast's effects, but through
 /// a finder of foes, or its worn ones.
 fn own_effects(ability: &AbilityUse) -> Vec<&str> {
     match &ability.kind {
@@ -1324,22 +1303,21 @@ pub struct Readiness {
     /// client does not predict, with f22, or with fuel or a mask in f25 the engine does not run yet
     /// ([`Thrower::runs_all`]), or with a 0x11E whose class the table does not hold, or a launcher
     /// with a cost or a mask ([`Launcher::runs_all`]), or whose chain holds a pull not run
-    /// ([`super::Pull::unread`]), a damage modifier ([`super::DAMAGE_MODIFIER_COMPONENT`]) that
-    /// lands on a player, a zone impact's creature, a 0x108 without a finder whose shape sits aside
-    /// ([`super::Pulse::sits_aside`]), an `Arc` or `Target` place; or a damage
-    /// modifier with a capacity ([`super::DamageModifier::capacity`]), a shaped hit that wears
-    /// blocks (its f31, [`super::ShapedHit`]), a slot swap whose expiry waits on its use with no f2
-    /// or whose item is not ready ([`super::SlotSwap`], [`AbilityUses::with_readiness`]) anywhere,
-    /// or a fuel picker with f3 or a tier not ready ([`FuelPick`]), or a renew with f1
-    /// ([`super::Renew::by_source`]), or a charged shooter with no tier at key 0 ([`Charged`]), or
-    /// a blast leap with f15 beside an f6 above 0 ([`BlastLeap`]), or a
-    /// channel not run whole ([`ChannelUse::runs_whole`]), or a familiar whose NPC prefab neither
-    /// follows nor rides its player ([`super::Prefab::familiar_form`]), or a polymorph not run
-    /// ([`super::Polymorph::unread`]), or a drain of health not on a minion
+    /// ([`super::Pull::unread`]), a zone impact's creature, a 0x108 without a finder whose shape
+    /// sits aside ([`super::Pulse::sits_aside`]), an `Arc` or `Target` place; or a damage modifier
+    /// with a capacity ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its
+    /// f31) by a block part not read ([`super::ShapedHit::blocks`]), a slot swap whose expiry waits
+    /// on its use with no f2 or whose item is not ready ([`super::SlotSwap`],
+    /// [`AbilityUses::with_readiness`]) anywhere, or a fuel picker with f3 or a tier not ready
+    /// ([`FuelPick`]), or a renew with f1 ([`super::Renew::by_source`]), or a charged shooter with
+    /// no tier at key 0 ([`Charged`]), or a blast leap with f15 beside an f6 above 0
+    /// ([`BlastLeap`]), or a channel not run whole ([`ChannelUse::runs_whole`]), or a familiar
+    /// whose NPC prefab neither follows nor rides its player ([`super::Prefab::familiar_form`]), or
+    /// a polymorph not run ([`super::Polymorph::unread`]), or a drain of health not on a minion
     /// ([`super::Drain::takes_health`]), or a damage share of energy ([`super::Redirect::unread`]),
     /// or a leech not run ([`super::Leech::unread`]), or an energy set with f4
-    /// ([`super::SetEnergy`]), or an energy VFX with an s1.f0 ([`super::ENERGY_VFX_COMPONENT`]),
-    /// or an aura not run ([`super::Aura::unread`]) or applied but by a 0x108's s1.f0.
+    /// ([`super::SetEnergy`]), or an energy VFX with an s1.f0 ([`super::ENERGY_VFX_COMPONENT`]), or
+    /// an aura not run ([`super::Aura::unread`]) or applied but by a 0x108's s1.f0.
     pub unread: Vec<String>,
 }
 
@@ -1351,17 +1329,15 @@ impl Readiness {
         // A player's chain puts its pulls on mobs, which the authority moves toward their caster
         // alone (the Vanguardian's step CF1), and its zone impacts bear mobs a player would own
         // (Shadow Titans step HK5), which troved does not model.
-        // Its damage modifiers on players are players' shields, which stay as they are (step DN1),
-        // but one a hit puts on a foe runs (the neon ninja's step NN10, [`lands_shield`]); its
-        // pulses at a bone stand where troved poses no player, and its arcs are the gem novas' and
-        // the seekers', each its own check (step DN3), as are its targets (step DN4). Its tag
-        // finders run since the Tomb Raiser's step TR5, its scatters on the server's dice since
-        // the Lunar Lancer's step LL5.
+        // Its damage modifiers run wherever they land but one with a capacity (the Revenant's step
+        // RV1). Its pulses at a bone stand where troved poses no player, and its arcs are the gem
+        // novas' and the seekers', each its own check (step DN3), as are its targets (step DN4).
+        // Its tag finders run since the Tomb Raiser's step TR5, its scatters on the server's dice
+        // since the Lunar Lancer's step LL5.
         let reach = effects.reach(ability.reaches());
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
         let bears = impacts.any(|impact| impact.spawn_type == NPC_ZONE && creature(&impact.prefab));
-        let modifies = lands_shield(ability, effects);
         let mob_only = reach
             .prefabs
             .iter()
@@ -1384,7 +1360,7 @@ impl Readiness {
             p.components.contains(&super::PULL_COMPONENT) && !runs
         };
         let pulls = reach.prefabs.iter().any(unrun_pull);
-        if pulls || modifies || bears || mob_only || formless {
+        if pulls || bears || mob_only || formless {
             ready.unread.push(ability.path.clone());
         }
         ready
@@ -1682,7 +1658,9 @@ impl Readiness {
                 }
                 Some(EffectDetail::Random(random)) => !random.runs_all(),
                 Some(EffectDetail::DamageModifier(modifier)) => modifier.capacity > 0.0,
-                Some(EffectDetail::ShapedHit(hit)) => hit.hit.hit.block_damage > 0,
+                Some(EffectDetail::ShapedHit(hit)) => {
+                    hit.hit.hit.block_damage > 0 && hit.blocks.is_none()
+                }
                 Some(EffectDetail::Renew(renew)) => renew.by_source,
                 Some(EffectDetail::Resize { other_parts, .. }) => {
                     *other_parts || !taken.contains(prefab.path.as_str())

@@ -14,7 +14,9 @@
 //! `All`'s second f0 lists its clauses, each the sections of a class object whose fields follow
 //! its class name and parameters: `Hardness` (f0 to f1) and `Flags` (f0 the flags a cell must
 //! hold, always empty; f1 those it must not). A converter with any other clause or mode, such as
-//! the withered garden's `Metadata` or a `Transformer`, is not read, so it does not run.
+//! the withered garden's `Metadata` or a `Transformer`, is not read, so it does not run. A shaped
+//! hit's block part (in its s1 or s2, [`BlockPart`]) is the same target, its selector numbered 2
+//! (FACT: the same selector holder, vtable `0x14110b0e8`, in `FUN_1408de400` and `FUN_140622a20`).
 //!
 //! In its `TransformerPrefab` mode ([`BlockTransformer`]; FACT, exe 103-457 `FUN_140623930`,
 //! `FUN_1406237b0`, `FUN_1406279d0`) it acts at its start and each action f2 while held, in a world
@@ -52,6 +54,20 @@ pub struct BlockConverter {
     pub offset: [f32; 3],
     /// How often it acts, in seconds.
     pub period: f32,
+}
+
+/// A `Shape` target's block part (module docs): a `Destroyer`'s, or a shaped hit's
+/// ([`super::ShapedHit::blocks`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockPart {
+    /// The block hardness it takes, lowest and highest, both included.
+    pub hardness: [u32; 2],
+    /// The flags a cell it takes must not hold.
+    pub refused_flags: u32,
+    /// Its shape.
+    pub shape: MeleeShape,
+    /// The shape's offset from its holder's feet, turned with it.
+    pub offset: [f32; 3],
 }
 
 /// A block converter in its `TransformerPrefab` mode (module docs).
@@ -98,9 +114,23 @@ pub(super) fn read(doc: &Document<'_>) -> Option<BlockConverter> {
     if text(action.get(1)?.as_object()?, 0) != "Destroyer" {
         return None;
     }
-    let mut zeros = target.fields.iter().filter(|field| field.number == 0);
-    let selector = zeros.next()?.value.as_object()?;
-    let box_or_capsule = shape(zeros.next()?.value.as_object()?)?;
+    let part = block_part(target)?;
+    let period = float(action, 2)?;
+    (period > 0.0 && !matches!(part.shape, MeleeShape::Wedge { .. })).then_some(BlockConverter {
+        hardness: part.hardness,
+        refused_flags: part.refused_flags,
+        shape: part.shape,
+        offset: part.offset,
+        period,
+    })
+}
+
+/// The block part of the `Shape` target `target`, whose first field is its selector (module
+/// docs); `None` for another clause.
+pub(super) fn block_part(target: &Object<'_>) -> Option<BlockPart> {
+    let mut fields = target.fields.iter();
+    let selector = fields.next()?.value.as_object()?;
+    let kshape = fields.find(|field| field.number == 0)?.value.as_object()?;
     let all = selector.get(1)?.as_object()?.get(0)?.as_object()?;
     if text(selector, 0) != "Shape" || text(all, 0) != "All" {
         return None;
@@ -121,16 +151,45 @@ pub(super) fn read(doc: &Document<'_>) -> Option<BlockConverter> {
     let [x, y, z] = target.items(1)? else {
         return None;
     };
-    let period = float(action, 2)?;
-    (period > 0.0 && !matches!(box_or_capsule, MeleeShape::Wedge { .. })).then_some(
-        BlockConverter {
-            hardness: hardness?,
-            refused_flags,
-            shape: box_or_capsule,
-            offset: [x.as_f32()?, y.as_f32()?, z.as_f32()?],
-            period,
-        },
-    )
+    Some(BlockPart {
+        hardness: hardness?,
+        refused_flags,
+        shape: shape(kshape)?,
+        offset: [x.as_f32()?, y.as_f32()?, z.as_f32()?],
+    })
+}
+
+/// A shaped hit's block part ([`super::ShapedHit::blocks`]): its field 2 of class `Shape` and
+/// the fields after it, in s1 or s2 of `sections`, where the binfab puts a class object's later
+/// fields after its finder's (FACT, the install), up to the first that is not one of its own 0 to
+/// 3 or repeats one; `None` with the `Shape`'s f2 or f3 set.
+pub(super) fn shaped_part(sections: [&Object<'_>; 2]) -> Option<BlockPart> {
+    let target = sections.iter().find_map(|section| {
+        let fields = &section.fields;
+        let at = fields.iter().position(|field| {
+            let class = field.value.as_object().map(|object| text(object, 0));
+            field.number == 2 && class.as_deref() == Some("Shape")
+        })?;
+        let mut seen = [false; 4];
+        let own = fields[at + 1..].iter().take_while(|field| {
+            let fresh = usize::try_from(field.number)
+                .ok()
+                .filter(|&n| n < 4 && !seen[n]);
+            fresh.inspect(|&n| seen[n] = true).is_some()
+        });
+        Some(Object {
+            fields: fields[at..=at + own.count()].to_vec(),
+        })
+    })?;
+    let own = |number| {
+        target
+            .fields
+            .iter()
+            .skip(1)
+            .find(|field| field.number == number)
+    };
+    let set = |number| own(number).is_some_and(|field| field.value.as_zigzag() != Some(0));
+    block_part(&target).filter(|_| !set(2) && !set(3))
 }
 
 /// The flags a `Flags` clause of fields `low` and `high` refuses (module docs); `None` for one

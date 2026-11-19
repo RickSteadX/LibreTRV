@@ -73,7 +73,7 @@ pub use catalog::{
 pub use claims::{CLAIM_DIR, Claim, Claims};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
-pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockTransformer};
+pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockPart, BlockTransformer};
 pub use deconstruct::{
     BLACKLIST_PATH, DECONSTRUCT_PATH, DeconstructBook, Deconstructable, YieldRule, rarity_tag,
 };
@@ -117,6 +117,7 @@ pub use effects::{
     PICKUP_COMPONENT, PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect,
     SLOT_HIDE_COMPONENT, SlotHide, SlotSwap,
 };
+pub use effects::{COOLDOWN_WATCH_COMPONENT, SAVE_BLOCK_COMPONENT};
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
 pub use effects::{
     DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, Pull, TAUNT_COMPONENT,
@@ -159,7 +160,10 @@ pub use look::{
 };
 pub use loot::{AppearanceGroup, AppearancePool, AppearancePools, LOOT_DIR, appearance_pool};
 pub use mastery::{MASTERY_PATH, MasteryReward, MasteryTable, reward_kind};
-pub use melee::{BrainSwing, MELEE_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape, MeleeVolume};
+pub use melee::{
+    BrainSwing, MELEE_BONE_FIELD, MELEE_SECOND_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape,
+    MeleeVolume,
+};
 pub use palette::{
     BLOCK_MAPPING_PATH, BlockPalette, GENERIC_COLOUR_DIRS, GENERIC_MATERIAL_DIR,
     GENERIC_MATERIAL_PREFIXES, PaletteEntry, generic_blocks, load_block_palette,

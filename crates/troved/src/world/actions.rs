@@ -37,8 +37,9 @@
 //! chloromancer's ready kit since its step C8, the Boomeranger's since A9, the neon ninja's
 //! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9, the
 //! Tomb Raiser's since TR12, the Solarion's since SO14, the Bard's since BD7, the Fae
-//! Trickster's since faetrickster step FT6, the Lunar Lancer's since lunarlancer step LL10 and the
-//! Vanguardian's since crimefighter step CF6.
+//! Trickster's since faetrickster step FT6, the Lunar Lancer's since lunarlancer step LL10, the
+//! Vanguardian's since crimefighter step CF6, the Revenant's since spirittank step RV7 and the
+//! Candy Barbarian's since candybarbarian step CB5.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -209,9 +210,10 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// since its step DR11, the knight, the starter class, since its step KN9, the Tomb Raiser since its
 /// step TR12, the Solarion since its step SO14, the Bard since its step BD7, the Fae Trickster
 /// since faetrickster step FT6, the Lunar Lancer since lunarlancer step LL10, the Vanguardian since
-/// crimefighter step CF6. Every class not listed keeps today's path, but for a basic shot
+/// crimefighter step CF6, the Revenant since spirittank step RV7, the Candy Barbarian since
+/// candybarbarian step CB5. Every class not listed keeps today's path, but for a basic shot
 /// [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 13] = [
+pub(crate) const ENGINE_CLASSES: [&str; 15] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -225,6 +227,8 @@ pub(crate) const ENGINE_CLASSES: [&str; 13] = [
     "faetrickster",
     "lunarlancer",
     "crimefighter",
+    "spirittank",
+    "candybarbarian",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -3783,7 +3787,13 @@ rings:
     /// crimefighter step CF6 the Vanguardian's shots, Plasma Blast, Force Flash, Fired Up and its
     /// two leaps, its five pickers, its passive worn reaching the stance swap and Touchdown's
     /// 0x2F6, Eyebeam a costly pick struck once whose f16 it reaches, the gem's f20, its punches
-    /// of type 4, and none unready.
+    /// of type 4, and none unready. Since spirittank step RV7 the Revenant's Spears and Spirit
+    /// Storm, its passive worn whole, Aegis Assault's swap worn by its nine gems, its stab and two
+    /// Bashes reaching a hit's f16 and f20 (the leech), the Bashes costly swings and the taunt,
+    /// its leech and passive spawners behind a `setnone`, and none unready. Since candybarbarian
+    /// step CB5 the Candy Barbarian's two leaps and Eis-Crom Cone, Gum Drop worn whole, Scoop n'
+    /// Gloop's swap and vacuum worn by its nine gems, Swirlwind and the prestige spin costly
+    /// swings whose f16 is a candy, and none unready.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3841,6 +3851,7 @@ rings:
             "adventurer/revamp/boomerang_melee adventurer/revamp/random_throw",
             "bard/battle_song bard/epic_riff bard/jubilant_song bard/peaceful_song",
             "bard/singing_crystal bard/singing_crystal_teleport",
+            "candybarbarian/eiscromcone candybarbarian/sugarcrash candybarbarian/sugarcrash2",
             "chloromancer/basic_attack chloromancer/seedling chloromancer/seedling_lasher",
             "chloromancer/spawn_random_seedlings",
             "chloromancer/ultimate/big_seedling chloromancer/ultimate/big_seedling_lasher",
@@ -3872,6 +3883,7 @@ rings:
             "neonninja/shadow_flip_effect_shoot_big_3 neonninja/stasis_blade",
             "solarion/basic_attack solarion/guiding_light solarion/prismatic_burst",
             "solarion/prismatic_burst_gem solarion/solar_flare",
+            "spirittank/active_spears spirittank/ultimate_spirit_storm",
             "tombraiser/basic_attack_ghost tombraiser/basic_attack_normal tombraiser/ghost_form",
             "tombraiser/heal_minion tombraiser/primary_minionfuel_1 tombraiser/primary_minionfuel_2",
             "tombraiser/primary_minionfuel_3 tombraiser/ultimate_minion",
@@ -3896,8 +3908,9 @@ rings:
         // Fire's and its ring copy's shot (the Dracolyte's step DR11), and the Tomb Raiser's two
         // beams' and its ring's, the leech (step TR12), and the Solarion's charged Solar Flare and
         // its passive, whose wings slow its fall (step SO14), the Lunar Lancer's Lunar Leap, a
-        // blast leap with a slow fall (lunarlancer step LL10), and the Vanguardian's Hero's Mantle
-        // punches and shot, whose third hit's f20 cuts cooldowns (crimefighter step CF6); the brain
+        // blast leap with a slow fall (lunarlancer step LL10), the Vanguardian's Hero's Mantle
+        // punches and shot, whose third hit's f20 cuts cooldowns (crimefighter step CF6), and the
+        // Revenant's stab and both Bashes, whose f20 is the leech (spirittank step RV7); the brain
         // uses they turn are printed, none on 103-457.
         let f20_fall_charge_or_leap = |path: &str, ready: &trove_content::tables::Readiness| {
             use trove_content::tables::{BLAST_LEAP_USE, CHARGED_USE};
@@ -3936,6 +3949,9 @@ rings:
                 "mods_02/tombraiser/basicattack_360_ability",
                 "solarion/passive",
                 "solarion/solar_flare",
+                "spirittank/active_smash",
+                "spirittank/active_smash_dot",
+                "spirittank/basic_melee",
                 "tombraiser/basic_attack_ghost",
                 "tombraiser/basic_attack_normal",
             ]
@@ -3969,8 +3985,10 @@ rings:
         // A melee's own hit's f16 and f20 (knight step KN1): the listed knight's ready melee (step
         // KN9), the Lunar Lancer's two, which reach their worn lists (lunarlancer step LL10), and
         // the Vanguardian's Eyebeam, whose f16 raises the damage its targets take (crimefighter
-        // step CF6), alone reach one; the melee items they turn ready are printed, and the mobs'
-        // spawns that take their stats, stat 12 now their sheet's.
+        // step CF6), and the Revenant's stab and both Bashes, the debuff and the taunt their f16
+        // (spirittank step RV7), and the Candy Barbarian's Swirlwind and its prestige spin, their
+        // candy their f16 (candybarbarian step CB5), alone reach one; the melee items they turn
+        // ready are printed, and the mobs' spawns that take their stats, stat 12 now their sheet's.
         let reaching_melee = |path: &str| {
             let ability = abilities.get(path).filter(|_| abilities.engine_ready(path));
             ability.is_some_and(|a| matches!(a.kind, UseKind::Melee(_)) && !a.reaches().is_empty())
@@ -3981,10 +3999,15 @@ rings:
                 .map(|name| format!("abilities/knight/{name}"))
                 .collect()
         };
-        let mut listed_melee_want = vec!["abilities/crimefighter/eye_beam_ranged".to_owned()];
+        let candy = |name: &str| format!("abilities/candybarbarian/{name}");
+        let mut listed_melee_want = vec![candy("swirlwind")];
+        listed_melee_want.push("abilities/crimefighter/eye_beam_ranged".to_owned());
         listed_melee_want.extend(knight(&["basic_melee", "horse_shot", "smash"]));
         let lancer = |name: &str| format!("abilities/lunarlancer/revamp/{name}");
         listed_melee_want.extend(["basic_melee", "two_hit_combo_transformed"].map(lancer));
+        listed_melee_want.push("abilities/mods_01/candybarbarian/spin_to_win_swirlwind".to_owned());
+        let spirit = |name: &str| format!("abilities/spirittank/{name}");
+        listed_melee_want.extend(["active_smash", "active_smash_dot", "basic_melee"].map(spirit));
         assert_eq!(listed_melee, listed_melee_want.iter().collect::<Vec<_>>());
         let melee = abilities.iter().map(|ability| ability.path.as_str());
         let melee: Vec<&str> = melee.filter(|path| reaching_melee(path)).collect();
@@ -4091,9 +4114,10 @@ rings:
         // A bare 0x6C on the engine (knight step KN4) moves no readiness: the listed classes' melee
         // items it begins bare, none while a picker plays each, and those it begins through their
         // pickers are printed, none with a cost or a cooldown but the knight's Smash and horse shot
-        // (step KN9), the Bard's Nimble Dance (step BD7) and the Vanguardian's Eyebeam, struck once
-        // (crimefighter step CF6); the engine runs every picker of theirs, so none of their melee
-        // strikes goes another way.
+        // (step KN9), the Bard's Nimble Dance (step BD7), the Vanguardian's Eyebeam, struck once
+        // (crimefighter step CF6), the Revenant's two Bashes (spirittank step RV7) and the Candy
+        // Barbarian's Swirlwind and prestige spin (candybarbarian step CB5); the engine runs every
+        // picker of theirs, so none of their melee strikes goes another way.
         let free =
             |kind: &UseKind| matches!(kind, UseKind::Melee(m) if m.cost == 0 && m.cooldown == 0.0);
         let costly = |path: &&String| !abilities.get(path).is_some_and(|a| free(&a.kind));
@@ -4112,8 +4136,10 @@ rings:
             engine.swings
         );
         let costly: Vec<&String> = engine.swings.iter().chain(&picked).filter(costly).collect();
-        let mut dance = vec!["abilities/bard/nimble_dance".to_owned()];
+        let mut dance = vec!["abilities/bard/nimble_dance".to_owned(), candy("swirlwind")];
         dance.extend(knight(&["horse_shot", "smash"]));
+        dance.push("abilities/mods_01/candybarbarian/spin_to_win_swirlwind".to_owned());
+        dance.extend(["active_smash", "active_smash_dot"].map(spirit));
         dance.push("abilities/crimefighter/eye_beam_ranged".to_owned());
         assert_eq!(costly, dance.iter().collect::<Vec<_>>());
         // Since the Bard's step BD7 an engine-run melee's type 4 takes its class's type: the
@@ -4294,10 +4320,12 @@ rings:
         );
         assert!(turned.is_empty());
         // Hits taken, heard (knight step KN5): the listed knight's passive alone wears a trigger
-        // of them (step KN9), and the Fae Trickster's Ego Blast and its gem's (step FT6); the
-        // items and brain uses wearing one are printed, with whether each is ready.
+        // of them (step KN9), and the Fae Trickster's Ego Blast and its gem's (step FT6), and of
+        // hits taken from a brain (f8) the Candy Barbarian's Gum Drop (step CB2); the items and
+        // brain uses wearing one are printed, with whether each is ready.
         let taking = |path: &str| {
-            (and_worn(path).iter()).any(|worn| triggers(worn).iter().any(|t| t.on_taken))
+            let heard = |t: &Trigger| t.on_taken || t.on_taken_by_brain;
+            (and_worn(path).iter()).any(|worn| triggers(worn).iter().any(heard))
         };
         let listed_taking = kits.iter().chain(listed_gems.iter().copied());
         let listed_taking: Vec<&String> = (listed_taking)
@@ -4305,7 +4333,8 @@ rings:
             .collect();
         let ego = ["egobuff_effect_passive_attack_swap", "passive_attack_swap"];
         let ego = ego.map(|name| format!("abilities/trickster/{name}"));
-        let taking_want = [&retribution[..], &ego[..]].concat();
+        let gum_drop = ["abilities/candybarbarian/passive_spawncandy".to_owned()];
+        let taking_want = [&gum_drop[..], &retribution[..], &ego[..]].concat();
         assert_eq!(listed_taking, taking_want.iter().collect::<Vec<_>>());
         let items = abilities.iter().map(|ability| ability.path.as_str());
         let items = items.filter(|path| taking(path));
@@ -4318,15 +4347,16 @@ rings:
         eprintln!("items wearing a trigger of hits taken (ready) {items:?}, brain uses {brains:?}");
         // The taunt 0x296 (knight step KN6) and the damage share 0x32C (step KN7): the listed
         // knight's Charge! and Smash, the Solarion's Solar Flare, whose taunt turns its phoenixes
-        // (step SO14), and the Bard's Battle Song (step BD7) alone reach the taunt, and Iron Will
-        // alone the share (step KN9); the items and brain uses reaching each are printed, with
-        // whether each is ready.
+        // (step SO14), the Bard's Battle Song (step BD7) and the Revenant's two Bashes (spirittank
+        // step RV7) alone reach the taunt, and Iron Will alone the share (step KN9); the items and
+        // brain uses reaching each are printed, with whether each is ready.
         use trove_content::tables::{REDIRECT_COMPONENT as SHARE, TAUNT_COMPONENT as TAUNT};
         let knights = [
             (TAUNT, {
                 let mut taunts = vec!["abilities/bard/battle_song".to_owned()];
                 taunts.extend(knight(&["charge", "smash"]));
                 taunts.push("abilities/solarion/solar_flare".to_owned());
+                taunts.extend(["active_smash", "active_smash_dot"].map(spirit));
                 taunts
             }),
             (SHARE, knight(&["shield_heal"])),
@@ -4453,7 +4483,8 @@ rings:
         // upgrade blasts, reached through their 0x20E: none of them a mob troved serves (the
         // roster's, the Titans' and what they bear), its brain's use, a listed class's or its
         // gem's or a trap's, so no mob plays otherwise; and since step TR12 the listed Tomb
-        // Raiser's own two leech spawners.
+        // Raiser's own two leech spawners, and since spirittank step RV7 the Revenant's leech
+        // spawner and its passive's death-save spawner.
         let titans = trove_world::tower::TowerData::builtin().floors.iter();
         let titans: Vec<String> = titans.map(|floor| floor.titan.clone()).collect();
         let borne = prefabs.reach_mob(titans.iter().map(String::as_str)).borne;
@@ -4473,8 +4504,11 @@ rings:
             .chain(traps.iter().cloned())
             .collect();
         // But for the listed Tomb Raiser's beams and its ring's, whose leech the `setnone` over a
-        // `zonetag` gates (its steps TR1 and TR12).
-        let leech = |holder: &&str| holder.starts_with("abilities/tombraiser/");
+        // `zonetag` gates (its steps TR1 and TR12), and the Revenant's stab and Bashes, whose leech
+        // the same gates, and its passive, whose spawner its cooldown's tag gates (spirittank step
+        // RV7).
+        let own = ["abilities/tombraiser/", "abilities/spirittank/"];
+        let leech = |holder: &&str| own.iter().any(|class| holder.starts_with(class));
         let roots: Vec<&&str> = (gated.iter())
             .filter(|(holder, _)| !leech(holder))
             .flat_map(|(_, roots)| roots)
@@ -4497,6 +4531,8 @@ rings:
                 nautilus,
                 upgrade(1),
                 upgrade(2),
+                spirit("generic_leech_effect_spawn"),
+                spirit("passive_effect_deathsave_spawner"),
                 "abilities/tombraiser/basic_attack_ghost_effect_leech_spawn".to_owned(),
                 "abilities/tombraiser/basic_attack_normal_effect_spawn".to_owned(),
                 hellbug
@@ -4706,6 +4742,36 @@ rings:
         assert_eq!(worn("lunarlancer"), ["basic_melee", "madness"].map(lancer));
         // The Vanguardian's (crimefighter step CF6): its passive, worn whole.
         assert_eq!(worn("crimefighter"), ["abilities/crimefighter/passive"]);
+        // The Revenant's (spirittank step RV7): its passive, worn whole, and the swap of its class
+        // gem, Aegis Assault, worn by each of its nine.
+        assert_eq!(worn("spirittank"), [spirit("passive_spiritcharge")]);
+        let revenant = (CLASS_NUMBERS.iter()).find(|(_, stem)| *stem == "spirittank");
+        let aegis = catalog.items.iter().filter(|item| {
+            let gem = item.gem.as_ref().map(|gem| gem.class);
+            gem.is_some_and(|gem| revenant.is_some_and(|(wire, _)| *wire == gem))
+        });
+        let aegis: Vec<Vec<String>> = (aegis.filter(|item| ready_gem(&item.path)))
+            .map(|item| wears(&item.path))
+            .collect();
+        let swap = "abilities/gems/spirittank_swap_active_smash_to_active_smash_dot".to_owned();
+        assert_eq!(aegis, vec![vec![swap]; 9]);
+        // The Candy Barbarian's (candybarbarian step CB5): Gum Drop, worn whole, and Scoop n'
+        // Gloop's swap and vacuum, worn by each of its nine.
+        assert_eq!(worn("candybarbarian"), [candy("passive_spawncandy")]);
+        let barbarian = (CLASS_NUMBERS.iter()).find(|(_, stem)| *stem == "candybarbarian");
+        let scoops = catalog.items.iter().filter(|item| {
+            let gem = item.gem.as_ref().map(|gem| gem.class);
+            gem.is_some_and(|gem| barbarian.is_some_and(|(wire, _)| *wire == gem))
+        });
+        let scoops: Vec<Vec<String>> = (scoops.filter(|item| ready_gem(&item.path)))
+            .map(|item| wears(&item.path))
+            .collect();
+        let scoop = [
+            "gems/candybarbarian_swap_sugarcrash_to_sugarcrash2",
+            "candybarbarian/sugarcrash2_aoe_spawner",
+        ];
+        let scoop = scoop.map(|path| format!("abilities/{path}"));
+        assert_eq!(scoops, vec![scoop.to_vec(); 9]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -4783,6 +4849,11 @@ rings:
         assert_eq!(refused("lunarlancer"), Vec::<String>::new());
         // The Vanguardian's nothing (crimefighter step CF6).
         assert_eq!(refused("crimefighter"), Vec::<String>::new());
+        // The Revenant's nothing: its three prestige rings swap no ability onto its bar (they wear
+        // effects, out of scope, and troved wears no ring) (spirittank step RV7).
+        assert_eq!(refused("spirittank"), Vec::<String>::new());
+        // The Candy Barbarian's nothing (candybarbarian step CB5).
+        assert_eq!(refused("candybarbarian"), Vec::<String>::new());
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");
