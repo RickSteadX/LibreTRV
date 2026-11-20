@@ -1182,6 +1182,25 @@ mod tests {
             })
             .collect();
         eprintln!("at the attack speed: {scaled:?}");
+        // Where a melee's slow comes off after its end: each variant's next-swing point at speed
+        // 1, its `interruptible`, else its end (troved's `VariantSwing::of`; the gaps step G2).
+        let points = |ability: &str| -> Vec<String> {
+            let point = |p: &SwingPath| p.interruptible().unwrap_or(p.duration);
+            let paths = swings.get(ability).iter();
+            paths.map(|p| format!("{:.3}", point(p))).collect()
+        };
+        for (ability, _) in swings.abilities() {
+            eprintln!("{ability} next-swing points {:?}", points(ability));
+        }
+        assert_eq!(points("abilities/spirittank/basic_melee"), ["0.800"]);
+        let punches = points("abilities/crimefighter/basic_attack_melee");
+        assert_eq!(punches, ["0.467", "0.500", "0.900"]);
+        assert_eq!(points("abilities/knight/smash"), ["0.933"]);
+        assert_eq!(
+            points("abilities/candybarbarian/basic_melee"),
+            ["0.633", "0.633"]
+        );
+        assert_eq!(points("abilities/candybarbarian/swirlwind"), ["0.633"]);
         assert!(!swings.get("abilities/bard/basic_attack_01").is_empty());
         assert!(swings.skipped.is_empty(), "{:?}", swings.skipped);
         for (ability, paths) in swings.abilities() {

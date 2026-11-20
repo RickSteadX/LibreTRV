@@ -48,18 +48,22 @@
 //! is drawn only while its 0x11E shape, a hand's reach about its bone (ours, its skeleton unposed),
 //! meets its target, and puts its f2 on itself at once, as a mob's (FACT `FUN_140702120` runs the
 //! shape as a finder, INFERRED as the server's pick, and `FUN_140742d50`; testing only the brain's
-//! target is ours; the Fae Trickster's step FT7). The f23 of a 0x6C, or the f17 of a 0x184, holds
-//! that ability from its use, and at its end its 0x112 tells `CooldownComplete` with two empty
-//! strings (OBSERVED 5 of 5 on phoenixes). What its mind asks waits for the last use's end or a
-//! cooled ability while it has a target (ours; OBSERVED, a phoenix's next use in the frame of that
-//! `CooldownComplete`). Left out: the animation's `movespeed_` and `rotate_off` events, and the
-//! `redirectaggro` tag that wins a pick at once (FACT `FUN_14077a140`), held only by player-side
-//! minions such as decoys, so it matters only in PvP.
+//! target is ours; the Fae Trickster's step FT7), or behind a `finder` gate while, at its brain's
+//! ask, its finder finds someone about it, as a mob's (the Shadow Hunter's step SH4). The f23 of a
+//! 0x6C, or the f17 of a 0x184, holds that ability from its use, and at its end its 0x112 tells
+//! `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on phoenixes). What its mind asks
+//! waits for the last use's end or a cooled ability while it has a target (ours; OBSERVED, a
+//! phoenix's next use in the frame of that `CooldownComplete`). Left out: the animation's
+//! `movespeed_` and `rotate_off` events, and the `redirectaggro` tag that wins a pick at once (FACT
+//! `FUN_14077a140`), held only by player-side minions such as decoys, so it matters only in PvP.
 //!
-//! The stat effects of its spawn's 0x11A f14 go on its sheet, unended, told in its birth's frame as a
-//! mob's sheet's above its slows' keys, each effect under an id of its own; no 0x102 names them
-//! (OBSERVED 21 of 21, whose keys start at 0: ours, the keys name the entries). Its speed is its
-//! use's slow times its sheet's effects' factor, as a mob's (the Tomb Raiser's step TR7).
+//! The stat effects of its spawn's 0x11A f14 go on its sheet, unended, told in its birth's frame as
+//! a mob's sheet's above its slows' keys, each effect under an id of its own; no 0x102 names them
+//! (OBSERVED 21 of 21, whose keys start at 0: ours, the keys name the entries). One there, or
+//! listed under a one-shot 0x5C there, goes on at its birth only if its own 0x1DE and its 0x5C's
+//! hold, tested on the minion, or with f2 on its owner ([`Sim::meets_as`]; the Shadow Hunter's
+//! step SH3). Its speed is its use's slow times its sheet's effects' factor, as a mob's (the Tomb
+//! Raiser's step TR7).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -69,7 +73,7 @@ use trove_content::tables::{EffectDetail, Prefab, StatEffect};
 
 use super::turret::ACTION_TIME_MOD;
 use super::uses::Uses;
-use super::{EntitySpawn, distance};
+use super::{EntitySpawn, distance, finder};
 use crate::combat::{Dice, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
 use crate::content::WorldContent;
 use crate::cooldowns::COOLDOWN_COMPONENT;
@@ -327,6 +331,34 @@ impl Walker {
 }
 
 impl Sim {
+    /// The stat effects of `mods` that the minion `id` of `owner` takes at its birth at `now`
+    /// (module docs): those whose own 0x1DE holds, a one-shot 0x5C's list in its place.
+    pub(super) fn folded_mods(
+        &self,
+        mods: &[String],
+        (id, owner): (EntityId, EntityId),
+        now: Instant,
+    ) -> Vec<String> {
+        let held = |path: &String| {
+            let prefab = self.content.prefabs.get(path)?;
+            let holds = (prefab.requirements.as_ref())
+                .is_none_or(|needs| self.meets_as((id, Some(owner)), needs, now));
+            holds.then_some(prefab)
+        };
+        let mut folded = Vec::new();
+        for prefab in mods.iter().filter_map(held) {
+            match prefab.effect.as_ref().map(|effect| &effect.detail) {
+                Some(EffectDetail::Stats(_)) => folded.push(prefab.path.clone()),
+                Some(EffectDetail::Apply(list)) => {
+                    let listed = list.effects.iter().filter_map(held);
+                    folded.extend(listed.map(|stats| stats.path.clone()));
+                }
+                _ => {}
+            }
+        }
+        folded
+    }
+
     /// The walker `id`'s brain at `now` over `blocks`, its `taunts` at this tick
     /// ([`Sim::walker_taunts`]; module docs): what it tells; nothing for one not yet active, dead
     /// or of another class.
@@ -355,6 +387,18 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let spawned = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
         let creature = content.prefabs.get(spawned);
+        // A use behind a `finder` gate whose finder finds no one about it now (module docs).
+        let unfound: Vec<&str> = (creature.iter().flat_map(|c| &c.sequences))
+            .filter_map(|sequence| sequence.abilities.first())
+            .filter(|ability| {
+                let gate = content
+                    .prefabs
+                    .get(ability)
+                    .and_then(|u| u.gate_finder.as_ref());
+                gate.is_some_and(|gate| !finder::finds(self, id, gate, now))
+            })
+            .map(String::as_str)
+            .collect();
         let owner = self.ents.owner.get(&id).and_then(|owner| {
             let player = self.players.get(self.ents.session.get(owner)?)?;
             let going = player.velocity[0].hypot(player.velocity[2]);
@@ -418,6 +462,9 @@ impl Sim {
         let target = walker.brain.target();
         let target = target.and_then(|target| foes.iter().find(|(foe, _)| *foe == target));
         let touches = |ability: &str| {
+            if unfound.contains(&ability) {
+                return false;
+            }
             let used = content.prefabs.get(ability);
             let cast = used.filter(|used| used.self_cast.is_some());
             cast.and_then(|used| used.brain_shape.as_ref())

@@ -102,15 +102,15 @@
 //! at its own gravity (FACT `FUN_14086cc20`; Shadow Titans step HK2). An `Arc` place fans its
 //! list before its holder, entry i of n at f0 and heading X, its holder's heading plus f4 plus
 //! i × f3 ÷ max(n − 1, 1) degrees, f2 from there, facing X and leaving at f1 turned by X (FACT
-//! `FUN_14086bbc0`; step DN3); a `Target` place stands entry i at what its finder found i-th about
-//! its holder plus f2, at rest, heading 0 (FACT `FUN_14086ca40`; step DN4), and a
-//! `RandomInRadius` place each entry on a cell's floor about its holder (`Sim::scattered`; step
-//! LU4), a player's chain's too (the Lunar Lancer's step LL5). An entity's 0x216 that hides sets
-//! its bits in the hide flags of its owner (f2) or itself from its birth to its removal
-//! (`Sim::hide_mask`, step LL5). A Titan's zone spawns' mobs count apart, within the world's
-//! `titan_summons` (PG6). A player's throw's creature whose tags name a piñata's rolls is born so
-//! too, of no owner ([`crate::lootbox`]), as is such a creature of a 0x11A of a player's chain (a
-//! Bobble Pod's).
+//! `FUN_14086bbc0`; step DN3), a player's chain's too (the Shadow Hunter's step SH3); a `Target`
+//! place stands entry i at what its finder found i-th about its holder plus f2, at rest, heading 0
+//! (FACT `FUN_14086ca40`; step DN4), and a `RandomInRadius` place each entry on a cell's floor
+//! about its holder (`Sim::scattered`; step LU4), a player's chain's too (the Lunar Lancer's step
+//! LL5). An entity's 0x216 that hides sets its bits in the hide flags of its owner (f2) or itself
+//! from its birth to its removal (`Sim::hide_mask`, step LL5). A Titan's zone spawns' mobs count
+//! apart, within the world's `titan_summons` (PG6). A player's throw's creature whose tags name a
+//! piñata's rolls is born so too, of no owner ([`crate::lootbox`]), as is such a creature of a
+//! 0x11A of a player's chain (a Bobble Pod's).
 //! A 0x1A0, a thrown sponge's, asks its thrower's world at its first tick to take the liquid about
 //! it (`crate::instance::Soak`) and goes a tick later, as an explosion does. A breath's
 //! (0x198) is the f3 of the tier its owner's pool met at its RPC ([`crate::abilities`]) at f6 for

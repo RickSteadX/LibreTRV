@@ -39,7 +39,14 @@
 //! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
 //! holder's cooldown for its effect's path runs, whose effect CanApply refuses on its target, or
 //! whose draw from the instance's dice passes f5 does nothing (FACT; ours: no draw at f5 1 or
-//! more). Its effect goes on its holder, or with s2.f6 false on the event's other side, cast and
+//! more). A fire on a target dead but still placed, not its own dead holder, takes its drops
+//! alone, as a kill's f16 does, and one of another effect draws nothing (`Sim::takes_dead`;
+//! INFERRED, the Shadow Hunter's step SH2: an orb off a mob its blast killed). A player's chain's whose effect carries f16's tag refreshes its
+//! caster's copy on the target where one is held, which starts its base f9 as a landed apply
+//! does, and starts its cooldown, as before gaps step G4 (ours: its own hit would set it off at
+//! every tick once a re-apply adds a copy; the Gunslinger's execute keeps one per hit, its
+//! design's D10).
+//! Its effect goes on its holder, or with s2.f6 false on the event's other side, cast and
 //! mapped as its s1 says ([`trove_content::tables::Applies`]); what it throws from a
 //! `RandomVelocity` place starts from its holder all the same, while a `Basic` spawn starts at the
 //! effect's holder (INFERRED from S1's one Mini Bloom seed, its 0x11A on the victim by s2.f6
@@ -389,7 +396,12 @@ impl Sim {
             let target = fire.target;
             let on_dead = fire.death.is_some() && target == holder;
             let holder_counts = fire.death.is_some() || self.live(holder);
-            if cooling || !holder_counts || !(on_dead || self.live(target)) {
+            // A target dead but still placed takes its drops alone (module docs).
+            let killed = !on_dead && !self.live(target);
+            let placed = self.ents.holder.contains_key(&target);
+            let caster = self.cast_by(holder, &trigger.applies);
+            let refused_dead = killed && !self.drops_only(caster, effect);
+            if cooling || !holder_counts || !(on_dead || placed) || refused_dead {
                 continue;
             }
             if self.check(target, path, effect, now).is_err()
@@ -397,7 +409,19 @@ impl Sim {
             {
                 continue;
             }
-            let caster = self.cast_by(holder, &trigger.applies);
+            // One whose effect carries the tag it hears refreshes its caster's copy (module docs).
+            let feeds = !trigger.dealt_tag.is_empty()
+                && has_tag(&effect.tags, &trigger.dealt_tag)
+                && self.player_of(root_of(&self.ents, caster)).is_some();
+            let own = |held: &&super::Effect| held.prefab == *path && held.caster == caster;
+            let held = (self.effects.on(target).find(own)).filter(|_| feeds && !killed);
+            if let (Some(held), Some(base)) = (held.map(|held| held.id), effect.effect.as_ref()) {
+                self.refresh_effect(held, None, &base.base, now, &mut landed.events);
+                self.cool(target, path, effect, now, &mut landed.events);
+                let cooled = self.cool_down(holder, path, trigger.cooldown);
+                landed.events.extend(cooled);
+                continue;
+            }
             if on_dead && effect.is_spawn() {
                 landed.spawns.push(SpawnRequest {
                     prefab: path.clone(),
@@ -409,10 +433,12 @@ impl Sim {
             }
             let (who, parent) = ((target, caster, None), trigger.removes_at_end);
             let parent = parent.then_some(fire.trigger);
-            // The dead holder's carve-out, for this apply alone (module docs).
+            // The dead holder's carve-out, and a dead target's drops, for this apply alone (module
+            // docs).
             self.effects.mourned = on_dead.then_some(holder);
+            self.effects.just_killed = killed.then_some(target);
             let applied = self.apply_under(who, parent, path, Via::of(&trigger.applies), now);
-            self.effects.mourned = None;
+            (self.effects.mourned, self.effects.just_killed) = (None, None);
             let took = matches!(
                 applied.outcome(),
                 Some(Outcome::Added(_) | Outcome::Refreshed(_) | Outcome::Ran | Outcome::Spawn)

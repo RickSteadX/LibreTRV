@@ -38,8 +38,9 @@
 //! since NN9, the gunslinger's since GS7, the Dracolyte's since DR11, the knight's since KN9, the
 //! Tomb Raiser's since TR12, the Solarion's since SO14, the Bard's since BD7, the Fae
 //! Trickster's since faetrickster step FT6, the Lunar Lancer's since lunarlancer step LL10, the
-//! Vanguardian's since crimefighter step CF6, the Revenant's since spirittank step RV7 and the
-//! Candy Barbarian's since candybarbarian step CB5.
+//! Vanguardian's since crimefighter step CF6, the Revenant's since spirittank step RV7, the
+//! Candy Barbarian's since candybarbarian step CB5 and the Shadow Hunter's since shadowhunter
+//! step SH5.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -211,9 +212,9 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// step TR12, the Solarion since its step SO14, the Bard since its step BD7, the Fae Trickster
 /// since faetrickster step FT6, the Lunar Lancer since lunarlancer step LL10, the Vanguardian since
 /// crimefighter step CF6, the Revenant since spirittank step RV7, the Candy Barbarian since
-/// candybarbarian step CB5. Every class not listed keeps today's path, but for a basic shot
-/// [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 15] = [
+/// candybarbarian step CB5, the Shadow Hunter since shadowhunter step SH5. Every class not listed
+/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 16] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -229,6 +230,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 15] = [
     "crimefighter",
     "spirittank",
     "candybarbarian",
+    "shadowhunter",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -988,7 +990,8 @@ impl Timing {
 /// [`SwingPlan`] from the world host, one at each hit window and single hit of its swing's
 /// animation at the player's attack speed (the knight's smash at 0.8 s of its slam, the candy
 /// barbarian's whirlwind at the end of its window), whatever the button does: the client plays
-/// the ability's animation out.
+/// the ability's animation out. A timed one is kept to its swing's next-swing point, where its
+/// melee slow comes off ([`Actions::slow_until`]).
 #[derive(Debug, Clone)]
 struct AbilityStrike {
     /// Its interaction's counter.
@@ -1010,15 +1013,15 @@ impl AbilityStrike {
                 start,
                 hit,
                 ..
-            } => plan
-                .variants
-                .get(*variant)
-                .and_then(|swing| Some((swing.hits.get(*hit)?, swing.rate)))
-                .map_or(*start, |(&at, rate)| *start + animation_time(at, rate)),
+            } => plan.variants.get(*variant).map_or(*start, |swing| {
+                let at = swing.hits.get(*hit).copied();
+                *start + animation_time(at.unwrap_or(swing.next_at.max(MIN_SWING)), swing.rate)
+            }),
         }
     }
 
-    /// Its strikes due by `now` (`None` for an untimed one), and whether more are to come.
+    /// Its strikes due by `now` (`None` for an untimed one), and whether to keep it: more are to
+    /// come, or a timed one's next-swing point is ahead.
     fn due(&mut self, now: Instant) -> (Vec<Option<SwingHit>>, bool) {
         if matches!(self.timing, Timing::Waiting) && now >= self.began + FIRST_SWING {
             // No answer by then: the fixed strike.
@@ -1057,8 +1060,8 @@ impl AbilityStrike {
                     }));
                     *hit += 1;
                 }
-                let more = *hit < hits.len();
-                (due, more)
+                let point = *start + animation_time(swing.next_at.max(MIN_SWING), swing.rate);
+                (due, *hit < hits.len() || point > now)
             }
         }
     }
@@ -1757,7 +1760,8 @@ impl Actions {
     /// `EndOrQueueInteraction (i64 counter, string path)`: a teleport waiting for the end of the
     /// channel `counter` names is called off, the swings of the basic attack it names stop after
     /// [`SWING_GRACE`], a key's use it names goes to the world host, and the others see the
-    /// interaction end. The end of an interaction the engine runs goes to the inbox alone.
+    /// interaction end. The end of an interaction the engine runs goes to the inbox alone, with
+    /// when its melee slow comes off ([`Actions::slow_until`]).
     fn end_interaction(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let counter = params.first()?.as_i64()?;
         if self.engine_runs(counter) {
@@ -1767,10 +1771,12 @@ impl Actions {
                 .and_then(Param::as_text)
                 .filter(|path| path.len() <= MAX_PATH)
                 .unwrap_or_default();
+            let until = self.slow_until(counter, context.now);
             self.release_swings(context.now, counter);
             return Some(Answer::for_inbox(AbilityInput::End {
                 counter,
                 path: String::from_utf8_lossy(path).into_owned(),
+                until: until.map(Instant::into_std),
             }));
         }
         self.timers.retain(|timer| {
@@ -1787,6 +1793,51 @@ impl Actions {
         );
         answer.key_end = (self.held(Some(counter)) == Some(&Held::Key)).then_some(counter);
         Some(answer)
+    }
+
+    /// When the melee slow of the interaction `counter`, ended at `now`, comes off: the next-swing
+    /// point of its swing in progress, the moment [`Actions::attacks`] would begin the next swing
+    /// (the gaps design's G2), for a held attack's swings or a class ability's strike timed by
+    /// their plan; `None` without one.
+    fn slow_until(&self, counter: i64, now: Instant) -> Option<Instant> {
+        let point = |plan: &SwingPlan, variant: usize, start: Instant| {
+            let swing = plan.variants.get(variant)?;
+            let next = start + animation_time(swing.next_at.max(MIN_SWING), swing.rate);
+            Some((next, swing.after))
+        };
+        let swings = self
+            .swings
+            .as_ref()
+            .filter(|swings| swings.counter == counter);
+        if let Some(Timing::Animated {
+            plan,
+            variant,
+            start,
+            ..
+        }) = swings.map(|swings| &swings.timing)
+        {
+            let (mut start, mut variant) = (*start, *variant);
+            for _ in 0..MAX_HITS_AT_ONCE {
+                let (next, after) = point(plan, variant, start)?;
+                if next > now {
+                    return Some(next);
+                }
+                (start, variant) = (next, after);
+            }
+            return None;
+        }
+        let strike = self.ability_strikes.iter().find(|s| s.counter == counter)?;
+        let Timing::Animated {
+            plan,
+            variant,
+            start,
+            ..
+        } = &strike.timing
+        else {
+            return None;
+        };
+        let (next, _) = point(plan, *variant, *start)?;
+        (next > now).then_some(next)
     }
 
     /// The interaction `counter` ended at `now`: its swings stop as [`Swings`] says.
@@ -3727,7 +3778,14 @@ rings:
         let end = [Param::Int64(17), text(ENGINE_ABILITY)];
         let answer = f.on(net_event::END_OR_QUEUE_INTERACTION, &end).unwrap();
         assert!(answer.others.is_empty());
-        assert_eq!(answer.inputs, [AbilityInput::End { counter: 17, path }]);
+        assert_eq!(
+            answer.inputs,
+            [AbilityInput::End {
+                counter: 17,
+                path,
+                until: None
+            }]
+        );
         // A reseed goes to the inbox too.
         let answer = f.on(net_event::RESYNC_RNG, &[Param::Int64(-2)]).unwrap();
         let seed = u64::MAX - 1;
@@ -3793,16 +3851,21 @@ rings:
     /// its leech and passive spawners behind a `setnone`, and none unready. Since candybarbarian
     /// step CB5 the Candy Barbarian's two leaps and Eis-Crom Cone, Gum Drop worn whole, Scoop n'
     /// Gloop's swap and vacuum worn by its nine gems, Swirlwind and the prestige spin costly
-    /// swings whose f16 is a candy, and none unready.
+    /// swings whose f16 is a candy, and none unready. Since the Shadow Hunter's step SH2 the
+    /// Gunslinger's prestige mine, its gate's lower-case finder read. Since shadowhunter step SH5
+    /// the Shadow Hunter's arrows, Sacred Arrow, Sun Snare, the six seeker tiers and its prestige
+    /// ring's arrow, its Seekers picker, Dark Whispers worn whole (its dodge buff of slot type 20,
+    /// its two buffs a `setnone` of each other's tag), Shadow Blitz's swap worn by its nine gems,
+    /// and none unready.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
     /// The other `Full` ones are the bag throwers (strike step B2); the class throws equip, and
     /// the rest are unpredicted or not engine-ready. A `DamageOnly` one would be another class's
     /// basic shot: on its own bar at slot type 17 and a 0xBA, so no melee class's basic attack,
-    /// and not the shadow hunter's arrow, whose hit deals nothing, nor a shot of a bar with an
-    /// [`UNFOLLOWED_DRAWS`] component (the dino tamer's 0x2F8). On 103-457 there is none since the
-    /// chloromancer is listed. With none listed (step 8), the ice mage's basic shot is damage only.
+    /// nor a shot whose hit deals nothing, nor a shot of a bar with an [`UNFOLLOWED_DRAWS`]
+    /// component (the dino tamer's 0x2F8). On 103-457 there is none since the chloromancer is
+    /// listed. With none listed (step 8), the ice mage's basic shot is damage only.
     #[test]
     fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -3873,7 +3936,9 @@ rings:
             "lunarlancer/revamp/spear_throw_transformed_throw lunarlancer/revamp/transform_basic",
             "lunarlancer/revamp/transform_ult",
             "mods_01/bard/singing_crystal",
-            "mods_02/dracolyte/primaryability_nova_ability mods_02/knight/ability2_buff_ability",
+            "mods_02/dracolyte/primaryability_nova_ability",
+            "mods_02/gunslinger/ability1_proximitymine_ability mods_02/knight/ability2_buff_ability",
+            "mods_02/shadowhunter/primaryability_rangedattack_ability",
             "mods_02/tombraiser/basicattack_360_ability",
             "mods_02/trickster/primaryability_bigblink_ability",
             "neonninja/mark_for_death neonninja/mark_for_death_effect_shoot",
@@ -3881,6 +3946,11 @@ rings:
             "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
             "neonninja/shadow_flip_effect_shoot_big_1 neonninja/shadow_flip_effect_shoot_big_2",
             "neonninja/shadow_flip_effect_shoot_big_3 neonninja/stasis_blade",
+            "shadowhunter/revamp/basic_attack shadowhunter/revamp/basic_attack_fast",
+            "shadowhunter/revamp/sacred_shooter shadowhunter/revamp/seeker_npc_01",
+            "shadowhunter/revamp/seeker_npc_02 shadowhunter/revamp/seeker_npc_03",
+            "shadowhunter/revamp/seeker_npc_04 shadowhunter/revamp/seeker_npc_05",
+            "shadowhunter/revamp/seeker_npc_06 shadowhunter/revamp/sun_snare",
             "solarion/basic_attack solarion/guiding_light solarion/prismatic_burst",
             "solarion/prismatic_burst_gem solarion/solar_flare",
             "spirittank/active_spears spirittank/ultimate_spirit_storm",
@@ -4278,6 +4348,7 @@ rings:
         }
         assert!(gems_worn > 0);
         let passive = "abilities/gunslinger/revamp/passive_instant_charge_shot";
+        let hunter = |name: &str| format!("abilities/shadowhunter/revamp/{name}");
         let fireborn = "abilities/dracolyte/passive_master_buff";
         let momentum = "abilities/mods_02/knight/ability2_buff_ability";
         let goliath = "abilities/tombraiser/ultimate_minion";
@@ -4290,7 +4361,8 @@ rings:
         // the Lunar Lancer's passive, its Shadow Lancer copy and the tier that wears its manager
         // again, which reach Lunarform's swap of five items and the 0x2F6 that takes the energy
         // VFX off (lunarlancer step LL10), and the Vanguardian's passive, whose ranged stance's
-        // swap and Touchdown's 0x2F6 it reaches (crimefighter step CF6).
+        // swap and Touchdown's 0x2F6 it reaches (crimefighter step CF6), and the Shadow Hunter's
+        // Dark Whispers, whose dodge buff hears slot type 20 (shadowhunter step SH5).
         assert_eq!(
             lucky_kit,
             [
@@ -4304,7 +4376,8 @@ rings:
                 (lancer("madness"), vec![]),
                 (lancer("madness_minion"), vec![]),
                 (lancer("transform_ult"), vec![]),
-                ("abilities/crimefighter/passive".to_owned(), vec![])
+                ("abilities/crimefighter/passive".to_owned(), vec![]),
+                (hunter("passive_shadowwhispers"), vec![20])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4484,7 +4557,8 @@ rings:
         // roster's, the Titans' and what they bear), its brain's use, a listed class's or its
         // gem's or a trap's, so no mob plays otherwise; and since step TR12 the listed Tomb
         // Raiser's own two leech spawners, and since spirittank step RV7 the Revenant's leech
-        // spawner and its passive's death-save spawner.
+        // spawner and its passive's death-save spawner, and since shadowhunter step SH5 the Shadow
+        // Hunter's two dodge buffs, each a `setnone` of the other's tag.
         let titans = trove_world::tower::TowerData::builtin().floors.iter();
         let titans: Vec<String> = titans.map(|floor| floor.titan.clone()).collect();
         let borne = prefabs.reach_mob(titans.iter().map(String::as_str)).borne;
@@ -4531,6 +4605,8 @@ rings:
                 nautilus,
                 upgrade(1),
                 upgrade(2),
+                hunter("dodge_buff_speed_stats"),
+                hunter("dodge_buff_speed_stats_dbl"),
                 spirit("generic_leech_effect_spawn"),
                 spirit("passive_effect_deathsave_spawner"),
                 "abilities/tombraiser/basic_attack_ghost_effect_leech_spawn".to_owned(),
@@ -4641,8 +4717,9 @@ rings:
         // the class gem's big one since step NN10, the gunslinger's right mouse since GS7 and the
         // Dracolyte's left mouse since DR11, the Tomb Raiser's two since TR12, the Bard's left mouse
         // and its ultimate key since BD7, the Fae Trickster's left mouse since FT6, the Lunar
-        // Lancer's four since LL10, the Vanguardian's four and its gem's left mouse since CF6.
-        assert_eq!(engine.pickers.len(), 22);
+        // Lancer's four since LL10, the Vanguardian's four and its gem's left mouse since CF6, the
+        // Shadow Hunter's Seekers since SH5.
+        assert_eq!(engine.pickers.len(), 23);
         // A chicken's numbers, which its mind reads (Boomeranger step A10).
         let chicken = prefabs.get("abilities/adventurer/revamp/random_throw_effect_minion");
         let chicken = chicken.expect("the urn reaches it");
@@ -4772,6 +4849,19 @@ rings:
         ];
         let scoop = scoop.map(|path| format!("abilities/{path}"));
         assert_eq!(scoops, vec![scoop.to_vec(); 9]);
+        // The Shadow Hunter's (shadowhunter step SH5): Dark Whispers, worn whole, and Shadow
+        // Blitz's swap, worn by each of its nine.
+        assert_eq!(worn("shadowhunter"), [hunter("passive_shadowwhispers")]);
+        let wire = (CLASS_NUMBERS.iter()).find(|(_, stem)| *stem == "shadowhunter");
+        let blitz = catalog.items.iter().filter(|item| {
+            let gem = item.gem.as_ref().map(|gem| gem.class);
+            gem.is_some_and(|gem| wire.is_some_and(|(wire, _)| *wire == gem))
+        });
+        let blitz: Vec<Vec<String>> = (blitz.filter(|item| ready_gem(&item.path)))
+            .map(|item| wears(&item.path))
+            .collect();
+        let swap = "abilities/gems/shadowhunter_swap_basic_attack_to_basic_attack_fast".to_owned();
+        assert_eq!(blitz, vec![vec![swap]; 9]);
         assert_eq!(
             worn("adventurer"),
             [
@@ -4854,6 +4944,8 @@ rings:
         assert_eq!(refused("spirittank"), Vec::<String>::new());
         // The Candy Barbarian's nothing (candybarbarian step CB5).
         assert_eq!(refused("candybarbarian"), Vec::<String>::new());
+        // The Shadow Hunter's nothing (shadowhunter step SH5).
+        assert_eq!(refused("shadowhunter"), Vec::<String>::new());
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");
@@ -4861,10 +4953,8 @@ rings:
         assert!(tomb_refused.is_empty(), "{tomb_refused:?}");
         assert!(draco_refused.is_empty(), "{draco_refused:?}");
         assert!(ninja_refused.is_empty(), "{ninja_refused:?}");
-        assert_eq!(
-            refused,
-            ["mods_02/gunslinger/ability1_proximitymine_ability: "]
-        );
+        // The Gunslinger's prestige mine runs since the Shadow Hunter's step SH2 reads its gate.
+        assert!(refused.is_empty(), "{refused:?}");
         let ninja = "abilities/neonninja/";
         let flip = abilities
             .get("abilities/neonninja/shadow_flip")
@@ -4947,8 +5037,12 @@ rings:
         let damage_only_count = engine.runs.len() - full.len() - thrown.len() - launched.len();
         assert_eq!(taken.values().sum::<usize>(), damage_only_count);
         assert!(taken.is_empty(), "{taken:?}");
-        let arrow = "abilities/shadowhunter/revamp/basic_attack";
-        assert_eq!(engine.runs.get(arrow), None);
+        // The shadow hunter's arrow, whose hit deals nothing, runs in full since shadowhunter
+        // step SH5.
+        assert_eq!(
+            engine.runs.get(&hunter("basic_attack")),
+            Some(&ShotHit::Full)
+        );
         let step_8 = EngineAbilities::of(&abilities, &prefabs, &catalog, &[]);
         let ice = step_8.runs.get("abilities/icemage/basic_attack");
         assert_eq!(ice, Some(&ShotHit::DamageOnly));
@@ -5006,6 +5100,32 @@ rings:
         assert_eq!(of("chloromancer"), plants);
         let others = ["icemage", "neonninja", "gunslinger"];
         assert!(others.iter().all(|class| of(class).is_empty()));
+        // The minions a listed class reaches, each with its prefab's 0x0C f1 and its spawner, a
+        // 0x11A by its f20 or a projectile's impact (gaps step G5): no 0x11A of a minion has f20,
+        // its spawner's parent inherited, which its birth's f2 does not name.
+        let mut minions = BTreeSet::new();
+        let minion = |path: &String| prefabs.get(path).filter(|own| own.is_minion());
+        for class in listed {
+            let held = abilities
+                .class_abilities(class)
+                .filter_map(|p| abilities.get(p));
+            for prefab in held.flat_map(|held| prefabs.reach(held.reaches()).prefabs) {
+                let detail = prefab.effect.as_ref().map(|effect| &effect.detail);
+                if let Some(EffectDetail::Spawn(spawn)) = detail {
+                    for born in spawn.prefabs.iter().filter_map(minion) {
+                        assert!(!spawn.flags[5], "{} f20", prefab.path);
+                        let by = format!("0x11A f20={}", spawn.flags[5]);
+                        minions.insert((class, born.path.clone(), born.team.unwrap_or(0), by));
+                    }
+                }
+                let impact = prefab.spawner.as_ref().and_then(|at| minion(&at.prefab));
+                if let Some(born) = impact {
+                    let path = born.path.clone();
+                    minions.insert((class, path, born.team.unwrap_or(0), "impact".to_owned()));
+                }
+            }
+        }
+        eprintln!("listed minions (class, prefab, 0x0C f1, spawner) {minions:?}");
         eprintln!(
             "full: {} of the listed classes', {} bag throwers; the other throwers: {why:?}; \
              damage only: {taken:?}; held out by their bars' unfollowed draws: {held:x?}",

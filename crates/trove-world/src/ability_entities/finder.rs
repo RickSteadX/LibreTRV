@@ -16,9 +16,11 @@
 //! |---|---|---|
 //! | source | [`CHUNK`]: for its world types players or creatures, the live mobs, the players alive and done loading, and for a player's chain the props its hits take (`Sim::takes_hits`: the dungeon chests alive and the armed Cursed Skulls, on which what a finder applies takes nothing, as a prop holds no effects), never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), for a 0x108's fire never its holder alone, and not even that with its s2.f4 (`Leaves`), but for [`IS_OWNER`] the caster's owner, whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); for its type 39 the live bodies and fuses on either side by id, a fuse its 44 took once (ours, the bard's step BD5); then for its type 40 the stationary targets standing in the shape's box about the caster, axis-aligned, its edge in; with f1 and its type 0 and a shape of kind 0, the players anywhere in the instance, else for kind 0 none; any other source finds none | FACT the source class, its types (39 `ChunkEntity`) and the box (`FUN_1406c80e0`, `FUN_1407f2e90`, `FUN_1408b94c0`), the 0x108's leaving out (`FUN_1405fc500`), and that f1 takes type 0 whatever the shape (`FUN_1406c80e0`); INFERRED that its list is the players, ours that a shape troved runs still bounds it; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, a shape but a box taken as a cube of its extent for the targets, and nothing for another source |
 //! | source | [`PHYSICS`]: the same candidates, whose physics bodies (a player's capsule, a mob's capsule or compound shapes, else the column) meet the shape at the caster's bone, posed as its gates are (`Sim::anchor`), its offset in the bone's frame and turned with it, else at its feet with its offset in its facing's frame; the source's groups and mask are not read (128 and 1038 in each of the install's, which meet a player's body and a mob's) | FACT the place, the turn and the gather (`FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`, `FUN_1406c7280`); ours the bodies' models |
-//! | filter | a `SetAll` set passes when all its members do, a `SetAny` one when one does, a class: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the props its hits take), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the props its hits take; a mob caster's: the players and their minions), [`IS_OWNER`] the caster's owner, or the caster without one (FACT `FUN_1406c29c0`), `HasTag` those holding its tag (`Sim::holds_tag`, a stationary target its own; FACT `FUN_1406c5b10`), with f1 those the caster owns, else with f2 those of the caster's owner, `preventfiltertag` the players, mobs and minions not holding its tag (FACT `0x1406c2960`); any other class passes none, a stationary target only `HasTag` of no owner test, and no filter passes every one | FACT the class names, the sets (`0x1406c2c40`, `0x1406c2b80`) and the tag tests; INFERRED the other classes' meaning; ours the sides (troved has no parties) |
+//! | filter | a `SetAll` set passes when all its members do, a `SetAny` one when one does, a class: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the props its hits take), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the props its hits take; a mob caster's: the players and their minions), [`HOSTILE_VALID_TARGET`] those both hostile and hurtable, so the hostile ones, [`IS_OWNER`] the caster's owner, or the caster without one (FACT `FUN_1406c29c0`), `HasTag` those holding its tag (`Sim::holds_tag`, a stationary target its own; FACT `FUN_1406c5b10`), with f1 those the caster owns, else with f2 those of the caster's owner, `preventfiltertag` the players, mobs and minions not holding its tag (FACT `0x1406c2960`); any other class passes none, a stationary target only `HasTag` of no owner test, and no filter passes every one | FACT the class names, the sets (`0x1406c2c40`, `0x1406c2b80`) and the tag tests; INFERRED the other classes' meaning (the Shadow Hunter's D8 for `hostilevalidtarget`); ours the sides (troved has no parties) |
 //! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order, the players in session order, then the props by id; [`ENTITY_TYPE`] by each one's world entity type's place in its list (a player 0, a body or fuse 39, a stationary target 40, any other 44), a type not listed last, the source's order kept within one | FACT the class names and `EntityType`'s comparator (`0x1406c9e20`, a stable merge, −1 for a type not listed); ours the source's order and the types troved gives |
-//! | count | f0, after the filter and the sort; every candidate for f0 of 0 or below, or for a filter testing an owner | FACT f0 (+0x68), the cut's place and 0 (`FUN_1406c6350`); ours on OBSERVED the owner-tested ones (the Tomb Raiser's D14) |
+//! | count | f0, after the filter and the sort; every candidate for a filter testing an owner; else −f0 for an f0 below 0 under a [`RANDOM`] sort, and every candidate for another f0 of 0 or below | FACT f0 (+0x68), the cut's place and 0 (`FUN_1406c6350`); ours on OBSERVED the owner-tested ones (the Tomb Raiser's D14) and the random ones (one mark a pulse, the Shadow Hunter's D4) |
+//!
+//! Every class above is named whatever its case ([`finder_class`]; the Shadow Hunter's step SH2).
 //!
 //! A stationary target is a server entity (world type 40) tagged [`STATIONARY_TARGET`], which no
 //! client is told of: one at a woken dungeon's part that holds a tag-63 cell, at its first such
@@ -36,7 +38,7 @@ use std::time::Instant;
 
 use tracing::debug;
 use trove_content::tables::{CANDIDATE_TYPES, CHUNK_ENTITY, Filter, Finder, HAS_TAG, MeleeShape};
-use trove_content::tables::{PREVENT_FILTER_TAG, SERVER_ENTITY, TagOwner};
+use trove_content::tables::{PREVENT_FILTER_TAG, SERVER_ENTITY, TagOwner, finder_class};
 
 use super::{Target, UNTURNED, cells, root_of};
 use crate::combat::{Anchor, Dice, MeleeReach, Sweep};
@@ -64,6 +66,10 @@ pub const HOSTILE: &str = "Hostile";
 /// caster's players (FACT, the install; INFERRED its meaning, ours that troved keeps no foe the
 /// caster cannot hurt).
 pub const HURTABLE: &str = "Hurtable";
+
+/// The filter class of the candidates hostile to the caster and hurtable by it (FACT, the install:
+/// the Shadow Seekers' gate; INFERRED its meaning, the Shadow Hunter's D8).
+pub const HOSTILE_VALID_TARGET: &str = "hostilevalidtarget";
 
 /// The filter class of the candidates on the caster's side (FACT, the install: the knight's;
 /// INFERRED its meaning).
@@ -113,9 +119,10 @@ pub(crate) fn find_leaving(
     now: Instant,
 ) -> Vec<EntityId> {
     let mut found = candidates(sim, caster, finder, leaves, now);
-    match finder.sort.as_str() {
-        RANDOM => shuffle(&mut found, &mut sim.dice),
-        ENTITY_TYPE => {
+    let sort = finder_class(&finder.sort);
+    match sort {
+        Some(RANDOM) => shuffle(&mut found, &mut sim.dice),
+        Some(ENTITY_TYPE) => {
             let [player, creature] = CANDIDATE_TYPES;
             let kind = |id: &EntityId| match id {
                 id if sim.ents.session.contains_key(id) => player,
@@ -127,14 +134,20 @@ pub(crate) fn find_leaving(
             let place = |id: &EntityId| types.iter().position(|&listed| listed == kind(id));
             found.sort_by_key(|id| place(id).unwrap_or(usize::MAX));
         }
-        NONE | "" => {}
-        other => debug!(
-            sort = other,
+        Some(NONE) => {}
+        _ if finder.sort.is_empty() => {}
+        _ => debug!(
+            sort = %finder.sort,
             "a finder's sort the engine does not run; kept in order"
         ),
     }
-    // An owner-tested one takes all it finds (the Tomb Raiser's D14).
-    match usize::try_from(finder.count) {
+    // An owner-tested one takes all it finds (the Tomb Raiser's D14), a random one of a negative
+    // count as many as it says (the Shadow Hunter's D4).
+    let count = match finder.count {
+        count if count < 0 && sort == Some(RANDOM) => count.saturating_neg(),
+        count => count,
+    };
+    match usize::try_from(count) {
         Ok(count) if count > 0 && !finder.owned() => found.truncate(count),
         _ => {}
     }
@@ -156,8 +169,9 @@ fn candidates(
     leaves: Leaves,
     now: Instant,
 ) -> Vec<EntityId> {
-    let physics = finder.source == PHYSICS;
-    if finder.source != CHUNK && !physics {
+    let source = finder_class(&finder.source);
+    let physics = source == Some(PHYSICS);
+    if source != Some(CHUNK) && !physics {
         debug!(source = %finder.source, "a finder's source the engine does not run; none found");
         return Vec::new();
     }
@@ -210,7 +224,8 @@ fn candidates(
         targets.extend(bodies);
     }
     let left = leaves == Leaves::Holder { kept: false } && owner == caster;
-    let names_owner = (finder.filter.nodes().iter()).any(|node| node.name() == IS_OWNER);
+    let names_owner =
+        (finder.filter.nodes().iter()).any(|node| finder_class(node.name()) == Some(IS_OWNER));
     if names_owner && !left && targets.iter().all(|target| target.entity != owner) {
         targets.extend(sim.own_target(owner, now));
     }
@@ -306,14 +321,14 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
         Filter::Class { name, tag, owner } => (name.as_str(), tag, *owner),
     };
     let id = target.entity;
-    match name {
+    match finder_class(name) {
         // No filter passes every one.
-        "" => true,
+        _ if name.is_empty() => true,
         // Ours: troved keeps no target its foe cannot hurt, so what is hostile is hurtable.
-        HOSTILE | HURTABLE => target.hostile,
-        FRIENDLY => !target.hostile,
-        IS_OWNER => id == by.owner.unwrap_or(by.id),
-        HAS_TAG => {
+        Some(HOSTILE | HURTABLE | HOSTILE_VALID_TARGET) => target.hostile,
+        Some(FRIENDLY) => !target.hostile,
+        Some(IS_OWNER) => id == by.owner.unwrap_or(by.id),
+        Some(HAS_TAG) => {
             let own = sim.ents.owner.get(&id).copied();
             let owned = match owner {
                 TagOwner::Any => true,
@@ -323,16 +338,16 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
             owned && sim.holds_tag(id, tag)
         }
         // A player, a mob or a minion holds tags (ours, for its 0xD4).
-        PREVENT_FILTER_TAG => {
+        Some(PREVENT_FILTER_TAG) => {
             let ents = &sim.ents;
             let tagged = ents.session.contains_key(&id)
                 || ents.brain.contains_key(&id)
                 || ents.minion.contains_key(&id);
             tagged && !sim.holds_tag(id, tag)
         }
-        other => {
+        _ => {
             debug!(
-                class = other,
+                class = name,
                 "a finder's filter the engine does not run; it passes none"
             );
             false
@@ -350,7 +365,8 @@ fn marked(filter: &Filter, sim: &Sim, id: EntityId) -> bool {
             members,
         } => members.iter().any(|m| marked(m, sim, id)),
         Filter::Class { name, tag, owner } => {
-            let tagged = *name == HAS_TAG && *owner == TagOwner::Any && sim.holds_tag(id, tag);
+            let has_tag = finder_class(name) == Some(HAS_TAG);
+            let tagged = has_tag && *owner == TagOwner::Any && sim.holds_tag(id, tag);
             name.is_empty() || tagged
         }
     }

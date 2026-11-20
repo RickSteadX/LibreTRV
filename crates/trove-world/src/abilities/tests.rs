@@ -510,13 +510,21 @@ fn effects() -> Prefabs {
     Prefabs::from_prefabs(volley.chain(fuel_tiers()).chain(marks).chain([
         shards_bullet(),
         crash_icicle(),
-        effect(
-            WARD_EFFECT,
-            BARE_EFFECT_COMPONENT,
-            6.0,
-            false,
-            EffectDetail::Bare,
-        ),
+        Prefab {
+            // Refreshable by its own caster (f6, f18), as a refresh needs since gaps step G4.
+            refreshes: trove_content::tables::Refreshes {
+                refreshable: true,
+                most: 0,
+                own_caster: true,
+            },
+            ..effect(
+                WARD_EFFECT,
+                BARE_EFFECT_COMPONENT,
+                6.0,
+                false,
+                EffectDetail::Bare,
+            )
+        },
         effect(
             GUARD_EFFECT,
             0x110,
@@ -970,6 +978,7 @@ impl Rig {
         let input = AbilityInput::End {
             counter,
             path: path.into(),
+            until: None,
         };
         self.input(millis, input)
     }
@@ -2322,7 +2331,7 @@ fn only_the_run_of_rpcs_directly_behind_a_dropped_begin_goes_with_it() {
             .map(|queued| match queued {
                 Queued::Begin { counter, .. } => ("begin", *counter),
                 Queued::Rpc { counter, .. } => ("rpc", *counter),
-                Queued::End { counter } => ("end", *counter),
+                Queued::End { counter, .. } => ("end", *counter),
             })
             .collect()
     };
@@ -2642,6 +2651,7 @@ fn a_self_casts_effect_is_one_copy_on_the_player_however_many_item_ids_the_clien
             source: Some(ITEM_CAST_SOURCE),
             start: rig.at(millis),
             grown: Vec::new(),
+            patch: true,
         };
         for session in [OWNER, VIEWER] {
             let told = to(&events, session);

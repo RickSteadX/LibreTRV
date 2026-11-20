@@ -5851,6 +5851,7 @@ impl WorldHost {
             let end = AbilityInput::End {
                 counter,
                 path: String::new(),
+                until: None,
             };
             let events = self.registry.ability_input(session, end, at);
             self.route(events, None);

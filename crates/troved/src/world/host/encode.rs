@@ -401,7 +401,7 @@ impl WorldHost {
     /// | `MobState` | the AI state's update, its map's count the mob's ([`protocol::mob_state_of`], [`MobCatalog::state_count`]) | world, reliable | OBSERVED (s8-mob-motion section 3.3) |
     /// | `MobAttack`, `MinionUsed` | `UseItemInSlot (0)` ([`protocol::mob_attack`]); a mob's first use of a slot with the 0x16 touch of its item after it, in one frame ([`protocol::slot_touch`]), a minion's without | world, reliable | OBSERVED (s8-mob-attacks sections 2.1 and 2.2; the chloromancer golden of 2026-10-31, 6 of 6 plants that fired; the 103-463 capture of 2026-11-14, 93 of 93 first uses) |
     /// | `MobLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::leap_velocity`]) | world, reliable: a client's copy jumps at what it was last told | FACT the RPC (exe 103-457); OBSERVED 103-463 capture 2026-11-14, 4 of 4 jumps, and no `SetPositionTarget` at the begin (Shadow Titans steps DN5 and T5) |
-    /// | `MinionCooled`, `MobCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]), an effect's apply cooldown on a mob with `$SFX_COOLDOWN` as its sound | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes; a Titan's, the 103-463 capture of 2026-11-14, and its shields' spawn's, 9 of 9) |
+    /// | `MinionCooled`, `MobCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]), an effect's apply cooldown on a mob with `$SFX_COOLDOWN` as its sound, none under `silentcooldown` (INFERRED, the Shadow Hunter's step SH1) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes; a Titan's, the 103-463 capture of 2026-11-14, and its shields' spawn's, 9 of 9) |
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
     /// | `MobPartsLost` | per part `DetachPart` as it comes off, then the update of its 0x1B2 f1s and 0x50 pieces, in one frame ([`protocol::parts_lost`]) | world, reliable | FACT the content; OBSERVED the form (the shadow knight, 75 of 75); a later player's update alone ours |
@@ -459,7 +459,7 @@ impl WorldHost {
     /// | `FuelDropped` | no event; its pool's entry at 0 in that 0x1CC update | world, reliable | OBSERVED 3 of 3 (the knight design's D5); op 2 ours, the goldens op 1 (docs/refactor.md) |
     /// | `CooldownChanged` | 0x112 op 2 with f5, f6 at a wrap or a spend, to the owner | world, reliable | OBSERVED (the owner's sync; Boomeranger design section 2.5) |
     /// | `CooldownStarted`, `CooldownCompleted` | 0x112 op 1 with the whole entry ([`protocol::cooldowns_update`]); `CooldownComplete (path, vfx, sound)` then op 3, in one frame; to the owner, the count what its client was told ([`Told`]) | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.5); op 3 with the completion, ours |
-    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told, a slot swap's s1.f10 the pick before it (neon ninja step NN4); a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client, and a damage over time's grown s1 hits (Shadow Titans LU3) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
+    /// | `EffectAdded`, `EffectRefreshed`, `EffectRemoved` | 0x102 op 1, 2 or 3 in the effect's map ([`protocol::effects_update`]), its times in the world clock's seconds, the count what the recipient was told, a slot swap's s1.f10 the pick before it (neon ninja step NN4); a refresh adds `ResetActivationTime` on a mob or a minion, or to the holder's own client, and a damage over time's grown s1 hits (Shadow Titans LU3); a refresh without the patch (`patch` false, one told by its mods alone) is its `ResetActivationTime` alone (OBSERVED, gaps step G3) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6); the refresh's recipients INFERRED |
     /// | `EffectStatsChanged`, `MobSheetChanged` | `WORLD_ENTITY_UPDATE` with the 0x0E delta: a player's with the effect's entries in the effect form, its source in f4 ([`protocol::stats_update_sourced`]); a mob's sheet's ([`protocol::modifiers_update`]), the event's count | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.6) |
     /// | `MobAiFlags` | 0x56 f17 ([`protocol::mob_ai_flags`]), the word whole, in an update of its own, where the official server put a stun's in the hit's 0x56 delta | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 4.1; a key's `rotate_off`, the 103-463 capture of 2026-11-14); its own update ours |
     /// | `Healed` | `SetHealthLocal` on the target; for the healer's own client `QueueCombatText` of kind 5 after it, in one frame | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 72 of 72 heals of plants; S1's heals of players) |
@@ -469,7 +469,7 @@ impl WorldHost {
     /// | `BulletTurned` | one update of its 0x22A: f3 with what its hit changes, f4 empty, f7 ([`protocol::bullet_turned`]) | world, reliable | OBSERVED 75 of 75, the new capture N |
     /// | `AbilityEntitySpawned` | its form-A spawn, a thrown one's velocity in 0x2E f1, its team in 0x0C f1 where its prefab holds another, a fuse's health in 0x02 f22, a capped prefab's birth in 0x162 f5, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; the team, S1's Mini Bloom seed) |
     /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2; a minion's, 12 of 12 plants in the chloromancer golden of 2026-10-31) |
-    /// | `MinionSpawned` | its form-A spawn with the overrides of [`crate::world::content::minion_birth`], its stats the listed ones, 0x162 f5 its birth in the recipient's world clock and the parts its owner's worn skin hangs on its skeleton | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 12 of 12 plants) |
+    /// | `MinionSpawned` | its form-A spawn with the overrides of [`crate::world::content::minion_birth`], its stats the listed ones, 0x162 f5 its birth in the recipient's world clock, the parts its owner's worn skin hangs on its skeleton, its team where its prefab holds another and 0x0C f2 its parent | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 12 of 12 plants; f2 on 122 of 122 births whose spawner holds a 0x11A in the five goldens) |
     /// | `MinionActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::minion_activation`] ([`protocol::object_activation`]) | world, reliable | OBSERVED (same golden, 12 of 12) |
     /// | `WalkerActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::walker_activation`] | world, reliable | OBSERVED (the new capture, 24 of 24 walkers) |
     /// | `WalkerState` | [`protocol::walker_state`], 0x56, 0x0E and the brain's states as a mob's | world, reliable | OBSERVED (same capture); the key on a change only, ours |
@@ -782,8 +782,15 @@ impl WorldHost {
             } => one(protocol::leap_velocity(mob.0, item.0, *velocity), world),
             WorldEvent::MinionCooled { minion: mob, path }
             | WorldEvent::MobCooled { mob, path, .. } => {
-                let effect = matches!(event, WorldEvent::MobCooled { effect: true, .. });
-                let sound = if effect { protocol::COOLDOWN_SOUND } else { "" };
+                let sounds = matches!(
+                    event,
+                    WorldEvent::MobCooled {
+                        effect: true,
+                        silent: false,
+                        ..
+                    }
+                );
+                let sound = if sounds { protocol::COOLDOWN_SOUND } else { "" };
                 let path = bytes::Bytes::copy_from_slice(path.as_bytes());
                 one(protocol::cooldown_complete(mob.0, path, "", sound), world)
             }
@@ -1915,7 +1922,8 @@ impl WorldHost {
                     .map_or_else(Vec::new, one)
             }
             // The patch to everyone, and its `ResetActivationTime` on a player holder to that
-            // player alone (INFERRED, trove-world's events table).
+            // player alone (INFERRED, trove-world's events table); without the patch, the RPC
+            // alone (OBSERVED, gaps step G3).
             WorldEvent::EffectRefreshed {
                 holder,
                 effect,
@@ -1924,8 +1932,14 @@ impl WorldHost {
                 source,
                 start,
                 grown,
+                patch,
                 ..
             } => {
+                if !patch {
+                    return Some(one(protocol::effect_refresh_rpc(
+                        holder.0, effect.0, *component,
+                    )));
+                }
                 let Some(size) = told_size else {
                     return Some(Vec::new());
                 };
@@ -2245,6 +2259,10 @@ impl WorldHost {
             .iter()
             .map(|(id, path)| (path.as_str(), id.0))
             .collect();
+        // Its team where its prefab holds another, as an ability entity's (OBSERVED: the decoys
+        // 99 of 99 and the phoenix 2 of 2 leave out their prefab's 1).
+        let prefab = self.registry.content().prefabs.get(&view.prefab);
+        let held = prefab.and_then(|prefab| prefab.team).unwrap_or(0);
         let birth = MinionBirth {
             position: view.position,
             velocity: view.velocity,
@@ -2253,13 +2271,14 @@ impl WorldHost {
             slots: view.slots as u64,
             home: view.home,
             owner: view.owner.0,
-            team: view.team,
+            team: (view.team != held).then_some(view.team),
+            parent: view.parent.map(|parent| parent.0),
             stats: &listed,
             brain: &view.brain,
             born: view.start.map(|start| self.world_time_at(to, start)),
             health: view.health,
             parts: &parts,
-            prefab: self.registry.content().prefabs.get(&view.prefab),
+            prefab,
             tags: &view.tags,
         };
         protocol::object_spawn(

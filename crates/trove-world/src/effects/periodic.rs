@@ -2,12 +2,15 @@
 //! it applies its s1.f0 to its holder with its own source, cast and mapped as its s1 says
 //! ([`trove_content::tables::Applies`]): every install timer's s1.f9 is false, so a big plant's
 //! heal, which its timer applies itself, lands in map f0, and a small plant's, through a 0x5C, in
-//! f1 (OBSERVED S1). It fires one period after its add, or at its add with
-//! s2.f2, then one period after the tick it fired on, at the first tick at or past that (OBSERVED:
-//! a plant's heals 0.36 s apart at the 0.33 s period, golden C), not on the damage over time's
-//! grid. A holder with a brain, a mob or a minion, fires only with s2.f1 (ours: the exe's brain
-//! state 2, in which it fires too, is not followed), and one whose own 0x1DE its holder fails
-//! skips the fire (FACT, as CanApply asks it; the Lunar Lancer's step LL2).
+//! f1 (OBSERVED S1). It fires one period after its add, or with s2.f2 inside its add (FACT
+//! `FUN_1407055b0`, `FUN_140705630` in the start; inside a 0x5C list, before its next entry,
+//! INFERRED as for the 0x108), then one period after the tick it fired on, at the first tick at
+//! or past that (OBSERVED: a plant's heals 0.36 s apart at the 0.33 s period, golden C), not on
+//! the damage over time's grid; one that lives exactly one period, without s2.f2, fires once at
+//! its end, before it ends (the Shadow Hunter's step SH5, the Sun Snare mine's trigger). A holder
+//! with a brain, a mob or a minion, fires only with s2.f1 (ours: the exe's brain state 2, in which
+//! it fires too, is not followed), and one whose own 0x1DE its holder fails skips the fire (FACT,
+//! as CanApply asks it; the Lunar Lancer's step LL2).
 //!
 //! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section 6)
 //! fires at its add, or s2.f6 seconds later, then on the same rule. Each fire runs its prefab's
@@ -99,27 +102,7 @@ impl Sim {
             };
             let found = content.prefabs.get(&effect.prefab);
             let detail = found.and_then(|found| Some(&found.effect.as_ref()?.detail));
-            let periodic = match detail {
-                Some(EffectDetail::Periodic(periodic)) => periodic,
-                Some(EffectDetail::Pulse(_)) => {
-                    let mut out = Application::default();
-                    self.pulse(id, now, 0, &mut out);
-                    landed.events.extend(out.events);
-                    landed.spawns.extend(out.spawns);
-                    continue;
-                }
-                Some(EffectDetail::Convert(transformer)) => {
-                    self.convert(id, transformer, now);
-                    continue;
-                }
-                Some(EffectDetail::Drain(drain)) => {
-                    landed.events.extend(self.drain(id, drain, now));
-                    continue;
-                }
-                Some(EffectDetail::Taunt(_)) => {
-                    self.find_turned(id, now);
-                    continue;
-                }
+            match detail {
                 Some(EffectDetail::Apply(list)) => {
                     effect.state.next_fire = None;
                     let (holder, caster, source) = (effect.holder, effect.caster, effect.source);
@@ -141,28 +124,62 @@ impl Sim {
                     if ends {
                         self.end_effect(id, true, &mut landed.events);
                     }
-                    continue;
                 }
-                _ => continue,
-            };
-            effect.state.next_fire =
-                period(f64::from(periodic.period)).and_then(|step| now.checked_add(step));
-            let (holder, source) = (effect.holder, effect.source);
-            let brain =
-                self.ents.brain.contains_key(&holder) || self.ents.minion.contains_key(&holder);
-            let gated = found.and_then(|found| found.requirements.as_ref());
-            if (!periodic.always && brain)
-                || gated.is_some_and(|gate| !self.meets_all(holder, gate, now))
-            {
-                continue;
+                _ => {
+                    let mut out = Application::default();
+                    self.fire_timer(id, now, 0, &mut out);
+                    landed.events.extend(out.events);
+                    landed.spawns.extend(out.spawns);
+                }
             }
-            let who = (holder, self.cast_by(holder, &periodic.applies), source);
-            let via = Via::of(&periodic.applies);
-            let applied = self.apply_queued(who, &periodic.applies.effect, via, now);
-            landed.events.extend(applied.events);
-            landed.spawns.extend(applied.spawns);
         }
         landed
+    }
+
+    /// The fire at `now` of the held timer `id` into `out`, its applies `depth` deep: a 0x13C's,
+    /// a 0x108's, a converter's, a drain's or a taunt finder's, each its next a period on (module
+    /// docs). The tick and the add both fire through it.
+    pub(super) fn fire_timer(
+        &mut self,
+        id: EntityId,
+        now: Instant,
+        depth: u8,
+        out: &mut Application,
+    ) {
+        let content = Arc::clone(&self.content);
+        let Some(effect) = self.effects.get_mut(id) else {
+            return;
+        };
+        let found = content.prefabs.get(&effect.prefab);
+        let periodic = match found.and_then(|found| Some(&found.effect.as_ref()?.detail)) {
+            Some(EffectDetail::Periodic(periodic)) => periodic,
+            Some(EffectDetail::Pulse(_)) => return self.pulse(id, now, depth, out),
+            Some(EffectDetail::Convert(transformer)) => return self.convert(id, transformer, now),
+            Some(EffectDetail::Drain(drain)) => {
+                return out.events.extend(self.drain(id, drain, now));
+            }
+            Some(EffectDetail::Taunt(_)) => return self.find_turned(id, now),
+            _ => return,
+        };
+        effect.state.next_fire =
+            period(f64::from(periodic.period)).and_then(|step| now.checked_add(step));
+        let (holder, source) = (effect.holder, effect.source);
+        let brain = self.ents.brain.contains_key(&holder) || self.ents.minion.contains_key(&holder);
+        let gated = found.and_then(|found| found.requirements.as_ref());
+        if (!periodic.always && brain)
+            || gated.is_some_and(|gate| !self.meets_all(holder, gate, now))
+        {
+            return;
+        }
+        let ask = Ask {
+            holder,
+            caster: self.cast_by(holder, &periodic.applies),
+            source,
+            refresh: Refresh::Caster,
+            parent: None,
+        };
+        let via = Via::of(&periodic.applies);
+        self.apply_step(ask, &periodic.applies.effect, via, now, depth, out);
     }
 
     /// The act at `now` of the held converter `id` (module docs): queued with its holder's place

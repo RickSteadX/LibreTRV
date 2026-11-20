@@ -1683,7 +1683,8 @@ fn the_taunts_with_a_finder_run_and_move_only_the_printed_chains() {
 /// Pinned: the listed classes' that turn hittable, the neon ninja's decoy, the Dracolyte's gem
 /// minion and the Tomb Raiser's skeleton; their plants, the Boomeranger's creatures, the golem
 /// and the banshee stay out; and no ready use of another class spawns one but the Solarion's
-/// passive (its phoenix). Printed: the other classes' hittable minions.
+/// passive (its phoenix), the Lunar Lancer's gem passive and the Gunslinger's prestige mine.
+/// Printed: the other classes' hittable minions.
 #[test]
 fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
     let (_, uses, effects) = require_tables!();
@@ -1720,11 +1721,14 @@ fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
             let path = minion.path.as_str();
             if !listed.contains(&class) {
                 if fought(minion) {
-                    // The Solarion's passive runs since its phoenix drops nothing (step SO9), and
-                    // the Lunar Lancer's gem passive since its step LL4, its clone fought by mobs.
+                    // The Solarion's passive runs since its phoenix drops nothing (step SO9),
+                    // the Lunar Lancer's gem passive since its step LL4, its clone fought by mobs,
+                    // and the Gunslinger's prestige mine, which no player holds, since the Shadow
+                    // Hunter's step SH2 reads its gate's lower-case finder.
                     let passive = [
                         "abilities/solarion/passive",
                         "abilities/lunarlancer/revamp/madness_minion",
+                        "abilities/mods_02/gunslinger/ability1_proximitymine_ability",
                     ]
                     .contains(&held.path.as_str());
                     assert!(

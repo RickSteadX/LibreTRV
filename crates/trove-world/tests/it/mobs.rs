@@ -5105,6 +5105,7 @@ fn a_titans_keys_tell_its_slow_and_its_turn_but_a_drawn_uses_keys_at_0_s_tell_no
                 mob,
                 path,
                 effect: false,
+                ..
             } if *mob == her.entity => {
                 told.push((*at, format!("cooled {}", *path == launcher)));
             }

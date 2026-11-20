@@ -70,7 +70,7 @@ fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
 /// A snare with the holder as its mods' source, a two-mod ward with the effect as theirs, and an
 /// intercept, which is server-only.
 fn prefabs() -> [Prefab; 3] {
-    let snare = prefab(
+    let mut snare = prefab(
         SNARE,
         0x110,
         4.0,
@@ -79,6 +79,8 @@ fn prefabs() -> [Prefab; 3] {
             holder_is_source: true,
         }),
     );
+    // Refreshable (f6), as a refresh needs since gaps step G4.
+    snare.refreshes.refreshable = true;
     let ward = prefab(
         WARD,
         0x110,

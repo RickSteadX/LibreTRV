@@ -37,8 +37,9 @@
 //! greybox hoppet and howlug prefabs hold the players'). The rest is the prefab's; 0x16 and 0x0E
 //! go as deltas, since whole vectors would zero the prefab's other stats and rewrite its 15 empty
 //! slots (OBSERVED). What the 0x62 override and the slot's f1 do is UNKNOWN (R3 of
-//! docs/refactor.md). A zone spawn's mob gets 0x0C f0 and f2 its owner, f1 the mobs' team
-//! (OBSERVED, the affix summons).
+//! docs/refactor.md). A zone spawn's mob gets 0x0C f0 its owner and f2 where it came from, f1 the
+//! mobs' team only where its prefab holds another (OBSERVED 8 of 8 in hub-world: the affix spiders
+//! and bees, the robot boss's copies).
 //!
 //! [`MobCatalog::activation`] is the update the official server sent these births about 40 ms
 //! later ([`protocol::ACTIVATION_DELAY`]), the same 60 bytes for seven mob types (OBSERVED,
@@ -396,12 +397,15 @@ impl MobPrefab {
         if let Some(owner) = view.owner {
             // A zone spawn's mob names its owner in f0, and in f2 where it came from, else its
             // owner (OBSERVED, the affix summons; the 103-463 capture of 2026-11-14, the
-            // Hydrakken's pool snakes their pool); the ids' eight bytes as they are.
+            // Hydrakken's pool snakes their pool), and f1 the mobs' team only where its prefab
+            // holds another; the ids' eight bytes as they are.
             let from = view.from.unwrap_or(owner);
             let mut team = Body::new(wires::TEAM)?;
-            team.set(0, Val::I64(owner.0 as i64))?
-                .set(1, Val::I64(protocol::MOB_TEAM))?
-                .set(2, Val::I64(from.0 as i64))?;
+            team.set(0, Val::I64(owner.0 as i64))?;
+            if self.team != protocol::MOB_TEAM {
+                team.set(1, Val::I64(protocol::MOB_TEAM))?;
+            }
+            team.set(2, Val::I64(from.0 as i64))?;
             run.push(&team);
         } else if self.team != protocol::MOB_TEAM {
             let mut team = Body::new(wires::TEAM)?;
@@ -574,7 +578,7 @@ impl MobCatalog {
 /// The view of a birth of `data`'s `mob` at `position` on `home`, facing `yaw`, its slot 0's
 /// ability of id `ability`, with the roster's health and speed, no other slot's ids and nothing
 /// added ([`MobCatalog::birth`]).
-fn plain_view(
+pub(crate) fn plain_view(
     data: &Data,
     mob: MobId,
     ability: u64,
@@ -718,8 +722,10 @@ pub struct MinionBirth<'a> {
     pub home: [i32; 3],
     /// Its owner, 0x0C f0.
     pub owner: u64,
-    /// Its team, 0x0C f1.
-    pub team: i64,
+    /// Its team, 0x0C f1; `None` leaves it to its prefab's.
+    pub team: Option<i64>,
+    /// The entity it came from, 0x0C f2; `None` leaves it out.
+    pub parent: Option<u64>,
     /// The stats it took from its owner, by index.
     pub stats: &'a [(u64, f32)],
     /// Its brain's class, whose states its component gets and whom 0xDE f1 names
@@ -732,8 +738,8 @@ pub struct MinionBirth<'a> {
     /// The parts its owner's skin hangs on its skeleton, 0x50 f1 and 0x178 f1
     /// (`super::PlayerBuilder::creature_parts`).
     pub parts: &'a [Part],
-    /// Its prefab: a rig (0x50) it holds gets its scale, and a lure ([`Prefab::lures`]) names its
-    /// owner in 0x0C f2 too and takes a player's body group and mask (0x0A f12, f11).
+    /// Its prefab: a rig (0x50) it holds gets its scale, and a lure ([`Prefab::lures`]) takes a
+    /// player's body group and mask (0x0A f12, f11).
     pub prefab: Option<&'a Prefab>,
     /// The tags its spawner added, 0xD4 f1 after 0x0C; empty leaves 0xD4 out.
     pub tags: &'a [String],
@@ -746,9 +752,11 @@ pub struct MinionBirth<'a> {
 /// and 0x02 f22 too, and its states on its brain's component (OBSERVED 24 of 24 of the new capture).
 /// A minion its owner's skin dresses gets those parts too, its only model, as inserted entries from
 /// key 0 of 0x50 f1 and as 0x178 f1 (OBSERVED: the gatling's 4, each {f0, f1}, 9 of 9). Left out: the
-/// 0x178 f1 of one the skin does not dress (the lasher's bulb, its prefab's own parts). One whose
-/// prefab holds no rig gets no 0x50, and a lure's has 0x0C f2 its owner and 0x0A {f11 0xF0, f12 2}
-/// after 0x02 (OBSERVED, G's neon ninja decoys: 0x2E, 0x56, 0x0C {f0, f2}, 0x02, 0x0A, 0xDE, 0x76).
+/// 0x178 f1 of one the skin does not dress (the lasher's bulb, its prefab's own parts). 0x0C f1
+/// goes only where its team is not its prefab's, and f2 names where it came from (OBSERVED: f2 on
+/// 122 of 122 births whose spawner holds a 0x11A, none on 11 of 11 plants of a client seed). One
+/// whose prefab holds no rig gets no 0x50, and a lure's has 0x0A {f11 0xF0, f12 2} after 0x02
+/// (OBSERVED, G's neon ninja decoys: 0x2E, 0x56, 0x0C {f0, f2}, 0x02, 0x0A, 0xDE, 0x76).
 /// The tags its spawner added follow 0x0C as 0xD4 f1 (OBSERVED: the phoenix's `noloot`, 2 of 2).
 #[must_use]
 pub fn minion_birth(birth: &MinionBirth<'_>) -> Vec<u8> {
@@ -785,11 +793,13 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
     }
     run.push(&ai);
     let mut team = Body::new(wires::TEAM)?;
-    // The id's eight bytes as they are.
-    team.set(0, Val::I64(birth.owner as i64))?
-        .set(1, Val::I64(birth.team))?;
-    if lure {
-        team.set(2, Val::I64(birth.owner as i64))?;
+    // The ids' eight bytes as they are.
+    team.set(0, Val::I64(birth.owner as i64))?;
+    if let Some(own) = birth.team {
+        team.set(1, Val::I64(own))?;
+    }
+    if let Some(parent) = birth.parent {
+        team.set(2, Val::I64(parent as i64))?;
     }
     run.push(&team);
     if !birth.tags.is_empty() {

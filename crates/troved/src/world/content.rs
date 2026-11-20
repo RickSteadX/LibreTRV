@@ -91,6 +91,8 @@ pub use self::look::{
     GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, Part, Restyle, STYLE_SLOTS, Style, Worn,
     default_appearance_type,
 };
+#[cfg(test)]
+pub(crate) use self::mobs::plain_view;
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_SLOTS, MOB_STATS,
     MinionBirth, MobCatalog, MobPrefab, MobRefusal, familiar_birth, minion_birth,

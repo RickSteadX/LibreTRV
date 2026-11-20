@@ -2437,8 +2437,9 @@ impl Registry {
     /// A player places `block`, which its held item `item` places, at `pos` (troved:
     /// `SetPlacement`): an edit as [`Registry::edit_block`] makes it, a seed planted only in the
     /// player's own lot (crate::garden), and when the cell changes one `item` leaves the
-    /// player's build bag (OBSERVED, docs/research/drops.md). Refused
-    /// ([`RejectReason::NotHeld`]) when the bag holds none.
+    /// player's build bag (OBSERVED, docs/research/drops.md) and tuning.yaml's
+    /// `player.place_effects` go on the player, for a block or a seed. Refused ([`RejectReason::NotHeld`]) when the bag
+    /// holds none.
     ///
     /// # Errors
     ///
@@ -2463,6 +2464,10 @@ impl Registry {
         if applied.change.is_some() {
             let spent = self.spend(session, at);
             applied.events.extend(spent);
+            if let Ok(instance) = self.located_mut(session) {
+                let placed = instance.placed_block(session, Instant::now());
+                applied.events.extend(placed);
+            }
         }
         Ok(applied)
     }

@@ -367,14 +367,17 @@ pub struct Xp {
     pub boss_kill_share: u32,
 }
 
-/// A player's scale and troved's player base stats (tuning.yaml's `player`,
-/// [`Data::player_scale`], [`Data::player_base_stats`]).
+/// A player's scale, troved's player base stats and the effects a jump and a placed block put on
+/// a player (tuning.yaml's `player`, [`Data::player_scale`], [`Data::player_base_stats`],
+/// [`Data::player_jump_effects`], [`Data::player_place_effects`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Player {
     scale: f32,
     #[serde(deserialize_with = "unique")]
     base_stats: BTreeMap<u64, f32>,
+    jump_effects: Vec<String>,
+    place_effects: Vec<String>,
 }
 
 /// Rolled gear (tuning.yaml's `gear`): each stat's value at its rarity's tier 1, in the order of
@@ -1017,6 +1020,19 @@ impl Data {
     #[must_use]
     pub fn player_scale(&self) -> f32 {
         self.tuning.player.scale
+    }
+
+    /// The effects the server puts on a jumping player, its own caster (FACT `FUN_140687230`).
+    #[must_use]
+    pub fn player_jump_effects(&self) -> &[String] {
+        &self.tuning.player.jump_effects
+    }
+
+    /// The effects the server puts on a player for each block or seed it places (FACT
+    /// `FUN_14077f560`; INFERRED that the tool's `+0xA8` is the placer).
+    #[must_use]
+    pub fn player_place_effects(&self) -> &[String] {
+        &self.tuning.player.place_effects
     }
 
     /// What one hit takes from a dungeon's chest.

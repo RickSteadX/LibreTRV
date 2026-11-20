@@ -2488,7 +2488,11 @@ mod tests {
                     origin,
                     direction,
                 },
-                AbilityInput::End { counter: 1, path },
+                AbilityInput::End {
+                    counter: 1,
+                    path,
+                    until: None
+                },
             ]
         );
         let (direction, target) = ([1.0, 0.0, 0.0], [6.0, 1.0, 3.0]);
@@ -2507,7 +2511,11 @@ mod tests {
                     direction,
                     target,
                 },
-                AbilityInput::End { counter: 2, path },
+                AbilityInput::End {
+                    counter: 2,
+                    path,
+                    until: None
+                },
             ]
         );
         let direction = [0.0, -0.6, 0.8];
@@ -2527,7 +2535,11 @@ mod tests {
                     direction,
                     container: 0,
                 },
-                AbilityInput::End { counter: 3, path },
+                AbilityInput::End {
+                    counter: 3,
+                    path,
+                    until: None
+                },
             ]
         );
         let refused = routing.use_ability(&bar, "abilities/test/other", None, None);

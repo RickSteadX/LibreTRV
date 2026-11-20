@@ -620,8 +620,9 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
 }
 
 /// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
-/// Shadow Tower vaults' loot items, the community chests, and the allies of the item catalog and
-/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]).
+/// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
+/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), and the
+/// effects a jump and a placed block put on a player.
 fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String> {
     use crate::dungeon_runs::Prop;
     let props = CHESTS.map(chest).into_iter().chain([
@@ -645,5 +646,7 @@ fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String>
                 .filter_map(|item| item.ally_npc.clone()),
         )
         .chain(catalog.items.iter().flat_map(|item| item.spawns.clone()))
+        .chain(data.player_jump_effects().iter().cloned())
+        .chain(data.player_place_effects().iter().cloned())
         .collect()
 }

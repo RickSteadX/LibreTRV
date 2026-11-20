@@ -2170,6 +2170,35 @@ fn a_heal_shows_the_targets_health_to_everyone_and_its_number_of_kind_5_to_its_h
     assert_eq!(names(&seen[0].0), ["SetHealthLocal"]);
 }
 
+/// Gaps step G3: a refresh without its patch, of an effect told by its mods alone, goes out as its
+/// `ResetActivationTime` alone (index 136, field 4 129, as `protocol::effect_refresh_rpc` builds
+/// it), with no 0x102, though the client was never told the effect.
+#[test]
+fn a_refresh_without_its_patch_goes_out_as_its_rpc_alone() {
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    f.join(1, alice, 41);
+    // Made-up values: Alice's untold effect 900.
+    let refreshed = |patch| WorldEvent::EffectRefreshed {
+        holder: EntityId(41),
+        effect: EntityId(900),
+        map: trove_world::effects::EffectMap::F1,
+        component: 0x110,
+        index: 0x110 / 2,
+        source: None,
+        start: Instant::now(),
+        grown: Vec::new(),
+        patch,
+    };
+    let encode = |patch| {
+        f.host
+            .encode(&refreshed(patch), SessionId(1), &Default::default(), None)
+    };
+    let rpc = protocol::effect_refresh_rpc(41, 900, 0x110);
+    assert_eq!(encode(false), [(vec![rpc], Via::World(Delivery::Reliable))]);
+    assert!(encode(true).is_empty());
+}
+
 /// The components of an update's or a spawn's run, each with its fields by section.
 fn forms(run: &[u8]) -> Vec<(u64, Vec<(usize, u64)>)> {
     let update = trove_entity::UpdateView::parse(run).unwrap();
@@ -2218,6 +2247,7 @@ fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
             yaw: Some(0.5),
             owner: EntityId(41),
             team: 1,
+            parent: None,
             home: [1, 32, 2],
             brain: brain.into(),
             items: Vec::new(),
@@ -2301,6 +2331,7 @@ fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_f
         yaw: Some(0.5),
         owner: EntityId(41),
         team: 1,
+        parent: None,
         home: [1, 32, 2],
         brain: "turret".into(),
         items: vec![(EntityId(902), "abilities/test/plant_shoot".into())],
@@ -2370,6 +2401,93 @@ fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_f
     );
 }
 
+/// Gaps step G5. A creature's birth names in 0x0C f2 the entity it came from and sends f1 only
+/// where its team is not its prefab's: a minion of a 0x11A's spawn or of a client seed, and a zone
+/// spawn's mob (OBSERVED, the five goldens and hub-world). Made-up prefabs and ids.
+#[test]
+fn a_creatures_birth_names_its_spawner_in_0x0c_f2_and_its_team_only_off_its_prefab() {
+    use crate::world::content::{BIRTH_COMPONENTS, CREATURE_KIND, MobCatalog, plain_view};
+    use trove_content::tables::{Prefab, Prefabs, prefab_key};
+    use trove_entity::{UpdateView, Val, wires};
+    use trove_world::ability_entities::MinionView;
+    let (plant, decoy) = ("abilities/test/zq_plant", "abilities/test/zq_decoy");
+    let mut content = (*tables::placeholder()).clone();
+    let of_team = |path: &str, team| Prefab {
+        path: prefab_key(path),
+        team: Some(team),
+        ..Prefab::default()
+    };
+    let held = [of_team(plant, 0), of_team(decoy, 1)];
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(held));
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    // Its 0x0C's fields with their values, as anyone is told it.
+    let team = |f: &Fixture, event: &WorldEvent| -> Vec<(u64, Val)> {
+        let frames = f
+            .host
+            .encode(event, SessionId(1), &Default::default(), None);
+        let run = frames[0].0[0].field(1).unwrap().value.as_bytes().unwrap();
+        let update = UpdateView::parse(run).unwrap();
+        let team = update.component(wires::TEAM).unwrap();
+        let fields = team.fields(0).into_iter();
+        fields.map(|num| (num, team.field(num).unwrap())).collect()
+    };
+    let (owner, spawner) = (Val::I64(41), Val::I64(950));
+    let minion = |prefab: &str, parent| {
+        WorldEvent::MinionSpawned(MinionView {
+            entity: EntityId(900),
+            prefab: prefab.into(),
+            skeleton: None,
+            position: [1.5, 32.001, 2.25],
+            velocity: [0.0; 3],
+            yaw: None,
+            owner: EntityId(41),
+            team: 1,
+            parent,
+            home: [1, 32, 2],
+            brain: "immobile".into(),
+            items: Vec::new(),
+            slots: 0,
+            stats: None,
+            start: None,
+            health: None,
+            tags: Vec::new(),
+        })
+    };
+    // A 0x11A's spawn of a prefab of team 0, a client seed's, and a decoy's of its prefab's team.
+    let spawned = team(&f, &minion(plant, Some(EntityId(950))));
+    assert_eq!(
+        spawned,
+        [(0, owner.clone()), (1, Val::I64(1)), (2, spawner.clone())]
+    );
+    let seeded = team(&f, &minion(plant, None));
+    assert_eq!(seeded, [(0, owner.clone()), (1, Val::I64(1))]);
+    let own_team = team(&f, &minion(decoy, Some(EntityId(41))));
+    assert_eq!(own_team, [(0, owner.clone()), (2, owner)]);
+    // A zone spawn of a prefab of the mobs' team, then of one of the players' team.
+    let (data, tortoise) = (Data::builtin(), mob("tortoise"));
+    let mut view = plain_view(data, tortoise, 70_002, [3.5, 32.0, 3.5], [3, 32, 3], 0.0);
+    (view.entity, view.owner) = (EntityId(70_001), Some(EntityId(950)));
+    let zone = WorldEvent::MobSpawned(view);
+    let ours = [(0, spawner.clone()), (2, spawner.clone())];
+    assert_eq!(team(&f, &zone), ours);
+    let friendly = Prefab {
+        path: prefab_key(&data.mob(tortoise).prefab),
+        kind: CREATURE_KIND,
+        components: BIRTH_COMPONENTS.into(),
+        slots: Some(16),
+        stats: Some(vec![0.0; 47]),
+        team: Some(1),
+        ..Prefab::default()
+    };
+    let catalog = MobCatalog::of(&Prefabs::from_prefabs([friendly]), data);
+    f.host.set_mobs(Arc::new(catalog));
+    let mobs = Val::I64(protocol::MOB_TEAM);
+    assert_eq!(
+        team(&f, &zone),
+        [(0, spawner.clone()), (1, mobs), (2, spawner)]
+    );
+}
+
 #[test]
 fn a_minion_wears_the_parts_its_owners_skin_hangs_on_its_skeleton() {
     use crate::world::content::SYNTHETIC_MARK;
@@ -2391,6 +2509,7 @@ fn a_minion_wears_the_parts_its_owners_skin_hangs_on_its_skeleton() {
             yaw: None,
             owner: EntityId(41),
             team: 1,
+            parent: None,
             home: [1, 32, 2],
             brain: "immobile".into(),
             items: Vec::new(),
@@ -7765,6 +7884,7 @@ fn an_engine_begin_during_its_cooldown_is_refused_at_its_deadline() {
     let end = trove_world::abilities::AbilityInput::End {
         counter: 1,
         path: path.clone(),
+        until: None,
     };
     push(&f, end, t0);
     // 0.1 s later, with 0.4 s of the cooldown left: queued, its deadline 0.2 s on.
@@ -8455,6 +8575,7 @@ fn a_summon_of_f13_0_summons_at_its_end_and_a_switch_cools_the_socketed_swap() {
     let end = AbilityInput::End {
         counter: 1,
         path: dance.clone(),
+        until: None,
     };
     let t0 = Instant::now();
     for (inputs, staves_told) in [(vec![begin(item, 1, &dance), aim], 0), (vec![end], 2)] {
@@ -10989,6 +11110,18 @@ fn bare_picker_kit_with(
     prefabs: Vec<trove_content::tables::Prefab>,
     tweak: impl FnOnce(&mut trove_world::WorldContent),
 ) -> (Fixture, OutboxReader, OutboxReader) {
+    bare_picker_kit_swung(listed, more, prefabs, |swing| swing, tweak)
+}
+
+/// [`bare_picker_kit_with`], each melee ability of `more` swinging as `swung` makes the sword's
+/// swing, its ability set.
+fn bare_picker_kit_swung(
+    listed: bool,
+    more: Vec<trove_content::tables::AbilityUse>,
+    prefabs: Vec<trove_content::tables::Prefab>,
+    swung: impl Fn(trove_content::tables::SwingPath) -> trove_content::tables::SwingPath,
+    tweak: impl FnOnce(&mut trove_world::WorldContent),
+) -> (Fixture, OutboxReader, OutboxReader) {
     use crate::world::content::PlayerBuilder;
     use crate::world::content::testing::{built, entry};
     use trove_content::tables::{
@@ -11036,9 +11169,11 @@ fn bare_picker_kit_with(
         .iter()
         .filter(|ability| matches!(ability.kind, UseKind::Melee(_)));
     let mut swings: Vec<SwingPath> = melee
-        .map(|ability| SwingPath {
-            ability: ability.path.clone(),
-            ..swing.clone()
+        .map(|ability| {
+            swung(SwingPath {
+                ability: ability.path.clone(),
+                ..swing.clone()
+            })
         })
         .collect();
     swings.push(swing);
@@ -11173,7 +11308,7 @@ fn a_listed_bare_pickers_begin_swings_what_it_plays_and_an_unlisted_one_strikes_
 
 /// The knight's step KN4. A listed class's bare 0x6C runs on the engine. A held `basic_` one
 /// {f19 ×0.7, its hit's f16 a stun} shows Bob its begin and the mod, swings at its plan's hit
-/// (0.3 s) and stuns the mob; its End takes the mod off, and the swing begun before it is its
+/// (0.3 s) and stuns the mob; the mod stays to the end of the swing begun before its End, its
 /// last. A click of a slam {f5 20, f23 2 s} spends 20, starts its cooldown and strikes once; a
 /// click within the cooldown, or below 0 energy after a heave {f5 150}, is cancelled to Alice at
 /// its deadline and strikes nothing, even before her connection stops it; one begun under another
@@ -11306,11 +11441,15 @@ fn a_listed_bare_melee_runs_on_the_engine_with_its_cost_cooldown_and_slow() {
     assert_eq!(stunned, [&prefab_key(STUN)]);
     client.late = ms(1000);
     client.end(&mut f, 1);
-    let seen = drain(&mut to_bob);
-    assert!(seen.contains(&protocol::end_interaction(41)));
-    assert_eq!(deltas(&seen, 41, 0x0E).len(), 1, "the mod off");
+    assert!(drain(&mut to_bob).contains(&protocol::end_interaction(41)));
     // The swing begun at 0.8 s, before the end, hits at 1.1 s; none begins after it.
     assert_eq!(strike(&mut f, &mut client, 1400, BASIC), [1]);
+    f.host.think(&mut f.store, began + ms(1650));
+    assert_eq!(
+        deltas(&drain(&mut to_bob), 41, 0x0E).len(),
+        1,
+        "the mod off"
+    );
     assert!(strike(&mut f, &mut client, 1990, BASIC).is_empty());
     // A click of the slam: 20 spent and its cooldown told at once, one strike at its hit.
     client.late = ms(2000);
@@ -11345,6 +11484,105 @@ fn a_listed_bare_melee_runs_on_the_engine_with_its_cost_cooldown_and_slow() {
     client.begin(&mut f, ids[2], 6, SLAM);
     assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 6)));
     assert_eq!(inbox.take_stopped(), [6]);
+}
+
+/// The gaps step G2. A listed melee's slow (0x6C f19) stays past its End to the next-swing point
+/// of its swing in progress, where the connection would begin the next swing, and comes off for
+/// Bob at the first think past it: a basic {×0.7, swings of 0.8 s at rate 1} held 1 s keeps it to
+/// 1.6 s and a click to 0.8 s, a slam {×0.1} clicked to its own swing's 0.8 s. A slam begun in a
+/// basic's swing-out takes the basic's mod off as its own goes on. A smash {×0.1} whose
+/// `interruptible` (0.6 s) is after its hit (0.3 s), ended between the two, keeps it to 0.6 s.
+#[test]
+fn a_melee_slow_stays_to_the_next_swing_point_of_the_swing_in_progress() {
+    use trove_content::tables::{
+        AbilityUse, MELEE_COMPONENT, Melee, Modifier, UseKind, prefab_key,
+    };
+    const BASIC: &str = "abilities/zq/basic_slash";
+    const SLAM: &str = "abilities/zq/slam";
+    const SMASH: &str = "abilities/zq/smash";
+    let melee = |path: &str, slot, amount| {
+        let slow = Modifier {
+            stat: 8,
+            op: 4,
+            amount,
+            ..Modifier::read(&Default::default())
+        };
+        let (cast_modifiers, charges) = (vec![slow], 1);
+        AbilityUse {
+            path: prefab_key(path),
+            components: vec![MELEE_COMPONENT],
+            slot_type: Some(slot),
+            kind: UseKind::Melee(Melee {
+                cast_modifiers,
+                charges,
+                ..Melee::default()
+            }),
+            ..AbilityUse::default()
+        }
+    };
+    let more = vec![
+        melee(BASIC, 1, 0.7),
+        melee(SLAM, 2, 0.1),
+        melee(SMASH, 3, 0.1),
+    ];
+    let swung = |mut swing: trove_content::tables::SwingPath| {
+        if swing.ability == prefab_key(SMASH) {
+            swing.events.push((0.6, "interruptible".to_owned()));
+        }
+        swing
+    };
+    let (mut f, _to_alice, mut to_bob) =
+        bare_picker_kit_swung(true, more, Vec::new(), swung, |_| {});
+    let mut client = PickerClient::new(&f);
+    let (ms, began) = (Duration::from_millis, client.base);
+    let ids = [BASIC, SLAM, SMASH].map(|path| bar_id(&f, path));
+    let mut slows = || deltas(&drain(&mut to_bob), 41, 0x0E).len();
+    let cases = [
+        (0, 1, 0, 1000, 1600),
+        (2000, 2, 0, 2050, 2800),
+        (3000, 3, 1, 3100, 3800),
+    ];
+    for (begin, counter, k, end, off) in cases {
+        let path = [BASIC, SLAM][k];
+        client.late = ms(begin);
+        client.begin(&mut f, ids[k], counter, path);
+        assert_eq!(slows(), 1, "{path} at {begin}: the mod on");
+        client.late = ms(end);
+        client.end(&mut f, counter);
+        assert_eq!(slows(), 0, "{path} at {end}: the mod kept");
+        f.host.think(&mut f.store, began + ms(off - 50));
+        assert_eq!(slows(), 0, "{path}: kept to {off}");
+        f.host.think(&mut f.store, began + ms(off + 50));
+        assert_eq!(slows(), 1, "{path}: off past {off}");
+    }
+    client.late = ms(4000);
+    client.begin(&mut f, ids[0], 4, BASIC);
+    client.late = ms(5000);
+    client.end(&mut f, 4);
+    slows();
+    client.late = ms(5200);
+    client.begin(&mut f, ids[1], 5, SLAM);
+    assert_eq!(slows(), 2, "the basic's mod off, the slam's on");
+    f.host.think(&mut f.store, began + ms(5650));
+    assert_eq!(slows(), 0, "nothing at the basic's next-swing point");
+    client.late = ms(5700);
+    client.end(&mut f, 5);
+    f.host.think(&mut f.store, began + ms(6100));
+    slows();
+    // The smash's hit struck, as the connection's tick finds it, before its End.
+    client.late = ms(7000);
+    client.begin(&mut f, ids[2], 6, SMASH);
+    let at = tokio::time::Instant::from_std(began + ms(7400));
+    let attacks = client.actions.attacks(at);
+    let smash = attacks.iter().filter(|a| a.counter == Some(6));
+    assert_eq!(smash.count(), 1, "the smash's hit");
+    client.late = ms(7450);
+    client.end(&mut f, 6);
+    assert_eq!(slows(), 1, "the smash's mod on, and kept at its End");
+    f.host.think(&mut f.store, began + ms(7550));
+    assert_eq!(slows(), 0, "the smash: kept to 7600");
+    f.host.think(&mut f.store, began + ms(7650));
+    assert_eq!(slows(), 1, "the smash: off past 7600");
 }
 
 /// The Vanguardian's step CF5B. A listed class's fuel picker {type 2, 0 → B} at 1 plays B, a 0x6C
@@ -14862,7 +15100,11 @@ fn a_fuel_pool_tells_everyone_each_change_and_a_newcomer_its_pools() {
         let path = path.clone();
         push(
             &f,
-            trove_world::abilities::AbilityInput::End { counter, path },
+            trove_world::abilities::AbilityInput::End {
+                counter,
+                path,
+                until: None,
+            },
             at,
         );
         f.host.drain_inbox(&mut f.store, SessionId(1));
@@ -14983,7 +15225,15 @@ fn a_class_switch_drops_a_pool_that_does_not_reset_with_no_event() {
     for (counter, (path, item)) in (1..).zip(&bar[..2]) {
         push(&f, begin(*item, counter, path), at);
         let path = path.clone();
-        push(&f, AbilityInput::End { counter, path }, at);
+        push(
+            &f,
+            AbilityInput::End {
+                counter,
+                path,
+                until: None,
+            },
+            at,
+        );
     }
     f.host.drain_inbox(&mut f.store, SessionId(1));
     drain(&mut to_alice);
@@ -17020,6 +17270,7 @@ fn a_grapple_fires_at_its_release_its_attach_holds_and_a_miss_costs_no_cooldown(
     let end = |counter| AbilityInput::End {
         counter,
         path: path.clone(),
+        until: None,
     };
     // Each 40 ms tick from `from` to `to` (ms), the inputs of each pushed first, with what Alice
     // was told by it.

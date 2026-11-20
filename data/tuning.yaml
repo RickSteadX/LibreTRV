@@ -118,6 +118,8 @@ player:
     26: 100.0                 # Glide; ours
     27: 1.0                   # ShootProjectileSpeedMultiplier; ours
     37: 1.0                   # a multiplier; ours
+  jump_effects: [abilities/stop_energy_regen]   # put on the jumper at each jump; FACT FUN_140687230, OBSERVED 176 of 178 jumps
+  place_effects: [abilities/stop_energy_regen]  # put on the placer at each placed block or seed; FACT FUN_14077f560, the placer INFERRED
 
 # A player's allies (trove_world::allies).
 allies:

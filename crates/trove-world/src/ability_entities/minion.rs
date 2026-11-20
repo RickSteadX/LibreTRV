@@ -59,7 +59,7 @@ use super::sweep::Body;
 use super::turret::{Burst, NO_AGGRO};
 use super::walker::{self, Walker};
 use super::{EntitySpawn, InheritedStats, distance};
-use crate::effects::Via;
+use crate::effects::{NO_CASTER, Via};
 use crate::entities::Birth;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Sim, Vitals};
@@ -180,6 +180,9 @@ pub struct MinionView {
     pub owner: EntityId,
     /// Its team, 0x0C f1.
     pub team: i64,
+    /// The entity it came from, 0x0C f2, as an ability entity's
+    /// ([`super::AbilityEntityView::parent`]); `None` leaves it out.
+    pub parent: Option<EntityId>,
     /// Its home block, 0x56 f15.
     pub home: [i32; 3],
     /// Its brain's class, 0xDE f0's.
@@ -249,7 +252,9 @@ impl Sim {
                 sheet[at] = stats.values[at];
             }
         }
-        let sheet = walker::under_mods(sheet, &self.content, &spawn.mods);
+        // Its 0x1DEs tested on no one: unborn, it holds nothing yet.
+        let folded = self.folded_mods(&spawn.mods, (NO_CASTER, spawn.caster), now);
+        let sheet = walker::under_mods(sheet, &self.content, &folded);
         let max = f64::from(sheet[2]);
         let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
         let whole = prefab.health.is_some_and(|health| health < 0.0);
@@ -292,7 +297,7 @@ impl Sim {
         let behaviour = prefab.behaviour.clone().unwrap_or(Behaviour::DEFAULT);
         let brain = behaviour.class.clone();
         let mut minion = super::Minion::new(behaviour, home, items.first().map(|(id, _)| *id));
-        let mods = walker::mods_told(id, &self.content, &spawn.mods, &mut self.ids);
+        let mods = walker::mods_told(id, &self.content, &folded, &mut self.ids);
         minion.sheet = MobSheet::minion(sheet[MOVEMENT_SPEED], &mods);
         if walks {
             let data = &self.content.data;
@@ -332,6 +337,7 @@ impl Sim {
             yaw: spawn.yaw,
             owner: spawn.caster,
             team,
+            parent: spawn.parent,
             home,
             brain,
             items,

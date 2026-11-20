@@ -2171,8 +2171,8 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     let phoenix = phoenixes(&log).last().unwrap().0;
 
     // Prismatic Blast with the gem at no energy, 4 blocks on from where the phoenix was born: the
-    // gem's first pulse blasts at the phoenix and at the puppet, creatures first, and the drain's
-    // first take ends both spawners at once.
+    // spawner's 0x13C blasts at the puppet at its add, the gem's first pulse at the phoenix and at
+    // the puppet, and the drain's first take ends both spawners at the next tick.
     act(
         &harness,
         puppet.id,
@@ -2192,10 +2192,13 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
         .iter()
         .filter(|(_, at, _)| apart(*at, here) < 0.5)
         .count();
-    // The 0x13C's first fire waits for the next tick, after the end (SO14's known difference): the
-    // exe's fire at its add would make it (2, 3).
-    assert_eq!((at_me, blasts.len()), (1, 2));
-    assert!(apart(blasts[0].1, here) >= 0.5, "the phoenix's first");
+    // The 0x13C fires inside its add, before the end (gaps step G1), so its blast at the puppet
+    // may come first: one is at the phoenix.
+    assert_eq!((at_me, blasts.len()), (2, 3));
+    assert!(
+        blasts.iter().any(|(_, at, _)| apart(*at, here) >= 0.5),
+        "the phoenix's"
+    );
     seen.extend(log);
 
     // The faes kill the phoenix, the puppet out of their way: an egg, which Guiding Light hatches.
@@ -4251,4 +4254,309 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     // The watcher was told none of Gum Drop's trigger.
     let trigger = "passive_spawncandy_effect_spawner";
     assert!(held(&watched.log, me, trigger).is_none());
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_shadow_hunter`. Two level 5 puppets of the install's Shadow Hunter, listed since
+/// shadowhunter step SH5, by faes that neither die nor walk and hurt little, their energy full
+/// again at once. A switch starts the cooldowns of the Seekers' picker and its five tiers from
+/// level 1, Sun Snare's from 3 and Sacred Arrow's from 5, never `_01`'s or the basic's, and tells
+/// the watcher the dodge trigger, the fuel's removal and VFX and the mark pulse (a known
+/// difference), never the orb trigger. A pulse marks one of three faes. The basic at the marked
+/// fae blows it up at most once each 0.75 s, each blast a whisper of the hunter's own, which fills
+/// fuel 14. Shadow Seekers at fuel 2 or more: that many seekers, up to 5, born at the hunter in its
+/// 45° fan, fuel 14 at 0, and as many blasts; a press at 0 is cancelled and brings none. A dodge
+/// and another 3 s on: the speed buff ends 8 s after the second. Sun Snare by a fae alone: its mine
+/// blows up within 1 s, stunning the fae about 2.25 s and marking it. Sacred Arrow from each hunter
+/// at one fae: two damage over time copies (a puppet's held use shoots once). The mark's ×1.05
+/// damage is not checked here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stacks_arrows() {
+    use std::sync::Arc;
+    use std::time::Instant;
+    use trove_admin::{LevelSetParams, MobName, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    const SH: &str = "abilities/shadowhunter/revamp";
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor walk, and hurt little.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    let mut base = BaseStats::of(trove_world::data::Data::builtin());
+    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = players.with_world(&content);
+    // The switch's cooldowns by level, the class's wire number 7.
+    let path = |name: &str| format!("{SH}/{name}");
+    let names = "seeker_minion_fuelmanager seeker_npc_02 seeker_npc_03 seeker_npc_04 \
+                 seeker_npc_05 seeker_npc_06 sun_snare sacred_shooter";
+    let cooled: Vec<String> = names.split(' ').map(path).collect();
+    for (level, count) in [(1, 6), (3, 7), (5, 8)] {
+        let slots = players.switch_slots(7, level, &BTreeMap::new(), true);
+        assert_eq!(slots, cooled[..count], "level {level}");
+    }
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let other = harness.allow_and_skip(FRIEND_ACCOUNT, "Second").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let watcher = player.entity;
+    // A level 5 hunter of `account`.
+    let hunter = async |account: u64| {
+        let puppet = add(&harness, account, true).await;
+        let class = ClassName::new("shadowhunter").unwrap();
+        let level = Request::LevelSet(LevelSetParams {
+            account: AccountRef::Id(AccountId(account)),
+            level: 5,
+            class: Some(class.clone()),
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+        act(&harness, puppet.id, PuppetAction::Class { class }).await;
+        puppet
+    };
+    let puppet = hunter(account).await;
+    let second = hunter(other).await;
+    // The second hunter's switch, the later: 46 s on, both Sacred Arrows have cooled.
+    let switched = Instant::now();
+    let me = puppet.entity;
+    let press = async |puppet: u32, name: &str, aim: Option<[f32; 3]>| {
+        let path = Some(PrefabPath::new(name).unwrap());
+        act(&harness, puppet, PuppetAction::Ability { path, aim }).await
+    };
+    // `puppet` stands at `at`, facing `to`.
+    let stand = async |puppet: u32, at: [f32; 3], to: [f32; 3]| {
+        let [x, y, z] = at;
+        act(&harness, puppet, PuppetAction::Teleport { x, y, z }).await;
+        let yaw_degrees = (to[0] - x).atan2(to[2] - z).to_degrees();
+        act(&harness, puppet, PuppetAction::Face { yaw_degrees }).await;
+    };
+    let held = |log: &[RawMessage], holder, name: &str| {
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path(name))?)))
+    };
+    // The spawns in `log` whose prefab ends with `name`, with where in `log` each came.
+    let born = |log: &[RawMessage], name: &str| -> Vec<(usize, reading::ShownObject)> {
+        let shown = log.iter().map(reading::parse_object_spawn).enumerate();
+        let named = |(at, shown): (usize, Option<reading::ShownObject>)| {
+            let shown = shown?;
+            let path = shown.asset_path.as_deref()?;
+            path.ends_with(name).then_some((at, shown))
+        };
+        shown.filter_map(named).collect()
+    };
+    let whispers = |log: &[RawMessage], owner: u64| -> usize {
+        let cubes = log.iter().filter_map(cube_of);
+        (cubes.filter(|(_, item, own)| *own == owner && item.ends_with("/whispers"))).count()
+    };
+    // The fuel 14 each change of the hunter's in `log` tells.
+    let fuels = |log: &[RawMessage]| -> Vec<f32> {
+        let event = |m: &&RawMessage| m.type_id == wire::WorldNetEvent::TYPE_ID;
+        let fuel = |(who, name, params): (u64, String, Vec<Param>)| match params[..] {
+            [Param::Uint(14), _, Param::F32(new)] if who == me && name == "OnFuelChanged" => {
+                Some(new)
+            }
+            _ => None,
+        };
+        let told = log.iter().filter(event).map(server_event);
+        told.filter_map(fuel).collect()
+    };
+    let cancels = async || {
+        let (status, name) = (status(&harness, puppet.id).await, "CancelInteractionRPC");
+        let told = status.received.iter().find(|m| m.name == name);
+        told.map_or(0, |told| told.count)
+    };
+    let world = &mut player.world;
+    let mut watched = Watched::default();
+
+    // The watcher, where the puppets came in, tells where it stands. Three faes 5 apart 8 blocks
+    // off, a fourth 30 blocks off them; the second hunter far away.
+    let [x, y, z] = status(&harness, puppet.id).await.position;
+    world.send(&movement_update(watcher, [x, y, z], 1.0)).await;
+    let fae = PuppetAction::Spawn {
+        mob: MobName::new("fae").unwrap(),
+        count: 1,
+    };
+    for at in [0.0, 5.0, 10.0, -30.0] {
+        stand(puppet.id, [x + 8.0, y, z + at], [x, y, z]).await;
+        act(&harness, puppet.id, fae.clone()).await;
+    }
+    stand(second.id, [x - 60.0, y, z], [x, y, z]).await;
+    let pack_spot = [x + 3.0, y, z + 5.0];
+    stand(puppet.id, pack_spot, [x + 8.0, y, z + 5.0]).await;
+    watched.read_for(world, Duration::from_millis(300)).await;
+    let mut faes = status(&harness, puppet.id).await.mobs;
+    assert_eq!(faes.len(), 4);
+    faes.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
+    let (lone, pack) = (faes[0].clone(), &faes[1..]);
+
+    // The switch's worn effects as main tells them: the mark pulse's too, where the official tells
+    // it to no one (the design's known difference 3.9 item 7); never the orb trigger.
+    let worn = "dodge_combat_effects_spawner passive_whisper_fuel_removel \
+                seeker_vfx_effect_manager passive_shadowwhispers_effect_aoe";
+    for name in worn.split(' ') {
+        watched.until(world, 0, |log| held(log, me, name)).await;
+    }
+    assert!(held(&watched.log, me, "passive_spawnwhispers_effect_spawner").is_none());
+
+    // A pulse by the pack marks one fae, none other within 1 s of it.
+    let mark = "passive_shadowwhispers_effect_spawner";
+    let from = watched.log.len();
+    let marked = |log: &[RawMessage]| -> Vec<(usize, u64)> {
+        let at = |fae: &trove_admin::results::SeenMob| {
+            let first = (0..log.len()).find(|&i| held(&log[i..=i], fae.entity, mark).is_some());
+            first.map(|i| (i, fae.entity))
+        };
+        pack.iter().filter_map(at).collect()
+    };
+    let (first, target) = (watched.until(world, from, |log| marked(log).first().copied())).await;
+    let pulsed = watched.at[from + first];
+    watched.read_for(world, Duration::from_millis(1_000)).await;
+    let near = |(at, _): &&(usize, u64)| watched.at[from + at] <= pulsed + Duration::from_secs(1);
+    assert_eq!(marked(&watched.log[from..]).iter().filter(near).count(), 1);
+
+    // The basic at the marked fae from 5 off, every 0.25 s for 3 s: blasts at least 0.75 s apart,
+    // each a whisper of the hunter's own, none the watcher's, picked into fuel 14.
+    let target = pack.iter().find(|fae| fae.entity == target).unwrap();
+    let [fx, fy, fz] = target.position;
+    let spot = [fx - 5.0, fy, fz];
+    stand(puppet.id, spot, target.position).await;
+    let from = watched.log.len();
+    for _ in 0..12 {
+        press(puppet.id, &path("basic_attack"), Some([fx, fy + 1.0, fz])).await;
+        watched.read_for(world, Duration::from_millis(250)).await;
+    }
+    watched.read_for(world, Duration::from_millis(1_000)).await;
+    let shot = &watched.log[from..];
+    let blasts = born(shot, "shadowmark_basic_fast_explosion_explosion");
+    let times: Vec<Instant> = blasts.iter().map(|(at, _)| watched.at[from + at]).collect();
+    let gaps: Vec<Duration> = times.windows(2).map(|two| two[1] - two[0]).collect();
+    eprintln!("{} mark blasts, apart by {gaps:?}", blasts.len());
+    assert!(blasts.len() >= 3 && gaps.iter().all(|gap| *gap >= Duration::from_millis(700)));
+    let orbs = whispers(shot, me);
+    assert_eq!((orbs, whispers(shot, watcher)), (blasts.len(), 0));
+    let picked = |log: &[RawMessage]| fuels(log).last().copied().filter(|f| *f == orbs as f32);
+    let fuel = watched.until(world, from, picked).await;
+
+    // Shadow Seekers: that many seekers, up to 5, at the hunter's feet in its 45° fan, fuel 14 at
+    // 0, and as many blasts as they reach the faes; a press at 0 is cancelled and brings none.
+    assert!(fuel >= 2.0, "orbs picked {fuel}");
+    let count = (fuel as usize).min(5);
+    let from = watched.log.len();
+    press(puppet.id, &path("seeker_minion_fuelmanager"), None).await;
+    let seekers = watched
+        .until(world, from, |log| {
+            let born = born(log, "seeker_minionspawn_minion");
+            (born.len() == count && fuels(log).contains(&0.0)).then_some(born)
+        })
+        .await;
+    let mut yaws = Vec::new();
+    for (_, seeker) in &seekers {
+        let [sx, _, sz] = seeker.position.expect("placed");
+        assert!((sx - spot[0]).hypot(sz - spot[2]) <= 1.5, "{sx} {sz}");
+        yaws.push(seeker.yaw.expect("turned").to_degrees());
+    }
+    yaws.sort_by(f32::total_cmp);
+    eprintln!("{count} seekers facing {yaws:?}");
+    let fan = yaws[count - 1] - yaws[0];
+    assert!(count >= 2 && (fan - 45.0).abs() <= 2.0, "{yaws:?}");
+    let exploded = |log: &[RawMessage]| born(log, "seeker_effect_explosion").len() == count;
+    watched
+        .until(world, from, |log| exploded(log).then_some(()))
+        .await;
+    let (again, cancelled) = (watched.log.len(), cancels().await);
+    press(puppet.id, &path("seeker_minion_fuelmanager"), None).await;
+    watched.read_for(world, Duration::from_millis(1_500)).await;
+    assert!(born(&watched.log[again..], "seeker_minionspawn_minion").is_empty());
+    assert!(
+        cancels().await > cancelled,
+        "the press at 0 is not cancelled"
+    );
+
+    // A dodge, and another 3 s on: the speed buff, which ends 8 s after the second.
+    let from = watched.log.len();
+    press(puppet.id, "ability_dodge", None).await;
+    let buffed = |log: &[RawMessage]| held(log, me, "dodge_buff_speed_stats");
+    let buff = watched.until(world, from, buffed).await;
+    watched.read_for(world, Duration::from_secs(3)).await;
+    press(puppet.id, "ability_dodge", None).await;
+    let redodged = Instant::now();
+
+    // Sun Snare by the lone fae, just after a pulse so that none marked it: the mine, its blast
+    // within 1 s, the fae stunned about 2.25 s and marked.
+    let phase = (pulsed.elapsed().as_millis() % 5_000) as u64;
+    watched
+        .read_for(world, Duration::from_millis(5_300 - phase))
+        .await;
+    let [lx, ly, lz] = lone.position;
+    stand(puppet.id, [lx - 3.0, ly, lz], lone.position).await;
+    let from = watched.log.len();
+    press(puppet.id, &path("sun_snare"), Some(lone.position)).await;
+    let snared = |log: &[RawMessage]| held(log, lone.entity, "sun_snare_effect_snare");
+    let stun = watched.until(world, from, snared).await;
+    let stunned = Instant::now();
+    let log = &watched.log[from..];
+    let first = |name: &str| born(log, name).first().expect(name).0;
+    let (mine, blast) = (
+        first("sun_snare_effect_mine"),
+        first("sun_snare_effect_explosion"),
+    );
+    assert!(watched.at[from + blast] - watched.at[from + mine] <= Duration::from_secs(1));
+    assert!(
+        held(&log[blast..], lone.entity, mark).is_some(),
+        "not marked"
+    );
+    let freed = |log: &[RawMessage]| removed_from(log, lone.entity, stun.0, stun.1).then_some(());
+    watched.until(world, from, freed).await;
+    let lasted = stunned.elapsed();
+    eprintln!("the stun lasted {lasted:?}");
+    assert!((Duration::from_millis(1_900)..=Duration::from_millis(2_800)).contains(&lasted));
+    stand(puppet.id, pack_spot, pack[1].position).await;
+    let ended = |log: &[RawMessage]| removed_from(log, me, buff.0, buff.1).then_some(());
+    watched.until(world, 0, ended).await;
+    let lasted = redodged.elapsed();
+    eprintln!("the dodge buff ended {lasted:?} after the second dodge");
+    assert!((Duration::from_millis(7_500)..=Duration::from_millis(9_000)).contains(&lasted));
+
+    // Sacred Arrow, once the switch's 45 s have run, from each hunter at one fae, 5 and 9 off:
+    // two copies of its damage over time.
+    let wait = Duration::from_millis(46_000).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    let [fx, fy, fz] = pack[0].position;
+    let from = watched.log.len();
+    for (hunter, off) in [(puppet.id, 5.0), (second.id, 9.0)] {
+        stand(hunter, [fx - off, fy, fz], pack[0].position).await;
+        press(hunter, &path("sacred_shooter"), Some([fx, fy + 1.0, fz])).await;
+    }
+    let copies = |log: &[RawMessage]| {
+        let added = |i: usize| held(&log[i..=i], pack[0].entity, "sacred_bullet_damage");
+        let ids: std::collections::BTreeSet<_> = (0..log.len()).filter_map(added).collect();
+        (ids.len() == 2).then_some(())
+    };
+    watched.until(world, from, copies).await;
 }

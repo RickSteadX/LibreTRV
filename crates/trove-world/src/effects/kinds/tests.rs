@@ -1158,6 +1158,8 @@ fn a_players_damage_over_time_slows_its_holder_while_held_and_grows_at_each_refr
     };
     damage.modifiers = vec![modifier(8, op::MULTIPLY, 0.5, "testslow")];
     damage.growth = 0.1;
+    // Refreshable (f6), as a refresh needs since gaps step G4.
+    burn.refreshes.refreshable = true;
     let mut rig = Rig::new([burn], Some(1));
     let alice = rig.join(1);
     rig.join(2);
@@ -2239,7 +2241,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         offset: [0.0; 3],
         delay: 0.0,
     };
-    let aura = Prefab {
+    let mut aura = Prefab {
         finder: Some(Finder {
             count: 16,
             source: "Chunk".into(),
@@ -2254,6 +2256,8 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         }),
         ..prefab(AURA, 0x108, base(10.0), EffectDetail::Pulse(pulse))
     };
+    // Refreshable (f6), as a refresh needs since gaps step G4.
+    aura.refreshes.refreshable = true;
     let nothing = || hit(0, 4, 0.0, "");
     let burn = dot(DOT, 0.1, 1.0, hit(10, 1, 1.0, ""), nothing(), nothing());
     let mut rig = Rig::new([aura, burn], Some(1));

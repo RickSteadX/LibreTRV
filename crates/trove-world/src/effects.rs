@@ -37,13 +37,18 @@
 //! same prefab from the same caster is refreshed; of a mob's cast, the first copy its base's
 //! [`trove_content::tables::Refreshes`] lets, and a 0x108's fire leaves a held copy that takes no
 //! refresh alone (FACT `FUN_1406bbd20`; the fire's INFERRED, the Dreadnought's C19; Shadow Titans
-//! step HK5), a mob's damage copy `COPY_HOLD` past its life; of a player's chain's `Caster` apply
-//! where a refresh would lose its work (a shaped hit, a held delayed 0x5C whose list is pending, a
-//! refreshable base with a cap (f8)), its own copy that rule lets (FACT the same; scoped ours, the
-//! Revenant's step RV4). Otherwise the effect is added, in map f0 for a hit's f16 and in f1 with
-//! `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with f20 false, refreshes a
-//! copy with the source 0 whatever item cast it (ours), so a client's item ids cannot stack copies;
-//! a worn item's refreshes none (FACT), nor a 0x158's by no one (FACT, `Sim::apply_area`).
+//! step HK5), a mob's damage copy `COPY_HOLD` past its life; of a player's chain's, its item casts
+//! too, the first copy that rule lets from any caster, which keeps its caster, or its own held
+//! delayed 0x5C whose list went on (FACT the same, `FUN_1406c0560`; the Revenant's step RV4, gaps
+//! step G4), but of one that never ends, of f6 0 and no shaped hit or delay, its own copy, of the
+//! same parent where that copy's live parent takes it along at its end (ours, gaps GD10, of f6 0
+//! alone). A leech takes every re-apply on its first copy, refreshed where its base lets and else
+//! only renewed, and an intercept refreshes with f6 alone, with its s1.f6 from its caster alone
+//! (FACT `FUN_1406ed2b0`, `FUN_1406e6600`). Otherwise the effect is added, in map f0 for a hit's
+//! f16 and in f1 with `TRANSIENT` for an applier's (INFERRED). An item's own cast, a 0x10E with f20
+//! false, owns a copy with the source 0 whatever item cast it (ours), so a client's item ids cannot
+//! stack copies past the rule; a worn item's refreshes none (FACT), nor a 0x158's by no one (FACT,
+//! `Sim::apply_area`).
 //! [`Application`] says what became of each prefab the apply reached, and `MAX_DEPTH` and
 //! `MAX_STEPS` stop content that loops.
 //!
@@ -61,10 +66,14 @@
 //! apply theirs with the caught effect's caster and source (ours: the exe's one fire reads f9 and
 //! f10 for them too, but every listed one holds f9 and shares the caught effect's caster, and the
 //! source would move). Not checked: base f3's world flag, which no troved world sets. A mob's
-//! cooldown of a path is the one an add of an effect of base f9 starts on it (INFERRED the writer,
-//! census section 33; Shadow Titans step DN1), its end told as its abilities' are, where its prefab
-//! holds 0x112 (`WorldEvent::MobCooled`; Shadow Titans T5); a player's is an entry of its 0x112,
-//! started as a 0x322's start is (the bard's step BD3).
+//! cooldown of a path is the one an apply of an effect of base f9 starts on it once it landed
+//! (added, refreshed, ran, spawned or timed), never a refused or caught one (FACT the check, then
+//! the refresh's start, `FUN_1406c0560`; INFERRED the writer and the others, census section 33;
+//! Shadow Titans step DN1, the Shadow Hunter's step SH1), its end told as its abilities' are,
+//! silent under `silentcooldown`, where its prefab holds 0x112 (`WorldEvent::MobCooled`; Shadow
+//! Titans T5); a player's is an entry of its 0x112, started as a 0x322's start is (the bard's step
+//! BD3). A trigger's spawn on its dead holder skips the apply, so it neither checks nor starts one
+//! (no such prefab known).
 //!
 //! An effect lasts f4 × f25 seconds, × f7 on a player, and a negative one never ends. It ends at
 //! the instance's first tick past its end, a heal (0x1D6) at the first after its add: each apply
@@ -83,10 +92,11 @@
 //! 0x10E puts on it (`Sim::apply_untold`). An effect ends at its prefab's 0x142 if that comes
 //! first, refreshed or not (FACT `FUN_1406ed5f0`): a mob's cast since Shadow Titans step HK6,
 //! every caster's since the Tomb Raiser's step TR12, so a one-fire 0x108 fires again at its next
-//! add. The stun, the damage over time, the shield, the periodic kinds (0x13C, and 0x108, which
-//! fires first at its add), the triggers (0x12C, 0x388, a jump's, and 0x5A, a ride's), the shaped
-//! hit (0x2FE), the scale by health (0x2BC) and the leech (0x232) have their own files; a refresh
-//! leaves a kind's state as it was, but a leech's spent use, which it renews (`leech`). A played
+//! add. The stun, the damage over time, the shield, the periodic kinds (0x13C and 0x108, which fire
+//! inside their add when due), the triggers (0x12C, 0x388, a jump's, and 0x5A, a ride's), the
+//! shaped hit (0x2FE), the scale by health (0x2BC) and the leech (0x232) have their own files; a
+//! refresh leaves a kind's state as it was, but a leech's spent use, which it renews (`leech`), and
+//! a shield's count of uses, which starts again (FACT `FUN_14078bb80`). A played
 //! animation (0x2BA) goes as a heal does (FACT `FUN_1405fba90`), its state played on a minion
 //! (`crate::ability_entities`), and so do a
 //! fuel change (0x20C), its holder's pool changed first (FACT `FUN_1406de0e0`, [`crate::fuel`]), an
@@ -139,7 +149,9 @@
 //! is told, OBSERVED, lunarlancer step LL8), a drain (0x25E), whose minion's spawn carries no
 //! effect either, nor of a held 0x5C's stats child (0x110) on a player that shows nothing, whose
 //! mods alone are told (INFERRED: OBSERVED 11 of 11 ghost forms, tombraiser step TR3), nor of a
-//! fuel tier's (OBSERVED the Vanguardian's one wear; crimefighter step CF5A); a mob's
+//! fuel tier's (OBSERVED the Vanguardian's one wear; crimefighter step CF5A), nor of one the server
+//! puts on a player (`Via::System`), whose mods alone are told and whose refresh is its
+//! `ResetActivationTime` alone, to that player (OBSERVED 0 of 317 in a 0x102; gaps step G3); a mob's
 //! cast on itself that its 0x142 ends is told too (OBSERVED 103-463 capture 2026-11-14: the
 //! Hydrakken's two magnet auras in f1 from its splitter's tick to their 3 s). A player who comes
 //! later is shown what is held, and the mods of a player's untold ones (`show`). A mob's death or a
@@ -164,15 +176,15 @@ use trove_content::tables::{
     APPLY_EFFECTS_COMPONENT, AbilityUse, Applies, ApplyEffects, Aura, BARE_EFFECT_COMPONENT,
     Condition, CooldownChange, DRAIN_COMPONENT, DamageInfo, EffectBase, EffectDetail,
     FUEL_POOLS_COMPONENT, GRAPH_MODE, GRAPPLE_ATTACH_COMPONENT, INTERCEPT_COMPONENT,
-    InterceptEntry, Modifier, Prefab, RandomEffect, Readiness, Requirements, STAT_EFFECT_COMPONENT,
-    SlotCooldown, StatEffect, TAGS_COMPONENT, prefab_key,
+    InterceptEntry, Modifier, Periodic, Prefab, Prefabs, RandomEffect, Readiness, Requirements,
+    STAT_EFFECT_COMPONENT, SlotCooldown, StatEffect, TAGS_COMPONENT, prefab_key,
 };
 
 use crate::abilities::NO_REDUCTION;
 use crate::ability_entities::{life_end, root_of, spawn_effects};
 use crate::cooldowns::{Cooldowns, SILENT, START_SOUND, Started};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
-use crate::instance::{Instance, Sim, Vitals};
+use crate::instance::{Instance, Landed, Sim, Vitals};
 use crate::mobs::sheet::{FIRST_EFFECT_KEY, MobModifier, MobSheet, SheetChange};
 use crate::motion::Blocks;
 use crate::stats::{MAX_HEALTH, POWER_RANK, Source, StatSheet};
@@ -306,6 +318,9 @@ pub enum Via {
     /// An applier, 0x5C or 0x10E, which builds the effect through `FUN_1406c2460` (FACT) and so
     /// adds `TRANSIENT` (FACT): map f1 (INFERRED, the same 6 cases).
     Applier,
+    /// The server's own apply to a player, a jump's or a placed block's (tuning.yaml's `player`,
+    /// `Sim::apply_system`; FACT `FUN_1406c2720`): map f1 as an applier's (ours, never told).
+    System,
 }
 
 impl Via {
@@ -314,7 +329,7 @@ impl Via {
     pub fn map(self) -> EffectMap {
         match self {
             Self::Hit => EffectMap::F0,
-            Self::Applier => EffectMap::F1,
+            Self::Applier | Self::System => EffectMap::F1,
         }
     }
 
@@ -404,6 +419,9 @@ pub struct Effect {
     pub parent: Option<EntityId>,
     /// Whether the players are told of it (module docs).
     pub told: bool,
+    /// Whether a refresh tells its player holder its `ResetActivationTime` alone: one the server
+    /// put on a player ([`Via::System`], module docs).
+    pub rpc_refresh: bool,
     /// When it started, or was last refreshed, on the instance's clock.
     pub start: Instant,
     /// When it ends; `None` for one that never does.
@@ -530,8 +548,8 @@ pub struct EffectStore {
     /// The dead holder whose own death trigger's effect applies now, live for that apply alone
     /// (`trigger`).
     mourned: Option<EntityId>,
-    /// The holder the hit whose f16 applies now just killed, which takes that apply's drops alone
-    /// (`Sim::takes_dead`).
+    /// The holder the hit whose f16 applies now just killed, or a trigger's fire's dead target
+    /// still placed (`trigger`), which takes that apply's drops alone (`Sim::takes_dead`).
     pub(crate) just_killed: Option<EntityId>,
     /// The replacements mode-2 intercepts queued at removals, each with how it is asked, applied
     /// as soon as an apply or the effects' tick may (`Sim::catch_removal`).
@@ -619,21 +637,27 @@ impl Sim {
     }
 
     /// Whether the dead holder of `ask` takes `found` all the same: the hit whose f16 this is just
-    /// killed it, and `found` is a drop or a one-shot 0x5C that adds nothing to it nor sends its
-    /// list to its owner, so a kill still drops its candy and nothing else goes on the corpse or its
-    /// player (INFERRED, the Candy Barbarian's step CB1: the exe puts f16 on after the killing
-    /// damage, FACT `FUN_140765e60`).
+    /// killed it, and `found` only drops ([`Sim::drops_only`]), so a kill still drops its candy and
+    /// nothing else goes on the corpse or its player (INFERRED, the Candy Barbarian's step CB1: the
+    /// exe puts f16 on after the killing damage, FACT `FUN_140765e60`); a trigger's fire on it the
+    /// same (the Shadow Hunter's step SH2).
     fn takes_dead(&self, ask: Ask, found: &Prefab) -> bool {
-        let shown = shows(found) && self.ents.brain.contains_key(&ask.caster);
         self.effects.just_killed == Some(ask.holder)
             && self.ents.holder.contains_key(&ask.holder)
-            && match found.effect.as_ref().map(|effect| &effect.detail) {
-                Some(EffectDetail::Drop(_)) => true,
-                Some(EffectDetail::Apply(list)) => {
-                    !list.held && !list.to_owner && list.delay <= 0.0 && !shown
-                }
-                _ => false,
+            && self.drops_only(ask.caster, found)
+    }
+
+    /// Whether `found` cast by `caster` only drops: a drop, or a one-shot 0x5C that adds nothing to
+    /// its holder nor sends its list to its owner.
+    fn drops_only(&self, caster: EntityId, found: &Prefab) -> bool {
+        let shown = shows(found) && self.ents.brain.contains_key(&caster);
+        match found.effect.as_ref().map(|effect| &effect.detail) {
+            Some(EffectDetail::Drop(_)) => true,
+            Some(EffectDetail::Apply(list)) => {
+                !list.held && !list.to_owner && list.delay <= 0.0 && !shown
             }
+            _ => false,
+        }
     }
 
     /// Whether `holder` holds `tag`, among its own prefab's tags or an effect's it holds (FACT
@@ -719,9 +743,21 @@ impl Sim {
         requirements: &Requirements,
         now: Instant,
     ) -> bool {
+        let owner = self.ents.owner.get(&holder).copied();
+        self.meets_as((holder, owner), requirements, now)
+    }
+
+    /// [`Sim::meets_all`] for `holder` of `owner`, which may not be born yet (a minion's spawn
+    /// mods, `crate::ability_entities`).
+    pub(crate) fn meets_as(
+        &self,
+        (holder, owner): (EntityId, Option<EntityId>),
+        requirements: &Requirements,
+        now: Instant,
+    ) -> bool {
         // Its controlling entity taken as its owner (INFERRED).
-        let actor = match self.ents.owner.get(&holder) {
-            Some(&owner) if requirements.of_controller => owner,
+        let actor = match owner {
+            Some(owner) if requirements.of_controller => owner,
             _ => holder,
         };
         (requirements.conditions.iter()).all(|condition| self.meets(actor, condition, now))
@@ -859,7 +895,7 @@ fn start_one(
 }
 
 /// Whether `tags` hold `tag`, compared without case (ours).
-fn has_tag(tags: &[String], tag: &str) -> bool {
+pub(crate) fn has_tag(tags: &[String], tag: &str) -> bool {
     tags.iter().any(|held| held.eq_ignore_ascii_case(tag))
 }
 
@@ -1016,7 +1052,7 @@ impl Sim {
         let Some(effect) = &found.effect else {
             // A 0x220, which has no effect base to intercept or check.
             self.set_removal(ask.holder, found.sets_removal.unwrap_or(-1.0), now);
-            out.steps.push(step(Outcome::Timed));
+            self.push_step(ask.holder, found, step(Outcome::Timed), now, out);
             return;
         };
         if !has_tag(&found.tags, NOT_INTERCEPTABLE)
@@ -1035,7 +1071,7 @@ impl Sim {
                 if list.delay > 0.0 {
                     let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                     self.time_list(id, list.delay, now);
-                    out.steps.push(step(Outcome::Added(id)));
+                    self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                     return;
                 }
                 // A mob's with a shape the players see is held, and told, for two ticks (module
@@ -1045,9 +1081,9 @@ impl Sim {
                     if let Some(added) = self.effects.get_mut(id) {
                         added.end = Some(now + TOLD_HOLD);
                     }
-                    out.steps.push(step(Outcome::Added(id)));
+                    self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 } else {
-                    out.steps.push(step(Outcome::Ran));
+                    self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
                 }
                 let Some(holder) = self.list_holder(ask.holder, list) else {
                     return;
@@ -1059,27 +1095,27 @@ impl Sim {
                 return;
             }
             EffectDetail::Random(random) => {
-                out.steps.push(step(Outcome::Ran));
+                self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
                 if let Some(entry) = self.pick_entry(random) {
                     self.apply_step(ask, entry, Via::Hit, now, depth + 1, out);
                 }
                 return;
             }
             EffectDetail::Once(applies) => {
-                out.steps.push(step(Outcome::Ran));
+                self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
                 let caster = self.cast_by(ask.holder, applies);
                 let once = Ask { caster, ..ask };
                 self.apply_step(once, &applies.effect, Via::of(applies), now, depth + 1, out);
                 return;
             }
             EffectDetail::Drop(drop) => {
-                out.steps.push(step(Outcome::Ran));
+                self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
                 out.events
                     .extend(self.drop_pickups((ask.holder, ask.caster), drop, now));
                 return;
             }
             EffectDetail::Spawn(_) => {
-                out.steps.push(step(Outcome::Spawn));
+                self.push_step(ask.holder, found, step(Outcome::Spawn), now, out);
                 // A mob's with attachment effects is held, and told, for two ticks (module docs).
                 if self.ents.brain.contains_key(&ask.caster) && found.has(ATTACHMENTS) {
                     let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
@@ -1101,7 +1137,7 @@ impl Sim {
                 if let Some(added) = self.effects.get_mut(id) {
                     added.end = Some(now);
                 }
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 let healer = if ask.caster == NO_CASTER {
                     ask.holder
                 } else {
@@ -1120,7 +1156,7 @@ impl Sim {
                 if let Some(added) = self.effects.get_mut(id) {
                     added.end = Some(now);
                 }
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 if play.mode == GRAPH_MODE {
                     self.play(ask.holder, &play.state, now);
                 }
@@ -1134,7 +1170,7 @@ impl Sim {
                 if let Some(added) = self.effects.get_mut(id) {
                     added.end = Some(now);
                 }
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 return;
             }
             EffectDetail::Absorb(absorb) => {
@@ -1152,7 +1188,7 @@ impl Sim {
                     let removal = self.ents.removal.entry(ask.holder).or_insert(gone);
                     *removal = (*removal).min(gone);
                 }
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 return;
             }
             EffectDetail::Renew(renew) => {
@@ -1162,11 +1198,11 @@ impl Sim {
                 if let Some(added) = self.effects.get_mut(id) {
                     added.end = Some(now);
                 }
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 return;
             }
             EffectDetail::Remove(remove) => {
-                out.steps.push(step(Outcome::Ran));
+                self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
                 // Its paths in turn, each removal's mode 2 before the next (module docs).
                 for path in &remove.paths {
                     let first = self.effects.on(ask.holder).find(|e| e.prefab == *path);
@@ -1185,13 +1221,13 @@ impl Sim {
             }
             EffectDetail::CooldownChange(change) => {
                 let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 out.events.extend(self.change_cooldowns(ask.holder, change));
                 return;
             }
             EffectDetail::SlotCooldown(cooldown) => {
                 let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 out.events.extend(self.start_slots(ask.holder, cooldown));
                 return;
             }
@@ -1205,7 +1241,7 @@ impl Sim {
                     return;
                 }
                 let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
-                out.steps.push(step(Outcome::Added(id)));
+                self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 let child = Ask {
                     parent: Some(id),
                     ..ask
@@ -1215,40 +1251,57 @@ impl Sim {
             }
             _ => {}
         }
-        // A mob's cast refreshes by its base's rule alone, and so does a player's chain's where a
-        // refresh would lose the effect's work (module docs).
+        // A mob's cast refreshes by its base's rule alone, and so does a player's chain's, its
+        // item casts too, but where it never ends and a refresh loses no work (module docs).
         let (by_mob, rule) = (self.ents.brain.contains_key(&ask.caster), found.refreshes);
         // A held one: a one-shot one with a delay was added above.
         let delayed = matches!(&effect.detail, EffectDetail::Apply(list) if list.delay > 0.0);
-        let loses_work = matches!(effect.detail, EffectDetail::ShapedHit(_))
-            || delayed
-            || (rule.refreshable && rule.most > 0);
-        let by_rule = loses_work
-            && matches!(ask.refresh, Refresh::Caster)
-            && self.player_of(root_of(&self.ents, ask.caster)).is_some();
-        // Fuel tiers start again whoever cast the held copy, but a worn item's go on (module docs).
-        let tiers = matches!(effect.detail, EffectDetail::FuelTiers(_))
-            && !matches!(ask.refresh, Refresh::Never);
-        let held_copy = self
-            .effects
-            .on(ask.holder)
-            .find(|other| {
-                other.prefab == key
-                    && match ask.refresh {
-                        _ if tiers => true,
-                        _ if by_mob => rule.lets(other.refreshes, other.caster == ask.caster),
-                        // A delayed copy whose list went on loses nothing (module docs).
-                        _ if by_rule => {
-                            let fired = delayed && other.state.next_fire.is_none();
-                            other.caster == ask.caster
-                                && (fired || rule.lets(other.refreshes, true))
-                        }
-                        Refresh::Caster | Refresh::Keep => other.caster == ask.caster,
-                        Refresh::Source => other.caster == ask.caster || other.source == ask.source,
-                        Refresh::Never => false,
+        let lasting = effect.base.duration < 0.0
+            && !rule.refreshable
+            && !delayed
+            && !matches!(effect.detail, EffectDetail::ShapedHit(_));
+        let players = matches!(ask.refresh, Refresh::Source)
+            || (matches!(ask.refresh, Refresh::Caster)
+                && self.player_of(root_of(&self.ents, ask.caster)).is_some());
+        let by_rule = players && !lasting;
+        let own = |other: &Effect| {
+            other.caster == ask.caster
+                || (matches!(ask.refresh, Refresh::Source) && other.source == ask.source)
+        };
+        // Fuel tiers start again whoever cast the held copy, but a worn item's go on, and a leech
+        // and an intercept refresh by their own rules (module docs).
+        let worn = matches!(ask.refresh, Refresh::Never);
+        let tiers = matches!(effect.detail, EffectDetail::FuelTiers(_)) && !worn;
+        let leech = matches!(effect.detail, EffectDetail::Leech(_)) && !worn;
+        let intercept = match &effect.detail {
+            EffectDetail::Intercept(intercept) if !worn => Some(intercept.own_caster),
+            _ => None,
+        };
+        // A held copy whose live parent takes it along at its end (`Sim::takes_along`).
+        let taken = |other: &Effect| {
+            let parent = other.parent.and_then(|parent| self.effects.get(parent));
+            parent.is_some_and(|parent| self.takes_along(&parent.prefab))
+        };
+        let held_copy = self.effects.on(ask.holder).find(|other| {
+            other.prefab == key
+                && match (ask.refresh, intercept) {
+                    _ if tiers || leech => true,
+                    (_, Some(own_caster)) => {
+                        rule.refreshable && (!own_caster || other.caster == ask.caster)
                     }
-            })
-            .map(|other| other.id);
+                    _ if by_mob => rule.lets(other.refreshes, other.caster == ask.caster),
+                    // A delayed copy whose list went on loses nothing (module docs).
+                    _ if by_rule => {
+                        let fired = delayed && other.state.next_fire.is_none();
+                        (fired && own(other)) || rule.lets(other.refreshes, own(other))
+                    }
+                    _ if players => own(other) && (other.parent == ask.parent || !taken(other)),
+                    (Refresh::Caster | Refresh::Keep, _) => other.caster == ask.caster,
+                    (Refresh::Source, _) => own(other),
+                    (Refresh::Never, _) => false,
+                }
+        });
+        let held_copy = held_copy.map(|other| other.id);
         let keeps = matches!(ask.refresh, Refresh::Keep) && !(by_mob && rule.refreshable);
         let held = |other: &Effect| other.prefab == key && other.caster == ask.caster;
         if keeps && self.effects.on(ask.holder).any(held) {
@@ -1256,8 +1309,14 @@ impl Sim {
             return;
         }
         if let Some(id) = held_copy {
-            self.refresh_effect(id, ask.source, &effect.base, now, &mut out.events);
-            out.steps.push(step(Outcome::Refreshed(id)));
+            // A leech its base lets no refresh is only renewed (module docs).
+            match self.effects.get_mut(id) {
+                Some(held) if leech && !rule.lets(held.refreshes, own(held)) => {
+                    held.state.leeched = false;
+                }
+                _ => self.refresh_effect(id, ask.source, &effect.base, now, &mut out.events),
+            }
+            self.push_step(ask.holder, found, step(Outcome::Refreshed(id)), now, out);
             // A held 0x5C applies its list at each apply, and fuel tiers start again (module docs).
             match &effect.detail {
                 EffectDetail::Apply(list) => {
@@ -1273,7 +1332,7 @@ impl Sim {
             return;
         }
         let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
-        out.steps.push(step(Outcome::Added(id)));
+        self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
         // A mob's fire: one a mob cast, or a ranked mob's own 0x108 cast by no one once its owner
         // went (`Sim::cast_by`).
         let fired_by = ask.parent.and_then(|fire| self.effects.get(fire));
@@ -1290,11 +1349,55 @@ impl Sim {
                 };
                 self.apply_list(child, list, now, depth, out);
             }
-            EffectDetail::Pulse(_) if self.due(id, now) => self.pulse(id, now, depth + 1, out),
-            EffectDetail::Drain(drain) => out.events.extend(self.drain(id, drain, now)),
-            EffectDetail::Convert(transformer) => self.convert(id, transformer, now),
             EffectDetail::ShapedHit(shaped) => self.shaped_hit(id, shaped, now, depth + 1, out),
+            // A timer due at its add fires inside it, as the exe's start does (`periodic`).
+            _ if self.due(id, now) => self.fire_timer(id, now, depth + 1, out),
             _ => {}
+        }
+    }
+
+    /// Pushes `step`, what became of `found` on `holder` at `now`: one that landed (added,
+    /// refreshed, ran, spawned or timed) starts the holder's cooldown of its path (module docs).
+    fn push_step(
+        &mut self,
+        holder: EntityId,
+        found: &Prefab,
+        step: Step,
+        now: Instant,
+        out: &mut Application,
+    ) {
+        let lands = matches!(
+            step.outcome,
+            Outcome::Added(_)
+                | Outcome::Refreshed(_)
+                | Outcome::Ran
+                | Outcome::Spawn
+                | Outcome::Timed
+        );
+        if lands {
+            self.cool(holder, &step.prefab, found, now, &mut out.events);
+        }
+        out.steps.push(step);
+    }
+
+    /// The start at `now` of `holder`'s cooldown of the path `key` for `found`'s base f9, where
+    /// it is above 0 (module docs): a brain holder's until its end, else a player's 0x112 entry.
+    fn cool(
+        &mut self,
+        holder: EntityId,
+        key: &str,
+        found: &Prefab,
+        now: Instant,
+        events: &mut Vec<Outgoing>,
+    ) {
+        let cools = Duration::try_from_secs_f32(found.apply_cooldown).ok();
+        let Some(cools) = cools.filter(|cools| !cools.is_zero()) else {
+            return;
+        };
+        if let Some(mind) = self.ents.brain.get_mut(&holder) {
+            mind.cooling.insert(key.to_owned(), now + cools);
+        } else {
+            events.extend(self.start_path(holder, key, found));
         }
     }
 
@@ -1447,10 +1550,10 @@ impl Sim {
         events
     }
 
-    /// The start of `holder`'s cooldown of the path `key`, a player's or nothing, at the add of
-    /// `found`, whose base f9 is above 0 (module docs): for f9 seconds with one charge, silent
-    /// under [`SILENT`], its owner told (FACT `FUN_14065ccf0`; INFERRED the add, the bard's step
-    /// BD3).
+    /// The start of `holder`'s cooldown of the path `key`, a player's or nothing, at an apply of
+    /// `found` that landed, whose base f9 is above 0 (module docs): for f9 seconds with one charge,
+    /// silent under [`SILENT`], its owner told (FACT `FUN_14065ccf0`; INFERRED the add, the bard's
+    /// step BD3).
     fn start_path(&mut self, holder: EntityId, key: &str, found: &Prefab) -> Option<Outgoing> {
         let session = *self.ents.session.get(&holder)?;
         let player = self.players.get_mut(&session)?;
@@ -1628,6 +1731,9 @@ impl Sim {
         effect.start = now;
         effect.refreshes = effect.refreshes.saturating_add(1);
         effect.state.leeched = false;
+        if effect.state.shield_hits.is_some() {
+            effect.state.shield_hits = Some(0);
+        }
         let on_player = self.ents.session.contains_key(&effect.holder);
         let (was_end, was_source) = (effect.end, effect.source);
         effect.end = end_of(base, on_player, now)
@@ -1649,9 +1755,6 @@ impl Sim {
             && effect.end.is_none()
             && effect.source == was_source
             && grown.is_empty();
-        if !effect.told || unchanged {
-            return;
-        }
         let event = WorldEvent::EffectRefreshed {
             holder: effect.holder,
             effect: id,
@@ -1661,7 +1764,16 @@ impl Sim {
             source: patched,
             start: now,
             grown,
+            patch: !effect.rpc_refresh,
         };
+        if effect.rpc_refresh {
+            let to = self.ents.session.get(&effect.holder);
+            events.extend(to.map(|&to| Outgoing::new(to, event)));
+            return;
+        }
+        if !effect.told || unchanged {
+            return;
+        }
         events.extend(self.to_all(&event));
     }
 
@@ -1699,7 +1811,8 @@ impl Sim {
         let particle = component.component == BARE_EFFECT_COMPONENT && found.has(VFX_MODULE);
         let shown = shows(found) || particle;
         // A grapple's attach is told (OBSERVED 4 of 4; crate::ability_entities's `grapple`).
-        let told = (!found.is_inline() || component.component == GRAPPLE_ATTACH_COMPONENT)
+        let told = via != Via::System
+            && (!found.is_inline() || component.component == GRAPPLE_ATTACH_COMPONENT)
             && ![DRAIN_COMPONENT, INTERCEPT_COMPONENT].contains(&component.component)
             && (shown || !mods_alone)
             && (!SERVER_ONLY.contains(&component.component)
@@ -1717,6 +1830,7 @@ impl Sim {
             tags,
             parent: ask.parent,
             told,
+            rpc_refresh: via == Via::System && on_player,
             start: now,
             end: lasts.into_iter().chain(removal).min(),
             removal,
@@ -1724,13 +1838,6 @@ impl Sim {
             state: KindState::starting(found, now),
         };
         debug!(holder = %ask.holder, effect = %id, prefab = %key, "effect added");
-        let cools = Duration::try_from_secs_f32(found.apply_cooldown).ok();
-        let cools = cools.filter(|cools| !cools.is_zero());
-        if let (Some(cools), Some(mind)) = (cools, self.ents.brain.get_mut(&ask.holder)) {
-            mind.cooling.insert(key.to_owned(), now + cools);
-        } else if cools.is_some() {
-            events.extend(self.start_path(ask.holder, key, found));
-        }
         if told {
             let event = WorldEvent::EffectAdded {
                 holder: ask.holder,
@@ -1880,6 +1987,25 @@ impl Sim {
         }
     }
 
+    /// Whether an effect of `prefab` takes its children along at its end: a held 0x5C's when its
+    /// s1.f3 says so (FACT `FUN_140792900`), a pulse's with its s1.f11 (FACT `FUN_1405fcd40`) or
+    /// when they are auras (`aura`), a trigger's with its f20, a ride trigger's always (`trigger`)
+    /// and a cooldown watcher's always (FACT `FUN_14065db90`).
+    fn takes_along(&self, prefab: &str) -> bool {
+        let found = self.content.prefabs.get(prefab);
+        match found.and_then(|found| Some(&found.effect.as_ref()?.detail)) {
+            Some(EffectDetail::Apply(list) | EffectDetail::Aura(Aura { list, .. })) => {
+                list.ends_children
+            }
+            Some(EffectDetail::Pulse(pulse)) => {
+                pulse.applies.removed_at_end || self.spreads_aura(&pulse.applies)
+            }
+            Some(EffectDetail::Trigger(trigger)) => trigger.removes_at_end,
+            Some(EffectDetail::RideTrigger { .. } | EffectDetail::CooldownWatch { .. }) => true,
+            _ => false,
+        }
+    }
+
     /// [`Sim::end_effect`] of `id` alone, with its children.
     fn end_one(&mut self, id: EntityId, told: bool, events: &mut Vec<Outgoing>) {
         let Some(effect) = self.effects.remove(id) else {
@@ -1897,23 +2023,7 @@ impl Sim {
         if !self.effects.bulk {
             self.catch_removal(&effect, events);
         }
-        // A held 0x5C's children go with it when its s1.f3 says so (FACT `FUN_140792900`), a
-        // pulse's with its s1.f11 (FACT `FUN_1405fcd40`) or when they are auras (`aura`), a
-        // trigger's with its f20, a ride trigger's always (`trigger`) and a cooldown watcher's
-        // always (FACT `FUN_14065db90`).
-        let found = self.content.prefabs.get(&effect.prefab);
-        let ends_children = match found.and_then(|found| Some(&found.effect.as_ref()?.detail)) {
-            Some(EffectDetail::Apply(list) | EffectDetail::Aura(Aura { list, .. })) => {
-                list.ends_children
-            }
-            Some(EffectDetail::Pulse(pulse)) => {
-                pulse.applies.removed_at_end || self.spreads_aura(&pulse.applies)
-            }
-            Some(EffectDetail::Trigger(trigger)) => trigger.removes_at_end,
-            Some(EffectDetail::RideTrigger { .. } | EffectDetail::CooldownWatch { .. }) => true,
-            _ => false,
-        };
-        if ends_children {
+        if self.takes_along(&effect.prefab) {
             // One on another live holder is told its end, whatever the parent's (module docs).
             let children: Vec<(EntityId, bool)> = self
                 .effects
@@ -2053,11 +2163,29 @@ impl Sim {
     }
 }
 
-/// Whether `effect` is a 0x5C whose list is due at `now`, which goes on before its end
-/// (`periodic`).
-fn lists_due(effect: &Effect, now: Instant) -> bool {
-    effect.component == APPLY_EFFECTS_COMPONENT
-        && effect.state.next_fire.is_some_and(|at| at <= now)
+/// Whether `effect` fires at `now` before its end (`periodic`): a 0x5C whose list is due, or a
+/// one-period 0x13C ([`lives_one_period`]) whose one fire fell due by its end.
+fn fires_first(prefabs: &Prefabs, effect: &Effect, now: Instant) -> bool {
+    let Some(at) = effect.state.next_fire.filter(|at| *at <= now) else {
+        return false;
+    };
+    if effect.component == APPLY_EFFECTS_COMPONENT {
+        return true;
+    }
+    let found = prefabs
+        .get(&effect.prefab)
+        .and_then(|prefab| prefab.effect.as_ref());
+    found.is_some_and(lives_one_period) && effect.end.is_some_and(|end| at <= end)
+}
+
+/// Whether `found` is a 0x13C that lives exactly one period and does not fire at once, so fires
+/// once at its end (`fires_first`). INFERRED from their data: each of the twelve such install
+/// timers, the Sun Snare mine's trigger among them, arms a trigger or spawn that a single fire
+/// completes.
+pub(crate) fn lives_one_period(found: &trove_content::tables::Effect) -> bool {
+    #[allow(clippy::float_cmp)]
+    let once = |timer: &Periodic| !timer.at_once && found.base.duration == timer.period;
+    matches!(&found.detail, EffectDetail::Periodic(timer) if once(timer))
 }
 
 /// `stats` without any effect's mods ([`crate::stats::Source::Effect`]), and `vitals` within the
@@ -2108,7 +2236,9 @@ impl Sim {
     /// their players' cooldowns did since the last tick (`kinds`), then the effects of a dead mob
     /// or of a holder that is gone go silently, a dead player's end with their removals, then
     /// each effect whose end `now` is past, or a mob's pull whose caster is gone (`pull`), ends
-    /// with its removal, in id order, a damage over time's owed ticks queued first.
+    /// with its removal, in id order, a damage over time's owed ticks queued first, but a 0x5C
+    /// whose list is due, or a one-period 0x13C whose fire fell due by its end, which fires first
+    /// (`fires_first`).
     pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.hear_cooldowns(now);
         if self.effects.is_empty() && self.effects.caught.is_empty() {
@@ -2117,6 +2247,7 @@ impl Sim {
         let mut silent = Vec::new();
         let mut told = Vec::new();
         let mut due = Vec::new();
+        let prefabs = &self.content.prefabs;
         for effect in self.effects.iter() {
             let (id, holder) = (effect.id, effect.holder);
             let dead = self.ents.dead(holder);
@@ -2129,7 +2260,7 @@ impl Sim {
             } else if effect.state.given_back
                 || effect.state.despawning
                 || self.pull_lost(effect)
-                || effect.end.is_some_and(|end| now > end) && !lists_due(effect, now)
+                || effect.end.is_some_and(|end| now > end) && !fires_first(prefabs, effect, now)
             {
                 due.push(id);
             }
@@ -2275,6 +2406,25 @@ impl Sim {
             parent: None,
         };
         self.apply_asked(ask, prefab, Via::Applier, now)
+    }
+
+    /// Puts the server's own effects `paths` on the player `holder` at `now`, a jump's or a placed
+    /// block's (tuning.yaml's `player`): each as [`Sim::apply`] does, the holder its own caster
+    /// (ours: the exe passes none), through [`Via::System`]. What they tell, and the spawns they
+    /// ask for.
+    pub(crate) fn apply_system(
+        &mut self,
+        holder: EntityId,
+        paths: &[String],
+        now: Instant,
+    ) -> Landed {
+        let mut landed = Landed::default();
+        for path in paths {
+            let applied = self.apply((holder, holder, None), path, Via::System, now);
+            landed.events.extend(applied.events);
+            landed.spawns.extend(applied.spawns);
+        }
+        landed
     }
 
     /// Applies `prefab` to `holder` as the 0x12A of its worn item `item` puts it on (FACT

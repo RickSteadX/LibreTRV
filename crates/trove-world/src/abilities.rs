@@ -29,7 +29,12 @@
 //! bullets' rate cap bounds a client's shots. A thrower fires the first Shot of its counter, a
 //! Throw, spending its f11 and starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per
 //! throw); from its begin until then its thrower carries its slow (`THROWN_LABEL`). A shooter's f11
-//! and a melee's f19 are its modifiers from its begin to its end, and a shot plays its
+//! is its modifiers from its begin to its end, and a melee's f19 from its begin to the next-swing
+//! point of its swing in progress at its end, which troved's connection times
+//! ([`AbilityInput::End`]), at most `MAX_SWING_OUT` on: the 0x6C finishes at its first
+//! `interruptible` past the release (FACT `FUN_14076f890`), and its cleanup then takes them off
+//! (INFERRED, `FUN_14076f4c0`); a begin that starts, a cancel, death, its item leaving the bar or a
+//! dropped interaction takes them off at once (INFERRED, its Interrupt). A shot plays its
 //! state's next text key on its owner (`Handed::Shot`). A launcher runs a shooter's loop, since its
 //! authority fires each owed shot a `SetProjectileOrigin` meets as a 0xBA does (FACT
 //! `FUN_14065a7b0` → `FUN_140819d80`; f13 owes one each f6 while held, `FUN_14065af60`), and starts
@@ -207,6 +212,10 @@ const THROWN_FLAGS: i64 = 0x33;
 /// dashes, the ninja design's section 3.7).
 const CHARGE_FLAGS: i64 = 0x33;
 
+/// The longest a melee's slow outlives its end (ours: a guard; the longest real swing-out is
+/// about 1 s).
+const MAX_SWING_OUT: Duration = Duration::from_secs(2);
+
 /// How far from where the authority has its player a teleport's target may lie, in blocks (FACT
 /// `FUN_14075cb10`: `225 < d²`).
 const DASH_REACH: f32 = 15.0;
@@ -265,6 +274,9 @@ pub enum AbilityInput {
         counter: i64,
         /// The item's prefab path (the exe does not compare it).
         path: String,
+        /// When a melee's slow comes off: the next-swing point of its swing in progress, as
+        /// troved's connection times its swings, `None` at the end (module docs).
+        until: Option<Instant>,
     },
     /// A begin of a picker, which troved turned into the item it plays (`item`, `path`).
     Picked {
@@ -725,6 +737,8 @@ pub enum Queued {
     End {
         /// Its counter.
         counter: i64,
+        /// When its melee slow comes off, as its [`AbilityInput::End`] says.
+        until: Option<Instant>,
     },
     /// An item RPC; at the head, one of the current counter with no running ability of that
     /// counter waits until its deadline has passed (module docs).
@@ -743,7 +757,7 @@ impl Queued {
     #[must_use]
     pub fn counter(&self) -> i64 {
         match self {
-            Self::Begin { counter, .. } | Self::End { counter } | Self::Rpc { counter, .. } => {
+            Self::Begin { counter, .. } | Self::End { counter, .. } | Self::Rpc { counter, .. } => {
                 *counter
             }
         }
@@ -774,6 +788,8 @@ pub struct Interaction {
     /// The keys its animated uses will fire, each with when it is due, in time order (module
     /// docs).
     keys: Vec<(Instant, String)>,
+    /// The ended melee item whose slow stays, and until when (module docs).
+    swing_out: Option<(u64, Instant)>,
 }
 
 impl Interaction {
@@ -893,7 +909,7 @@ impl Interaction {
         let end = self
             .queue
             .iter()
-            .position(|queued| matches!(queued, Queued::End { counter: c } if *c == counter));
+            .position(|queued| matches!(queued, Queued::End { counter: c, .. } if *c == counter));
         match end {
             Some(at) => self.queue.insert(at, entry),
             None => self.queue.push_back(entry),
@@ -1332,7 +1348,7 @@ impl Player {
             ),
             AbilityInput::Verify { .. } => {}
             AbilityInput::Cancel { counter } => self.cancel_counter(scene, counter),
-            AbilityInput::End { counter, .. } => self.end_arrived(scene, counter),
+            AbilityInput::End { counter, until, .. } => self.end_arrived(scene, counter, until),
             AbilityInput::Shot {
                 counter,
                 origin,
@@ -1537,12 +1553,12 @@ impl Player {
     }
 
     /// An end arrives (FACT `FUN_1408cde30`).
-    fn end_arrived(&mut self, scene: &mut Scene<'_>, counter: i64) {
+    fn end_arrived(&mut self, scene: &mut Scene<'_>, counter: i64, until: Option<Instant>) {
         let interaction = self.interaction_mut();
         if interaction.queue.is_empty() && counter == interaction.current {
-            self.end_now(scene, counter);
+            self.end_now(scene, counter, until);
         } else if interaction.begin_queued(counter) {
-            interaction.queue.push_back(Queued::End { counter });
+            interaction.queue.push_back(Queued::End { counter, until });
         } else {
             trace!(session = %scene.owner, "an end of no current or queued begin; dropped");
         }
@@ -1566,6 +1582,7 @@ impl Player {
     /// live ability interrupted, and its counter the current one (module docs).
     fn other(&mut self, scene: &mut Scene<'_>, counter: i64, item: String, slot_type: Option<i64>) {
         self.clear_queue(scene);
+        self.end_swing_out(scene, None);
         if self.cancel_live(scene).is_some() {
             trace!(session = %scene.owner, "another begin interrupted the live ability");
         }
@@ -1687,6 +1704,7 @@ impl Player {
         // Judged as its check judged it: the cancel below may take its item off the record.
         let off = matches!(&ability.kind,
             UseKind::SelfCast(cast) if self.toggles_off(scene, cast, begin.item));
+        self.end_swing_out(scene, Some(begin.item));
         if self.cancel_live(scene).is_some() {
             trace!(session = %scene.owner, "a begin interrupted the live ability");
         }
@@ -1967,6 +1985,15 @@ impl Player {
         }
     }
 
+    /// Takes off the slow a melee's swing-out kept (module docs), told as [`Player::set_cast`]
+    /// tells, but of `kept`, whose begin sets it again.
+    fn end_swing_out(&mut self, scene: &mut Scene<'_>, kept: Option<u64>) {
+        let out = self.interaction_mut().swing_out.take();
+        if let Some((item, _)) = out.filter(|(item, _)| kept != Some(*item)) {
+            self.set_cast(scene, item, Vec::new());
+        }
+    }
+
     /// Cancels the live ability through its kind's OnCancel, sending no cancel (module docs):
     /// its counter when one was live, its cast modifiers or slow removed, its end heard, and a
     /// toggle's off press done as at its end (INFERRED, the Solarion design's D25). An ended
@@ -2040,6 +2067,11 @@ impl Player {
             trace!(session = %scene.owner, "the live ability's item left the bar; cancelled");
         }
         self.drop_blast(scene, |running| !kept.contains(&running.item));
+        if let Some((item, _)) = self.interaction().swing_out
+            && !kept.contains(&item)
+        {
+            self.end_swing_out(scene, None);
+        }
         let mut gone = Vec::new();
         self.interaction_mut().queue.retain(|queued| match queued {
             Queued::Begin { item, counter, .. } if !kept.contains(item) => {
@@ -2047,7 +2079,7 @@ impl Player {
                 false
             }
             Queued::Begin { .. } => true,
-            Queued::End { counter } | Queued::Rpc { counter, .. } => {
+            Queued::End { counter, .. } | Queued::Rpc { counter, .. } => {
                 cancelled != Some(*counter) && !gone.contains(counter)
             }
         });
@@ -2065,6 +2097,14 @@ impl Player {
             scene.cancel(self.entity, counter, CancelTo::Viewers);
         }
         self.drop_blast(scene, |running| running.counter == counter);
+        if self
+            .interaction()
+            .running
+            .as_ref()
+            .is_some_and(|r| r.counter == counter)
+        {
+            self.end_swing_out(scene, None);
+        }
         if self.interaction().begin_queued(counter) {
             scene.cancel(self.entity, counter, CancelTo::Owner);
         }
@@ -2092,8 +2132,9 @@ impl Player {
         }
     }
 
-    /// The end of the live ability of `counter` (module docs); nothing when none is.
-    fn end_now(&mut self, scene: &mut Scene<'_>, counter: i64) {
+    /// The end of the live ability of `counter`, a melee's slow kept `until` (module docs); nothing
+    /// when none is.
+    fn end_now(&mut self, scene: &mut Scene<'_>, counter: i64, until: Option<Instant>) {
         let Some(running) = self
             .interaction_mut()
             .running
@@ -2112,6 +2153,10 @@ impl Player {
         let heard = running.heard.take_if(|_| !leaps);
         let (item, path) = (running.item, running.path.clone());
         let off = running.kind == (RunningKind::SelfCast { off: true });
+        let now = scene.now;
+        let swing_out = until
+            .filter(|until| *until > now && running.kind == RunningKind::Swings)
+            .map(|until| (item, until.min(now + MAX_SWING_OUT)));
         let (aim, dash) = match running.kind {
             RunningKind::Summon { aim } => (Some(aim), None),
             RunningKind::Dash { target }
@@ -2147,8 +2192,12 @@ impl Player {
             self.jump(scene, &path, target);
         }
         // Its cast modifiers go, and a throw's slow its throw left (ours: the exe's end throws,
-        // `FUN_1407a9b20`).
-        self.set_cast(scene, item, Vec::new());
+        // `FUN_1407a9b20`), but a melee's swing-out's.
+        if swing_out.is_some() {
+            self.interaction_mut().swing_out = swing_out;
+        } else {
+            self.set_cast(scene, item, Vec::new());
+        }
         if off {
             self.toggle_off(scene, item);
         }
@@ -2678,7 +2727,7 @@ impl Player {
                     hit: ShotHit::Full,
                 };
                 scene.handed.push(Handed::Fire(fire));
-                self.end_now(scene, counter);
+                self.end_now(scene, counter, None);
             }
             // Its tier's shot, if it has one, then its end (module docs).
             (
@@ -2705,7 +2754,7 @@ impl Player {
                     };
                     scene.handed.push(Handed::Fire(fire));
                 }
-                self.end_now(scene, counter);
+                self.end_now(scene, counter, None);
             }
             // Its first, also after its end (the Fae Trickster design's D5): paid, its decoy and
             // move handed off, its f6 started (FACT `FUN_1407a4990`); a refused spend does nothing.
@@ -2772,6 +2821,13 @@ impl Player {
         }
         self.blast(scene, false);
         self.grapple_due(scene);
+        if self
+            .interaction()
+            .swing_out
+            .is_some_and(|(_, until)| scene.now >= until)
+        {
+            self.end_swing_out(scene, None);
+        }
         if self.run_queue(scene) {
             return true;
         }
@@ -2785,6 +2841,7 @@ impl Player {
     fn end_by_death(&mut self, scene: &mut Scene<'_>) {
         let interaction = self.interaction();
         let had = interaction.running.is_some() || !interaction.queue.is_empty();
+        self.end_swing_out(scene, None);
         self.cancel_live(scene);
         let interaction = self.interaction_mut();
         let heard = interaction.running.take().and_then(|running| running.heard);
@@ -2854,10 +2911,10 @@ impl Player {
                     }
                     scene.cancel(self.entity, counter, CancelTo::Owner);
                 }
-                Queued::End { counter } => {
+                Queued::End { counter, until } => {
                     self.interaction_mut().queue.pop_front();
                     if counter == self.interaction().current {
-                        self.end_now(scene, counter);
+                        self.end_now(scene, counter, until);
                     } else {
                         trace!(session = %scene.owner, "a stale end at the head; dropped");
                     }
@@ -2921,20 +2978,24 @@ impl Player {
     }
 
     /// Drops the interaction (a class switch, a world change; module docs): the live ability's
-    /// cast modifiers or slow removed, the queue cleared, no cancel sent, and the items it began
-    /// forgotten. What it changed of the stats.
+    /// cast modifiers or slow, or a swing-out's, removed, the queue cleared, no cancel sent, and
+    /// the items it began forgotten. What it changed of the stats.
     pub(crate) fn drop_interaction(&mut self) -> StatChange {
         let interaction = self.interaction_mut();
         interaction.queue.clear();
         interaction.items.clear();
         interaction.paid.clear();
         interaction.keys.clear();
-        let running = interaction.running.take();
-        match running {
+        let out = interaction.swing_out.take().map(|(item, _)| item);
+        let cast = match interaction.running.take() {
             Some(Running {
                 item, ended: false, ..
-            }) => self.stats.set(Source::Cast(item), Vec::new()),
-            _ => StatChange {
+            }) => Some(item),
+            _ => out,
+        };
+        match cast {
+            Some(item) => self.stats.set(Source::Cast(item), Vec::new()),
+            None => StatChange {
                 size: self.stats.modifiers().len(),
                 ..StatChange::default()
             },
@@ -3278,11 +3339,26 @@ impl Instance {
         }
     }
 
+    /// What `session`'s player placing a block or a seed puts on it at `now`, tuning.yaml's
+    /// `player.place_effects` (`Sim::apply_system`), and their spawns'.
+    pub(crate) fn placed_block(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
+        let Some(holder) = self.player_state(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let content = Arc::clone(self.content());
+        let place = content.data.player_place_effects();
+        let landed = self.sim.apply_system(holder, place, now);
+        let mut events = landed.events;
+        events.extend(self.run_spawns(landed.spawns, now));
+        events
+    }
+
     /// `input` of `session`'s player at `now` (module docs): what it makes for whom, the player's
     /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet, a
     /// release's summons, a cast's effects), then a self-cast's effects' on its caster and their
     /// spawns', then the Cursed Skulls its hits struck ([`Instance::skulls_struck`]); a jump, what
-    /// its held 0x388 apply alone (`Sim::hear_jump`), a ride its 0x5A's (`Sim::hear_ride`).
+    /// tuning.yaml's `player.jump_effects` (`Sim::apply_system`), then what its held 0x388 apply
+    /// (`Sim::hear_jump`), a ride its 0x5A's (`Sim::hear_ride`).
     /// Nothing for a player not here.
     pub(crate) fn ability_input(
         &mut self,
@@ -3294,7 +3370,12 @@ impl Instance {
             return Vec::new();
         };
         if let AbilityInput::Jumped = input {
-            let landed = self.sim.hear_jump(holder, now);
+            let content = Arc::clone(self.content());
+            let jump = content.data.player_jump_effects();
+            let mut landed = self.sim.apply_system(holder, jump, now);
+            let heard = self.sim.hear_jump(holder, now);
+            landed.events.extend(heard.events);
+            landed.spawns.extend(heard.spawns);
             let mut events = landed.events;
             events.extend(self.run_spawns(landed.spawns, now));
             events.extend(self.jumped(session, now));

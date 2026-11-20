@@ -18,8 +18,9 @@
 //! target with no vitals (an ability entity, a Cursed Skulls totem, which a player's hit starts:
 //! [`Sim::struck_totems`]), lands nothing: `land` answers `None`, and neither its f16 nor a spawn
 //! follows. Nor does one on a minion, but an effect's cast by no one, its own death's
-//! ([`Sim::minion_hurt`]), and the mob side's on one the mobs fight ([`Sim::fought`], solarion
-//! step SO8). An effect's cast by no one lands on a player as a trap's.
+//! ([`Sim::minion_hurt`]), a creature minion's own effect's, dealt as no one's, no leech, fuel or
+//! dealing heard (the Shadow Hunter's step SH4), and the mob side's on one the mobs fight
+//! ([`Sim::fought`], solarion step SO8). An effect's cast by no one lands on a player as a trap's.
 //!
 //! A mob lives while its health is above 0, and every player present is told of each landing on
 //! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 is first
@@ -620,10 +621,10 @@ impl Sim {
     /// by its session takes the formula's. A dead target takes nothing, nor does a chest a hit no
     /// player's chain dealt, nor a player in its hit window, though all answer `Some`. `None` for
     /// a target with no vitals, a minion or a fuse but for a hit dealt by no one (or on a fuse on
-    /// the mob side, by a player's chain, or on a minion the mobs fight, by a mob's), or a hit its
-    /// dealer deals nothing of; each lands nothing, f16 and spawns included. A Cursed Skulls
-    /// totem, which has none, is noted as struck by a player's chain ([`Sim::struck_totems`]).
-    /// Its holder's triggers hear a death it deals.
+    /// the mob side, by a player's chain, on a minion the mobs fight, by a mob's, or on a creature
+    /// minion, by itself), or a hit its dealer deals nothing of; each lands nothing, f16 and spawns
+    /// included. A Cursed Skulls totem, which has none, is noted as struck by a player's chain
+    /// ([`Sim::struck_totems`]). Its holder's triggers hear a death it deals.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -665,8 +666,8 @@ impl Sim {
         }
         // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
         // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's,
-        // a player's chain's on a fuse on the mob side (ours) and a mob's on a minion the mobs
-        // fight.
+        // a player's chain's on a fuse on the mob side (ours), a mob's on a minion the mobs fight
+        // and a creature minion's own effect's, as no one's (the Shadow Hunter's step SH4).
         // Nor does a zone spawn's mob yet unhurt.
         let unhurt = self
             .ents
@@ -685,7 +686,10 @@ impl Sim {
         let minion = self.ents.owner.contains_key(&target);
         let sided = self.ents.sided.contains_key(&target) && self.player_of(root).is_some();
         let fought = minion && self.ents.brain.contains_key(&root) && self.fought(target);
-        if minion && dealer.entity != NO_CASTER && !sided && !fought {
+        let own = dealer.entity == target
+            && self.ents.minion.contains_key(&target)
+            && matches!(hit.form, HitForm::Effect { .. });
+        if minion && dealer.entity != NO_CASTER && !own && !sided && !fought {
             return None;
         }
         // Nor does one that would land on a holder of an immunity, a share's too (`Sim::immune`).
@@ -777,7 +781,8 @@ impl Sim {
                 health,
                 max,
             };
-            if moved.is_none() {
+            // A minion's own hit is no one's: no leech, nor any dealer, hears it.
+            if moved.is_none() && !own {
                 // A leech hears what names its dealer the attacker ([`crate::effects`]'s `leech`).
                 if !matches!(
                     hit.form,
@@ -823,6 +828,7 @@ impl Sim {
         landing.events.extend(self.end_spent_shields(spent));
         if dealer.entity != NO_CASTER
             && moved.is_none()
+            && !own
             && let Some((kind, amount)) = damage.fuel_gain()
         {
             let gained = self.change_fuel(dealer.entity, kind, amount, now);

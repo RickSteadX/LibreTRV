@@ -41,13 +41,13 @@ use crate::combat::{
     SHOT_ORIGIN_SLACK, Strike, StrikeOutcome, class_preferred, shot_hits, strike_reaches,
 };
 use crate::content::WorldContent;
-use crate::cooldowns::{COOLDOWN_COMPONENT, Cooldowns};
+use crate::cooldowns::{COOLDOWN_COMPONENT, Cooldowns, SILENT};
 use crate::cornerstone::{
     self, Content, CornerstoneView, Due, PlacedCornerstone, PlotSpec, PlotView, Plots, Shown,
 };
 use crate::crafting::Crafting;
 use crate::edits::{EditLayer, FlushPolicy};
-use crate::effects::{NO_CASTER, Via};
+use crate::effects::{NO_CASTER, Via, has_tag};
 use crate::energy::{Energy, EnergyStats};
 use crate::error::{EditRejection, RejectReason, WorldError};
 use crate::events::{
@@ -4029,6 +4029,7 @@ impl Sim {
                             mob: entity,
                             path: prefab_key(path),
                             effect: false,
+                            silent: false,
                         }
                     }
                     Act::Home => {
@@ -4060,10 +4061,15 @@ impl Sim {
             let spawned = self.ents.spawned.get(&entity);
             let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
             if prefab.is_some_and(|prefab| prefab.has(COOLDOWN_COMPONENT)) {
-                told.extend(cooled.into_iter().map(|path| WorldEvent::MobCooled {
-                    mob: entity,
-                    path,
-                    effect: true,
+                let prefabs = &self.content.prefabs;
+                told.extend(cooled.into_iter().map(|path| {
+                    let tags = prefabs.get(&path).map_or(&[][..], |found| &found.tags);
+                    WorldEvent::MobCooled {
+                        mob: entity,
+                        silent: has_tag(tags, SILENT),
+                        path,
+                        effect: true,
+                    }
                 }));
             }
         }

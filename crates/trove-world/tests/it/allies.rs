@@ -373,6 +373,7 @@ fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
         let end = AbilityInput::End {
             counter,
             path: revamp(name),
+            until: None,
         };
         told.extend(t.registry.ability_input(me, end, at(ms)));
         told
@@ -443,6 +444,7 @@ fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
     let end = AbilityInput::End {
         counter: 2,
         path: revamp("basic_attack_bow"),
+        until: None,
     };
     t.registry.ability_input(me, end, at(2_240));
 

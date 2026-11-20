@@ -83,7 +83,7 @@
 //! | a fuel pool's change ([`crate::fuel`]): a 0x20C's start, a hit's landing, a shot, the tick's, a class switch's resets | [`WorldEvent::FuelChanged`] | every player present |
 //! | a fuel pool's quiet drop at a class switch ([`crate::fuel`]) | [`WorldEvent::FuelDropped`] | every player present |
 //! | a class switch's cooldowns ([`crate::Registry::switch_cooldowns`]) | [`WorldEvent::CooldownCompleted`] per pending one, then [`WorldEvent::CooldownStarted`] per slot | the owner |
-//! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it) |
+//! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it), and alone of one the server put on a player (OBSERVED, gaps step G3) |
 //! | an effect's end: its expiry or its holder's death at the tick, a held 0x5C's with s1.f6 at the tick after its holder's begin, a trigger's with f20 at any end of the use it heard begin, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
 //! | a player who comes later ([`crate::effects`], the join and [`crate::Registry::show_mobs`]) | per effect a player present holds, [`WorldEvent::EffectAdded`] then its mods' [`WorldEvent::EffectStatsChanged`], after the players present and the cornerstones; per live mob, after its activation, [`WorldEvent::EffectAdded`] per effect, then one [`WorldEvent::MobSheetChanged`] with every effect entry | that player |
 //! | a hit that takes no health on the engine's path, an effect's, a bullet's or an explosion's, or one a shield took to nothing on any path ([`crate::combat`]); today's path keeps a hit of 0 as a hit | [`WorldEvent::NothingDealt`] in place of [`WorldEvent::MobHit`] or [`WorldEvent::PlayerHurt`]; nothing for a mob's | the attacker's player alone |
@@ -649,6 +649,9 @@ pub enum WorldEvent {
         path: String,
         /// Whether it is an effect's apply cooldown.
         effect: bool,
+        /// Whether that effect's prefab is tagged `silentcooldown`, so its end has no sound (FACT
+        /// the start's choice, `FUN_14065ccf0`; INFERRED the end's; the Shadow Hunter's step SH1).
+        silent: bool,
     },
     /// The mob is home and whole again.
     MobHealed {
@@ -1301,6 +1304,10 @@ pub enum WorldEvent {
         /// The hits of a damage over time the refresh grew, in the patch to everyone (FACT, exe
         /// reads of Shadow Titans step LU3, row 7).
         grown: Vec<GrownHit>,
+        /// Whether the patch goes: false for one told by its mods alone
+        /// ([`crate::effects::Via::System`]), whose refresh is its `ResetActivationTime` alone, to
+        /// its player holder (OBSERVED 0 of 124 with a 0x102; gaps step G3).
+        patch: bool,
     },
     /// A held effect ended: the 0x102 removal from its map.
     EffectRemoved {

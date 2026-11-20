@@ -85,6 +85,14 @@ fn unique(mut prefab: Prefab) -> Prefab {
     prefab
 }
 
+/// `prefab` refreshable (f6), with `own_caster` by its own caster alone (f18): its re-apply
+/// refreshes a held copy rather than adding one (gaps step G4).
+fn refreshable(mut prefab: Prefab, own_caster: bool) -> Prefab {
+    prefab.refreshes.refreshable = true;
+    prefab.refreshes.own_caster = own_caster;
+    prefab
+}
+
 fn immune(mut prefab: Prefab, tags: &[&str]) -> Prefab {
     if let Some(effect) = &mut prefab.effect {
         effect.base.immunity = tags.iter().map(|tag| (*tag).to_owned()).collect();
@@ -640,7 +648,7 @@ const SNARE: &str = "abilities/test/snare";
 
 #[test]
 fn a_copy_from_the_same_caster_refreshes_and_one_from_another_caster_is_added() {
-    let mut rig = Rig::new([snare(SNARE, 2.0, 0.5)]);
+    let mut rig = Rig::new([refreshable(snare(SNARE, 2.0, 0.5), true)]);
     let (alice, bob) = (rig.join(1), rig.join(2));
     let mob = rig.mob(1);
     let first = rig.apply(mob, alice, Some(101), SNARE, Via::Applier, 0);
@@ -970,7 +978,7 @@ fn shard_chain() -> Vec<Prefab> {
         unique(stun),
         unique(intercept(GUARD, NEVER, 1, false, false, &[("", STUN)])),
         immune(spawner(BLAST), &["testpinata"]),
-        snare(SHARD_SNARE, 5.0, 0.5),
+        refreshable(snare(SHARD_SNARE, 5.0, 0.5), true),
         tagged(bare("abilities/test/pinata", NEVER), &["testpinata"]),
     ]
 }
@@ -1843,7 +1851,7 @@ fn a_removal_fires_mode_2_a_heal_intercept_stays_and_a_switch_ends_the_old_class
         intercept("own", NEVER, 1, true, false, &[("", "mark")]),
         prefab("clear", 0x2F6, base(NEVER), EffectDetail::Remove(clear)),
         bare("wing", 2.0),
-        bare("tail", 4.0),
+        refreshable(bare("tail", 4.0), false),
         bare("spark", 1.0),
         bare("mark", NEVER),
         bound,
@@ -2292,13 +2300,10 @@ fn a_0x5c_delays_its_list_for_any_caster_applies_it_at_each_refresh_and_ends_by_
     assert!(!rig.held(alice).contains(&m));
     rig.tick_timers(120);
     assert!(rig.held(alice).contains(&m));
-    // A second fire 0.04 s after the first refreshes the held copy and still gains.
+    // A second fire 0.04 s after the first adds a copy (f6 0; gaps step G4) and still gains.
     let first = on(&mut rig, "h", 200);
     let again = on(&mut rig, "h", 240);
-    assert_eq!(
-        again.outcome(),
-        Some(&Outcome::Refreshed(added(first.outcome())))
-    );
+    assert_ne!(added(again.outcome()), added(first.outcome()));
     assert_eq!(
         [first, again].map(|fire| pools(&fire.events)),
         [[(1.0, 2.0)], [(2.0, 3.0)]]
@@ -2469,6 +2474,133 @@ fn a_heal_timer_fires_a_period_after_the_tick_it_fired_on_by_the_band_its_holder
     }
     assert_eq!(healed, expected);
     assert!(adds.iter().any(|add| add.0 == 2_520 && add.1 == alice));
+}
+
+/// Gaps step G1 (the Solarion's SO15). An at-once timer T fires inside its add: in a held list
+/// before a marker M, its heal is told before M's add and has healed Alice when the apply
+/// returns, then one each period (a guard). Ended at the next tick by a trigger an energy set in
+/// its list sets off, as Prismatic Blast's end, it has still healed once. A mob's without s2.f1
+/// never fires (a guard); a taunt's finder finds at its add.
+#[test]
+fn an_at_once_timer_fires_inside_its_add_even_when_its_list_ends_at_the_next_tick() {
+    use trove_content::tables::{
+        ENERGY_SET_COMPONENT, Filter, Finder, MeleeShape, SetEnergy, TAUNT_COMPONENT, Taunt,
+    };
+    let path = |name: &str| format!("abilities/test/g1_{name}");
+    let (h, m, e, r) = (path("heal"), path("mark"), path("energy"), path("end"));
+    let (l, l2, t, t2, still) = (path("l"), path("l2"), path("t"), path("t2"), path("still"));
+    let at_once = |path: &str, always: bool| {
+        let mut timer = timer(path, &h, 1.0);
+        if let Some(Component { base, detail, .. }) = &mut timer.effect {
+            base.duration = 2.5;
+            if let EffectDetail::Periodic(periodic) = detail {
+                (periodic.at_once, periodic.always) = (true, always);
+            }
+        }
+        timer
+    };
+    let set = SetEnergy {
+        start: 0.0,
+        end: 0.0,
+        most: -1,
+    };
+    let remove = EffectDetail::Remove(Remove {
+        paths: vec![prefab_key(&l2)],
+        tags: Vec::new(),
+    });
+    let finder = Finder {
+        count: 16,
+        source: "Chunk".into(),
+        shape: Some(MeleeShape::Sphere { radius: 25.0 }),
+        bone: None,
+        offset: [0.0; 3],
+        types: vec![0, 44],
+        everywhere: false,
+        filter: Filter::class("Hostile"),
+        sort: "None".into(),
+        sort_types: Vec::new(),
+    };
+    let taunt = EffectDetail::Taunt(Taunt {
+        taunter: Taunt::OWNER,
+    });
+    let mut rig = Rig::new([
+        at_once(&t, true),
+        at_once(&t2, true),
+        at_once(&still, false),
+        heal(&h, 0.1),
+        held_applier(&l, &[&t, &m], NEVER, true, ""),
+        bare(&m, 5.0),
+        held_applier(&l2, &[&t2, &e], NEVER, true, ""),
+        prefab(
+            &e,
+            ENERGY_SET_COMPONENT,
+            base(NEVER),
+            EffectDetail::SetEnergy(set),
+        ),
+        trigger(&path("trigger"), &r, |low| low.energy_at_most = Some(0.0)),
+        prefab(&r, 0x2F6, base(0.0), remove),
+        Prefab {
+            finder: Some(finder),
+            ..prefab(&path("taunt"), TAUNT_COMPONENT, base(3.0), taunt)
+        },
+    ]);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.hurt_by_bob(10);
+    let heals = |events: &[Outgoing], on: EntityId| {
+        let heal = prefab_key(&h);
+        let adds = adds_at(0, events).into_iter();
+        adds.filter(|add| add.1 == on && add.2 == heal).count()
+    };
+    let before = rig.registry.player_health(SessionId(1)).unwrap();
+    let applied = rig.apply(alice, alice, None, &l, Via::Applier, 20);
+    let after = rig.registry.player_health(SessionId(1)).unwrap();
+    assert!((after.now - before.now - f64::from(0.1f32) * before.max).abs() < 1e-6);
+    let order: Vec<String> = adds_at(20, &applied.events)
+        .into_iter()
+        .map(|add| add.2)
+        .collect();
+    let (heal, mark) = (prefab_key(&h), prefab_key(&m));
+    let first = |path: &String| order.iter().position(|added| added == path);
+    assert!(
+        first(&heal) < first(&mark) && first(&heal).is_some(),
+        "{order:?}"
+    );
+    // Then at about 1 and 2 s, and no more by its end at 2.52 s.
+    let mut healed = heals(&applied.events, alice);
+    for ms in (40..=3_000).step_by(40) {
+        healed += heals(&rig.tick_timers(ms), alice);
+    }
+    assert_eq!(healed, 3);
+    // The trigger hears the list's energy set and ends it, and its timer, at the next tick.
+    rig.apply(alice, alice, None, &path("trigger"), Via::Applier, 3_100);
+    let mut healed = heals(
+        &rig.apply(alice, alice, None, &l2, Via::Applier, 3_120)
+            .events,
+        alice,
+    );
+    assert_eq!(healed, 1);
+    for ms in (3_160..=5_000).step_by(40) {
+        healed += heals(&rig.registry.tick(rig.at(ms)), alice);
+        assert!(!rig.held(alice).contains(&prefab_key(&t2)));
+    }
+    assert_eq!(healed, 1);
+    // A still mob's timer without s2.f1 heals it neither at its add nor later.
+    let mob = rig.mob(1);
+    let mut healed = heals(
+        &rig.apply(mob, mob, None, &still, Via::Applier, 5_100)
+            .events,
+        mob,
+    );
+    for ms in (5_120..=6_000).step_by(40) {
+        healed += heals(&rig.tick_timers(ms), mob);
+    }
+    assert_eq!(healed, 0);
+    // The taunt's finder has found the mob when its add returns (its state: the design names this
+    // check).
+    let applied = rig.apply(alice, alice, None, &path("taunt"), Via::Hit, 6_020);
+    let turned = rig.effects().get(added(applied.outcome())).unwrap();
+    assert_eq!(turned.state.turned, Some(vec![mob]));
 }
 
 #[test]
@@ -2707,4 +2839,154 @@ fn a_trigger_fires_at_the_tick_after_its_event_once_per_crossing_and_not_within_
     assert_eq!(adds, [add(120, BLOOM), add(1_040, MARK), add(4_040, MARK)]);
     let cooldown = |ms| (ms, prefab_key(MARK), 2.5);
     assert_eq!(cooled, [cooldown(1_040), cooldown(4_040)]);
+}
+
+/// The Shadow Hunter's step SH1: base f9 starts at every apply that lands. A mob of 0x112 holds K,
+/// a held 0x5C of Alice's listing her own-caster mode-0 intercept I, which turns her D into X, a
+/// 0x11A of f9 0.75 tagged `silentcooldown`: D at 0, 0.32 and 0.8 s lands each time and asks X's
+/// spawn at 0 and 0.8 s alone, and X's cooldown ends told silent. A one-shot 0x5C Y of f9 2 s,
+/// listing +1 souls, on Alice at 0, 1 and 2.12 s gives +1, nothing, +1, its 0x112 start silent. A
+/// refreshable Z of f9 1 s on her at 0 is refused at 0.52 s, refreshed at 1.12 s and refused at
+/// 1.6 s. A guard: a second mob's Z, its cooldown run out, re-applied by Alice's 0x108 by its own
+/// shape, is refused as held and starts none.
+#[test]
+fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
+    use trove_content::tables::{MeleeShape, Pulse};
+    let path = |name: &str| format!("abilities/test/sh1_{name}");
+    let names = [
+        "speed",
+        "k",
+        "i",
+        "d",
+        "x",
+        "y",
+        "fuel",
+        "z",
+        "pulse",
+        "cooled_mob",
+    ];
+    let [speed, k, i, d, x, y, fuel, z, pulse, cooled] = names.map(path);
+    let cools = |mut prefab: Prefab, seconds: f32| {
+        prefab.apply_cooldown = seconds;
+        prefab
+    };
+    let fires = Pulse {
+        applies: Applies {
+            effect: prefab_key(&z),
+            by_holder: true,
+            ..Applies::default()
+        },
+        period: 100.0,
+        shape: Some(MeleeShape::Sphere { radius: 20.0 }),
+        bone: String::new(),
+        offset: [0.0; 3],
+        at_holder: false,
+        keeps_holder: false,
+        delay: 0.0,
+    };
+    let mob_prefab = Prefab {
+        path: prefab_key(&cooled),
+        components: vec![0x112],
+        ..Prefab::default()
+    };
+    // Her cooldowns run at CooldownSpeed 100, one second a second.
+    let one_a_second = vec![modifier(18, op::ADD, 100.0, "testspeed")];
+    let mut rig = Rig::new([
+        stats(&speed, NEVER, one_a_second, false),
+        held_applier(&k, &[&i], 10.0, true, ""),
+        intercept(&i, NEVER, 0, true, false, &[(&x, &d)]),
+        bare(&d, 0.1),
+        cools(tagged(spawner(&x), &["silentcooldown"]), 0.75),
+        cools(tagged(applier(&y, &[&fuel]), &["silentcooldown"]), 2.0),
+        souls(&fuel, 1.0),
+        cools(refreshable(stats(&z, 10.0, Vec::new(), false), false), 1.0),
+        prefab(&pulse, 0x108, base(10.0), EffectDetail::Pulse(fires)),
+        mob_prefab.clone(),
+    ]);
+    let alice = rig.join(1);
+    let mut seed = MobSeed::new("testmob", Data::builtin(), 1e9);
+    (seed.ai.aggro_radius, seed.ai.p_start) = (0.0, 0.0);
+    seed.prefab = Some(Arc::new(mob_prefab));
+    let (mob, other) = (rig.mobs(1, seed.clone(), 1)[0], rig.mobs(1, seed, 1)[0]);
+    let outcome = |applied: &Application, name: &str| {
+        let key = prefab_key(name);
+        let step = applied.steps.iter().find(|step| step.prefab == key);
+        step.map(|step| step.outcome.clone())
+    };
+    let (mut blasts, mut souls_gained, mut z_outcomes) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut silent_starts, mut mob_cooled, mut held) = (Vec::new(), Vec::new(), Vec::new());
+    for ms in (0..=2_400).step_by(40) {
+        let mut events = rig.registry.tick(rig.at(ms));
+        let mut on = |rig: &mut Rig, holder, name: &str| {
+            let applied = rig.apply(holder, alice, None, name, Via::Applier, ms);
+            events.extend(applied.events.clone());
+            applied
+        };
+        match ms {
+            0 => {
+                on(&mut rig, alice, &speed);
+                on(&mut rig, mob, &k);
+                on(&mut rig, other, &z);
+            }
+            1_200 => {
+                let fired = on(&mut rig, alice, &pulse).steps.into_iter();
+                let fired = fired.filter(|step| step.prefab == prefab_key(&z));
+                held.extend(fired.map(|step| step.outcome));
+            }
+            _ => {}
+        }
+        if [0, 320, 800].contains(&ms) {
+            let struck = rig.apply(mob, alice, None, &d, Via::Hit, ms);
+            assert!(matches!(struck.outcome(), Some(Outcome::Added(_))), "{ms}");
+            let asked = struck
+                .spawns
+                .iter()
+                .filter(|spawn| spawn.prefab == prefab_key(&x));
+            blasts.extend(asked.map(|_| ms));
+        }
+        if [0, 1_000, 2_120].contains(&ms) {
+            let paid = on(&mut rig, alice, &y).events;
+            let gained = to(&paid, 1).into_iter();
+            let gained = gained.filter(|e| matches!(e, WorldEvent::FuelChanged { .. }));
+            souls_gained.push(gained.count());
+        }
+        if [0, 520, 1_120, 1_600].contains(&ms) {
+            z_outcomes.push(outcome(&on(&mut rig, alice, &z), &z));
+        }
+        for event in to(&events, 1) {
+            match event {
+                WorldEvent::CooldownStarted { player, started } if *player == alice => {
+                    let silent = started.cooldown.sound.is_empty();
+                    silent_starts.push((ms, started.path.clone(), silent));
+                }
+                WorldEvent::MobCooled {
+                    mob: cooled,
+                    path,
+                    effect: true,
+                    silent,
+                } if [mob, other].contains(cooled) => {
+                    mob_cooled.push((ms, *cooled, path.clone(), *silent));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(blasts, [0, 800]);
+    let (x, z) = (prefab_key(&x), prefab_key(&z));
+    mob_cooled.retain(|end| (end.1, &end.2) == (mob, &x) || (end.1, &end.2) == (other, &z));
+    let ends = [
+        (760, mob, x.clone(), true),
+        (1_000, other, z.clone(), false),
+        (1_560, mob, x, true),
+    ];
+    assert_eq!(mob_cooled, ends);
+    assert_eq!(souls_gained, [1, 0, 1]);
+    let y = prefab_key(&y);
+    silent_starts.retain(|start| start.1 == y);
+    assert_eq!(silent_starts, [(0, y.clone(), true), (2_120, y, true)]);
+    let refused = Some(Outcome::Refused(Refusal::Cooldown));
+    assert!(matches!(z_outcomes[0], Some(Outcome::Added(_))));
+    assert!(matches!(z_outcomes[2], Some(Outcome::Refreshed(_))));
+    assert_eq!([&z_outcomes[1], &z_outcomes[3]], [&refused, &refused]);
+    assert!(held.contains(&Outcome::Refused(Refusal::Held)), "{held:?}");
 }

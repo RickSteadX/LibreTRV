@@ -536,8 +536,10 @@ pub const PASSIVE: [(u64, &str); 43] = [
 /// ice mage's, the knight's and the boomerang catches' finders in the install); the source
 /// `Physics` since the Shadow Titans' step DN2, the filter `HasTag` since step DN4, each where it
 /// runs whole ([`super::Finder::unrun`]), `preventfiltertag` and the set `SetAny` since the Tomb
-/// Raiser's step TR5, the sort `EntityType` since the Solarion's step SO6.
-pub const FINDER_CLASSES: [&str; 13] = [
+/// Raiser's step TR5, the sort `EntityType` since the Solarion's step SO6, the filter
+/// `hostilevalidtarget` since the Shadow Hunter's step SH2. Each is named whatever its case
+/// ([`finder_class`]).
+pub const FINDER_CLASSES: [&str; 14] = [
     "Chunk",
     "Physics",
     "SetAll",
@@ -551,7 +553,16 @@ pub const FINDER_CLASSES: [&str; 13] = [
     "preventfiltertag",
     "SetAny",
     "EntityType",
+    "hostilevalidtarget",
 ];
+
+/// The [`FINDER_CLASSES`] entry `name` names, its case aside: the exe registers its finder and
+/// filter classes in lower case alone, where the install mixes `Chunk` and `chunk` (FACT strings;
+/// INFERRED that the factory folds case, the Shadow Hunter's step SH2).
+#[must_use]
+pub fn finder_class(name: &str) -> Option<&'static str> {
+    (FINDER_CLASSES.iter().copied()).find(|class| class.eq_ignore_ascii_case(name))
+}
 
 /// The conditions' classes a chain may hold though the engine does not read them, each with its
 /// reason: [`Condition::Other`] never holds (ours), which is right while their roots are out of
@@ -604,9 +615,10 @@ pub const RANKED_INLINE_CLASS: &str = "spawnprefabeffect";
 /// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), the
 /// cyclone's `Ring`, set round it (Boomeranger step A7), the Titans' `Bone`, at a bone of it
 /// (Shadow Titans step S1a), their `ThrowTarget`, thrown at its brain's target where it runs
-/// ([`super::ThrowTarget::runs`], step HK2), their `Arc`, fanned before it, `Target`, at what
-/// its finder finds, off a player's chain ([`Readiness::of`], steps DN3 and DN4), and
-/// `RandomInRadius`, scattered about it (step LU4).
+/// ([`super::ThrowTarget::runs`], step HK2), their `Arc`, fanned before it (step DN3; a player's
+/// chain's too since the Shadow Hunter's step SH3), `Target`, at what its finder finds, off a
+/// player's chain ([`Readiness::of`], step DN4), and `RandomInRadius`, scattered about it (step
+/// LU4).
 pub const SPAWN_PLACES: [&str; 8] = [
     super::BASIC,
     super::RANDOM_VELOCITY,
@@ -680,9 +692,10 @@ fn on_holder<'a>(roots: Vec<&'a str>, effects: &'a Prefabs) -> BTreeSet<&'a str>
     seen
 }
 
-/// Whether `finder` names the `Hostile` or the `Hurtable` class.
+/// Whether `finder` names the `Hostile`, `Hurtable` or `hostilevalidtarget` class.
 fn finds_foes(finder: &Finder) -> bool {
-    finder.filters().any(|c| c == "Hostile" || c == "Hurtable")
+    let foe = |class| matches!(class, Some("Hostile" | "Hurtable" | "hostilevalidtarget"));
+    finder.filters().map(finder_class).any(foe)
 }
 
 /// Whether `prefab`'s `Throw` gate names no spawner whose `ThrowTarget` the engine runs.
@@ -707,10 +720,23 @@ fn swings_whole(used: &Prefab) -> bool {
 
 /// Whether a walker casts `used` on itself when its [`AREA_PHYSICS`] shape meets a hostile, its
 /// filter unread as every `AreaPhysics` on the install is hostile (the Fae Trickster's step FT7):
-/// a self-cast with no finder behind a shape, run as a mob's but for its f11, which holds the use
+/// a self-cast with no finder behind a shape, run whole ([`casts_whole`]).
+fn casts_on_touch(used: &Prefab, effects: &Prefabs) -> bool {
+    let gated = swings(used) && used.brain_shape.is_some() && used.finder.is_none();
+    gated && casts_whole(used, effects)
+}
+
+/// Whether a walker casts `used` on itself while its `finder` gate finds someone, as a mob's gate
+/// (the Shadow Hunter's step SH4): a self-cast with no finder of its own, run whole
+/// ([`casts_whole`]).
+fn casts_on_finding(used: &Prefab, effects: &Prefabs) -> bool {
+    used.gate_finder.is_some() && used.finder.is_none() && casts_whole(used, effects)
+}
+
+/// Whether a walker's self-cast `used` runs whole: as a mob's but for its f11, which holds the use
 /// to its end (FACT `FUN_1407426d0`) and so passes only where an effect of its f2 has its holder
 /// removed, its end.
-fn casts_on_touch(used: &Prefab, effects: &Prefabs) -> bool {
+fn casts_whole(used: &Prefab, effects: &Prefabs) -> bool {
     let Some(cast) = used.self_cast.as_ref() else {
         return false;
     };
@@ -721,14 +747,13 @@ fn casts_on_touch(used: &Prefab, effects: &Prefabs) -> bool {
         ..cast.clone()
     }
     .runs_on_mob();
-    let gated = swings(used) && used.brain_shape.is_some() && used.finder.is_none();
-    gated && runs && !held
+    runs && !held
 }
 
 /// The abilities a walker's brain uses, by their prefab keys; `None` for anything else: another
 /// brain, a condition that may not hold, or an ability that neither swings whole, shoots as a
-/// brain's use, channels whole nor casts on touch (`walker`, trove-world; the Dracolyte's step
-/// DR10).
+/// brain's use, channels whole nor casts on touch or on finding (`walker`, trove-world; the
+/// Dracolyte's step DR10).
 fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     if !prefab.behaviour.as_ref()?.walks() || prefab.sequences.is_empty() {
         return None;
@@ -754,7 +779,8 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
                     .as_deref()
                     .is_some_and(|class| class.eq_ignore_ascii_case("Shoot"));
             let channels = used.channel.as_ref().is_some_and(ChannelUse::runs_whole);
-            if !(whole || shoots || channels || casts_on_touch(used, effects)) {
+            let casts = casts_on_touch(used, effects) || casts_on_finding(used, effects);
+            if !(whole || shoots || channels || casts) {
                 return None;
             }
             uses.push(prefab_key(ability));
@@ -763,12 +789,18 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     Some(uses)
 }
 
-/// Whether the engine runs the f14 of `spawn`: stat effects on walkers (`walker`, trove-world),
-/// or on the mobs a zone spawn bears ([`super::NPC_ZONE`], Shadow Titans step S3b).
+/// Whether the engine runs the f14 of `spawn`: stat effects, bare or listed alone under a one-shot
+/// 0x5C (the Shadow Hunter's step SH3), on walkers (`walker`, trove-world), or on the mobs a zone
+/// spawn bears ([`super::NPC_ZONE`], Shadow Titans step S3b).
 fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
-    let stats = |path: &String| {
-        let effect = effects.get(path).and_then(|mods| mods.effect.as_ref());
-        effect.is_some_and(|effect| matches!(effect.detail, EffectDetail::Stats(_)))
+    let detail = |path: &String| Some(&effects.get(path)?.effect.as_ref()?.detail);
+    let stats = |path: &String| matches!(detail(path), Some(EffectDetail::Stats(_)));
+    let listed = |path: &String| match detail(path) {
+        Some(EffectDetail::Apply(list)) => {
+            let once = !list.held && !list.to_owner && list.delay <= 0.0;
+            once && list.field_7.is_empty() && list.effects.iter().all(stats)
+        }
+        _ => false,
     };
     let walker = |path: &String| {
         let creature = effects.get(path);
@@ -777,7 +809,8 @@ fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
             .and_then(|c| c.behaviour.as_ref())
             .is_some_and(Behaviour::walks)
     };
-    spawn.field_14.iter().all(stats) && spawn.prefabs.iter().all(walker)
+    let mods = |path: &String| stats(path) || listed(path);
+    spawn.field_14.iter().all(mods) && spawn.prefabs.iter().all(walker)
 }
 
 /// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
@@ -1304,7 +1337,7 @@ pub struct Readiness {
     /// ([`Thrower::runs_all`]), or with a 0x11E whose class the table does not hold, or a launcher
     /// with a cost or a mask ([`Launcher::runs_all`]), or whose chain holds a pull not run
     /// ([`super::Pull::unread`]), a zone impact's creature, a 0x108 without a finder whose shape
-    /// sits aside ([`super::Pulse::sits_aside`]), an `Arc` or `Target` place; or a damage modifier
+    /// sits aside ([`super::Pulse::sits_aside`]), a `Target` place; or a damage modifier
     /// with a capacity ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its
     /// f31) by a block part not read ([`super::ShapedHit::blocks`]), a slot swap whose expiry waits
     /// on its use with no f2 or whose item is not ready ([`super::SlotSwap`],
@@ -1330,10 +1363,10 @@ impl Readiness {
         // alone (the Vanguardian's step CF1), and its zone impacts bear mobs a player would own
         // (Shadow Titans step HK5), which troved does not model.
         // Its damage modifiers run wherever they land but one with a capacity (the Revenant's step
-        // RV1). Its pulses at a bone stand where troved poses no player, and its arcs are the gem
-        // novas' and the seekers', each its own check (step DN3), as are its targets (step DN4).
-        // Its tag finders run since the Tomb Raiser's step TR5, its scatters on the server's dice
-        // since the Lunar Lancer's step LL5.
+        // RV1). Its pulses at a bone stand where troved poses no player, and its targets are each
+        // their own check (step DN4). Its tag finders run since the Tomb Raiser's step TR5, its
+        // scatters on the server's dice since the Lunar Lancer's step LL5, its arcs fanned from
+        // its facing since the Shadow Hunter's step SH3 (FACT `FUN_14086bbc0`).
         let reach = effects.reach(ability.reaches());
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
@@ -1343,10 +1376,7 @@ impl Readiness {
             .iter()
             .any(|p| match p.effect.as_ref().map(|e| &e.detail) {
                 Some(EffectDetail::Pulse(pulse)) => p.finder.is_none() && pulse.sits_aside(),
-                Some(EffectDetail::Spawn(spawn)) => {
-                    let arc = spawn.place.eq_ignore_ascii_case(super::ARC);
-                    arc || spawn.target.is_some()
-                }
+                Some(EffectDetail::Spawn(spawn)) => spawn.target.is_some(),
                 _ => false,
             });
         // A familiar's NPC is not among what it reaches; its form is judged where the install
@@ -1752,7 +1782,7 @@ impl Readiness {
                 .into_iter()
                 .chain(finder.filter.nodes().into_iter().map(super::Filter::name));
             let unrun = finder.unrun().into_iter();
-            let unknown = |class: &&str| !FINDER_CLASSES.contains(class);
+            let unknown = |class: &&str| finder_class(class).is_none();
             for class in named.filter(unknown).chain(unrun) {
                 if !unknown_classes.iter().any(|c| c == class) {
                     unknown_classes.push(class.to_owned());
@@ -4216,14 +4246,13 @@ mod tests {
         );
         assert_eq!(reach.cut.len(), 1);
         assert!(readiness_of(&uses, &effects).is_ready());
-        // Behind any other tag the nova is judged, and a player's chain does not run its arc.
-        let judged = readiness_of(&uses, &chain("zq_prestige"));
-        assert_eq!(judged.unread, ["abilities/zq/use"]);
-        assert!(
-            judged.unknown_classes.is_empty(),
-            "{:?}",
-            judged.unknown_classes
-        );
+        // Behind any other tag the nova is judged, its arc run on a player's chain since the
+        // Shadow Hunter's step SH3.
+        let judged = chain("zq_prestige");
+        let reach = judged.reach(used.reaches()).prefabs;
+        assert!(reach.iter().any(|p| p.path == "abilities/zq/nova"));
+        let judged = readiness_of(&uses, &judged);
+        assert!(judged.is_ready(), "{judged:?}");
         // No tier an empty pool fires.
         let unready = readiness_of(&breath([1.0, 3.0]), &effects);
         assert_eq!(unready.unread, ["abilities/zq/use"]);
@@ -4537,7 +4566,7 @@ mod tests {
                     field(1, object(vec![field(0, sphere(2.0))])),
                 ]),
             ),
-            field(2, object(vec![string(0, "hostilevalidtarget")])),
+            field(2, object(vec![string(0, "zqvalidtarget")])),
         ]);
         let tagged = AbilityUses::from_uses([read(vec![
             (SELF_CAST_USE, body(vec![vec![], vec![]])),
@@ -4547,7 +4576,7 @@ mod tests {
         assert!(
             readiness
                 .unknown_classes
-                .contains(&"hostilevalidtarget".to_owned()),
+                .contains(&"zqvalidtarget".to_owned()),
             "{readiness:?}"
         );
         assert!(readiness.shapeless.is_empty());

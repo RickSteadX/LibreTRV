@@ -4331,7 +4331,8 @@ impl Spawner {
 /// cut to its count.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finder {
-    /// f0 (default 1): how many it keeps; negative for all (plan step 6).
+    /// f0 (default 1): how many it keeps; negative for all (plan step 6), but under a `Random`
+    /// sort as many (the Shadow Hunter's step SH2).
     pub count: i64,
     /// f1's class: where candidates come from (`Chunk`, `Physics`).
     pub source: String,
@@ -4404,15 +4405,20 @@ impl Finder {
         let known = |kind: &i64| {
             CANDIDATE_TYPES.contains(kind) || [SERVER_ENTITY, CHUNK_ENTITY].contains(kind)
         };
-        (self.source == "Chunk" && !self.types.iter().all(known)).then_some("Chunk")
+        (self.chunk() && !self.types.iter().all(known)).then_some("Chunk")
     }
 
     /// Whether it finds no one for want of a shape: kind 0, but for a `Chunk` whose f1 takes its
     /// type 0 anywhere (FACT `FUN_1406c80e0`; trove-world runs that).
     #[must_use]
     pub fn shapeless(&self) -> bool {
-        let anywhere = self.source == "Chunk" && self.everywhere && self.types.contains(&0);
+        let anywhere = self.chunk() && self.everywhere && self.types.contains(&0);
         self.shape.is_none() && !anywhere
+    }
+
+    /// Whether its source is `Chunk`, whatever its case ([`super::finder_class`]).
+    fn chunk(&self) -> bool {
+        super::finder_class(&self.source) == Some("Chunk")
     }
 
     /// Whether its filter tests its candidates' owner anywhere in it (a `HasTag` f1 or f2, FACT
@@ -4482,21 +4488,22 @@ impl Filter {
         let empty = Object::default();
         let name = text(object, 0);
         let fields = object.get(1).and_then(Value::as_object).unwrap_or(&empty);
-        if name == SET_ALL || name == SET_ANY {
+        let is = |class: &str| name.eq_ignore_ascii_case(class);
+        if is(SET_ALL) || is(SET_ANY) {
             let members = fields.items(0).unwrap_or_default().iter();
             let members = members.filter_map(|member| member.as_sections()?.first());
             return Self::Set {
-                all: name == SET_ALL,
+                all: is(SET_ALL),
                 members: members.map(Self::read).collect(),
             };
         }
         let owner = match (boolean(fields, 1, false), boolean(fields, 2, false)) {
-            _ if name != HAS_TAG => TagOwner::Any,
+            _ if !is(HAS_TAG) => TagOwner::Any,
             (true, _) => TagOwner::Searcher,
             (false, true) => TagOwner::Shared,
             (false, false) => TagOwner::Any,
         };
-        let tagged = name == HAS_TAG || name == PREVENT_FILTER_TAG;
+        let tagged = is(HAS_TAG) || is(PREVENT_FILTER_TAG);
         Self::Class {
             tag: if tagged {
                 text(fields, 0)
