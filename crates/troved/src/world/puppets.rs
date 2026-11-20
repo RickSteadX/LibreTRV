@@ -63,8 +63,8 @@ use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use trove_content::tables::{
-    BLINK_USE, BREATH_USE, CHARGED_USE, FAN_USE, GRAPPLE_USE, MULTISHOT_USE, SHOOTER_USE,
-    SUMMON_USE, THROWER_USE, UseKind, prefab_key,
+    BLINK_USE, BREATH_USE, CHARGED_THROW_USE, CHARGED_USE, FAN_USE, GRAPPLE_USE, MULTISHOT_USE,
+    SHOOTER_USE, SUMMON_USE, THROWER_USE, UseKind, prefab_key,
 };
 use trove_entity::{UpdateView, Val, wires};
 use trove_store::{AccountId, WorldId};
@@ -1167,6 +1167,9 @@ enum UseRpc {
     },
     /// A thrower's (0x72): `SetAimDirectionAndFire (vec3f aim)`.
     Throw { direction: [f32; 3] },
+    /// A charged throw's (0x2F8): a thrower's on its own component, once the key has been held
+    /// `hold` (the Dino Tamer's step DT7).
+    ChargedThrow { direction: [f32; 3], hold: Duration },
     /// A fan's (0x2FC): `SetProjectileOrigin` as a shot's, on its own component.
     Fan {
         origin: [f32; 3],
@@ -1433,6 +1436,11 @@ fn use_events(
             THROWER_USE / 2,
             vec![Param::Vec3f(direction)],
         )),
+        UseRpc::ChargedThrow { direction, .. } => Some((
+            net_event::SET_AIM_DIRECTION_AND_FIRE,
+            CHARGED_THROW_USE / 2,
+            vec![Param::Vec3f(direction)],
+        )),
         UseRpc::Breath { origin, direction } => Some((
             net_event::SET_PROJECTILE_ORIGIN_AND_FIRE,
             BREATH_USE / 2,
@@ -1471,11 +1479,11 @@ fn use_events(
 /// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
 /// shooter's, a fan's, a multishot's, a charged shooter's or a breath's shot from
 /// [`SHOT_HEIGHT`], the charged one held to its full charge and one [`DRIVE`] more, along its
-/// facing or towards `aim`, and a thrower's throw the same way; a summon's aim, its facing or the
-/// way to `aim` on the ground plane, at `aim` or [`AIM_AHEAD`] blocks ahead at its feet's height,
-/// and a charge's or a leap's target the same way; a channel's hold of [`CHANNEL_HOLD`]; none for
-/// another use. A blink's direction goes as a throw's, or its facing for one of f13 0, and a
-/// grapple's origin and direction as a shot's.
+/// facing or towards `aim`, and a thrower's throw the same way, a charged throw's held as the
+/// charged shot; a summon's aim, its facing or the way to `aim` on the ground plane, at `aim` or
+/// [`AIM_AHEAD`] blocks ahead at its feet's height, and a charge's or a leap's target the same
+/// way; a channel's hold of [`CHANNEL_HOLD`]; none for another use. A blink's direction goes as
+/// a throw's, or its facing for one of f13 0, and a grapple's origin and direction as a shot's.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
@@ -1488,8 +1496,14 @@ fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) 
             origin,
             direction: towards_aim,
         }),
-        UseKind::Thrower(_) => Some(UseRpc::Throw {
-            direction: towards_aim,
+        UseKind::Thrower(throw) => Some(match &throw.charge {
+            Some(charge) => UseRpc::ChargedThrow {
+                direction: towards_aim,
+                hold: Duration::try_from_secs_f32(charge.full).unwrap_or(Duration::ZERO) + DRIVE,
+            },
+            None => UseRpc::Throw {
+                direction: towards_aim,
+            },
         }),
         UseKind::Fan(_) => Some(UseRpc::Fan {
             origin,
@@ -1858,7 +1872,9 @@ impl Puppet {
         self.end_shown();
         // A charged use's RPC, the one before the end, and a held one's end wait for its hold.
         let hold_at = match rpc {
-            Some(UseRpc::Charged { hold, .. }) => Some((events.len() - 2, hold)),
+            Some(UseRpc::Charged { hold, .. } | UseRpc::ChargedThrow { hold, .. }) => {
+                Some((events.len() - 2, hold))
+            }
             Some(UseRpc::Held { hold }) => Some((events.len() - 1, hold)),
             _ => None,
         };

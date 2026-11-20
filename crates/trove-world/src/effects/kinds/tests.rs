@@ -1645,6 +1645,7 @@ fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,

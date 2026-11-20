@@ -1687,7 +1687,8 @@ fn the_taunts_with_a_finder_run_and_move_only_the_printed_chains() {
 /// Pinned: the listed classes' that turn hittable, the neon ninja's decoy, the Dracolyte's gem
 /// minion and the Tomb Raiser's skeleton; their plants, the Boomeranger's creatures, the golem
 /// and the banshee stay out; and no ready use of another class spawns one but the Solarion's
-/// passive (its phoenix), the Lunar Lancer's gem passive and the Gunslinger's prestige mine.
+/// passive (its phoenix), the Lunar Lancer's gem passive, the Gunslinger's prestige mine and the
+/// Dino Tamer's Dino Buddies.
 /// Printed: the other classes' hittable minions. (Since piratelord step PC5 a lure is fought too,
 /// the golem and the banshee among them: trove-world's print of that step.)
 #[test]
@@ -1729,11 +1730,14 @@ fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
                     // The Solarion's passive runs since its phoenix drops nothing (step SO9),
                     // the Lunar Lancer's gem passive since its step LL4, its clone fought by mobs,
                     // and the Gunslinger's prestige mine, which no player holds, since the Shadow
-                    // Hunter's step SH2 reads its gate's lower-case finder.
+                    // Hunter's step SH2 reads its gate's lower-case finder, and the Dino Tamer's
+                    // two Dino Buddies since its step DT1, their dinos of 0x02 f6.
                     let passive = [
                         "abilities/solarion/passive",
                         "abilities/lunarlancer/revamp/madness_minion",
                         "abilities/mods_02/gunslinger/ability1_proximitymine_ability",
+                        "abilities/dinotamer/meat_summon",
+                        "abilities/dinotamer/ultimate/meat_summon",
                     ]
                     .contains(&held.path.as_str());
                     assert!(
@@ -1943,10 +1947,10 @@ fn the_multishot_reads_its_rows_and_moves_only_the_printed_uses() {
 
 /// The Solarion's step SO12, read from the install: the toggles (0x10E f17) are the dinotamer's
 /// two, whose off press waits 2 s (f18), the Solarion's two and the spirit tank's, so no class
-/// listed before the Solarion holds one; the Solarion's two run, and the spirit tank's since its
-/// step RV2.
+/// listed before the Solarion holds one; the Solarion's two run, the spirit tank's since its
+/// step RV2, and the Dino Tamer's since its step DT6 (listed since DT7).
 #[test]
-fn the_toggles_are_the_five_self_casts_and_the_solarions_and_the_revenants_run() {
+fn the_toggles_are_the_five_self_casts_and_all_five_run() {
     let (_, uses, _) = require_tables!();
     let toggles: Vec<(&str, f64)> = (uses.iter())
         .filter_map(|held| match &held.kind {
@@ -1965,8 +1969,11 @@ fn the_toggles_are_the_five_self_casts_and_the_solarions_and_the_revenants_run()
     let ready: Vec<&str> = (toggles.iter().map(|(path, _)| *path))
         .filter(|path| uses.engine_ready(path))
         .collect();
-    // The Revenant's Spears since its step RV2 (listed since RV7), its shaped hit's block part read.
+    // The Revenant's Spears since its step RV2 (listed since RV7), its shaped hit's block part read;
+    // the Dino Tamer's two mounts since its step DT6, their no-ride run.
     let want = [
+        "abilities/dinotamer/dinomount",
+        "abilities/dinotamer/dinomount_dinotime",
         "abilities/solarion/prismatic_burst",
         "abilities/solarion/prismatic_burst_gem",
         "abilities/spirittank/active_spears",
@@ -2465,6 +2472,7 @@ fn the_catalogs_throwers_and_launchers_are_use_items() {
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         })
     );
     // Its own 0x1DE is its client's to check; the trickster's glitterbomb's 25 energy runs.

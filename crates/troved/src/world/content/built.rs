@@ -26,7 +26,7 @@
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
 //! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it, then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive, step DT5), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
 //! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
 //! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots; a polymorph's hides ([`trove_content::tables::POLYMORPH_HIDES`]) |
@@ -1432,7 +1432,8 @@ impl PlayerBuilder {
     /// its own bar slot, locked when the level has not unlocked it, as the official bar held them
     /// (OBSERVED: the level-1 trial of 2026-10-26 held all eleven, the six above its level
     /// locked), or in its place, with its role and its lock, the item `swaps` gives it (FACT, the
-    /// exe's swap keeps the lock, `FUN_1407a0390`); then, at slots no class changes (after as many
+    /// exe's swap keeps the lock, `FUN_1407a0390`), none from the level that takes it away
+    /// ([`ClassLook::removed_at`]); then, at slots no class changes (after as many
     /// as the largest class has), the generic abilities and the `chosen` collectables
     /// ([`PlayerBuilder::chosen`]), and with `tiers` the tier items of each unlocked fuel picker
     /// in bar order, at the roles after all others ([`PlayerBuilder::with_tiers`]), a class item
@@ -1459,7 +1460,17 @@ impl PlayerBuilder {
             .filter(|(_, (unlocked, _))| *unlocked > level)
             .map(|(i, _)| i)
             .collect();
-        let class_abilities = abilities.iter().enumerate().map(|(i, (_, item))| {
+        // An item a level up to `level` takes away leaves its slot empty (the Dino Tamer's step
+        // DT5); every other keeps its slot and id.
+        let kept = |item: &Equippable| {
+            let removed = body.and_then(|c| c.look.removed_at(&item.path));
+            removed.is_none_or(|at| at > level)
+        };
+        let class_abilities = abilities
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, item))| kept(item));
+        let class_abilities = class_abilities.map(|(i, (_, item))| {
             let swapped = swaps.get(&tables::prefab_key(&item.path));
             (i, swapped.unwrap_or(item), id_at(ids, i))
         });
@@ -1591,7 +1602,8 @@ impl PlayerBuilder {
     }
 
     /// [`PlayerBuilder::bar`] of a player at `level`: every class ability at its slot, the locked
-    /// ones too, without gem swaps ([`PlayerBuilder::usable_bar_at`] has them).
+    /// ones too but none its level took away, without gem swaps ([`PlayerBuilder::usable_bar_at`]
+    /// has them).
     #[must_use]
     pub fn bar_at(&self, class: i64, level: u64, ids: &OwnIds) -> Vec<(String, u64)> {
         let none = BTreeMap::new();
@@ -2933,6 +2945,7 @@ fn synthetic_class(stem: &str) -> ClassBody {
             starter_items: vec![format!("{weapon}.prefab")],
             skins: [(1, skin.clone())].into(),
             abilities: [(1, vec![basic.clone(), passive.clone()])].into(),
+            removed: BTreeMap::new(),
         },
         skins: [(
             skin,
@@ -3058,6 +3071,7 @@ pub(crate) mod testing {
                 starter_items: vec!["equipment/starterweapon_zq.prefab".into()],
                 skins: [(1, "zq_lvl1".to_owned())].into(),
                 abilities: [(1, vec!["abilities/zq/basic".to_owned()])].into(),
+                removed: BTreeMap::new(),
             },
             skins: [(
                 "zq_lvl1".to_owned(),
@@ -4641,12 +4655,107 @@ mod tests {
     }
 
     #[test]
+    fn a_level_that_takes_an_item_away_empties_its_slot_and_keeps_every_other_id() {
+        use trove_entity::Change;
+
+        // A stand-in passive P0 from level 1 that level 3 takes away, giving P and D.
+        let mut class = knight();
+        let (p0, s, p, d) = (
+            "abilities/zq/p0",
+            "abilities/zq/s",
+            "abilities/zq/p",
+            "abilities/zq/d",
+        );
+        class.abilities = vec![
+            (1, item(p0, Some(15))),
+            (1, item(s, Some(1))),
+            (3, item(p, Some(15))),
+            (3, item(d, Some(2))),
+        ];
+        class.look.removed = [(3, vec![format!("{p0}.prefab")])].into();
+        let builder = PlayerBuilder::from_parts(
+            [(0, class)].into(),
+            vec![item("ability_dodge", Some(20))],
+            Vec::new(),
+            BaseStats::of(Data::builtin()),
+        );
+        let ids = OwnIds {
+            entity: 5,
+            embedded: (300..300 + builder.max_embedded() as u64).collect(),
+        };
+        let at = |level: u32| {
+            PlayerProfile::new("Zq", 0, [0.0; 3])
+                .with_progress([(0, Progress::at(level, 0))].into())
+        };
+        let usable =
+            |level: u32| builder.usable_bar_at(0, level.into(), &BTreeMap::new(), false, &ids);
+        let held = |path: &str, id| (path.to_owned(), id);
+        // At level 2 P0 is held and bound at 15, P and D locked.
+        assert_eq!(
+            usable(2),
+            [held(p0, 300), held(s, 301), held("ability_dodge", 304)]
+        );
+        let none = BTreeMap::new();
+        let st15 = |level: u32| {
+            bindings(
+                &builder.bare_layout(0, level.into(), &none, false),
+                &at(level),
+            )[15]
+        };
+        assert_eq!(st15(2), BAR_BASE);
+        // At level 3 P is held in its place, every other item at its id; what `worn` wears.
+        let three = [
+            held(s, 301),
+            held(p, 302),
+            held(d, 303),
+            held("ability_dodge", 304),
+        ];
+        assert_eq!(usable(3), three);
+        assert_eq!(st15(3), BAR_BASE + 2);
+        // The level up renews P0's role with P's and D's, and writes the bar once: an empty slot
+        // where P0 stood, P and D placed anew, 15 bound to P's slot.
+        assert_eq!(builder.renewed_roles(&at(2), &at(3)), [0, 2, 3]);
+        let mut renewed = ids.clone();
+        for role in [0, 2, 3] {
+            renewed.embedded[role] = 900 + role as u64;
+        }
+        let changes = builder.changes(&at(2), &ids, &at(3), &renewed).unwrap();
+        assert_eq!(
+            wires(&changes.own).iter().filter(|w| **w == 0x194).count(),
+            1
+        );
+        let bar = patched(&changes.own, 0x194);
+        assert_eq!(
+            bar.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+            [0, 2, 3]
+        );
+        assert_eq!(bar[0].1, Change::Update(protocol::empty_slot()));
+        for ((_, change), (path, id)) in bar[1..].iter().zip([(p, 902), (d, 903)]) {
+            assert!(
+                matches!(change, Change::Update(Val::Obj(slot))
+                    if matches!(slot.get(0, 0), Some(Val::Prefab { path: at, id: i, .. })
+                        if at == path && *i == id)),
+                "{change:?}"
+            );
+        }
+        let bound = patched(&changes.own, 0x84);
+        assert!(
+            bound.contains(&(15, Change::Update(Val::Int(BAR_BASE + 2)))),
+            "{bound:?}"
+        );
+    }
+
+    #[test]
     fn no_level_up_of_any_class_replaces_an_item() {
         // The install's classes when there is one, else the synthetic ones: from each level to
-        // the next every item held stays at its slot with its id, and the changes build.
-        let players = install().map_or_else(PlayerBuilder::synthetic, |install| {
+        // the next every item held stays at its slot with its id, but one the level takes away
+        // (the Dino Tamer's level 3 alone, FACT), and the changes build.
+        let install = install();
+        let real = install.is_some();
+        let players = install.map_or_else(PlayerBuilder::synthetic, |install| {
             PlayerBuilder::load(&install, BaseStats::of(Data::builtin())).unwrap()
         });
+        let mut taken = Vec::new();
         let ids = OwnIds {
             entity: 5,
             embedded: (300..300 + players.max_embedded() as u64).collect(),
@@ -4673,15 +4782,39 @@ mod tests {
                         .collect::<Vec<_>>()
                 };
                 let (was, now) = (held(level - 1), held(level));
-                assert!(
-                    was.iter().all(|item| now.contains(item)),
-                    "class {class} at level {level}"
-                );
+                let gone = was.iter().filter(|item| !now.contains(item));
+                taken.extend(gone.map(|(_, path, _)| (class, level, path.clone())));
+                let print = |at: u32, bar: &[(_, String, _)]| {
+                    let roles = bar
+                        .iter()
+                        .filter(|(slot, ..)| *slot < players.ability_roles());
+                    let paths: Vec<_> = roles
+                        .map(|(slot, path, _)| (*slot, path.as_str()))
+                        .collect();
+                    println!("dinotamer at level {at}: {paths:?}");
+                };
+                if class == 14 {
+                    if level == 2 {
+                        print(1, &was);
+                    }
+                    if [2, 3, 5].contains(&level) {
+                        print(level, &now);
+                    }
+                }
                 players
                     .changes(&at(level - 1), &ids, &at(level), &ids)
                     .unwrap();
             }
         }
+        let removal = (
+            14,
+            3,
+            "abilities/dinotamer/passive_spawnmeatenergy_inactive".to_owned(),
+        );
+        assert_eq!(
+            taken,
+            real.then_some(removal).into_iter().collect::<Vec<_>>()
+        );
     }
 
     #[test]

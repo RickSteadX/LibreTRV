@@ -29,8 +29,8 @@ use std::sync::Arc;
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
 use trove_content::tables::{
-    Category, EffectDetail, FamiliarForm, FuelDef, GRAPPLE_ATTACH_COMPONENT, SLOT_SWAP_COMPONENT,
-    slot_type,
+    Category, EffectDetail, FamiliarForm, FuelDef, GRAPPLE_ATTACH_COMPONENT, NO_RIDE_COMPONENT,
+    SLOT_SWAP_COMPONENT, slot_type,
 };
 use trove_entity::{Body, UpdateBuilder, Val};
 use trove_world::ability_entities::{AbilityEntityView, BirthEffect, MinionView};
@@ -443,6 +443,7 @@ impl WorldHost {
     /// | `AllySpawned` | the ally's form-A `WORLD_SPAWN_ENTITY` of its NPC prefab with its transform, its player in 0x0C, the ally tag and a mob's stats ([`protocol::ally_spawn`]), then its activation ([`protocol::ally_activation`]), in one frame; an attached familiar's form A alone, its owner's skin's parts on it ([`familiar_birth`]) | world, reliable | OBSERVED forms (S1's 94 form-A ally spawns, 78 with the activation in their frame; the tag STUB; the dragon's 5 of 5); the official activation's 0x9E left out, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`) |
     /// | `AllyMoved` | a mob's start or stop with the change of its pace's modifiers ([`protocol::ally_motion`]) | world, reliable | OBSERVED (S1's and the hub-world golden's allies, gear-items.md section 6.3) |
     /// | `SlotHidden` | `WORLD_ENTITY_UPDATE` of the player with its slot's 0x84 f2 ([`protocol::slot_hide_update`]), the face's with its helmet's hide and the weapon's with its own client's hides | world, reliable | FACT form (`FUN_1407c1db0`), never seen for a slot of 28 |
+    /// | `RideBlocked` | `WORLD_ENTITY_UPDATE` of the player with 0xA2 f6's four elements at 2, or 0 once free ([`protocol::no_ride_update`]), to the owner; its connection refuses rides while it holds, and ends the one it rides at its next event | world, reliable | FACT values (`FUN_14066f9b0`, `FUN_140771e20`); the element form INFERRED from 0x84 f2's, OBSERVED (the Dino Tamer's step DT6) |
     /// | `AllyGone` | `WORLD_ENTITY_POSITION` with its cell ([`protocol::object_despawn`]) | world, reliable | INFERRED (a mob's removal) |
     /// | `LootSpawned` | the cube's form-B `WORLD_SPAWN_ENTITY` of kind 46 with its own section's field 7 false, true on a drop's, and its item's own values ([`protocol::loot_cube_spawn`]) and its toss `SetVelocity` | world, reliable | OBSERVED forms (S1's 57 cubes that did not collect themselves; gear-inventory.md section 5.2; a drop's, 45 cubes of 103-459) |
     /// | `LootPickedUp` | the cube's collection by its looter, as for `LootCollected` ([`protocol::loot_cube_collected`]) | world, reliable | OBSERVED (S1: 1.75 to 11.75 s after the spawn, once the player looted) |
@@ -1148,6 +1149,10 @@ impl WorldHost {
                     protocol::slot_hide_update(player.0, slot, *mask | own.unwrap_or(0)),
                     world,
                 )
+            }
+            WorldEvent::RideBlocked { player, on } => {
+                let reason = if *on { protocol::NO_RIDE_REASON } else { 0 };
+                one(protocol::no_ride_update(player.0, reason), world)
             }
             WorldEvent::AllyGone { ally, position } => {
                 one(protocol::object_despawn(ally.0, *position), world)
@@ -2328,6 +2333,7 @@ impl WorldHost {
                 slot_types: &attach.slot_types,
                 transient: false,
                 caster: None,
+                rode: false,
             };
         }
         protocol::EffectAdd {
@@ -2353,6 +2359,12 @@ impl WorldHost {
                     origin: effect.from.0,
                 },
             ),
+            rode: effect.component == NO_RIDE_COMPONENT
+                && self.session_of_entity(holder) == Some(to)
+                && self
+                    .members
+                    .get(&to)
+                    .is_some_and(|own| own.riding.is_some()),
         }
     }
 }

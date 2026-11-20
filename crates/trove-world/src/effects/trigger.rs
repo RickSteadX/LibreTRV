@@ -18,7 +18,8 @@
 //! a hit or a drain (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it, its death
 //! save (f10), a mob's death, whoever killed it, within [`NEAR_DEATH_REACH`] of it, 3D, a
 //! mob hostile to it (f9, FACT `FUN_140655a20`; the Tomb Raiser's step TR6) holding none of f30's
-//! tags among its own (INFERRED, as f1's hit tags), and a set of its player holder's whole
+//! tags among its own (INFERRED, as f1's hit tags) and f22's among its own or its effects' as it
+//! dies (FACT `FUN_1407a2350`; the Dino Tamer's step DT2), and a set of its player holder's whole
 //! energy, a spend's, a heal's or a drain's but not regeneration's, to a share of the integer
 //! maximum at or below f33 or at or above f34 (FACT `FUN_140655980`, `FUN_1408c2030`; the
 //! Solarion's step SO4). On its dead holder an f2's effect runs at the next tick, a dead player's
@@ -274,7 +275,11 @@ impl Sim {
                     ),
                     Heard::Died { killer } => (trigger.on_death, killer),
                     Heard::Saved => (trigger.on_saved, holder),
-                    Heard::NearDeath { dead } => (trigger.on_near_death && !blocked, dead),
+                    Heard::NearDeath { dead } => {
+                        let gate = &trigger.dead_tag;
+                        let gated = gate.is_empty() || self.holds_tag(dead, gate);
+                        (trigger.on_near_death && !blocked && gated, dead)
+                    }
                     Heard::Energy(share) => {
                         let low = trigger.energy_at_most.is_some_and(|at| share <= at);
                         let high = trigger.energy_at_least.is_some_and(|at| at <= share);

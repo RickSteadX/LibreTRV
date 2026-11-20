@@ -34,6 +34,9 @@ struct Waiting {
     dropped: u64,
     /// The swings the world host took back, by counter, for the connection that runs them.
     stopped: Vec<i64>,
+    /// Whether a held no-ride blocks the player's rides, for the connection that answers them
+    /// (`trove_world`'s `RideBlocked`).
+    rides_blocked: bool,
 }
 
 impl Inbox {
@@ -74,6 +77,16 @@ impl Inbox {
     /// The swings taken back since the last call.
     pub(crate) fn take_stopped(&self) -> Vec<i64> {
         std::mem::take(&mut lock(&self.0).stopped)
+    }
+
+    /// The world host's word that a held no-ride blocks the player's rides, or no longer does.
+    pub(crate) fn block_rides(&self, on: bool) {
+        lock(&self.0).rides_blocked = on;
+    }
+
+    /// Whether a held no-ride blocks the player's rides.
+    pub(crate) fn rides_blocked(&self) -> bool {
+        lock(&self.0).rides_blocked
     }
 
     /// How many inputs were dropped since the inbox was made.

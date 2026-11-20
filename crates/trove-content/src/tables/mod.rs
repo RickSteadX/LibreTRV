@@ -56,6 +56,7 @@ pub use abilities::{BREATH_USE, Breath, BreathTier, OUT_OF_SCOPE_TAGS};
 pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
 pub use abilities::{CHARGE_MOVEMENT, Dash, LEAP_MOVEMENT, LeapUse, Rush, TELEPORT_MOVEMENT};
+pub use abilities::{CHARGED_THROW_USE, ThrowCharge, ThrowTier};
 pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
@@ -118,7 +119,7 @@ pub use effects::{
     PICKUP_COMPONENT, PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect,
     SLOT_HIDE_COMPONENT, SlotHide, SlotSwap,
 };
-pub use effects::{COOLDOWN_WATCH_COMPONENT, SAVE_BLOCK_COMPONENT};
+pub use effects::{COOLDOWN_WATCH_COMPONENT, NO_RIDE_COMPONENT, SAVE_BLOCK_COMPONENT};
 pub use effects::{DAMAGE_MODIFIER_COMPONENT, DamageModifier, SHAPED_HIT_COMPONENT, ShapedHit};
 pub use effects::{
     DRAIN_COMPONENT, Drain, HIT_OVERRIDE_COMPONENT, HitOverride, NO_DRAIN, Pull, TAUNT_COMPONENT,

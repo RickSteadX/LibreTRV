@@ -1330,6 +1330,7 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
             starter_items: Vec::new(),
             skins: [(1, "zqmage_lvl1".to_owned())].into(),
             abilities: [(1, vec![ICE_SHOT.to_owned()])].into(),
+            removed: Default::default(),
         },
         skins: [("zqmage_lvl1".to_owned(), skin)].into(),
         abilities: bar.map(|(path, slot)| (1, item(path, slot))).into(),

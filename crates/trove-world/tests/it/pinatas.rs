@@ -88,6 +88,7 @@ fn pinata_content() -> Arc<trove_world::WorldContent> {
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         }),
         ..AbilityUse::default()
     };

@@ -177,6 +177,10 @@ pub const COOLDOWN_WATCH_COMPONENT: u64 = 0x2B0;
 /// The death-save block (index 354; FACT ctor `0x14066f630`; the Revenant's step RV5):
 /// [`EffectDetail::SaveBlock`].
 pub const SAVE_BLOCK_COMPONENT: u64 = 0x2C4;
+/// The no-ride (index 384; FACT `FUN_14066f9b0`, `FUN_14066fa30`; the Dino Tamer's step DT6): while
+/// held, its player rides and glides on nothing; its s1 f0, the authority's, says whether it rode
+/// at its start. Read as [`EffectDetail::Other`].
+pub const NO_RIDE_COMPONENT: u64 = 0x300;
 /// The inline class of [`GRAPPLE_ATTACH_COMPONENT`] (OBSERVED 4 of 4 attaches: told as it).
 pub const GRAPPLE_ATTACHED_EFFECT: &str = "grappleattachedeffect";
 /// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
@@ -603,6 +607,9 @@ pub struct Prefab {
     pub world_health: bool,
     /// 0x0E f0: its stats by stat type, stat 2 its MaxHealth ([`Prefab::max_health`]).
     pub stats: Option<Vec<f32>>,
+    /// A 0x4E that names no item (f0 0, f5 empty): it drops nothing (INFERRED, the Dino Tamer's
+    /// step DT1).
+    pub empty_table: bool,
     /// 0x0C f1: its team (default 0).
     pub team: Option<i64>,
     /// 0x2A f0: its collision box, width, height and depth.
@@ -1209,6 +1216,9 @@ impl Prefab {
             world_health: entity.kind == CREATURE
                 && doc(OWN).and_then(|doc| whole(doc.sections.get(1)?, 1)) == Some(WORLD_HEALTH),
             stats: first_of(STATS).map(|object| floats(&object, 0)),
+            empty_table: first_of(DROP_TABLE_COMPONENT).is_some_and(|object| {
+                whole(&object, 0) == Some(0) && object.str(5).is_none_or(str::is_empty)
+            }),
             team: first_of(TEAM).map(|object| whole(&object, 1).unwrap_or(0)),
             bounds: first_of(BOUNDS).and_then(|object| floats(&object, 0).try_into().ok()),
             rigid_body: first_of(RIGID_BODY).map(|object| RigidBody {
@@ -2512,13 +2522,17 @@ pub struct HitOverride {
 /// on a player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Taunt {
-    /// Field 3: who taunts, by the effect's 0x0C: [`Taunt::OWNER`], 1 its parent, 2 its source.
+    /// Field 3: who taunts, by the effect's 0x0C: [`Taunt::OWNER`], [`Taunt::PARENT`], 2 its
+    /// source.
     pub taunter: i64,
 }
 
 impl Taunt {
     /// The taunter its caster, 0x0C f0 (the default).
     pub const OWNER: i64 = 0;
+    /// The taunter its parent, 0x0C f1: on the install a minion's swing's alone, whose caster is
+    /// the minion, which troved takes (INFERRED, the Dino Tamer's step DT1).
+    pub const PARENT: i64 = 1;
 }
 
 /// The 0x23E (s1; FACT `FUN_1406f3e80`, `FUN_1406f3910`, the Hydrakken's map-exe section 3): at
@@ -3444,6 +3458,10 @@ pub struct Trigger {
     /// Field 30: the tags none of which such a hit may carry, read where f16 is (FACT
     /// `FUN_140654fe0`, `FUN_1406551e0`), nor f9's dead mob (INFERRED).
     pub blocked_tags: Vec<String>,
+    /// Field 22: the tag f9's dead mob must hold, among its own prefab tags or a held effect's,
+    /// when its death is heard (FACT `FUN_140655a20`, `FUN_1407a2350`); empty for any. Unread
+    /// beside any other event (UNKNOWN where the exe gates them; the Dino Tamer's step DT2).
+    pub dead_tag: String,
     /// Field 15: a heal takes its holder's health from below f7 × its most to at least that.
     pub on_healed: bool,
     /// Field 7 (default 0): that share.
@@ -3471,7 +3489,7 @@ pub struct Trigger {
     /// the victim of a hit, the healer of a heal.
     pub on_holder: bool,
     /// Its fields set away from their defaults that the engine does not run: every other event,
-    /// an f23 below 1 and the tag gate f22.
+    /// an f23 below 1 and the tag gate f22 beside any event but f9.
     pub unread: Vec<u64>,
 }
 
@@ -3491,7 +3509,7 @@ impl Trigger {
             set.into_iter()
                 .filter_map(|(field, set)| set.then_some(field)),
         );
-        Self {
+        let mut trigger = Self {
             applies: Applies::read(s1),
             on_taken: boolean(s2, 0, false),
             on_taken_by_brain: boolean(s2, 8, false),
@@ -3505,6 +3523,7 @@ impl Trigger {
             on_low_victim: boolean(s2, 28, false),
             dealt_tag: text(s2, 16),
             blocked_tags: strings(s2, 30),
+            dead_tag: text(s2, 22),
             on_healed: boolean(s2, 15, false),
             health_share: double(s2, 7).unwrap_or(0.0),
             on_begin: whole(s2, 14).unwrap_or(-1),
@@ -3516,7 +3535,27 @@ impl Trigger {
             every: u32::try_from(every).unwrap_or(1),
             on_holder: boolean(s2, 6, true),
             unread,
-        }
+        };
+        let alone = trigger.hears_near_deaths_alone();
+        trigger.unread.retain(|&field| field != 22 || !alone);
+        trigger
+    }
+
+    /// Whether f9 is the one event it runs, which f22 gates.
+    fn hears_near_deaths_alone(&self) -> bool {
+        let others = self.on_taken
+            || self.on_taken_by_brain
+            || self.on_dealt
+            || self.on_death
+            || self.on_critical
+            || self.on_fell
+            || self.on_saved
+            || self.on_low_victim
+            || self.on_healed
+            || self.on_begin != -1
+            || self.energy_at_most.is_some()
+            || self.energy_at_least.is_some();
+        self.on_near_death && !others
     }
 }
 
@@ -5072,6 +5111,19 @@ pub(super) mod tests {
         let shares = (wings.energy_at_most, wings.energy_at_least);
         assert_eq!(shares, (Some(0.0), Some(0.5)));
         assert!(wings.removes_at_end && wings.unread.is_empty());
+        // The Dino Tamer's step DT2: f22 gates f9 alone, and is unread beside f1.
+        let gated = |event| {
+            let s2 = vec![int(event, 1), string(22, "zqnet")];
+            let s1 = vec![string(0, "abilities/zq/meat")];
+            let trigger = read(vec![(TRIGGER_COMPONENT, body(vec![base(-1.0), s1, s2]))]);
+            match trigger.effect.map(|effect| effect.detail) {
+                Some(EffectDetail::Trigger(trigger)) => trigger,
+                _ => panic!("not a trigger"),
+            }
+        };
+        let (near, dealt) = (gated(9), gated(1));
+        assert!(near.dead_tag == "zqnet" && near.unread.is_empty());
+        assert_eq!(dealt.unread, [22]);
         let pulse = read(vec![(
             PULSE_COMPONENT,
             body(vec![

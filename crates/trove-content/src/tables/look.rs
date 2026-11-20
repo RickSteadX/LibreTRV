@@ -46,15 +46,27 @@ pub struct ClassLook {
     /// Field 7: per level, the abilities it unlocks (each entry's field 1; OBSERVED in all 18
     /// classes, docs/research/protocol-map/player-build.md section 2.6).
     pub abilities: BTreeMap<u64, Vec<String>>,
+    /// Field 7: per level, the abilities it takes away (each entry's field 0; FACT: the Dino
+    /// Tamer's level 3 alone, its stand-in passive; the Dino Tamer's step DT5).
+    pub removed: BTreeMap<u64, Vec<String>>,
 }
 
 impl ClassLook {
     /// The abilities a character of this class has at `level`: those of every level up to it, in
-    /// level order.
+    /// level order, but those a level up to it takes away.
     pub fn abilities_at(&self, level: u64) -> impl Iterator<Item = &str> {
         self.abilities
             .range(..=level)
             .flat_map(|(_, paths)| paths.iter().map(String::as_str))
+            .filter(move |path| self.removed_at(path).is_none_or(|at| at > level))
+    }
+
+    /// The first level that takes the ability `path` away, by its prefab key.
+    pub fn removed_at(&self, path: &str) -> Option<u64> {
+        let key = super::prefab_key(path);
+        let mut levels = self.removed.iter();
+        let at = levels.find(|(_, paths)| paths.iter().any(|p| super::prefab_key(p) == key));
+        at.map(|(level, _)| *level)
     }
 
     /// The skin a character of this class wears at `level`: the one the highest level up to it
@@ -84,6 +96,7 @@ pub fn class_look(data: &[u8]) -> Option<ClassLook> {
         .collect();
     let mut skins = BTreeMap::new();
     let mut abilities = BTreeMap::new();
+    let mut removed = BTreeMap::new();
     if let Some(Value::Map { entries, .. }) = root.get(7) {
         for (level, entry) in entries {
             let Some(entry) = first_section(entry) else {
@@ -94,17 +107,19 @@ pub fn class_look(data: &[u8]) -> Option<ClassLook> {
             {
                 skins.insert(*level, skin.to_owned());
             }
-            let unlocked: Vec<String> = entry
-                .items(1)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|v| v.as_bytes())
-                .filter_map(|b| std::str::from_utf8(b).ok())
-                .filter(|path| !path.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if !unlocked.is_empty() {
-                abilities.insert(*level, unlocked);
+            let paths = |field| -> Vec<String> {
+                (entry.items(field).unwrap_or_default().iter())
+                    .filter_map(|v| v.as_bytes())
+                    .filter_map(|b| std::str::from_utf8(b).ok())
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            for (field, by_level) in [(1, &mut abilities), (0, &mut removed)] {
+                let paths = paths(field);
+                if !paths.is_empty() {
+                    by_level.insert(*level, paths);
+                }
             }
         }
     }
@@ -114,6 +129,7 @@ pub fn class_look(data: &[u8]) -> Option<ClassLook> {
         starter_items,
         skins,
         abilities,
+        removed,
     })
 }
 
@@ -436,8 +452,9 @@ mod tests {
         let level = |skin: &'static str| {
             Value::Object(object(vec![field(4, Value::Bytes(skin.as_bytes()))]))
         };
-        let unlocks = |paths: &[&'static str]| {
+        let unlocks = |removed: &[&'static str], paths: &[&'static str]| {
             Value::Object(object(vec![
+                field(0, strings(removed)),
                 field(1, strings(paths)),
                 field(4, Value::Bytes(b"")),
             ]))
@@ -452,8 +469,11 @@ mod tests {
                 Value::Map {
                     entries: vec![
                         (1, level("zq_lvl1")),
-                        (2, level("")),
-                        (3, unlocks(&["abilities/zq/two", "abilities/zq/three"])),
+                        (2, unlocks(&[], &["abilities/zq/one"])),
+                        (
+                            3,
+                            unlocks(&["abilities/zq/one.prefab"], &["abilities/zq/two"]),
+                        ),
                         (10, level("zq_lvl2")),
                     ],
                     element: Element::Composite(2),
@@ -470,11 +490,17 @@ mod tests {
         assert_eq!(look.skin_at(9), Some("zq_lvl1"));
         assert_eq!(look.skin_at(30), Some("zq_lvl2"));
         assert_eq!(look.skin_at(0), Some("zq_lvl1"));
-        assert_eq!(look.abilities_at(2).count(), 0);
+        assert_eq!(look.abilities_at(1).count(), 0);
+        // Level 3's field 0 takes level 2's ability away from it on.
+        assert_eq!(
+            look.abilities_at(2).collect::<Vec<_>>(),
+            ["abilities/zq/one"]
+        );
         assert_eq!(
             look.abilities_at(30).collect::<Vec<_>>(),
-            ["abilities/zq/two", "abilities/zq/three"]
+            ["abilities/zq/two"]
         );
+        assert_eq!(look.removed_at("abilities/zq/one"), Some(3));
         // Without a skeleton there is no look.
         assert_eq!(class_look(&encode_sections(&[object(Vec::new())])), None);
     }

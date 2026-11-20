@@ -4976,3 +4976,324 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
         assert!(held(&watched.log, me, &name).is_some(), "{name}");
     }
 }
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_dino_tamer`. A level 5 puppet of the install's Dino Tamer, listed since its step DT7,
+/// by faes that neither die nor walk and a spider that dies at a touch, a client watching. A
+/// Clever Snare held full throws the large net, and a second from the same spot lands where the
+/// first did, on the pack. Its darts hit a fae; the net roots the faes and puts its damage over
+/// time on them, and a dart then restarts it; the spider dies in it and drops a meat of the
+/// puppet's own, which is picked, one of a second Dino Tamer's within 20 blocks, and none the
+/// watcher's. Dino Buddy, which the switch's 40 s still hold, is then taken: a dino comes and
+/// bites a fae. Dino Mount, once those 40 s have run: the watcher told the form's set and its
+/// 0x5C, the form's snare throws the large net at once, and the off press 2.5 s on brings back
+/// the set and the bar. The second puppet has a Dino Time socketed: its bar holds the gem's mount
+/// alone, whose 0x5C the watcher is told. The forms' 12 s and 24 s are read from the content,
+/// since the add carries no duration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    use trove_admin::{LevelSetParams, MobName, PrefabPath};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor walk and hurt little, and a spider of 1 health.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let mobs = mobs.replace("npc/spider_brown}", "npc/spider_brown, health: 1}");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    // The forms' 0x5C durations, read from the content: the add carries none.
+    let time = |form| {
+        let form = format!("abilities/dinotamer/dinomount_effect_spawn_{form}");
+        let form = content.prefabs.get(form.as_str());
+        form.and_then(|form| Some(form.effect.as_ref()?.base.duration))
+    };
+    let times = ["default", "dinotime"].map(time);
+    assert_eq!(times, [Some(12.0), Some(24.0)]);
+    let content = Arc::new(content);
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = players.with_world(&content);
+    // An account with a Dino Time in the Dino Tamer's first gem slot.
+    let gemmed = Arc::new(Mutex::new(0));
+    let id_of = Arc::clone(&gemmed);
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        let glyph = HIDDEN_ACCOUNT.to_string();
+        let id = store
+            .accounts()
+            .allow(admin, &glyph, Some("Gemmed"))
+            .unwrap()
+            .id;
+        store.import().skip(admin, id).unwrap();
+        let gem = trove_store::ItemRow {
+            container: trove_world::inventory::ContainerKind::Gems.index(),
+            slot: 14 << 16,
+            prefab: "item/gem/large/blue_dinotamer_dinotime_t110".into(),
+            count: 1,
+            data: None,
+        };
+        store.items().write(id, &[gem], &[]).unwrap();
+        *id_of.lock().unwrap() = id.0 as u64;
+    };
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let watcher = player.entity;
+    // A level 5 Dino Tamer of `account`.
+    let tamer = async |account: u64| {
+        let puppet = add(&harness, account, true).await;
+        let class = ClassName::new("dinotamer").unwrap();
+        let level = Request::LevelSet(LevelSetParams {
+            account: AccountRef::Id(AccountId(account)),
+            level: 5,
+            class: Some(class.clone()),
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+        act(&harness, puppet.id, PuppetAction::Class { class }).await;
+        puppet.id
+    };
+    let puppet = tamer(account).await;
+    let gem_account = *gemmed.lock().unwrap();
+    let gem = tamer(gem_account).await;
+    let switched = Instant::now();
+    let me = status(&harness, puppet).await.entity;
+    let path = |name: &str| format!("abilities/dinotamer/{name}");
+    // Whether `puppet` used `name`, aimed at `aim`: false when its bar holds no such item.
+    let press = async |puppet: u32, name: &str, aim: Option<[f32; 3]>| {
+        let path = Some(PrefabPath::new(path(name)).unwrap());
+        let action = PuppetAction::Ability { path, aim };
+        let request = Request::PuppetAct(PuppetActParams { puppet, action });
+        harness.admin().await.call(&request).await.is_ok()
+    };
+    let stand = async |puppet: u32, [x, y, z]: [f32; 3]| {
+        act(&harness, puppet, PuppetAction::Teleport { x, y, z }).await;
+        act(&harness, puppet, PuppetAction::Face { yaw_degrees: 0.0 }).await;
+    };
+    let held = |log: &[RawMessage], holder, name: &str| {
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path(name))?)))
+    };
+    // The spawns in `log` whose prefab ends with `name`, with where in `log` each came.
+    let born = |log: &[RawMessage], name: &str| -> Vec<(usize, reading::ShownObject)> {
+        let named = |(at, shown): (usize, Option<reading::ShownObject>)| {
+            let shown =
+                shown.filter(|s| (s.asset_path.as_deref()).is_some_and(|p| p.ends_with(name)))?;
+            Some((at, shown))
+        };
+        (log.iter().map(reading::parse_object_spawn).enumerate())
+            .filter_map(named)
+            .collect()
+    };
+    let set = |m: &RawMessage| {
+        let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
+        (update.entity_or_container_id as u64 == me).then_some(())?;
+        let view = trove_entity::UpdateView::parse_lenient(&update.state).ok()?;
+        match view.component(0x52)?.field(0)? {
+            trove_entity::Val::Str(set) => Some(set),
+            _ => None,
+        }
+    };
+    let world = &mut player.world;
+    let mut watched = Watched::default();
+    let net = "clever_snare_effect_impact_large";
+
+    // The watcher tells where it stands; the gemmed puppet 6 blocks off it. A Clever Snare held
+    // full, once the switch's 4 s have run, from 8 blocks off, facing north: the large net.
+    let [x, y, z] = status(&harness, puppet).await.position;
+    world.send(&movement_update(watcher, [x, y, z], 1.0)).await;
+    stand(gem, [x - 6.0, y, z]).await;
+    let from_spot = [x + 8.0, y, z];
+    stand(puppet, from_spot).await;
+    let wait = Duration::from_millis(4_500).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    let from = watched.log.len();
+    assert!(press(puppet, "clever_snare", None).await);
+    let thrown = Instant::now();
+    let found = |log: &[RawMessage]| born(log, net).pop();
+    let (_, first) = watched.until(world, from, found).await;
+    let landed = first.position.expect("where the net lies");
+    eprintln!("the large net lies at {landed:?}");
+
+    // Three faes about where it lay and, after the darts, a spider between them.
+    let spawn = async |mob: &str, count, dz: f32| {
+        stand(puppet, [landed[0] - 3.0, landed[1], landed[2] + dz]).await;
+        let mob = MobName::new(mob).unwrap();
+        act(&harness, puppet, PuppetAction::Spawn { mob, count }).await;
+        stand(puppet, from_spot).await;
+    };
+    spawn("fae", 3, 0.0).await;
+    watched.read_for(world, Duration::from_millis(300)).await;
+    let mut pack = status(&harness, puppet).await.mobs;
+    pack.retain(|mob| (mob.asset_path.as_deref()).is_some_and(|path| path.starts_with("npc/fae")));
+    pack.sort_by(|a, b| a.position[2].total_cmp(&b.position[2]));
+    assert_eq!(pack.len(), 3);
+    // The middle one stands where the net lay.
+    let (near, ids) = (
+        pack[1].clone(),
+        pack.iter().map(|fae| fae.entity).collect::<Vec<_>>(),
+    );
+    let dart_hit = |log: &[RawMessage]| {
+        let mine = |p: Vec<Param>| p.get(1) == Some(&Param::Int64(me as i64));
+        log.iter()
+            .position(|m| received_by(m, near.entity).is_some_and(mine))
+    };
+    // Darts from its east, past the other two.
+    let mid = [near.position[0], near.position[1] + 1.0, near.position[2]];
+    let side = [mid[0] + 6.0, near.position[1], mid[2]];
+    let dart = async || {
+        stand(puppet, side).await;
+        assert!(press(puppet, "basic_attack", Some(mid)).await);
+        stand(puppet, from_spot).await;
+    };
+    let from = watched.log.len();
+    dart().await;
+    watched.until(world, from, dart_hit).await;
+    // The spider once the first net has gone, which would take it.
+    let gone = |m: &RawMessage| reading::parse_object_despawn(m) == Some(first.entity);
+    watched
+        .until(world, 0, |log| log.iter().any(gone).then_some(()))
+        .await;
+    spawn("spider", 1, 1.0).await;
+
+    // The second net, once the first throw's 4 s have run, on the pack: the faes rooted and under
+    // its damage over time, and the spider's death a meat of the puppet's own, picked, one of the
+    // gemmed Dino Tamer's within 20 blocks (the design's D7) and none the watcher's; a dart then
+    // restarts the middle fae's damage over time.
+    let wait = Duration::from_millis(4_200).saturating_sub(thrown.elapsed());
+    watched.read_for(world, wait).await;
+    let from = watched.log.len();
+    assert!(press(puppet, "clever_snare", None).await);
+    let netted = |log: &[RawMessage]| {
+        let held = |name| ids.iter().all(|&fae| held(log, fae, name).is_some());
+        (held("clever_snare_effect_snare") && held("clever_snare_effect_dot")).then_some(())
+    };
+    watched.until(world, from, netted).await;
+    let meat = |log: &[RawMessage], owner: u64| {
+        let cubes = log.iter().filter_map(cube_of);
+        let mine = cubes.filter(|(_, item, own)| *own == owner && *item == path("meatenergy"));
+        mine.map(|(cube, ..)| cube).collect::<Vec<_>>()
+    };
+    let cube = watched.until(world, from, |log| meat(log, me).pop()).await;
+    let picked = |log: &[RawMessage]| {
+        log.iter().position(|m| {
+            let update = wire::WorldEntityUpdate::from_raw(m).ok();
+            update.is_some_and(|update| update.entity_or_container_id as u64 == cube)
+        })
+    };
+    watched.until(world, from, picked).await;
+    let gemmed = status(&harness, gem).await.entity;
+    let owners = [me, gemmed, watcher].map(|owner| meat(&watched.log[from..], owner).len());
+    assert_eq!(owners, [1, 1, 0]);
+    let dot = held(&watched.log[from..], near.entity, "clever_snare_effect_dot");
+    let (dot, after) = (dot.expect("the damage over time").1, watched.log.len());
+    dart().await;
+    let reset = |m: &RawMessage| {
+        (m.type_id == wire::WorldNetEvent::TYPE_ID).then_some(())?;
+        let (at, name, params) = server_event(m);
+        let rpc = params.get(1).and_then(Param::as_text);
+        let of_dot = params.first() == Some(&Param::Int64(dot as i64));
+        (at == near.entity && name == "ReceiveEffectRPC" && of_dot).then_some(())?;
+        (rpc == Some(b"ResetActivationTime")).then_some(())
+    };
+    let renewed = |log: &[RawMessage]| log[dart_hit(log)?..].iter().find_map(reset);
+    watched.until(world, after, renewed).await;
+
+    // Dino Buddy, which the switch's 40 s held until the meat: taken, a dino comes, and bites.
+    let from = watched.log.len();
+    assert!(press(puppet, "meat_summon", Some(landed)).await);
+    let dino = |log: &[RawMessage]| {
+        let shown = log.iter().filter_map(reading::parse_object_spawn);
+        let path = |s: &reading::ShownObject| s.asset_path.clone().unwrap_or_default();
+        let mut dinos = shown.filter(|s| path(s).starts_with("npc/summon/dinosaur_summon_"));
+        dinos.next().map(|dino| dino.entity)
+    };
+    let dino = watched.until(world, from, dino).await;
+    let bitten = |log: &[RawMessage]| {
+        let by_dino = |p: Vec<Param>| p.get(1) == Some(&Param::Int64(dino as i64));
+        ids.iter()
+            .find(|&&fae| log.iter().any(|m| received_by(m, fae).is_some_and(by_dino)))
+    };
+    watched.until(world, from, bitten).await;
+
+    // Dino Mount once the switch's 40 s have run: the form's set and the 0x5C told, the form's
+    // snare the large net at once; the off press 2.5 s after the on brings back the set and the
+    // bar.
+    let wait = Duration::from_millis(40_500).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    let from = watched.log.len();
+    assert!(press(puppet, "dinomount", None).await);
+    let mounted = Instant::now();
+    let formed = watched
+        .until(world, from, |log| log.iter().find_map(set))
+        .await;
+    assert!(formed.contains("dinotamer_ultimate"), "{formed}");
+    let form = watched
+        .until(world, from, |log| {
+            held(log, me, "dinomount_effect_spawn_default")
+        })
+        .await;
+    let (snared, at) = (Instant::now(), watched.log.len());
+    assert!(press(puppet, "ultimate/clever_snare", None).await);
+    watched
+        .until(world, at, |log| born(log, &format!("ultimate/{net}")).pop())
+        .await;
+    assert!(
+        snared.elapsed() < Duration::from_millis(1_500),
+        "{:?}",
+        snared.elapsed()
+    );
+    let off = mounted + Duration::from_millis(2_500);
+    let wait = off.saturating_duration_since(Instant::now());
+    watched.read_for(world, wait).await;
+    let at = watched.log.len();
+    assert!(press(puppet, "dinomount", None).await);
+    let back = watched
+        .until(world, at, |log| log.iter().find_map(set))
+        .await;
+    assert!(!back.contains("ultimate"), "{back}");
+    watched
+        .until(world, at, |log| {
+            removed_from(log, me, form.0, form.1).then_some(())
+        })
+        .await;
+    assert!(!press(puppet, "ultimate/basic_attack", None).await);
+    assert!(press(puppet, "basic_attack", None).await);
+
+    // Dino Time: the gemmed bar holds the gem's mount alone, whose 0x5C the watcher is told.
+    assert!(!press(gem, "dinomount", None).await);
+    let from = watched.log.len();
+    assert!(press(gem, "dinomount_dinotime", None).await);
+    watched
+        .until(world, from, |log| {
+            held(log, gemmed, "dinomount_effect_spawn_dinotime")
+        })
+        .await;
+}

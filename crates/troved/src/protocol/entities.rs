@@ -788,6 +788,29 @@ fn conveyance(kind: i64, slot: Option<i64>) -> Body {
     mount
 }
 
+/// How many conveyance kinds the conveyance component's field 6 holds a block for: 4 (FACT: the
+/// client reads `f6[kind]` below 4, `FUN_140771e20`, and the no-ride sets all four,
+/// `FUN_1407710e0`).
+const CONVEYANCE_KINDS: u64 = 4;
+
+/// The reason a held no-ride (0x300) sets in each of field 6's elements: 2 (FACT `FUN_14066f9b0`).
+pub const NO_RIDE_REASON: i64 = 2;
+
+/// `WORLD_ENTITY_UPDATE {0: player, 1: <0xA2>}` setting each of field 6's four elements to `reason`,
+/// [`NO_RIDE_REASON`] while a no-ride holds, 0 once none does, to the player's own client, which
+/// dismounts while one is set (FACT `FUN_140771e20`): an element delta, the form the equipment's
+/// field 2 takes (OBSERVED, s7-net-events section 8), its four elements alone; the official form
+/// is unseen (OBSERVED 0 of 667 0xA2 bodies; the Dino Tamer's step DT6).
+#[must_use]
+pub fn no_ride_update(player: u64, reason: i64) -> RawMessage {
+    let mut mount = Delta::new(wires::CONVEYANCE).expect(IN_SCHEMA);
+    for kind in 0..CONVEYANCE_KINDS {
+        let set = mount.set_index(6, CONVEYANCE_KINDS, kind, Val::Int(reason));
+        set.expect(IN_SCHEMA);
+    }
+    entity_update(player, &[framed_delta(&mount)])
+}
+
 /// A delta of the equipment component setting the hide mask, the OR of the active
 /// `HideEquipmentSlot` reasons, element 0 of field 2: `84 01 <len> be 02 d0 06 04 <zigzag mask> 08
 /// 1e` (OBSERVED form: 1 with a conveyance, `04 02`; 8 in build mode, `04 10`; both, `04 12`).

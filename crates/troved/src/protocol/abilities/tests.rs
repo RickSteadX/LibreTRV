@@ -156,6 +156,7 @@ fn snare() -> EffectAdd<'static> {
             team: PLAYER_TEAM,
             origin: OWN,
         }),
+        rode: false,
     }
 }
 

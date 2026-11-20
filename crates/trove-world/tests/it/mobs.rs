@@ -2778,8 +2778,8 @@ fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
 /// Daughter's whole fight (step LU4), the Spike Walker's stomps and Spikebots, the Prophet's whole
 /// fight (steps WP4 and WP5) and the Pinata God's (step PG1) are.
 /// The eye shake's spawn is ready, and so is the eye's shot (step WP6b), and the dino tamer's
-/// summon stays unready, and the tombraiser's basic attack, a player's 0x184, is ready (its step
-/// TR9).
+/// summon too since its step DT1, and the tombraiser's basic attack, a player's 0x184, is ready
+/// (its step TR9).
 #[test]
 fn a_titans_sequence_runs_on_the_engine_only_whole() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -2816,7 +2816,7 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
     assert!(ready("npc/shadowtitan/prophet_eyeshake_eye_spawn"));
     let shot = "abilities/npc/shadowtitan/prophet_floateye_shoot";
     assert!(trove_content::tables::Readiness::of_brain_use(shot, &content.prefabs).chain_ready());
-    assert!(!ready("dinotamer/meat_summon_effect_spawnnpc_dps"));
+    assert!(ready("dinotamer/meat_summon_effect_spawnnpc_dps"));
     let tombraiser = (content.abilities).readiness("abilities/tombraiser/basic_attack_normal");
     assert!(tombraiser.is_some_and(trove_content::tables::Readiness::is_ready));
 }

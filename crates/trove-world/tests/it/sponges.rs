@@ -82,6 +82,7 @@ fn sponge_content() -> Arc<WorldContent> {
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         }),
         ..AbilityUse::default()
     };

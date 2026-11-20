@@ -540,6 +540,7 @@ async fn enter(
         .shared
         .worlds
         .entered(player.session, player.account, player.instance);
+    entry.actions.follow_rides(inbox.clone());
     entry.inbox = inbox;
     // The players present are built here, off the world's thread (`host::Direct`), before the
     // connection sends anything of its outbox.

@@ -18,10 +18,11 @@
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
+//! | any event while a held no-ride blocks rides (the world host's `RideBlocked`) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` answered with 0xA2 on foot and the mask | the end alone, once |
 //! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`], Vanguardian step CF5B), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57) or the charged throw (380): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]); the mode to the inbox | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -40,7 +41,7 @@
 //! Trickster's since faetrickster step FT6, the Lunar Lancer's since lunarlancer step LL10, the
 //! Vanguardian's since crimefighter step CF6, the Revenant's since spirittank step RV7, the
 //! Candy Barbarian's since candybarbarian step CB5, the Shadow Hunter's since shadowhunter step
-//! SH5 and the Pirate Captain's since piratelord step PC6.
+//! SH5, the Pirate Captain's since piratelord step PC6 and the Dino Tamer's since its step DT7.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -168,16 +169,21 @@ const DRAWING_COMPONENTS: [i64; 5] = [
 /// `FUN_1407aaa60` sends it, `FUN_1407aa9e0` is the authority's slot 22).
 const THROWER_RPC_COMPONENT: i64 = 57;
 
-/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0x2F8's
-/// throws (`FUN_1407a9b70`), the 0xC8 (`FUN_14061f7b0`) and the 0x198 (`FUN_140658390`) spawn
-/// through the combat input's drawing slot +0x100 (FACT), on no RPC troved draws for. The 0x72's
-/// throw draws there too, and troved follows it ([`Actions::throw_rpc`], strike step B2), as it
-/// follows a listed class's 0xC8 at its blast (the gunslinger's since its step GS7), a listed
+/// The charged throw 0x2F8's index, which its own `SetAimDirectionAndFire` carries (INFERRED from
+/// the wire / 2 rule, the Dino Tamer's D4; one on 57 is taken too). The index is the 0x2F8's alone
+/// (FACT, the schema).
+const CHARGED_THROW_RPC_COMPONENT: i64 = 380;
+
+/// The components, by kind (not by RPC index), whose draws troved does not follow yet: the 0xC8
+/// (`FUN_14061f7b0`) and the 0x198 (`FUN_140658390`) spawn through the combat input's drawing slot
+/// +0x100 (FACT), on no RPC troved draws for. The 0x72's throw draws there too, and troved follows
+/// it ([`Actions::throw_rpc`], strike step B2), and a 0x2F8's since the Dino Tamer's step DT4, as
+/// it follows a listed class's 0xC8 at its blast (the gunslinger's since its step GS7), a listed
 /// class's 0x198 at its fire ([`AbilityInput::Breath`], step DR6; the Dracolyte's since DR11)
 /// and a 0x27C's one draw at its hook (the Lunar Lancer's steps LL8, LL9). An unlisted class
 /// whose own bar holds one keeps today's strike for its basic shot ([`EngineAbilities`]), since a
 /// draw troved misses makes the client drop its next bullet spawn (FACT `FUN_1404ebb50`).
-const UNFOLLOWED_DRAWS: [u64; 3] = [0x198, 0x2F8, 0xC8];
+const UNFOLLOWED_DRAWS: [u64; 2] = [0x198, 0xC8];
 
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
 /// section 7.1; its form, section 7.3).
@@ -213,9 +219,9 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// since faetrickster step FT6, the Lunar Lancer since lunarlancer step LL10, the Vanguardian since
 /// crimefighter step CF6, the Revenant since spirittank step RV7, the Candy Barbarian since
 /// candybarbarian step CB5, the Shadow Hunter since shadowhunter step SH5, the Pirate Captain
-/// since piratelord step PC6. Every class not listed keeps today's path, but for a basic shot
-/// [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 17] = [
+/// since piratelord step PC6, the Dino Tamer since its step DT7. Every class not listed keeps
+/// today's path, but for a basic shot [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 18] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -233,6 +239,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 17] = [
     "candybarbarian",
     "shadowhunter",
     "piratelord",
+    "dinotamer",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -249,8 +256,8 @@ pub(crate) const ENGINE_CLASSES: [&str; 17] = [
 pub(crate) struct EngineAbilities {
     /// The abilities the engine runs, with how their shots hit.
     runs: BTreeMap<String, ShotHit>,
-    /// Every thrower whose client predicts its throw (0x72 f12), whose `SetAimDirectionAndFire`
-    /// draws whatever route its begin took (FACT `FUN_1407a9b70`).
+    /// Every thrower whose client predicts its throw (0x72 f12, a 0x2F8's too), whose
+    /// `SetAimDirectionAndFire` draws whatever route its begin took (FACT `FUN_1407a9b70`).
     predicted: BTreeSet<String>,
     /// The conveyances, every item holding 0xA0, whose use `SetClientMounted` serves.
     conveyances: BTreeSet<String>,
@@ -1170,6 +1177,9 @@ pub(super) struct Actions {
     mode: i64,
     /// The items of the last [`MAX_HELD`] begins of a thrower its client predicts, oldest first.
     throws: VecDeque<i64>,
+    /// The inbox the world host marks while a held no-ride blocks the player's rides
+    /// ([`Inbox::rides_blocked`]).
+    rides: Option<Inbox>,
 }
 
 /// What an interaction holds, for its block RPCs (`crate::world::build`) and the inbox.
@@ -1201,6 +1211,11 @@ impl Actions {
         self.sync = Some((now + period, period));
     }
 
+    /// Keeps the player's rides to what the world host marks in its `inbox`.
+    pub(super) fn follow_rides(&mut self, inbox: Option<Inbox>) {
+        self.rides = inbox;
+    }
+
     /// Answers a client event of [`net_event::ACTION_EVENTS`] (module docs); `None` when its
     /// parameters are not in the event's layout, and it is then ignored.
     pub(super) fn on_event(
@@ -1209,9 +1224,45 @@ impl Actions {
         name: &str,
         params: &[Param],
     ) -> Option<Answer> {
-        let entity = context.entity;
         let (hidden, ridden) = (self.hide_mask, self.riding());
-        let answer = match name {
+        // While a no-ride holds, the ride it found ends at the player's next event, told once,
+        // even when that event is ignored.
+        let blocked = self.rides.as_ref().is_some_and(Inbox::rides_blocked);
+        let unseated = blocked.then(|| self.unseat(context.entity)).flatten();
+        let answer = match (unseated, self.answer_event(context, name, params, blocked)) {
+            (Some(mut unseated), Some(answer)) => {
+                unseated.extend(answer);
+                Some(unseated)
+            }
+            (unseated, answer) => answer.or(unseated),
+        };
+        // A changed hide mask takes the weapon off the model or puts it back: the world host's
+        // (`super::host::WorldHost::hide_weapon`); it also keeps what the player rides.
+        answer.map(|mut answer| {
+            if self.hide_mask != hidden {
+                answer.weapon_hidden = Some(self.hide_mask);
+            }
+            if self.riding() != ridden {
+                let joins = self.hide_mask == hidden;
+                answer.riding = Some(Riding {
+                    joins,
+                    ..self.riding()
+                });
+            }
+            answer
+        })
+    }
+
+    /// The event's own answer for [`Actions::on_event`], `blocked` while a no-ride holds.
+    fn answer_event(
+        &mut self,
+        context: &Context<'_>,
+        name: &str,
+        params: &[Param],
+        blocked: bool,
+    ) -> Option<Answer> {
+        let entity = context.entity;
+        match name {
             net_event::PING => {
                 let [Param::F64(time), ..] = params else {
                     return None;
@@ -1238,10 +1289,13 @@ impl Actions {
                     Delivery::Lossy,
                 ))
             }
+            net_event::ENABLE_WINGS_MOVEMENT | net_event::SET_CLIENT_MOUNTED if blocked => {
+                Some(self.stay_on_foot(entity))
+            }
             net_event::ENABLE_WINGS_MOVEMENT => Some(self.enable_wings(entity)),
             net_event::DISABLE_WINGS_MOVEMENT => Some(self.disable_wings(entity)),
             net_event::SET_CLIENT_MOUNTED => self.set_client_mounted(entity, params),
-            net_event::HIDE_EQUIPMENT_SLOT => self.hide_equipment_slot(entity, params),
+            net_event::HIDE_EQUIPMENT_SLOT => self.hide_equipment_slot(entity, params, blocked),
             net_event::BEGIN_OR_QUEUE_INTERACTION => self.begin_interaction(context, params),
             net_event::END_OR_QUEUE_INTERACTION => self.end_interaction(context, params),
             net_event::RECEIVE_ITEM_RPC_FROM_CLIENT => Some(self.item_rpc(context, params)),
@@ -1268,22 +1322,7 @@ impl Actions {
             }
             // FinishPing closes the server's Ping and FinishTeleport its TeleportTo: no answer.
             _ => Some(Answer::default()),
-        };
-        // A changed hide mask takes the weapon off the model or puts it back: the world host's
-        // (`super::host::WorldHost::hide_weapon`); it also keeps what the player rides.
-        answer.map(|mut answer| {
-            if self.hide_mask != hidden {
-                answer.weapon_hidden = Some(self.hide_mask);
-            }
-            if self.riding() != ridden {
-                let joins = self.hide_mask == hidden;
-                answer.riding = Some(Riding {
-                    joins,
-                    ..self.riding()
-                });
-            }
-            answer
-        })
+        }
     }
 
     /// What the player rides, for the world host.
@@ -1399,6 +1438,33 @@ impl Actions {
         Some(self.ride_on(entity, ride))
     }
 
+    /// While a no-ride holds, the ride or glide the player is on ends, as `DisableWingsMovement`
+    /// and `SetClientMounted (0)` end them; `None` on foot. Its client dismounts on its own (FACT
+    /// `FUN_140771e20`) and mostly says so (OBSERVED 4 of 5, client-crashes.md section 3), which
+    /// then finds it on foot.
+    fn unseat(&mut self, entity: u64) -> Option<Answer> {
+        if self.ride == Ride::ON_FOOT && self.before_glide.is_none() {
+            return None;
+        }
+        let mut answer = Answer::default();
+        if self.before_glide.take().is_some() {
+            let landed = vec![protocol::wings_movement(entity, false)];
+            answer = Answer::for_others(landed, Delivery::Lossy);
+        }
+        self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, false);
+        answer.extend(self.ride_on(entity, Ride::ON_FOOT));
+        Some(answer)
+    }
+
+    /// While a no-ride holds, `SetClientMounted` and `EnableWingsMovement`: the player stays on
+    /// foot, told to its own client alone.
+    fn stay_on_foot(&mut self, entity: u64) -> Answer {
+        self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, false);
+        let mut answer = self.ride_on(entity, Ride::ON_FOOT);
+        answer.others.clear();
+        answer
+    }
+
     /// The player rides `ride` now: the conveyance and the hide mask to the player, without the
     /// slot, and to the others, with it.
     fn ride_on(&mut self, entity: u64, ride: Ride) -> Answer {
@@ -1427,8 +1493,14 @@ impl Actions {
     /// flags is set (hide not 0; OBSERVED 2) or cleared, and the slot's flags go to the player and
     /// the others: the weapon's (slot 0) as the hide mask, another slot's as its element of 0x84
     /// field 2 (the client hides the banner's, 33, too; FACT `FUN_1407c1db0`). A slot past the
-    /// equipment's 53 is not read.
-    fn hide_equipment_slot(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
+    /// equipment's 53 is not read. While a no-ride holds (`blocked`), the weapon's conveyance
+    /// reason stays clear, told to the player alone.
+    fn hide_equipment_slot(
+        &mut self,
+        entity: u64,
+        params: &[Param],
+        blocked: bool,
+    ) -> Option<Answer> {
         let [slot, hide, reason, ..] = params else {
             return None;
         };
@@ -1440,6 +1512,10 @@ impl Actions {
             .ok()
             .filter(|slot| *slot < EQUIPMENT_SLOTS)?;
         let update = if slot == 0 {
+            if blocked && reason == protocol::CONVEYANCE_HIDE_REASON {
+                let update = protocol::hide_mask_update(entity, self.hide_mask);
+                return Some(Answer::for_player(update));
+            }
             self.set_hide_reason(reason, hide != 0);
             protocol::hide_mask_update(entity, self.hide_mask)
         } else {
@@ -1876,8 +1952,9 @@ impl Actions {
         let (Some(rpc), Some(payload)) = (rpc.as_text(), payload.as_text()) else {
             return Answer::default();
         };
+        let throwers = [THROWER_RPC_COMPONENT, CHARGED_THROW_RPC_COMPONENT];
         if rpc[..] == *net_event::SET_AIM_DIRECTION_AND_FIRE.as_bytes()
-            && component.as_i64() == Some(THROWER_RPC_COMPONENT)
+            && component.as_i64().is_some_and(|on| throwers.contains(&on))
         {
             return self.throw_rpc(context, item.as_i64(), counter.as_i64(), payload);
         }
@@ -2037,9 +2114,9 @@ impl Actions {
         Answer::default()
     }
 
-    /// `SetAimDirectionAndFire (vec3f aim)` on the thrower, to the inbox as a throw from the
-    /// container field 4 names: on its counter when that engine-run counter began this item; of
-    /// another thrower whose client predicts it with counter 0, which draws alone
+    /// `SetAimDirectionAndFire (vec3f aim)` on the thrower or the charged throw, to the inbox as a
+    /// throw from the container field 4 names: on its counter when that engine-run counter began
+    /// this item; of another thrower whose client predicts it with counter 0, which draws alone
     /// ([`Answer::draws`]), since the client drew whatever troved answers (FACT `FUN_1407a9b70`).
     /// Nothing for another, or one in another layout.
     fn throw_rpc(
@@ -3862,15 +3939,18 @@ rings:
     /// Tide's two and the prestige Defused Dummy, Plunderbuss and the parrot worn (Plunderbuss and
     /// both First Mates a trigger skipping f30, the turrets' fuel and upgrade blasts their own),
     /// Razing Tide's swap worn by its nine gems, its shotgun's period printed, and none unready.
-    /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
-    /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
-    /// and the breaths run since step DR11.
+    /// Since its step DT7 the Dino Tamer's darts, Clever Snares and Dino Buddies with their form's
+    /// twins, both mounts, Dino Buddy Food worn, Dino Time's swap worn by its nine gems, the Dino
+    /// Buddies the taunt, the form's snare the removal 0x2F6, and none unready but the bare
+    /// stand-in for its passive. The fairy follows its player, the dragon and the parrot ride its
+    /// bone (step DR4). A `setnone` and a chain's cut at a tag out of scope reach no mob troved
+    /// serves (step DR5), and the breaths run since step DR11.
     /// The other `Full` ones are the bag throwers (strike step B2); the class throws equip, and
     /// the rest are unpredicted or not engine-ready. A `DamageOnly` one would be another class's
     /// basic shot: on its own bar at slot type 17 and a 0xBA, so no melee class's basic attack,
     /// nor a shot whose hit deals nothing, nor a shot of a bar with an [`UNFOLLOWED_DRAWS`]
-    /// component (the dino tamer's 0x2F8). On 103-457 there is none since the chloromancer is
-    /// listed. With none listed (step 8), the ice mage's basic shot is damage only.
+    /// component. On 103-457 there is none: every class with a wire number is listed since the
+    /// Dino Tamer's step DT7. With none listed (step 8), the ice mage's basic shot is damage only.
     #[test]
     fn the_listed_classes_run_in_full_and_the_others_basic_shots_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -3927,6 +4007,9 @@ rings:
             "crimefighter/fast_attack_ranged crimefighter/super_buff_melee",
             "crimefighter/super_buff_ranged crimefighter/transform_backleap",
             "crimefighter/transform_charge",
+            "dinotamer/basic_attack dinotamer/clever_snare dinotamer/dinomount",
+            "dinotamer/dinomount_dinotime dinotamer/meat_summon dinotamer/ultimate/basic_attack",
+            "dinotamer/ultimate/clever_snare dinotamer/ultimate/meat_summon",
             "dracolyte/basic_attack_buffed dracolyte/basic_attack_normal dracolyte/dragon",
             "dracolyte/dragonman dracolyte/idol_bomb dracolyte/idol_bomb2",
             "gunslinger/revamp/always_charge gunslinger/revamp/basic_shoot",
@@ -4378,8 +4461,10 @@ rings:
         // swap and Touchdown's 0x2F6 it reaches (crimefighter step CF6), and the Shadow Hunter's
         // Dark Whispers, whose dodge buff hears slot type 20 (shadowhunter step SH5), and the Pirate
         // Captain's Plunderbuss and both First Mates, whose turret bears the prestige Raiders: each
-        // trigger skips the three subclass damage tags (f30; piratelord step PC6).
+        // trigger skips the three subclass damage tags (f30; piratelord step PC6), and the Dino
+        // Tamer's form snare, whose 0x2F6 takes the base net's damage over time off (its step DT7).
         let pirate = |name: &str| format!("abilities/piratelord/{name}");
+        let form_snare = "abilities/dinotamer/ultimate/clever_snare".to_owned();
         assert_eq!(
             lucky_kit,
             [
@@ -4397,7 +4482,8 @@ rings:
                 (hunter("passive_shadowwhispers"), vec![20]),
                 (pirate("passive_spawndoubloon"), vec![]),
                 (pirate("cannon"), vec![]),
-                (pirate("cannon_bomb"), vec![])
+                (pirate("cannon_bomb"), vec![]),
+                (form_snare, vec![])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4440,13 +4526,16 @@ rings:
         eprintln!("items wearing a trigger of hits taken (ready) {items:?}, brain uses {brains:?}");
         // The taunt 0x296 (knight step KN6) and the damage share 0x32C (step KN7): the listed
         // knight's Charge! and Smash, the Solarion's Solar Flare, whose taunt turns its phoenixes
-        // (step SO14), the Bard's Battle Song (step BD7) and the Revenant's two Bashes (spirittank
-        // step RV7) alone reach the taunt, and Iron Will alone the share (step KN9); the items and
+        // (step SO14), the Bard's Battle Song (step BD7), the Revenant's two Bashes (spirittank
+        // step RV7) and the Dino Tamer's two Dino Buddies, whose Triceratops taunts (its step DT7),
+        // alone reach the taunt, and Iron Will alone the share (step KN9); the items and
         // brain uses reaching each are printed, with whether each is ready.
         use trove_content::tables::{REDIRECT_COMPONENT as SHARE, TAUNT_COMPONENT as TAUNT};
         let knights = [
             (TAUNT, {
                 let mut taunts = vec!["abilities/bard/battle_song".to_owned()];
+                let buddy = ["meat_summon", "ultimate/meat_summon"];
+                taunts.extend(buddy.map(|name| format!("abilities/dinotamer/{name}")));
                 taunts.extend(knight(&["charge", "smash"]));
                 taunts.push("abilities/solarion/solar_flare".to_owned());
                 taunts.extend(["active_smash", "active_smash_dot"].map(spirit));
@@ -4898,6 +4987,26 @@ rings:
             .collect();
         let swap = "abilities/gems/piratelord_swap_explosiveturrets".to_owned();
         assert_eq!(tide, vec![vec![swap]; 9]);
+        // The Dino Tamer's (its step DT7): Dino Buddy Food, Dino Time's swap, worn by each of its
+        // nine, and the Empowered Hunting Dart's bare 0x1D2, which does nothing (its D16), by
+        // each of its eight.
+        let tamer = "abilities/dinotamer/passive_spawnmeatenergy";
+        assert_eq!(worn("dinotamer"), [tamer]);
+        let wire = (CLASS_NUMBERS.iter()).find(|(_, stem)| *stem == "dinotamer");
+        let time = catalog.items.iter().filter(|item| {
+            let gem = item.gem.as_ref().map(|gem| gem.class);
+            gem.is_some_and(|gem| wire.is_some_and(|(wire, _)| *wire == gem))
+        });
+        let mut worn_by: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+        for item in time.filter(|item| ready_gem(&item.path)) {
+            *worn_by.entry(wears(&item.path)).or_default() += 1;
+        }
+        let gem = |name: &str| vec![format!("abilities/gems/dinotamer_swap_{name}")];
+        let want = [
+            (gem("basicattack_to_tripleattack"), 8),
+            (gem("dinomount_to_dinotime"), 9),
+        ];
+        assert_eq!(worn_by, want.into());
         // Its shotgun, a bare wedge at the feet: a held one's period at attack speed 1, its
         // `interruptible` else its end, beside the animation's 1.133 s.
         let swings = trove_content::tables::Swings::load(&install).expect("the swings");
@@ -4994,8 +5103,11 @@ rings:
         assert_eq!(refused("candybarbarian"), Vec::<String>::new());
         // The Shadow Hunter's nothing (shadowhunter step SH5).
         assert_eq!(refused("shadowhunter"), Vec::<String>::new());
-        // The Pirate Captain's (piratelord step PC6).
+        // The Pirate Captain's (piratelord step PC6), and the Dino Tamer's bare stand-in for its
+        // passive below level 3, which has no use (its steps DT5 and DT7).
         assert_eq!(refused("piratelord"), Vec::<String>::new());
+        let stand_in = "dinotamer/passive_spawnmeatenergy_inactive: ";
+        assert_eq!(refused("dinotamer"), [stand_in]);
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");

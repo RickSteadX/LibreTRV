@@ -2942,6 +2942,7 @@ fn thrower_of(speed: f32, gravity: f32) -> AbilityUse {
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         }),
         ..AbilityUse::default()
     }
@@ -3204,6 +3205,7 @@ fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_
         on_death: true,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -3424,6 +3426,7 @@ fn a_fuse_on_the_mob_side_takes_every_players_hits_within_its_clamp_and_its_deat
         on_death: true,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -3721,6 +3724,7 @@ fn a_players_spawns_go_quietly_when_their_owner_leaves_their_class_or_dies() {
             on_death: true,
             on_critical: false,
             on_near_death: false,
+            dead_tag: String::new(),
             on_fell: false,
             fell_unheard_effects: false,
             on_saved: false,
@@ -3895,6 +3899,7 @@ fn body_of(path: &str, dying: &str, tags: &[&str]) -> Prefab {
         on_death: true,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -4593,6 +4598,7 @@ fn garden(
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         }),
         ..AbilityUse::default()
     };
@@ -5123,6 +5129,7 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -5559,6 +5566,7 @@ fn bloom_rig() -> Rig {
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -9008,6 +9016,7 @@ fn mobs_fight_a_players_minion_of_0x02_f6_its_lure_first_and_never_one_without()
         on_death: true,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -9239,6 +9248,7 @@ fn a_minions_hits_are_its_owners_and_her_spawn_of_f9_false_is_born_noloot() {
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -9630,6 +9640,7 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
             on_death,
             on_critical: false,
             on_near_death,
+            dead_tag: String::new(),
             on_fell: false,
             fell_unheard_effects: false,
             on_saved: false,
@@ -13957,8 +13968,12 @@ fn the_form_rigs_the_scales_the_applied_tiers_and_the_death_triggers_are_printed
         })
     };
     let turned = turned_ready(&real, new_piece);
+    // Since the Dino Tamer's step DT6, its two mounts too, unlisted (listed since DT7), their
+    // no-ride run.
+    let mounts =
+        ["dinomount", "dinomount_dinotime"].map(|name| format!("abilities/dinotamer/{name}"));
     let own_ready = ["madness", "madness_minion", "transform_ult"].map(lancer);
-    assert_eq!(turned.uses, own_ready);
+    assert_eq!(turned.uses, [&mounts[..], &own_ready[..]].concat());
     assert!(turned.brain.is_empty() && turned.own.is_empty());
     // The fuel tiers a self-cast, a 0x5C or a trigger applies.
     let named = (uses.iter()).flat_map(|held| match &held.kind {
@@ -14384,7 +14399,8 @@ fn the_named_animations_and_the_path_cooldowns_are_printed() {
     // The Shadow Hunter's step SH1: f9 starts at every apply that lands, so an f9 effect another
     // listed class, a bag item or a gem reaches, (component, refreshable), cools where it now
     // runs, spawns or refreshes: the Bard's basic spawner, a one-shot 0x5C, and since step SH5 the
-    // Shadow Hunter's mark blast, a 0x11A; nothing of the Pirate Captain's (piratelord step PC6).
+    // Shadow Hunter's mark blast, a 0x11A; nothing of the Pirate Captain's (piratelord step PC6)
+    // or the Dino Tamer's (its step DT7).
     let later = [
         "bard",
         "faetrickster",
@@ -14394,6 +14410,7 @@ fn the_named_animations_and_the_path_cooldowns_are_printed() {
         "candybarbarian",
         "shadowhunter",
         "piratelord",
+        "dinotamer",
     ];
     let reaches = |path: &str| {
         let (bag, class) = (!path.starts_with("abilities/"), class_of(path));
@@ -14635,6 +14652,8 @@ fn the_inline_spawn_lists_are_printed() {
     let star = "item/consumable/event_luckystar_2020";
     let crystal = [
         "abilities/bard/singing_crystal",
+        // Since its step DT1, the unlisted Dino Tamer's form's Dino Buddy.
+        "abilities/dinotamer/ultimate/meat_summon",
         "abilities/lunarlancer/revamp/moon_blessing_transformed",
         "abilities/mods_01/bard/singing_crystal",
         // Since the Shadow Hunter's step SH2 reads its gate's lower-case finder.
@@ -15080,6 +15099,7 @@ fn a_random_finder_of_a_negative_count_keeps_one_names_ignore_case_and_a_fire_dr
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -15341,8 +15361,9 @@ fn the_random_cuts_the_case_blind_finders_and_the_drops_off_the_dead_are_printed
         .collect();
     eprintln!("triggers that may drop off a dead victim: {dropping:?}");
     // Of them the ready items reach the Shadow Hunter's orb alone, since piratelord step PC1 the
-    // Pirate Captain's Doubloon and since PC2 its First Mate's prestige Raiders; the gear's flower
-    // procs are a pet's, which takes no effects (`crate::allies`).
+    // Pirate Captain's Doubloon and since PC2 its First Mate's prestige Raiders, since the Dino
+    // Tamer's step DT2 its meat; the gear's flower procs are a pet's, which takes no effects
+    // (`crate::allies`).
     let reached: BTreeSet<&str> = (uses.iter().filter(|held| uses.engine_ready(&held.path)))
         .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
         .map(|p| p.path.as_str())
@@ -15351,7 +15372,8 @@ fn the_random_cuts_the_case_blind_finders_and_the_drops_off_the_dead_are_printed
     let orb = "abilities/shadowhunter/revamp/passive_spawnwhispers_effect_spawner";
     let doubloon = "abilities/piratelord/passive_spawndoubloon_effect_spawner";
     let raiders = "abilities/mods_01/piratelord/raiders_spawndoubloon_effect_spawner";
-    assert_eq!(reached, [orb, doubloon, raiders].into());
+    let meat = "abilities/dinotamer/passive_spawnmeatenergy_effect_spawner";
+    assert_eq!(reached, [orb, doubloon, raiders, meat].into());
 }
 
 // ----- a Doubloon's turrets and its drop off a kill (piratelord step PC1) -----
@@ -15772,11 +15794,18 @@ fn the_removals_the_hiding_minions_and_the_pvp_and_pve_only_effects_are_printed(
     let seekers = (1..=6).map(|tier| format!("shadowhunter/revamp/seeker_minionspawn_0{tier}"));
     let mut want: Vec<String> = [
         "adventurer/revamp/random_throw_effect_super_buff_effect_scale",
+        // Since its step DT4, the Dino Tamer's two nets' root (listed since its step DT7).
+        "dinotamer/clever_snare_effect_snare",
+        // Since its step DT6, the Dino Mount's speed (listed since its step DT7).
+        "dinotamer/dinomount_effect_stats",
+        "dinotamer/ultimate/clever_snare_effect_snare",
         "equipment/enemydeath_speed_effect_low",
         "equipment/use_flask_minionspawn_minion_mod",
         "gems/vampiric_leech",
         "gems/vampiric_leech_ultra_st",
         "lunarlancer/revamp/basic_melee_energy_effect",
+        // Since its step DT1, the Dino Tamer's Quetzalcoatlus's stun (listed since its step DT7).
+        "npc/summon/effect_stun",
         // Since step PC3, the unlisted gem Man o' War's PvE blast.
         "piratelord/man_o_war_bomb_effect_turret_onspawn_spawnprefab",
         "solarion/prismatic_burst_buff_effect_toggle_remove",
@@ -15957,6 +15986,7 @@ fn a_players_turret_throws_its_own_shell_as_a_mob_throws_on_its_action_time() {
         field_22: false,
         masks: [Vec::new(), Vec::new()],
         charges: 1,
+        charge: None,
     };
     let shoot = Prefab {
         path: path("shoot"),
@@ -17012,7 +17042,7 @@ fn the_personal_drops_that_read_and_what_they_turn_ready_are_printed() {
     // The Candy Barbarian's (its passive since step CB2, listed since CB5), its prestige spin's,
     // the Shadow Hunter's passive, since piratelord step PC1 the Pirate Captain's, since PC2 its
     // First Mate's, its gem's and the dead cannon2's (their turrets' Raiders) and since PC3 its Man
-    // o' War's and its gem's (their shells' Doubloons).
+    // o' War's and its gem's (their shells' Doubloons), since the Dino Tamer's step DT2 its meat.
     let candy = [
         "eiscromcone",
         "passive_spawncandy",
@@ -17022,6 +17052,7 @@ fn the_personal_drops_that_read_and_what_they_turn_ready_are_printed() {
     ];
     let candy = candy.map(|name| format!("candybarbarian/{name}"));
     let others = [
+        "dinotamer/passive_spawnmeatenergy",
         "mods_01/candybarbarian/spin_to_win_swirlwind",
         "piratelord/cannon",
         "piratelord/cannon2",
@@ -20393,13 +20424,13 @@ fn a_flip_turns_a_near_chaser_to_the_decoy_and_stealth_keeps_mobs_off_until_it_e
 // ----- a taunt (the knight's step KN6) -----
 
 const TAUNT: &str = "abilities/test/taunt";
-const PARENTS_TAUNT: &str = "abilities/test/parents_taunt";
+const SOURCES_TAUNT: &str = "abilities/test/sources_taunt";
 
 /// Knight step KN6. Alice's hit puts a taunt of 3 s on the mob chasing Bob: it chases her from the
 /// next tick, told. Bob's hit and her own lure in its search leave it on her, and her second hit at
 /// 2 s refreshes the taunt, so it is still on her 4 s in with Bob beside it; as the taunt ends 3 s
 /// after that hit, it takes the nearest, Bob. A taunt on Bob moves nothing, nor one from Alice
-/// dead. A taunt of its parent is not ready.
+/// dead. A taunt of its source is not ready (of its parent it is since the Dino Tamer's step DT1).
 #[test]
 fn a_taunted_mob_chases_its_taunter_through_hits_and_lures_until_its_end_then_picks_anew() {
     use trove_content::tables::{TAUNT_COMPONENT, Taunt};
@@ -20407,17 +20438,17 @@ fn a_taunted_mob_chases_its_taunter_through_hits_and_lures_until_its_end_then_pi
         let detail = EffectDetail::Taunt(Taunt { taunter });
         effect(path, TAUNT_COMPONENT, 3.0, &[], detail)
     };
-    let mut parents = item_burst(PARENTS_TAUNT);
-    parents.path = prefab_key("abilities/test/parents");
+    let mut sources = item_burst(SOURCES_TAUNT);
+    sources.path = prefab_key("abilities/test/sources");
     let prefabs = vec![
         taunt(TAUNT, Taunt::OWNER),
-        taunt(PARENTS_TAUNT, 1),
+        taunt(SOURCES_TAUNT, 2),
         spawner(DECOY_SPAWNER, DECOY, &[]),
         decoy(),
     ];
-    let mut rig = Rig::new(vec![item_burst(DECOY_SPAWNER), parents], prefabs);
+    let mut rig = Rig::new(vec![item_burst(DECOY_SPAWNER), sources], prefabs);
     let abilities = &rig.view().content().abilities;
-    assert!(abilities.engine_ready(BURST) && !abilities.engine_ready("abilities/test/parents"));
+    assert!(abilities.engine_ready(BURST) && !abilities.engine_ready("abilities/test/sources"));
     let alice = rig.join(1);
     let bob = rig.join(2);
     let mob = rig.mob_at(testmob(), 3.5, 0.5);
@@ -22012,6 +22043,7 @@ fn a_leaps_end_is_heard_after_its_slam_at_the_landing_not_at_its_release() {
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -22870,6 +22902,7 @@ fn a_triggers_f20_takes_off_what_its_begin_put_on_at_any_end_of_that_use() {
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -23142,7 +23175,8 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // since the Lunar Lancer's step LL4, unlisted, its form's stats child and drain and its clone's
     // drain, and since the Vanguardian's step CF1, unlisted, Force Flash's pulse of a transient tag
     // alone, and since its step CF5A its stance boost and the Solarion's five Prismatic Burst
-    // stats, fuel tiers' stats children.
+    // stats, fuel tiers' stats children, and since the Dino Tamer's step DT6, unlisted (listed since
+    // DT7), its two mounts' stats children.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
@@ -23151,7 +23185,9 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         "abilities/bard/singing_crystal_effect_trigger".into(),
         "abilities/crimefighter/effect_boost_melee".into(),
         "abilities/crimefighter/super_buff_melee_spawn_effects".into(),
+        "abilities/dinotamer/dinomount_effect_stats".into(),
         format!("{idol}_lifetime_short"),
+        "abilities/gems/increase_attack_speed".into(),
         "abilities/lunarlancer/revamp/madness_effect_stats".into(),
         "abilities/lunarlancer/revamp/madness_minion_effect_minion_lifetime".into(),
         "abilities/lunarlancer/revamp/transform_drain".into(),
@@ -23769,4 +23805,504 @@ fn a_held_grapple_pulls_its_player_and_lands_with_its_blast_and_a_jump_cuts_it_s
         completed.map(|(ms, ..)| *ms).collect::<Vec<_>>(),
         [held + 240]
     );
+}
+
+// ----- minion chains' readers (the Dino Tamer's step DT1) -----
+
+/// The Dino Tamer's step DT1, made up as Dino Buddy: a meat M whose 0x140 spawns (f9 true) a
+/// walking dino D under f14 [a stat effect], D's one swing putting on a taunt T of f3 0. M's chain
+/// reads ready, and still does with each of M's 0x02 of no 0x0E, a bare 0x1D2 beside the stat
+/// effect, D's 0x4E of no item and T's f3 1, alone or all four. It does not with a 0x0E on M, a
+/// 0x4E naming an item on D, an empty one on a D that does not walk, or T's f3 2.
+#[test]
+fn a_meats_dino_reads_ready_with_bare_health_a_draw_flag_an_empty_table_and_a_parents_taunt() {
+    use trove_content::tables::Taunt;
+    let path = |name: &str| prefab_key(&format!("abilities/test/dt1_{name}"));
+    let mut spawn = spawner(&path("spawn"), &path("dino"), &[]);
+    if let Some(Component {
+        detail: EffectDetail::Spawn(spawn),
+        ..
+    }) = &mut spawn.effect
+    {
+        spawn.field_14 = vec![path("health")];
+    }
+    let health = EffectDetail::Stats(StatEffect {
+        modifiers: Vec::new(),
+        holder_is_source: false,
+    });
+    let taunt = EffectDetail::Taunt(Taunt { taunter: 0 });
+    let bite = DamageInfo {
+        factor: 1.75,
+        ..DamageInfo::DEFAULT
+    };
+    let mut swing = brain_swing(&path("bite"), bite, MeleeShape::Sphere { radius: 1.0 }, 0.0);
+    swing.brain_use = Some("AreaPhysics".into());
+    swing.hits[0].2.on_hit = path("taunt");
+    let base = vec![
+        Prefab {
+            path: path("meat"),
+            components: vec![0x140, 0x142],
+            at_spawn: Some(AtSpawn {
+                inline: Vec::new(),
+                effects: vec![path("spawn")],
+            }),
+            lifetime: Some(0.5),
+            ..Prefab::default()
+        },
+        spawn,
+        Prefab {
+            path: path("dino"),
+            behaviour: Some(Behaviour {
+                class: "minionMelee".into(),
+                reach: 2.0,
+                give_up: 1.0,
+                ..Behaviour::DEFAULT
+            }),
+            sequences: vec![brain_sequence(&[&path("bite")], 1)],
+            ..chicken()
+        },
+        swing,
+        effect(&path("taunt"), 0x296, 1.0, &[], taunt),
+        effect(&path("health"), 0x110, f32::MIN, &[], health),
+        bare(&path("draw"), 1.0),
+    ];
+    let ready = |change: &dyn Fn(&mut [Prefab])| {
+        let mut prefabs = base.clone();
+        change(&mut prefabs);
+        Readiness::of_chain(&path("meat"), &Prefabs::from_prefabs(prefabs)).chain_ready()
+    };
+    let taunter = |prefabs: &mut [Prefab], by: i64| {
+        prefabs[4].effect.as_mut().unwrap().detail = EffectDetail::Taunt(Taunt { taunter: by });
+    };
+    let meat_health = |prefabs: &mut [Prefab]| {
+        prefabs[0].components.push(0x02);
+        prefabs[0].health = Some(-1.0);
+    };
+    let draw = |prefabs: &mut [Prefab]| {
+        if let Some(EffectDetail::Spawn(spawn)) = prefabs[1].effect.as_mut().map(|e| &mut e.detail)
+        {
+            spawn.field_14.push(path("draw"));
+        }
+    };
+    let table = |prefabs: &mut [Prefab]| prefabs[2].components.push(0x4E);
+    let empty = |prefabs: &mut [Prefab]| {
+        table(prefabs);
+        prefabs[2].empty_table = true;
+    };
+    let parent = |prefabs: &mut [Prefab]| taunter(prefabs, Taunt::PARENT);
+    assert!(ready(&|_| {}), "the chain without the four");
+    type Form<'a> = &'a dyn Fn(&mut [Prefab]);
+    let forms: [Form<'_>; 4] = [&meat_health, &draw, &empty, &parent];
+    for (n, form) in forms.iter().enumerate() {
+        assert!(ready(form), "form {n}");
+    }
+    let all = |prefabs: &mut [Prefab]| forms.iter().for_each(|form| form(prefabs));
+    assert!(ready(&all));
+    let sheet = |prefabs: &mut [Prefab]| {
+        meat_health(prefabs);
+        prefabs[0].components.push(0x0E);
+        prefabs[0].stats = Some(vec![0.0, 0.0, 10.0]);
+    };
+    assert!(!ready(&sheet), "a sheet and no death trigger");
+    assert!(!ready(&table), "a table naming an item, spawned dropping");
+    // Nor an empty table on a minion that does not walk, as the Bobble Pod's piñatas, whose spawn
+    // takes no f14.
+    let still = |prefabs: &mut [Prefab]| {
+        let brain = prefabs[2].behaviour.as_mut().unwrap();
+        brain.class = "turret".into();
+        prefabs[2].sequences.clear();
+        if let Some(EffectDetail::Spawn(spawn)) = prefabs[1].effect.as_mut().map(|e| &mut e.detail)
+        {
+            spawn.field_14.clear();
+        }
+    };
+    assert!(ready(&still) && !ready(&|prefabs| (still(prefabs), empty(prefabs)).1));
+    assert!(!ready(&|prefabs| taunter(prefabs, 2)), "its source's taunt");
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Dino Tamer's step DT1. The one 0x296 of f3 1 is the
+/// summons' `effect_taunt`, reached from the swings of three minions alone, pinned. What the four
+/// readers turn ready is printed and pinned: the unlisted Dino Tamer's two Dino Buddies alone, and
+/// the summons' taunting bite as a brain use, which minions alone use; no mob troved serves reaches
+/// what they read. Each dino's bites hit by its rig, printed, as is the readiness of each chain
+/// they read.
+#[test]
+fn the_minion_readers_turn_the_dino_tamers_dino_buddies_alone_ready() {
+    use trove_content::tables::Taunt;
+    let Some(real) = installed() else {
+        return;
+    };
+    let prefabs = &real.prefabs;
+    fn detail(p: &Prefab) -> Option<&EffectDetail> {
+        p.effect.as_ref().map(|effect| &effect.detail)
+    }
+    let parents = |p: &Prefab| matches!(detail(p), Some(EffectDetail::Taunt(t)) if t.taunter == Taunt::PARENT);
+    let taunts: Vec<&str> = (prefabs.iter().filter(|p| parents(p)))
+        .map(|p| p.path.as_str())
+        .collect();
+    assert_eq!(taunts, ["abilities/npc/summon/effect_taunt"]);
+    let reaching = |p: &&Prefab| p.reaches().iter().any(|r| prefab_key(r) == taunts[0]);
+    let swings: Vec<&Prefab> = prefabs.iter().filter(reaching).collect();
+    assert!(!swings.is_empty());
+    let mut users = Vec::new();
+    for swing in &swings {
+        let used = swing.brain_use.as_deref();
+        assert!(
+            used == Some("AreaPhysics") && swing.melee.is_some(),
+            "{}",
+            swing.path
+        );
+        let uses = |p: &&Prefab| {
+            p.brain_abilities()
+                .iter()
+                .any(|a| prefab_key(a) == swing.path)
+        };
+        users.extend(prefabs.iter().filter(uses).map(|p| p.path.as_str()));
+    }
+    // The tank's and the Tomb Raiser's pets 4 and 5: a new user, a mob's above all, fails here.
+    let pets = [
+        "dinosaur_summon_tank",
+        "tomb_raiser_subclass_pet4",
+        "tomb_raiser_subclass_pet5",
+    ];
+    assert_eq!(users, pets.map(|pet| format!("npc/summon/{pet}")));
+    let bare_health = |p: &Prefab| {
+        let entity = p.effect.is_none() && p.kind != 0x58 && !p.is_minion() && !p.is_body();
+        entity && p.health.is_some() && p.stats.is_none()
+    };
+    fn spawn(p: &Prefab) -> Option<&SpawnPrefabs> {
+        match detail(p) {
+            Some(EffectDetail::Spawn(spawn)) => Some(spawn),
+            _ => None,
+        }
+    }
+    let bare =
+        |path: &String| matches!(prefabs.get(path).and_then(detail), Some(EffectDetail::Bare));
+    let draws = |p: &Prefab| spawn(p).is_some_and(|spawn| spawn.field_14.iter().any(bare));
+    let empty = |path: &String| {
+        prefabs
+            .get(path)
+            .is_some_and(|p| p.is_minion() && p.empty_table)
+    };
+    let drops_empty = |p: &Prefab| {
+        spawn(p).is_some_and(|spawn| spawn.flags[1] && spawn.prefabs.iter().any(empty))
+    };
+    let read = |p: &Prefab| bare_health(p) || draws(p) || drops_empty(p) || parents(p);
+    let holders: Vec<&Prefab> = prefabs.iter().filter(|p| read(p)).collect();
+    for holder in &holders {
+        let ready = Readiness::of_chain(&holder.path, prefabs);
+        let unread = (!ready.chain_ready()).then_some(&ready.unread);
+        eprintln!("read by DT1: {} {unread:?}", holder.path);
+    }
+    let marker = "abilities/mods_01/dinotamer/deep_wounds_pet_effects_spawner";
+    eprintln!(
+        "{marker} ready: {}",
+        Readiness::of_chain(marker, prefabs).chain_ready()
+    );
+    let turned = turned_ready(&real, |reach| reach.iter().any(|p| read(p)));
+    let buddy = ["meat_summon", "ultimate/meat_summon"];
+    assert_eq!(
+        turned.uses,
+        buddy.map(|item| format!("abilities/dinotamer/{item}"))
+    );
+    let bites: Vec<&str> = swings.iter().map(|swing| swing.path.as_str()).collect();
+    assert_eq!(
+        turned.brain,
+        ["abilities/NPC/summon/basic_attack_melee_taunt"]
+    );
+    assert!(bites.contains(&prefab_key(turned.brain[0]).as_str()) && turned.own.is_empty());
+    // Nor does a mob troved serves reach what they read: the roster's, the Titans' and what they
+    // bear, their brains' uses and the keys these fire.
+    let tower = crate::tower::TowerData::builtin();
+    let titans = tower.floors.iter().map(|floor| floor.titan.as_str());
+    let borne = prefabs.reach_mob(titans.clone()).borne;
+    let kinds = real.mob_kinds.values().map(|kind| &*kind.prefab);
+    let titans = titans.filter_map(|titan| prefabs.get(titan));
+    let mut roots: Vec<&str> = Vec::new();
+    for creature in kinds.chain(titans).chain(borne) {
+        roots.push(&creature.path);
+        for used in creature.brain_abilities() {
+            roots.push(used);
+            for state in prefabs.get(used).into_iter().flat_map(Prefab::use_states) {
+                roots.extend(real.keys.fired(creature, state));
+            }
+        }
+    }
+    let reached = prefabs.reach_mob(roots).prefabs;
+    let served: Vec<&str> = (reached.iter().filter(|p| read(p)))
+        .map(|p| p.path.as_str())
+        .collect();
+    assert!(served.is_empty(), "{served:?}");
+    for dino in ["tank", "dps", "stun"] {
+        let dino = format!("npc/summon/dinosaur_summon_{dino}");
+        let creature = prefabs.get(&dino).expect("a dino");
+        for bite in creature.brain_abilities() {
+            let swing = real.swings.get(&dino, bite).expect("a rig's swing");
+            let hits: Vec<f32> = swing.hits().collect();
+            let windows = swing.hit_windows();
+            eprintln!("{dino} {bite}: hit windows {windows:?}, hits {hits:?}");
+            assert!(!(windows.is_empty() && hits.is_empty()), "{dino} {bite}");
+        }
+    }
+}
+
+// ----- the death-tag gate and a netted kill's drop (the Dino Tamer's steps DT2 and DT3) -----
+
+/// The Dino Tamer's steps DT2 and DT3, made up as Dino Buddy Food. Alice wears G, an f9 trigger
+/// gated on the tag `net` that puts K on her, U, the same ungated, K2, and T, gated, that drops her
+/// a meat on the dead mob, its pick putting F on her. Bob's blasts kill M1, in her net N, then M2,
+/// in none, and her tagged burn's first tick kills M3, all within 20 of her. M1 gives K, K2 and a
+/// meat at its block while it still lies there, picked at 0.527 s, F on her alone; M2 K2 alone; M3
+/// K, K2 and a meat.
+#[test]
+fn a_death_tag_gate_hears_a_netted_mobs_death_alone_and_its_meat_drops_while_the_mob_lies_there() {
+    let path = |name: &str| prefab_key(&format!("abilities/test/dt2_{name}"));
+    // A trigger heard on f9 alone, of `gate`, its effect on its holder or on the dead.
+    let heard = |name: &str, applies: &str, gate: &str, on_holder| {
+        let mut heard = full_trigger(&path(name), &path(applies));
+        if let Some(EffectDetail::Trigger(trigger)) = heard.effect.as_mut().map(|e| &mut e.detail) {
+            (trigger.on_healed, trigger.on_near_death) = (false, true);
+            (trigger.dead_tag, trigger.on_holder) = (gate.into(), on_holder);
+        }
+        heard
+    };
+    let drop = PickupDrop {
+        count: 1,
+        item: path("meat"),
+        reach: 45.0,
+        personal: true,
+        ..PickupDrop::default()
+    };
+    let drop = effect(
+        &path("drop"),
+        0x1D4,
+        f32::MIN,
+        &[],
+        EffectDetail::Drop(drop),
+    );
+    let net = vec!["net".to_owned()];
+    let prefabs = vec![
+        heard("g", "k", "net", true),
+        heard("u", "k2", "", true),
+        heard("t", "drop", "net", false),
+        drop,
+        Prefab {
+            path: path("meat"),
+            components: vec![0x1D8],
+            pickup_effects: vec![path("f")],
+            ..Prefab::default()
+        },
+        Prefab {
+            tags: net.clone(),
+            ..bare(&path("n"), 10.0)
+        },
+        // Of 1 s, a tick every 0.5 s of 1,000.
+        Prefab {
+            path: path("burn"),
+            tags: net,
+            ..burn(0.5, hit(1_000, ""))
+        },
+        bare(&path("k"), 10.0),
+        bare(&path("k2"), 10.0),
+        bare(&path("f"), 10.0),
+        blast(BLAST, 1.0, 1),
+    ];
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let (alice, bob) = (rig.join(1), rig.join(2));
+    let weak = || MobSeed {
+        ai: standing_mob().ai,
+        ..MobSeed::new("testmob", Data::builtin(), 30.0)
+    };
+    let [m1, m2, m3] =
+        [(4.5, 0.5), (4.5, 10.5), (-6.5, 0.5)].map(|(x, z)| rig.mob_at(weak(), x, z));
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 0.5, 3.5);
+    let put = |rig: &mut Rig, holder, name: &str, ms| {
+        rig.outside(ms, |instance, now| {
+            let sim = &mut instance.sim;
+            sim.apply((holder, alice, None), &path(name), Via::Applier, now)
+        })
+    };
+    for name in ["g", "u", "t"] {
+        put(&mut rig, alice, name, 0);
+    }
+    put(&mut rig, m1, "n", 0);
+    put(&mut rig, m3, "burn", 300);
+    let (mut adds, mut cubes, mut died) = (Vec::new(), Vec::new(), BTreeMap::new());
+    let mut m1_gone = None;
+    for ms in (40..=1_600).step_by(40) {
+        if let Some(&(at, mob)) = [(0, m1), (200, m2)].iter().find(|blow| blow.0 + 40 == ms) {
+            let place = rig.view().sim.at(mob, rig.at(at)).expect("placed");
+            rig.spawn(EntitySpawn::new(BLAST, place, bob), at);
+        }
+        let events = rig.tick(ms);
+        for event in to(&events, 1) {
+            match event {
+                WorldEvent::EffectAdded { holder, prefab, .. } => {
+                    let marks = ["k", "k2", "f"];
+                    if let Some(&name) = marks.iter().find(|name| *prefab == path(name)) {
+                        adds.push((ms, *holder, name));
+                    }
+                }
+                WorldEvent::LootSpawned(cube) => {
+                    cubes.push((ms, cube.owner, [cube.at.x, cube.at.z]));
+                }
+                WorldEvent::MobHit {
+                    mob, died: true, ..
+                } => _ = died.insert(*mob, ms),
+                WorldEvent::MobRemoved { mob, .. } if *mob == m1 => m1_gone = Some(ms),
+                _ => {}
+            }
+        }
+        let told = |event: &&WorldEvent| matches!(event, WorldEvent::LootSpawned(_));
+        let theirs = to(&events, 2).into_iter().filter(told).count();
+        assert_eq!(theirs, to(&events, 1).into_iter().filter(told).count());
+    }
+    let [d1, d2, d3] = [m1, m2, m3].map(|mob| died[&mob]);
+    assert_eq!([d1, d2], [40, 240]);
+    let heard = |name| -> Vec<u64> {
+        let of = adds
+            .iter()
+            .filter(|(_, who, of)| *of == name && *who == alice);
+        of.map(|(ms, ..)| *ms).collect()
+    };
+    // At the tick after each death, M2's heard by the ungated trigger alone.
+    assert_eq!(heard("k"), [d1 + 40, d3 + 40], "{adds:?}");
+    assert_eq!(heard("k2"), [d1 + 40, d2 + 40, d3 + 40]);
+    // M1's meat at its block while it still lies there, and M3's; each picked for F on her.
+    let at_m1 = (d1 + 40, alice, [4.5, 0.5]);
+    assert_eq!(cubes, [at_m1, (d3 + 40, alice, [-6.5, 0.5])]);
+    assert!(m1_gone.is_some_and(|gone| gone > d1 + 40), "{m1_gone:?}");
+    let fed: Vec<_> = (adds.iter().filter(|(_, _, name)| *name == "f"))
+        .map(|(ms, holder, _)| (*ms, *holder))
+        .collect();
+    assert_eq!(fed.len(), cubes.len(), "{fed:?}");
+    for (&(ms, holder), &(dropped, ..)) in fed.iter().zip(&cubes) {
+        let picked = dropped + 527..dropped + 527 + 40;
+        assert!(holder == alice && picked.contains(&ms), "{fed:?} {cubes:?}");
+    }
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Dino Tamer's step DT2: the 0x12C f22 gates troved reaches
+/// are printed, those now read, on f9 alone, and those still unread beside another event, with
+/// what reaches them and what they turn ready: the unlisted Dino Tamer's Dino Buddy Food alone.
+#[test]
+fn the_death_tag_gates_turn_only_the_dino_tamers_passive_ready() {
+    let Some(real) = installed() else {
+        return;
+    };
+    fn gates(p: &Prefab) -> impl Iterator<Item = &Trigger> {
+        let own = p.effect.iter().map(|effect| &effect.detail);
+        own.chain(p.inline_details())
+            .filter_map(|detail| match detail {
+                EffectDetail::Trigger(trigger) if !trigger.dead_tag.is_empty() => Some(trigger),
+                _ => None,
+            })
+    }
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let all = (prefabs.iter()).flat_map(|p| gates(p).map(|t| (p.path.as_str(), t)));
+    let (read, unread): (Vec<_>, Vec<_>) = all.partition(|(_, t)| t.unread.is_empty());
+    for (path, trigger) in &read {
+        assert!(trigger.on_near_death, "{path}");
+        eprintln!("f22 read: {path} {}", trigger.dead_tag);
+    }
+    let unread: Vec<_> = (unread.iter()).map(|(path, t)| (path, &t.unread)).collect();
+    eprintln!("f22 unread: {unread:?}");
+    let before = |reach: &[&Prefab]| reach.iter().any(|p| gates(p).any(|t| t.unread.is_empty()));
+    let reach_of = |path: &str| prefabs.reach(uses.get(path).expect("held").reaches());
+    let reaching: Vec<&str> = (uses.iter().map(|held| held.path.as_str()))
+        .filter(|path| before(&reach_of(path).prefabs))
+        .collect();
+    eprintln!("abilities, gems and items reaching one, ready or not: {reaching:?}");
+    let turned = turned_ready(&real, before);
+    assert_eq!(turned.uses, ["abilities/dinotamer/passive_spawnmeatenergy"]);
+    assert!(reaching == turned.uses && turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Dino Tamer's step DT6: the no-rides (0x300) are printed
+/// with what reaches them, ready or not; they turn ready the unlisted Dino Tamer's two mounts
+/// alone.
+#[test]
+fn the_no_rides_turn_only_the_dino_tamers_two_mounts_ready() {
+    use trove_content::tables::NO_RIDE_COMPONENT;
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let holds = |reach: &[&Prefab]| {
+        let mut held = reach.iter();
+        held.any(|prefab| prefab.components.contains(&NO_RIDE_COMPONENT))
+    };
+    let held: Vec<&str> = (prefabs.iter().filter(|prefab| holds(&[prefab])))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    eprintln!("0x300 holders: {held:?}");
+    let reach_of = |path: &str| prefabs.reach(uses.get(path).expect("held").reaches());
+    let reaching: Vec<&str> = (uses.iter().map(|held| held.path.as_str()))
+        .filter(|path| holds(&reach_of(path).prefabs))
+        .collect();
+    eprintln!("abilities, gems and items reaching one, ready or not: {reaching:?}");
+    let turned = turned_ready(&real, holds);
+    let mount = |name: &str| format!("abilities/dinotamer/{name}");
+    assert_eq!(
+        turned.uses,
+        [mount("dinomount"), mount("dinomount_dinotime")]
+    );
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// Install-gated (`TROVE_INSTALL`), the Dino Tamer's step DT4. The charged throws (0x2F8) are the
+/// unlisted Dino Tamer's two Clever Snares alone, both ready, their tiers printed and the base
+/// one's pinned as the design read them (FACT); no other prefab, a mob's, holds one.
+#[test]
+fn the_charged_throws_are_the_dino_tamers_two_snares_alone_and_read_ready() {
+    use trove_content::tables::{CHARGED_THROW_USE, Readiness};
+    let Some(real) = installed() else {
+        return;
+    };
+    let uses = &real.abilities;
+    let charges = |path: &str| match uses.get(path).map(|held| &held.kind) {
+        Some(UseKind::Thrower(throw)) => throw.charge.as_ref(),
+        _ => None,
+    };
+    let charged: Vec<&str> = (uses.iter().map(|held| held.path.as_str()))
+        .filter(|path| charges(path).is_some())
+        .collect();
+    let snare = |name: &str| format!("abilities/dinotamer/{name}");
+    assert_eq!(
+        charged,
+        [snare("clever_snare"), snare("ultimate/clever_snare")]
+    );
+    for path in &charged {
+        let charge = charges(path).unwrap();
+        eprintln!("{path}: full {} s, tiers {:?}", charge.full, charge.tiers);
+        let ready = Readiness::of(uses.get(path).unwrap(), &real.prefabs);
+        assert!(uses.engine_ready(path), "{path}: {ready:?}");
+    }
+    let base = charges(&snare("clever_snare")).unwrap();
+    let tiers: Vec<(u64, f32, String, f32, f32, f32)> = (base.tiers.iter())
+        .map(|(key, t)| {
+            (
+                *key,
+                t.percent,
+                t.projectile.clone(),
+                t.speed,
+                t.gravity,
+                t.energy,
+            )
+        })
+        .collect();
+    let net = |size: &str| snare(&format!("clever_snare_effect_projectile_{size}"));
+    let want = [
+        (0, 0.0, "small", 8.0),
+        (1, 50.0, "medium", 12.0),
+        (2, 100.0, "large", 16.0),
+    ];
+    let want = want.map(|(key, percent, size, speed)| (key, percent, net(size), speed, -15.0, 0.0));
+    assert_eq!((base.full, tiers), (1.5, want.to_vec()));
+    let held: Vec<&str> = (real.prefabs.iter())
+        .filter(|prefab| prefab.components.contains(&CHARGED_THROW_USE))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    assert_eq!(held, charged);
 }

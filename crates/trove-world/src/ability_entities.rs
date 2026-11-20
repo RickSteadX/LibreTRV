@@ -1249,16 +1249,22 @@ impl Sim {
                     pierce: None,
                 }
             }
-            Some(UseKind::Thrower(throw)) => Launch {
-                bullet: Some(throw.bullet.as_str()),
-                speed: throw.speed,
-                way: lifted(direction, THROW_LIFT),
-                origin: self.throw_origin(blocks, player, direction, *arrived),
-                gravity: Some(throw.gravity),
-                life: None,
-                mask: throw.mask(),
-                pierce: None,
-            },
+            // A 0x2F8's the tier the throw names (FACT `FUN_14063c770`, `FUN_14063c7d0`,
+            // `FUN_14063c720`), else the 0x72's.
+            Some(UseKind::Thrower(throw)) => {
+                let tiers = throw.charge.as_ref().map(|charge| &charge.tiers);
+                let tier = tiers.and_then(|tiers| tiers.get(&u64::from(*shot)));
+                Launch {
+                    bullet: Some(tier.map_or(throw.bullet.as_str(), |t| t.projectile.as_str())),
+                    speed: tier.map_or(throw.speed, |tier| tier.speed),
+                    way: lifted(direction, THROW_LIFT),
+                    origin: self.throw_origin(blocks, player, direction, *arrived),
+                    gravity: Some(tier.map_or(throw.gravity, |tier| tier.gravity)),
+                    life: None,
+                    mask: throw.mask(),
+                    pierce: None,
+                }
+            }
             _ => {
                 debug!(owner = %owner, "a shot of no shooter, thrower or launcher; no bullet");
                 return None;

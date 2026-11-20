@@ -28,7 +28,9 @@
 //! runs no animation, so it owes no shots), each Shot's number in its hold choosing its bullet; the
 //! bullets' rate cap bounds a client's shots. A thrower fires the first Shot of its counter, a
 //! Throw, spending its f11 and starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per
-//! throw); from its begin until then its thrower carries its slow (`THROWN_LABEL`). A shooter's f11
+//! throw); from its begin until then its thrower carries its slow (`THROWN_LABEL`). A charged throw
+//! 0x2F8 throws, and spends, the tier its hold to the earlier of its Throw and its End reached (the
+//! Dino Tamer's step DT4). A shooter's f11
 //! is its modifiers from its begin to its end, and a melee's f19 from its begin to the next-swing
 //! point of its swing in progress at its end, which troved's connection times
 //! ([`AbilityInput::End`]), at most `MAX_SWING_OUT` on: the 0x6C finishes at its first
@@ -550,12 +552,14 @@ pub enum RunningKind {
         /// Whether it is a toggle's off press, whose end removes its item's effects (module docs).
         off: bool,
     },
-    /// A 0x72's throw.
+    /// A 0x72's throw, or a 0x2F8's.
     Throw {
         /// Whether it fired, which it does once.
         thrown: bool,
         /// What its projectile's hits do, from its begin.
         hit: ShotHit,
+        /// When it ended unthrown, where a 0x2F8's hold stops (the Dino Tamer's D3).
+        released: Option<Instant>,
     },
     /// A teleport 0x78.
     Dash {
@@ -1815,6 +1819,7 @@ impl Player {
                 RunningKind::Throw {
                     thrown: false,
                     hit: begin.hit,
+                    released: None,
                 }
             }
             // It costs nothing the engine runs (`Launcher::runs_all`); its cooldown starts at each
@@ -2148,6 +2153,14 @@ impl Player {
             return;
         }
         running.ended = true;
+        if let RunningKind::Throw {
+            thrown: false,
+            released,
+            ..
+        } = &mut running.kind
+        {
+            *released = Some(scene.now);
+        }
         let leaps = matches!(running.kind, RunningKind::Leap { .. });
         // A leap's is heard after its slam (`Player::leap`, `Instance::leap_flight`).
         let heard = running.heard.take_if(|_| !leaps);
@@ -2656,23 +2669,39 @@ impl Player {
                     draw,
                     arrived,
                 },
-                RunningKind::Throw { thrown, hit },
+                RunningKind::Throw {
+                    thrown,
+                    hit,
+                    released,
+                },
             ) if !*thrown => {
                 *thrown = true;
                 let (path, hit, item) = (running.path.clone(), *hit, running.item);
+                // A 0x2F8's hold, to the earlier of its throw and its end (the Dino Tamer's D3).
+                let until = released.map_or(arrived, |released| released.min(arrived));
+                let held = until.saturating_duration_since(running.start).as_secs_f32();
                 let abilities = scene.abilities;
+                let mut shot = 0;
                 if let Some(ability) = abilities.get(&path)
                     && let UseKind::Thrower(throw) = &ability.kind
                 {
                     // It throws whatever the spend gave (FACT `FUN_1407a9b70` drops
-                    // `FUN_1407a9a20`'s answer), its slow taken off.
-                    self.spend(scene, throw_cost(ability, throw), EnergyRule::AboveZero);
+                    // `FUN_1407a9a20`'s answer), its slow taken off; a 0x2F8 its tier's f4 cut
+                    // to a whole number, through no modifier (FACT `FUN_14063c4e0`).
+                    let cost = match throw.charge.as_ref().map(|charge| charge.tier_at(held)) {
+                        Some(tier) => tier.map_or(0.0, |(key, tier)| {
+                            shot = u32::try_from(key).unwrap_or(u32::MAX);
+                            tier.energy.trunc()
+                        }),
+                        None => throw_cost(ability, throw),
+                    };
+                    self.spend(scene, cost, EnergyRule::AboveZero);
                     self.set_cast(scene, item, Vec::new());
                     let duration = throw.cooldown_with(&ability.modifiers);
                     let max = charges(throw.charges);
                     self.start_cooldown(scene, &path, duration, ("", ""), max);
                 }
-                let (owner, shot) = (self.entity, 0);
+                let owner = self.entity;
                 let fire = Fire {
                     owner,
                     item,

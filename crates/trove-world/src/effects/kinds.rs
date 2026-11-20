@@ -16,16 +16,17 @@
 //! compared as [`prefab_key`]s, the exe's without case; the Revenant's step RV5); a mob's hears
 //! nothing (FACT: it needs 0x112). A shield ([`super::shield`]) needs no start of its own beyond
 //! its state: it acts in the instance's hit application, as a death-save block (0x2C4) does in
-//! `Sim::wound`.
+//! `Sim::wound`. A player's first no-ride (0x300) and the end of its last tell it
+//! [`WorldEvent::RideBlocked`], which troved keeps its rides to (the Dino Tamer's step DT6).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{
-    Applies, BLOCK_TRIGGER_COMPONENT, COOLDOWN_WATCH_COMPONENT, EffectDetail, FuelTiers, Polymorph,
-    Prefab, RIDE_TRIGGER_COMPONENT, SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt, TextKey,
-    prefab_key,
+    Applies, BLOCK_TRIGGER_COMPONENT, COOLDOWN_WATCH_COMPONENT, EffectDetail, FuelTiers,
+    NO_RIDE_COMPONENT, Polymorph, Prefab, RIDE_TRIGGER_COMPONENT, SLOT_SWAP_COMPONENT, SetEnergy,
+    SlotHide, Taunt, TextKey, prefab_key,
 };
 
 use super::{Ask, Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Refresh, Via};
@@ -375,6 +376,7 @@ impl Sim {
         }
         self.tell_slot_hide(&effect, events);
         self.tell_resized(&effect, events);
+        self.tell_ride_block(&effect, true, events);
         self.hold_grapple(&effect, now);
         let fired = match effect.component {
             RIDE_TRIGGER_COMPONENT => self.ride_added(id, now),
@@ -443,6 +445,29 @@ impl Sim {
         if told {
             self.tell_slot_hide(effect, events);
             self.tell_resized(effect, events);
+        }
+        self.tell_ride_block(effect, false, events);
+    }
+
+    /// Tells the player holder of the no-ride `effect`, just added (`on`) or ended, that its rides
+    /// are blocked, when it is its first held one, or free, when none is left: on every end path,
+    /// a silent one too, whose gone session drops it.
+    fn tell_ride_block(&self, effect: &Effect, on: bool, events: &mut Vec<Outgoing>) {
+        if effect.component != NO_RIDE_COMPONENT {
+            return;
+        }
+        let Some(&session) = self.ents.session.get(&effect.holder) else {
+            return;
+        };
+        let held = (self.effects.on(effect.holder))
+            .filter(|held| held.component == NO_RIDE_COMPONENT)
+            .count();
+        if held == usize::from(on) {
+            let player = effect.holder;
+            events.push(Outgoing::new(
+                session,
+                WorldEvent::RideBlocked { player, on },
+            ));
         }
     }
 

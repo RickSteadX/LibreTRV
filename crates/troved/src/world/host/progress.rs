@@ -10,7 +10,8 @@
 //! ([`HubEntry::renewed_roles`]), the skin of the level, every other item kept with its id
 //! (docs/research/client-crashes.md: a rebuild under fresh ids crashed the real client). The
 //! others of its world get `ApplyLevelUpEffects` after a level up and the same changes of their
-//! view. The new stats and power rank follow ([`Registry::set_class_progress`]). A change of a
+//! view. What it wears follows the bar (`WorldHost::follow_level`), and the new stats and power
+//! rank follow ([`Registry::set_class_progress`]). A change of a
 //! class that is not the active one shows only in 0x14. An account in no world has the progress
 //! stored, and its player joins with it. The forms are a kill's (OBSERVED, s8-combat section 4);
 //! a level going down is ours: the same in-place changes the other way.
@@ -288,6 +289,7 @@ impl WorldHost {
         }
         if level_changed {
             self.keep_look(session);
+            self.follow_level(store, session);
             info!(account = %account, "an admin changed a player's class level");
         }
         self.route(restat, None);

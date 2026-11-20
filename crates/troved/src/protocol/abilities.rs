@@ -366,6 +366,9 @@ pub struct EffectAdd<'a> {
     pub transient: bool,
     /// Whose it is, the 0x0C over it; `None` leaves 0x0C out.
     pub caster: Option<Allegiance>,
+    /// A no-ride's s1.f0 in its player's own copy: it rode at the start, so its client mounts again
+    /// at the end (FACT `FUN_14066f9b0`, `FUN_14066fa30`); `false` leaves it out.
+    pub rode: bool,
 }
 
 /// A copy of an effect refreshed in place: op 2, patching the effect component (OBSERVED: f1 and
@@ -423,6 +426,9 @@ fn effect_body(add: &EffectAdd<'_>) -> Result<Vec<u8>, BuildError> {
     }
     if let Some(swapped_from) = add.swapped_from {
         effect.set_in(1, 10, Val::Int(swapped_from))?;
+    }
+    if add.rode {
+        effect.set_in(1, 0, Val::Bool(true))?;
     }
     if !add.slot_types.is_empty() {
         let slot_types = add.slot_types.iter().map(|&slot| Val::Int(slot)).collect();

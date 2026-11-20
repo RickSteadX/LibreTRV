@@ -6594,6 +6594,84 @@ fn fourth_ability_fixture() -> Fixture {
     Fixture::with_hub_entry(Arc::new(entry::hub(players)), None, 500)
 }
 
+/// The Dino Tamer's step DT5. A listed class's 0x12A passive P that level 3 unlocks, in place of
+/// a stand-in P0 that level takes away, is worn from a level set to 3 and taken off at 2.
+#[test]
+fn a_passive_its_level_unlocks_is_worn_from_the_level_up_and_off_below_it() {
+    use crate::world::content::PlayerBuilder;
+    use crate::world::content::testing::{built, entry};
+    use trove_content::tables::{
+        AbilityUse, AbilityUses, BARE_EFFECT_COMPONENT, Effect, EffectBase, EffectDetail,
+        ITEM_EFFECTS_USE, ItemEffects, Prefab, Prefabs, UseKind, prefab_key,
+    };
+    use trove_world::progress::ProgressChange;
+    const P0: &str = "abilities/zq/p0";
+    const P: &str = "abilities/zq/p";
+    const MARK: &str = "abilities/zq/p_effect";
+    let mut class = built::knight();
+    class.abilities = vec![
+        (1, built::item(P0, Some(15))),
+        (3, built::item(P, Some(15))),
+    ];
+    class.look.removed = [(3, vec![P0.to_owned()])].into();
+    let classes = [(0, built::knight()), (16, class)].into();
+    let base = BaseStats::of(Data::builtin());
+    let players = PlayerBuilder::from_parts(classes, vec![], vec![], base);
+    let worn = AbilityUse {
+        path: prefab_key(P),
+        components: vec![ITEM_EFFECTS_USE],
+        slot_type: Some(15),
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(MARK)],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    let detail = EffectDetail::Bare;
+    let mark = Prefab {
+        path: prefab_key(MARK),
+        components: vec![BARE_EFFECT_COMPONENT],
+        effect: Some(Effect {
+            component: BARE_EFFECT_COMPONENT,
+            base,
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let mut content = (*tables::placeholder()).clone();
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([mark]));
+    content.abilities = AbilityUses::from_uses(vec![worn])
+        .with_class("bard", [P])
+        .with_readiness(&content.prefabs);
+    let hub = Arc::new(entry::hub(players));
+    let mut f = Fixture::start_with_content(None, hub, Some(16), FIRST_ID, Arc::new(content));
+    f.host.set_engine_classes(&["bard"]);
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let mut set = |f: &mut Fixture, level| {
+        let admin = Actor::Admin { uid: 1, pid: 1 };
+        let set = ProgressChange::SetLevel(level);
+        f.host
+            .change_progress(&mut f.store, admin, "level.set", alice, None, set)
+            .unwrap();
+        drain(&mut to_alice);
+        let instance = f.host.registry().instance(f.hub).unwrap();
+        let on = instance.effects().on(trove_world::EntityId(41));
+        on.map(|effect| effect.prefab.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(set(&mut f, 3), [prefab_key(MARK)]);
+    assert!(set(&mut f, 2).is_empty());
+}
+
 #[test]
 fn an_admins_level_set_is_shown_as_a_level_up_and_back_down_in_place() {
     use trove_world::progress::ProgressChange;
@@ -8692,6 +8770,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             on_death: false,
             on_critical: false,
             on_near_death: false,
+            dead_tag: String::new(),
             on_fell: false,
             fell_unheard_effects: false,
             on_saved: false,
@@ -9125,6 +9204,7 @@ fn zq_thrower(path: &str, predicted: bool) -> trove_content::tables::AbilityUse 
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         }),
         ..AbilityUse::default()
     }
@@ -10511,8 +10591,10 @@ impl PickerClient {
         use crate::world::actions::{Actions, EngineAbilities, WorldClock};
         let content = f.host.registry.content();
         let base = Instant::now();
+        let mut actions = Actions::default();
+        actions.follow_rides(f.host.inbox(SessionId(1)));
         Self {
-            actions: Actions::default(),
+            actions,
             engine: EngineAbilities::of(
                 &content.abilities,
                 &content.prefabs,
@@ -10527,6 +10609,16 @@ impl PickerClient {
     }
 
     fn act(&mut self, f: &mut Fixture, event: &str, params: &[Param]) {
+        self.answer(f, event, params);
+    }
+
+    /// [`PickerClient::act`], its answer given back, a ride in it carried to the world host.
+    fn answer(
+        &mut self,
+        f: &mut Fixture,
+        event: &str,
+        params: &[Param],
+    ) -> crate::world::actions::Answer {
         let now = tokio::time::Instant::from_std(self.base + self.late);
         let context = crate::world::actions::Context {
             entity: 41,
@@ -10543,12 +10635,12 @@ impl PickerClient {
             component: None,
             catalog: None,
         };
-        let answer = self.actions.on_event(&context, event, params).unwrap();
-        if let Some((counter, path)) = answer.swing_begin {
+        let mut answer = self.actions.on_event(&context, event, params).unwrap();
+        if let Some((counter, path)) = answer.swing_begin.take() {
             let plan = f.host.swing_plan(SessionId(1), &path, now.into_std());
             self.actions.set_plan(counter, plan);
         }
-        if let Some((counter, item, path)) = answer.picker_begin {
+        if let Some((counter, item, path)) = answer.picker_begin.take() {
             let picked = f
                 .host
                 .picked_swings(SessionId(1), item, &path, now.into_std());
@@ -10556,10 +10648,15 @@ impl PickerClient {
                 self.actions.swing_picked(counter, picked, now);
             }
         }
-        for input in answer.draws.into_iter().chain(answer.inputs) {
+        let inputs = std::mem::take(&mut answer.draws).into_iter();
+        for input in inputs.chain(std::mem::take(&mut answer.inputs)) {
             push(f, input, now.into_std());
         }
+        if let Some(riding) = answer.riding {
+            f.host.ride(&mut f.store, SessionId(1), riding);
+        }
         f.host.drain_inbox(&mut f.store, SessionId(1));
+        answer
     }
 
     fn begin(&mut self, f: &mut Fixture, item: u64, counter: i64, path: &str) {
@@ -11739,6 +11836,7 @@ fn a_swords_own_list_is_worn_its_hits_carry_its_tags_and_a_picker_cools_itself()
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -12560,6 +12658,300 @@ fn a_charged_shot_fires_the_tier_its_hold_reached_once_and_ends_its_use_there() 
     assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 9)));
 }
 
+/// The Dino Tamer's step DT6. A listed class's made-up toggle at 3 {off press after 2 s} holds a
+/// 12 s 0x5C of a no-ride 0x300. Alice rides her mount and presses it: her own client is told
+/// 0xA2 f6 [2, 2, 2, 2] as a four-element delta, the 0x300's add carrying s1 f0 true to her alone.
+/// Her next event, a Ping of no time, ends the ride all the same, told to the others once; her
+/// client's own dismount after it, a mount and a glide are answered on foot to her alone, and the
+/// mount's weapon hide to her alone, cleared. The off press at 2.5 s tells f6 four 0s, and her
+/// mount then rides. Pressed again on foot, s1 f0 is left out, and her death ends it: f6 four 0s.
+#[test]
+fn a_no_ride_ends_the_ride_once_refuses_rides_and_clears_at_the_off_press_and_death() {
+    use trove_content::tables::{
+        AbilityUse, ApplyEffects, Effect, EffectBase, EffectDetail, NO_RIDE_COMPONENT, Prefab,
+        SelfCast, UseKind, prefab_key,
+    };
+    use trove_entity::{ComponentView, Val};
+    const FORM: &str = "abilities/zq/form";
+    const HOLD: &str = "abilities/zq/form_hold";
+    const NO_RIDE: &str = "abilities/zq/form_no_ride";
+    let effect = |path: &str, component, duration, detail| Prefab {
+        path: prefab_key(path),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base: EffectBase {
+                world_check: true,
+                duration,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable: false,
+                factor: 1.0,
+            },
+            detail,
+        }),
+        ..Prefab::default()
+    };
+    let hold = EffectDetail::Apply(ApplyEffects {
+        effects: vec![prefab_key(NO_RIDE)],
+        held: true,
+        ends_children: true,
+        ..ApplyEffects::default()
+    });
+    let prefabs = vec![
+        effect(HOLD, 0x5C, 12.0, hold),
+        effect(NO_RIDE, NO_RIDE_COMPONENT, -1.0, EffectDetail::Other),
+    ];
+    let mut form = engine_cast(FORM);
+    if let UseKind::SelfCast(cast) = &mut form.kind {
+        *cast = SelfCast {
+            effects: vec![prefab_key(HOLD)],
+            cost: 0,
+            toggle: true,
+            toggle_wait: 2.0,
+            ..cast.clone()
+        };
+    }
+    let more = vec![AbilityUse {
+        slot_type: Some(3),
+        ..form
+    }];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, prefabs);
+    let mut client = PickerClient::new(&f);
+    let item = bar_id(&f, FORM);
+    let ms = Duration::from_millis;
+    // f6 as its four indices rising, each set to `reason`, then the terminator.
+    let f6 = |reason: u8| {
+        let mut body = vec![0xBE, 0x06, 0x40];
+        body.extend([0x04, 0x14, 0x24, 0x34].iter().flat_map(|i| [*i, reason]));
+        body.extend([0x08, 0x1E]);
+        vec![(protocol::CONVEYANCE_COMPONENT, body)]
+    };
+    let blocks = |told: &[RawMessage]| -> Vec<Vec<(u64, Vec<u8>)>> {
+        let updates = told
+            .iter()
+            .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let wires = updates.map(update_components);
+        wires
+            .filter(|on| on.iter().any(|(wire, _)| *wire == 0xA2))
+            .collect()
+    };
+    let rode = |told: &[RawMessage]| {
+        let (added, _) = f1_patches(told, 41);
+        let own = added.iter().flat_map(|(_, _, overrides)| overrides);
+        let own = own.filter(|(wire, _)| *wire == NO_RIDE_COMPONENT);
+        let s1_f0 = |(wire, body): &(u64, Vec<u8>)| {
+            ComponentView::parse_delta(*wire, body).unwrap().get(1, 0)
+        };
+        own.map(s1_f0).collect::<Vec<_>>()
+    };
+    let press = |f: &mut Fixture, client: &mut PickerClient, counter, at| {
+        f.host.think(&mut f.store, client.base + ms(at));
+        client.late = ms(at);
+        client.begin(f, item, counter, FORM);
+        let end = [Param::Int64(counter), Param::text(Vec::new())];
+        client.answer(f, net_event::END_OR_QUEUE_INTERACTION, &end)
+    };
+    let mount = |state| [Param::Uint(state), Param::Int(12)];
+    let on_foot = protocol::conveyance_update(41, protocol::ON_FOOT, None, 0);
+    let alone = vec![vec![on_foot.clone()]];
+    client.answer(&mut f, net_event::SET_CLIENT_MOUNTED, &mount(1));
+    drain(&mut to_bob);
+    f.host.think(&mut f.store, client.base + ms(100));
+    client.late = ms(100);
+    client.begin(&mut f, item, 1, FORM);
+    let told = drain(&mut to_alice);
+    assert_eq!(blocks(&told), [f6(0x04)], "f6 [2, 2, 2, 2] to her alone");
+    assert_eq!(rode(&told), [Some(Val::Bool(true))]);
+    let theirs = drain(&mut to_bob);
+    assert_eq!((blocks(&theirs).len(), rode(&theirs)), (0, vec![None]));
+    // Her next event, a Ping out of its layout, ends the ride, told to both once; her own
+    // dismount then, a mount and a glide find her on foot, told to her alone, and the mount's
+    // weapon hide stays cleared, told to her alone.
+    let ended = client.answer(&mut f, net_event::PING, &[]);
+    let relayed = ended.others.iter().flat_map(|(frame, _)| frame);
+    assert_eq!(relayed.filter(|told| **told == on_foot).count(), 1);
+    assert_eq!(ended.own, alone);
+    client.late = ms(200);
+    for (event, params) in [
+        (net_event::SET_CLIENT_MOUNTED, &mount(0)[..]),
+        (net_event::SET_CLIENT_MOUNTED, &mount(1)),
+        (net_event::ENABLE_WINGS_MOVEMENT, &[]),
+    ] {
+        let answer = client.answer(&mut f, event, params);
+        assert_eq!((&answer.own, answer.others.len()), (&alone, 0), "{event}");
+    }
+    let hide = [Param::Int(0), Param::Uint(2), Param::Int(1)];
+    let hidden = client.answer(&mut f, net_event::HIDE_EQUIPMENT_SLOT, &hide);
+    let cleared = vec![vec![protocol::hide_mask_update(41, 0)]];
+    assert_eq!((hidden.own, hidden.others.len()), (cleared, 0));
+    let end = [Param::Int64(1), Param::text(Vec::new())];
+    client.act(&mut f, net_event::END_OR_QUEUE_INTERACTION, &end);
+    // The off press at 2.5 s frees her: f6 four 0s, and her mount rides.
+    press(&mut f, &mut client, 2, 2500);
+    assert_eq!(blocks(&drain(&mut to_alice)), [f6(0x00)]);
+    let rides = client.answer(&mut f, net_event::SET_CLIENT_MOUNTED, &mount(1));
+    assert_eq!(rides.others.len(), 1);
+    // On foot, pressed again at 3 s: no s1 f0; her death ends it.
+    client.answer(&mut f, net_event::SET_CLIENT_MOUNTED, &mount(0));
+    press(&mut f, &mut client, 3, 3000);
+    let told = drain(&mut to_alice);
+    assert_eq!((blocks(&told), rode(&told)), (vec![f6(0x04)], vec![None]));
+    let hub = f.hub;
+    f.host
+        .set_pvp(&mut f.store, Actor::server(), hub, true, Some("test"))
+        .unwrap();
+    f.moved(2, [f.spawn[0] + 2.0, f.spawn[1], f.spawn[2]]);
+    let (mut at, mut died) = (client.base + ms(3000), false);
+    for _ in 0..50 {
+        at += tuning().combat.hit_window;
+        f.host
+            .strike(&mut f.store, SessionId(2), Strike::Ability, None, at);
+        f.host.think(&mut f.store, at);
+        let told = drain(&mut to_alice);
+        died |= names(&told).contains(&"OnPlayerDeath".to_owned());
+        if !blocks(&told).is_empty() {
+            assert_eq!((died, blocks(&told)), (true, vec![f6(0x00)]));
+            return;
+        }
+    }
+    panic!("f6 not cleared at her death");
+}
+
+/// The Dino Tamer's step DT4. A listed class's made-up charged throw at 1 {tiers 0 % → A at 8
+/// under −15, 50 % → B at 12 under −20, 100 % → C at 16 under −25 spending 30, full 1.5 s, a 4 s
+/// cooldown, mask [1], predicted} throws the tier its hold reached: its `SetAimDirectionAndFire` on
+/// 380 0.2 s into the hold throws A with the next draw and tells its 4 s cooldown, and a begin
+/// 0.8 s later is cancelled. Holds of 1 s and 2 s throw B and C, C spending 30. An End at 0.5 s
+/// stops the hold: its RPC at 2 s throws A. Guard: a 0x72 at 2 throws its D on 57 as before.
+#[test]
+fn a_charged_throw_throws_the_tier_its_hold_reached_to_its_throw_or_its_end() {
+    use trove_content::tables::{
+        AbilityUse, CHARGED_THROW_USE, Prefab, THROWER_USE, ThrowCharge, ThrowTier, Thrower,
+        UseKind, prefab_key,
+    };
+    use trove_entity::{UpdateView, Val, wires::TRANSFORM};
+    use trove_world::abilities::Prediction;
+    const SNARE: &str = "abilities/zq/snare";
+    const LOB: &str = "abilities/zq/lob";
+    // A, B and C, the tiers' speed, gravity and energy, then D, the 0x72's.
+    let nets = ["a", "b", "c", "d"].map(|net| prefab_key(&format!("abilities/zq/net_{net}")));
+    let throws = [
+        (8.0, -15.0, 0.0),
+        (12.0, -20.0, 0.0),
+        (16.0, -25.0, 30.0),
+        (12.0, -10.0, 0.0),
+    ];
+    let tier = |at: usize, percent| ThrowTier {
+        percent,
+        projectile: nets[at].clone(),
+        speed: throws[at].0,
+        gravity: throws[at].1,
+        energy: throws[at].2,
+    };
+    let charge = ThrowCharge {
+        tiers: [(0, tier(0, 0.0)), (1, tier(1, 50.0)), (2, tier(2, 100.0))].into(),
+        full: 1.5,
+    };
+    let thrower = |path: &str, slot_type, kind, charge| AbilityUse {
+        path: prefab_key(path),
+        components: vec![kind],
+        slot_type: Some(slot_type),
+        kind: UseKind::Thrower(Thrower {
+            bullet: nets[3].clone(),
+            speed: 12.0,
+            gravity: -10.0,
+            consumes: false,
+            slow: 1.0,
+            cost: 0.0,
+            predicted: true,
+            cooldown: 4.0,
+            fuel: 0.0,
+            field_22: false,
+            masks: [vec![1], Vec::new()],
+            charges: 1,
+            charge,
+        }),
+        ..AbilityUse::default()
+    };
+    let more = vec![
+        thrower(SNARE, 1, CHARGED_THROW_USE, Some(charge)),
+        thrower(LOB, 2, THROWER_USE, None),
+    ];
+    let prefabs = nets.clone().map(|path| Prefab {
+        path,
+        ..wearing_bullet()
+    });
+    let (mut f, mut to_alice, _) = bare_picker_kit(true, more, prefabs.to_vec());
+    let mut client = PickerClient::new(&f);
+    let (snare, lob) = (bar_id(&f, SNARE), bar_id(&f, LOB));
+    // The nets Alice is told of, each's prefab, draw, speed and gravity, and her energy.
+    let thrown = |told: &[RawMessage]| {
+        let spawns = told
+            .iter()
+            .filter_map(|m| wire::WorldSpawnEntity::from_raw(m).ok());
+        let spawns = spawns.filter(|spawn| {
+            nets.iter()
+                .any(|net| spawn.asset_path.as_ref() == Some(net))
+        });
+        let thrown = spawns.map(|spawn| {
+            let view = UpdateView::parse(&spawn.entity).unwrap();
+            let transform = view.component(TRANSFORM).unwrap();
+            let (Some(Val::Floats(velocity)), Some(Val::F32(gravity))) =
+                (transform.field(1), transform.field(3))
+            else {
+                panic!("no velocity or gravity");
+            };
+            let speed = velocity.iter().map(|k| k * k).sum::<f32>().sqrt().round();
+            (spawn.asset_path.unwrap(), spawn.unknown_7, speed, gravity)
+        });
+        thrown.collect::<Vec<_>>()
+    };
+    let energy = |told: &[RawMessage]| {
+        (0..=100).find(|e| told.contains(&protocol::set_combat_energy_local(41, *e)))
+    };
+    let mut draws = Prediction::new(41);
+    let (ms, aim) = (Duration::from_millis, [Param::Vec3f([1.0, 0.0, 0.0])]);
+    // Each a begin after a think, which runs the cooldowns as the world's ticks do, then its RPC
+    // and End in their order.
+    let cases = [
+        (1, snare, 0, 200, 200, 380, 0),
+        (3, snare, 5000, 6000, 6000, 380, 1),
+        (4, snare, 10_000, 12_000, 12_000, 380, 2),
+        (5, snare, 20_000, 20_500, 22_000, 380, 0),
+        (6, lob, 30_000, 30_000, 30_000, 57, 3),
+    ];
+    for (counter, item, begin, end, rpc, on, at) in cases {
+        client.late = ms(begin);
+        f.host.think(&mut f.store, client.base + client.late);
+        let path = if item == lob { LOB } else { SNARE };
+        client.begin(&mut f, item, counter, path);
+        client.late = ms(end.min(rpc));
+        if end < rpc {
+            client.end(&mut f, counter);
+            client.late = ms(rpc);
+        }
+        client.rpc(&mut f, "SetAimDirectionAndFire", on, item, counter, &aim);
+        if end >= rpc {
+            client.end(&mut f, counter);
+        }
+        let told = drain(&mut to_alice);
+        let (speed, gravity, spent) = throws[at];
+        let draw = Some(draws.next_u64() as i64);
+        assert_eq!(thrown(&told), [(nets[at].clone(), draw, speed, gravity)]);
+        assert_eq!(energy(&told), (spent > 0.0).then_some(70), "{counter}");
+        if counter == 1 {
+            // Its cooldown told, and a begin within it cancelled at its deadline.
+            assert_eq!(cooldowns_started(&told, 41), [(prefab_key(SNARE), 4.0)]);
+            client.late = ms(1000);
+            client.begin(&mut f, snare, 2, SNARE);
+            f.host.think(&mut f.store, client.base + ms(1300));
+            assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 2)));
+        }
+    }
+}
+
 /// The gunslinger's step GS5. A listed bare picker at 1 plays a made-up charged shooter at 19 {f8
 /// 1 s, tiers 0 → A at 20, 100 → C at 150, 40 energy each}, and a worn trigger at its begin puts
 /// on, once in 5 s, a slot swap {f8 23, f9 1, f2, f16 false, 5 s} of a free charge at 23 {f8 0, the
@@ -12654,6 +13046,7 @@ fn a_swap_over_a_charging_shot_releases_it_and_its_free_charge_fires_full() {
         on_death: false,
         on_critical: false,
         on_near_death: false,
+        dead_tag: String::new(),
         on_fell: false,
         fell_unheard_effects: false,
         on_saved: false,
@@ -13383,6 +13776,7 @@ fn a_listed_class_wears_its_ready_f30_from_its_join_switch_and_respawn() {
             on_death: false,
             on_critical: false,
             on_near_death: false,
+            dead_tag: String::new(),
             on_fell: false,
             fell_unheard_effects: false,
             on_saved: false,
@@ -16743,6 +17137,7 @@ fn a_heap_gives_compost_a_bobble_pod_breaks_for_seeds_and_the_last_alchemy_recip
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         }),
         ..AbilityUse::default()
     };
@@ -17029,6 +17424,7 @@ fn a_throw_of_a_creature_the_world_does_not_bear_keeps_its_item() {
             field_22: false,
             masks: [Vec::new(), Vec::new()],
             charges: 1,
+            charge: None,
         }),
         ..AbilityUse::default()
     };

@@ -109,6 +109,9 @@ pub const SELF_CAST_USE: u64 = 0x10E;
 pub const ITEM_EFFECTS_USE: u64 = super::AUGMENT_COMPONENT;
 /// The thrower (index 57; FACT `FUN_1407aad80`, `FUN_1407a9b70`).
 pub const THROWER_USE: u64 = 0x72;
+/// The charged throw, a 0x72 with tiers (index 380; FACT `FUN_14063be40`, `FUN_14063c930`;
+/// [`ThrowCharge`]).
+pub const CHARGED_THROW_USE: u64 = 0x2F8;
 /// The familiar on a bar's slot (FACT `FUN_140753be0`, s0 f0 its NPC prefab).
 pub const FAMILIAR_USE: u64 = 0x9A;
 /// The fuel picker (index 232; FACT `FUN_1406dce90`, `FUN_1406dcce0`; [`FuelPick`]).
@@ -169,8 +172,9 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
 /// its step DR5 the familiar breath 0x198 ([`Breath`]), a use alone, as is the Solarion's step SO11
 /// multishot 0x7E0 ([`Multishot`]) and the Fae Trickster's step FT4 blink 0xE6 ([`Blink`]), and the
 /// Lunar Lancer's step LL8 grapple 0x27C ([`Grapple`]), a use alone too, as is the Vanguardian's
-/// step CF2 animated use 0x14E ([`Animated`]).
-pub const RUN_USES: [u64; 20] = [
+/// step CF2 animated use 0x14E ([`Animated`]), and the Dino Tamer's step DT4 charged throw 0x2F8,
+/// read as a [`Thrower`] with a [`ThrowCharge`].
+pub const RUN_USES: [u64; 21] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -191,6 +195,7 @@ pub const RUN_USES: [u64; 20] = [
     BLINK_USE,
     GRAPPLE_USE,
     ANIMATED_USE,
+    CHARGED_THROW_USE,
 ];
 
 /// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
@@ -230,8 +235,9 @@ pub const RUN_USES: [u64; 20] = [
 /// the jump trigger 0x388, its s2 f1 unread; the Lunar Lancer's step LL1 the energy set 0x7D8, its
 /// f4 unread, and its step LL6 the aura 0x240; the Vanguardian's step CF3 the ride trigger 0x5A and
 /// its step CF4 the block trigger 0x310; the Revenant's step RV5 the cooldown watcher 0x2B0 and the
-/// death-save block 0x2C4; the Pirate Captain's step PC4 a minion's parts 0x1B2.
-pub const RUN: [u64; 83] = [
+/// death-save block 0x2C4; the Pirate Captain's step PC4 a minion's parts 0x1B2; the Dino Tamer's
+/// step DT6 the no-ride 0x300, a player's alone.
+pub const RUN: [u64; 84] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -315,6 +321,7 @@ pub const RUN: [u64; 83] = [
     super::COOLDOWN_WATCH_COMPONENT,
     super::SAVE_BLOCK_COMPONENT,
     super::parts::PARTS_COMPONENT,
+    super::NO_RIDE_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -793,7 +800,8 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
 
 /// Whether the engine runs the f14 of `spawn`: stat effects, bare or listed alone under a one-shot
 /// 0x5C (the Shadow Hunter's step SH3), on walkers (`walker`, trove-world), or on the mobs a zone
-/// spawn bears ([`super::NPC_ZONE`], Shadow Titans step S3b).
+/// spawn bears ([`super::NPC_ZONE`], Shadow Titans step S3b). A walker not of a zone spawn skips a
+/// bare 0x1D2, whose draw flags the client takes from its prefab (the Dino Tamer's step DT1).
 fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
     let detail = |path: &String| Some(&effects.get(path)?.effect.as_ref()?.detail);
     let stats = |path: &String| matches!(detail(path), Some(EffectDetail::Stats(_)));
@@ -804,14 +812,22 @@ fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
         }
         _ => false,
     };
-    let walker = |path: &String| {
+    let walks = |path: &String| {
         let creature = effects.get(path);
-        let mob = creature.is_some_and(|c| c.kind == CREATURE && spawn.spawn_type == NPC_ZONE);
-        mob || creature
+        creature
             .and_then(|c| c.behaviour.as_ref())
             .is_some_and(Behaviour::walks)
     };
-    let mods = |path: &String| stats(path) || listed(path);
+    let walker = |path: &String| {
+        let creature = effects.get(path);
+        let mob = creature.is_some_and(|c| c.kind == CREATURE && spawn.spawn_type == NPC_ZONE);
+        mob || walks(path)
+    };
+    let bare = |path: &String| {
+        let bare = matches!(detail(path), Some(EffectDetail::Bare));
+        bare && spawn.spawn_type != NPC_ZONE && spawn.prefabs.iter().all(walks)
+    };
+    let mods = |path: &String| stats(path) || listed(path) || bare(path);
     spawn.field_14.iter().all(mods) && spawn.prefabs.iter().all(walker)
 }
 
@@ -1467,7 +1483,8 @@ impl Readiness {
             .copied()
             .filter(|kind| *kind != REQUIREMENTS_COMPONENT)
             // A melee's, a teleport's, a charge's, a leap's, a charged shooter's, a blast leap's, a
-            // channel's, a breath's, a multishot's or a blink's own use is no kind of its chain.
+            // channel's, a breath's, a multishot's, a blink's or a charged throw's own use is no
+            // kind of its chain.
             .filter(|kind| match ability.kind {
                 UseKind::Melee(_) => *kind != super::MELEE_COMPONENT,
                 UseKind::Dash(_) | UseKind::Rush(_) | UseKind::Leap(_) => *kind != DASH_COMPONENT,
@@ -1479,6 +1496,9 @@ impl Readiness {
                 UseKind::Blink(_) => *kind != BLINK_USE,
                 UseKind::Grapple(_) => *kind != GRAPPLE_USE,
                 UseKind::Animated(_) => *kind != ANIMATED_USE,
+                UseKind::Thrower(Thrower {
+                    charge: Some(_), ..
+                }) => *kind != CHARGED_THROW_USE,
                 _ => true,
             })
             .collect();
@@ -1683,9 +1703,11 @@ impl Readiness {
                 Some(EffectDetail::SetEnergy(set)) => set.most >= 0,
                 Some(EffectDetail::Aura(aura)) => aura.unread() || unpulsed.contains(&prefab.path),
                 Some(EffectDetail::EnergyVfx { runs }) => *runs,
-                // Its parent's or source's is not run; a finder's turns what it finds (the
-                // Solarion's step SO7).
-                Some(EffectDetail::Taunt(taunt)) => taunt.taunter != super::Taunt::OWNER,
+                // Its source's is not run; its parent's is a minion's swing's, its caster (the
+                // Dino Tamer's step DT1); a finder's turns what it finds (the Solarion's step SO7).
+                Some(EffectDetail::Taunt(taunt)) => {
+                    ![super::Taunt::OWNER, super::Taunt::PARENT].contains(&taunt.taunter)
+                }
                 Some(EffectDetail::Drain(drain)) => {
                     drain.takes_health() && !drained.contains(prefab.path.as_str())
                 }
@@ -1711,8 +1733,11 @@ impl Readiness {
                 _ => false,
             };
             // A sponge's own 0x4E (its item, one, f14 set) is not run: what it drops when is
-            // UNKNOWN (gardening step GD8). A lootless minion's is read: it drops nothing.
-            let lootless = prefab.is_minion() && lootless.contains(prefab.path.as_str());
+            // UNKNOWN (gardening step GD8). A lootless minion's is read: it drops nothing, as a
+            // walker's whose table names no item (the Dino Tamer's step DT1).
+            let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
+            let empty = prefab.empty_table && walks && !mob;
+            let lootless = prefab.is_minion() && (lootless.contains(prefab.path.as_str()) || empty);
             let table = prefab.has(super::DROP_TABLE_COMPONENT)
                 && !prefab.has(super::SPONGE_COMPONENT)
                 && !lootless;
@@ -1731,15 +1756,17 @@ impl Readiness {
                     prefab.effect.as_ref().map(|effect| &effect.detail),
                     Some(EffectDetail::Apply(apply)) if !apply.held
                 );
+            // Health on an ability entity of no 0x0E is born without vitals, as troved births it:
+            // only a body gets a sheet (`Sim::spawn_at`, the Dino Tamer's step DT1).
+            let unhurt = born && prefab.stats.is_none();
             let stray = !prefab.is_minion()
                 && MINION_KINDS
                     .iter()
-                    .filter(|kind| !(**kind == HEALTH && prefab.is_body()))
+                    .filter(|kind| !(**kind == HEALTH && (prefab.is_body() || unhurt)))
                     .any(|kind| prefab.has(*kind));
             let unrun_beam = prefab.beam.as_ref().is_some_and(|beam| !beam.runs_all());
             let unrun_gate =
                 throws_unrun(prefab, effects) && !turret_thrown.contains(prefab.path.as_str());
-            let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
             let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
                 || (swings(prefab) && !runs_swing);
             let others = unrun
@@ -1945,6 +1972,14 @@ impl AbilityUse {
                 UseKind::ItemEffects(ItemEffects::read(&section(ITEM_EFFECTS_USE, 0)))
             }
             Some(THROWER_USE) => UseKind::Thrower(Thrower::read(&section(THROWER_USE, 1))),
+            Some(CHARGED_THROW_USE) => {
+                let throw = Thrower::read(&section(CHARGED_THROW_USE, 1));
+                let charge = ThrowCharge::read(&section(CHARGED_THROW_USE, 2), &throw.bullet);
+                UseKind::Thrower(Thrower {
+                    charge: Some(charge),
+                    ..throw
+                })
+            }
             Some(LAUNCHER_USE) => UseKind::Launcher(Launcher::read(&section(LAUNCHER_USE, 1))),
             Some(super::MELEE_COMPONENT) => {
                 UseKind::Melee(Melee::read(&section(super::MELEE_COMPONENT, 1)))
@@ -2080,7 +2115,13 @@ impl AbilityUse {
                     .collect()
             }
             UseKind::SelfCast(cast) => cast.effects.iter().map(String::as_str).collect(),
-            UseKind::Thrower(throw) => vec![throw.bullet.as_str()],
+            UseKind::Thrower(throw) => {
+                let tiers = throw.charge.iter().flat_map(|charge| charge.tiers.values());
+                let tiers = tiers.map(|tier| tier.projectile.as_str());
+                std::iter::once(throw.bullet.as_str())
+                    .chain(tiers)
+                    .collect()
+            }
             UseKind::Launcher(launcher) => vec![launcher.bullet.as_str()],
             UseKind::Grapple(grapple) => vec![grapple.hook.as_str()],
             // A dash's, a charge's and a channel's hit is among its hits, and what it wears below.
@@ -2181,6 +2222,9 @@ impl UseKind {
             Self::Summon(_) => Some(SUMMON_USE),
             Self::SelfCast(_) => Some(SELF_CAST_USE),
             Self::ItemEffects(_) => Some(ITEM_EFFECTS_USE),
+            Self::Thrower(Thrower {
+                charge: Some(_), ..
+            }) => Some(CHARGED_THROW_USE),
             Self::Thrower(_) => Some(THROWER_USE),
             Self::Launcher(_) => Some(LAUNCHER_USE),
             Self::Melee(_) => Some(super::MELEE_COMPONENT),
@@ -2383,16 +2427,7 @@ impl Charged {
     /// 0 or below, 100. `None` without a tier at key 0.
     #[must_use]
     pub fn tier_at(&self, held: f32) -> Option<(u64, &ChargeTier)> {
-        let share = if self.full > 0.0 {
-            (held / self.full).clamp(0.0, 1.0) * 100.0
-        } else {
-            100.0
-        };
-        let mut at = (0, self.tiers.get(&0)?);
-        while let Some(next) = self.tiers.get(&(at.0 + 1)).filter(|t| t.percent <= share) {
-            at = (at.0 + 1, next);
-        }
-        Some(at)
+        climb(&self.tiers, |tier| tier.percent, self.full, held)
     }
 
     /// The most energy a tier spends: above 0, a begin needs energy above 0 (FACT
@@ -2409,6 +2444,90 @@ impl Charged {
     #[must_use]
     pub fn pierce(&self) -> i64 {
         pierce(self.pierces_bodies, self.pierces_terrain)
+    }
+}
+
+/// The tier of `tiers` a hold of `held` seconds reaches, with its key, `percent` each tier's f0
+/// (FACT `FUN_140643670` and `FUN_14063c930`, one rule): from key 0, each next key whose percent
+/// the share of `full` held, 0 to 100, reaches; with `full` at 0 or below, 100. `None` without a
+/// tier at key 0.
+fn climb<T>(
+    tiers: &BTreeMap<u64, T>,
+    percent: impl Fn(&T) -> f32,
+    full: f32,
+    held: f32,
+) -> Option<(u64, &T)> {
+    let share = if full > 0.0 {
+        (held / full).clamp(0.0, 1.0) * 100.0
+    } else {
+        100.0
+    };
+    let mut at = (0, tiers.get(&0)?);
+    while let Some(next) = tiers.get(&(at.0 + 1)).filter(|t| percent(t) <= share) {
+        at = (at.0 + 1, next);
+    }
+    Some(at)
+}
+
+/// A charged throw 0x2F8's s2 (FACT `FUN_14063cae0`, its tick `FUN_14063c930`; the Dino Tamer's
+/// step DT4): held from its begin at the tier of key 0, it climbs as a [`Charged`] does until it
+/// throws, and its throw is that tier's. f2, the bone its charge plays at, is the client's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThrowCharge {
+    /// f0: its tiers (`ChargedThrow`) by key.
+    pub tiers: BTreeMap<u64, ThrowTier>,
+    /// f1 (default 1): the seconds held to a full charge; 0 or below is full at once.
+    pub full: f32,
+}
+
+/// A tier of a [`ThrowCharge`] (FACT, its throw's slots 27 and 29 to 31 of `FUN_14063be40`); its
+/// sounds and effects (f5 to f8) are the client's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThrowTier {
+    /// f0: the percent of a full charge that reaches it from the tier before.
+    pub percent: f32,
+    /// f1: its projectile, the thrower's f0 when empty (FACT `FUN_14063c770`).
+    pub projectile: String,
+    /// f2 (default 15): its throw's speed, times its direction.
+    pub speed: f32,
+    /// f3 (default −10): the gravity set on its projectile.
+    pub gravity: f32,
+    /// f4 (default 10): the energy its throw spends, cut to a whole number, while its user's is
+    /// above 0, through no modifier (FACT `FUN_14063c4e0`).
+    pub energy: f32,
+}
+
+impl ThrowCharge {
+    /// Reads s2, a tier's empty f1 standing for the thrower's `bullet`.
+    fn read(object: &Object<'_>, bullet: &str) -> Self {
+        let entries = match object.get(0) {
+            Some(Value::Map { entries, .. } | Value::IntMap { entries, .. }) => entries.as_slice(),
+            _ => &[],
+        };
+        let tiers = entries.iter().filter_map(|(key, tier)| {
+            let tier = tier.as_object().or_else(|| tier.as_sections()?.first())?;
+            let projectile = Some(text(tier, 1)).filter(|own| !own.is_empty());
+            let tier = ThrowTier {
+                percent: float(tier, 0).unwrap_or(0.0),
+                projectile: projectile.map_or_else(|| bullet.to_owned(), |own| prefab_key(&own)),
+                speed: float(tier, 2).unwrap_or(15.0),
+                gravity: float(tier, 3).unwrap_or(-10.0),
+                energy: float(tier, 4).unwrap_or(10.0),
+            };
+            Some((*key, tier))
+        });
+        Self {
+            tiers: tiers.collect(),
+            full: float(object, 1).unwrap_or(1.0),
+        }
+    }
+
+    /// The tier a throw `held` seconds after its begin throws, with its key, by the climb of
+    /// [`Charged::tier_at`]; `None` without a tier at key 0, when the throw is the thrower's own
+    /// (FACT `FUN_14063c770`).
+    #[must_use]
+    pub fn tier_at(&self, held: f32) -> Option<(u64, &ThrowTier)> {
+        climb(&self.tiers, |tier| tier.percent, self.full, held)
     }
 }
 
@@ -3403,6 +3522,9 @@ pub struct Thrower {
     pub masks: [Vec<i64>; 2],
     /// Field 26 (default 1): the charges of its f16 cooldown.
     pub charges: i64,
+    /// A charged throw 0x2F8's tiers, its s2 (its s1 is this; FACT `FUN_14063be40` calls the
+    /// 0x72's ctor); `None` for a 0x72.
+    pub charge: Option<ThrowCharge>,
 }
 
 impl Thrower {
@@ -3427,6 +3549,7 @@ impl Thrower {
             field_22: boolean(object, 22, false),
             masks: [flags(24), flags(25)],
             charges: whole(object, 26).unwrap_or(1),
+            charge: None,
         }
     }
 
@@ -3985,6 +4108,7 @@ mod tests {
                 field_22: false,
                 masks: [Vec::new(), Vec::new()],
                 charges: 1,
+                charge: None,
             })
         );
         assert_eq!(lob.reaches(), ["abilities/zq/lob"]);
@@ -4424,7 +4548,7 @@ mod tests {
         }
         // The uses it runs are kinds it runs, but a melee's, a teleport's or a charge's, a charged
         // shooter's, a blast leap's, a channel's, a breath's, a multishot's, a blink's, a
-        // grapple's and an animated use's own (`RUN_USES`); so are both swaps.
+        // grapple's, an animated use's and a charged throw's own (`RUN_USES`); so are both swaps.
         let own = [
             tables::MELEE_COMPONENT,
             DASH_COMPONENT,
@@ -4436,6 +4560,7 @@ mod tests {
             BLINK_USE,
             GRAPPLE_USE,
             ANIMATED_USE,
+            CHARGED_THROW_USE,
         ];
         assert!(
             RUN_USES

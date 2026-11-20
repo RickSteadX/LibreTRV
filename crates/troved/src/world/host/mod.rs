@@ -2262,6 +2262,24 @@ impl WorldHost {
         Some((self.player_profile(store, session)?, self.own_ids(entity)))
     }
 
+    /// After a level change of `session`'s player, which unlocks, locks or takes away items of
+    /// its bar: a live ability whose item left the usable bar is cancelled as a gem's removal
+    /// cancels it ([`WorldHost::follow_gems`]), what it wears follows the bar
+    /// ([`Registry::wear`]), its swaps in turn ([`WorldHost::follow_swaps`]); the Dino Tamer's
+    /// level-3 passive and the Boomeranger's bomb (the Dino Tamer's step DT5).
+    pub(super) fn follow_level(&mut self, store: &mut Store, session: SessionId) {
+        let now = Instant::now();
+        if let Some(bar) = self.usable_bar(session) {
+            let kept: Vec<u64> = bar.into_iter().map(|(_, id)| id).collect();
+            let cancelled = self.registry.cancel_gone(session, &kept, now);
+            self.route(cancelled, None);
+        }
+        let (worn, bar) = (self.worn(session), self.bar(session));
+        let effects = self.registry.wear(session, worn, bar, now);
+        self.route(effects, None);
+        self.follow_swaps(store, session);
+    }
+
     /// After a change of `session`'s player's gems from `before` (docs/abilities-plan.md step 11,
     /// in place): each item a swap, or its removal, puts on the bar gets a fresh id
     /// ([`HubEntry::renewed_roles`]), a live ability whose item left the bar is cancelled, sending
@@ -4254,8 +4272,8 @@ impl WorldHost {
     /// `GrantExperience`, its class progression and, after a level up, `ApplyLevelUpEffects` and
     /// what the new level changes in place ([`HubEntry::changes`]): the class progression, the
     /// abilities it unlocks as new items at their slots ([`WorldHost::renew_unlocked`]) and the
-    /// skin of the level, every other item it held
-    /// kept with its id. The others are told of the level up as the encode table says.
+    /// skin of the level, every other item it held kept with its id, then what it wears follows
+    /// ([`WorldHost::follow_level`]). The others are told of the level up as the encode table says.
     fn progress_made(
         &mut self,
         store: &mut Store,
@@ -4297,6 +4315,7 @@ impl WorldHost {
         self.deliver_frame(session, frame, Delivery::Reliable);
         if levels > 0 {
             self.keep_look(session);
+            self.follow_level(store, session);
         }
     }
 
@@ -5730,6 +5749,12 @@ impl WorldHost {
             }
             if let WorldEvent::PowerRankChanged { .. } = event {
                 self.log_stats(to);
+            }
+            // Its connection keeps the player's rides to it (`actions`).
+            if let WorldEvent::RideBlocked { on, .. } = event
+                && let Some(member) = self.members.get(&to)
+            {
+                member.inbox.block_rides(on);
             }
             if let WorldEvent::FuelChanged {
                 entity,

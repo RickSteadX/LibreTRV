@@ -2,7 +2,8 @@
 //! `FUN_1407a2ba0`): at each tick a mob holds one, its chase takes the taunt's caster wherever that
 //! is a valid target, one the mobs may take ([`crate::mobs`]); the newest held whose caster is
 //! valid wins (INFERRED: the last to run). Its end clears the mob's target, so that it picks anew
-//! by its own rule, unless another taunt still holds it. On a player it does nothing.
+//! by its own rule, unless another taunt still holds it. On a player it does nothing. One naming
+//! its parent (f3 1) is a minion's swing's, whose caster is the minion (the Dino Tamer's step DT1).
 //!
 //! One with a finder of its own (the Solarion's step SO7; FACT the same functions) runs it about
 //! its caster at its add and every [`FIND_PERIOD`] after, and keeps the minds found, the mobs and

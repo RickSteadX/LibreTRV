@@ -82,6 +82,7 @@
 //! | an effect's 0x22C ([`crate::effects`]) | [`WorldEvent::CooldownChanged`] per entry with time left | the owner |
 //! | a fuel pool's change ([`crate::fuel`]): a 0x20C's start, a hit's landing, a shot, the tick's, a class switch's resets | [`WorldEvent::FuelChanged`] | every player present |
 //! | a fuel pool's quiet drop at a class switch ([`crate::fuel`]) | [`WorldEvent::FuelDropped`] | every player present |
+//! | a player's first held no-ride (0x300) added, its last ended by any path ([`crate::effects`]) | [`WorldEvent::RideBlocked`] | that player |
 //! | a class switch's cooldowns ([`crate::Registry::switch_cooldowns`]) | [`WorldEvent::CooldownCompleted`] per pending one, then [`WorldEvent::CooldownStarted`] per slot | the owner |
 //! | an effect applied ([`crate::effects`]): added or refreshed, a server-only kind told nothing | [`WorldEvent::EffectAdded`] then the mods' [`WorldEvent::EffectStatsChanged`] on a player or [`WorldEvent::MobSheetChanged`] on a mob; [`WorldEvent::EffectRefreshed`] | every player present; of a refresh, its `ResetActivationTime`, an effect RPC of mode 1, goes on a player holder to that player alone (INFERRED, troved's host splits it), and alone of one the server put on a player (OBSERVED, gaps step G3) |
 //! | an effect's end: its expiry or its holder's death at the tick, a held 0x5C's with s1.f6 at the tick after its holder's begin, a trigger's with f20 at any end of the use it heard begin, a class switch's, a worn item's, once taken off ([`crate::Registry::wear`]) | [`WorldEvent::EffectRemoved`] then the mods' change; nothing for a dead mob's, a gone holder's or a leaving player's | every player present |
@@ -995,6 +996,15 @@ pub enum WorldEvent {
         ally: EntityId,
         /// Where it was.
         position: [f32; 3],
+    },
+    /// `player`'s first held no-ride (0x300) came, `on`, or its last went: while one holds, it
+    /// rides and glides on nothing (FACT `FUN_14066f9b0`, `FUN_14066fa30`; the Dino Tamer's step
+    /// DT6).
+    RideBlocked {
+        /// The player.
+        player: EntityId,
+        /// Whether one holds now.
+        on: bool,
     },
     /// A held 0x298 or polymorph, or an ability entity's 0x216, came or went: `player`'s slot
     /// type `slot` has the hide flags `mask` now.
