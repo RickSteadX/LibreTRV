@@ -1,34 +1,56 @@
-# Trove private server: planning deliverables
+# TrovePS docs
 
-Feasibility assessment and phased plan for a 2-player private Trove server used with an unmodified Steam/Glyph
-client, DNS-only redirection, one-time profile import, and a patch-resilient design.
-The plan was written before any code, as the answer to the brief of 2026-10-18 (`git show 68052cb:PLAN.md`). [PLAN.md](../PLAN.md) now holds the goal and the order of the remaining work; [status.md](status.md) says what has been built and verified.
-Section numbers (§N) referenced inside the files map to the list below.
+[PLAN.md](../PLAN.md) holds the goal, the rules and the order of the work. Start there, then read status.md.
 
-| File | Section | Deliverable in the 2026-10-18 brief |
-|---|---|---|
-| [00-overview.md](00-overview.md) | status, §0 context | — |
-| [01-evidence.md](01-evidence.md) | §1a local facts, §1b prior art | evidence base |
-| [02-feasibility-matrix.md](02-feasibility-matrix.md) | §1c | 1. feasibility matrix |
-| [03-investigation-answers.md](03-investigation-answers.md) | §2.1–§2.9 | investigation items 1–9 |
-| [04-architecture-options.md](04-architecture-options.md) | §3 | architecture comparison A/B/C |
-| [05-recommended-architecture.md](05-recommended-architecture.md) | §4 | 2. recommended architecture |
-| [06-protocol-versioning.md](06-protocol-versioning.md) | §5 | 3. protocol-versioning strategy |
-| [07-test-client.md](07-test-client.md) | §6 | 4. test-client plan |
-| [08-spikes.md](08-spikes.md) | §7 | 5. spike list |
-| [09-milestones.md](09-milestones.md) | §8 | 6. milestones to MVP |
-| [10-risk-register.md](10-risk-register.md) | §9 | 7. risk register |
-| [11-constraints-and-decisions.md](11-constraints-and-decisions.md) | §10, §11 | constraint check, decisions taken |
-| [12-research-sources.md](12-research-sources.md) | §12 | web research digest with sources |
+## Living docs
 
-Written after the plan: [status.md](status.md) (what is built, what is verified, next steps),
-[flows.md](flows.md) (the login conversation as troved and trove-client implement it),
-[parity.md](parity.md) (troved against the official server, feature by feature), [backlog.md](backlog.md) (features waiting to be built, and why), and
-[showcase.md](showcase.md) (the plan for the showcase, with the shot list of its capture), and [worlds-plan.md](worlds-plan.md) (the plan for adventure worlds, world changes and the atlas, with the shot list of its capture). The research notes are in
-[research/](research/), the S1 capture procedure is [runbooks/S1-official-capture.md](runbooks/S1-official-capture.md), and the S4 procedure (the real client against troved) is [runbooks/S4-real-client.md](runbooks/S4-real-client.md).
+Kept current as the work lands.
 
-Reading order for a newcomer: PLAN.md for the rules and the plan, status.md for where things stand, then 00 → 02 → 05 → 08 → 10. Everything marked FACT
-was verified on this machine; PRIOR ART is public work re-verified by the named spike; H# items are hypotheses tied to
-spikes S#.
+- [status.md](status.md): what is built, what tested it, and what the real client has shown.
+- [flows.md](flows.md): the login and the game messages as troved and trove-client speak them, step by step.
+- [backlog.md](backlog.md): everything that waits, on the owner, on evidence or on other work, with its reason.
+- [abilities-plan.md](abilities-plan.md): the class abilities engine and how each class was built on it.
+- [gear-plan.md](gear-plan.md): inventory, gear, styles, gems, collections, chests and loot.
+- [worldgen.md](worldgen.md): world generation behind the hub's plaza.
+- [worlds-plan.md](worlds-plan.md): adventure worlds, world changes, the atlas, dungeons and bosses.
+- [parity.md](parity.md): troved against the official server, area by area.
+- [admin-gui.md](admin-gui.md): the local admin web page and what it can do.
+- [showcase.md](showcase.md): the showcase plan, the owner's decisions behind it and its shot list.
+- [runbooks/](runbooks/): step-by-step procedures: the [S1 official capture](runbooks/S1-official-capture.md), the
+  [real client against troved](runbooks/S4-real-client.md) and the [load benchmark](runbooks/benchmark.md).
+- [research/](research/): the evidence behind the code. Spike results, capture and wire decodes, exe reads per
+  feature, the ability census, and the [protocol map](research/protocol-map/README.md) read from the client's code.
+
+Claims in these files are marked FACT (read in the exe or verified on this machine), OBSERVED (seen in a capture),
+INFERRED or UNKNOWN.
+
+## History
+
+Kept as they were written. Code and other docs cite them by name and section, so they stay where they are.
+
+The plan of 2026-10-18, written before any code (the brief is `git show 68052cb:PLAN.md`; §N refers to its sections):
+
+- [00-overview.md](00-overview.md): the plan's summary and context (§0).
+- [01-evidence.md](01-evidence.md): local facts and prior art (§1a, §1b).
+- [02-feasibility-matrix.md](02-feasibility-matrix.md): what is feasible and how (§1c).
+- [03-investigation-answers.md](03-investigation-answers.md): answers to the brief's nine questions (§2).
+- [04-architecture-options.md](04-architecture-options.md): architectures A, B and C compared (§3).
+- [05-recommended-architecture.md](05-recommended-architecture.md): the architecture chosen (§4).
+- [06-protocol-versioning.md](06-protocol-versioning.md): how a client patch maps to a protocol profile (§5). Its
+  migration steps still run after every patch.
+- [07-test-client.md](07-test-client.md): the test client plan (§6).
+- [08-spikes.md](08-spikes.md): the spike list and the go/no-go (§7).
+- [09-milestones.md](09-milestones.md): milestones to the MVP and their exits (§8).
+- [10-risk-register.md](10-risk-register.md): the risk register (§9).
+- [11-constraints-and-decisions.md](11-constraints-and-decisions.md): the constraint check and the decisions taken
+  (§10, §11).
+- [12-research-sources.md](12-research-sources.md): the web research, with sources (§12).
+
+Later:
+
+- [refactor.md](refactor.md): the October 2026 refactor from replicated bytes to a built protocol, with its phases,
+  findings and the owner's decisions. Complete.
+- [handoff/reversing-engineer-protocol-map.md](handoff/reversing-engineer-protocol-map.md): the 2026-10-21 brief
+  for mapping the client's protocol.
 
 Never commit account identifiers, launcher logs, per-user `Trove.cfg`, captures, or anything cut from them.
