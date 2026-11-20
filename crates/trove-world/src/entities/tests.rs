@@ -119,7 +119,7 @@ fn mob() -> (MobSeed, MobView) {
 }
 
 /// How many entities each store holds. It names every store, so a new one breaks its build too.
-fn sizes(ents: &Entities) -> [usize; 25] {
+fn sizes(ents: &Entities) -> [usize; 26] {
     let Entities {
         spawned,
         place,
@@ -140,6 +140,7 @@ fn sizes(ents: &Entities) -> [usize; 25] {
         body,
         brain,
         minion,
+        parts,
         session,
         prop,
         ally,
@@ -167,6 +168,7 @@ fn sizes(ents: &Entities) -> [usize; 25] {
         body.len(),
         brain.len(),
         minion.len(),
+        parts.len(),
         session.len(),
         prop.len(),
         ally.len(),
@@ -188,9 +190,9 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
     };
     ability(&mut ents, &every, Some(stats));
     // No birth gives a blast or a fall beside a projectile, where it stopped and its last pulse
-    // are what `flights` adds, a removal is a 0x220's, and the team, vitals, body, brain, minion, session, prop and follow
-    // state come from a mob's, a minion's, a player's, a prop's or an ally's birth, the side mark
-    // from a sided fuse's.
+    // are what `flights` adds, a removal is a 0x220's, and the team, vitals, body, brain, minion,
+    // parts, session, prop and follow state come from a mob's, a minion's, a player's, a prop's
+    // or an ally's birth, the side mark from a sided fuse's.
     let (seed, view) = mob();
     ents.team.insert(ID, 1);
     ents.vitals.insert(ID, Vitals::full(1.0));
@@ -205,6 +207,18 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
         .insert(ID, Mind::new(view.clone(), &seed, Instant::now()));
     ents.minion
         .insert(ID, Minion::new(Behaviour::DEFAULT, [0; 3], None));
+    let part = trove_content::tables::PartEntry {
+        attach: "bone".into(),
+        share: 0.5,
+        sound: String::new(),
+        piece: None,
+    };
+    let parted = Prefab {
+        parts: vec![part],
+        ..Prefab::default()
+    };
+    ents.parts
+        .extend(crate::mobs::parts::Parts::of(&parted).map(|parts| (ID, parts)));
     ents.session.insert(ID, SessionId(1));
     let prop = RunProp {
         prop: crate::dungeon_runs::Prop::Completion,
@@ -221,7 +235,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
         hides: true,
     };
     ents.hide.insert(ID, (ID, hide));
-    assert_eq!(sizes(&ents), [1; 25]);
+    assert_eq!(sizes(&ents), [1; 26]);
     let gone = ents.despawn(ID);
     assert_eq!(
         gone,
@@ -232,7 +246,7 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             hide: Some((ID, hide)),
         })
     );
-    assert_eq!(sizes(&ents), [0; 25]);
+    assert_eq!(sizes(&ents), [0; 26]);
     assert_eq!(ents.despawn(ID), None);
     // A mob's birth, its prefab tagged, fills stores, and its removal takes them all, telling of
     // nothing.
@@ -245,9 +259,9 @@ fn an_entity_holding_every_store_leaves_nothing_behind_after_despawn() {
             born,
         },
     );
-    assert_ne!(sizes(&ents), [0; 25]);
+    assert_ne!(sizes(&ents), [0; 26]);
     assert_eq!(ents.despawn(ID), None);
-    assert_eq!(sizes(&ents), [0; 25]);
+    assert_eq!(sizes(&ents), [0; 26]);
 }
 
 #[test]
@@ -299,7 +313,7 @@ fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_tak
     );
     // Its place, team and follow state alone: neither cast, hit, holding effects nor thinking.
     let ally = [
-        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
+        0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
     ];
     assert_eq!(sizes(&ents), ally);
     assert_eq!((ents.place[&ID].at, ents.team[&ID]), (at, 3));

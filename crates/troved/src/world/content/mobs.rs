@@ -59,7 +59,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use trove_content::tables::{Prefab, Prefabs, prefab_key};
+use trove_content::tables::{PartEntry, Prefab, Prefabs, RigPiece, prefab_key};
 use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
 use trove_world::MobView;
 use trove_world::data::{Data, Mob, MobId};
@@ -864,6 +864,36 @@ fn dressed(run: &mut UpdateBuilder, parts: &[Part], rigged: bool) -> Result<(), 
         run.push(&attached);
     }
     Ok(())
+}
+
+/// The parts `lost` of a minion its owner's skin dresses with `parts`, each one's piece the skin's
+/// part at its attach point, keyed from 0 as at its birth ([`MinionBirth::parts`]), and the pieces
+/// left once every part at the attach points `off` is off: the exe drops the piece at each lost
+/// part's point from the holder's own rig (FACT `FUN_1407043a0`), which the skin filled. `None`
+/// where the skin dresses nothing.
+#[must_use]
+pub fn dressed_pieces(
+    lost: &[(usize, PartEntry)],
+    parts: &[Part],
+    off: &[String],
+) -> Option<(Vec<(usize, PartEntry)>, usize)> {
+    let at = |attach: &str| {
+        let on = |(_, part): &(u64, &Part)| part.point.eq_ignore_ascii_case(attach);
+        (0..).zip(parts).find(on)
+    };
+    let lost = lost.iter().map(|(index, entry)| {
+        let piece = at(&entry.attach).map(|(key, part)| RigPiece {
+            key,
+            model: part.blueprint.clone(),
+        });
+        let entry = PartEntry {
+            piece,
+            ..entry.clone()
+        };
+        (*index, entry)
+    });
+    let erased = off.iter().filter(|attach| at(attach).is_some()).count();
+    (!parts.is_empty()).then(|| (lost.collect(), parts.len() - erased))
 }
 
 /// The override list of an attached familiar's form-A `WORLD_SPAWN_ENTITY`

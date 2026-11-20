@@ -14384,7 +14384,7 @@ fn the_named_animations_and_the_path_cooldowns_are_printed() {
     // The Shadow Hunter's step SH1: f9 starts at every apply that lands, so an f9 effect another
     // listed class, a bag item or a gem reaches, (component, refreshable), cools where it now
     // runs, spawns or refreshes: the Bard's basic spawner, a one-shot 0x5C, and since step SH5 the
-    // Shadow Hunter's mark blast, a 0x11A.
+    // Shadow Hunter's mark blast, a 0x11A; nothing of the Pirate Captain's (piratelord step PC6).
     let later = [
         "bard",
         "faetrickster",
@@ -14393,6 +14393,7 @@ fn the_named_animations_and_the_path_cooldowns_are_printed() {
         "spirittank",
         "candybarbarian",
         "shadowhunter",
+        "piratelord",
     ];
     let reaches = |path: &str| {
         let (bag, class) = (!path.starts_with("abilities/"), class_of(path));
@@ -15225,18 +15226,20 @@ fn finders_in(prefab: &Prefab) -> Vec<&Finder> {
 /// and none turns ready.
 #[test]
 fn the_random_cuts_the_case_blind_finders_and_the_drops_off_the_dead_are_printed() {
-    use trove_content::tables::{FINDER_CLASSES, finder_class};
+    use trove_content::tables::{FINDER_CLASSES, HAS_COMPONENT, finder_class};
     let Some(real) = installed() else {
         return;
     };
     let (uses, prefabs) = (&real.abilities, &real.prefabs);
     let cut = |finder: &Finder| finder_class(&finder.sort) == Some(RANDOM) && finder.count < 0;
-    // A class the engine runs that it did not run under this spelling before.
-    let before_sh2 = &FINDER_CLASSES[..13]; // all but hostilevalidtarget
+    // A class the engine runs that it did not run under this spelling before SH2 (`HasComponent`,
+    // piratelord step PC1's, is spelt as the install spells it).
+    let before_sh2 = &FINDER_CLASSES[..13]; // all but hostilevalidtarget and HasComponent
     let folded = |finder: &Finder| {
         let names = [finder.source.as_str(), finder.sort.as_str()].into_iter();
         let mut names = names.chain(finder.filter.nodes().into_iter().map(Filter::name));
-        names.any(|name| finder_class(name).is_some() && !before_sh2.contains(&name))
+        let later = |name| finder_class(name).is_some_and(|class| class != HAS_COMPONENT);
+        names.any(|name| later(name) && !before_sh2.contains(&name))
     };
     let holds =
         |prefab: &Prefab, test: &dyn Fn(&Finder) -> bool| finders_in(prefab).into_iter().any(test);
@@ -15337,15 +15340,1138 @@ fn the_random_cuts_the_case_blind_finders_and_the_drops_off_the_dead_are_printed
         .map(|p| p.path.as_str())
         .collect();
     eprintln!("triggers that may drop off a dead victim: {dropping:?}");
-    // Of them the ready items reach the Shadow Hunter's orb alone; the gear's flower procs are a
-    // pet's, which takes no effects (`crate::allies`).
+    // Of them the ready items reach the Shadow Hunter's orb alone, since piratelord step PC1 the
+    // Pirate Captain's Doubloon and since PC2 its First Mate's prestige Raiders; the gear's flower
+    // procs are a pet's, which takes no effects (`crate::allies`).
     let reached: BTreeSet<&str> = (uses.iter().filter(|held| uses.engine_ready(&held.path)))
         .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
         .map(|p| p.path.as_str())
         .filter(|path| dropping.contains(path))
         .collect();
     let orb = "abilities/shadowhunter/revamp/passive_spawnwhispers_effect_spawner";
-    assert_eq!(reached, [orb].into());
+    let doubloon = "abilities/piratelord/passive_spawndoubloon_effect_spawner";
+    let raiders = "abilities/mods_01/piratelord/raiders_spawndoubloon_effect_spawner";
+    assert_eq!(reached, [orb, doubloon, raiders].into());
+}
+
+// ----- a Doubloon's turrets and its drop off a kill (piratelord step PC1) -----
+
+/// Piratelord step PC1, made up as the Pirate Captain's Plunderbuss. Alice wears T, cooling 1 s,
+/// which hears her hits tagged `x` and drops her a personal cube of I on the victim; I picked up
+/// puts on F, a 0x108 at its add whose finder (`Chunk` r 30, `HasComponent` `fuelupgrade` of her
+/// own) gives +1 fuel 4. Her hit on a live mob A drops a cube, and its pickup fuels her minion M of
+/// a 0x20E alone: not her O without one, nor Bob's N with one. Her killing hit on B 1.48 s later
+/// drops a cube at B's block while B is still placed (a guard since the Shadow Hunter's step SH2),
+/// which fuels M again; one on C 0.48 s after drops none. F reads ready, and a twin of it naming
+/// `nosuchname` does not.
+#[test]
+fn a_doubloons_finder_fuels_its_takers_own_turrets_alone_and_a_kill_still_drops_one() {
+    use trove_content::tables::{FuelDef, FuelDefs, FuelMode, HAS_COMPONENT, TagOwner};
+    let path = |name: &str| prefab_key(&format!("abilities/test/pc1_{name}"));
+    let mut wears = full_trigger(&path("t"), &path("drop"));
+    if let Some(Component {
+        detail: EffectDetail::Trigger(heard),
+        ..
+    }) = &mut wears.effect
+    {
+        (heard.on_healed, heard.health_share, heard.on_holder) = (false, 0.0, false);
+        (heard.on_dealt, heard.dealt_tag, heard.cooldown) = (true, "x".into(), 1.0);
+    }
+    let drop = PickupDrop {
+        count: 1,
+        item: path("doubloon"),
+        reach: 45.0,
+        personal: true,
+        ..PickupDrop::default()
+    };
+    let upgrade = |name: &str, component: &str| {
+        let pulse = Pulse {
+            applies: Applies {
+                effect: path("fuel"),
+                by_holder: true,
+                ..Applies::default()
+            },
+            period: 600.0,
+            at_holder: false,
+            keeps_holder: false,
+            shape: None,
+            bone: String::new(),
+            offset: [0.0; 3],
+            delay: 0.0,
+        };
+        let filter = Filter::Class {
+            name: HAS_COMPONENT.into(),
+            tag: component.into(),
+            owner: TagOwner::Searcher,
+        };
+        let finder = Finder {
+            types: vec![44],
+            filter,
+            ..finder_of(10, 30.0, &[], NONE)
+        };
+        Prefab {
+            finder: Some(finder),
+            ..effect(&path(name), 0x108, 1.0, &[], EffectDetail::Pulse(pulse))
+        }
+    };
+    let fuel = EffectDetail::Fuel {
+        kind: 4,
+        amount: 1.0,
+    };
+    let turret = |name: &str, components: &[u64]| Prefab {
+        path: path(name),
+        components: [&decoy().components[..], components].concat(),
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: Vec::new(),
+        }),
+        lifetime: None,
+        ..decoy()
+    };
+    let prefabs = vec![
+        wears,
+        effect(
+            &path("drop"),
+            0x1D4,
+            f32::MIN,
+            &[],
+            EffectDetail::Drop(drop),
+        ),
+        Prefab {
+            path: path("doubloon"),
+            components: vec![0x1D8],
+            pickup_effects: vec![path("f")],
+            ..Prefab::default()
+        },
+        upgrade("f", "fuelupgrade"),
+        upgrade("unnamed", "nosuchname"),
+        effect(&path("fuel"), 0x20C, 0.0, &[], fuel),
+        turret("fuelled", &[0x20E]),
+        turret("plain", &[]),
+        Prefab {
+            tags: vec!["x".into()],
+            ..blast(BLAST, 3.0, 100)
+        },
+    ];
+    let ready = Prefabs::from_prefabs(prefabs.clone());
+    let unnamed = Readiness::of_chain(&path("unnamed"), &ready);
+    assert!(Readiness::of_chain(&path("t"), &ready).chain_ready());
+    assert_eq!(unnamed.unknown_classes, [HAS_COMPONENT]);
+    let pool = FuelDef {
+        max: 6.0,
+        mode: FuelMode::Keep,
+        rate: 0.0,
+        flags: Vec::new(),
+    };
+    let fuels = FuelDefs::from_defs([(4, pool)]);
+    let mut rig = Rig::with_content(Vec::new(), prefabs, |content| content.with_fuels(fuels));
+    // Her cooldowns run one second a second.
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    });
+    let bob = rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, -40.5, 0.5);
+    let weak = MobSeed {
+        ai: standing_mob().ai,
+        ..MobSeed::new("testmob", Data::builtin(), 30.0)
+    };
+    let a = rig.mob_at(standing_mob(), 4.5, 0.5);
+    let b = rig.mob_at(weak, 4.5, 10.5);
+    let c = rig.mob_at(standing_mob(), -4.5, -10.5);
+    let mut own = |name: &str, [x, z]: [f32; 2], owner| {
+        let born = rig.spawn(EntitySpawn::new(&path(name), [x, GROUND, z], owner), 0);
+        sown(&born)[0].entity
+    };
+    let m = own("fuelled", [2.5, 2.5], alice);
+    let o = own("plain", [2.5, -2.5], alice);
+    let n = own("fuelled", [-2.5, 2.5], bob);
+    rig.outside(0, |instance, now| {
+        let wears = (alice, alice, None);
+        instance.sim.apply(wears, &path("t"), Via::Applier, now)
+    });
+    let (mut cubes, mut fuelled) = (Vec::new(), Vec::new());
+    for ms in (40..=3_000).step_by(40) {
+        let blows = [(0, a), (1_480, b), (1_960, c)];
+        if let Some(&(at, mob)) = blows.iter().find(|blow| blow.0 + 40 == ms) {
+            let place = rig.view().sim.at(mob, rig.at(at)).expect("placed");
+            rig.spawn(EntitySpawn::new(BLAST, place, alice), at);
+        }
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::LootSpawned(cube) => {
+                    let placed = rig.view().sim.at(b, rig.at(ms)).is_some();
+                    cubes.push((cube.owner, [cube.at.x, cube.at.z], placed));
+                }
+                WorldEvent::FuelChanged {
+                    entity,
+                    kind: 4,
+                    new,
+                    ..
+                } => fuelled.push((*entity, *new)),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        cubes,
+        [(alice, [4.5, 0.5], true), (alice, [4.5, 10.5], true)]
+    );
+    assert_eq!(fuelled, [(m, 1.0), (m, 2.0)], "{o} {n}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), piratelord step PC1: the `HasComponent` filters are the
+/// Doubloon's two, each naming `fuelupgrade` of the searcher's own (f1). What reaching them turns
+/// ready is printed: the Pirate Captain's Plunderbuss alone, no listed class's item, brain use or
+/// mob's own effect.
+#[test]
+fn the_doubloons_component_finders_read_and_turn_the_plunderbuss_alone_ready() {
+    use trove_content::tables::{HAS_COMPONENT, TagOwner, finder_class};
+    let Some(real) = installed() else {
+        return;
+    };
+    let named = |prefab: &Prefab| -> Vec<(String, TagOwner)> {
+        let nodes = finders_in(prefab)
+            .into_iter()
+            .flat_map(|f| f.filter.nodes());
+        let named = nodes.filter_map(|node| match node {
+            Filter::Class { name, tag, owner } if finder_class(name) == Some(HAS_COMPONENT) => {
+                Some((tag.clone(), *owner))
+            }
+            _ => None,
+        });
+        named.collect()
+    };
+    let users: Vec<(&str, Vec<(String, TagOwner)>)> = (real.prefabs.iter())
+        .map(|prefab| (prefab.path.as_str(), named(prefab)))
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+    eprintln!("the HasComponent filters: {users:?}");
+    let doubloon = |name: &str| format!("abilities/piratelord/doubloon_effect_{name}");
+    let want = ["upgrade_turret_lifetime_spawner", "upgrade_turret_spawner"].map(doubloon);
+    assert!(users.iter().map(|(path, _)| *path).eq(&want));
+    let own = [("fuelupgrade".to_owned(), TagOwner::Searcher)];
+    assert!(users.iter().all(|(_, names)| names == &own));
+    // And since step PC2 First Mate, its gem's and the dead cannon2, whose turrets' hides run, and
+    // since PC3 Man o' War and its gem's, whose turrets throw.
+    let turned = turned_ready(&real, |reach| reach.iter().any(|p| !named(p).is_empty()));
+    let items = [
+        "cannon",
+        "cannon2",
+        "cannon_bomb",
+        "man_o_war",
+        "man_o_war_bomb",
+        "passive_spawndoubloon",
+    ];
+    assert_eq!(
+        turned.uses,
+        items.map(|item| format!("abilities/piratelord/{item}"))
+    );
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+// ----- one removal time, a minion's hide, the PvP and PvE-only effects (piratelord step PC2) -----
+
+/// Piratelord step PC2, made up. Alice's minion M of a 10 s life takes a 0x220 of 8 s at 1 s and
+/// another at 6 s: it stands at 12 s and is gone by 14.04 s; her N of a 20 s life takes one of
+/// 8 s at 12 s and one of 0.5 s at 13 s, which shortens the first: gone by 13.52 s. Her H, of a
+/// 0x216 of slot type 28 in her flags and a cap of one, sets that bit at its birth, told to Bob;
+/// her H' born at 1 s takes H away in that tick and the bit stays set, told set alone, until H'
+/// goes at 6 s. A chain reaching H reads ready. A turret T's birth spawns two blasts by two
+/// 0x11As, one of base f3 false and one of f20: in a PvE world the first alone, with PvP on the
+/// second alone.
+#[test]
+fn every_0x220_sets_the_removal_anew_a_minion_hides_from_birth_and_pvp_picks_its_spawns() {
+    use trove_content::tables::{HOLDER_HIDE_COMPONENT, HolderHide};
+    let path = |name: &str| prefab_key(&format!("abilities/test/pc2_{name}"));
+    let removal = |name: &str, seconds| Prefab {
+        path: path(name),
+        components: vec![0x220],
+        sets_removal: Some(seconds),
+        ..Prefab::default()
+    };
+    let minion = |name: &str, life| Prefab {
+        path: path(name),
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: Vec::new(),
+        }),
+        lifetime: Some(life),
+        ..decoy()
+    };
+    let hider = Prefab {
+        components: [&decoy().components[..], &[HOLDER_HIDE_COMPONENT, 0x162]].concat(),
+        holder_hide: Some(HolderHide {
+            hide: SlotHide {
+                slot: 28,
+                reason: 1,
+                hides: true,
+            },
+            owners: true,
+        }),
+        area_cap: Some(AreaCap {
+            count: 1,
+            radius: 60.5,
+            same_owner: true,
+            tag: String::new(),
+        }),
+        ..minion("h", 5.0)
+    };
+    let mut pve = spawner(&path("pve"), &path("pve_blast"), &[]);
+    let mut pvp = spawner(&path("pvp"), &path("pvp_blast"), &[]);
+    if let (Some(pve), Some(pvp)) = (&mut pve.effect, &mut pvp.effect) {
+        pve.base.world_check = false;
+        if let EffectDetail::Spawn(spawn) = &mut pvp.detail {
+            spawn.flags[5] = true;
+        }
+    }
+    let turret = Prefab {
+        at_spawn: Some(AtSpawn {
+            inline: Vec::new(),
+            effects: vec![path("pve"), path("pvp")],
+        }),
+        ..minion("t", 1.0)
+    };
+    let prefabs = vec![
+        removal("r8", 8.0),
+        removal("r05", 0.5),
+        minion("m", 10.0),
+        minion("n", 20.0),
+        hider,
+        spawner(&path("sows"), &path("h"), &[]),
+        turret,
+        pve,
+        pvp,
+        blast(&path("pve_blast"), 1.0, 1),
+        blast(&path("pvp_blast"), 1.0, 1),
+    ];
+    let ready = Prefabs::from_prefabs(prefabs.clone());
+    assert!(Readiness::of_chain(&path("sows"), &ready).chain_ready());
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let own = |rig: &mut Rig, name: &str, x: f32, ms| {
+        let born = rig.spawn(EntitySpawn::new(&path(name), [x, GROUND, 4.5], alice), ms);
+        let id = sown(&born).first().map(|view| view.entity);
+        (id, born)
+    };
+    let hidden = |events: &[Outgoing]| -> Vec<i64> {
+        (to(events, 2).into_iter())
+            .filter_map(|event| match *event {
+                WorldEvent::SlotHidden {
+                    player,
+                    slot: 28,
+                    mask,
+                } if player == alice => Some(mask),
+                _ => None,
+            })
+            .collect()
+    };
+    let (m, _) = own(&mut rig, "m", 2.5, 0);
+    let (n, _) = own(&mut rig, "n", 4.5, 0);
+    let (h, born) = own(&mut rig, "h", -2.5, 0);
+    assert_eq!(hidden(&born), [1]);
+    let (_, again) = own(&mut rig, "h", -4.5, 1_000);
+    assert_eq!(hidden(&again), [1, 1], "{again:?}");
+    assert!(gone(&again).iter().any(|(id, _)| Some(*id) == h));
+    let removes = |rig: &mut Rig, holder: Option<EntityId>, name: &str, ms| {
+        let holder = holder.expect("born");
+        rig.outside(ms, |instance, now| {
+            instance
+                .sim
+                .apply((holder, alice, None), &path(name), Via::Applier, now)
+        });
+    };
+    removes(&mut rig, m, "r8", 1_000);
+    removes(&mut rig, m, "r8", 6_000);
+    let (mut went, mut cleared) = (BTreeMap::new(), Vec::new());
+    for ms in (40..=14_200).step_by(40) {
+        if ms == 12_000 {
+            removes(&mut rig, n, "r8", ms);
+        }
+        if ms == 13_000 {
+            removes(&mut rig, n, "r05", ms);
+        }
+        let ticked = rig.tick(ms);
+        for (id, _) in gone(&ticked) {
+            went.insert(id, ms);
+        }
+        cleared.extend(hidden(&ticked).into_iter().map(|mask| (ms, mask)));
+    }
+    assert_eq!(
+        (went.get(&m.unwrap()), went.get(&n.unwrap())),
+        (Some(&14_040), Some(&13_520))
+    );
+    assert_eq!(cleared, [(6_040, 0)]);
+    // A turret's two spawns in a PvE world, then with PvP on.
+    let (_, pve_born) = own(&mut rig, "t", 0.5, 14_200);
+    rig.outside(14_200, |instance, _| instance.set_pvp(true));
+    let (_, pvp_born) = own(&mut rig, "t", 0.5, 14_240);
+    let blasts = |events: &[Outgoing]| {
+        (
+            births(events, &path("pve_blast")),
+            births(events, &path("pvp_blast")),
+        )
+    };
+    assert_eq!((blasts(&pve_born), blasts(&pvp_born)), ((1, 0), (0, 1)));
+}
+
+/// Install-gated (`TROVE_INSTALL`), piratelord step PC2: printed and pinned, the 0x220s the ready
+/// items reach (the chloromancer's four and the kamikaze decoy's, listed, and the Doubloon's), the
+/// effects of base f3 false they reach, which a PvP world now refuses, the one 0x11A of f20, and
+/// the minions that hide, the First Mate's turrets, which turn its items alone ready; the turrets
+/// shoot at one shot event each use, so the design's fallback is not built. Of brain uses and
+/// mobs' own effects only the Dino Tamer's stunning summon's swing reaches an effect of base f3
+/// false, and no served mob's.
+#[test]
+fn the_removals_the_hiding_minions_and_the_pvp_and_pve_only_effects_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let ready: Vec<&str> = (uses.iter().map(|held| held.path.as_str()))
+        .filter(|path| uses.engine_ready(path))
+        .collect();
+    let reached = |by: &dyn Fn(&Prefab) -> bool| {
+        let mut found: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for path in &ready {
+            let reach = prefabs.reach(uses.get(path).expect("held").reaches());
+            for prefab in reach.prefabs.into_iter().filter(|prefab| by(prefab)) {
+                found.entry(prefab.path.as_str()).or_default().push(path);
+            }
+        }
+        found
+    };
+    fn short<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let short = paths
+            .into_iter()
+            .map(|path| path.strip_prefix("abilities/"));
+        short.map(Option::unwrap_or_default).collect()
+    }
+    let removals = reached(&|prefab| prefab.sets_removal.is_some());
+    eprintln!("the 0x220s ready items reach: {removals:#?}");
+    let lifetime = |plant: &str| format!("chloromancer/{plant}_fullhealth_lifetime");
+    let plants = ["", "ultimate/big_"].into_iter().flat_map(|big| {
+        ["chloromancer_gatling_effect", "seedling_lasher_effect_bulb"]
+            .map(|plant| lifetime(&format!("{big}{plant}")))
+    });
+    let mut want: Vec<String> = plants.collect();
+    want.push("piratelord/doubloon_effect_lifetime".into());
+    want.push("trickster/blink_kamikaze_effect_decoy_lifetime".into());
+    assert_eq!(short(removals.keys().copied()), want);
+    let pve_only = reached(&|prefab| prefab.effect.as_ref().is_some_and(|e| !e.base.world_check));
+    let twins: Vec<(&str, bool)> = (pve_only.keys())
+        .map(|path| (*path, prefabs.get(&format!("{path}_pvp")).is_some()))
+        .collect();
+    eprintln!("the base f3 false effects ready items reach: {pve_only:#?}, a _pvp twin: {twins:?}");
+    let toggle = prefabs.get("abilities/solarion/prismatic_burst_buff_effect_toggle_remove");
+    let toggle = toggle.and_then(|found| found.effect.as_ref());
+    eprintln!("the Solarion's toggle removal: {toggle:?}");
+    let seekers = (1..=6).map(|tier| format!("shadowhunter/revamp/seeker_minionspawn_0{tier}"));
+    let mut want: Vec<String> = [
+        "adventurer/revamp/random_throw_effect_super_buff_effect_scale",
+        "equipment/enemydeath_speed_effect_low",
+        "equipment/use_flask_minionspawn_minion_mod",
+        "gems/vampiric_leech",
+        "gems/vampiric_leech_ultra_st",
+        "lunarlancer/revamp/basic_melee_energy_effect",
+        // Since step PC3, the unlisted gem Man o' War's PvE blast.
+        "piratelord/man_o_war_bomb_effect_turret_onspawn_spawnprefab",
+        "solarion/prismatic_burst_buff_effect_toggle_remove",
+        "spirittank/active_spears_damage_player",
+        "spirittank/generic_leech_effect",
+        "spirittank/generic_leech_effect_ultra_st",
+    ]
+    .map(String::from)
+    .into();
+    want.extend(seekers);
+    want.sort();
+    assert_eq!(short(pve_only.keys().copied()), want);
+    let f20: Vec<&str> = (prefabs.iter())
+        .filter(|prefab| {
+            let detail = prefab.effect.as_ref().map(|effect| &effect.detail);
+            matches!(detail, Some(EffectDetail::Spawn(spawn)) if spawn.flags[5])
+        })
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    let gem_pvp = "piratelord/man_o_war_bomb_effect_turret_onspawn_spawnprefab_pvp";
+    assert_eq!(short(f20), [gem_pvp]);
+    let hides = |prefab: &Prefab| {
+        prefab.is_minion() && prefab.holder_hide.is_some_and(|own| own.hide.hides)
+    };
+    let hiding: Vec<&str> = (prefabs.iter().filter(|prefab| hides(prefab)))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    let turrets = ["cannon2", "cannon_bomb", "cannon"];
+    assert_eq!(
+        short(hiding),
+        turrets.map(|name| format!("piratelord/{name}_effect_turret"))
+    );
+    let turned = turned_ready(&real, |reach| reach.iter().any(|prefab| hides(prefab)));
+    let items = ["cannon", "cannon2", "cannon_bomb"].map(|item| format!("piratelord/{item}"));
+    assert_eq!(short(turned.uses.iter().copied()), items);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+    let pve_only = |prefab: &Prefab| prefab.effect.as_ref().is_some_and(|e| !e.base.world_check);
+    let mobs = ready_reaching(&real, |reach| reach.iter().any(|prefab| pve_only(prefab)));
+    eprintln!(
+        "brain uses, mobs' own effects reaching one: {:?} {:?}",
+        mobs.brain, mobs.own
+    );
+    // The Dino Tamer's stunning summon's swing (`npc/summon/dinosaur_summon_stun`), unlisted.
+    assert_eq!(
+        short(mobs.brain.iter().copied()),
+        ["NPC/summon/basic_attack_melee_stun"]
+    );
+    assert!(mobs.own.is_empty());
+    let mut served = (real.mob_kinds.values()).flat_map(|kind| &kind.prefab.sequences);
+    assert!(served.all(|sequence| {
+        !sequence
+            .abilities
+            .iter()
+            .any(|path| mobs.brain.contains(&path.as_str()))
+    }));
+    for turret in ["cannon", "cannon_bomb"] {
+        let creature = format!("abilities/piratelord/{turret}_effect_turret");
+        let ability =
+            (prefabs.get(&creature)).and_then(|prefab| prefab.sequences.first()?.abilities.first());
+        let times = ability.and_then(|ability| real.shots.get(&creature, ability));
+        let times = times.expect("its shot events");
+        let at: Vec<f32> = times.shots.iter().map(|shot| shot.time).collect();
+        eprintln!(
+            "{creature} {ability:?}: length {}, shots at {at:?}",
+            times.duration
+        );
+        assert_eq!(at.len(), 1);
+        assert!((at[0] - 0.3).abs() < 0.01 && (times.duration - 1.0).abs() < 0.01);
+    }
+}
+
+/// Install-gated (`TROVE_INSTALL`), piratelord step PC3: the players' turrets that throw their own
+/// are the two Man o' War turrets alone; their `throw` state's `throw`, `interruptible` and length
+/// and their throw bone are printed. Joining the creature list changes their own keys alone and no
+/// swing or served mob's figure; Man o' War and its gem's turn ready, nothing listed.
+#[test]
+fn the_man_o_war_turrets_throw_their_own_and_change_no_other_creatures_keys() {
+    use crate::mobs::MobKind;
+    use trove_content::tables::{CreatureKeys, CreatureSwings, THROW_BONE, THROW_EVENTS};
+    let Some(real) = installed() else {
+        return;
+    };
+    let prefabs = &real.prefabs;
+    let throws = |prefab: &Prefab| prefabs.turret_throw(prefab).is_some();
+    let turrets: Vec<&str> = (prefabs.iter().filter(|prefab| throws(prefab)))
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    let want =
+        ["man_o_war_bomb", "man_o_war"].map(|t| format!("abilities/piratelord/{t}_effect_turret"));
+    assert_eq!(turrets, want);
+    for turret in &turrets {
+        let creature = prefabs.get(turret).expect("held");
+        let thrown = (prefabs.turret_throw(creature))
+            .and_then(|used| used.thrower.as_ref())
+            .expect("its 0x72");
+        let times = real
+            .keys
+            .get(turret, &thrown.state)
+            .expect("its state read");
+        let [throw, end] = THROW_EVENTS.map(|event| times.first(event));
+        let length: f32 = times.clips.iter().map(|clip| clip.duration).sum();
+        let posed = times.pose(THROW_BONE, throw.unwrap_or(0.0));
+        let rest = real.keys.rest(turret, THROW_BONE);
+        eprintln!(
+            "{turret} {}: throw {throw:?}, interruptible {end:?}, length {length}, bone posed {:?}, \
+             at rest {:?}, still {}",
+            thrown.state,
+            posed.map(|pose| pose.position),
+            rest.map(|pose| pose.position),
+            !real.keys.walks(turret)
+        );
+        assert!(throw.is_some() && end.is_some() && posed.is_some());
+        assert!(thrown.runs_on_turret());
+    }
+    // The list before: the Titans and the mobs their chains bear.
+    let install = trove_content::Install::open(std::env::var_os("TROVE_INSTALL").unwrap()).unwrap();
+    let titans = crate::tower::TowerData::builtin().floors.iter();
+    let titans: Vec<&str> = titans.map(|floor| floor.titan.as_str()).collect();
+    let borne = prefabs.reach_mob(titans.iter().copied()).borne;
+    let before: Vec<&str> = (titans.iter().copied())
+        .chain(borne.iter().map(|creature| creature.path.as_str()))
+        .collect();
+    let keys = CreatureKeys::load(&install, prefabs, &real.abilities, &before);
+    let swings = CreatureSwings::load(&install, &real.abilities, prefabs, &before);
+    let without = |keys: CreatureKeys| turrets.iter().fold(keys, |keys, t| keys.without(t));
+    assert!(without(real.keys.clone()) == without(keys.clone()));
+    assert!(real.swings == swings);
+    let kinds = MobKind::all(
+        &real.data,
+        prefabs,
+        &real.attacks,
+        &swings,
+        &keys,
+        &real.shots,
+    );
+    assert!(kinds == real.mob_kinds);
+    let turned = turned_ready(&real, |reach| {
+        reach
+            .iter()
+            .any(|prefab| turrets.contains(&prefab.path.as_str()))
+    });
+    let items = ["man_o_war", "man_o_war_bomb"].map(|item| format!("abilities/piratelord/{item}"));
+    assert_eq!(turned.uses, items);
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+// ----- a player's turret throws its own (piratelord step PC3) -----
+
+/// Piratelord step PC3, made up as the Man o' War. Alice's turret R takes a still mob A 10 off
+/// within its reach of 12 and uses its 0x72 each action time of 1 s: speed 30, gravity −36, its
+/// lob led ×1 and picked by the rule 0, its `Throw` naming no spawner, its state `throw` throwing
+/// at 0.3 s and on to 0.6 s. At each use + 0.3 s one shell leaves its throw bone at rest at speed
+/// 30, the next 1 s after; it comes down by A, its blast hits A as Alice's, which her trigger of
+/// dealt hits hears. R's chain reads ready.
+#[test]
+fn a_players_turret_throws_its_own_shell_as_a_mob_throws_on_its_action_time() {
+    use trove_content::tables::{BRAIN_USE_COMPONENT, BrainThrow, THROW_BONE, THROW_EVENTS};
+    let path = |name: &str| prefab_key(&format!("abilities/test/pc3_{name}"));
+    let mut wears = full_trigger(&path("t"), &path("heard"));
+    if let Some(Component {
+        detail: EffectDetail::Trigger(heard),
+        ..
+    }) = &mut wears.effect
+    {
+        (heard.on_healed, heard.health_share) = (false, 0.0);
+        (heard.on_dealt, heard.dealt_tag) = (true, "x".into());
+    }
+    let thrower = Thrower {
+        bullet: path("shell"),
+        speed: 30.0,
+        gravity: -36.0,
+        consumes: false,
+        slow: 0.5,
+        cost: 0.0,
+        predicted: true,
+        cooldown: 0.0,
+        fuel: 0.0,
+        field_22: false,
+        masks: [Vec::new(), Vec::new()],
+        charges: 1,
+    };
+    let shoot = Prefab {
+        path: path("shoot"),
+        components: vec![THROWER_USE, BRAIN_USE_COMPONENT],
+        brain_use: Some("Throw".into()),
+        throws: Some(String::new()),
+        thrower: Some(BrainThrow {
+            thrower,
+            state: "throw".into(),
+            plays: false,
+            unknown: false,
+            lead: 1.0,
+            arc: 0,
+        }),
+        ..Prefab::default()
+    };
+    let mut shell = icicle();
+    shell.path = path("shell");
+    if let Some(spawner) = &mut shell.spawner {
+        spawner.prefab = path("blast");
+    }
+    let mut stats = vec![0.0; STAT_COUNT];
+    for stat in [2, 11, 12, 24, 27] {
+        stats[stat] = 1.0;
+    }
+    let turret = Prefab {
+        path: path("turret"),
+        components: vec![0x02, 0x0E, 0x16, 0x2E, 0x56, 0x142, 0xDE],
+        stats: Some(stats),
+        slots: Some(1),
+        behaviour: Some(Behaviour {
+            class: "turret".into(),
+            reach: 12.0,
+            give_up: 2.0,
+            ..Behaviour::DEFAULT
+        }),
+        action_time: Some(1.0),
+        sequences: vec![Sequence {
+            abilities: vec![path("shoot")],
+            weight: 1,
+            condition: None,
+        }],
+        lifetime: Some(10.0),
+        at_spawn: None,
+        ..decoy()
+    };
+    let prefabs = vec![
+        wears,
+        bare(&path("heard"), 1.0),
+        shoot,
+        shell,
+        Prefab {
+            tags: vec!["x".into()],
+            ..blast(&path("blast"), 4.5, 100)
+        },
+        turret,
+    ];
+    let ready = Prefabs::from_prefabs(prefabs.clone());
+    assert!(Readiness::of_chain(&path("turret"), &ready).chain_ready());
+    let clip = Clip {
+        duration: 2.0,
+        keys: [(0.3, THROW_EVENTS[0]), (0.6, THROW_EVENTS[1])]
+            .map(|(at, key)| (at, key.to_owned()))
+            .into(),
+        ..Clip::default()
+    };
+    let bone = SwingSample {
+        time: 0.0,
+        position: [0.0, 1.5, 0.0],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let mut rig = Rig::with_content(Vec::new(), prefabs, |mut content| {
+        let state = (
+            (path("turret"), "throw".to_owned()),
+            KeyTimes { clips: vec![clip] },
+        );
+        let keys: trove_content::tables::CreatureKeys = [state].into_iter().collect();
+        content.keys = keys.with_rest(&path("turret"), THROW_BONE, bone);
+        content
+    });
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let a = rig.mob_at(still_mob(), 10.5, 0.5);
+    rig.place(1, 0.5, -30.5);
+    rig.place(2, 30.5, -30.5);
+    let born = rig.spawn(
+        EntitySpawn::new(&path("turret"), [0.5, GROUND, 0.5], alice),
+        0,
+    );
+    let r = sown(&born)[0].entity;
+    rig.outside(0, |instance, now| {
+        let wears = (alice, alice, None);
+        instance.sim.apply(wears, &path("t"), Via::Applier, now)
+    });
+    let (mut did, mut shells) = (Vec::new(), Vec::new());
+    for ms in (20..=2_400).step_by(20) {
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::MinionUsed { minion, .. } if *minion == r => did.push((ms, "use")),
+                WorldEvent::BulletFired {
+                    bullet,
+                    owner,
+                    origin,
+                    velocity,
+                    ..
+                } if *owner == r => {
+                    did.push((ms, "shell"));
+                    shells.push((
+                        *bullet,
+                        *origin,
+                        velocity.iter().map(|v| v * v).sum::<f32>(),
+                    ));
+                }
+                WorldEvent::AbilityEntityGone { entity, position }
+                    if shells.iter().any(|(shell, ..)| shell == entity) =>
+                {
+                    let (dx, dz) = (position[0] - 10.5, position[2] - 0.5);
+                    assert!(dx.hypot(dz) < 1.0, "{position:?}");
+                    did.push((ms, "down"));
+                }
+                WorldEvent::MobHit { mob, owner, .. } if *mob == a && *owner == Some(alice) => {
+                    did.push((ms, "hit"));
+                }
+                WorldEvent::EffectAdded {
+                    holder, component, ..
+                } if *holder == alice && *component == 0x1D2 => did.push((ms, "heard")),
+                _ => {}
+            }
+        }
+    }
+    let at = |what: &str| -> Vec<u64> {
+        let at = did.iter().filter(|(_, did)| *did == what);
+        at.map(|(ms, _)| *ms).collect()
+    };
+    let [first, second] = at("use")[..2] else {
+        panic!("{did:?}");
+    };
+    assert_eq!(second - first, 1_000, "{did:?}");
+    assert_eq!(at("shell")[..2], [first + 300, second + 300], "{did:?}");
+    for (_, origin, speed) in &shells[..2] {
+        assert!(near(origin[0], 0.5) && near(origin[1], GROUND + 1.5) && near(origin[2], 0.5));
+        assert!((speed.sqrt() - 30.0).abs() < 1e-2, "{shells:?}");
+    }
+    assert!(at("down").len() >= 2 && at("hit").len() >= 2, "{did:?}");
+    assert!(at("heard").first() >= at("hit").first(), "{did:?}");
+}
+
+/// Install-gated (`TROVE_INSTALL`), piratelord step PC4: the creatures that hold a 0x1B2, printed
+/// with their parts' shares; of abilities', Pretend Pirate's decoy, Defused Dummy's and the delve
+/// boss Flakbeard's, 16 parts each at shares 0.92 down to 0.15. A minion's parts turn the two Pirate Captain items alone ready, unlisted, and
+/// no brain use or mob's own effect.
+#[test]
+fn the_minions_with_parts_are_printed_and_turn_no_listed_item_ready() {
+    let Some(real) = installed() else {
+        return;
+    };
+    const PARTS: u64 = 0x1B2;
+    let parted = |prefab: &Prefab| prefab.is_minion() && prefab.has(PARTS);
+    let minions: Vec<&Prefab> = real.prefabs.iter().filter(|p| parted(p)).collect();
+    for minion in &minions {
+        let shares: Vec<f32> = minion.parts.iter().map(|part| part.share).collect();
+        eprintln!("{}: {} parts, shares {shares:?}", minion.path, shares.len());
+    }
+    let paths = minions.iter().map(|minion| minion.path.as_str());
+    let abilities: Vec<&str> = paths
+        .filter_map(|path| path.strip_prefix("abilities/"))
+        .collect();
+    let decoys = [
+        "delve/boss/flakbeard/decoy",
+        "mods_02/piratelord/ability1_dummydefused_effect_decoy",
+        "piratelord/pirate_dummy_effect_decoy",
+    ];
+    assert_eq!(abilities, decoys);
+    for decoy in decoys {
+        let held = real
+            .prefabs
+            .get(&format!("abilities/{decoy}"))
+            .expect("held");
+        let shares: Vec<f32> = held.parts.iter().map(|part| part.share).collect();
+        let ends = (shares.len(), shares.first(), shares.last());
+        assert_eq!(ends, (16, Some(&0.92), Some(&0.15)), "{decoy}");
+    }
+    let turned = turned_ready(&real, |reach| reach.iter().any(|prefab| prefab.has(PARTS)));
+    let items = [
+        "mods_02/piratelord/ability1_dummydefused_ability",
+        "piratelord/pirate_dummy",
+    ];
+    assert_eq!(turned.uses, items.map(|item| format!("abilities/{item}")));
+    assert!(turned.brain.is_empty() && turned.own.is_empty());
+}
+
+/// Install-gated (`TROVE_INSTALL`), piratelord step PC5: the minions the listed classes' ready
+/// items and bag items reach that the mobs now fight, lures of 0x02 f6 0, or whose hits their
+/// 0x02 clamp now bounds, printed with their health and clamp and pinned. The Neon Ninja's decoy
+/// of health 1, each hit at most 1, does not change; the decoy flask's minion and the Lunar
+/// Lancer's older madness minion, which the design names too, no served item reaches. Of other
+/// classes' ready items only Defused Dummy reaches one, its decoy; Pretend Pirate's, listed since
+/// step PC6, is pinned with the rest. Since step PC6 the decoys an untiered mob's share took
+/// nothing of are printed and pinned.
+#[test]
+fn the_lures_now_fought_and_the_minions_whose_clamp_now_holds_are_printed() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let (uses, prefabs) = (&real.abilities, &real.prefabs);
+    let later = [
+        "trickster",
+        "lunarlancer",
+        "crimefighter",
+        "spirittank",
+        "candybarbarian",
+        "shadowhunter",
+        "piratelord",
+        "equipment",
+    ];
+    let listed = |path: &str| {
+        let class = class_of(path);
+        let bag = !path.starts_with("abilities/") && !path.starts_with("pvp/");
+        bag || class == "gems" || listed_before_lancer(class) || later.contains(&class)
+    };
+    // As `Sim::fought` reads its tags: its own and its at-spawn effects'.
+    let calm = |prefab: &Prefab| {
+        let spawn = prefab.at_spawn.as_ref();
+        let inline = spawn.into_iter().flat_map(|s| &s.inline);
+        let held = spawn.into_iter().flat_map(|s| &s.effects);
+        let worn = (inline.filter_map(|e| e.prefab.as_deref()))
+            .chain(held.filter_map(|path| prefabs.get(path)));
+        let mut tags = prefab.tags.iter().chain(worn.flat_map(|e| &e.tags));
+        tags.any(|t| {
+            [NO_AGGRO, minion::NOT_TARGETABLE]
+                .iter()
+                .any(|tag| t.eq_ignore_ascii_case(tag))
+        })
+    };
+    // A lure newly fought, or one fought before whose clamp now bounds a hit below its health.
+    let changed = |prefab: &Prefab| {
+        let health = f64::from(prefab.max_health().unwrap_or(0.0));
+        let bounds = prefab.clamp.is_some_and(|clamp| {
+            #[allow(clippy::cast_precision_loss)]
+            let below = clamp.most >= 0 && (clamp.most as f64) < health;
+            clamp.share >= 0.0 || clamp.least > 0 || below
+        });
+        let fought = prefab.hittable || prefab.lures();
+        fought && !calm(prefab) && ((prefab.lures() && !prefab.hittable) || bounds)
+    };
+    // Since piratelord step PC6 an untiered (admin-spawned) mob's swing, a share only, takes at
+    // least 1 of a minion: the listed fought minions its share took nothing of, which now break.
+    let share = crate::data::Data::builtin().tuning().combat.mob_hit_share;
+    let small = |p: &Prefab| f64::from(p.max_health().unwrap_or(0.0)) * share < 1.0;
+    let (mut ours, mut others, mut under) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    for held in uses.iter().filter(|held| uses.engine_ready(&held.path)) {
+        let reach = prefabs.reach(held.reaches());
+        let minions = reach.prefabs.iter().chain(&reach.borne);
+        for minion in minions.filter(|p| p.is_minion()) {
+            let fought = (minion.hittable || minion.lures()) && !calm(minion);
+            if fought && small(minion) && listed(&held.path) {
+                under.insert(minion.path.as_str());
+            }
+            if !changed(minion) {
+                continue;
+            }
+            let clamp = minion.clamp.map(|clamp| (clamp.most, clamp.least));
+            let row = (minion.max_health().unwrap_or(0.0), clamp);
+            if listed(&held.path) {
+                ours.insert(minion.path.as_str(), row);
+            } else {
+                others.insert((held.path.as_str(), minion.path.as_str()));
+            }
+        }
+    }
+    eprintln!("listed minions now fought or bounded (health, f24 / f25): {ours:#?}");
+    eprintln!("other classes' items and their such minions: {others:#?}");
+    let row = |name: &str, health, most, least| {
+        (format!("abilities/{name}"), (health, Some((most, least))))
+    };
+    let pinned = [
+        row("dracolyte/idol_bomb2_effect_minion", 100.0, 3, 3),
+        row(
+            "lunarlancer/revamp/madness_minion_effect_minion",
+            100.0,
+            10,
+            10,
+        ),
+        row("piratelord/pirate_dummy_effect_decoy", 3.0, 1, 0),
+        row("spirittank/passive_minion", 10_000.0, 0, 0),
+        row("tombraiser/heal_minion_effect_minion", 10_000.0, 100, 100),
+        row("tombraiser/throw_minion_effect_minion", 200.0, 10, 10),
+        row(
+            "tombraiser/ultimate_minion_effect_minion",
+            20_000.0,
+            100,
+            100,
+        ),
+        row("trickster/blink_effect_decoy", 6.0, 1, 0),
+        row("trickster/blink_kamikaze_effect_decoy", 6.0, 1, 0),
+    ];
+    let ours: Vec<(String, _)> = ours
+        .into_iter()
+        .map(|(path, row)| (path.to_owned(), row))
+        .collect();
+    assert_eq!(ours, pinned);
+    let decoys = (others.iter()).map(|(_, minion)| minion.strip_prefix("abilities/").unwrap());
+    let want = ["mods_02/piratelord/ability1_dummydefused_effect_decoy"];
+    assert!(decoys.eq(want), "{others:?}");
+    assert!(uses.engine_ready("abilities/piratelord/pirate_dummy"));
+    eprintln!("listed fought minions an untiered mob's share took nothing of: {under:?}");
+    let decoys = [
+        "neonninja/shadow_flip_effect_decoy",
+        "piratelord/pirate_dummy_effect_decoy",
+        "trickster/blink_effect_decoy",
+        "trickster/blink_kamikaze_effect_decoy",
+    ];
+    let decoys = decoys.map(|path| format!("abilities/{path}"));
+    assert!(under.iter().eq(decoys.iter()), "{under:?}");
+}
+
+// ----- a player's minion sheds its parts (piratelord step PC4) -----
+
+/// Piratelord step PC4, made up as Pretend Pirate's decoy. Alice's minion D of health 3 holds a
+/// 0x1B2 of three parts at shares 0.9, 0.5 and 0.2; a drain cast by no one takes 1 of it at 1, 2
+/// and 3 s. At the tick after each, the part whose share its health fell below comes off, the last
+/// at its death, each told as `MobPartsLost` to Alice, who was told of D's birth; Bob, who comes
+/// after the first, is told of none, as he is told nothing of D. D's chain reads ready.
+#[test]
+fn a_players_minion_sheds_its_parts_as_its_health_falls_and_all_at_its_death() {
+    use trove_content::tables::{Drain, PartEntry};
+    let path = |name: &str| prefab_key(&format!("abilities/test/pc4_{name}"));
+    let part = |share: f32| PartEntry {
+        attach: format!("part_{share}"),
+        share,
+        sound: String::new(),
+        piece: None,
+    };
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 3.0;
+    let decoy = Prefab {
+        path: path("d"),
+        components: vec![0x02, 0x0A, 0x0E, 0x2E, 0x56, 0x140, 0x142, 0x1B2, 0xDE],
+        stats: Some(stats),
+        at_spawn: Some(AtSpawn::default()),
+        lifetime: Some(10.0),
+        parts: vec![part(0.9), part(0.5), part(0.2)],
+        pieces: 3,
+        ..decoy()
+    };
+    let drain = Drain {
+        health: 1,
+        ..Drain::default()
+    };
+    let drain = effect(&path("drain"), 0x25E, 0.1, &[], EffectDetail::Drain(drain));
+    let prefabs = vec![decoy, drain];
+    let ready = Prefabs::from_prefabs(prefabs.clone());
+    assert!(Readiness::of_chain(&path("d"), &ready).chain_ready());
+    let mut rig = Rig::new(Vec::new(), prefabs);
+    let alice = rig.join(1);
+    let born = rig.spawn(EntitySpawn::new(&path("d"), [0.5, GROUND, 0.5], alice), 0);
+    let d = sown(&born)[0].entity;
+    let mut lost = Vec::new();
+    for ms in (40..=3_200).step_by(40) {
+        if ms == 1_200 {
+            rig.join(2);
+        }
+        let mut events = rig.tick(ms);
+        if ms % 1_000 == 0 {
+            events.extend(rig.outside(ms, |instance, now| {
+                let drains = (d, NO_CASTER, None);
+                instance.apply_effect(drains, &path("drain"), Via::Applier, now)
+            }));
+        }
+        for (session, event) in [1, 2]
+            .into_iter()
+            .flat_map(|n| to(&events, n).into_iter().map(move |e| (n, e)))
+        {
+            if let WorldEvent::MobPartsLost {
+                mob, parts, now, ..
+            } = event
+                && *mob == d
+            {
+                let lost_now: Vec<usize> = parts.iter().map(|(index, _)| *index).collect();
+                lost.push((ms, session, lost_now, *now));
+            }
+        }
+    }
+    let want = [
+        (1_040, 1, vec![0], true),
+        (2_040, 1, vec![1], true),
+        (3_040, 1, vec![2], true),
+    ];
+    assert_eq!(lost, want);
+}
+
+// ----- a lure takes its mobs' hits, within every minion's clamp (piratelord step PC5) -----
+
+/// Piratelord step PC5, made up as Pretend Pirate's decoy. Alice's minions beside a mob A whose
+/// swing deals 500: D, a lure of 0x02 f6 0 and health 3, each hit at most 1, whose inline death
+/// trigger puts on X, a spawn of a blast: A's swings take it to 2, 1 and dead, told to Alice, and
+/// X's blast then hits A. K, of f6 and health 200, each hit exactly 10: A's swing takes 10. Z, a
+/// lure each hit at most 0: A chases it and no hit of its is told. A second D left alone goes at
+/// its life's end with no blast. (Z and the lone D are guards: both pass before this step.)
+#[test]
+fn a_lure_takes_its_mobs_hits_within_its_clamp_and_one_clamped_to_0_is_told_to_no_one() {
+    use trove_content::tables::{HitClamp, REDIRECT_AGGRO_EFFECT};
+    let path = |name: &str| prefab_key(&format!("abilities/test/pc5_{name}"));
+    let mut dies = full_trigger(&format!("{}#0", path("d")), &path("x"));
+    if let Some(EffectDetail::Trigger(trigger)) = dies.effect.as_mut().map(|e| &mut e.detail) {
+        (trigger.on_healed, trigger.health_share, trigger.on_death) = (false, 0.0, true);
+    }
+    let dies = InlineEffect {
+        class: "combateventeffectspawner".into(),
+        effects: Vec::new(),
+        prefab: Some(Box::new(dies)),
+    };
+    let lure = InlineEffect {
+        class: REDIRECT_AGGRO_EFFECT.into(),
+        effects: Vec::new(),
+        prefab: None,
+    };
+    let minion = |name: &str, (health, most, least), hittable, inline: Vec<InlineEffect>| {
+        let mut stats = vec![0.0; STAT_COUNT];
+        stats[2] = health;
+        stats[crate::combat::INCOMING_DAMAGE] = 1.0;
+        Prefab {
+            path: path(name),
+            hittable,
+            stats: Some(stats),
+            clamp: Some(HitClamp {
+                share: -1.0,
+                most,
+                least,
+            }),
+            at_spawn: Some(AtSpawn {
+                inline,
+                effects: Vec::new(),
+            }),
+            lifetime: Some(10.0),
+            ..decoy()
+        }
+    };
+    let prefabs = vec![
+        minion("d", (3.0, 1, 0), false, vec![dies, lure.clone()]),
+        minion("k", (200.0, 10, 10), true, Vec::new()),
+        minion("z", (6.0, 0, 0), false, vec![lure]),
+        spawner(&path("x"), &path("boom"), &[]),
+        blast(&path("boom"), 3.0, 10),
+    ];
+    let seed = testmob();
+    let swing = DamageInfo {
+        flat: 500,
+        health_share: 0.0,
+        ..seed.swing
+    };
+    let seed = MobSeed { swing, ..seed };
+    // A's hits on Alice's minion `name` born beside it, as (ms, amount, health after, died),
+    // whether A chased it, the hits on A, the blasts born and when the minion went, to 10.2 s.
+    let fight = |name: &str, with_mob: bool| {
+        let mut rig = Rig::new(Vec::new(), prefabs.clone());
+        let alice = rig.join(1);
+        rig.join(2);
+        let a = with_mob.then(|| rig.mob_at(seed.clone(), 2.5, 0.5));
+        rig.place(1, -40.5, 0.5);
+        rig.place(2, -40.5, 6.5);
+        let born = rig.spawn(EntitySpawn::new(&path(name), [0.5, GROUND, 0.5], alice), 0);
+        let id = sown(&born)[0].entity;
+        let (mut hits, mut chased, mut on_a) = (Vec::new(), false, 0);
+        let (mut blasts, mut gone) = (0, None);
+        for ms in (40..=10_200).step_by(40) {
+            for event in to(&rig.tick(ms), 1) {
+                match event {
+                    WorldEvent::MobHit {
+                        mob,
+                        amount,
+                        health_after,
+                        died,
+                        ..
+                    } if *mob == id => hits.push((ms, *amount, *health_after, *died)),
+                    WorldEvent::MobHit { mob, .. } if Some(*mob) == a => on_a += 1,
+                    WorldEvent::MobState {
+                        state: MobState::Chase { target },
+                        ..
+                    } if *target == id => chased = true,
+                    WorldEvent::AbilityEntitySpawned(_) => blasts += 1,
+                    WorldEvent::AbilityEntityGone { entity, .. } if *entity == id => {
+                        gone = gone.or(Some(ms));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (hits, chased, on_a, blasts, gone)
+    };
+    let (d, chased, on_a, blasts, _) = fight("d", true);
+    let told: Vec<(f64, f64, bool)> = d
+        .iter()
+        .map(|&(_, amount, after, died)| (amount, after, died))
+        .collect();
+    assert_eq!(
+        told,
+        [(1.0, 2.0, false), (1.0, 1.0, false), (1.0, 0.0, true)],
+        "{d:?}"
+    );
+    assert!(chased);
+    // X's blast, born at D's death, hits A, and nothing else did.
+    assert_eq!((on_a, blasts), (1, 1), "{d:?}");
+    let (k, ..) = fight("k", true);
+    assert_eq!(
+        k.first().map(|&(_, amount, after, _)| (amount, after)),
+        Some((10.0, 190.0))
+    );
+    let (z, chased, ..) = fight("z", true);
+    assert!(chased && z.is_empty(), "{z:?}");
+    let (alone, _, _, blasts, gone) = fight("d", false);
+    assert!(alone.is_empty() && blasts == 0, "{alone:?}");
+    assert!(
+        gone.is_some_and(|ms| (10_000..=10_080).contains(&ms)),
+        "{gone:?}"
+    );
 }
 
 // ----- a player's arcs and a spawn's listed mods (the Shadow Hunter's step SH3) -----
@@ -15883,8 +17009,10 @@ fn the_personal_drops_that_read_and_what_they_turn_ready_are_printed() {
     assert_eq!(reached.len(), 51);
     let turned = turned_ready(&real, |reach| reach.iter().any(|found| personal(found)));
     assert!(turned.brain.is_empty() && turned.own.is_empty());
-    // The Candy Barbarian's (its passive since step CB2, listed since CB5), its prestige spin's
-    // and the Shadow Hunter's passive.
+    // The Candy Barbarian's (its passive since step CB2, listed since CB5), its prestige spin's,
+    // the Shadow Hunter's passive, since piratelord step PC1 the Pirate Captain's, since PC2 its
+    // First Mate's, its gem's and the dead cannon2's (their turrets' Raiders) and since PC3 its Man
+    // o' War's and its gem's (their shells' Doubloons).
     let candy = [
         "eiscromcone",
         "passive_spawncandy",
@@ -15895,6 +17023,12 @@ fn the_personal_drops_that_read_and_what_they_turn_ready_are_printed() {
     let candy = candy.map(|name| format!("candybarbarian/{name}"));
     let others = [
         "mods_01/candybarbarian/spin_to_win_swirlwind",
+        "piratelord/cannon",
+        "piratelord/cannon2",
+        "piratelord/cannon_bomb",
+        "piratelord/man_o_war",
+        "piratelord/man_o_war_bomb",
+        "piratelord/passive_spawndoubloon",
         "shadowhunter/revamp/passive_shadowwhispers",
     ];
     let want = candy.into_iter().chain(others.map(String::from));
@@ -22180,8 +23314,9 @@ fn a_thrown_bomb_hides_its_owners_weapon_till_it_goes_and_a_players_scatter_spaw
 /// The Lunar Lancer's step LL5 on the install: Eclipse Spear reads ready (unlisted); what an
 /// ability entity's 0x216 that hides, or a player's chain's `RandomInRadius`, turns ready is
 /// printed: Eclipse Spear and its dead pre-revamp twin, and since step LL6's auras the Blessing, no
-/// brain use and no mob's own effect. Their other users (the dead pre-revamp throw, the pirate
-/// captain's cannons and four flower-power gems) stay held off by other pieces, printed.
+/// brain use and no mob's own effect, and since piratelord step PC2, whose minion hides run, the
+/// Pirate Captain's cannons. Their other users (the dead pre-revamp throw and four flower-power
+/// gems) stay held off by other pieces, printed.
 #[test]
 fn the_entity_hides_and_the_players_scatters_are_printed() {
     let Some(real) = installed() else {
@@ -22210,7 +23345,16 @@ fn the_entity_hides_and_the_players_scatters_are_printed() {
     let turned = turned_ready(&real, new_piece);
     let twin = "abilities/lunarlancer/spear_throw_transformed_throw";
     let blessing = "abilities/lunarlancer/revamp/moon_blessing_transformed";
-    assert_eq!(turned.uses, [blessing, spear, twin]);
+    let cannons =
+        ["cannon", "cannon2", "cannon_bomb"].map(|name| format!("abilities/piratelord/{name}"));
+    assert_eq!(
+        turned.uses,
+        [
+            &[blessing, spear, twin][..],
+            &cannons.each_ref().map(String::as_str)
+        ]
+        .concat()
+    );
     assert!(turned.brain.is_empty() && turned.own.is_empty());
 }
 

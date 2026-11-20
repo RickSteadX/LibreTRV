@@ -3905,6 +3905,7 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
                 entries: 15,
                 pieces,
                 now,
+                ..
             } if *mob == god.entity => Some((
                 parts.iter().map(|(index, _)| *index).collect(),
                 *pieces,

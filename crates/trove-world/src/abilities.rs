@@ -3292,7 +3292,7 @@ impl Instance {
                     }
                 }
                 Handed::Unhook { attach } => {
-                    self.sim.ents.removal.insert(attach, now);
+                    self.sim.ents.remove_by(attach, now);
                 }
                 Handed::Spend { owner, spend } => {
                     events.extend(self.sim.spend_fuel(owner, spend, now));

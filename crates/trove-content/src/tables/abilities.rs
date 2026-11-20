@@ -230,8 +230,8 @@ pub const RUN_USES: [u64; 20] = [
 /// the jump trigger 0x388, its s2 f1 unread; the Lunar Lancer's step LL1 the energy set 0x7D8, its
 /// f4 unread, and its step LL6 the aura 0x240; the Vanguardian's step CF3 the ride trigger 0x5A and
 /// its step CF4 the block trigger 0x310; the Revenant's step RV5 the cooldown watcher 0x2B0 and the
-/// death-save block 0x2C4.
-pub const RUN: [u64; 82] = [
+/// death-save block 0x2C4; the Pirate Captain's step PC4 a minion's parts 0x1B2.
+pub const RUN: [u64; 83] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
@@ -314,6 +314,7 @@ pub const RUN: [u64; 82] = [
     super::AURA_COMPONENT,
     super::COOLDOWN_WATCH_COMPONENT,
     super::SAVE_BLOCK_COMPONENT,
+    super::parts::PARTS_COMPONENT,
 ];
 
 /// Behaviour the engine leaves out on purpose for now, each with its reason (ours: an exception
@@ -537,9 +538,9 @@ pub const PASSIVE: [(u64, &str); 43] = [
 /// `Physics` since the Shadow Titans' step DN2, the filter `HasTag` since step DN4, each where it
 /// runs whole ([`super::Finder::unrun`]), `preventfiltertag` and the set `SetAny` since the Tomb
 /// Raiser's step TR5, the sort `EntityType` since the Solarion's step SO6, the filter
-/// `hostilevalidtarget` since the Shadow Hunter's step SH2. Each is named whatever its case
-/// ([`finder_class`]).
-pub const FINDER_CLASSES: [&str; 14] = [
+/// `hostilevalidtarget` since the Shadow Hunter's step SH2, the filter `HasComponent` of a name
+/// it reads since piratelord step PC1. Each is named whatever its case ([`finder_class`]).
+pub const FINDER_CLASSES: [&str; 15] = [
     "Chunk",
     "Physics",
     "SetAll",
@@ -554,6 +555,7 @@ pub const FINDER_CLASSES: [&str; 14] = [
     "SetAny",
     "EntityType",
     "hostilevalidtarget",
+    "HasComponent",
 ];
 
 /// The [`FINDER_CLASSES`] entry `name` names, its case aside: the exe registers its finder and
@@ -816,14 +818,15 @@ fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
 /// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
 /// body ([`Prefab::is_body`]): elsewhere health is born without vitals, a brain does not act, and
 /// the text keys go unread (chloromancer steps C4 to C7), and no absorb fills its pools (the Tomb
-/// Raiser's step TR7) and none upgrades (its step TR8).
-pub const MINION_KINDS: [u64; 6] = [
+/// Raiser's step TR7), none upgrades (its step TR8) and no part comes off (piratelord step PC4).
+pub const MINION_KINDS: [u64; 7] = [
     HEALTH,
     BRAIN,
     BEHAVIOUR_HOST,
     super::TEXT_KEYS_COMPONENT,
     super::FUEL_POOLS_COMPONENT,
     super::FUEL_UPGRADES_COMPONENT,
+    super::parts::PARTS_COMPONENT,
 ];
 
 /// The class abilities' and use items' uses, by path ([`prefab_key`]), each class's abilities, and
@@ -1537,6 +1540,16 @@ impl Readiness {
             .flatten()
             .chain(own)
             .collect();
+        // A turret's own throw, run whole on it (piratelord step PC3).
+        let turret_thrown: BTreeSet<&str> = (reach.prefabs.iter())
+            .filter_map(|prefab| effects.turret_throw(prefab))
+            .filter(|used| {
+                used.thrower
+                    .as_ref()
+                    .is_some_and(BrainThrow::runs_on_turret)
+            })
+            .map(|used| used.path.as_str())
+            .collect();
         // A drain takes health of a minion alone: one its 0x140 puts on (the Dracolyte's step
         // DR10), or what a 0x108 finding minions puts on (the Tomb Raiser's step TR4).
         let found_by_owner = (reach.prefabs.iter()).filter_map(|prefab| {
@@ -1708,11 +1721,12 @@ impl Readiness {
                     prefab.effect.as_ref().map(|effect| &effect.detail),
                     Some(EffectDetail::Drop(drop)) if !drop.unread
                 );
-            // An ability entity's that hides runs (the Lunar Lancer's step LL5).
-            let entity = prefab.effect.is_none() && !prefab.is_minion() && prefab.kind != CREATURE;
-            let entity_hide = entity && prefab.holder_hide.is_some_and(|own| own.hide.hides);
+            // An ability entity's or a minion's that hides runs (the Lunar Lancer's step LL5,
+            // piratelord step PC2).
+            let born = prefab.is_minion() || (prefab.effect.is_none() && prefab.kind != CREATURE);
+            let born_hide = born && prefab.holder_hide.is_some_and(|own| own.hide.hides);
             let held_hide = prefab.has(super::HOLDER_HIDE_COMPONENT)
-                && !entity_hide
+                && !born_hide
                 && !matches!(
                     prefab.effect.as_ref().map(|effect| &effect.detail),
                     Some(EffectDetail::Apply(apply)) if !apply.held
@@ -1723,7 +1737,8 @@ impl Readiness {
                     .filter(|kind| !(**kind == HEALTH && prefab.is_body()))
                     .any(|kind| prefab.has(*kind));
             let unrun_beam = prefab.beam.as_ref().is_some_and(|beam| !beam.runs_all());
-            let unrun_gate = throws_unrun(prefab, effects);
+            let unrun_gate =
+                throws_unrun(prefab, effects) && !turret_thrown.contains(prefab.path.as_str());
             let walks = prefab.behaviour.as_ref().is_some_and(Behaviour::walks);
             let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
                 || (swings(prefab) && !runs_swing);
@@ -3485,6 +3500,17 @@ impl BrainThrow {
         let unrun = throw.field_22 || !throw.masks[1].is_empty() || self.plays || self.unknown;
         let unrun = unrun || throw.charges != 1;
         !spends && !unrun && (throw.slow - 1.0).abs() < f32::EPSILON && (0..=2).contains(&self.arc)
+    }
+
+    /// Whether a turret's use runs all of it (piratelord step PC3): its thrower as a player's
+    /// ([`Thrower::runs_all`]), spending nothing, with one charge, no unknown field and an arc rule
+    /// a mob's aim runs; its slow moves nothing (FACT: a turret stands).
+    #[must_use]
+    pub fn runs_on_turret(&self) -> bool {
+        let throw = &self.thrower;
+        let spends = throw.consumes || throw.cost > 0.0;
+        let whole = throw.runs_all() && !spends && !self.unknown && throw.charges == 1;
+        whole && (0..=2).contains(&self.arc)
     }
 }
 

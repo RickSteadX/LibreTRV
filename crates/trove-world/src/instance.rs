@@ -3345,7 +3345,8 @@ impl Instance {
                     health: vitals.now(),
                 });
             }
-            if let Some(lost) = mind.parts.as_ref().and_then(|parts| parts.shown(entity)) {
+            let parts = ents.parts.get(&entity);
+            if let Some(lost) = parts.and_then(|parts| parts.shown(entity)) {
                 show(lost);
             }
         }
@@ -4126,10 +4127,11 @@ impl Sim {
     /// The swing of the mob `mob` lands on the player entity `target`, or a minion the mobs fight
     /// ([`Sim::fought`]; crate::combat): it costs what its swing deals
     /// ([`crate::mobs::MobSeed::swing`], by default tuning.yaml's `combat.mob_hit_share` of the
-    /// target's maximum health) times its incoming factor, and a hit that would leave a player
-    /// below 1 kills it (or with the deaths switch off knocks it out); every player present is
-    /// told. A player already dead takes no hit. Its shields act on it first, and
-    /// a hit they took to nothing tells nobody (docs/abilities-plan.md step 5; crate::combat).
+    /// target's maximum health, an untiered mob's at least 1 on a minion) times its incoming
+    /// factor, and a hit that would leave a player below 1 kills it (or with the deaths switch off
+    /// knocks it out); every player present is told. A player already dead takes no hit. Its
+    /// shields act on it first, and a hit they took to nothing tells nobody
+    /// (docs/abilities-plan.md step 5; crate::combat).
     fn mob_hits(
         &mut self,
         sessions: &[SessionId],
@@ -4160,6 +4162,19 @@ impl Sim {
         });
         if !in_play && !self.fought(target) {
             return Vec::new();
+        }
+        // An untiered (admin-spawned) mob's swing, a share only, truncated to 0 on a minion under
+        // 34 health, takes at least 1; a tiered mob's carries its physical damage. The exe's swing
+        // deals the mob's damage stat (6 at birth, OBSERVED), never under 1 (piratelord step PC6;
+        // ours the floor).
+        let most = self
+            .ents
+            .vitals
+            .get(&target)
+            .map_or(0.0, |vitals| vitals.max);
+        let stat = mob_stats.damage_stat(&swing).unwrap_or(0.0) * swing.factor;
+        if !in_play && stat <= 0.0 && most * f64::from(swing.health_share) < 1.0 {
+            swing.flat = swing.flat.max(1);
         }
         // docs/abilities-plan.md step 5: its hit's target side is `hits`', on today's path
         // (crate::combat).

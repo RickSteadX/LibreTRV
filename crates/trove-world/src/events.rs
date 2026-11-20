@@ -49,7 +49,7 @@
 //! | the tick: deaths | [`WorldEvent::RespawnAllowed`] per dead player whose tuning.yaml's `combat.respawn_delay_ms` ran out, but a Pinnacle's | that player |
 //! | the tick: a Pinnacle's dead ([`crate::skulls`]) | [`WorldEvent::PlayerTaken`] per dead player taken to its room's arrival, then its [`WorldEvent::PlayerRespawned`] when it is raised, a tick or more later | every player present |
 //! | the tick, last: the players' interactions ([`crate::abilities`]), player by player | the queue's and the cooldowns' events, as the rows on ability input below say | as below |
-//! | the tick, after the interactions: the parts the tick's hits took off a mob, a birth's below their shares or a death's (crate::mobs) | [`WorldEvent::MobPartsLost`] per mob | every player present |
+//! | the tick, after the interactions: the parts the tick's hits took off a mob or a player's minion, a birth's below their shares or a death's (crate::mobs) | [`WorldEvent::MobPartsLost`] per mob or minion | every player present; a minion's, those told of its birth |
 //! | a respawn ([`crate::Registry::respawn`]) | [`WorldEvent::PlayerRespawned`], then its worn items' effects ([`crate::Registry::wear`], the rows on effects) | every player present, the respawned one included |
 //! | a player's placed objects at its entry ([`crate::Registry::show_objects`]) | [`WorldEvent::PlotShown`] per plot, then [`WorldEvent::ObjectPlaced`] per placed object, in the columns it holds | that player |
 //! | streaming ([`crate::Registry::columns_due`]) | [`WorldEvent::ColumnsDue`], then [`WorldEvent::PlotShown`] and [`WorldEvent::ObjectPlaced`] per plot and placed object in those columns | that player |
@@ -239,6 +239,18 @@ pub struct GrownHit {
     pub factor: Option<f32>,
     /// Its f32, the flat amount.
     pub flat: Option<i64>,
+}
+
+/// A player's minion its owner's skin may dress ([`WorldEvent::MobPartsLost`]): troved finds its
+/// pieces in that dressing, from key 0 as at its birth, where the prefab's rig holds none of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dressed {
+    /// Its owner, whose worn skin dresses it.
+    pub owner: EntityId,
+    /// Its skeleton, 0x50 f0.
+    pub skeleton: String,
+    /// The attach points of every part off, those just lost too.
+    pub off: Vec<String>,
 }
 
 /// What other players see of a player.
@@ -668,11 +680,11 @@ pub enum WorldEvent {
         /// Its health.
         health: f64,
     },
-    /// Parts of a mob came off (crate::mobs, step PG2): after the tick's hits or a strike's that
-    /// took its health below their shares, at its first tick below them or after its death; or, for
-    /// a player who comes later, all it lost.
+    /// Parts of a mob, or since piratelord step PC4 a player's minion, came off (crate::mobs, step
+    /// PG2): after the tick's hits or a strike's that took its health below their shares, at its
+    /// first tick below them or after its death; or, for a player who comes later, all a mob lost.
     MobPartsLost {
-        /// The mob.
+        /// The mob, or the minion.
         mob: EntityId,
         /// The parts, by their index in its 0x1B2 list, in its order.
         parts: Vec<(usize, trove_content::tables::PartEntry)>,
@@ -683,6 +695,8 @@ pub enum WorldEvent {
         /// Whether they came off now, so that each client throws their debris: not for a player
         /// who comes later.
         now: bool,
+        /// A minion's: its owner and skeleton, and every part off; `None` for a mob.
+        dressed: Option<Dressed>,
     },
     /// A player's hit on a mob, or a minion's own death ([`crate::ability_entities`]).
     MobHit {

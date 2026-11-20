@@ -976,10 +976,14 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     // whose leeches `setnone` gates by zone (its class listed since TR12), and since the
     // Revenant's step RV1 its stab, Bash and gem Bash, whose leeches of every hit are gated so,
     // and since its step RV5 its passive, whose spawner `setnone` gates by its cooldown's tag;
-    // since candybarbarian step CB1 the unlisted Shadow Hunter's passive, its drop personal.
+    // since candybarbarian step CB1 the unlisted Shadow Hunter's passive, its drop personal; and
+    // since piratelord step PC2 the unlisted First Mate and its gem's, whose upgrades tag the
+    // owner unless `setnone` finds the turret's own `cannon_track_upgrades`.
     let nova = "abilities/mods_02/dracolyte/primaryability_nova_ability";
     let setnone_gated = [
         "abilities/mods_02/tombraiser/basicattack_360_ability",
+        "abilities/piratelord/cannon",
+        "abilities/piratelord/cannon_bomb",
         "abilities/shadowhunter/revamp/passive_shadowwhispers",
         "abilities/spirittank/active_smash",
         "abilities/spirittank/active_smash_dot",
@@ -1684,7 +1688,8 @@ fn the_taunts_with_a_finder_run_and_move_only_the_printed_chains() {
 /// minion and the Tomb Raiser's skeleton; their plants, the Boomeranger's creatures, the golem
 /// and the banshee stay out; and no ready use of another class spawns one but the Solarion's
 /// passive (its phoenix), the Lunar Lancer's gem passive and the Gunslinger's prestige mine.
-/// Printed: the other classes' hittable minions.
+/// Printed: the other classes' hittable minions. (Since piratelord step PC5 a lure is fought too,
+/// the golem and the banshee among them: trove-world's print of that step.)
 #[test]
 fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
     let (_, uses, effects) = require_tables!();
@@ -2324,8 +2329,8 @@ fn the_cyclone_reads_and_the_passive_no_longer_waits_on_it() {
 }
 
 /// Boomeranger step A8b, read from the install: Final Fairy's trigger, its payload's hide and the
-/// familiar on the bar; the passive and the familiar run whole; a 0x216 outside a 0x5C not held
-/// keeps its item from the engine.
+/// familiar on the bar; the passive and the familiar run whole; a minion's 0x216 runs (piratelord
+/// step PC2), so First Mate's turret does not keep it from the engine.
 #[test]
 fn final_fairy_and_the_familiar_read_and_run_whole() {
     let (_, uses, prefabs) = require_tables!();
@@ -2356,11 +2361,7 @@ fn final_fairy_and_the_familiar_read_and_run_whole() {
     assert_eq!(fairy.slot_type, Some(28));
     assert_eq!(fairy.familiar, Some(revamp("fairy_familiar_npc")));
     assert!(uses.engine_ready(&fairy.path));
-    let cannon = uses.readiness("abilities/piratelord/cannon").expect("held");
-    assert!(
-        cannon.unread.iter().any(|path| path.contains("cannon")),
-        "{cannon:?}"
-    );
+    assert!(uses.engine_ready("abilities/piratelord/cannon"));
 }
 
 /// Boomeranger step A6, read from the install: a bow hold's shots play the state's cycle, which
@@ -2832,4 +2833,43 @@ fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
             assert!(key.is_some() && hits == [key.unwrap()], "{path} {n}");
         }
     }
+}
+
+/// Piratelord step PC4, read from the install: every skin that dresses the Pirate Captain's decoy
+/// skeleton, the level skins and the costumes, hangs a part at each attach point of both decoys'
+/// 0x1B2, so troved finds each lost part's piece in the dressing of its birth. Printed: the skins
+/// and their points.
+#[test]
+fn every_skin_dressing_the_pirate_decoys_hangs_a_piece_on_each_of_their_parts() {
+    let (install, _, prefabs) = require_tables!();
+    const SKELETON: &str = "pirate_decoy.skeleton.gr2";
+    let decoys = [
+        "abilities/piratelord/pirate_dummy_effect_decoy",
+        "abilities/mods_02/piratelord/ability1_dummydefused_effect_decoy",
+    ];
+    let points: BTreeSet<String> = (decoys.iter())
+        .flat_map(|decoy| &prefabs.get(decoy).expect("reached").parts)
+        .map(|part| part.attach.to_ascii_lowercase())
+        .collect();
+    assert_eq!(points.len(), 16);
+    let mut skins = 0;
+    for entry in install.entries_in_dir(tables::SKIN_DIR) {
+        let data = install.read_entry(entry).expect("read");
+        let Some(skin) = tables::skin(&data) else {
+            continue;
+        };
+        let Some(parts) = skin.creature_parts(SKELETON) else {
+            continue;
+        };
+        let parts: Vec<&str> = parts
+            .iter()
+            .map(|part| part.attach_point.as_str())
+            .collect();
+        eprintln!("{}: {parts:?}", entry.name());
+        let dressed: BTreeSet<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
+        assert!(dressed.is_superset(&points), "{}", entry.name());
+        skins += 1;
+    }
+    eprintln!("{skins} skins dress {SKELETON}");
+    assert!(skins > 0);
 }

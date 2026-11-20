@@ -2636,7 +2636,7 @@ fn a_held_0x5c_with_an_icon_is_told_and_its_end_takes_its_children_with_it() {
 }
 
 #[test]
-fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_its_0x220_has_its_holder_go_once() {
+fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_each_0x220_sets_its_holders_removal() {
     const FULL: &str = "abilities/test/full";
     const LIFE: &str = "abilities/test/life";
     const LATER: &str = "abilities/test/later";
@@ -2664,17 +2664,18 @@ fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_its_0x220_has_its_ho
         rig.apply(plant, alice, None, WARY, Via::Hit, 100).outcome(),
         Some(&Outcome::Refused(Refusal::Immune("testfull".into())))
     );
-    // A second 0x220 leaves the first one's time, and the 0x142's 10 s give way to it.
+    // A second 0x220 sets the time anew in place of the first one's, as the first did in place
+    // of the 0x142's 10 s (piratelord step PC2).
     rig.apply(plant, alice, None, LATER, Via::Applier, 1_000);
     let gone = |events: &[Outgoing]| {
         to(events, 1).iter().any(|event| {
             matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == plant)
         })
     };
-    for ms in [1_520, 2_000] {
+    for ms in [1_040, 1_480] {
         assert!(!gone(&rig.registry.tick(rig.at(ms))));
     }
-    assert!(gone(&rig.registry.tick(rig.at(2_040))));
+    assert!(gone(&rig.registry.tick(rig.at(1_520))));
     assert!(rig.held(plant).is_empty());
 }
 

@@ -1,12 +1,12 @@
 //! A player's minions: the creatures its abilities spawn, the chloromancer's plants among them. A
 //! spawn of a prefab that holds a brain (0xDE) and health (0x02) is a minion's, chosen by those
 //! components and never by name (`Sim::spawn_at`). A minion is an ability entity, cast by its
-//! spawn's caster and gone as one goes (its 0x142, a 0x220, its owner's leave, its 0x210's class
-//! check, or dead of its drain, `crate::effects`; else never its owner's death or class switch,
-//! ours), with a creature's stores beside: vitals at its 0x02 f22 of the MaxHealth of the 0x0E its
-//! birth sends, which is its prefab's with its spawner's listed stats
-//! its caster's (OBSERVED: a plant starts at 1 of 100), whole for a −1, which its birth tells
-//! (OBSERVED: chickens, and the neon ninja's decoys at 1); those stats; its 0x0A's body, unscaled
+//! spawn's caster and gone as one goes (its 0x142, the last 0x220, its owner's leave, its 0x210's
+//! class check, or dead of its drain, `crate::effects`; else never its owner's death or class
+//! switch, ours), with a creature's stores beside: vitals at its 0x02 f22 of the MaxHealth of the
+//! 0x0E its birth sends, which is its prefab's with its spawner's listed stats its caster's
+//! (OBSERVED: a plant starts at 1 of 100), whole for a −1, which its birth tells (OBSERVED:
+//! chickens, and the neon ninja's decoys at 1); those stats; its 0x0A's body, unscaled
 //! as a mob's; and the minion store's brain. It stands on the first block at or below where its
 //! spawn lands (a projectile's impact: where the projectile rests, off the face it met),
 //! [`GROUND_LIFT`] above the block's top (OBSERVED; the snap of one that lands in the air is ours,
@@ -26,9 +26,11 @@
 //! cap stand within its radius, so that it stays (FACT `FUN_1406f4960`, census exe section 7). A
 //! hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant, 0x02 f6 0),
 //! but one of the mob side on a minion the mobs fight ([`Sim::fought`]: a player's, of a prefab
-//! with 0x02 f6, holding neither [`NO_AGGRO`] nor [`NOT_TARGETABLE`], which the mobs take as a
-//! player; INFERRED, the Solarion's step SO8: 1 decoy of 99 killed by a mob), and a hit cast by
-//! no one does; at 0 it dies with a mob's death tail and goes
+//! with 0x02 f6 or a lure's, holding neither [`NO_AGGRO`] nor [`NOT_TARGETABLE`], which the mobs
+//! take as a player; INFERRED, the Solarion's step SO8: 1 decoy of 99 killed by a mob, the lure
+//! the Pirate Captain's step PC5, though the exe's f6 is a hit's knockback, FACT `FUN_1408c1170`),
+//! and a hit cast by no one does, another's within its 0x02 clamp, one the clamp takes to 0 told
+//! to no one (FACT `FUN_1408c1350`, `FUN_1408bfb90`); at 0 it dies with a mob's death tail and goes
 //! [`DEATH_LINGER`] later (OBSERVED S1: the bloom's death effect, `crate::instance`'s hits). A
 //! 0x2BC grows it with its health ([`crate::effects`]). Its activation goes out at its first tick
 //! (OBSERVED 12 of 12 in the frame after its birth), and a turret's brain acts from the tick after
@@ -365,6 +367,9 @@ impl Sim {
             let event = WorldEvent::MobSheetChanged { mob: id, change };
             events.extend(self.to_told(&told, &event));
         }
+        if let Some((on, hide)) = self.ents.hide.get(&id).copied() {
+            events.extend(self.tell_hidden(on, hide.slot));
+        }
         events.extend(self.cap(id, prefab));
         // Its upgrades at its pool's level 0, before its birth's effects fill the pool.
         events.extend(self.upgrade(id, now));
@@ -417,8 +422,9 @@ impl Sim {
     }
 
     /// Whether the mobs fight the minion `id` (module docs): live, of a player's chain, its prefab
-    /// holding 0x02 f6, and neither it, held or in its prefab (which counts without a 0x140,
-    /// as the Boomeranger's chickens'), nor its effects hold [`NO_AGGRO`] or [`NOT_TARGETABLE`].
+    /// holding 0x02 f6 or a lure's, and neither it, held or in its prefab (which counts without a
+    /// 0x140, as the Boomeranger's chickens'), nor its effects hold [`NO_AGGRO`] or
+    /// [`NOT_TARGETABLE`].
     pub(crate) fn fought(&self, id: EntityId) -> bool {
         let ents = &self.ents;
         let spawned = ents.spawned.get(&id);
@@ -427,7 +433,7 @@ impl Sim {
             return false;
         };
         // The cheap gates first: the tags take a pass over the effects.
-        let fights = prefab.hittable
+        let fights = (prefab.hittable || prefab.lures())
             && ents.minion.contains_key(&id)
             && !ents.dead(id)
             && ents.session.contains_key(&super::root_of(ents, id));

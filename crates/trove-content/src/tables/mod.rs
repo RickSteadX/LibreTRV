@@ -109,7 +109,8 @@ pub use effects::{
 };
 pub use effects::{BONE, BoneLaunch, BrainShape, NPC_RANKED, NPC_ZONE, THROW_TARGET, ThrowTarget};
 pub use effects::{
-    CANDIDATE_TYPES, CHUNK_ENTITY, Filter, HAS_TAG, PREVENT_FILTER_TAG, SERVER_ENTITY,
+    CANDIDATE_TYPES, CHUNK_ENTITY, COMPONENT_NAMES, Filter, HAS_COMPONENT, HAS_TAG,
+    PREVENT_FILTER_TAG, SERVER_ENTITY, component_named,
 };
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,

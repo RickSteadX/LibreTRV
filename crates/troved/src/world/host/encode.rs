@@ -59,8 +59,8 @@ pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
 use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
-    HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, PlayerProfile, familiar_birth,
-    minion_birth, minion_states_wire,
+    HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, Part, PlayerProfile, dressed_pieces,
+    familiar_birth, minion_birth, minion_states_wire,
 };
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
@@ -404,7 +404,7 @@ impl WorldHost {
     /// | `MinionCooled`, `MobCooled` | `CooldownComplete` with two empty strings ([`protocol::cooldown_complete`]), an effect's apply cooldown on a mob with `$SFX_COOLDOWN` as its sound, none under `silentcooldown` (INFERRED, the Shadow Hunter's step SH1) | world, reliable | OBSERVED (the new capture, 5 of 5 on phoenixes; a Titan's, the 103-463 capture of 2026-11-14, and its shields' spawn's, 9 of 9) |
     /// | `MobHealed`, `MobHealth` | the health bar's update ([`protocol::health_update`]) | world, reliable | OBSERVED form |
     /// | `MobHit` (a minion's and a fuse's death too, a fuse's without the dead state) | `SetHealthLocal`, `DamageReceived` (an effect's with `SetHitInvincibility` after it while rec+0x38 is 0, [`protocol::effect_damage_received`]), at death `PlayDyingEffects` (and `SetVelocity` 0 for a mob that was moving), the attacker's own client `QueueCombatText` of the hit's f22, or 3 when critical, and `OnDamageDealt` (a minion's owner's, its effect's too), then the state or health update, in one frame | world, reliable | OBSERVED forms and receivers (s8-combat sections 4, 5 and 8) |
-    /// | `MobPartsLost` | per part `DetachPart` as it comes off, then the update of its 0x1B2 f1s and 0x50 pieces, in one frame ([`protocol::parts_lost`]) | world, reliable | FACT the content; OBSERVED the form (the shadow knight, 75 of 75); a later player's update alone ours |
+    /// | `MobPartsLost` | per part `DetachPart` as it comes off, then the update of its 0x1B2 f1s and 0x50 pieces, in one frame ([`protocol::parts_lost`]); a minion's pieces those its owner's skin dressed it with ([`dressed_pieces`]) | world, reliable | FACT the content; OBSERVED the form (the shadow knight, 75 of 75); a later player's update alone ours |
     /// | `MobRemoved` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (s7-spawn-and-chat section 4.3) |
     /// | `WorldHealthMobs` | `WORLD_ENTITY_UPDATE` of the service entity that holds 0x2CE with its whole body, f0 the ids ([`WorldHost::world_health`]); nothing without it | world, reliable | FACT the list (`FUN_1407c99a0`); INFERRED the form, `dungeon_marks`' |
     /// | `PlayerHurt` | `SetHealthLocal`, `DamageReceived` in its form (as for `MobHit`, an effect's `SetHitInvincibility` to the victim's own client alone), `CancelFishing` and a push's `AddExternalVelocityLocal` on the player; for a mob's hit the victim's own client also gets the mob's `OnDamageDealt`, for a PvP hit the attacker's its combat text, in one frame | world, reliable | OBSERVED for a mob's hit (s8-mob-attacks section 4); PvP ours; the push's velocity the formula's plus the player's last reported one (Shadow Titans steps K and B4, OBSERVED 103-463 capture 2026-11-14) |
@@ -848,10 +848,17 @@ impl WorldHost {
                 entries,
                 pieces,
                 now,
-            } => vec![(
-                protocol::parts_lost(mob.0, parts, (*entries, *pieces), *now),
-                world,
-            )],
+                dressed,
+            } => {
+                // A minion's pieces are those its owner's skin dressed it with at its birth.
+                let worn = dressed.as_ref().and_then(|dressed| {
+                    let dressing = self.dressing(dressed.owner, &dressed.skeleton);
+                    dressed_pieces(parts, &dressing, &dressed.off)
+                });
+                let (parts, pieces) = worn.unwrap_or_else(|| (parts.clone(), *pieces));
+                let told = protocol::parts_lost(mob.0, &parts, (*entries, pieces), *now);
+                vec![(told, world)]
+            }
             WorldEvent::WorldHealthMobs { mobs } => self
                 .world_health(mobs)
                 .map(|message| one(message, world))
@@ -2220,15 +2227,21 @@ impl WorldHost {
         let prefabs = &self.registry.content().prefabs;
         let skeleton = prefabs.get(&ally.npc).and_then(|npc| npc.rig.as_ref());
         let parts = skeleton
-            .and_then(|(skeleton, _)| {
-                let owner = self.view_of(ally.owner)?;
-                let class = self.classes.wire(owner.class)?;
-                let profile = self.shown_profile(&owner, class);
-                Some(self.entry.players().creature_parts(&profile, skeleton))
-            })
+            .map(|(skeleton, _)| self.dressing(ally.owner, skeleton))
             .unwrap_or_default();
         let birth = familiar_birth(ally.position, ally.owner.0, &parts);
         protocol::object_spawn(ally.ally.0, &ally.npc, birth, ally.position)
+    }
+
+    /// The parts the worn skin of `owner`, a player present, hangs on a creature of `skeleton`;
+    /// none for one gone.
+    fn dressing(&self, owner: EntityId, skeleton: &str) -> Vec<Part> {
+        let dressing = self.view_of(owner).and_then(|owner| {
+            let class = self.classes.wire(owner.class)?;
+            let profile = self.shown_profile(&owner, class);
+            Some(self.entry.players().creature_parts(&profile, skeleton))
+        });
+        dressing.unwrap_or_default()
     }
 
     /// The birth of the minion `view`, as `to` is told it ([`crate::world::content::minion_birth`]).
@@ -2247,12 +2260,7 @@ impl WorldHost {
         let parts = view
             .skeleton
             .as_deref()
-            .and_then(|skeleton| {
-                let owner = self.view_of(view.owner)?;
-                let class = self.classes.wire(owner.class)?;
-                let profile = self.shown_profile(&owner, class);
-                Some(self.entry.players().creature_parts(&profile, skeleton))
-            })
+            .map(|skeleton| self.dressing(view.owner, skeleton))
             .unwrap_or_default();
         let items: Vec<(&str, u64)> = view
             .items

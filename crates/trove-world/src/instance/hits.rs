@@ -84,7 +84,7 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{
-    DamageInfo, DamageParameters, EffectDetail, HealingParameters, SAVE_BLOCK_COMPONENT,
+    DamageInfo, DamageParameters, EffectDetail, HealingParameters, HitClamp, SAVE_BLOCK_COMPONENT,
 };
 
 use super::{Death, Health, Sim};
@@ -692,6 +692,15 @@ impl Sim {
         if minion && dealer.entity != NO_CASTER && !own && !sided && !fought {
             return None;
         }
+        // Nor does one its clamp takes to 0, and no one is told (FACT `FUN_1408bfb90`: no
+        // `DamageReceived` under 1; OBSERVED: a plant's 41 swings; piratelord step PC5).
+        if minion
+            && self
+                .minion_clamp(target, hit)
+                .is_some_and(|clamp| clamp.takes_nothing())
+        {
+            return Some(landing);
+        }
         // Nor does one that would land on a holder of an immunity, a share's too (`Sim::immune`).
         if self.immune(target, now) {
             return Some(landing);
@@ -1018,17 +1027,32 @@ impl Sim {
         died
     }
 
+    /// The 0x02 clamp of the minion or fuse `id` that `hit` goes through, as a mob's, but on a hit
+    /// of flag 2 (FACT `FUN_1408c1350`: every hit but one of record bit 4; troved reads f18 & 2,
+    /// LU1, not checked): a fuse on the mob side's, or a minion's prefab's on a hit someone else
+    /// deals (piratelord step PC5; ours, as the Solarion's egg dies of its own hit cast by no one
+    /// past its f24 0, how in the exe UNKNOWN).
+    fn minion_clamp(&self, id: EntityId, hit: &Hit<'_>) -> Option<HitClamp> {
+        let dealt = ![NO_CASTER, id].contains(&hit.dealer.entity);
+        let clamp = match self.ents.sided.get(&id) {
+            Some(&clamp) => clamp,
+            None if dealt && self.ents.minion.contains_key(&id) => (self.ents.spawned.get(&id))
+                .and_then(|spawned| self.content.prefabs.get(&spawned.prefab)?.clamp),
+            None => None,
+        };
+        clamp.filter(|_| hit.damage.flags & 2 == 0)
+    }
+
     /// A landing of `amount` of `struck` on its minion, those who see it told: it loses health,
-    /// within a fuse on the mob side's clamp as a mob's, or at 0 dies with a mob's death tail,
-    /// unprovoked and no kill, and goes at the first tick past [`DEATH_LINGER`] on (OBSERVED S1:
-    /// the bloom's removal 0.08 s after its death). Whether the hit ends there.
+    /// within its clamp ([`Sim::minion_clamp`]), or at 0 dies with a mob's death tail, unprovoked
+    /// and no kill, and goes at the first tick past [`DEATH_LINGER`] on (OBSERVED S1: the bloom's
+    /// removal 0.08 s after its death). Whether the hit ends there.
     fn minion_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
         let (target, now, dealer) = (struck.target, struck.now, &struck.hit.dealer);
-        let clamp = self.ents.sided.get(&target).copied().flatten();
+        let clamp = self.minion_clamp(target, struck.hit);
         let Some(vitals) = self.ents.vitals.get_mut(&target) else {
             return true;
         };
-        let clamp = clamp.filter(|_| struck.hit.damage.flags & 2 == 0);
         let amount = clamp.map_or(amount, |clamp| clamp.taken(amount, vitals.max));
         let left = vitals.lower(amount, MOB_LEAST);
         if left.is_none() {
@@ -1108,9 +1132,7 @@ impl Sim {
         if let Some(vitals) = self.ents.vitals.get_mut(&target) {
             vitals.now = 0.0;
         }
-        let gone = now + DEATH_LINGER;
-        let removal = self.ents.removal.entry(target).or_insert(gone);
-        *removal = (*removal).min(gone);
+        self.ents.remove_by(target, now + DEATH_LINGER);
     }
 
     /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0

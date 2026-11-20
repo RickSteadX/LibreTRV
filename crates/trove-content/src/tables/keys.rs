@@ -194,6 +194,16 @@ impl CreatureKeys {
         self
     }
 
+    /// The table without what `creature` plays, rests or stands still, for tests.
+    #[must_use]
+    pub fn without(mut self, creature: &str) -> Self {
+        let creature = prefab_key(creature);
+        self.by.retain(|(of, _), _| *of != creature);
+        self.rest.retain(|(of, _), _| *of != creature);
+        self.still.remove(&creature);
+        self
+    }
+
     /// Whether `creature` walks: not when it is one of its own whose set holds no [`MOVE_STATE`],
     /// as the Shadow Hydrakken's holds its idles alone (ours, from the set; Shadow Titans HK1).
     #[must_use]

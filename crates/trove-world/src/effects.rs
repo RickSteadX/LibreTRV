@@ -10,8 +10,9 @@
 //! `apply` takes one prefab to one holder in this order. The holder's intercepts (0x1B4) may catch
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
 //! carries one of its immunity tags, a running cooldown of its path, requirements (0x1DE) its
-//! holder, or with f2 its owner, fails, and outside a PvP world a PvP-only damage over time or
-//! death-save block; a `SetMode` asks an applied one's again (`Sim::set_mode`).
+//! holder, or with f2 its owner, fails, outside a PvP world a PvP-only damage over time,
+//! death-save block or 0x11A (f20), and in one an effect of base f3 false; a `SetMode` asks an
+//! applied one's again (`Sim::set_mode`).
 //! A 0x5C applies its list at each apply, a refresh's too (OBSERVED: Tomb Raiser soul gains under
 //! 1 s apart; its step TR2), to its holder, or with s1.f4 to its holder's owner and to no one
 //! without one (FACT `FUN_140792a30`; Solarion step SO2), its paths the content lacks skipped and
@@ -32,8 +33,8 @@
 //! its s1.f0 to its holder once, cast and mapped as its s1 says, and does nothing more, so is not
 //! held (FACT `FUN_140703910`; not held, ours). A 0x11A asks for a spawn
 //! ([`Application::spawns`]) and is not held, but a mob's whose prefab holds attachment effects
-//! (0x16A) is held and told for two ticks (`TOLD_HOLD`); a 0x220 sets its holder's removal once
-//! (FACT `FUN_1406ed7f0`), an ability entity's (`entities.rs`), and is not held. A copy of the
+//! (0x16A) is held and told for two ticks (`TOLD_HOLD`); each 0x220 sets its holder's removal
+//! anew, an ability entity's (`entities.rs`), and is not held (FACT `FUN_1406ed7f0`). A copy of the
 //! same prefab from the same caster is refreshed; of a mob's cast, the first copy its base's
 //! [`trove_content::tables::Refreshes`] lets, and a 0x108's fire leaves a held copy that takes no
 //! refresh alone (FACT `FUN_1406bbd20`; the fire's INFERRED, the Dreadnought's C19; Shadow Titans
@@ -262,6 +263,10 @@ const ATTACHMENTS: u64 = 0x16A;
 /// the Dreadnought's blast splitter 0.080 s on, both in f0; the margin ours).
 const TOLD_HOLD: Duration = Duration::from_millis(60);
 
+/// How near its end a holder is already due, which a 0x220 leaves as it is (FACT `FUN_1406ed7f0`,
+/// 1.19 × 10⁻⁷ s).
+const ALREADY_DUE: Duration = Duration::from_nanos(119);
+
 /// How long after its start an absorb with f5 removes its holder (FACT `FUN_1405f2f70`).
 pub(crate) const ABSORB_REMOVAL: Duration = Duration::from_millis(1);
 
@@ -449,9 +454,12 @@ pub enum Refusal {
     Cooldown,
     /// Its requirements (0x1DE) fail on the holder.
     Requirements,
-    /// It is a PvP-only damage over time ([`trove_content::tables::DamageOverTime::pvp_only`]) or
-    /// death-save block ([`EffectDetail::SaveBlock`]), and the world is not PvP.
+    /// It is a PvP-only damage over time ([`trove_content::tables::DamageOverTime::pvp_only`]),
+    /// death-save block ([`EffectDetail::SaveBlock`]) or spawn (0x11A f20, FACT `FUN_1407951b0`),
+    /// and the world is not PvP.
     PvpOnly,
+    /// Its base's f3 is false, and the world is PvP (FACT `FUN_1406bbe00` under `FUN_14092d550`).
+    PveOnly,
     /// The apply went deeper than `MAX_DEPTH`, or had reached `MAX_STEPS` prefabs.
     TooDeep,
     /// A copy from the same caster is held and stays as it is: a 0x108's fire by its own shape.
@@ -728,10 +736,14 @@ impl Sim {
         let pvp_only = match &effect.detail {
             EffectDetail::Damage(damage) => damage.pvp_only,
             EffectDetail::SaveBlock { pvp_only } => *pvp_only,
+            EffectDetail::Spawn(spawn) => spawn.flags[5],
             _ => false,
         };
         if pvp_only && !self.pvp {
             return Err(Refusal::PvpOnly);
+        }
+        if !effect.base.world_check && self.pvp {
+            return Err(Refusal::PveOnly);
         }
         Ok(())
     }
@@ -1184,9 +1196,7 @@ impl Sim {
                     added.end = Some(now);
                 }
                 if absorb.removes && self.ents.owner.contains_key(&ask.holder) {
-                    let gone = now + ABSORB_REMOVAL;
-                    let removal = self.ents.removal.entry(ask.holder).or_insert(gone);
-                    *removal = (*removal).min(gone);
+                    self.ents.remove_by(ask.holder, now + ABSORB_REMOVAL);
                 }
                 self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
                 return;
@@ -1622,9 +1632,11 @@ impl Sim {
     }
 
     /// A 0x220's removal of `holder` `seconds` after `now` (module docs): only an ability entity's,
-    /// only when they are 0 or more and no 0x220 set it before; its 0x142 still stands (INFERRED).
+    /// only when they are 0 or more, in place of the end it had, unless that is [`ALREADY_DUE`].
     fn set_removal(&mut self, holder: EntityId, seconds: f64, now: Instant) {
-        if !self.ents.owner.contains_key(&holder) || self.ents.removal.contains_key(&holder) {
+        let due = (self.ents.end(holder))
+            .is_some_and(|end| end.saturating_duration_since(now) <= ALREADY_DUE);
+        if !self.ents.owner.contains_key(&holder) || due {
             return;
         }
         let at = (seconds.is_finite() && seconds >= 0.0)

@@ -18,14 +18,17 @@
 //! - `stats`, 0x0E: a mob's, or what an ability entity inherited; `tags`, 0xD4: its prefab's, which
 //!   CanApply reads; `holder`: it holds effects, a mob, a player or an ability entity with 0x140;
 //! - `projectile`, 0xAE and 0x2E f3: its flight; `blast`, 0xB2: whether it has hit, only when it
-//!   has no projectile; `lifetime`, 0x142 f0: when it goes; `removal`: when a 0x220 has it go
-//!   ([`crate::effects`]); `fall`, 0x2E f1 and f3: what was thrown with no flight of its own, until
-//!   it rests; `pulsed`, 0x244 or 0x158: its last pulse ([`crate::ability_entities`]);
+//!   has no projectile; `lifetime`, 0x142 f0: when it goes; `removal`: when a 0x220, a death or
+//!   an absorb has it go, in place of its `lifetime` (FACT `FUN_1406ed7f0`: one time, which each
+//!   0x220 sets anew; [`crate::effects`]); `fall`, 0x2E f1 and f3: what was thrown with no
+//!   flight of its own, until it rests; `pulsed`, 0x244 or 0x158: its last pulse
+//!   ([`crate::ability_entities`]);
 //! - `stopped`: where it rests once stopped; `told`: who was told of its birth;
 //! - `body`, 0x0A f4 (the capsule), f11 and f12: what a sweep can touch of it, a mob's from its
 //!   seed, a player's [`Body::PLAYER`], a prop's from its prefab's capsule;
 //! - `brain`, 0x56, 0xDE and 0x6C: a mob's AI, swing, sheet, birth record and removal time;
 //!   `minion`, 0x56 and 0xDE: a minion's brain ([`crate::ability_entities`]), never a mob's;
+//!   `parts`, 0x1B2: a boss's or a minion's parts that come off (`crate::mobs`'s `parts`);
 //! - `session`: a player's session, its key in the player store; `prop`: a dungeon prop's own
 //!   ([`crate::dungeon_runs`]); `ally`: an ally's follow state; `marker`: a stationary target's;
 //! - `sided`, 0x0C f1 and 0x02's clamp: a player's chain's fuse on the mob side, with its clamp
@@ -60,6 +63,7 @@ use crate::effects::{NO_CASTER, PLAYER_TEAM};
 use crate::events::{EntityId, SessionId};
 use crate::instance::Vitals;
 use crate::mobs::Mind;
+use crate::mobs::parts::Parts;
 
 mod spawn;
 pub(crate) use spawn::Birth;
@@ -86,6 +90,7 @@ pub(crate) struct Entities {
     pub(crate) body: BTreeMap<EntityId, Body>,
     pub(crate) brain: BTreeMap<EntityId, Mind>,
     pub(crate) minion: BTreeMap<EntityId, Minion>,
+    pub(crate) parts: BTreeMap<EntityId, Parts>,
     pub(crate) session: BTreeMap<EntityId, SessionId>,
     pub(crate) prop: BTreeMap<EntityId, RunProp>,
     pub(crate) ally: BTreeMap<EntityId, Follow>,
@@ -167,6 +172,7 @@ impl Entities {
             body,
             brain,
             minion,
+            parts,
             session,
             prop,
             ally,
@@ -193,6 +199,7 @@ impl Entities {
         body.remove(&id);
         brain.remove(&id);
         minion.remove(&id);
+        parts.remove(&id);
         session.remove(&id);
         prop.remove(&id);
         ally.remove(&id);
@@ -208,6 +215,21 @@ impl Entities {
             held,
             hide,
         })
+    }
+
+    /// When `id` goes (module docs): its `removal` where one is set, else its `lifetime`.
+    pub(crate) fn end(&self, id: EntityId) -> Option<Instant> {
+        self.removal
+            .get(&id)
+            .or_else(|| self.lifetime.get(&id))
+            .copied()
+    }
+
+    /// Has `id` go at `at`, or at its end where that comes first: a death's, an absorb's or an
+    /// unhook's removal.
+    pub(crate) fn remove_by(&mut self, id: EntityId, at: Instant) {
+        let at = self.end(id).map_or(at, |end| end.min(at));
+        self.removal.insert(id, at);
     }
 
     /// The team caster `id` shows, 0x0C f1: 0 for no caster ([`NO_CASTER`]), the store's, else 1

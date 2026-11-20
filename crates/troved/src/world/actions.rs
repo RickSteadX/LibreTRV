@@ -39,8 +39,8 @@
 //! Tomb Raiser's since TR12, the Solarion's since SO14, the Bard's since BD7, the Fae
 //! Trickster's since faetrickster step FT6, the Lunar Lancer's since lunarlancer step LL10, the
 //! Vanguardian's since crimefighter step CF6, the Revenant's since spirittank step RV7, the
-//! Candy Barbarian's since candybarbarian step CB5 and the Shadow Hunter's since shadowhunter
-//! step SH5.
+//! Candy Barbarian's since candybarbarian step CB5, the Shadow Hunter's since shadowhunter step
+//! SH5 and the Pirate Captain's since piratelord step PC6.
 //!
 //! The forms, receivers and delays are OBSERVED in S1 and s1b (s7-net-events); answering at once,
 //! the echoed ping time, the quaternion of a yaw and the cancel as a refusal are INFERRED. The
@@ -212,9 +212,10 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 /// step TR12, the Solarion since its step SO14, the Bard since its step BD7, the Fae Trickster
 /// since faetrickster step FT6, the Lunar Lancer since lunarlancer step LL10, the Vanguardian since
 /// crimefighter step CF6, the Revenant since spirittank step RV7, the Candy Barbarian since
-/// candybarbarian step CB5, the Shadow Hunter since shadowhunter step SH5. Every class not listed
-/// keeps today's path, but for a basic shot [`EngineAbilities`] takes.
-pub(crate) const ENGINE_CLASSES: [&str; 16] = [
+/// candybarbarian step CB5, the Shadow Hunter since shadowhunter step SH5, the Pirate Captain
+/// since piratelord step PC6. Every class not listed keeps today's path, but for a basic shot
+/// [`EngineAbilities`] takes.
+pub(crate) const ENGINE_CLASSES: [&str; 17] = [
     "icemage",
     "chloromancer",
     "adventurer",
@@ -231,6 +232,7 @@ pub(crate) const ENGINE_CLASSES: [&str; 16] = [
     "spirittank",
     "candybarbarian",
     "shadowhunter",
+    "piratelord",
 ];
 
 /// The abilities whose interactions trove-world's engine runs, by [`prefab_key`], with how their
@@ -3856,7 +3858,10 @@ rings:
     /// the Shadow Hunter's arrows, Sacred Arrow, Sun Snare, the six seeker tiers and its prestige
     /// ring's arrow, its Seekers picker, Dark Whispers worn whole (its dodge buff of slot type 20,
     /// its two buffs a `setnone` of each other's tag), Shadow Blitz's swap worn by its nine gems,
-    /// and none unready.
+    /// and none unready. Since piratelord step PC6 the Pirate Captain's three throws, Razing
+    /// Tide's two and the prestige Defused Dummy, Plunderbuss and the parrot worn (Plunderbuss and
+    /// both First Mates a trigger skipping f30, the turrets' fuel and upgrade blasts their own),
+    /// Razing Tide's swap worn by its nine gems, its shotgun's period printed, and none unready.
     /// The fairy follows its player, the dragon and the parrot ride its bone (step DR4). A
     /// `setnone` and a chain's cut at a tag out of scope reach no mob troved serves (step DR5),
     /// and the breaths run since step DR11.
@@ -3938,6 +3943,7 @@ rings:
             "mods_01/bard/singing_crystal",
             "mods_02/dracolyte/primaryability_nova_ability",
             "mods_02/gunslinger/ability1_proximitymine_ability mods_02/knight/ability2_buff_ability",
+            "mods_02/piratelord/ability1_dummydefused_ability",
             "mods_02/shadowhunter/primaryability_rangedattack_ability",
             "mods_02/tombraiser/basicattack_360_ability",
             "mods_02/trickster/primaryability_bigblink_ability",
@@ -3946,6 +3952,8 @@ rings:
             "neonninja/shadow_flip_effect_shoot_2 neonninja/shadow_flip_effect_shoot_3",
             "neonninja/shadow_flip_effect_shoot_big_1 neonninja/shadow_flip_effect_shoot_big_2",
             "neonninja/shadow_flip_effect_shoot_big_3 neonninja/stasis_blade",
+            "piratelord/cannon piratelord/cannon_bomb piratelord/man_o_war",
+            "piratelord/man_o_war_bomb piratelord/pirate_dummy",
             "shadowhunter/revamp/basic_attack shadowhunter/revamp/basic_attack_fast",
             "shadowhunter/revamp/sacred_shooter shadowhunter/revamp/seeker_npc_01",
             "shadowhunter/revamp/seeker_npc_02 shadowhunter/revamp/seeker_npc_03",
@@ -4155,8 +4163,9 @@ rings:
         eprintln!("hit overrides (class, prefab, slot, an item of it no melee): {overrides:?}");
         // A class switch's quiet drop (knight step KN3): the listed knight's passive alone fills a
         // pool of a type it takes (the 0x1CC f1 map, no reset; step KN9), and the listed
-        // Solarion's passive and both Blasts, its stacks (step SO14); the types and the ready items
-        // that do are printed.
+        // Solarion's passive and both Blasts, its stacks (step SO14), and the Pirate Captain's
+        // turrets and passive, whose fuel is a First Mate's own, gone at the switch with it
+        // (piratelord step PC6); the types and the ready items that do are printed.
         let fuels = trove_content::tables::FuelDefs::load(&install).expect("the fuels");
         let fuels = fuels.iter();
         let quiet = fuels.filter(|(_, def)| !def.resets_at_switch() && def.map() == 1);
@@ -4177,7 +4186,12 @@ rings:
         let kit_fills: Vec<&str> = kits.iter().map(String::as_str).filter(ready).collect();
         let solarion = ["passive", "prismatic_burst", "prismatic_burst_gem"];
         let solarion = solarion.map(|name| format!("abilities/solarion/{name}"));
-        assert_eq!(kit_fills, [&retribution[..], &solarion[..]].concat());
+        let pirate = "cannon cannon_bomb man_o_war man_o_war_bomb passive_spawndoubloon".split(' ');
+        let pirate: Vec<String> = pirate
+            .map(|name| format!("abilities/piratelord/{name}"))
+            .collect();
+        let want = [&retribution[..], &pirate[..], &solarion[..]].concat();
+        assert_eq!(kit_fills, want);
         let items = abilities.iter().map(|ability| ability.path.as_str());
         let items: Vec<&str> = items.filter(ready).collect();
         eprintln!("fuel types a switch drops quietly {quiet:?}, ready items filling one {items:?}");
@@ -4362,7 +4376,10 @@ rings:
         // again, which reach Lunarform's swap of five items and the 0x2F6 that takes the energy
         // VFX off (lunarlancer step LL10), and the Vanguardian's passive, whose ranged stance's
         // swap and Touchdown's 0x2F6 it reaches (crimefighter step CF6), and the Shadow Hunter's
-        // Dark Whispers, whose dodge buff hears slot type 20 (shadowhunter step SH5).
+        // Dark Whispers, whose dodge buff hears slot type 20 (shadowhunter step SH5), and the Pirate
+        // Captain's Plunderbuss and both First Mates, whose turret bears the prestige Raiders: each
+        // trigger skips the three subclass damage tags (f30; piratelord step PC6).
+        let pirate = |name: &str| format!("abilities/piratelord/{name}");
         assert_eq!(
             lucky_kit,
             [
@@ -4377,7 +4394,10 @@ rings:
                 (lancer("madness_minion"), vec![]),
                 (lancer("transform_ult"), vec![]),
                 ("abilities/crimefighter/passive".to_owned(), vec![]),
-                (hunter("passive_shadowwhispers"), vec![20])
+                (hunter("passive_shadowwhispers"), vec![20]),
+                (pirate("passive_spawndoubloon"), vec![]),
+                (pirate("cannon"), vec![]),
+                (pirate("cannon_bomb"), vec![])
             ]
         );
         let turned: Vec<&&String> = (uses.iter())
@@ -4552,13 +4572,13 @@ rings:
         }
         eprintln!("behind a `setnone` or a cut, with what reaches them {gated:#?}");
         // The environment's lava and balefire on mobs but delve bosses, and two creatures'
-        // sequences, and since the Tomb Raiser's step TR8 the unlisted pirate lord's turrets' two
-        // upgrade blasts, reached through their 0x20E: none of them a mob troved serves (the
-        // roster's, the Titans' and what they bear), its brain's use, a listed class's or its
-        // gem's or a trap's, so no mob plays otherwise; and since step TR12 the listed Tomb
-        // Raiser's own two leech spawners, and since spirittank step RV7 the Revenant's leech
-        // spawner and its passive's death-save spawner, and since shadowhunter step SH5 the Shadow
-        // Hunter's two dodge buffs, each a `setnone` of the other's tag.
+        // sequences, and since the Tomb Raiser's step TR8 the pirate lord's turrets' two upgrade
+        // blasts, reached through their 0x20E (listed since piratelord step PC6): none of them a
+        // mob troved serves (the roster's, the Titans' and what they bear), its brain's use, a
+        // listed class's or its gem's or a trap's, so no mob plays otherwise; and since step TR12
+        // the listed Tomb Raiser's own two leech spawners, and since spirittank step RV7 the
+        // Revenant's leech spawner and its passive's death-save spawner, and since shadowhunter
+        // step SH5 the Shadow Hunter's two dodge buffs, each a `setnone` of the other's tag.
         let titans = trove_world::tower::TowerData::builtin().floors.iter();
         let titans: Vec<String> = titans.map(|floor| floor.titan.clone()).collect();
         let borne = prefabs.reach_mob(titans.iter().map(String::as_str)).borne;
@@ -4580,8 +4600,10 @@ rings:
         // But for the listed Tomb Raiser's beams and its ring's, whose leech the `setnone` over a
         // `zonetag` gates (its steps TR1 and TR12), and the Revenant's stab and Bashes, whose leech
         // the same gates, and its passive, whose spawner its cooldown's tag gates (spirittank step
-        // RV7).
-        let own = ["abilities/tombraiser/", "abilities/spirittank/"];
+        // RV7), and the Pirate Captain's First Mates, whose upgrade blasts their 180 s tag gates
+        // (piratelord step PC6).
+        let own =
+            ["tombraiser", "spirittank", "piratelord"].map(|class| format!("abilities/{class}/"));
         let leech = |holder: &&str| own.iter().any(|class| holder.starts_with(class));
         let roots: Vec<&&str> = (gated.iter())
             .filter(|(holder, _)| !leech(holder))
@@ -4862,6 +4884,32 @@ rings:
             .collect();
         let swap = "abilities/gems/shadowhunter_swap_basic_attack_to_basic_attack_fast".to_owned();
         assert_eq!(blitz, vec![vec![swap]; 9]);
+        // The Pirate Captain's (piratelord step PC6): Plunderbuss, worn whole, the parrot, and
+        // Razing Tide's swap, worn by each of its nine.
+        let pirate_worn = [pirate("passive_spawndoubloon"), pirate("parrot_familiar")];
+        assert_eq!(worn("piratelord"), pirate_worn);
+        let wire = (CLASS_NUMBERS.iter()).find(|(_, stem)| *stem == "piratelord");
+        let tide = catalog.items.iter().filter(|item| {
+            let gem = item.gem.as_ref().map(|gem| gem.class);
+            gem.is_some_and(|gem| wire.is_some_and(|(wire, _)| *wire == gem))
+        });
+        let tide: Vec<Vec<String>> = (tide.filter(|item| ready_gem(&item.path)))
+            .map(|item| wears(&item.path))
+            .collect();
+        let swap = "abilities/gems/piratelord_swap_explosiveturrets".to_owned();
+        assert_eq!(tide, vec![vec![swap]; 9]);
+        // Its shotgun, a bare wedge at the feet: a held one's period at attack speed 1, its
+        // `interruptible` else its end, beside the animation's 1.133 s.
+        let swings = trove_content::tables::Swings::load(&install).expect("the swings");
+        let shot = swings.get(&pirate("basic_melee")).first().expect("read");
+        let (period, hits) = (shot.interruptible().unwrap_or(shot.duration), shot.hits());
+        let hits: Vec<f32> = hits.collect();
+        eprintln!(
+            "the shotgun: period {period} s of {} s, hits at {hits:?}",
+            shot.duration
+        );
+        let pinned = shot.state == "ranged_shoot" && (shot.duration - 1.133).abs() < 0.001;
+        assert!(pinned, "{} {}", shot.state, shot.duration);
         assert_eq!(
             worn("adventurer"),
             [
@@ -4946,6 +4994,8 @@ rings:
         assert_eq!(refused("candybarbarian"), Vec::<String>::new());
         // The Shadow Hunter's nothing (shadowhunter step SH5).
         assert_eq!(refused("shadowhunter"), Vec::<String>::new());
+        // The Pirate Captain's (piratelord step PC6).
+        assert_eq!(refused("piratelord"), Vec::<String>::new());
         let (ninja_refused, refused) = (refused("neonninja"), refused("gunslinger"));
         eprintln!("unready: the neon ninja's {ninja_refused:?}, the gunslinger's {refused:?}");
         eprintln!("unready: the Dracolyte's {draco_refused:?}, the knight's {knight_refused:?}");

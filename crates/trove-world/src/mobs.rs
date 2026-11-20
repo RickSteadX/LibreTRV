@@ -3615,8 +3615,6 @@ pub(crate) struct Mind {
     pub(crate) uses: Uses,
     /// What it plays (`played`).
     pub(crate) played: played::Played,
-    /// Its parts that come off (`parts`).
-    pub(crate) parts: Option<parts::Parts>,
     /// The effect paths whose apply cooldown runs on it, until when ([`crate::effects`]).
     pub(crate) cooling: BTreeMap<String, Instant>,
     /// Who threw it, a piñata ([`crate::lootbox`]).
@@ -3637,7 +3635,6 @@ impl Mind {
         Self {
             uses: Uses::released(&items),
             played: played::Played::default(),
-            parts: (seed.prefab.as_ref().filter(|_| seed.boss)).and_then(parts::Parts::of),
             ai: Brain::new(view.entity, view.position, view.yaw, seed, born),
             swing: seed.swing,
             sheet: sheet::MobSheet::new(&seed.ai),

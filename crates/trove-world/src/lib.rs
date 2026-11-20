@@ -302,7 +302,8 @@ pub use edits::FlushPolicy;
 pub use effects::{MOB_TEAM, PLAYER_TEAM};
 pub use error::{CornerstoneRejection, EditRejection, RejectReason, WorldError};
 pub use events::{
-    BlockChange, EntityId, EntityIds, GrownHit, Outgoing, PlayerView, SessionId, WorldEvent,
+    BlockChange, Dressed, EntityId, EntityIds, GrownHit, Outgoing, PlayerView, SessionId,
+    WorldEvent,
 };
 pub use forge::{ForgeRefusal, UpgradeRequest};
 pub use gear::EquipRefusal;

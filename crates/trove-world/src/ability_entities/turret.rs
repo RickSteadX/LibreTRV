@@ -19,11 +19,16 @@
 //! Left out: the 0x16 first-use touch (as a mob's attack), the state's give-up and a kill's
 //! experience. A mob's use (`uses`) fires so too, at its target's box centre led by its velocity
 //! × 0xBA f26 (FACT `FUN_14078d860`; Shadow Titans step WP6b).
+//!
+//! Piratelord step PC3: a use of its own 0x72 ([`trove_content::tables::Prefabs::turret_throw`])
+//! throws as a mob's does, by one path (`Sim::brain_throw`; FACT `FUN_1407aa6b0` takes any
+//! non-player's brain target): at its state's `throw`, from its throw bone posed there, else at
+//! rest; the use ends at the later of `throw` and `interruptible` (FACT `LAB_1407aa750`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::Shooter;
+use trove_content::tables::{BrainThrow, KeyTimes, Shooter, THROW_BONE, THROW_EVENTS};
 
 use super::{EntitySpawn, PROJECTILE_SPEED, SHOT_MASK, distance, shot_yaw, unit};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
@@ -200,7 +205,9 @@ impl Sim {
     }
 
     /// The shot events of the turret `id`'s use due at `now` over `blocks` (module docs), each a
-    /// volley; the use ends with its animation, or at once without a shooter or its animation.
+    /// volley; the use ends with its animation, or for its own 0x72 at the later of `throw` and
+    /// `interruptible` ([`trove_content::tables::Prefabs::turret_throw`]), or at once without a shooter, a throw or its
+    /// animation.
     fn volleys(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let Some(burst) = self.ents.minion.get(&id).and_then(|minion| minion.burst) else {
             return Vec::new();
@@ -215,12 +222,15 @@ impl Sim {
             .and_then(|creature| content.prefabs.get(creature))
             .and_then(|prefab| prefab.sequences.first())
             .and_then(|sequence| sequence.abilities.first());
-        let shooter = ability
-            .and_then(|ability| content.prefabs.get(ability))
-            .and_then(|prefab| prefab.shooter.as_ref());
+        let used = ability.and_then(|ability| content.prefabs.get(ability));
+        let shooter = used.and_then(|used| used.shooter.as_ref());
         let times = creature
             .zip(ability)
             .and_then(|(creature, ability)| content.shots.get(creature, ability));
+        let thrower = used.and_then(|used| used.thrower.as_ref());
+        let thrown = (creature.zip(thrower)).and_then(|(creature, thrown)| {
+            Some((thrown, content.keys.get(creature, &thrown.state)?))
+        });
         let elapsed = now.saturating_duration_since(burst.began).as_secs_f32();
         let mut events = Vec::new();
         let mut fired = burst.fired;
@@ -233,11 +243,42 @@ impl Sim {
                 fired += 1;
             }
             lasts = elapsed < times.duration;
+        } else if let Some((thrown, times)) = thrown
+            && let [Some(throw), Some(end)] = THROW_EVENTS.map(|event| times.first(event))
+        {
+            if fired == 0 && throw <= elapsed {
+                events.extend(self.turret_throw(blocks, (id, thrown), times, elapsed, now));
+                fired = 1;
+            }
+            lasts = elapsed < throw.max(end);
         }
         if let Some(minion) = self.ents.minion.get_mut(&id) {
             minion.burst = lasts.then_some(Burst { fired, ..burst });
         }
         events
+    }
+
+    /// The turret `id`'s throw of `thrown` at `now` over `blocks`, `elapsed` into its state's
+    /// `times` (module docs): from its throw bone posed there, else at rest, else its feet.
+    fn turret_throw(
+        &mut self,
+        blocks: &Blocks,
+        (id, thrown): (EntityId, &BrainThrow),
+        times: &KeyTimes,
+        elapsed: f32,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let (Some(here), Some(spawned)) = (self.at(id, now), self.ents.spawned.get(&id)) else {
+            return Vec::new();
+        };
+        let yaw = self.yaw(id).unwrap_or(0.0);
+        let rest = || self.content.keys.rest(&spawned.prefab, THROW_BONE);
+        let bone = times.pose(THROW_BONE, elapsed).or_else(rest);
+        let from = bone.map_or(here, |pose| {
+            turned(here, pose.position, yaw, self.scale_of(id))
+        });
+        let target = self.ents.minion.get(&id).and_then(|minion| minion.target);
+        self.brain_throw(blocks, (id, thrown), (here, from, yaw), target, now)
     }
 
     /// Which way a shot of the mob `id` leaves `origin` at `now` at `speed` (module docs): at its

@@ -350,6 +350,17 @@ impl Prefabs {
         held.nth(index.parse::<usize>().ok()?).flatten()
     }
 
+    /// What the turret minion `creature` uses when it throws its own (piratelord step PC3): its
+    /// first sequence's first ability, a brain's 0x72 whose `Throw` names no spawner
+    /// ([`Prefab::throws`]); `None` for a mob, any other brain or use.
+    #[must_use]
+    pub fn turret_throw(&self, creature: &Prefab) -> Option<&Prefab> {
+        let turret = |brain: &&Behaviour| creature.is_minion() && brain.is("turret");
+        creature.behaviour.as_ref().filter(turret)?;
+        let used = self.get(creature.sequences.first()?.abilities.first()?)?;
+        (used.thrower.is_some() && used.throws.as_deref() == Some("")).then_some(used)
+    }
+
     /// Whether a chain names `path` and the install does not hold it.
     #[must_use]
     pub fn is_missing(&self, path: &str) -> bool {
@@ -578,7 +589,8 @@ pub struct Prefab {
     /// 0x02 f22: its health (default −1, which the client takes for dead).
     pub health: Option<f64>,
     /// 0x02 f6 (default false): hostile hits can hit it, so a player's minion of it is the mobs'
-    /// (INFERRED, the Solarion design's D19: 1 on the phoenix and the decoy, 0 on the plants).
+    /// (INFERRED, the Solarion design's D19: 1 on the phoenix and the decoy, 0 on the plants; in
+    /// the exe a hit's knockback moves its holder, FACT `FUN_1408bfb90`, `FUN_1408c1170`).
     pub hittable: bool,
     /// 0x02 f15, f24 and f25: what a hit takes of it.
     pub clamp: Option<HitClamp>,
@@ -1715,6 +1727,12 @@ impl HitClamp {
         };
         amount.max(self.least.max(0) as f64).min(most)
     }
+
+    /// Whether it takes every hit to 0: f15 0, or f24 0 without a share.
+    #[must_use]
+    pub fn takes_nothing(&self) -> bool {
+        self.share == 0.0 || (self.share < 0.0 && self.most == 0)
+    }
 }
 
 /// 0x210's check at its holder's birth (FACT `FUN_1407363f0`, `FUN_140735cb0`): it goes at once
@@ -2194,8 +2212,8 @@ impl Refreshes {
 /// schema's defaults for the fields a prefab leaves out).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectBase {
-    /// Field 3 (default true): checked by CanApply (FACT `FUN_1406bbe00`, the note's section
-    /// 3.6; against what is UNKNOWN, step 4 of the plan names a world flag).
+    /// Field 3 (default true): false refuses it in a PvP world (FACT CanApply `FUN_1406bbe00`
+    /// while `FUN_14092d550` is set; piratelord step PC2).
     pub world_check: bool,
     /// Field 4: the duration in seconds; negative never ends (default −3.4 × 10³⁸).
     pub duration: f32,
@@ -3637,9 +3655,10 @@ pub struct SpawnPrefabs {
     /// Field 18: the tags its spawns take (OBSERVED values `nokillcredit`, `noloot`, `noaffix`).
     pub tags: Vec<String>,
     /// The bools of fields 3, 9 and 12 (default true) and 13, 19 and 20 (default false), in that
-    /// order. f9 is whether its spawns drop loot (FACT, `FUN_1407954b0`'s help texts in field
-    /// order, which name f12 the team and f13 the owner's prefab; the engine's team of f9 and
-    /// stats of f12 are INFERRED, the Solarion's step SO9).
+    /// order. f20 refuses it outside a PvP world (FACT `FUN_1407951b0`). f9 is whether its spawns
+    /// drop loot (FACT, `FUN_1407954b0`'s help texts in field order, which name f12 the team and
+    /// f13 the owner's prefab; the engine's team of f9 and stats of f12 are INFERRED, the
+    /// Solarion's step SO9).
     pub flags: [bool; 6],
 }
 
@@ -4399,13 +4418,21 @@ impl Finder {
     }
 
     /// The class of it the engine does not run whole (ours; Shadow Titans step DN4): a `Chunk`
-    /// taking a type but [`CANDIDATE_TYPES`], [`SERVER_ENTITY`] and [`CHUNK_ENTITY`].
+    /// taking a type but [`CANDIDATE_TYPES`], [`SERVER_ENTITY`] and [`CHUNK_ENTITY`], or a
+    /// [`HAS_COMPONENT`] naming one not in [`COMPONENT_NAMES`] (piratelord step PC1).
     #[must_use]
     pub fn unrun(&self) -> Option<&'static str> {
         let known = |kind: &i64| {
             CANDIDATE_TYPES.contains(kind) || [SERVER_ENTITY, CHUNK_ENTITY].contains(kind)
         };
-        (self.chunk() && !self.types.iter().all(known)).then_some("Chunk")
+        let unnamed = (self.filter.nodes().into_iter()).any(|node| match node {
+            Filter::Class { name, tag, .. } => {
+                super::finder_class(name) == Some(HAS_COMPONENT) && component_named(tag).is_none()
+            }
+            Filter::Set { .. } => false,
+        });
+        let chunk = self.chunk() && !self.types.iter().all(known);
+        (chunk.then_some("Chunk")).or(unnamed.then_some(HAS_COMPONENT))
     }
 
     /// Whether it finds no one for want of a shape: kind 0, but for a `Chunk` whose f1 takes its
@@ -4421,8 +4448,8 @@ impl Finder {
         super::finder_class(&self.source) == Some("Chunk")
     }
 
-    /// Whether its filter tests its candidates' owner anywhere in it (a `HasTag` f1 or f2, FACT
-    /// `FUN_1406c5b10`), so that it finds minions alone.
+    /// Whether its filter tests its candidates' owner anywhere in it (a `HasTag` or `HasComponent`
+    /// f1 or f2, FACT `FUN_1406c5b10`, `FUN_1406c5a40`), so that it finds minions alone.
     #[must_use]
     pub fn owned(&self) -> bool {
         (self.filter.nodes().iter())
@@ -4443,8 +4470,9 @@ impl Finder {
 /// install; `FUN_1406c4040`). Left out, it is a class of no name, which passes every candidate.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Filter {
-    /// A class (`Hostile`, `IsOwner`, ...); for `HasTag` and `preventfiltertag` f0 its tag, and
-    /// for `HasTag` f1 and f2 its owner test.
+    /// A class (`Hostile`, `IsOwner`, ...); for `HasTag` and `preventfiltertag` f0 its tag, for
+    /// `HasComponent` f0 its component's name, and for `HasTag` and `HasComponent` f1 and f2 its
+    /// owner test.
     Class {
         name: String,
         tag: String,
@@ -4498,12 +4526,12 @@ impl Filter {
             };
         }
         let owner = match (boolean(fields, 1, false), boolean(fields, 2, false)) {
-            _ if !is(HAS_TAG) => TagOwner::Any,
+            _ if !is(HAS_TAG) && !is(HAS_COMPONENT) => TagOwner::Any,
             (true, _) => TagOwner::Searcher,
             (false, true) => TagOwner::Shared,
             (false, false) => TagOwner::Any,
         };
-        let tagged = is(HAS_TAG) || is(PREVENT_FILTER_TAG);
+        let tagged = is(HAS_TAG) || is(PREVENT_FILTER_TAG) || is(HAS_COMPONENT);
         Self::Class {
             tag: if tagged {
                 text(fields, 0)
@@ -4557,6 +4585,22 @@ pub const HAS_TAG: &str = "HasTag";
 
 /// The filter class of the candidates that hold tags but not its tag (FACT `0x1406c2960`).
 pub const PREVENT_FILTER_TAG: &str = "preventfiltertag";
+
+/// The filter class of the candidates whose prefab holds the component its f0 names, its f1 and
+/// f2 [`HAS_TAG`]'s owner tests (FACT `FUN_1406c5a40`, `FUN_1408c4840`: the name equals f0).
+pub const HAS_COMPONENT: &str = "HasComponent";
+
+/// The component names a [`HAS_COMPONENT`] reads, each with its kind (ours: the client registers
+/// its components with an empty name, FACT `FUN_1408eb0a0`; INFERRED from the one install user,
+/// the Pirate Captain's Doubloon, piratelord step PC1). A name not here leaves its finder unrun
+/// ([`Finder::unrun`]).
+pub const COMPONENT_NAMES: [(&str, u64); 1] = [("fuelupgrade", FUEL_UPGRADES_COMPONENT)];
+
+/// The kind of the component [`COMPONENT_NAMES`] names `name`.
+#[must_use]
+pub fn component_named(name: &str) -> Option<u64> {
+    (COMPONENT_NAMES.iter()).find_map(|&(named, kind)| (named == name).then_some(kind))
+}
 
 /// The filter sets whose members all pass, or one (FACT, the class names at `0x1413583c0`).
 pub const SET_ALL: &str = "SetAll";

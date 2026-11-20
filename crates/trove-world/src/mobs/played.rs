@@ -93,8 +93,8 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{
-    BrainShape, CHANNEL, CLASS_DIR, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED, Prefab, Prefabs,
-    ROTATE, Readiness, SwingSample, THROW_BONE, THROW_EVENTS, ThrowTarget,
+    BrainShape, BrainThrow, CHANNEL, CLASS_DIR, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED,
+    Prefab, Prefabs, ROTATE, Readiness, SwingSample, THROW_BONE, THROW_EVENTS, ThrowTarget,
 };
 
 use super::leap::Leg;
@@ -657,9 +657,23 @@ impl Sim {
         let Some(thrown) = used.and_then(|used| used.thrower.as_ref()) else {
             return Vec::new();
         };
-        let throw = &thrown.thrower;
         let (here, yaw, target) = (mind.ai.position(now), mind.ai.yaw(), mind.ai.target());
         let from = self.posed(id, THROW_BONE, now).map_or(here, |(at, ..)| at);
+        self.brain_throw(blocks, (id, thrown), (here, from, yaw), target, now)
+    }
+
+    /// The throw of `thrown` by `id`, a mob or a turret, at `target` at `now` over `blocks`
+    /// (module docs; one path for both, FACT `FUN_1407aa6b0`, piratelord step PC3): from `from`,
+    /// its throw bone, pulled out of a wall towards `here`, its feet, facing `yaw`.
+    pub(crate) fn brain_throw(
+        &mut self,
+        blocks: &Blocks,
+        (id, thrown): (EntityId, &BrainThrow),
+        (here, from, yaw): ([f32; 3], [f32; 3], f32),
+        target: Option<EntityId>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let throw = &thrown.thrower;
         let target = target.filter(|&target| !self.ents.dead(target));
         let aimed =
             target.and_then(|target| Some((self.aim_at(target, now)?, self.at(target, now)?)));

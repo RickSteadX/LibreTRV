@@ -107,7 +107,7 @@ impl CombatStats {
     }
 
     /// The stat an attack of `info` adds (module docs): field 26's, else the damage type's.
-    fn damage_stat(&self, info: &DamageInfo) -> Option<f32> {
+    pub(crate) fn damage_stat(&self, info: &DamageInfo) -> Option<f32> {
         let stat = if info.stat == -1 {
             match info.damage_type {
                 0 => PHYSICAL_DAMAGE,

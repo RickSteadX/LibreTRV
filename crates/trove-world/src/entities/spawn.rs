@@ -18,6 +18,7 @@ use crate::dungeon_runs::RunProp;
 use crate::effects::{MOB_TEAM, PLAYER_TEAM};
 use crate::events::{EntityId, SessionId};
 use crate::instance::Vitals;
+use crate::mobs::parts::Parts;
 use crate::mobs::{Mind, MobSeed, MobView};
 use crate::stats::STAT_COUNT;
 
@@ -42,7 +43,8 @@ pub(crate) enum Birth<'a> {
     },
     /// A minion's ([`crate::ability_entities`]): its prefab, the spawn asked for with its team
     /// settled, the 0x0E its birth sends, its vitals and brain, and the players told of it. It
-    /// reads the prefab's tags, 0x140, 0x0A and 0x142 as an ability entity's and a creature's.
+    /// reads the prefab's tags, 0x140, 0x0A, 0x142 and 0x216 as an ability entity's and a
+    /// creature's, and its 0x1B2 as a boss's.
     Minion {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
@@ -123,6 +125,9 @@ impl Entities {
                 self.stats.insert(id, seed.stats);
                 self.holder.insert(id, ());
                 self.body.insert(id, seed.body.clone());
+                let parts = seed.prefab.as_deref().filter(|_| seed.boss);
+                self.parts
+                    .extend(parts.and_then(Parts::of).map(|parts| (id, parts)));
                 self.brain.insert(id, Mind::new(view, seed, born));
             }
             Birth::Player { session, vitals } => {
@@ -201,6 +206,9 @@ impl Entities {
                 if let Some(at) = life_end(prefab, born) {
                     self.lifetime.insert(id, at);
                 }
+                self.hides(id, prefab, spawn.caster);
+                let parts = Parts::of_minion(prefab, spawn.caster);
+                self.parts.extend(parts.map(|parts| (id, parts)));
                 self.minion.insert(id, minion);
             }
             Birth::Ability {
@@ -247,11 +255,7 @@ impl Entities {
                 if prefab.at_spawn.is_some() {
                     self.holder.insert(id, ());
                 }
-                // Its owner is the one `owner` holds, its caster, not the root (ours).
-                if let Some(own) = prefab.holder_hide.filter(|own| own.hide.hides) {
-                    let on = if own.owners { spawn.caster } else { id };
-                    self.hide.insert(id, (on, own.hide));
-                }
+                self.hides(id, prefab, spawn.caster);
                 if let Some(projectile) = &prefab.projectile {
                     let flight = Flight::new(prefab, projectile, spawn);
                     self.projectile.insert(id, flight);
@@ -277,6 +281,15 @@ impl Entities {
                     self.lifetime.insert(id, at);
                 }
             }
+        }
+    }
+
+    /// The 0x216 of `id`, born of `prefab` cast by `caster`: its hide, set in its caster's flags or
+    /// its own as its f2 says. Its owner is the one `owner` holds, its caster, not the root (ours).
+    fn hides(&mut self, id: EntityId, prefab: &Prefab, caster: EntityId) {
+        if let Some(own) = prefab.holder_hide.filter(|own| own.hide.hides) {
+            let on = if own.owners { caster } else { id };
+            self.hide.insert(id, (on, own.hide));
         }
     }
 }

@@ -139,10 +139,7 @@ impl Instance {
     /// Whether the converter's holder `holder` lives at `now` and its end has not come (module
     /// docs).
     fn holds_on(&self, holder: EntityId, now: Instant) -> bool {
-        let ents = &self.sim.ents;
-        let ends = [ents.lifetime.get(&holder), ents.removal.get(&holder)];
-        let ended = ends.into_iter().flatten().any(|end| *end <= now);
-        self.sim.live(holder) && !ended
+        self.sim.live(holder) && self.sim.ents.end(holder).is_none_or(|end| end > now)
     }
 
     /// The cell at `pos` and the one under it where a converter may put a cell (module docs): in

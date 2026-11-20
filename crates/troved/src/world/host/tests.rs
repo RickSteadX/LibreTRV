@@ -13286,6 +13286,56 @@ fn an_attached_familiar_comes_and_goes_in_the_switchs_frame_and_is_told_nothing_
     drain(&mut to_alice);
 }
 
+/// Piratelord step PC4, its pieces: a minion's lost parts drop the pieces its owner's skin dressed
+/// it with at its birth. Alice's skin hangs `C_P_zq_pet_wing` at `AP_wing` on the pet skeleton,
+/// from key 0; her minion 900 loses its parts at `AP_wing` and `AP_tail`: the wing's piece 0 goes
+/// and its 0x1B2 entry names it, the tail's names none, and none is left. A minion of a skeleton
+/// her skin does not dress, and a mob, are told as their prefab's rig has it.
+#[test]
+fn a_minions_lost_parts_drop_the_pieces_its_owners_skin_dressed_it_with() {
+    use trove_content::tables::{PartEntry, RigPiece};
+    use trove_world::Dressed;
+    let (f, _, _) = bare_picker_kit(true, Vec::new(), Vec::new());
+    let part = |attach: &str, piece| PartEntry {
+        attach: attach.to_owned(),
+        share: 0.5,
+        sound: String::new(),
+        piece,
+    };
+    let lost = |wing| vec![(0, part("AP_wing", wing)), (1, part("AP_tail", None))];
+    let told = |dressed| {
+        let event = WorldEvent::MobPartsLost {
+            mob: EntityId(900),
+            parts: lost(None),
+            entries: 2,
+            pieces: 0,
+            now: true,
+            dressed,
+        };
+        let frames = f
+            .host
+            .encode(&event, SessionId(1), &Default::default(), None);
+        frames
+            .into_iter()
+            .flat_map(|(frame, _)| frame)
+            .collect::<Vec<_>>()
+    };
+    let dressed = |skeleton: &str| Dressed {
+        owner: EntityId(41),
+        skeleton: skeleton.to_owned(),
+        off: vec!["AP_wing".to_owned(), "AP_tail".to_owned()],
+    };
+    let wing = RigPiece {
+        key: 0,
+        model: "C_P_zq_pet_wing".to_owned(),
+    };
+    let worn = protocol::parts_lost(900, &lost(Some(wing)), (2, 0), true);
+    assert_eq!(told(Some(dressed(PET_SKELETON))), worn);
+    let plain = protocol::parts_lost(900, &lost(None), (2, 0), true);
+    assert_eq!(told(Some(dressed("zq_other.skeleton.gr2"))), plain);
+    assert_eq!(told(None), plain);
+}
+
 /// The bard's step BD2 (the Fae Trickster's FT2). A class's prefab f30 lists A (a 0x12C on a
 /// begin at 20 holding a 0x2C, to a marker), B (a 0x12C on f38, which the engine does not run) and
 /// C (a bare 0x1D2 tagged `transient`). A listed class wears A and C from the join: a switch out

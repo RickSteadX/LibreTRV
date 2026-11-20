@@ -3826,6 +3826,17 @@ fn cube_of(message: &RawMessage) -> Option<(u64, String, u64)> {
     ))
 }
 
+/// Where the loot cube a spawn in `message` shows stands.
+fn cube_at(message: &RawMessage) -> Option<[f32; 3]> {
+    use trove_entity::{EntityView, Val};
+    cube_of(message)?;
+    let view = EntityView::parse_lenient(message.field(1)?.value.as_bytes()?).ok()?;
+    let Val::Floats(at) = view.component(0x2e)?.field(0)? else {
+        return None;
+    };
+    at.try_into().ok()
+}
+
 /// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
 /// a_puppet_candy_barbarian`. A level 5 puppet of the install's Candy Barbarian, listed since
 /// candybarbarian step CB5, with its axe, 8 blocks off a watching client in play, by faes that
@@ -4559,4 +4570,409 @@ async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stack
         (ids.len() == 2).then_some(())
     };
     watched.until(world, from, copies).await;
+}
+
+/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
+/// a_puppet_pirate_captain`. A level 5 puppet of the install's Pirate Captain, listed since
+/// piratelord step PC6, by faes that neither die nor walk and hurt little, a client watching.
+/// Pretend Pirate spends 65 of the full energy; its decoy pulls the faes, loses its health in
+/// thirds and its 16 parts to their hits and blows up at its death, hitting them. The shotgun:
+/// Doubloons of the captain's own, none the watcher's, 0.9 s apart at least, each picked for 10 %
+/// of the most energy. First Mate: a turret whose birth hides the captain's slot 28 and puts on the
+/// speed buff, whose bullets hit, and whose third Doubloon puts the 180 s tag on. A second, away
+/// from the faes: the first goes at its birth, its inherited tier gives it fuel 3, one speed buff
+/// and one tag held, and it stands 8 s past its last Doubloon, past its 10 s. Man o' War: shells
+/// blowing up by the faes, each a Doubloon in its block's middle, a second at once refused. With
+/// Razing Tide, once that turret has gone: First Mate's turret bursts at its birth, hitting a fae,
+/// and the gem Man o' War fires its PvE blast alone, its PvP one alone once PvP is on. The watcher
+/// is told the Doubloon's effects, as any effect's add.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_and_bursts_them() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    use trove_admin::{LevelSetParams, MobName, PrefabPath, WorldName, WorldPvpParams, WorldRef};
+    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+        eprintln!("TROVE_INSTALL is not set; skipped");
+        return;
+    };
+    if !root.join("manifest.txt").is_file() {
+        eprintln!("no Trove install at {}: skipped", root.display());
+        return;
+    }
+    let install = trove_content::Install::open(&root).expect("the install opens");
+    let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let mut content = Arc::unwrap_or_clone(content);
+    // Faes that neither die nor walk, and hurt little.
+    let mobs = include_str!("../../../data/mobs.yaml");
+    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
+    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
+    let tuning = include_str!("../../../data/tuning.yaml");
+    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
+    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
+    let (biomes, traps) = (
+        include_str!("../../../data/biomes.yaml"),
+        include_str!("../../../data/traps.yaml"),
+    );
+    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let content = Arc::new(content);
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base).expect("the classes load");
+    let players = players.with_world(&content);
+    // Two accounts with a Razing Tide in the Pirate Captain's first gem slot.
+    let gemmed = Arc::new(Mutex::new(Vec::new()));
+    let ids_of = Arc::clone(&gemmed);
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        for glyph in [HIDDEN_ACCOUNT, 900_000_000_000_505] {
+            let allowed = store
+                .accounts()
+                .allow(admin, &glyph.to_string(), Some("Gemmed"));
+            let id = allowed.unwrap().id;
+            store.import().skip(admin, id).unwrap();
+            let gem = trove_store::ItemRow {
+                container: trove_world::inventory::ContainerKind::Gems.index(),
+                slot: 8 << 16,
+                prefab: "item/gem/large/blue_piratelord_swap_t110".into(),
+                count: 1,
+                data: None,
+            };
+            store.items().write(id, &[gem], &[]).unwrap();
+            ids_of.lock().unwrap().push(id.0 as u64);
+        }
+    };
+    let harness = Harness::start_with(Options {
+        content: Some(Arc::new(
+            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
+        )),
+        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
+        world_content: Some(content),
+        prepare: Some(Box::new(prepare)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(PLAYER, "Watcher").await;
+    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+    let watcher = player.entity;
+    // A level 5 captain of `account`.
+    let captain = async |account: u64| {
+        let puppet = add(&harness, account, true).await;
+        let class = ClassName::new("piratelord").unwrap();
+        let level = Request::LevelSet(LevelSetParams {
+            account: AccountRef::Id(AccountId(account)),
+            level: 5,
+            class: Some(class.clone()),
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+        act(&harness, puppet.id, PuppetAction::Class { class }).await;
+        puppet.id
+    };
+    let puppet = captain(account).await;
+    let gemmed: Vec<u64> = gemmed.lock().unwrap().clone();
+    let (one, two) = (captain(gemmed[0]).await, captain(gemmed[1]).await);
+    let switched = Instant::now();
+    let me = status(&harness, puppet).await.entity;
+    let path = |name: &str| format!("abilities/piratelord/{name}");
+    let press = async |puppet: u32, name: &str, aim: Option<[f32; 3]>| {
+        let path = Some(PrefabPath::new(path(name)).unwrap());
+        act(&harness, puppet, PuppetAction::Ability { path, aim }).await
+    };
+    // `puppet` stands at `at`, facing `to`.
+    let stand = async |puppet: u32, at: [f32; 3], to: [f32; 3]| {
+        let [x, y, z] = at;
+        act(&harness, puppet, PuppetAction::Teleport { x, y, z }).await;
+        let yaw_degrees = (to[0] - x).atan2(to[2] - z).to_degrees();
+        act(&harness, puppet, PuppetAction::Face { yaw_degrees }).await;
+    };
+    let held = |log: &[RawMessage], holder, name: &str| {
+        (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path(name))?)))
+    };
+    // The entries of `name` added to the captain in `log`.
+    let copies = |log: &[RawMessage], name: &str| {
+        let added = (0..log.len()).filter_map(|i| held(&log[i..=i], me, name));
+        added.collect::<std::collections::BTreeSet<_>>().len()
+    };
+    // The spawns in `log` of `name`, with where in `log` each came.
+    let born = |log: &[RawMessage], name: &str| -> Vec<(usize, reading::ShownObject)> {
+        let named = |(at, shown): (usize, Option<reading::ShownObject>)| {
+            let shown = shown.filter(|s| s.asset_path.as_deref() == Some(&path(name)))?;
+            Some((at, shown))
+        };
+        (log.iter().map(reading::parse_object_spawn).enumerate())
+            .filter_map(named)
+            .collect()
+    };
+    let gone = |log: &[RawMessage], entity| {
+        (log.iter()).position(|m| reading::parse_object_despawn(m) == Some(entity))
+    };
+    // The Doubloons of `owner` in `log`: where each came and where it was picked, if it was.
+    let doubloons = |log: &[RawMessage], owner: u64| -> Vec<(usize, Option<usize>)> {
+        let cubes = (log.iter().enumerate()).filter_map(|(at, m)| Some((at, cube_of(m)?)));
+        let mine = cubes.filter(|(_, (_, item, own))| *own == owner && *item == path("doubloon"));
+        let picked = |cube: u64| {
+            log.iter().position(|m| {
+                let update = wire::WorldEntityUpdate::from_raw(m).ok();
+                update.is_some_and(|update| update.entity_or_container_id as u64 == cube)
+            })
+        };
+        mine.map(|(at, (cube, ..))| (at, picked(cube))).collect()
+    };
+    let told = |log: &[RawMessage], who: u64, event: &str| -> Vec<Vec<Param>> {
+        let events = log
+            .iter()
+            .filter(|m| m.type_id == wire::WorldNetEvent::TYPE_ID);
+        let named =
+            |(at, name, params): (u64, String, _)| (at == who && name == event).then_some(params);
+        events.map(server_event).filter_map(named).collect()
+    };
+    // Where in `log` the captain's slot 28 flags are told.
+    let hidden = |log: &[RawMessage]| {
+        use trove_entity::UpdateView;
+        log.iter().position(|m| {
+            let update = wire::WorldEntityUpdate::from_raw(m).ok();
+            let update = update.filter(|update| update.entity_or_container_id as u64 == me);
+            let view = (update.as_ref()).and_then(|u| UpdateView::parse_lenient(&u.state).ok());
+            let slots = view.and_then(|view| view.component(0x84)?.patch(0, 2));
+            slots.is_some_and(|slots| slots.entries.iter().any(|(slot, _)| *slot == 28))
+        })
+    };
+    let energy_after = async |since: u64| {
+        let deadline = Instant::now() + TIMEOUT;
+        while energy_told(&harness, puppet).await <= since {
+            assert!(Instant::now() < deadline, "no energy told");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        status(&harness, puppet).await.energy.expect("told")
+    };
+    let world = &mut player.world;
+    let mut watched = Watched::default();
+
+    // The watcher tells where it stands. A pack of three faes 8 blocks off; the gemmed far away.
+    let [x, y, z] = status(&harness, puppet).await.position;
+    world.send(&movement_update(watcher, [x, y, z], 1.0)).await;
+    stand(puppet, [x + 8.0, y, z], [x, y, z]).await;
+    let fae = MobName::new("fae").unwrap();
+    act(&harness, puppet, PuppetAction::Spawn { mob: fae, count: 3 }).await;
+    stand(one, [x - 60.0, y, z], [x, y, z]).await;
+    stand(two, [x - 70.0, y, z], [x, y, z]).await;
+    stand(puppet, [x + 8.0, y, z - 10.0], [x + 8.0, y, z]).await;
+    watched.read_for(world, Duration::from_millis(300)).await;
+    // The puppets' parrots are shown as mobs too.
+    let mut pack = status(&harness, puppet).await.mobs;
+    pack.retain(|mob| (mob.asset_path.as_deref()).is_some_and(|path| path.starts_with("npc/")));
+    assert_eq!(pack.len(), 3);
+    let ids: Vec<u64> = pack.iter().map(|fae| fae.entity).collect();
+    let struck = |m: &RawMessage| ids.iter().any(|&fae| received_by(m, fae).is_some());
+    let hit = |log: &[RawMessage]| log.iter().position(struck);
+    let centre = [0, 1, 2].map(|k| pack.iter().map(|fae| fae.position[k]).sum::<f32>() / 3.0);
+    let off = |dz: f32| [centre[0], centre[1], centre[2] + dz];
+
+    // Pretend Pirate into the pack once the switch's 4 s have run: 65 of the full energy spent;
+    // the decoy loses its health in thirds and its 16 parts to the faes' hits, and its blast at
+    // its death hits them.
+    let wait = Duration::from_millis(4_500).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    stand(puppet, off(-6.0), centre).await;
+    let (from, since) = (watched.log.len(), energy_told(&harness, puppet).await);
+    press(puppet, "pirate_dummy", Some(centre)).await;
+    let spent = energy_after(since).await;
+    // The switch leaves it full; nothing tells the class's most, which is above the base stats'.
+    let most = f64::from(spent as i32 + 65);
+    let blast = |log: &[RawMessage]| born(log, "pirate_dummy_effect_explosion").pop();
+    let blast = watched.until(world, from, blast).await.0;
+    let log = &watched.log[from..];
+    let decoy = born(log, "pirate_dummy_effect_decoy")[0].1.entity;
+    let mut healths: Vec<f64> = log.iter().filter_map(|m| health_of(m, decoy)).collect();
+    healths.dedup();
+    assert_eq!(healths, [2.0, 1.0, 0.0]);
+    assert_eq!(told(log, decoy, "DetachPart").len(), 16);
+    assert!(gone(log, decoy).is_some());
+    watched.until(world, from + blast, hit).await;
+
+    // The shotgun at a fae every 0.25 s for 3 s: Doubloons of the captain's own, none the
+    // watcher's, 0.9 s apart at least, each picked for 10 % of the most energy.
+    let fae = &pack[0];
+    let at = [fae.position[0], fae.position[1], fae.position[2] - 2.5];
+    stand(puppet, at, fae.position).await;
+    let shoot = async |watched: &mut Watched, world: &mut Client, times: usize| {
+        for _ in 0..times {
+            press(puppet, "basic_melee", Some(fae.position)).await;
+            watched.read_for(world, Duration::from_millis(250)).await;
+        }
+    };
+    let shot_from = watched.log.len();
+    shoot(&mut watched, world, 12).await;
+    watched.read_for(world, Duration::from_millis(1_200)).await;
+    let shot = &watched.log[shot_from..];
+    let cubes = doubloons(shot, me);
+    assert!(hit(shot).is_some() && !cubes.is_empty() && doubloons(shot, watcher).is_empty());
+    let times: Vec<Instant> = cubes
+        .iter()
+        .map(|(at, _)| watched.at[shot_from + at])
+        .collect();
+    assert!(
+        times
+            .windows(2)
+            .all(|two| two[1] - two[0] >= Duration::from_millis(900))
+    );
+    let picked = doubloons(&watched.log[from..], me);
+    assert!(picked.iter().all(|cube| cube.1.is_some()));
+    let now = f64::from(status(&harness, puppet).await.energy.expect("told") as i32);
+    let count = picked.len() as f64;
+    let want = (f64::from(spent as i32) + count * 0.1 * most).min(most);
+    eprintln!(
+        "{count} Doubloons: {:.1} % of the most energy",
+        now * 100.0 / most
+    );
+    assert!(
+        (now - want).abs() <= count + 1.0,
+        "{:.1} %",
+        want * 100.0 / most
+    );
+
+    // First Mate by the pack: a turret, the captain's slot 28 hidden and the speed buff on; its
+    // bullets hit the faes; the shotgun until its third Doubloon puts the 180 s tag on.
+    let speed = "cannon_effect_turret_onspawn_owner_statmod";
+    let tag = "cannon_effect_turret_upgrade_tag_1";
+    let from = watched.log.len();
+    press(puppet, "cannon", Some(off(-1.5))).await;
+    let turret = |log: &[RawMessage]| born(log, "cannon_effect_turret").pop();
+    let (first_at, first) = watched.until(world, from, turret).await;
+    watched.until(world, from, hidden).await;
+    watched.until(world, from, |log| held(log, me, speed)).await;
+    watched.read_for(world, Duration::from_millis(1_500)).await;
+    let bullet = born(&watched.log[from..], "cannon_bullet")[0].0;
+    assert!(hit(&watched.log[from + bullet..]).is_some());
+    let deadline = Instant::now() + TIMEOUT;
+    while held(&watched.log[from..], me, tag).is_none() {
+        assert!(Instant::now() < deadline, "no tier tag");
+        shoot(&mut watched, world, 1).await;
+    }
+
+    // A second First Mate 16 blocks from the faes: the first goes; the second's fuel reaches 3
+    // by the tag; one speed buff and one tag held; the shotgun for 3.5 s, and it stands until 8 s
+    // after its last Doubloon, past its 10 s.
+    let far = off(-16.0);
+    stand(puppet, off(-14.0), far).await;
+    let second_from = watched.log.len();
+    press(puppet, "cannon", Some(far)).await;
+    let (second_at, second) = watched.until(world, second_from, turret).await;
+    let (second_born, second) = (watched.at[second_from + second_at], second.entity);
+    let three = |fuel: &Vec<Param>| fuel[0] == Param::Uint(4) && fuel[2] == Param::F32(3.0);
+    let fuelled = |log: &[RawMessage]| {
+        let fuel = told(log, second, "OnFuelChanged");
+        fuel.iter().any(three).then_some(())
+    };
+    watched.until(world, second_from, fuelled).await;
+    let went = gone(&watched.log[second_from..], first.entity).expect("the first goes");
+    let went = watched.at[second_from + went];
+    let apart = went.max(second_born) - went.min(second_born);
+    assert!(apart < Duration::from_millis(100), "{apart:?}");
+    assert!(second_born - watched.at[from + first_at] < Duration::from_secs(10));
+    let since = &watched.log[from..];
+    assert_eq!((copies(since, speed), copies(since, tag)), (1, 1));
+    stand(puppet, at, fae.position).await;
+    let fed_from = watched.log.len();
+    shoot(&mut watched, world, 14).await;
+    stand(puppet, off(-8.0), far).await;
+    let done = |log: &[RawMessage]| gone(log, second);
+    let ended = fed_from + watched.until(world, fed_from, done).await;
+    let ended = watched.at[ended];
+    let fed = doubloons(&watched.log[fed_from..], me);
+    let last = fed
+        .iter()
+        .filter_map(|cube| cube.1)
+        .max()
+        .expect("one picked");
+    let stood = ended - watched.at[fed_from + last];
+    eprintln!("the second First Mate stood {stood:?} past its last Doubloon");
+    assert!((Duration::from_millis(7_400)..=Duration::from_millis(8_700)).contains(&stood));
+    assert!(ended - second_born > Duration::from_millis(10_300));
+
+    // Man o' War once its 35 s have run: shells blowing up by the faes, a Doubloon each; a second
+    // at once is refused.
+    let wait = Duration::from_millis(35_500).saturating_sub(switched.elapsed());
+    watched.read_for(world, wait).await;
+    stand(puppet, off(-6.0), centre).await;
+    let from = watched.log.len();
+    press(puppet, "man_o_war", Some(off(-3.0))).await;
+    let blasts =
+        |log: &[RawMessage]| Some(born(log, "man_o_war_explosion")).filter(|b| b.len() >= 2);
+    let shells = watched.until(world, from, blasts).await;
+    let (mow_at, mow) = born(&watched.log[from..], "man_o_war_effect_turret")[0].clone();
+    let (mow_born, mow) = (watched.at[from + mow_at], mow.entity);
+    assert!(!born(&watched.log[from..], "man_o_war_projectile").is_empty());
+    // Each blast's own Doubloon, in the middle of its block, after it; Plunderbuss's go to a fae's.
+    let doubloon = |m: &RawMessage| {
+        cube_of(m).is_some_and(|(_, item, own)| own == me && item == path("doubloon"))
+    };
+    let mut cubes: Vec<(usize, [f32; 3])> = (watched.log[from..].iter().enumerate())
+        .filter(|(_, m)| doubloon(m))
+        .filter_map(|(at, m)| Some((at, cube_at(m)?)))
+        .collect();
+    for (at, shell) in &shells {
+        let [sx, sy, sz] = shell.position.expect("placed");
+        let near = |fae: &trove_admin::results::SeenMob| {
+            (fae.position[0] - sx).hypot(fae.position[2] - sz) < 3.0
+        };
+        assert!(pack.iter().any(near), "a shell at {sx} {sz}");
+        let middle = [sx, sy, sz].map(|v| v.floor() + 0.5);
+        let own = |(after, cube): &(usize, [f32; 3])| {
+            *after >= *at && (0..3).all(|k| (cube[k] - middle[k]).abs() < 0.01)
+        };
+        let cube = cubes.iter().position(own);
+        let cube = cube.unwrap_or_else(|| panic!("no Doubloon at {middle:?}: {cubes:?}"));
+        cubes.remove(cube);
+    }
+    let again = watched.log.len();
+    press(puppet, "man_o_war", Some(off(-3.0))).await;
+    watched.read_for(world, Duration::from_millis(1_000)).await;
+    assert!(born(&watched.log[again..], "man_o_war_effect_turret").is_empty());
+
+    // Razing Tide, once the captain's Man o' War has gone: the first gemmed captain's First Mate
+    // bursts at its birth, a fae hit after it and before its turret's first bullet, and its Man o'
+    // War fires the PvE blast alone; with PvP on, the second's the PvP blast alone.
+    let wait = Duration::from_millis(15_500).saturating_sub(mow_born.elapsed());
+    watched.read_for(world, wait).await;
+    assert!(gone(&watched.log[from..], mow).is_some());
+    let spawned = "man_o_war_bomb_effect_turret_onspawn_spawnprefab";
+    let pve = format!("{spawned}_explosion");
+    let pvp = format!("{spawned}_pvp_explosion");
+    let gem_throw = async |watched: &mut Watched, world: &mut Client, puppet, name, shown: &str| {
+        stand(puppet, off(6.0), centre).await;
+        let from = watched.log.len();
+        press(puppet, name, Some(off(2.0))).await;
+        let shows = |log: &[RawMessage]| born(log, shown).pop();
+        watched.until(world, from, shows).await;
+        watched.read_for(world, Duration::from_millis(500)).await;
+        from
+    };
+    let burst = "cannon_bomb_effect_turret_onspawn_spawnprefab_explosion";
+    let from = gem_throw(&mut watched, world, one, "cannon_bomb", burst).await;
+    let lands = |log: &[RawMessage]| {
+        let after = &log[born(log, burst)[0].0..];
+        let bullets = born(after, "cannon_bullet");
+        hit(&after[..bullets.first().map_or(after.len(), |shot| shot.0)])
+    };
+    watched.until(world, from, lands).await;
+    let from = gem_throw(&mut watched, world, one, "man_o_war_bomb", &pve).await;
+    assert!(born(&watched.log[from..], &pvp).is_empty());
+    let pvp_on = Request::WorldPvp(WorldPvpParams {
+        world: WorldRef::Name(WorldName::new("hub").unwrap()),
+        enabled: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&pvp_on).await.unwrap();
+    let from = gem_throw(&mut watched, world, two, "man_o_war_bomb", &pvp).await;
+    assert!(born(&watched.log[from..], &pve).is_empty());
+
+    // The watcher is told the Doubloon's three effects on the captain, as any effect's add (the
+    // official's UNKNOWN).
+    let effects = "heal upgrade_turret_spawner upgrade_turret_lifetime_spawner";
+    for name in effects
+        .split(' ')
+        .map(|name| format!("doubloon_effect_{name}"))
+    {
+        assert!(held(&watched.log, me, &name).is_some(), "{name}");
+    }
 }

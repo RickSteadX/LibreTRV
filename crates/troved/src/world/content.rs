@@ -95,7 +95,7 @@ pub use self::look::{
 pub(crate) use self::mobs::plain_view;
 pub use self::mobs::{
     ACTIVATION_COMPONENTS, BIRTH_COMPONENTS, CREATURE_KIND, HUB_TAG, MOB_SLOTS, MOB_STATS,
-    MinionBirth, MobCatalog, MobPrefab, MobRefusal, familiar_birth, minion_birth,
+    MinionBirth, MobCatalog, MobPrefab, MobRefusal, dressed_pieces, familiar_birth, minion_birth,
     minion_states_wire,
 };
 pub use self::player::{MasteryShown, OwnIds, PlayerProfile};

@@ -436,10 +436,12 @@ impl WorldContent {
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
-        // And the mobs their chains bear, which swing and play by their brains (PG3, PG4).
+        // And the mobs their chains bear, which swing and play by their brains (PG3, PG4), and
+        // the players' turrets that throw their own (piratelord step PC3).
         let borne = prefabs.reach_mob(titans.iter().copied()).borne.into_iter();
+        let turrets = (prefabs.iter()).filter(|p| prefabs.turret_throw(p).is_some());
         let swung: Vec<&str> = (titans.iter().copied())
-            .chain(borne.map(|creature| creature.path.as_str()))
+            .chain(borne.chain(turrets).map(|creature| creature.path.as_str()))
             .collect();
         let swings = CreatureSwings::load(install, &abilities, &prefabs, &swung);
         let channels = ClassChannels::load(install, &abilities, &prefabs)?;
