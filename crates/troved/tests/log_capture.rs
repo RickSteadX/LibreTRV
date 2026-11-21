@@ -267,6 +267,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         .send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     let loaded = world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
+    world.expect(wire::WorldNetEvent::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     for marker in [NAME, CLASS_MARKER] {
         assert!(

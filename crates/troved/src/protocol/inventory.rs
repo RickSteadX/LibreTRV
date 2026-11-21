@@ -586,7 +586,7 @@ pub fn inventory_update(
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` after a store purchase: the deltas of `update` as
 /// [`inventory_update`] gives them, then 0xA6 holding its `wallet` after it ([`wallet_body`]; shop
-/// design section 8).
+/// design section 8), then any `claims` delta, its receipt's (rewards design section 3.6).
 ///
 /// # Errors
 ///
@@ -596,10 +596,14 @@ pub fn bought_update(
     update: &InventoryUpdate,
     wallet: &Wallet,
     items: &ItemCatalog,
+    claims: Option<&Delta>,
 ) -> Result<RawMessage, BuildError> {
     let mut run = UpdateBuilder::new();
     push_inventory(&mut run, update, items)?;
     run.push(&wallet_body(wallet, &std::collections::BTreeSet::new())?);
+    if let Some(claims) = claims {
+        run.push_delta(claims);
+    }
     Ok(entity_update(entity, &[run.bytes()]))
 }
 

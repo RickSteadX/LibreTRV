@@ -104,7 +104,8 @@ impl WorldHost {
         let claimed = claimed.map(|state| serde_json::to_value(state).unwrap_or_default());
         let mark = claimed.as_ref().map(|state| (DEALS_KEY, state));
         let cost = Cost::Paid(session, currency, paid);
-        let update = self.grant_marked(store, account, sold, cost, mark)?.update;
+        let update = self.grant_marked(store, account, sold, cost, mark.as_slice())?;
+        let update = update.update;
         let tab = sold.tab.clone().unwrap_or_default();
         Ok((tab, Bought::Paid { paid, update }))
     }

@@ -8,13 +8,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use trove_content::Install;
 
-use trove_content::tables::FuelDefs;
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys, CreatureShots,
     CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
     ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Plants, PowerRankTable,
     Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
+use trove_content::tables::{DailyBonuses, FuelDefs, LoginSchedule, StarBarTiers};
 
 use crate::block::BlockCatalog;
 use crate::class::ClassCatalog;
@@ -120,6 +120,12 @@ pub struct WorldContent {
     pub professions: Professions,
     /// What each claim grants ([`Claims`]); empty unless read or given.
     pub claims: Claims,
+    /// The claims the Star Bar's fills pay ([`StarBarTiers`]); empty unless read or given.
+    pub star_bar: StarBarTiers,
+    /// The weekdays' Daily Bonus stat rows ([`DailyBonuses`]); empty unless read or given.
+    pub daily_bonus: DailyBonuses,
+    /// The New Player Rewards' days ([`LoginSchedule`]); none unless read or given.
+    pub new_player: Option<LoginSchedule>,
     /// The Shadow Tower's floor sets ([`FloorSets`]), which a Titan's birth takes its level, world
     /// tags and name from ([`WorldContent::titan_seed`]); empty unless read or given.
     pub floor_sets: FloorSets,
@@ -181,6 +187,9 @@ impl WorldContent {
             auras: AuraBook::default(),
             professions: Professions::default(),
             claims: Claims::default(),
+            star_bar: StarBarTiers::default(),
+            daily_bonus: DailyBonuses::default(),
+            new_player: None,
             floor_sets: FloorSets::default(),
             vault_keys: Vec::new(),
             lootboxes: LootboxBook::default(),
@@ -381,14 +390,14 @@ impl WorldContent {
     /// mobs and props, [`AbilityUses::load`]), and from that table the attacks and the mobs'
     /// kinds, the classes' throw points ([`ThrowPoints::load`]), the creatures' shots and text keys
     /// ([`CreatureShots::load`], [`CreatureKeys::load`]) with the swings and keys of
-    /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims and floor sets
-    /// ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`], [`Claims::load`],
-    /// [`FloorSets::load`]), the gear upgrade costs ([`ItemUpgrades::load`]), the Loot
-    /// Collector's yields ([`DeconstructBook::load`]), the lockboxes' tables
-    /// ([`LootboxBook::load`]), what a store product may show ([`Shown::load`]), the fuel
-    /// definitions ([`FuelDefs::load`]) and gardening's tables ([`Plants::load`], whose seeds join
-    /// the block catalog), from the user's install. Only archive files are read,
-    /// through trove-content.
+    /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims, the Star Bar's
+    /// tiers and floor sets ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`],
+    /// [`Claims::load`], [`StarBarTiers::load`], [`FloorSets::load`]), the gear upgrade costs
+    /// ([`ItemUpgrades::load`]), the Loot Collector's yields ([`DeconstructBook::load`]), the
+    /// lockboxes' tables ([`LootboxBook::load`]), what a store product may show
+    /// ([`Shown::load`]), the fuel definitions ([`FuelDefs::load`]) and gardening's tables
+    /// ([`Plants::load`], whose seeds join the block catalog), from the user's install. Only
+    /// archive files are read, through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
@@ -465,6 +474,7 @@ impl WorldContent {
         let auras = AuraBook::load(install);
         let professions = Professions::load(install)?;
         let claims = Claims::load(install)?;
+        let star_bar = StarBarTiers::load(install)?;
         let floor_sets = FloorSets::load(install)?;
         let shot_keys = ShotKeys::load(install, &abilities);
         let move_keys = MoveKeys::load(install, &prefabs, &abilities);
@@ -525,6 +535,9 @@ impl WorldContent {
             auras,
             professions,
             claims,
+            star_bar,
+            daily_bonus: DailyBonuses::load(install)?,
+            new_player: LoginSchedule::load(install)?,
             floor_sets,
             vault_keys: Vec::new(),
             lootboxes,

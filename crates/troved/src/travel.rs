@@ -587,6 +587,7 @@ mod tests {
                 embedded: Vec::new(),
                 shown_name: None,
                 clock: None,
+                started: None,
             };
             let joined = host.join(store, join).is_ok();
             let destroy = BuildRequest::Destroy { pos: floor };

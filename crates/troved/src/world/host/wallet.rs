@@ -2,7 +2,7 @@
 //! ([`trove_store::Wallets`]) and its own entity's 0xA6 shows ([`protocol::wallet_body`]), each
 //! change at once to a player in a world; and what it buys, an admin grants it, an item gives it
 //! ([`WorldHost::grant_product`], [`WorldHost::grant_from_item`]) or play earns
-//! ([`WorldHost::daily_claims`], `WorldHost::pay_mastery`); and its Patron, which lasts as long as
+//! (`WorldHost::pay_mastery`, `WorldHost::chest_rewards`); and its Patron, which lasts as long as
 //! the days given ([`WorldHost::expire_patrons`]).
 
 use std::collections::BTreeMap;
@@ -12,25 +12,30 @@ use std::time::Instant;
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
 use trove_content::tables::{Modifier, StoreItem};
+use trove_entity::Delta;
+use trove_store::claims::CLAIMED;
 use trove_store::{
-    AccountId, CLASS_COLLECTION, CollectionEntry, Currency, Purchase, RECIPE_COLLECTION, Store,
-    StoreError, Timed, Wallet,
+    AccountId, CLASS_COLLECTION, ClaimRow, ClaimWrite, CollectionEntry, Currency, Purchase,
+    RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
 };
 use trove_world::stats::Granted;
-use trove_world::{EntityId, GrantError, ItemStack, SessionId, WorldError, WorldEvent};
+use trove_world::{
+    EntityId, GrantError, InventoryRefusal, ItemStack, SessionId, WorldError, WorldEvent,
+};
 
+use super::claims::{AdHoc, new_row};
 use super::{ClassSwitch, Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{
-    Catalog, Claiming, Cost, GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_RECIPE, Product, PurchaseRefusal,
+    Catalog, Cost, GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_RECIPE, Product, PurchaseRefusal,
 };
 
-/// The key of `profile_meta`'s `extra` under which troved keeps when the day of a player's last
-/// daily claim ends, Unix milliseconds ([`WorldHost::daily_claims`]).
-pub(crate) const DAILY_CLAIM_KEY: &str = "daily_claim";
-
 /// The reset kind of a day (FACT, `FUN_140758d60`: 1, daily; [`trove_world::crafting::next_reset`]).
-const DAILY: i64 = 1;
+pub(super) const DAILY: i64 = 1;
+
+/// The reset kind of a week (FACT, `FUN_140758d60`: 2, weekly), turning Monday 11:00 UTC (FACT
+/// `FUN_140588a40`).
+pub(super) const WEEKLY: i64 = 2;
 
 /// What [`WorldHost::grant_product`] did.
 pub(crate) struct Given {
@@ -38,6 +43,15 @@ pub(crate) struct Given {
     pub(crate) online: bool,
     /// A purchase's own update of the buyer's items and wallet, which its answer carries.
     pub(crate) update: Option<RawMessage>,
+}
+
+/// Why [`WorldHost::grant_inner`] gave nothing (rewards design section 2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GiveError {
+    /// The items do not fit.
+    NoRoom,
+    /// Any other refusal, as a purchase gets it.
+    Refused(PurchaseRefusal),
 }
 
 /// What [`WorldHost::grant_from_item`] gave.
@@ -78,7 +92,7 @@ impl WorldHost {
     /// level and their mastery after its own update of its items and wallet, which an admin's grant
     /// delivers and a purchase returns for its answer. An account in no world finds it all at its
     /// next entry. An item's use is a purchase whose price is one of the item, of its player's
-    /// items; a claim of play commits its mark with what it gives and is told as an admin's grant.
+    /// items; a claim of play commits its marks with what it gives, and its caller tells it.
     ///
     /// # Errors
     ///
@@ -94,11 +108,11 @@ impl WorldHost {
         product: &Product,
         cost: Cost,
     ) -> Result<Given, PurchaseRefusal> {
-        self.grant_marked(store, account, product, cost, None)
+        self.grant_marked(store, account, product, cost, &[])
     }
 
-    /// [`WorldHost::grant_product`], with the profile `extra` key and value `mark` written in its
-    /// commit: a deal's claim ([`WorldHost::buy`]).
+    /// [`WorldHost::grant_product`], with the profile `extra` keys and values `marks` written in
+    /// its commit: a deal's claim ([`WorldHost::buy`]).
     ///
     /// # Errors
     ///
@@ -109,8 +123,33 @@ impl WorldHost {
         account: AccountId,
         product: &Product,
         cost: Cost,
-        mark: Option<(&str, &serde_json::Value)>,
+        marks: &[(&str, &serde_json::Value)],
     ) -> Result<Given, PurchaseRefusal> {
+        let given = self.grant_inner(store, account, product, cost, marks, &[]);
+        given.map_err(|error| match error {
+            GiveError::NoRoom => PurchaseRefusal::NotAllowed,
+            GiveError::Refused(refusal) => refusal,
+        })
+    }
+
+    /// [`WorldHost::grant_marked`], which also writes the claims `claims` in its commit, told
+    /// [`GiveError::NoRoom`] apart (rewards design section 2.2); only an admin's grant is told its
+    /// update here. A purchase of items adds their receipt to its commit and its update.
+    ///
+    /// # Errors
+    ///
+    /// [`GiveError::NoRoom`] when the items do not fit, else as [`WorldHost::grant_product`].
+    pub(super) fn grant_inner(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        product: &Product,
+        cost: Cost,
+        marks: &[(&str, &serde_json::Value)],
+        claims: &[ClaimWrite<'_>],
+    ) -> Result<Given, GiveError> {
+        use GiveError::Refused;
+        use PurchaseRefusal::NotAllowed;
         let content = Arc::clone(self.registry.content());
         let in_world = |host: &Self, session: SessionId| {
             let member = host.members.get(&session)?;
@@ -119,14 +158,18 @@ impl WorldHost {
         };
         let (shown, price, spent) = match cost {
             Cost::Paid(session, currency, price) => {
-                let buyer = in_world(self, session).ok_or(PurchaseRefusal::NotAllowed)?;
+                let buyer = in_world(self, session).ok_or(Refused(NotAllowed))?;
                 (Some(buyer), (currency, price), None)
             }
             Cost::Item(session, item) => {
-                let user = in_world(self, session).ok_or(PurchaseRefusal::NotAllowed)?;
+                let user = in_world(self, session).ok_or(Refused(NotAllowed))?;
                 (Some(user), (Currency::Credits, 0), Some(item))
             }
-            Cost::Admin(_) | Cost::Claim(..) => {
+            Cost::Claimed(session) => {
+                let player = in_world(self, session).ok_or(Refused(NotAllowed))?;
+                (Some(player), (Currency::Credits, 0), None)
+            }
+            Cost::Admin(_) | Cost::Claim => {
                 let session = self.session_of_account(account);
                 let shown = session.and_then(|session| in_world(self, session));
                 (shown, (Currency::Credits, 0), None)
@@ -137,19 +180,15 @@ impl WorldHost {
         } else {
             None
         };
-        let claim = if let Cost::Claim(key, mark) = cost {
-            Some((key, mark))
-        } else {
-            None
-        };
+        let claim = matches!(cost, Cost::Claim | Cost::Claimed(_));
         let known = self.stored_recipes(store, account);
         let held = store.wallets().entitlements(account);
-        let held = held.map_err(|_| PurchaseRefusal::NotAllowed)?;
+        let held = held.map_err(|_| Refused(NotAllowed))?;
         if product.once.as_ref().is_some_and(|key| held.contains(key)) {
-            return Err(PurchaseRefusal::AlreadyOwn);
+            return Err(Refused(PurchaseRefusal::AlreadyOwn));
         }
         let owned = store.profile().owned_classes(account);
-        let owned = owned.map_err(|_| PurchaseRefusal::NotAllowed)?;
+        let owned = owned.map_err(|_| Refused(NotAllowed))?;
         let entry = |kind: &str, key: &str| CollectionEntry {
             kind: kind.to_owned(),
             key: key.to_owned(),
@@ -176,7 +215,7 @@ impl WorldHost {
                 .keys()
                 .any(|item| self.registry.boosting(session, item, Instant::now()))
         {
-            return Err(PurchaseRefusal::CurrentlyActive);
+            return Err(Refused(PurchaseRefusal::CurrentlyActive));
         }
         let catalog = self.catalog.clone();
         let patron = catalog.as_deref().and_then(Catalog::patron);
@@ -186,8 +225,24 @@ impl WorldHost {
         let timed = timed.map(|(key, _)| Timed { key, days, now_ms });
         let gives_money = product.gives_credits > 0 || product.gives_cubits > 0;
         if items.is_empty() && unlocks.is_empty() && !gives_money && timed.is_none() {
-            return Err(PurchaseRefusal::AlreadyOwn);
+            return Err(Refused(PurchaseRefusal::AlreadyOwn));
         }
+        let receipt = matches!(cost, Cost::Paid(..)) && !items.is_empty();
+        let receipt = receipt.then(|| {
+            let items = items
+                .iter()
+                .map(|(&item, &n)| (item.to_owned(), n))
+                .collect();
+            let text = protocol::PURCHASE_TEXT.to_owned();
+            let adhoc = AdHoc { items, text };
+            ClaimRow {
+                adhoc: serde_json::to_value(adhoc).ok(),
+                state: CLAIMED,
+                ..new_row(now_ms)
+            }
+        });
+        let mut claims = claims.to_vec();
+        claims.extend(receipt.as_ref().map(ClaimWrite::Add));
         let stacks: Vec<ItemStack> = items
             .into_iter()
             .map(|(p, n)| ItemStack::new(p, n))
@@ -208,7 +263,8 @@ impl WorldHost {
                 admin,
                 used: spent.is_some(),
                 claim,
-                mark,
+                marks,
+                claims: &claims,
             };
             let wallet = store.wallets().buy(account, &product.id, price, &purchase);
             wallet.map_err(|error| GrantError::World(WorldError::Store(error)))
@@ -220,15 +276,16 @@ impl WorldHost {
         let (change, wallet) = match granted {
             Ok(granted) => granted,
             Err(GrantError::World(WorldError::Store(StoreError::InsufficientFunds { .. }))) => {
-                return Err(PurchaseRefusal::InsufficientFunds);
+                return Err(Refused(PurchaseRefusal::InsufficientFunds));
             }
             Err(GrantError::World(WorldError::Store(error))) => {
                 warn!(account = %account, %error, "a store product not given");
-                return Err(PurchaseRefusal::NotAllowed);
+                return Err(Refused(NotAllowed));
             }
+            Err(GrantError::Refused(InventoryRefusal::NoRoom)) => return Err(GiveError::NoRoom),
             Err(error) => {
                 debug!(account = %account, %error, "a store product not given");
-                return Err(PurchaseRefusal::NotAllowed);
+                return Err(Refused(NotAllowed));
             }
         };
         let began = timed.is_some_and(|timed| self.lengthened(store, account, timed.key));
@@ -243,14 +300,17 @@ impl WorldHost {
         };
         let others = change.events.into_iter().filter(|out| !own(out)).collect();
         self.route(others, None);
-        let build = |wallet: &Wallet| {
-            let update = protocol::bought_update(entity.0, &change.update, wallet, &content.items);
+        let build = |wallet: &Wallet, claims: Option<&Delta>| {
+            let items = &content.items;
+            let update = protocol::bought_update(entity.0, &change.update, wallet, items, claims);
             update
                 .inspect_err(|error| error!(%error, "a purchase's own update did not build"))
                 .ok()
         };
-        let told = admin.is_some() || claim.is_some();
-        if told && let Some(update) = build(&wallet) {
+        // An admin's grant has no answer to carry its update, so it is told here, before what it
+        // unlocks.
+        let told = admin.is_some();
+        if told && let Some(update) = build(&wallet, None) {
             self.deliver_frame(session, vec![update], Delivery::Reliable);
         }
         if let Some((before, ids)) =
@@ -268,9 +328,11 @@ impl WorldHost {
         }
         // The wallet after the mastery rewards the unlocks may have paid (`WorldHost::pay_mastery`).
         let wallet = store.wallets().get(account).unwrap_or(wallet);
+        // Listed after any claims the unlocks gave, which their own updates told.
+        let receipt = receipt.and_then(|receipt| self.list_new(store, account, vec![receipt]));
         Ok(Given {
             online: true,
-            update: build(&wallet).filter(|_| !told),
+            update: build(&wallet, receipt.as_ref()).filter(|_| !told),
         })
     }
 
@@ -321,45 +383,6 @@ impl WorldHost {
 }
 
 impl WorldHost {
-    /// The daily claim of the players of `sessions`, each of whom broke a dungeon chest (shop
-    /// design section 7.2): the first chest of its day, from 11:00 UTC by the registry's wall
-    /// clock, pays the data's claim, a Patron's its own, its cubits and items, told at once, and
-    /// marks the day paid with it ([`DAILY_CLAIM_KEY`]); a full bag leaves it to the next chest.
-    pub(super) fn daily_claims(&mut self, store: &mut Store, sessions: &[SessionId]) {
-        let Some(catalog) = self.catalog.clone() else {
-            return;
-        };
-        let content = Arc::clone(self.registry.content());
-        let now = self.registry.wall_ms(Instant::now());
-        let Some(ends) = trove_world::crafting::next_reset(DAILY, now) else {
-            return;
-        };
-        for session in sessions {
-            let Some(member) = self.members.get(session) else {
-                continue;
-            };
-            // A mark that did not read pays nothing.
-            let due = member.daily.is_some_and(|paid| now >= paid);
-            let claim = catalog.daily_claim(member.patron.is_some()).filter(|_| due);
-            let (account, Some(claim)) = (member.account, claim) else {
-                continue;
-            };
-            let product = catalog.claimed(&content.claims, &[claim.to_owned()], Claiming::Items);
-            if product.id.is_empty() {
-                continue;
-            }
-            let cost = Cost::Claim(DAILY_CLAIM_KEY, ends);
-            match self.grant_product(store, account, &product, cost) {
-                Ok(_) => {
-                    if let Some(member) = self.members.get_mut(session) {
-                        member.daily = Some(ends);
-                    }
-                }
-                Err(reason) => debug!(?reason, "a daily claim not paid"),
-            }
-        }
-    }
-
     /// When `account`'s Patron ends (shop design section 4.2), Unix milliseconds, for its player
     /// entering a world: one that ended goes from the store first; `None` when it is no Patron or
     /// the store's row does not read.
@@ -408,20 +431,29 @@ impl WorldHost {
     }
 
     /// Tells `session`'s player its Patron level is now `level`, after the own update of its 0x00
-    /// f26: `HandlePatronLevelChange` (design section 4.2), then its world its stats with the
-    /// Patron's while it lasts ([`Granted::Patron`], design section 4.3).
+    /// f26: `HandlePatronLevelChange` (design section 4.2) and its Star Bar's next reward, then its
+    /// world its stats with the Patron's while it lasts ([`Granted::Patron`], design section 4.3)
+    /// and its Daily Bonus, twice a Patron's, in one restat.
     fn tell_patron(&mut self, session: SessionId, level: i64) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
             return;
         };
         let told = protocol::patron_level_change(entity, level);
         self.deliver_frame(session, vec![told], Delivery::Reliable);
-        let stats = self.patron_stats(level > 0);
-        match self.registry.set_granted(session, Granted::Patron, stats) {
+        self.tell_star_bar_patron(session, level > 0);
+        let (weekday, patron) = (self.weekday(), level > 0);
+        let given = vec![
+            (Granted::Patron, self.patron_stats(patron)),
+            (Granted::DailyBonus, self.daily_bonus_stats(weekday, patron)),
+        ];
+        match self.registry.set_granted_all(session, given) {
             Ok(events) => {
                 self.route(events, None);
             }
             Err(error) => debug!(session = %session, %error, "no stats to set"),
+        }
+        if let Some(member) = self.members.get_mut(&session) {
+            member.bonus_day = weekday;
         }
     }
 

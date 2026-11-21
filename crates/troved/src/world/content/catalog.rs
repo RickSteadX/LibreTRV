@@ -162,11 +162,6 @@ pub struct PatronRow {
 pub struct EarnRow {
     /// What a mastery reward's id follows in its claim's key; none paid when empty.
     pub mastery: String,
-    /// The claim of a player's first dungeon chest of a day; none when empty.
-    pub daily: String,
-    /// A Patron's daily claim, when not `daily`.
-    #[serde(default)]
-    pub daily_patron: String,
     /// Its source.
     #[expect(dead_code, reason = "the row's source is for the file's readers")]
     pub src: String,
@@ -560,7 +555,7 @@ pub struct Product {
 /// What [`Catalog::claimed`] gives of a claim's items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claiming {
-    /// Its items too: the daily claim's (design section 7.2).
+    /// Its items too: a Star Bar fill's (rewards design section 4.3).
     Items,
     /// None of them: a mastery reward's, of which troved pays the cubits and credits alone
     /// (design section 7.1).
@@ -576,8 +571,10 @@ pub enum Cost {
     Admin(Actor),
     /// The use of the item of the player of the session, which goes with it.
     Item(SessionId, EntityId),
-    /// A claim of play, marked paid by the profile `extra` key and value.
-    Claim(&'static str, i64),
+    /// A claim of play, which its marks mark paid (rewards design section 2.2).
+    Claim,
+    /// A claim of the Claims window its player of the session took (rewards design section 3.3).
+    Claimed(SessionId),
 }
 
 impl Product {
@@ -1165,23 +1162,6 @@ impl Catalog {
     pub(crate) fn mastery_prefix(&self) -> Option<&str> {
         let prefix = &self.earn.mastery;
         (!prefix.is_empty()).then_some(prefix.as_str())
-    }
-
-    /// The claim of a player's first dungeon chest of a day (design section 7.2), a Patron's own
-    /// for a `patron` when the data names one; `None` when the data names none.
-    #[must_use]
-    pub(crate) fn daily_claim(&self, patron: bool) -> Option<&str> {
-        let EarnRow {
-            daily,
-            daily_patron,
-            ..
-        } = &self.earn;
-        let claim = if patron && !daily_patron.is_empty() {
-            daily_patron
-        } else {
-            daily
-        };
-        (!daily.is_empty()).then_some(claim.as_str())
     }
 
     /// The account's entitlement that Patron days lengthen and the level it shows while it lasts

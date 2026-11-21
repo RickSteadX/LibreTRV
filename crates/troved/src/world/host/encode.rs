@@ -450,7 +450,7 @@ impl WorldHost {
     /// | `LootGone` | `WORLD_ENTITY_POSITION` with the cube's cell ([`protocol::object_despawn`]) | world, reliable | OBSERVED (121 to 366 ms after the collection, its flight and the way) |
     /// | `LootNoticed` | `OnQueuedText` to the owner with the items' name keys, counts and build-bag flags ([`protocol::queued_text`]) | world, reliable | OBSERVED form; the second's wait INFERRED (the official notices came 0.2 to 2 s after a collection) |
     /// | `ItemFound` | `ApplyEffects (particles, sound, text)` on the own 0x31E ([`protocol::apply_effects`]), to the owner | world, reliable | OBSERVED (c1 and hub-world, a Chaos Chest's drop) |
-    /// | `ChestBroken` | nothing: the host pays the player's daily claim ([`WorldHost::daily_claims`]) | | ours (shop step SH7) |
+    /// | `ChestBroken` | nothing: the host gives everyone it credits its stars and their fills ([`WorldHost::chest_rewards`]) | | ours (rewards steps RW4, RW5) |
     /// | `InteractionStarted`, `InteractionEnded` | `BeginInteraction (item)`, `EndInteraction ()` on the player ([`protocol::begin_interaction`], [`protocol::end_interaction`]), to the others | world, reliable | FACT mode 2 (docs/research/abilities-icemage.md section 3.2) |
     /// | `DashAimed` | `ReceiveItemRPC` of the teleport's item, `SetPositionTarget (target, position)` on its 0x78 ([`protocol::dash_aim`]), to the others | world, reliable | FACT mode 2 (`FUN_14075cb10`); the field 4 ours |
     /// | `DashLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::dash_leap`]), to the others | world, reliable | FACT mode 2 (`FUN_14075c980`); the field 4 ours |

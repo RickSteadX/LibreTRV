@@ -343,6 +343,7 @@ async fn the_wire_framing_matches_docs_flows() {
             (Deflated, &["WORLD_LOGIN_FINISHED"]),
             (Deflated, &["WORLD_DATA"]),
             (Deflated, &["WORLD_LOCAL_PLAYER_LOADED"]),
+            (Deflated, &["WORLD_NET_EVENT"]),
         ])
     );
     assert_eq!(

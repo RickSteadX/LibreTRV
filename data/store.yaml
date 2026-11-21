@@ -268,10 +268,9 @@ collectables:
     collections/magrider/board_dance: 1500
 
 # What play earns (shop design section 7, owner Q2): a mastery level reached for the first time pays its rewards'
-# claims, each this prefix and the reward's id, in cubits and in their products' credits (above); a player's first
-# dungeon chest of a day, from 11:00 UTC, pays the daily claim, the Star Bar's cubits and items, a Patron's its own.
-# The chests' Credit Pouches are data/loot_tags.yaml's.
-earn: {mastery: meta_rewardId_, daily: quest_star_bar, daily_patron: quest_star_bar_patron, src: FACT the claims; ours that a chest pays the Star Bar's}
+# claims, each this prefix and the reward's id, in cubits and in their products' credits (above). The Star Bar's
+# fills pay its tiers (rewards design section 4.3); the chests' Credit Pouches are data/loot_tags.yaml's.
+earn: {mastery: meta_rewardId_, src: FACT the claims}
 
 # Patron (shop design sections 4.2 and 4.3): the account's entitlement a product's Patron days lengthen, held in 0xA6
 # f8 while it lasts (OBSERVED, the Patron book's), the level the own 0x00 f26 then shows (ours: the levels are the

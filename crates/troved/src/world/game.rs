@@ -259,6 +259,9 @@ struct Entry {
     placeable: Option<i64>,
     /// The account's seat (`crate::world_threads`), from the join until the leave ran.
     seat: Option<OwnedMutexGuard<()>>,
+    /// The Claims window's looks waiting for their one answer ([`answer_looks`]), and when it is due.
+    looks: u64,
+    looks_due: Option<Instant>,
 }
 
 /// What the game connection needs while in game.
@@ -317,6 +320,7 @@ async fn in_game(
         let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
         let joined = entry.joined;
         let due = entry.actions.next_due();
+        let looks_due = entry.looks_due;
         let step: Result<(), ConnError> = tokio::select! {
             () = grant.game.cancelled() => {
                 debug!("session ended or replaced; closing the world connection");
@@ -349,6 +353,10 @@ async fn in_game(
             }
             Some(frame) = inbox.recv(), if joined => conn.send_frame(&frame).await,
             () = sleep_until_opt(due) => actions_due(&player, &mut conn, &mut entry).await,
+            () = sleep_until_opt(looks_due) => {
+                answer_looks(&player, &mut entry);
+                Ok(())
+            }
             received = conn.recv() => match received {
                 Ok(message) => handle(&player, &mut conn, &mut entry, &mut outbox, message).await,
                 Err(error) => Err(error),
@@ -500,6 +508,7 @@ async fn enter(
         embedded: embedded.clone(),
         shown_name: None,
         clock: Some(Arc::clone(&player.instance.clock)),
+        started: Some(player.login.started),
     };
     let session = player.session;
     let Some(seat) = player
@@ -518,11 +527,11 @@ async fn enter(
         .call_world(move |store, world| {
             world.join_deferred(store, join).map(|present| {
                 let profile = world.own_profile(store, session);
-                (present, profile, world.inbox(session))
+                (present, profile, world.inbox(session), world.weekday())
             })
         })
         .await;
-    let (present, profile, inbox) = match joined {
+    let (present, profile, inbox, weekday) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             info!(%error, "the world refused the player");
@@ -558,6 +567,7 @@ async fn enter(
     entry.class = profile.as_ref().map(|p| p.active_class);
     context.profile = profile;
     context.embedded_ids = embedded;
+    context.weekday = Some(weekday);
     conn.send_all(
         &player
             .instance
@@ -704,6 +714,47 @@ async fn net_event(
         action if net_event::ACTION_EVENTS.contains(&action) => {
             game_action(player, conn, entry, &event, &name).await
         }
+        net_event::CLIENT_SEEN_ALL
+            if entry.joined && event.event_constant == Some(net_event::CLAIMS_COMPONENT_ID) =>
+        {
+            // The window sends one look per claim it lists, all in one frame: one answer for all.
+            entry.looks += 1;
+            let due = Instant::now() + super::EQUIP_ANSWER_DELAY;
+            entry.looks_due.get_or_insert(due);
+            Ok(())
+        }
+        net_event::NOTIFY_OPENED_UI | net_event::REFRESH_DAILY_REWARDS
+            if entry.joined
+                && event.event_constant == Some(net_event::LOGIN_REWARDS_COMPONENT_ID) =>
+        {
+            let (session, opened) = (
+                player.session,
+                event.event_name == net_event::NOTIFY_OPENED_UI,
+            );
+            let host = &player.instance.host;
+            _ = host.post_world(move |store, world| world.login_rewards(store, session, opened));
+            Ok(())
+        }
+        net_event::CLIENT_CLAIMED | net_event::CLIENT_CLAIMED_ALL if entry.joined => {
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let id = params.first().and_then(text_param);
+            let (session, all) = (
+                player.session,
+                event.event_name == net_event::CLIENT_CLAIMED_ALL,
+            );
+            // The client keeps its own cooldowns (FACT): answered without holding it.
+            let host = &player.instance.host;
+            match id {
+                Some(id) if !all => {
+                    _ = host.post_world(move |store, world| world.claim(store, session, &id))
+                }
+                None if all => {
+                    _ = host.post_world(move |store, world| world.claim_all(store, session))
+                }
+                _ => note_event(entry, &name, "a claim in another layout; ignored"),
+            }
+            Ok(())
+        }
         slot if net_event::CORNERSTONE_EVENTS.contains(&slot) => {
             cornerstone_event(player, entry, &event, &name).await;
             Ok(())
@@ -713,6 +764,19 @@ async fn net_event(
             Ok(())
         }
     }
+}
+
+/// The one answer to a burst of the Claims window's looks, [`super::EQUIP_ANSWER_DELAY`] after its
+/// first (OBSERVED: 92 to 166 ms; design section 3.2), done by the world host
+/// ([`host::WorldHost::claims_seen`]) without holding this connection.
+fn answer_looks(player: &Player<'_>, entry: &mut Entry) {
+    let (session, looks) = (player.session, std::mem::take(&mut entry.looks));
+    entry.looks_due = None;
+    player.instance.host.post_world(move |store, world| {
+        if let Err(error) = world.claims_seen(store, session, looks) {
+            tracing::warn!(%error, "the claims' look was not answered");
+        }
+    });
 }
 
 /// A game action ([`super::actions`]): the player's answer goes out at once, the others' through

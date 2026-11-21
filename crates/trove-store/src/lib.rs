@@ -142,6 +142,7 @@ macro_rules! text_enum {
 pub mod accounts;
 pub mod audit;
 pub mod chunks;
+pub mod claims;
 pub mod cornerstones;
 mod encoding;
 mod error;
@@ -158,6 +159,7 @@ pub mod worlds;
 pub use accounts::{Account, Accounts, mask_glyph_id};
 pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
 pub use chunks::{ChunkEdit, ChunkEdits};
+pub use claims::{ClaimRow, ClaimWrite, Claims};
 pub use cornerstones::{
     Cornerstone, CornerstoneRevision, Cornerstones, SLOT_NAME_MAX, StagedCornerstone,
 };
@@ -297,6 +299,11 @@ impl Store {
     /// The shop's wallets and their ledger.
     pub fn wallets(&mut self) -> Wallets<'_> {
         Wallets { store: self }
+    }
+
+    /// The accounts' claims ([`claims`]).
+    pub fn claims(&mut self) -> Claims<'_> {
+        Claims { store: self }
     }
 
     /// What placed objects hold in their own storage (community chests).

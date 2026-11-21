@@ -33,15 +33,17 @@ use trove_admin::{
     WorldProtectionParams, WorldPvpParams, WorldRegenParams, WorldResetParams, WorldTpParams,
     WorldUnprotectParams, WorldZoneParams, XpGrantParams,
 };
-use trove_admin::{CraftingSkillParams, GardenAgeParams};
+use trove_admin::{
+    ClaimsGrantParams, CraftingSkillParams, DailySetParams, GardenAgeParams, TomeSetParams,
+};
 use trove_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, CollectionCommand, Command, CornerstoneCommand, CraftingCommand,
-    DungeonCommand, GardenCommand, GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand,
-    LevelCommand, MasteryCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand, WalletCommand,
-    WorldCommand, XpCommand,
+    AccountCommand, AuditCommand, ClaimsCommand, CollectionCommand, Command, CornerstoneCommand,
+    CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
+    ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand, OnOff, PuppetCommand,
+    ServerCommand, StoreCommand, TomeCommand, WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -632,6 +634,46 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Item(ItemCommand::List { account }) => {
             Request::InventoryList(AccountParams { account })
         }
+        Command::Claims(ClaimsCommand::List { account }) => {
+            Request::ClaimsList(AccountParams { account })
+        }
+        Command::Claims(ClaimsCommand::Grant {
+            account,
+            key,
+            item,
+            count,
+            text,
+        }) => Request::ClaimsGrant(ClaimsGrantParams {
+            account,
+            key,
+            item,
+            count,
+            text,
+        }),
+        Command::Daily(DailyCommand::Set {
+            account,
+            stars,
+            fills,
+            new_day,
+            login_day,
+        }) => Request::DailySet(DailySetParams {
+            account,
+            stars,
+            fills,
+            new_day,
+            login_day,
+        }),
+        Command::Tome(TomeCommand::Set {
+            account,
+            charge,
+            auto,
+            clear,
+        }) => Request::TomeSet(TomeSetParams {
+            account,
+            charge,
+            auto,
+            clear,
+        }),
         Command::Garden(GardenCommand::List { account }) => {
             Request::GardenList(AccountParams { account })
         }
@@ -1108,6 +1150,10 @@ fn print_result(
         | Request::MobTitan(_)
         | Request::MobDespawn(_)
         | Request::PlayerWhere(_)
+        | Request::ClaimsList(_)
+        | Request::ClaimsGrant(_)
+        | Request::DailySet(_)
+        | Request::TomeSet(_)
         | Request::GardenList(_)
         | Request::GardenAge(_)
         | Request::CraftingSkill(_) => print_json(out, value),

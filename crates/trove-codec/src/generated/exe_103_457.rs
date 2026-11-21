@@ -65970,7 +65970,9 @@ pub mod net_events {
         ::trove_codec::__gen::NetEventSignature {
             name: "ClaimAllCompleted",
             component: ::core::option::Option::Some(372),
-            handled: &[&[]],
+            handled: &[
+                &[ParamKind::ListString, ParamKind::ListString, ParamKind::ListInt],
+            ],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
@@ -65982,7 +65984,7 @@ pub mod net_events {
         ::trove_codec::__gen::NetEventSignature {
             name: "ClaimFailed",
             component: ::core::option::Option::Some(372),
-            handled: &[&[]],
+            handled: &[&[ParamKind::String, ParamKind::Int]],
             sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {

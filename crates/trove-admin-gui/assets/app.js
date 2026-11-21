@@ -363,6 +363,13 @@ const TABS = {
       (r) => setContext('account', String(r.session.account.id))));
     }, note: 'Click a row to make it the current account.' }),
     card({ title: 'Where is a player', method: 'player.where', fields: [account()] }),
+    card({ title: 'Claims', method: 'claims.list', fields: [account()] }),
+    card({ title: 'Give a claim', method: 'claims.grant', fields: [account(), { name: 'key', optional: true, placeholder: 'tome_flux' }, { name: 'item', label: 'or item', optional: true, placeholder: 'item/crafting/flux' }, { name: 'count', type: 'int', optional: true }, { name: 'text', optional: true, placeholder: 'GiftFromTrove' }],
+      note: 'It waits in the Claims window until the player claims it. Name a template or an item.' }),
+    card({ title: 'Star Bar', method: 'daily.set', fields: [account(), { name: 'stars', type: 'int', optional: true }, { name: 'fills', type: 'int', optional: true }, { name: 'new_day', label: 'new day', type: 'bool' }, { name: 'login_day', label: 'New Player day', type: 'int', optional: true }],
+      note: 'Shows the Star Bar on today; a value sets it. A new day starts it anew, as at 11:00 UTC. A New Player day 1 to 7 waits to be opened; 0 starts the seven anew.' }),
+    card({ title: 'Tome bars', method: 'tome.set', fields: [account(), { name: 'charge', type: 'int', optional: true }, { name: 'auto', label: 'auto-use charge', type: 'int', optional: true }, { name: 'clear', label: 'wake sleeping tomes', type: 'bool' }],
+      note: 'Shows the tome bars in this week; a value sets it.' }),
     card({ title: 'Garden', method: 'garden.list', fields: [account()] }),
     card({ title: 'Age a garden', method: 'garden.age', fields: [account(), { name: 'hours', type: 'int' }], note: 'Moves every time of a standing garden back; it grows within a second.' }),
     card({ title: 'Set crafting skill', method: 'crafting.skill', fields: [account(), { name: 'profession', placeholder: 'gardening' }, { name: 'skill', type: 'int' }] }),

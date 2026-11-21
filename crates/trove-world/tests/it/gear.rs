@@ -703,4 +703,28 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
     boxes.extend(world.map(|b| format!("item/lootbox/{b}")));
     boxes.sort();
     assert_eq!(open, boxes.iter().collect::<Vec<_>>());
+    // The New Player days' items (rewards design section 4.5): each opens, is thrown as a piñata,
+    // conveys a store product or is a material; only the starter dragon cache opens nothing, its
+    // rare tier unsourced (lootbox design section 5.2; docs/backlog.md).
+    let schedule = trove_content::tables::LoginSchedule::load(&install);
+    let schedule = schedule.unwrap().unwrap();
+    let claims = trove_content::tables::Claims::load(&install).unwrap();
+    let pinatas = data.pinatas.tags.values();
+    let thrown: Vec<&String> = pinatas.flat_map(|rolls| &rolls.items).collect();
+    let material = |def: &ItemDef| ["Crafting", "Currency"].contains(&def.category.as_str());
+    let does = |path: &&String| {
+        let def = items.get(path);
+        let useful = def.is_some_and(|def| def.store_item.is_some() || material(def));
+        open.contains(path) || thrown.contains(path) || useful
+    };
+    let keys = schedule.days.iter().chain(&schedule.patron);
+    let given = keys.flat_map(|key| &claims.get(key).unwrap().items);
+    let duds: Vec<_> = given
+        .map(|(path, _)| path)
+        .filter(|path| !does(path))
+        .collect();
+    assert_eq!(
+        duds,
+        ["item/lootbox/dragon/generic_greater_starter_notrade"]
+    );
 }

@@ -84,8 +84,20 @@ pub const WALLET_GRANT_MAX: i64 = 2_147_483_647;
 /// Most hours `garden.age` moves a garden back: a year.
 pub const GARDEN_AGE_MAX: u32 = 8_760;
 
+/// The stars and fills `daily.set` takes at most: the bar's goal, 0x148 f2's default, and the
+/// day's five fills (FACT, the client and `prefabs/quest/questhistory`).
+pub const DAILY_STARS_MAX: u32 = 50;
+/// See [`DAILY_STARS_MAX`].
+pub const DAILY_FILLS_MAX: u32 = 5;
+/// The New Player day `daily.set` takes at most: the schedule's seven (FACT,
+/// `prefabs/dailylogin/newplayer`).
+pub const LOGIN_DAY_MAX: u32 = 7;
+
+/// The charge `tome.set` takes at most: the largest tome's fill (FACT, the Nekonomicon's 0x284).
+pub const TOME_CHARGE_MAX: u32 = 100_000;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 59] = [
+pub const METHODS: [&str; 63] = [
     "status",
     "server.metrics",
     "account.list",
@@ -131,6 +143,10 @@ pub const METHODS: [&str; 59] = [
     "account.privilege",
     "wallet.grant",
     "store.grant",
+    "claims.list",
+    "claims.grant",
+    "daily.set",
+    "tome.set",
     "collection.grant",
     "collection.remove",
     "collection.list",
@@ -377,6 +393,26 @@ pub enum Request {
     /// [`StoreGrantReport`](crate::results::StoreGrantReport).
     #[serde(rename = "store.grant")]
     StoreGrant(StoreGrantParams),
+    /// `claims.list`: an account's claims, each its template's key, state, whether seen and
+    /// listed, and its times, nothing of what it holds; returns
+    /// [`ClaimsReport`](crate::results::ClaimsReport).
+    #[serde(rename = "claims.list")]
+    ClaimsList(AccountParams),
+    /// `claims.grant`: a claim that waits in an account's Claims window, of a template's key or
+    /// of an item, told at once to a player in a world; returns
+    /// [`ClaimGranted`](crate::results::ClaimGranted).
+    #[serde(rename = "claims.grant")]
+    ClaimsGrant(ClaimsGrantParams),
+    /// `daily.set`: an account's Star Bar on today, its stars or fills set or its day started
+    /// anew, shown at once to a player in a world; with nothing to set, only shown; returns
+    /// [`DailyReport`](crate::results::DailyReport).
+    #[serde(rename = "daily.set")]
+    DailySet(DailySetParams),
+    /// `tome.set`: an account's tome bars in this week, their charges set or the tomes asleep
+    /// woken, shown at once to a player in a world; with nothing to set, only shown; returns
+    /// [`TomeReport`](crate::results::TomeReport).
+    #[serde(rename = "tome.set")]
+    TomeSet(TomeSetParams),
     /// `collection.grant`: give an account back collectables an admin took away: one by its
     /// prefab, or every one of a kind; a player in a world sees its collections, bar and power
     /// rank change at once, an account in no world finds it at its next login. Of kind recipe it
@@ -948,6 +984,63 @@ pub struct StoreGrantParams {
     pub entitlement: Option<String>,
 }
 
+/// Parameters of `claims.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimsGrantParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The template's key (`tome_flux`), when not `item`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The item of an ad-hoc claim, when not `key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<PrefabPath>,
+    /// How many of `item`, 1 to [`GRANT_MAX`]; 1 without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// The ad-hoc claim's text, an `$AdHocClaim_` text's end (`GiftFromTrove` without it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Parameters of `daily.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DailySetParams {
+    /// The account.
+    pub account: AccountRef,
+    /// Its stars, 0 to [`DAILY_STARS_MAX`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<u32>,
+    /// Its fills done today, 0 to [`DAILY_FILLS_MAX`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fills: Option<u32>,
+    /// Whether its day starts anew first, as at 11:00 UTC.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_day: bool,
+    /// Its New Player day, 1 to [`LOGIN_DAY_MAX`], unlocked and waiting; 0 starts the days anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_day: Option<u32>,
+}
+
+/// Parameters of `tome.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TomeSetParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The charge of the tome on its bar, 0 to [`TOME_CHARGE_MAX`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charge: Option<u32>,
+    /// The auto-use item's charge, 0 to [`TOME_CHARGE_MAX`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<u32>,
+    /// Whether every tome asleep wakes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear: bool,
+}
+
 /// A currency of the store (`wallet.grant`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1513,6 +1606,10 @@ impl Request {
             Self::AccountPrivilege(_) => "account.privilege",
             Self::WalletGrant(_) => "wallet.grant",
             Self::StoreGrant(_) => "store.grant",
+            Self::ClaimsList(_) => "claims.list",
+            Self::ClaimsGrant(_) => "claims.grant",
+            Self::DailySet(_) => "daily.set",
+            Self::TomeSet(_) => "tome.set",
             Self::CollectionGrant(_) => "collection.grant",
             Self::CollectionRemove(_) => "collection.remove",
             Self::CollectionList(_) => "collection.list",
@@ -1552,7 +1649,8 @@ impl Request {
             | Self::AuditTail(_)
             | Self::MobList
             | Self::PlayerWhere(_)
-            | Self::GardenList(_) => false,
+            | Self::GardenList(_)
+            | Self::ClaimsList(_) => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
@@ -1586,6 +1684,9 @@ impl Request {
             | Self::AccountPrivilege(_)
             | Self::WalletGrant(_)
             | Self::StoreGrant(_)
+            | Self::ClaimsGrant(_)
+            | Self::DailySet(_)
+            | Self::TomeSet(_)
             | Self::CollectionGrant(_)
             | Self::CollectionRemove(_)
             | Self::MobSpawn(_)
@@ -1731,6 +1832,42 @@ impl Request {
                 Err(InvalidValue::new(
                     "name a product or an entitlement, one of them",
                 ))
+            }
+            Self::ClaimsGrant(params) if params.key.is_some() == params.item.is_some() => Err(
+                InvalidValue::new("name a template's key or an item, one of them"),
+            ),
+            Self::ClaimsGrant(params)
+                if params.key.is_some() && (params.count.is_some() || params.text.is_some()) =>
+            {
+                Err(InvalidValue::new(
+                    "count and text go with an item, not a key",
+                ))
+            }
+            Self::ClaimsGrant(params)
+                if params.count.is_some_and(|n| !(1..=GRANT_MAX).contains(&n)) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "count must be between 1 and {GRANT_MAX}"
+                )))
+            }
+            Self::DailySet(params)
+                if params.stars.is_some_and(|n| n > DAILY_STARS_MAX)
+                    || params.fills.is_some_and(|n| n > DAILY_FILLS_MAX)
+                    || params.login_day.is_some_and(|n| n > LOGIN_DAY_MAX) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "stars go to {DAILY_STARS_MAX}, fills to {DAILY_FILLS_MAX} and the login day \
+                     to {LOGIN_DAY_MAX}"
+                )))
+            }
+            Self::TomeSet(params)
+                if [params.charge, params.auto]
+                    .iter()
+                    .any(|n| n.is_some_and(|n| n > TOME_CHARGE_MAX)) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "a charge goes to {TOME_CHARGE_MAX}"
+                )))
             }
             Self::CollectionGrant(params) | Self::CollectionRemove(params)
                 if params.prefab.is_none() && params.kind.is_none() =>
@@ -2333,6 +2470,39 @@ mod tests {
                 json!({"method": "garden.list", "params": {"account": 3}}),
             ),
             (
+                Request::ClaimsList(account(3)),
+                json!({"method": "claims.list", "params": {"account": 3}}),
+            ),
+            (
+                Request::ClaimsGrant(ClaimsGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    key: Some("tome_flux".into()),
+                    item: None,
+                    count: None,
+                    text: None,
+                }),
+                json!({"method": "claims.grant", "params": {"account": 3, "key": "tome_flux"}}),
+            ),
+            (
+                Request::DailySet(DailySetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    stars: Some(45),
+                    fills: None,
+                    new_day: false,
+                    login_day: None,
+                }),
+                json!({"method": "daily.set", "params": {"account": 3, "stars": 45}}),
+            ),
+            (
+                Request::TomeSet(TomeSetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    charge: Some(19_500),
+                    auto: None,
+                    clear: false,
+                }),
+                json!({"method": "tome.set", "params": {"account": 3, "charge": 19_500}}),
+            ),
+            (
                 Request::GardenAge(GardenAgeParams {
                     account: AccountRef::Id(AccountId(3)),
                     hours: 4,
@@ -2530,6 +2700,9 @@ mod tests {
             "account.privilege",
             "wallet.grant",
             "store.grant",
+            "claims.grant",
+            "daily.set",
+            "tome.set",
             "mob.spawn",
             "mob.titan",
             "mob.despawn",
@@ -2717,6 +2890,20 @@ mod tests {
         for refused in [store(None, None), store(Some("ZQ"), Some("ZQ"))] {
             assert_eq!(refused.unwrap_err().code, AdminError::INVALID_PARAMS);
         }
+        // A claim's count and text go with its item, not with a key.
+        let claim = |key: Option<&str>, count| {
+            Request::ClaimsGrant(ClaimsGrantParams {
+                account: AccountRef::Id(AccountId(1)),
+                key: key.map(str::to_owned),
+                item: key.is_none().then(|| PrefabPath::new("item/zq").unwrap()),
+                count,
+                text: None,
+            })
+            .validate()
+        };
+        assert!(claim(Some("zq"), None).is_ok() && claim(None, Some(2)).is_ok());
+        let refused = claim(Some("zq"), Some(2)).unwrap_err();
+        assert_eq!(refused.code, AdminError::INVALID_PARAMS);
         // A world takes a name, or else the tier of an adventure world, at most 15.
         let create = |name: Option<&str>, kind, tier| {
             Request::WorldCreate(WorldCreateParams {

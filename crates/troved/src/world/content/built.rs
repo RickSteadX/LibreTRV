@@ -22,6 +22,9 @@
 //! | 0x7A crafting | 13 the skill in each profession, 18 the histories of the limited crafts, then the empty second section the official one had | troved's records (`trove_world::crafting`, [`crate::protocol::crafting_body`]) |
 //! | 0x272 Shadow Tower | 0 the floors cleared this week, each {0 floor set, 1 difficulty, 3 best seconds} | troved's records ([`PlayerProfile::tower`]) |
 //! | 0x2A4 karma | 0 each lockbox's count, {0 its path, 1 the count} | troved's records ([`PlayerProfile::karma`]) |
+//! | 0x148 Star Bar | 0 stars, 2 the goal, 4 1.0, 5 the next fill's claim, 6 the fills done ([`crate::protocol::star_bar_body`]) | troved's records ([`PlayerProfile::star_bar`]) |
+//! | 0x66 tome bars | 0 the tome's charge, 2 the week, 3 the tomes asleep, 4 the auto-use charge ([`crate::protocol::tomes_body`]) | troved's records ([`PlayerProfile::tomes`]) |
+//! | 0x2E8 claims | 0 the claims its window lists, by `seq` ([`crate::protocol::claim_element`]) | troved's records ([`PlayerProfile::claims`]) |
 //! | 0x96 cornerstones | 0 those standing in its world, 1 to 5 its slots (names, the selected one, all enabled, damage setting) | trove-world's plots and troved's records ([`crate::protocol::cornerstones_body`]) |
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
 //! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
@@ -1877,6 +1880,33 @@ impl PlayerBuilder {
                         store.set(14, Val::Bool(true))?;
                     }
                     entity.push(&store);
+                }
+                protocol::STAR_BAR_COMPONENT => match &profile.star_bar {
+                    Some(shown) => {
+                        entity.push(&protocol::star_bar_body(shown)?);
+                    }
+                    None => {
+                        entity.push_raw(wire, ends(sections));
+                    }
+                },
+                protocol::TOMES_COMPONENT => match &profile.tomes {
+                    Some(tomes) => {
+                        entity.push(&protocol::tomes_body(tomes)?);
+                    }
+                    None => {
+                        entity.push_raw(wire, ends(sections));
+                    }
+                },
+                protocol::LOGIN_REWARDS_COMPONENT => match &profile.login_rewards {
+                    Some((days, schedule)) => {
+                        entity.push(&protocol::login_rewards_body(days, *schedule)?);
+                    }
+                    None => {
+                        entity.push_raw(wire, ends(sections));
+                    }
+                },
+                protocol::CLAIMS_COMPONENT if !profile.claims.is_empty() => {
+                    entity.push(&protocol::claims_body(&profile.claims)?);
                 }
                 protocol::DECONSTRUCTED if !profile.deconstructed.is_empty() => {
                     let records = &profile.deconstructed;

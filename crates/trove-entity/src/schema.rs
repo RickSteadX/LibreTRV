@@ -439,6 +439,20 @@ impl Schema {
     pub fn class(&self, name: &str) -> Option<&ClassDef> {
         self.classes.get(name)
     }
+
+    /// The class a polymorphicobject's f0 names ([`POLYMORPHIC`]), with its name in the schema:
+    /// the name itself, or the name in lower case, as the client registers its classes (FACT,
+    /// `FUN_140019450` lowers the name it registers `claimprefab` under; the install's claim
+    /// files name it `ClaimPrefab`).
+    pub fn polymorphic_class(&self, name: &str) -> Option<(&str, &ClassDef)> {
+        self.classes
+            .get_key_value(name)
+            .or_else(|| {
+                self.classes
+                    .get_key_value(name.to_ascii_lowercase().as_str())
+            })
+            .map(|(key, def)| (key.as_str(), def))
+    }
 }
 
 impl ComponentDef {

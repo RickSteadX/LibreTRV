@@ -41,6 +41,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(13, "0013_world_lifetimes.sql"),
     migration!(14, "0014_tower_arrivals.sql"),
     migration!(15, "0015_shop.sql"),
+    migration!(16, "0016_claims.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -141,6 +142,7 @@ mod tests {
                 "characters",
                 "chest_items",
                 "chunk_edits",
+                "claims",
                 "collections",
                 "cornerstone_slots",
                 "cornerstones",

@@ -237,6 +237,9 @@ pub struct PlayerSeed {
     /// Modifiers of the account's Patron while it lasts ([`crate::stats::Source::Patron`]). None
     /// by [`PlayerSeed::new`].
     pub patron: Vec<Modifier>,
+    /// Modifiers of the day's Daily Bonus ([`crate::stats::Source::DailyBonus`]). None by
+    /// [`PlayerSeed::new`].
+    pub daily_bonus: Vec<Modifier>,
     /// The player's Trove mastery level ([`crate::progress::Mastery`]), whose power rank its stats
     /// hold ([`crate::stats::Source::Mastery`]); 0, none, by [`PlayerSeed::new`].
     pub mastery: u32,
@@ -293,6 +296,7 @@ impl PlayerSeed {
             bonuses: Vec::new(),
             chosen: Vec::new(),
             patron: Vec::new(),
+            daily_bonus: Vec::new(),
             mastery: 0,
             columns: true,
             progress: BTreeMap::new(),
@@ -372,6 +376,13 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_patron(mut self, patron: Vec<Modifier>) -> Self {
         self.patron = patron;
+        self
+    }
+
+    /// This seed with `daily_bonus` (see [`PlayerSeed::daily_bonus`]).
+    #[must_use]
+    pub fn with_daily_bonus(mut self, daily_bonus: Vec<Modifier>) -> Self {
+        self.daily_bonus = daily_bonus;
         self
     }
 
@@ -2122,6 +2133,7 @@ impl Registry {
             self.mastery_source(seed.mastery),
         );
         stats.set(crate::stats::Source::Patron, seed.patron);
+        stats.set(crate::stats::Source::DailyBonus, seed.daily_bonus);
         let max_health = stats.max_health();
         if !(base_health.is_finite() && base_health > 0.0 && max_health > 0.0) {
             return Err(WorldError::InvalidMaxHealth);
@@ -2919,9 +2931,40 @@ impl Registry {
                 ..tagged
             };
             events.extend(self.drop_drawn(world, by, at, drawn, now, "a dungeon chest's"));
-            events.push(Outgoing::new(by, crate::WorldEvent::ChestBroken));
+            if let Some(role) = prop.chest_role() {
+                let broken = crate::WorldEvent::ChestBroken { role, at };
+                events.push(Outgoing::new(by, broken));
+            }
         }
         events
+    }
+
+    /// Who a quest chest that `session`'s chain broke at `at` credits (rewards design section 2.5,
+    /// ours): `session`, then in a Shadow Tower run's world every other player present, else
+    /// every other one standing in a placed dungeon that covers it.
+    #[must_use]
+    pub fn chest_credited(&self, session: SessionId, at: [f32; 3]) -> Vec<SessionId> {
+        let instance = self
+            .world_of(session)
+            .and_then(|world| self.instance(world));
+        let Some(instance) = instance else {
+            return vec![session];
+        };
+        let ground = instance.adventure_ground();
+        #[allow(clippy::cast_possible_truncation)]
+        let dungeons = |at: [f32; 3]| -> Vec<[i32; 3]> {
+            let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
+            let covering = ground.iter().flat_map(|g| g.dungeons_covering(x, z, 0));
+            covering.map(|dungeon| dungeon.origin).collect()
+        };
+        let run = instance.pads().is_some_and(|pads| !pads.runs().is_empty());
+        let chest = dungeons(at);
+        let others = instance.sim.players.iter().filter(|(other, player)| {
+            let here = || dungeons(player.position.to_array());
+            **other != session && (run || here().iter().any(|origin| chest.contains(origin)))
+        });
+        let others = others.map(|(other, _)| *other);
+        std::iter::once(session).chain(others).collect()
     }
 
     /// The loot of the piñatas broken in `world` since the last call ([`crate::lootbox`]): one

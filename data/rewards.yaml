@@ -1,0 +1,15 @@
+# Rewards of play (rewards design section 6), built into troved.
+# src per row: FACT | OBSERVED | INFERRED | ours.
+chests:  # the stars and tome charge a quest chest gives, by the props row that placed it (biomes.yaml)
+  lair:         {stars: 6,  charge: 1228, group: small, src: OBSERVED 6 of 6 small chests at every world tier}
+  large:        {stars: 10, charge: 2047, src: OBSERVED one large chest}
+  quest_chest:  {stars: 6,  charge: 1228, group: small, src: "ours: a Cursed Skulls chest, as a lair's"}
+  recipe:       {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
+  shadow_chest: {stars: 6,  charge: 1228, group: small, src: "ours: as a lair's"}
+  vault:        {stars: 0,  charge: 0, src: "ours: the tower vault is a reward, not a quest"}
+caps:    # what a group's chests give each player, in a game day from 11:00 UTC
+  small: {stars: 20, charge: 4094, src: "INFERRED, one day: the 4th small chest gave 2 and 410"}
+claims:
+  claim_all: 50              # a press claims at most this many; the rest fail with code 2
+  claim_all_every_ms: 1000   # at most one press a second per session, server side
+  src: ours; FACT that a limit exists ($Claims_TooManyToClaimAllAtOnce), its value UNKNOWN

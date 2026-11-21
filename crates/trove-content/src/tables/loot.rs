@@ -8,12 +8,15 @@
 //! ([`Appearance`]), and 114 of the 183 in `pvpbanner` name a banner prefab in field 6 instead of a
 //! blueprint. The root's fields 1 to 3 are floats (UNKNOWN). The ring pools and `dailybonus` have
 //! groups but no appearances. A style is a blueprint name (docs/research/gear-items.md section 4.2),
-//! which [`AppearancePools::find`] looks up here.
+//! which [`AppearancePools::find`] looks up here. `dailybonus`'s days are read as
+//! [`DailyBonuses`] too.
+
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::Appearance;
-use super::catalog::{objects, text};
+use super::catalog::{int, objects, text};
+use super::{Appearance, Modifier};
 use crate::binfab;
 use crate::{Error, Install};
 
@@ -103,6 +106,59 @@ impl AppearancePools {
             .iter()
             .flat_map(AppearancePool::appearances)
             .find(|appearance| appearance.blueprint.eq_ignore_ascii_case(blueprint))
+    }
+}
+
+/// The weekday Daily Bonus's data.
+pub const DAILY_BONUS_PATH: &str = "prefabs/loot/dailybonus.binfab";
+
+/// The stat rows of each weekday's Daily Bonus, [`DAILY_BONUS_PATH`] (FACT, 103-457: root field 0
+/// holds a day `{0: weekday, Monday 0, ..., 8: effects}`, an effect `{0: kind, 1: its data}`, and
+/// a `stats` effect's data the `ModData`s of its field 0; rewards design section 4.4). The days'
+/// loot tables and claim factors are not read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DailyBonuses {
+    /// The stat rows by weekday, the days with any.
+    pub stats: BTreeMap<i64, Vec<Modifier>>,
+}
+
+impl DailyBonuses {
+    /// The days of a dailybonus file.
+    #[must_use]
+    pub fn parse(data: &[u8]) -> Self {
+        let doc = binfab::parse_sections(data);
+        let Some(root) = doc.root() else {
+            return Self::default();
+        };
+        let days = objects(root, 0).filter_map(|day| {
+            let effects = objects(day, 8).filter(|effect| effect.str(0) == Some("stats"));
+            let data = effects.filter_map(|effect| effect.get(1)?.as_object());
+            let rows: Vec<Modifier> = data
+                .flat_map(|data| objects(data, 0).map(Modifier::read))
+                .collect();
+            (!rows.is_empty()).then_some((int(day, 0)?, rows))
+        });
+        Self {
+            stats: days.collect(),
+        }
+    }
+
+    /// Reads [`DAILY_BONUS_PATH`]; none when the install lacks it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when it cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        if install.entry(DAILY_BONUS_PATH).is_none() {
+            return Ok(Self::default());
+        }
+        Ok(Self::parse(&install.read(DAILY_BONUS_PATH)?))
+    }
+
+    /// The stat rows of `weekday` (Monday 0), none for a day without.
+    #[must_use]
+    pub fn on(&self, weekday: i64) -> &[Modifier] {
+        self.stats.get(&weekday).map_or(&[], Vec::as_slice)
     }
 }
 

@@ -84,16 +84,21 @@ use trove_codec::{Message, ParseLimits, RawMessage};
 
 mod abilities;
 mod auth;
+mod claims;
 mod cornerstones;
 mod crafting;
+mod daily_bonus;
 mod entities;
 mod events;
 mod inventory;
 mod loot;
 mod mapdata;
+mod new_player;
 mod quests;
+mod star_bar;
 mod stats;
 mod store;
+mod tomes;
 mod travel;
 mod world_data;
 mod world_login;
@@ -117,6 +122,11 @@ pub use auth::{
     keepalive, login_notices, logout_reason, net_nm, player_line, system_line, world_address,
     world_channel_name, world_info, world_kind_number, world_line,
 };
+pub use claims::{
+    ADHOC_CLASS, CLAIMS_COMPONENT, GIFT_TEXTS, PURCHASE_TEXT, adhoc_element, claim_all_answer,
+    claim_answer, claim_element, claim_id, claims_body, claims_delta, claims_update, delta_update,
+    seen_answer,
+};
 pub use cornerstones::{
     CORNERSTONES_COMPONENT, HeldCornerstones, PLOT_COMPONENT, PLOT_PREFAB, PlotInfo,
     SIGN_COMPONENT, SlotAnswer, chunk_lit, claim_effects, cornerstones_body, owner_damage,
@@ -126,6 +136,7 @@ pub use crafting::{
     CRAFTING_COMPLETE, CRAFTING_COMPONENT, CraftingChange, crafting_body, crafting_complete,
     crafting_update, random_collectable, recipe_learnt, recipe_unlock_fail, station_spawn,
 };
+pub use daily_bonus::{DAILY_BONUS_SERVICE, daily_bonus_body, login_bonus};
 pub use entities::BOAT_KIND;
 pub use entities::bullet_turned;
 pub(crate) use entities::walk_slow;
@@ -182,7 +193,12 @@ pub use mapdata::{
     column_manifest, column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping,
     override_lists, plant_stage, zone_state,
 };
+pub use new_player::{LOGIN_REWARDS_COMPONENT, LoginDays, login_rewards_body, login_rewards_delta};
 pub use quests::{quest_change, quest_spawn};
+pub use star_bar::{
+    STAR_BAR_COMPONENT, STAR_BAR_FILLS, STAR_BAR_GOAL, StarBarShown, star_bar_body,
+    star_bar_filled, star_bar_update,
+};
 pub use stats::{
     NO_SOURCE, STATS_WIRE, map_entry, modifier_obj, stats_body, stats_delta, stats_delta_sourced,
     stats_update, stats_update_sourced,
@@ -194,6 +210,7 @@ pub use store::{
     product_book_response, product_loaded, purchase_update, scheduled_event, store_event,
     wallet_body, wallet_update,
 };
+pub use tomes::{TOMES_COMPONENT, Tomes, tome_filled, tome_nag, tomes_body, tomes_delta};
 pub use travel::{
     TRANSFER_KIND, WORLD_ACCESS_DENIED, WORLD_FULL, WORLD_INFO_AFTER_TRANSFER, WORLD_NOT_FOUND,
     WORLD_REQUIREMENTS_NOT_MET, channel_left, world_change_notices, world_change_refused,

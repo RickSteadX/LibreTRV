@@ -28,7 +28,7 @@ use trove_content::tables::{ClassGear, ItemDef, item_type, slot_type};
 use crate::class::ClassId;
 use crate::events::{Outgoing, SessionId, WorldEvent};
 use crate::inventory::{
-    ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, ItemData, class_offset,
+    ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, ItemData, Slot, class_offset,
     class_slot, global_slot, resolve_global,
 };
 use crate::moves::inventory_events;
@@ -400,6 +400,16 @@ impl Registry {
         } else {
             Err(EquipRefusal::NotBound)
         }
+    }
+
+    /// What `session`'s player's active class wears at `slot_type`: the piece in its class
+    /// inventory slot, bound; `None` for a player in no world.
+    #[must_use]
+    pub fn worn(&self, session: SessionId, slot_type: i64) -> Option<&Slot> {
+        let player = self.player(session)?;
+        let at = class_slot(self.class_block(player.class), slot_type)?;
+        let held = player.inventory.container(ContainerKind::Class)?.get(at)?;
+        (!player.unbound.contains(&slot_type)).then_some(held)
     }
 
     /// The slot types of `class`'s gear in `inventory` whose piece the class may not wear at

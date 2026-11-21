@@ -196,6 +196,18 @@ pinatas:
         - {p: 10, table: pinata_shamrockin_rares}
         - {p: 25, table: pinata_shamrockin_styles}
         - {p: 100, table: pinata_summer_common, n: [100, 100]}
+    # Starglint Pinatas (rewards design D18): no odds in their text (FACT), so what 21 throws dropped (OBSERVED, S1): the
+    # others' commons x10, the thrower's x10 and x100, and a style for the thrower 9 in 21, for the others 4 in 147;
+    # the chances ours, the others' 5 as the styled pinatas' above, the thrower's 40 with it about 9 in 21.
+    starbarpinata:
+      src: OBSERVED
+      items: [item/pinata_starbar_notrade]
+      anyone:
+        - {p: 5, table: pinata_starbar_styles, src: ours}
+        - {p: 100, table: pinata_starbar_common, n: [10, 10]}
+      thrower:
+        - {p: 40, table: pinata_starbar_styles, src: ours}
+        - {p: 100, table: pinata_starbar_common, n: [100, 100]}
     # Bobble Pods (gardening design section 8): the tag of all nine pods its explosion's 0x226 draws
     # (FACT); the hat pods' Ridable Bobble Pod left out, a mount every player owns.
     blastflower_gardening_popper_01:
@@ -1203,6 +1215,24 @@ tables:
       - {p: 1, gear: {item: equipment/stqubeslick_staff_001}}
       - {p: 1, gear: {item: equipment/stqubeslick_spear_001}}
       - {p: 1, gear: {item: equipment/stqubeslick_spear_002}}
+  pinata_starbar_common:   # the 189 cubes of S1, the thrower's and the others' (OBSERVED), their counts the weights
+    src: OBSERVED
+    rows:
+      - {p: 43, item: item/crafting/ore_common}
+      - {p: 28, item: item/crafting/ore_uncommon}
+      - {p: 21, item: item/crafting/ore_rare}
+      - {p: 44, item: item/crafting/warpseed}
+      - {p: 53, item: item/crafting/flux}
+  pinata_starbar_styles:   # the install's seven Starglint styles (FACT), alike (ours)
+    src: FACT
+    rows:
+      - {p: 1, gear: {item: equipment/helm_pinata_starbar}}
+      - {p: 1, gear: {item: equipment/sword_pinata_starbar}}
+      - {p: 1, gear: {item: equipment/bow_pinata_starbar}}
+      - {p: 1, gear: {item: equipment/pistol_pinata_starbar}}
+      - {p: 1, gear: {item: equipment/staff_pinata_starbar}}
+      - {p: 1, gear: {item: equipment/spear_pinata_starbar}}
+      - {p: 1, gear: {item: equipment/fist_pinata_starbar}}
   # The Bobble Pods' groups (the odds string, FACT), a recipe group's items alike (INFERRED).
   gardening_popper_rares:
     src: FACT

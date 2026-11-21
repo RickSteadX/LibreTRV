@@ -620,6 +620,48 @@ pub const BUY_BACK: &str = "BuyBack";
 /// The answer when records were not bought back, `(int bought)` on the own 0x214 (FACT, its
 /// handler `FUN_1402494b0`).
 pub const ON_BUY_BACK_FAILED: &str = "OnBuyBackFailed";
+/// The Claims window's look, `()` on the own 0x2E8, once per claim it lists (FACT,
+/// `FUN_14063d760`; OBSERVED), answered by [`CLAIMS_SEEN_COMPLETED`] each (rewards design 3.2).
+pub const CLIENT_SEEN_ALL: &str = "ClientSeenAll";
+/// The answer to [`CLIENT_SEEN_ALL`], `()` (FACT).
+pub const CLAIMS_SEEN_COMPLETED: &str = "ClaimsSeenCompleted";
+/// A claim's CLAIM, `(string id)` (FACT), answered by [`CLAIM_SUCCEEDED`] or [`CLAIM_FAILED`].
+pub const CLIENT_CLAIMED: &str = "ClientClaimed";
+/// The window's CLAIM ALL, `()` (FACT), answered by [`CLAIM_ALL_COMPLETED`].
+pub const CLIENT_CLAIMED_ALL: &str = "ClientClaimedAll";
+/// `(string id)` on the own 0x2E8 (FACT).
+pub const CLAIM_SUCCEEDED: &str = "ClaimSucceeded";
+/// `(string id, int code)` on the own 0x2E8 (FACT).
+pub const CLAIM_FAILED: &str = "ClaimFailed";
+/// `(list[string] claimed, list[string] failed, list[int] codes)` on the own 0x2E8 (FACT).
+pub const CLAIM_ALL_COMPLETED: &str = "ClaimAllCompleted";
+/// Field 4 of the claims' events: 372, the own 0x2E8.
+pub const CLAIMS_COMPONENT_ID: u32 = component(CLIENT_SEEN_ALL);
+/// A Star Bar fill, `()` on the own 0x148: the client's sound, particle and full bar; it grants
+/// nothing (FACT; rewards design section 4.3).
+pub const GRANT_STAR_BAR_REWARDS: &str = "GrantStarBarRewards";
+/// Field 4 of [`GRANT_STAR_BAR_REWARDS`]: 164, the own 0x148.
+pub const STAR_BAR_COMPONENT_ID: u32 = component(GRANT_STAR_BAR_REWARDS);
+/// A full tome's fill, `(bool auto_use)` on the own 0x66: the client's particle, sound and "{0}
+/// has activated!" (FACT, `FUN_14029f210`; OBSERVED once, `(uint 0)`; rewards design 5.4).
+pub const APPLY_LOOT_EFFECTS: &str = "ApplyLootEffects";
+/// A chest's charge lost to a tome asleep, `()` on the own 0x66: "Your Tome is no longer gaining
+/// charge" (FACT, `FUN_14029f6d0`; its trigger INFERRED).
+pub const TOME_XP_NAG: &str = "TomeXPNag";
+/// Field 4 of the tome events: 51, the own 0x66, which the set gives [`TOME_XP_NAG`] alone.
+pub const TOMES_COMPONENT_ID: u32 = component(TOME_XP_NAG);
+/// A world entry's login moment, `()` on the own 0xDA: the client's first of a run opens the
+/// Welcome screen (FACT, `FUN_14026e790`; rewards design section 4.4).
+pub const ON_LOGIN_BONUS: &str = "OnLoginBonus";
+/// Field 4 of [`ON_LOGIN_BONUS`]: 109, the own 0xDA.
+pub const LOGIN_BONUS_COMPONENT_ID: u32 = component(ON_LOGIN_BONUS);
+/// The New Player Rewards window shown, `()` on the own 0x350: its days unlocked claimed (FACT,
+/// `FUN_1406995d0`; rewards design section 4.5).
+pub const NOTIFY_OPENED_UI: &str = "NotifyOpenedUI";
+/// The window's ask for a new day, `()` on the own 0x350 (FACT, `FUN_1406997e0`).
+pub const REFRESH_DAILY_REWARDS: &str = "RefreshDailyRewards";
+/// Field 4 of the New Player Rewards' events: 424, the own 0x350.
+pub const LOGIN_REWARDS_COMPONENT_ID: u32 = component(NOTIFY_OPENED_UI);
 /// The Loot Collector's events (`crate::world::game`), each with [`DECONSTRUCT_COMPONENT_ID`].
 pub const DECONSTRUCT_EVENTS: [&str; 3] = [DECONSTRUCT, BUY_BACK, ON_ITEM_LOCKED];
 /// An item's Loot Collector lock its player set, `(bool)` in `ReceiveItemRPCFromClient`'s

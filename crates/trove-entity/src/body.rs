@@ -575,10 +575,11 @@ fn check_obj(class: Option<&str>, obj: &Obj, at: &str) -> Result<(), BuildError>
     Ok(())
 }
 
-/// The class a polymorphicobject's f0 names, when the schema has it.
-fn polymorphic_class(obj: &Obj) -> Option<&str> {
+/// The class a polymorphicobject's f0 names, by its name in the schema, when the schema has it
+/// ([`Schema::polymorphic_class`]).
+fn polymorphic_class(obj: &Obj) -> Option<&'static str> {
     match obj.get(0, 0) {
-        Some(Val::Str(name)) if Schema::get().class(name).is_some() => Some(name),
+        Some(Val::Str(name)) => Some(Schema::get().polymorphic_class(name)?.0),
         _ => None,
     }
 }

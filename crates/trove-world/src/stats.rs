@@ -24,6 +24,7 @@
 //! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level ([`mastery_modifiers`]; step 9c, the mastery's stat rewards not yet) | `FUN_1406f6200`, `FUN_1406f63c0` |
 //! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`], docs/abilities-plan.md step 3), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
 //! | [`Source::Patron`] | the host's (troved: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]; shop design section 4.3) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
+//! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]; rewards design section 4.4) | `FUN_140662a30` |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`], docs/abilities-plan.md step 4), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
 //! A held stat transmutation (0x3E6) adds the copies [`transmuted`] makes of one slot's gear
@@ -193,6 +194,8 @@ pub enum Source {
     Armor,
     /// What the account's Patron adds while it lasts; the host gives it ([`Granted::Patron`]).
     Patron,
+    /// The day's Daily Bonus stat rows; the host gives them ([`Granted::DailyBonus`]).
+    DailyBonus,
     // docs/abilities-plan.md step 3, the interaction:
     /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
     /// authority adds them at the begin with the item as source and removes them at the end or
@@ -209,7 +212,7 @@ pub enum Source {
 impl Source {
     /// Whether the authority's adder merges this source's modifiers ([`merged`]): it merges only
     /// a modifier without a source entity (f4 −1; FACT `FUN_1408f17e0`), as every one of the
-    /// class, gear, gems, bonuses, chosen, mastery, armor and Patron sources is, and never an
+    /// class, gear, gems, bonuses, chosen, mastery, armor, Patron and Daily Bonus sources is, and never an
     /// effect's, whose f4 names the effect or its holder (FACT `FUN_1408f1fe0`; the note's
     /// section 3.6), nor a summon's cast modifiers, whose source is the item (FACT
     /// `FUN_14079f120`). Every variant is named, so a new one decides how it merges.
@@ -223,7 +226,8 @@ impl Source {
             | Self::Mastery
             | Self::Gems
             | Self::Armor
-            | Self::Patron => true,
+            | Self::Patron
+            | Self::DailyBonus => true,
             Self::Cast(_) | Self::Effect(_) => false,
         }
     }
@@ -892,6 +896,8 @@ pub enum Granted {
     Chosen,
     /// What its Patron adds ([`Source::Patron`]).
     Patron,
+    /// The day's Daily Bonus ([`Source::DailyBonus`]).
+    DailyBonus,
 }
 
 impl Granted {
@@ -900,6 +906,7 @@ impl Granted {
             Self::Bonuses => Source::Bonuses,
             Self::Chosen => Source::Chosen,
             Self::Patron => Source::Patron,
+            Self::DailyBonus => Source::DailyBonus,
         }
     }
 }
@@ -1284,14 +1291,29 @@ impl Registry {
         granted: Granted,
         modifiers: Vec<Modifier>,
     ) -> Result<Vec<Outgoing>, crate::WorldError> {
+        self.set_granted_all(session, vec![(granted, modifiers)])
+    }
+
+    /// [`Registry::set_granted`] of each source of `given`, told as one restat.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::WorldError::UnknownSession`] for a player in no world.
+    pub fn set_granted_all(
+        &mut self,
+        session: SessionId,
+        given: Vec<(Granted, Vec<Modifier>)>,
+    ) -> Result<Vec<Outgoing>, crate::WorldError> {
         self.located(session)?;
+        let given = given.into_iter();
+        let given = given.map(|(granted, modifiers)| (granted.source(), modifiers));
         Ok(self.restat_with(
             session,
             Restat {
                 class: false,
                 equipment: false,
             },
-            vec![(granted.source(), modifiers)],
+            given.collect(),
         ))
     }
 

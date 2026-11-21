@@ -29,7 +29,8 @@
 //! One service is troved's own: the atlas. The service whose entity holds `AtlasPortalService`
 //! gets troved's in place of the captured one ([`super::atlas_body`], docs/worlds-plan.md step
 //! W9), which lists the worlds troved serves and locks them by power rank; the entity's other
-//! components and its header stay as captured ([`HubEntrySummary::atlas`]).
+//! components and its header stay as captured ([`HubEntrySummary::atlas`]). The Daily Bonus
+//! service's weekday is the player's day ([`EntryContext::weekday`]), the rest as captured.
 //!
 //! A typed part writes an integer by the value rule, as the official encoders do (OBSERVED: 0 and
 //! 1 on wires 0 and 1, larger values on wire 3, negative ones on wire 2), where a message kept as
@@ -402,6 +403,27 @@ fn with_troveds_atlas(service: &Part<ServiceEntity>) -> Option<Part<ServiceEntit
     with_component(service, super::ATLAS_SERVICE, &super::atlas_body())
 }
 
+/// The first of `services` that holds a Daily Bonus 0x228, by index, with it on each weekday,
+/// Monday 0 ([`crate::protocol::daily_bonus_body`]); `None` when none holds one or one cannot be
+/// built (logged once).
+fn daily_bonus_days(services: &[Part<ServiceEntity>]) -> Option<(usize, Vec<Part<ServiceEntity>>)> {
+    let wire = crate::protocol::DAILY_BONUS_SERVICE;
+    services.iter().enumerate().find_map(|(at, service)| {
+        let view = EntityView::parse(&service.part.entity).ok()?;
+        let captured = view.component(wire)?;
+        let days = (0..7).map(|weekday| {
+            let body = crate::protocol::daily_bonus_body(captured, weekday);
+            let body = body
+                .inspect_err(
+                    |error| warn!(%error, "the entry's Daily Bonus keeps its captured day"),
+                )
+                .ok()?;
+            with_component(service, wire, &body)
+        });
+        Some((at, days.collect::<Option<Vec<_>>>()?))
+    })
+}
+
 /// `service` with `body` in place of the component `wire` its entity holds, every other
 /// component and the entity's header as captured, so the file's substitutions of the entity's id
 /// still apply; `None` when it holds no such component. An entity troved cannot take apart and
@@ -617,6 +639,8 @@ pub struct HubEntry {
     highest_entity_id: u64,
     players: Arc<PlayerBuilder>,
     starter: Option<i64>,
+    /// The Daily Bonus service's index in `services` and it on each weekday ([`daily_bonus_days`]).
+    daily_bonus: Option<(usize, Vec<Part<ServiceEntity>>)>,
     summary: HubEntrySummary,
 }
 
@@ -754,6 +778,7 @@ impl HubEntry {
                 atlas = true;
             }
         }
+        let daily_bonus = daily_bonus_days(&parts.services);
         let mut plots = Vec::new();
         for phase in &mut script {
             phase.retain(|slot| {
@@ -798,6 +823,7 @@ impl HubEntry {
             highest_entity_id: file.max_entity_id(),
             players,
             starter,
+            daily_bonus,
             summary,
         })
     }
@@ -845,6 +871,27 @@ impl HubEntry {
             },
             subst: Vec::new(),
         });
+        self
+    }
+
+    /// The entry with a service of entity `id`, `entity`, sent first after `WORLD_READY` (for
+    /// tests of a service troved changes).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_sent_service(mut self, id: u64, entity: Bytes) -> Self {
+        let service = ServiceEntity {
+            id,
+            name: None,
+            entity,
+        };
+        let subst = Vec::new();
+        self.services.push(Part {
+            part: service,
+            subst,
+        });
+        let at = Slot::Service(self.services.len() - 1);
+        self.script[PLAYER_LOADED].insert(0, at);
+        self.daily_bonus = daily_bonus_days(&self.services);
         self
     }
 
@@ -1015,6 +1062,11 @@ impl HubEntry {
             captured: captured.len(),
             untyped: 0,
         };
+        // The hub found its Daily Bonus (and warned if it could not), so look only then.
+        let daily_bonus = self
+            .daily_bonus
+            .as_ref()
+            .and_then(|_| daily_bonus_days(&services));
         Self {
             descriptor: Some(Part {
                 part: descriptor,
@@ -1033,6 +1085,7 @@ impl HubEntry {
             highest_entity_id: self.highest_entity_id,
             players: Arc::clone(&self.players),
             starter: self.starter,
+            daily_bonus,
             summary,
         }
     }
@@ -1258,7 +1311,7 @@ impl HubEntry {
     /// the notices, the permission state, the services and the own `WORLD_LOCAL_PLAYER_LOADED`,
     /// with the player's own entity built from its profile in field 2 ([`PlayerBuilder::own`]; for
     /// an entry troved did not fill in, a player without a name in the starter class on the spawn
-    /// block). One message per frame.
+    /// block), and the context's day ([`EntryContext::weekday`]). One message per frame.
     #[must_use]
     pub fn player_loaded_messages(&self, entry: &EntryContext) -> Vec<RawMessage> {
         let fallback;
@@ -1278,6 +1331,13 @@ impl HubEntry {
                 Vec::new()
             });
         let mut messages = self.render(PLAYER_LOADED, entry, Some(&Bytes::from(own)));
+        let loaded = messages
+            .iter()
+            .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
+        if let (Some(_), Some(at)) = (entry.weekday, loaded) {
+            let bonus = crate::protocol::login_bonus(entry.entity_id);
+            messages.insert(at + 1, bonus);
+        }
         if profile.privilege != 0 {
             for message in &mut messages {
                 if let Some(level) = privilege_level(message, entry.entity_id, profile.privilege) {
@@ -1460,15 +1520,26 @@ impl HubEntry {
         let ids = Ids::new(self.captured_own, &self.entities, entry);
         self.script[phase]
             .iter()
-            .filter_map(|slot| self.message(*slot, &ids, own_entity))
+            .filter_map(|slot| self.message(*slot, &ids, own_entity, entry.weekday))
             .collect()
     }
 
-    /// The message of `slot` for the entry `ids` describes.
-    fn message(&self, slot: Slot, ids: &Ids, own_entity: Option<&Bytes>) -> Option<RawMessage> {
+    /// The message of `slot` for the entry `ids` describes, the Daily Bonus service on `weekday`.
+    fn message(
+        &self,
+        slot: Slot,
+        ids: &Ids,
+        own_entity: Option<&Bytes>,
+        weekday: Option<i64>,
+    ) -> Option<RawMessage> {
         Some(match slot {
             Slot::Descriptor => self.descriptor.as_ref()?.filled(ids).encode(),
-            Slot::Service(at) => self.services.get(at)?.filled(ids).encode(),
+            Slot::Service(at) => {
+                let bonus = self.daily_bonus.as_ref().filter(|(bonus, _)| *bonus == at);
+                let today = bonus.zip(weekday.and_then(|day| usize::try_from(day).ok()));
+                let today = today.and_then(|((_, days), day)| days.get(day));
+                today.or(self.services.get(at))?.filled(ids).encode()
+            }
             Slot::Notice(at) => self.notices.get(at)?.encode(),
             Slot::Permission => self.permission.as_ref()?.filled(ids).encode(),
             Slot::Spawn(at) => self.spawn_burst.get(at)?.filled(ids).encode(),

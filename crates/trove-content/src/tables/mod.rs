@@ -69,9 +69,13 @@ pub use catalog::{
     AUGMENT_COMPONENT, Appearance, Booster, COIN_COMPONENT, COLLECTABLE_COMPONENT, CollectionBonus,
     DECAY_COMPONENT, DecayRule, Equip, Gear, Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef,
     LOCKBOX_COMPONENT, Lockbox, MOUNT_DATA_COMPONENT, Modifier, MountAccessory, RandomUnlock,
-    StatRoll, StoreItem, UNLOCKER_COMPONENT, UnlockRule, WeightedStat, item_def,
+    StatRoll, StoreItem, TOME_COMPONENT, TomeDef, UNLOCKER_COMPONENT, UnlockRule, WeightedStat,
+    item_def,
 };
-pub use claims::{CLAIM_DIR, Claim, Claims};
+pub use claims::{
+    CLAIM_DIR, Claim, Claims, LoginSchedule, NEW_PLAYER_PATH, STAR_BAR_PATH, StarBarTiers,
+    template_claim,
+};
 pub use class::{CLASS_DIR, ClassInfo, class_info, load_classes};
 pub use class_gear::{ArmorStat, AttachPoint, ClassGear, class_gear, load_class_gear};
 pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockPart, BlockTransformer};
@@ -160,7 +164,10 @@ pub use look::{
     ClassLook, EffectMappings, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR, SecondarySkin, Skin,
     SkinPart, Skins, SoundMapping, class_effects, class_look, load_skins, secondary_skin, skin,
 };
-pub use loot::{AppearanceGroup, AppearancePool, AppearancePools, LOOT_DIR, appearance_pool};
+pub use loot::{
+    AppearanceGroup, AppearancePool, AppearancePools, DAILY_BONUS_PATH, DailyBonuses, LOOT_DIR,
+    appearance_pool,
+};
 pub use mastery::{MASTERY_PATH, MasteryReward, MasteryTable, reward_kind};
 pub use melee::{
     BrainSwing, MELEE_BONE_FIELD, MELEE_SECOND_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape,

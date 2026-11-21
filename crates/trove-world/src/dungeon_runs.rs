@@ -89,6 +89,40 @@ impl Prop {
     pub const fn is_chest(self) -> bool {
         matches!(self, Self::Chest(..) | Self::ShadowChest | Self::QuestChest)
     }
+
+    /// The row of biomes.yaml's props that places it, for a chest ([`ChestRole`]).
+    #[must_use]
+    pub const fn chest_role(self) -> Option<ChestRole> {
+        match self {
+            Self::Chest(_, KitClass::Recipe) => Some(ChestRole::Recipe),
+            Self::Chest(_, KitClass::Large) => Some(ChestRole::Large),
+            Self::Chest(..) => Some(ChestRole::Lair),
+            Self::ShadowChest => Some(ChestRole::ShadowChest),
+            Self::QuestChest => Some(ChestRole::QuestChest),
+            Self::Vault => Some(ChestRole::Vault),
+            Self::Completion | Self::Teleporter | Self::Skulls => None,
+        }
+    }
+}
+
+/// The row of biomes.yaml's props that placed a chest, `props.chests` or its own, which troved's
+/// rewards of play go by (rewards design section 2.5): the large dungeons still place the small
+/// prefab, so the prefab cannot tell them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChestRole {
+    /// `props.chests.lair`, a crowd lair's, an outpost's and a shrine's too.
+    Lair,
+    /// `props.chests.large`.
+    Large,
+    /// `props.chests.recipe`.
+    Recipe,
+    /// `props.quest_chest`.
+    QuestChest,
+    /// `props.shadow_chest`.
+    ShadowChest,
+    /// `props.vault`.
+    Vault,
 }
 
 /// Where a dungeon starts, which its completion portals take a player to (module docs): its exit

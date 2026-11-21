@@ -17,6 +17,7 @@ use time::OffsetDateTime;
 use crate::Store;
 use crate::accounts;
 use crate::audit::{self, Actor, AuditRecord};
+use crate::claims::{self, ClaimWrite};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
 use crate::items::{self, ItemRow};
@@ -90,11 +91,13 @@ pub struct Purchase<'a> {
     pub admin: Option<Actor>,
     /// Whether an item used up gives it, ledger reason [`ITEM_REASON`].
     pub used: bool,
-    /// For a claim of play, ledger reason [`CLAIM_REASON`], the profile `extra` key and value that
-    /// mark it paid.
-    pub claim: Option<(&'a str, i64)>,
-    /// A profile `extra` key and the value it then holds (troved's deals a purchase claims).
-    pub mark: Option<(&'a str, &'a Value)>,
+    /// Whether it is a claim of play or of the Claims window, ledger reason [`CLAIM_REASON`].
+    pub claim: bool,
+    /// Profile `extra` keys and the values they then hold (troved's deals a purchase claims, the
+    /// mark of a claim paid).
+    pub marks: &'a [(&'a str, &'a Value)],
+    /// The claims it writes (rewards design section 2.2).
+    pub claims: &'a [ClaimWrite<'a>],
 }
 
 /// An account's balances; both 0 for an account without a wallet.
@@ -301,7 +304,7 @@ impl Wallets<'_> {
         let reason = match purchase {
             Purchase { admin: Some(_), .. } => STORE_GRANT_ACTION,
             Purchase { used: true, .. } => ITEM_REASON,
-            Purchase { claim: Some(_), .. } => CLAIM_REASON,
+            Purchase { claim: true, .. } => CLAIM_REASON,
             _ => PURCHASE_REASON,
         };
         let tx = self.store.conn.transaction()?;
@@ -319,11 +322,14 @@ impl Wallets<'_> {
                 apply(&tx, account, credit, reason, Some(product))?;
             }
         }
-        if let Some((key, value)) = purchase.claim {
-            profile::set_extra(&tx, account, key, value.into())?;
-        }
-        if let Some((key, value)) = purchase.mark {
+        for &(key, value) in purchase.marks {
             profile::set_extra(&tx, account, key, value.clone())?;
+        }
+        for write in purchase.claims {
+            match *write {
+                ClaimWrite::Add(claim) => claims::insert(&tx, account, claim).map(drop)?,
+                ClaimWrite::Set { id, state, at } => claims::set(&tx, account, id, state, at)?,
+            }
         }
         if let Some(key) = purchase.once {
             tx.execute(

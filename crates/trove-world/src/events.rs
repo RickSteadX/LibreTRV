@@ -1046,8 +1046,14 @@ pub enum WorldEvent {
     /// The player found loot whose roll tells it so ([`crate::loot_tags::Found`]), such as a
     /// Chaos Chest.
     ItemFound(crate::loot_tags::Found),
-    /// The player broke a dungeon chest, whose loot fell for it (troved's daily claim).
-    ChestBroken,
+    /// The player broke a dungeon chest, whose loot fell for it (troved's rewards of play,
+    /// [`crate::Registry::chest_credited`]).
+    ChestBroken {
+        /// The props row that placed it.
+        role: crate::dungeon_runs::ChestRole,
+        /// Where it stood.
+        at: [f32; 3],
+    },
     /// A player's active class's gear changed ([`crate::gear`]): an equip, an unequip, or a change
     /// of its class inventory's slots of the class. To the player, every slot that changed; to
     /// the others, the slots of the containers they are shown; to both, the slot types bound anew

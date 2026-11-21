@@ -111,7 +111,7 @@ pub struct ProfileResetReport {
     /// Id of the snapshot that holds the profile as it was (`profile_snapshots`).
     pub snapshot: i64,
     /// Rows removed, per table (`characters`, `inventory`, `collections`, `profile_meta`,
-    /// `items`, `wallets`, `account_entitlements`).
+    /// `items`, `wallets`, `account_entitlements`, `claims`).
     #[serde(default)]
     pub removed: BTreeMap<String, u64>,
 }
@@ -619,6 +619,73 @@ pub struct MobDespawnReport {
     pub account: AccountLabel,
     /// How many spawned mobs went.
     pub removed: u32,
+}
+
+/// Result of `claims.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimsReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Its claims, oldest first.
+    pub claims: Vec<ClaimListed>,
+}
+
+/// One claim of `claims.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimListed {
+    /// Its template's key, or `ad-hoc`.
+    pub key: String,
+    /// `unclaimed`, `claimed` or `expired`.
+    pub state: String,
+    /// Whether its player's window looked at it.
+    pub seen: bool,
+    /// Whether the window may list it.
+    pub shown: bool,
+    /// When it was given or claimed, Unix ms.
+    pub given_at: i64,
+    /// When it expires, Unix ms.
+    pub expires_at: Option<i64>,
+}
+
+/// Result of `claims.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimGranted {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, and was told at once.
+    pub online: bool,
+}
+
+/// Result of `daily.set`: the Star Bar on today.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, and was shown it at once.
+    pub online: bool,
+    /// Its stars.
+    pub stars: u32,
+    /// Its fills done today.
+    pub fills: u32,
+    /// When its game day ends, Unix ms.
+    pub day_ends: i64,
+    /// Its New Player days unlocked, and claimed, of seven.
+    pub login_days: (i64, i64),
+}
+
+/// Result of `tome.set`: the tome bars in this week.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TomeReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, and was shown them at once.
+    pub online: bool,
+    /// The charge of the tome on its bar.
+    pub charge: u32,
+    /// The auto-use item's charge.
+    pub auto: u32,
+    /// The tomes asleep until the week's turn.
+    pub cooling: Vec<String>,
 }
 
 /// Result of `garden.list`.

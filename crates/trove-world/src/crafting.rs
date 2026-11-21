@@ -361,6 +361,14 @@ pub fn next_reset(kind: i64, now: i64) -> Option<i64> {
     }
 }
 
+/// The weekday of the game day counting at `now` (Unix milliseconds), Monday 0: the days since
+/// Monday 1970-01-05 11:00 UTC, mod 7 (rewards design section 2.4; FACT that 0x228 f0 counts
+/// Monday as 0).
+#[must_use]
+pub fn weekday(now: i64) -> i64 {
+    (now - 4 * DAY - RESET_TIME).div_euclid(DAY).rem_euclid(7)
+}
+
 /// The first 11:00 UTC after `now` on the 1st of a month whose number `step` divides.
 fn first_of(now: i64, step: i64) -> i64 {
     // A year early at most, a year being 365 days or more.

@@ -228,6 +228,7 @@ impl Fixture {
                         .collect(),
                     shown_name: None,
                     clock: None,
+                    started: None,
                 },
             )
             .unwrap();
@@ -6378,6 +6379,7 @@ fn a_switch_while_a_player_entered_reaches_it_at_its_join() {
                     embedded: Vec::new(),
                     shown_name: None,
                     clock: None,
+                    started: None,
                 },
             )
             .unwrap();
@@ -17598,6 +17600,7 @@ fn perf_a_join_into_sixty_three() {
             .collect(),
         shown_name: None,
         clock: None,
+        started: None,
     };
     let began = Instant::now();
     let direct = f.host.join_deferred(&mut f.store, join).unwrap();
@@ -17805,4 +17808,1054 @@ fn a_grapple_fires_at_its_release_its_attach_holds_and_a_miss_costs_no_cooldown(
     assert_eq!(gone(&told, spawn), Some(9_640));
     assert!(spawned(&told, &attach).is_empty());
     assert_eq!(completed(&told), [10_040]);
+}
+
+/// Rewards step RW3. An auto claim of a made-up template whose Starglint Piñata goes to the
+/// Adventure bag, given to a player whose bag is full, waits: it is stored Unclaimed, its 0x2E8 add
+/// says f2 0 and f11 false, and no goods' update comes with it nor any piñata in the bag.
+#[test]
+fn a_rewards_claim_that_does_not_fit_waits_in_the_window() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{
+        CLASS_PAGE, Catalog, Claiming, ClassPage, PlayerBuilder, StoreData,
+    };
+    use trove_content::tables::{Claim, Claims, ItemCatalog, ItemDef};
+    use trove_entity::{Change, Obj, ObjectBuilder, UpdateView, Val};
+    use trove_world::inventory::ContainerKind;
+
+    const PINATA: &str = "item/pinata_starbar_notrade";
+    const JUNK: &str = "item/equipment/zq_junk";
+    let pinata = Obj::new().with(0, Val::Str(PINATA.into()));
+    let pinata = Val::List(vec![Val::Obj(pinata.with(1, Val::Int(1)))]);
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    object.set_in(1, 0, pinata).unwrap();
+    let template = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(PINATA.into(), 1)],
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let item = |path: &str, stackable| ItemDef {
+        category: "Items".into(),
+        stackable,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items(vec![item(PINATA, true), item(JUNK, false)]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    content.claims = Claims::from_claims([("zq_pinata".to_owned(), template)]);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let junk: Vec<_> = (0..150)
+        .map(|slot| trove_store::ItemRow {
+            container: ContainerKind::Adventure.index(),
+            slot,
+            prefab: JUNK.into(),
+            count: 1,
+            data: None,
+        })
+        .collect();
+    f.store.items().write(alice, &junk, &[]).unwrap();
+    let _alice = f.join(1, alice, 41);
+
+    let keys = ["zq_pinata".to_owned()];
+    let gave = f
+        .host
+        .give_claim(&mut f.store, alice, &keys, Claiming::Items, &[]);
+    let gave = gave.unwrap();
+    assert!(gave.update.is_none());
+    let added = protocol::delta_update(41, &gave.added.unwrap());
+    let run = added.field(1).unwrap().value.as_bytes().unwrap();
+    let view = UpdateView::parse(run).unwrap();
+    let claims = view.component(protocol::CLAIMS_COMPONENT).unwrap();
+    let entries = claims.patch(0, 0).unwrap().entries;
+    let [(_, Change::Replace(Val::Obj(element)) | Change::Update(Val::Obj(element)))] =
+        &entries[..]
+    else {
+        panic!("not one claim added: {entries:?}");
+    };
+    let Some(Val::Obj(claim)) = element.get(0, 1) else {
+        panic!("no claim in {element:?}");
+    };
+    let shown = (claim.get(0, 2), claim.get(0, 11));
+    assert_eq!(shown, (Some(&Val::Int(0)), Some(&Val::Bool(false))));
+    let stored = f.store.claims().list(alice).unwrap();
+    let stored: Vec<_> = stored.iter().map(|row| (row.state, row.shown)).collect();
+    assert_eq!(stored, [(0, true)]);
+    let held = f.store.items().load(alice).unwrap();
+    assert!(held.iter().all(|row| row.prefab != PINATA));
+}
+
+/// Rewards step RW4. Alice and Bob stand in a placed lair, Carol outside it. Alice's chests, three
+/// lair ones, a large one and two lair ones, move both their Star Bars to 6, 12, 18, 28 and 30
+/// stars, the fourth lair chest giving 2 and the fifth none, the small chests' 20 a day reached
+/// (OBSERVED: the 4th small chest of a day gave 2); Carol's bar never moves. Alice, back in a
+/// world, enters with 30 stars, and at 11:00 UTC her bar starts anew, told whole.
+#[test]
+fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_to_the_daily_cap() {
+    use trove_content::tables::StarBarTiers;
+    use trove_entity::{ComponentView, Val};
+    use trove_world::dungeon_runs::{ChestRole, stand};
+    let tiers = (1..=5).map(|n| (format!("zq_bar_{n}"), format!("zq_bar_patron_{n}")));
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    content.star_bar = StarBarTiers {
+        tiers: tiers.collect(),
+    };
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    // Wednesday 2026-11-04 12:00 UTC; the day ends on Thursday at 11:00.
+    const THURSDAY: i64 = 1_793_876_400_000;
+    let start = Instant::now();
+    f.host.registry.set_wall_clock(start, 1_793_793_600_000);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let inside = stand(dungeon.spots()[0].1);
+    let names = ["Alice", "Bob", "Carol"];
+    let mut readers = Vec::new();
+    for (n, name) in (1..).zip(names) {
+        let account = f.account(name);
+        readers.push(f.join(n, account, 40 + n).0);
+        let x = if n == 3 { inside[0] + 60.0 } else { inside[0] };
+        f.moved(n, [x, inside[1], inside[2]]);
+    }
+    let alice = f.host.members[&SessionId(1)].account;
+    // Each 0x148 update a reader was sent, its fields.
+    let bars = |reader: &mut OutboxReader| -> Vec<Vec<(u64, Val)>> {
+        let updates = drain(reader)
+            .into_iter()
+            .flat_map(|m| update_components(&m));
+        let bars = updates.filter(|(wire, _)| *wire == protocol::STAR_BAR_COMPONENT);
+        bars.map(|(wire, body)| {
+            let delta = ComponentView::parse_delta(wire, &body).unwrap();
+            let fields = delta.fields(0).into_iter();
+            fields
+                .map(|num| (num, delta.get(0, num).unwrap()))
+                .collect()
+        })
+        .collect()
+    };
+    for reader in &mut readers {
+        drain(reader);
+    }
+    let chest = |f: &mut Fixture, role| {
+        let broken = WorldEvent::ChestBroken { role, at: inside };
+        let broken = trove_world::Outgoing::new(SessionId(1), broken);
+        f.host.route_with_progress(&mut f.store, vec![broken]);
+    };
+    let roles = [
+        ChestRole::Lair,
+        ChestRole::Lair,
+        ChestRole::Lair,
+        ChestRole::Large,
+    ];
+    let stars = |n: i64| vec![(0, Val::Int(n))];
+    for role in roles.into_iter().chain([ChestRole::Lair; 2]) {
+        chest(&mut f, role);
+    }
+    for reader in &mut readers[..2] {
+        assert_eq!(bars(reader), [6, 12, 18, 28, 30].map(stars));
+    }
+    assert_eq!(bars(&mut readers[2]), Vec::<Vec<_>>::new());
+
+    f.host.leave(&mut f.store, SessionId(1));
+    let (mut to_alice, _) = f.join(4, alice, 44);
+    let profile = f.host.own_profile(&mut f.store, SessionId(4)).unwrap();
+    let ids = OwnIds {
+        entity: 44,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = trove_entity::EntityView::parse(&blob).unwrap();
+    let bar = entity.component(protocol::STAR_BAR_COMPONENT).unwrap();
+    let entered = [0, 2, 5, 6].map(|num| bar.get(0, num));
+    let key = Val::Str("zq_bar_1".into());
+    let wanted = [Val::Int(30), Val::Int(50), key.clone(), Val::Int(0)];
+    assert_eq!(entered, wanted.map(Some));
+
+    drain(&mut to_alice);
+    let thursday = start + Duration::from_millis(100);
+    f.host.registry.set_wall_clock(thursday, THURSDAY);
+    f.host.think(&mut f.store, thursday);
+    let anew = vec![(0, Val::Int(0)), (5, key), (6, Val::Int(0))];
+    assert_eq!(bars(&mut to_alice), [anew]);
+}
+
+/// Rewards step RW5. In a placed lair Alice and Bob, a Patron, hold 46 stars, and so does Carol,
+/// whose SH7 daily claim paid today, one fill done; Bob's bar shows the Patron's next reward once
+/// his Patron begins. One large chest fills the three bars, and each gets one own frame: `GrantStarBarRewards`, the goods' update with its tier's cubits (500, a
+/// Patron's 1,500, tier 2's 100), then one own update of 0x148 `{0: 6, 5: the next tier, 6: the
+/// fills}` and the 0x2E8 add of the tier's claim, Claimed.
+#[test]
+fn a_full_star_bar_pays_its_tier_in_one_frame() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, Cost, PlayerBuilder, StoreData};
+    use trove_content::tables::{Claim, Claims, ItemCatalog, ItemDef, StarBarTiers};
+    use trove_entity::{Change, ObjectBuilder, UpdateView, Val};
+    use trove_world::dungeon_runs::{ChestRole, stand};
+
+    const DRAGONITE: &str = "item/crafting/dragondiamond";
+    // A tier's claim, paid at once: its cubits and a Diamond Dragonite.
+    let tier = |key: &str, points| {
+        let mut object = ObjectBuilder::new("claimprefab").unwrap();
+        object.set_in(0, 11, Val::Bool(true)).unwrap();
+        let claim = Claim {
+            kind: "ClaimPrefab".into(),
+            points,
+            items: vec![(DRAGONITE.into(), 1)],
+            object: object.encode(),
+            auto: true,
+            ..Claim::default()
+        };
+        (key.to_owned(), claim)
+    };
+    let claims = [
+        tier("zq_bar_1", 500),
+        tier("zq_bar_patron_1", 1_500),
+        tier("zq_bar_2", 100),
+    ];
+    let dragonite = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(DRAGONITE)
+    };
+    let items = ItemCatalog::from_items(vec![dragonite]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let tiers = (1..=5).map(|n| (format!("zq_bar_{n}"), format!("zq_bar_patron_{n}")));
+    content.star_bar = StarBarTiers {
+        tiers: tiers.collect(),
+    };
+    content.claims = Claims::from_claims(claims);
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog.clone()));
+    // Wednesday 2026-11-04 12:00 UTC; the day ends on Thursday at 11:00.
+    const THURSDAY: i64 = 1_793_876_400_000;
+    let wednesday = 1_793_793_600_000;
+    f.host.registry.set_wall_clock(Instant::now(), wednesday);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let inside = stand(dungeon.spots()[0].1);
+    let mut readers = Vec::new();
+    for (n, name) in (1..).zip(["Alice", "Bob", "Carol"]) {
+        let account = f.account(name);
+        let paid = serde_json::Value::from(THURSDAY);
+        if n == 3 {
+            let mut profile = f.store.profile();
+            profile
+                .set_extras(account, &[("daily_claim", &paid)])
+                .unwrap();
+        }
+        readers.push(f.join(n, account, 40 + n).0);
+        f.moved(n, inside);
+        let stars = DailySet {
+            stars: Some(46),
+            ..DailySet::default()
+        };
+        let set = f.host.set_daily(&mut f.store, admin, account, stars);
+        set.unwrap();
+    }
+    let bob = f.host.members[&SessionId(2)].account;
+    let pass = catalog.product("TROVE_PATRON_30").unwrap();
+    drop(drain(&mut readers[1]));
+    let patron = f
+        .host
+        .grant_product(&mut f.store, bob, pass, Cost::Admin(admin));
+    patron.unwrap();
+    // Bob's bar shows the Patron's next reward at once.
+    let shown: Vec<_> = (drain(&mut readers[1]).iter())
+        .filter(|message| message.type_id == wire::WorldEntityUpdate::TYPE_ID)
+        .filter_map(|message| {
+            parse(message)
+                .component(protocol::STAR_BAR_COMPONENT)?
+                .get(0, 5)
+        })
+        .collect();
+    assert_eq!(shown, [Val::Str("zq_bar_patron_1".into())]);
+    readers.iter_mut().for_each(|reader| drop(drain(reader)));
+    let broken = WorldEvent::ChestBroken {
+        role: ChestRole::Large,
+        at: inside,
+    };
+    let broken = trove_world::Outgoing::new(SessionId(1), broken);
+    f.host.route_with_progress(&mut f.store, vec![broken]);
+
+    fn parse(message: &RawMessage) -> UpdateView<'_> {
+        UpdateView::parse(message.field(1).unwrap().value.as_bytes().unwrap()).unwrap()
+    }
+    // A reader's own frames, which must be one, beside the other players' bag updates its world
+    // sees: its event, the goods' cubits, then the last update's 0x148 fields and the key and
+    // state of each claim it adds.
+    let told = |reader: &mut OutboxReader, own: u64| {
+        let frames = drain_frames(reader);
+        let own = Some(i128::from(own));
+        let is_own = |message: &RawMessage| message.field(0).and_then(|f| f.value.as_int()) == own;
+        let mut mine = frames.iter().filter(|frame| frame.iter().any(is_own));
+        let [event, goods, last] = &mine.next()?[..] else {
+            return None;
+        };
+        assert!(mine.next().is_none(), "one own frame");
+        let event = wire::WorldNetEvent::from_raw(event).unwrap().event_name;
+        let cubits = parse(goods).component(protocol::STORE_COMPONENT)?.get(0, 1);
+        let (last, bar) = (parse(last), protocol::STAR_BAR_COMPONENT);
+        let bar = last.component(bar)?;
+        let bar: Vec<_> = (bar.fields(0).into_iter())
+            .map(|num| (num, bar.get(0, num)))
+            .collect();
+        let claims = last
+            .component(protocol::CLAIMS_COMPONENT)?
+            .patch(0, 0)?
+            .entries;
+        let claims = claims.into_iter().filter_map(|(_, change)| match change {
+            Change::Replace(Val::Obj(element)) => match element.get(0, 1)? {
+                Val::Obj(claim) => Some((claim.get(0, 10)?.clone(), claim.get(0, 2)?.clone())),
+                _ => None,
+            },
+            _ => None,
+        });
+        Some((event, cubits, bar, claims.collect::<Vec<_>>()))
+    };
+    let key = |key: &str| Val::Str(key.into());
+    let wanted = [
+        (500, "zq_bar_2", 1, "zq_bar_1"),
+        (1_500, "zq_bar_patron_2", 1, "zq_bar_patron_1"),
+        (100, "zq_bar_3", 2, "zq_bar_2"),
+    ];
+    for ((reader, own), (cubits, next, fills, paid)) in readers.iter_mut().zip(41..).zip(wanted) {
+        let bar = [(0, Val::Int(6)), (5, key(next)), (6, Val::Int(fills))];
+        let filled = (
+            "GrantStarBarRewards".to_owned(),
+            Some(Val::Int(cubits)),
+            bar.map(|(num, value)| (num, Some(value))).into(),
+            vec![(key(paid), Val::Int(2))],
+        );
+        assert_eq!(told(reader, own), Some(filled));
+    }
+}
+
+/// Rewards step RW6. In a placed lair Alice has the first tome on her bar, whose fill pays a claim
+/// of the install, and Bob the second, whose claim the install lacks (the test tome's, design D9).
+/// Alice's stored bars hold 100 charge and a tome asleep since last week: her entry's 0x66 shows
+/// the charge in this week, none asleep. One large chest then moves both Star Bars by 10 stars,
+/// Alice's in the same update as her tome's 2,047 charge; Bob's tome gains none.
+#[test]
+fn a_quest_chest_charges_the_tome_on_the_bar_beside_the_star_bar() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_content::tables::{Claim, Claims, ItemCatalog, ItemDef, TomeDef};
+    use trove_entity::{ComponentView, Val};
+    use trove_world::dungeon_runs::{ChestRole, stand};
+
+    let tome = |n: u32, reward: &str| ItemDef {
+        tome: Some(TomeDef {
+            cap: 20_000,
+            legendary: false,
+            reward: reward.into(),
+        }),
+        ..ItemDef::new(&format!("collections/tome/{SYNTHETIC_MARK}_{n}"))
+    };
+    let items = ItemCatalog::from_items(vec![tome(1, "zq_tome_flux"), tome(2, "zq_tome_pinata")]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    content.claims = Claims::from_claims([("zq_tome_flux".to_owned(), Claim::default())]);
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    // Wednesday 2026-11-04 12:00 UTC, in the week from Monday 2026-11-02 11:00 UTC.
+    const WEEK: i64 = 1_793_617_200_000;
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_793_793_600_000);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let inside = stand(dungeon.spots()[0].1);
+    let alice = f.account("Alice");
+    let stored = serde_json::json!({
+        "charge": 100, "auto": 0, "week": WEEK - 7 * 86_400_000,
+        "cooling": [format!("collections/tome/{SYNTHETIC_MARK}_old")],
+    });
+    let mut profile = f.store.profile();
+    profile.set_extras(alice, &[("tomes", &stored)]).unwrap();
+    let mut readers = vec![f.join(1, alice, 41).0];
+    let bob = f.account("Bob");
+    readers.push(f.join(2, bob, 42).0);
+    let second = format!("collections/tome/{SYNTHETIC_MARK}_2");
+    f.host
+        .equip(&mut f.store, SessionId(2), 8, &second)
+        .unwrap();
+    for n in 1..=2 {
+        f.moved(n, inside);
+    }
+
+    let profile = f.host.own_profile(&mut f.store, SessionId(1)).unwrap();
+    let ids = OwnIds {
+        entity: 41,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = trove_entity::EntityView::parse(&blob).unwrap();
+    let bars = entity.component(protocol::TOMES_COMPONENT).unwrap();
+    let entered = [0, 2, 3].map(|num| bars.get(0, num));
+    let wanted = [Val::Int(100), Val::I64(WEEK), Val::List(Vec::new())];
+    assert_eq!(entered, wanted.map(Some));
+
+    for reader in &mut readers {
+        drain(reader);
+    }
+    let broken = WorldEvent::ChestBroken {
+        role: ChestRole::Large,
+        at: inside,
+    };
+    let broken = trove_world::Outgoing::new(SessionId(1), broken);
+    f.host.route_with_progress(&mut f.store, vec![broken]);
+    // Each entity update a reader was sent, the 0x148 and 0x66 fields in it.
+    let bars = |reader: &mut OutboxReader| -> Vec<Vec<(u64, u64, Val)>> {
+        let updates = drain(reader).into_iter();
+        let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let bars = updates.map(|m| {
+            let wanted = [protocol::STAR_BAR_COMPONENT, protocol::TOMES_COMPONENT];
+            let parts = update_components(&m).into_iter();
+            let parts = parts.filter(|(wire, _)| wanted.contains(wire));
+            let fields = parts.flat_map(|(wire, body)| {
+                let delta = ComponentView::parse_delta(wire, &body).unwrap();
+                let nums = delta.fields(0).into_iter();
+                nums.map(|num| (wire, num, delta.get(0, num).unwrap()))
+                    .collect::<Vec<_>>()
+            });
+            fields.collect::<Vec<_>>()
+        });
+        bars.filter(|fields| !fields.is_empty()).collect()
+    };
+    let stars = (protocol::STAR_BAR_COMPONENT, 0, Val::Int(10));
+    let charge = (protocol::TOMES_COMPONENT, 0, Val::Int(2_147));
+    assert_eq!(bars(&mut readers[0]), [vec![stars.clone(), charge]]);
+    assert_eq!(bars(&mut readers[1]), [vec![stars]]);
+}
+
+/// Rewards step RW7. In a placed lair Alice has a legendary tome on her bar, whose fill pays 25
+/// Coin Bombs, and `tome.set` gives it 19,000 charge. A large chest fills it: one own frame of
+/// `ApplyLootEffects (false)`, the goods' update, then one update with 0x66 `{0: 1,047, 3: [the
+/// tome]}` and the claim's 0x2E8 add, Claimed. The next chest sends `TomeXPNag` and no 0x66, and
+/// after Monday 11:00 UTC her entry's 0x66 has no tome asleep.
+#[test]
+fn a_full_tome_pays_its_claim_and_a_legendary_one_sleeps_until_the_week_turns() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{
+        CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, SYNTHETIC_MARK, StoreData,
+    };
+    use trove_content::tables::{Claim, Claims, ItemCatalog, ItemDef, TomeDef};
+    use trove_entity::{Change, ObjectBuilder, UpdateView, Val};
+    use trove_world::dungeon_runs::{ChestRole, stand};
+
+    const COINS: &str = "item/currency/coin_bomb_legacy";
+    let path = format!("collections/tome/{SYNTHETIC_MARK}_1");
+    let tome = ItemDef {
+        tome: Some(TomeDef {
+            cap: 20_000,
+            legendary: true,
+            reward: "zq_tome_coin".into(),
+        }),
+        ..ItemDef::new(&path)
+    };
+    let coins = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(COINS)
+    };
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let claim = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(COINS.into(), 25)],
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let items = ItemCatalog::from_items(vec![tome, coins]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    content.claims = Claims::from_claims([("zq_tome_coin".to_owned(), claim)]);
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    // Wednesday 2026-11-04 12:00 UTC; the week turns on Monday 2026-11-09 at 11:00.
+    const MONDAY: i64 = 1_794_222_000_000;
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), 1_793_793_600_000);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let inside = stand(dungeon.spots()[0].1);
+    let alice = f.account("Alice");
+    let (mut reader, _) = f.join(1, alice, 41);
+    f.moved(1, inside);
+    let set = TomeSet {
+        charge: Some(19_000),
+        ..TomeSet::default()
+    };
+    f.host.set_tome(&mut f.store, admin, alice, set).unwrap();
+    drain(&mut reader);
+    let chest = |f: &mut Fixture| {
+        let broken = WorldEvent::ChestBroken {
+            role: ChestRole::Large,
+            at: inside,
+        };
+        let broken = trove_world::Outgoing::new(SessionId(1), broken);
+        f.host.route_with_progress(&mut f.store, vec![broken]);
+    };
+    fn parse(message: &RawMessage) -> UpdateView<'_> {
+        UpdateView::parse(message.field(1).unwrap().value.as_bytes().unwrap()).unwrap()
+    }
+    // Alice's own frames: each one's event, its params and its field 4, then its last update's
+    // 0x66 fields and the key and state of each claim it adds.
+    let told = |reader: &mut OutboxReader| {
+        let frames = drain_frames(reader);
+        let is_own = |message: &RawMessage| {
+            message.field(0).and_then(|field| field.value.as_int()) == Some(41)
+        };
+        let mine = frames.into_iter().filter(|frame| frame.iter().any(is_own));
+        let mine = mine.map(|frame| {
+            let event = wire::WorldNetEvent::from_raw(&frame[0]).unwrap();
+            let params = net_event::parse_params(&event.params.bytes).unwrap();
+            let last = parse(frame.last().unwrap());
+            let tomes = last.component(protocol::TOMES_COMPONENT).map(|bars| {
+                let nums = bars.fields(0).into_iter();
+                nums.map(|num| (num, bars.get(0, num).unwrap()))
+                    .collect::<Vec<_>>()
+            });
+            let claims = last.component(protocol::CLAIMS_COMPONENT);
+            let claims = claims.and_then(|claims| claims.patch(0, 0)).into_iter();
+            let claims = claims
+                .flat_map(|patch| patch.entries)
+                .filter_map(|(_, change)| {
+                    let Change::Replace(Val::Obj(element)) = change else {
+                        return None;
+                    };
+                    let Some(Val::Obj(claim)) = element.get(0, 1) else {
+                        return None;
+                    };
+                    Some((claim.get(0, 10)?.clone(), claim.get(0, 2)?.clone()))
+                });
+            (
+                event.event_name,
+                params,
+                event.event_constant,
+                frame.len(),
+                tomes,
+                claims.collect(),
+            )
+        });
+        mine.collect::<Vec<(String, Vec<Param>, Option<u32>, usize, Option<_>, Vec<_>)>>()
+    };
+
+    chest(&mut f);
+    // Field 4 of both tome events: the own 0x66's, 51.
+    let component = Some(51);
+    let asleep = Val::List(vec![Val::Str(path.clone())]);
+    let filled = (
+        "ApplyLootEffects".to_owned(),
+        vec![Param::Uint(0)],
+        component,
+        3,
+        Some(vec![(0, Val::Int(1_047)), (3, asleep)]),
+        vec![(Val::Str("zq_tome_coin".into()), Val::Int(2))],
+    );
+    assert_eq!(told(&mut reader), [filled]);
+    let held = f.store.items().load(alice).unwrap();
+    let held: u32 = (held.iter().filter(|row| row.prefab == COINS))
+        .map(|row| row.count)
+        .sum();
+    assert_eq!(held, 25);
+
+    chest(&mut f);
+    let nagged = (
+        "TomeXPNag".to_owned(),
+        Vec::new(),
+        component,
+        2,
+        None,
+        Vec::new(),
+    );
+    assert_eq!(told(&mut reader), [nagged]);
+
+    f.host.leave(&mut f.store, SessionId(1));
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), MONDAY + 3_600_000);
+    let _ = f.join(2, alice, 42);
+    let profile = f.host.own_profile(&mut f.store, SessionId(2)).unwrap();
+    let ids = OwnIds {
+        entity: 42,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = trove_entity::EntityView::parse(&blob).unwrap();
+    let bars = entity.component(protocol::TOMES_COMPONENT).unwrap();
+    let entered = [0, 2, 3].map(|num| bars.get(0, num));
+    let wanted = [Val::Int(1_047), Val::I64(MONDAY), Val::List(Vec::new())];
+    assert_eq!(entered, wanted.map(Some));
+}
+
+/// Rewards step RW8. Alice wears a leaflet in her food slot, one of two, whose waiting claim pays
+/// 10 coral, and `tome.set` gives her auto-use bar 19,500 charge. A large chest fills it: one own
+/// frame of `ApplyLootEffects (true)`, her slot's update, then one update with 0x66 `{4: 1,547}`
+/// and the claim's 0x2E8 add, waiting, ending a day after it was given. The leaflet is used up,
+/// so the next chest's update has no 0x66.
+#[test]
+fn a_full_leaflet_is_used_up_for_a_claim_that_waits_a_day() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_content::tables::{Claim, Claims, Equip, ItemCatalog, ItemDef, TomeDef, slot_type};
+    use trove_entity::{Change, ObjectBuilder, UpdateView, Val};
+    use trove_world::dungeon_runs::{ChestRole, stand};
+    use trove_world::inventory::{ContainerKind, global_slot};
+
+    let leaflet = format!("item/crafting/runecrafting/leaflets/{SYNTHETIC_MARK}_1");
+    let equip = Equip {
+        slot_type: slot_type::EDIBLE,
+        modifiers: Vec::new(),
+        power_rank_key: 0,
+        class: -1,
+    };
+    let reward = "zq_leaflet_coral".to_owned();
+    let worn = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        equip: Some(equip),
+        tome: Some(TomeDef {
+            cap: 20_000,
+            legendary: false,
+            reward: reward.clone(),
+        }),
+        ..ItemDef::new(&leaflet)
+    };
+    let claim = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![("item/crafting/zq_coral".into(), 10)],
+        object: ObjectBuilder::new("claimprefab").unwrap().encode(),
+        expires_in: 86_400,
+        ..Claim::default()
+    };
+    let items = ItemCatalog::from_items(vec![worn]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    content.claims = Claims::from_claims([(reward.clone(), claim)]);
+    let grounds = AdventureGrounds {
+        dungeons: one_room_kits(),
+        ..AdventureGrounds::blank()
+    };
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let adept = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let hosted = f
+        .host
+        .create_tier_world(&mut f.store, admin, adept, Some(42));
+    f.hub = hosted.unwrap().world.id;
+    let (_, dungeon, _) = f
+        .host
+        .place_dungeon(&mut f.store, admin, f.hub, "lair", None)
+        .unwrap();
+    let inside = stand(dungeon.spots()[0].1);
+    let alice = f.account("Alice");
+    let (mut reader, _) = f.join(1, alice, 41);
+    f.moved(1, inside);
+    let stacks = [trove_world::ItemStack::new(&leaflet, 2)];
+    let granted = f
+        .host
+        .grant_items(&mut f.store, admin, "test", alice, &stacks, "");
+    granted.unwrap();
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    let mut held = inventory
+        .items()
+        .filter(|(_, _, slot)| slot.item.prefab == leaflet);
+    let global = held.next().and_then(|(kind, at, _)| global_slot(kind, at));
+    drop(held);
+    f.host
+        .registry
+        .equip(SessionId(1), global.unwrap())
+        .unwrap();
+    let set = TomeSet {
+        auto: Some(19_500),
+        ..TomeSet::default()
+    };
+    f.host.set_tome(&mut f.store, admin, alice, set).unwrap();
+    drain(&mut reader);
+    // Alice's own frame after a large chest.
+    let chest = |f: &mut Fixture, reader: &mut OutboxReader| {
+        let broken = WorldEvent::ChestBroken {
+            role: ChestRole::Large,
+            at: inside,
+        };
+        let broken = trove_world::Outgoing::new(SessionId(1), broken);
+        f.host.route_with_progress(&mut f.store, vec![broken]);
+        let is_own = |m: &RawMessage| m.field(0).and_then(|f| f.value.as_int()) == Some(41);
+        let mut mine = drain_frames(reader).into_iter();
+        let frame = mine.find(|frame| frame.iter().any(is_own)).unwrap();
+        assert!(mine.next().is_none());
+        frame
+    };
+    fn parse(message: &RawMessage) -> UpdateView<'_> {
+        UpdateView::parse(message.field(1).unwrap().value.as_bytes().unwrap()).unwrap()
+    }
+
+    let frame = chest(&mut f, &mut reader);
+    let [filled, slot, last] = &frame[..] else {
+        panic!("three messages, not {}", frame.len());
+    };
+    let event = wire::WorldNetEvent::from_raw(filled).unwrap();
+    let params = net_event::parse_params(&event.params.bytes).unwrap();
+    let filled = (event.event_name, params, event.event_constant);
+    assert_eq!(
+        filled,
+        ("ApplyLootEffects".into(), vec![Param::Uint(1)], Some(51))
+    );
+    // The food slot, one leaflet down, before the bars.
+    let class = protocol::container_wire(ContainerKind::Class);
+    assert!(parse(slot).component(class).is_some());
+    let last = parse(last);
+    let bars = last.component(protocol::TOMES_COMPONENT).unwrap();
+    assert_eq!(
+        (bars.fields(0), bars.get(0, 4)),
+        (vec![4], Some(Val::Int(1_547)))
+    );
+    let added = last.component(protocol::CLAIMS_COMPONENT).unwrap();
+    let added = added.patch(0, 0).unwrap().entries;
+    let [(_, Change::Replace(Val::Obj(element)))] = &added[..] else {
+        panic!("one claim added: {added:?}");
+    };
+    let Some(Val::Obj(claim)) = element.get(0, 1) else {
+        panic!("no claim object");
+    };
+    let at = |num| match claim.get(0, num) {
+        Some(Val::Obj(time)) => match time.get(0, 0) {
+            Some(Val::I64(ms)) => Some(*ms),
+            _ => None,
+        },
+        _ => None,
+    };
+    let ends = at(8).zip(at(9)).map(|(ends, given)| ends - given);
+    let shown = (claim.get(0, 10), claim.get(0, 2), ends);
+    let wanted = (
+        Some(&Val::Str(reward)),
+        Some(&Val::Int(0)),
+        Some(86_400_000),
+    );
+    assert_eq!(shown, wanted);
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(&leaflet), 1);
+    assert!(
+        f.host
+            .registry
+            .worn(SessionId(1), slot_type::EDIBLE)
+            .is_none()
+    );
+
+    let frame = chest(&mut f, &mut reader);
+    let last = parse(frame.last().unwrap());
+    assert!(last.component(protocol::TOMES_COMPONENT).is_none());
+}
+
+/// Rewards step RW9. On a Wednesday at 12:00 UTC Alice's entry shows its Daily Bonus service on
+/// Wednesday (0x228 f0 2, not the captured Sunday's 6) and `OnLoginBonus` after her own line, and
+/// her own 0x0E holds the day's GemEfficiency +10 under `dailybonusstats`; made a Patron, she is
+/// told +20. On Thursday at 10:00 UTC the day is still Wednesday; at 11:00 Thursday's row, twice
+/// over, takes its place.
+#[test]
+fn a_world_entry_shows_the_days_bonus_and_a_patron_gets_it_twice() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{
+        CLASS_PAGE, Catalog, ClassPage, Cost, EntryContext, PlayerBuilder, StoreData,
+    };
+    use trove_content::tables::{DailyBonuses, ItemCatalog, ItemDef, Modifier};
+    use trove_entity::{Body, Change, EntityBuilder, EntityView, Obj, UpdateView, Val};
+
+    let row = |stat, amount| Modifier {
+        stat,
+        op: trove_world::stats::op::ADD,
+        amount,
+        label: String::new(),
+        flags: 51,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let items = ItemCatalog::from_items(vec![ItemDef::new("item/zq_ore")]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let days = [(2, vec![row(33, 10.0)]), (3, vec![row(34, 50.0)])];
+    content.daily_bonus = DailyBonuses { stats: days.into() };
+    // The captured service, on Sunday, with three Patron levels at 2.0.
+    const SERVICE: u64 = 7;
+    let level = Val::Obj(Obj::new().with(0, Val::F32(2.0)));
+    let mut captured = Body::new(protocol::DAILY_BONUS_SERVICE).unwrap();
+    captured.set(0, Val::Int(6)).unwrap();
+    captured.set(4, Val::List(vec![level; 3])).unwrap();
+    let mut service = EntityBuilder::new(0x36, 7);
+    service.push_raw(protocol::DAILY_BONUS_SERVICE, captured.encode());
+    let entry = HubEntry::synthetic(None).unwrap();
+    let entry = entry.with_sent_service(SERVICE, service.assemble().into());
+    let content = Arc::new(content);
+    let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog.clone()));
+    // Wednesday 2026-11-04 12:00 UTC.
+    const WEDNESDAY: i64 = 1_793_793_600_000;
+    f.host.registry.set_wall_clock(Instant::now(), WEDNESDAY);
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+
+    let profile = f.host.own_profile(&mut f.store, SessionId(1)).unwrap();
+    let mut at = EntryContext::new(f.hub.0, "hub", WorldKind::Hub, alice.0, 9, 41, [0; 3]);
+    at = at.with_profile(profile, Vec::new());
+    at.weekday = Some(f.host.weekday());
+    let loaded = f.host.entry.player_loaded_messages(&at);
+    let service = wire::WorldServiceState::from_raw(&loaded[0]).unwrap();
+    let service = EntityView::parse(&service.entity).unwrap();
+    let day = service.component(protocol::DAILY_BONUS_SERVICE).unwrap();
+    assert_eq!(day.get(0, 0), Some(Val::Int(2)));
+    assert!(matches!(day.get(0, 4), Some(Val::List(levels)) if levels.len() == 3));
+    let own = loaded
+        .iter()
+        .position(|message| message.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID);
+    let bonus = wire::WorldNetEvent::from_raw(&loaded[own.unwrap() + 1]).unwrap();
+    let bonus = (
+        bonus.event_name.as_str(),
+        bonus.event_constant,
+        bonus.entity_id,
+    );
+    assert_eq!(bonus, ("OnLoginBonus", Some(109), 41));
+    // The day's rows, (stat, amount), labelled `dailybonusstats`.
+    let rows = |entries: Vec<Val>| -> Vec<(i64, f32)> {
+        let rows = entries.into_iter().filter_map(|entry| match entry {
+            Val::Obj(row) => Some(row),
+            _ => None,
+        });
+        let rows = rows.filter(|row| row.get(0, 3) == Some(&Val::Str("dailybonusstats".into())));
+        let rows = rows.filter_map(|row| match (row.get(0, 0), row.get(0, 2)) {
+            (Some(Val::Int(stat)), Some(Val::F32(amount))) => Some((*stat, *amount)),
+            _ => None,
+        });
+        rows.collect()
+    };
+    let blob = loaded[own.unwrap()]
+        .field(2)
+        .unwrap()
+        .value
+        .as_bytes()
+        .unwrap();
+    let stats = EntityView::parse(blob).unwrap();
+    let Some(Val::Map(entries)) = stats.component(0x0E).unwrap().get(0, 1) else {
+        panic!("no modifiers");
+    };
+    assert_eq!(
+        rows(entries.into_iter().map(|(_, row)| row).collect()),
+        [(33, 10.0)]
+    );
+
+    // Her own 0x0E's rows as her updates add them.
+    let told = |reader: &mut OutboxReader| {
+        let updates = drain(reader).into_iter();
+        let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let added = updates.flat_map(|message| {
+            let run = message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+            let view = UpdateView::parse(&run).unwrap();
+            let stats = view.component(0x0E).and_then(|stats| stats.patch(0, 1));
+            let entries = stats.map(|patch| patch.entries).unwrap_or_default();
+            let added = entries.into_iter().filter_map(|(_, change)| match change {
+                Change::Replace(row) => Some(row),
+                _ => None,
+            });
+            added.collect::<Vec<_>>()
+        });
+        rows(added.collect())
+    };
+    let pass = catalog.product("TROVE_PATRON_30").unwrap();
+    let admin = Cost::Admin(Actor::Admin { uid: 1, pid: 1 });
+    f.host
+        .grant_product(&mut f.store, alice, pass, admin)
+        .unwrap();
+    assert_eq!(told(&mut to_alice), [(33, 20.0)]);
+
+    // Thursday 10:00 is still Wednesday's game day; 11:00 is Thursday's.
+    let later = |f: &mut Fixture, hours: i64| {
+        let now = Instant::now();
+        f.host
+            .registry
+            .set_wall_clock(now, WEDNESDAY + hours * 3_600_000);
+        f.host.think(&mut f.store, now);
+        f.host.weekday()
+    };
+    assert_eq!(later(&mut f, 22), 2);
+    assert_eq!(told(&mut to_alice), []);
+    assert_eq!(later(&mut f, 23), 3);
+    assert_eq!(told(&mut to_alice), [(34, 100.0)]);
+}
+
+/// Rewards step RW10. On a Wednesday at 12:00 UTC a fresh account's first entry shows its New
+/// Player day 1 unlocked in 0x350 (f0 0, nothing claimed). Its `NotifyOpenedUI` claims day 1, a
+/// `claimpoints` of 1,000 cubits: one own frame, the wallet's update, then 0x350 with day 1
+/// claimed and seen and the 0x2E8 add of the day's claim, Claimed. At 11:00 UTC on Thursday its
+/// `RefreshDailyRewards` unlocks day 2.
+#[test]
+fn a_new_players_first_day_waits_at_the_entry_and_pays_when_its_window_opens() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use trove_content::tables::{Claim, Claims, LoginSchedule};
+    use trove_entity::{Change, EntityView, ObjectBuilder, UpdateView, Val};
+
+    let mut object = ObjectBuilder::new("claimpoints").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let day = Claim {
+        kind: "ClaimPoints".into(),
+        points: 1_000,
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    content.claims = Claims::from_claims([("zq_day_1".to_owned(), day)]);
+    content.new_player = Some(LoginSchedule {
+        enabled: true,
+        id: 0,
+        days: (1..=7).map(|n| format!("zq_day_{n}")).collect(),
+        patron: (1..=7).map(|n| format!("zq_day_patron_{n}")).collect(),
+    });
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    // Wednesday 2026-11-04 12:00 UTC.
+    const WEDNESDAY: i64 = 1_793_793_600_000;
+    f.host.registry.set_wall_clock(Instant::now(), WEDNESDAY);
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+
+    // The entry's one schedule entry, fields 0 to 3: unlocked, seen, claimed, the schedule.
+    let fields = |days: Option<Val>| -> Option<Vec<Val>> {
+        let Some(Val::List(entries)) = days else {
+            return None;
+        };
+        let [Val::Obj(entry)] = &entries[..] else {
+            return None;
+        };
+        (0..4).map(|num| entry.get(0, num).cloned()).collect()
+    };
+    let profile = f.host.own_profile(&mut f.store, SessionId(1)).unwrap();
+    let ids = OwnIds {
+        entity: 41,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let entity = EntityView::parse(&blob).unwrap();
+    let days = entity.component(protocol::LOGIN_REWARDS_COMPONENT).unwrap();
+    let wanted = [0, -1, -1, 0].map(Val::Int);
+    assert_eq!(fields(days.get(0, 0)), Some(wanted.to_vec()));
+    assert_eq!(days.get(0, 1), Some(Val::Bool(true)));
+
+    fn parse(message: &RawMessage) -> UpdateView<'_> {
+        UpdateView::parse(message.field(1).unwrap().value.as_bytes().unwrap()).unwrap()
+    }
+    drain(&mut to_alice);
+    f.host.login_rewards(&mut f.store, SessionId(1), true);
+    let frames = drain_frames(&mut to_alice);
+    let [frame] = &frames[..] else {
+        panic!("one frame, not {}", frames.len());
+    };
+    let [goods, last] = &frame[..] else {
+        panic!("the goods and the days");
+    };
+    let goods = parse(goods);
+    let cubits = goods.component(protocol::STORE_COMPONENT).unwrap();
+    assert_eq!(cubits.get(0, 1), Some(Val::Int(1_000)));
+    let last = parse(last);
+    let days = last.component(protocol::LOGIN_REWARDS_COMPONENT).unwrap();
+    let wanted = [0, 0, 0, 0].map(Val::Int);
+    assert_eq!(fields(days.get(0, 0)), Some(wanted.to_vec()));
+    let claims = last.component(protocol::CLAIMS_COMPONENT).unwrap();
+    let added = claims.patch(0, 0).unwrap().entries;
+    let added: Vec<_> = (added.into_iter())
+        .filter_map(|(_, change)| match change {
+            Change::Replace(Val::Obj(element)) => match element.get(0, 1)? {
+                Val::Obj(claim) => Some((claim.get(0, 10)?.clone(), claim.get(0, 2)?.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(added, [(Val::Str("zq_day_1".into()), Val::Int(2))]);
+
+    // Thursday 11:00 UTC: a new game day, and day 2 unlocks.
+    let thursday = WEDNESDAY + 23 * 3_600_000;
+    f.host.registry.set_wall_clock(Instant::now(), thursday);
+    f.host.login_rewards(&mut f.store, SessionId(1), false);
+    let told = drain(&mut to_alice);
+    let days = told.iter().find_map(|message| {
+        let update = parse(message);
+        fields(
+            update
+                .component(protocol::LOGIN_REWARDS_COMPONENT)?
+                .get(0, 0),
+        )
+    });
+    assert_eq!(days, Some([1, 0, 0, 0].map(Val::Int).to_vec()));
 }

@@ -953,6 +953,7 @@ async fn entry_content_is_pluggable() {
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     assert_eq!(trove_entity::rules::check_own_player(own), []);
+    conn.expect(wire::WorldNetEvent::TYPE_ID).await;
     let permission = conn.expect(wire::WorldPermissionState::TYPE_ID).await;
     assert_eq!(
         permission.field(0).unwrap().value.as_int(),

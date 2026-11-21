@@ -911,10 +911,20 @@ fn net_events() {
             );
             continue;
         }
-        if name == "OnDeconstructFailed" {
-            use trove_schema::ParamKind::{Int, UintOrBool};
-            let read = vec![vec![Int, UintOrBool, UintOrBool]];
-            assert_eq!((def.component, &def.params_handled), (Some(266), &read));
+        let read_by_hand = {
+            use trove_schema::ParamKind::{Int, ListInt, ListString, String, UintOrBool};
+            match name {
+                "OnDeconstructFailed" => Some((266, vec![Int, UintOrBool, UintOrBool])),
+                "ClaimFailed" => Some((372, vec![String, Int])),
+                "ClaimAllCompleted" => Some((372, vec![ListString, ListString, ListInt])),
+                _ => None,
+            }
+        };
+        if let Some((component, read)) = read_by_hand {
+            assert_eq!(
+                (def.component, &def.params_handled),
+                (Some(component), &vec![read])
+            );
             assert!(def.params_sent.is_empty() && def.notes.contains("by hand"));
             continue;
         }
@@ -976,7 +986,7 @@ fn net_events() {
     assert_eq!(
         counts,
         BTreeMap::from([
-            ("handled by one component", 262),
+            ("handled by one component", 260),
             ("handled by several components", 27),
             ("handled, no component", 31),
             ("sent only, component from S7", 10),

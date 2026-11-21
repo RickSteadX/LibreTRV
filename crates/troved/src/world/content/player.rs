@@ -115,6 +115,15 @@ pub struct PlayerProfile {
     /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation
     /// (FACT; shop design section 6.1).
     pub flash: bool,
+    /// The claims its Claims window lists, 0x2E8 f0, each `(seq, element)`
+    /// ([`crate::protocol::claim_element`]).
+    pub claims: Vec<(u64, trove_entity::Val)>,
+    /// What its Star Bar shows, 0x148; none for the client's defaults.
+    pub star_bar: Option<crate::protocol::StarBarShown>,
+    /// Its tome bars, 0x66; none for the client's defaults.
+    pub tomes: Option<crate::protocol::Tomes>,
+    /// Its New Player Rewards' days and their schedule's id, 0x350; none for the client's defaults.
+    pub login_rewards: Option<(crate::protocol::LoginDays, i64)>,
     /// Its fuel pools as its 0x1CC holds them (`trove_world::fuel`), which the others' view of it
     /// shows (the ninja design's D26).
     pub fuel: Vec<crate::protocol::FuelEntry>,
@@ -179,6 +188,10 @@ impl PlayerProfile {
             wallet: Wallet::default(),
             entitlements: BTreeSet::new(),
             flash: false,
+            claims: Vec::new(),
+            star_bar: None,
+            tomes: None,
+            login_rewards: None,
             fuel: Vec::new(),
             form: None,
         }
@@ -251,6 +264,34 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_entitlements(mut self, entitlements: BTreeSet<String>) -> Self {
         self.entitlements = entitlements;
+        self
+    }
+
+    /// This profile with the claims its window lists (see [`PlayerProfile::claims`]).
+    #[must_use]
+    pub fn with_claims(mut self, claims: Vec<(u64, trove_entity::Val)>) -> Self {
+        self.claims = claims;
+        self
+    }
+
+    /// This profile with what its Star Bar shows (see [`PlayerProfile::star_bar`]).
+    #[must_use]
+    pub fn with_star_bar(mut self, star_bar: Option<crate::protocol::StarBarShown>) -> Self {
+        self.star_bar = star_bar;
+        self
+    }
+
+    /// This profile with its tome bars (see [`PlayerProfile::tomes`]).
+    #[must_use]
+    pub fn with_tomes(mut self, tomes: Option<crate::protocol::Tomes>) -> Self {
+        self.tomes = tomes;
+        self
+    }
+
+    /// This profile with its New Player Rewards (see [`PlayerProfile::login_rewards`]).
+    #[must_use]
+    pub fn with_login_rewards(mut self, days: Option<(crate::protocol::LoginDays, i64)>) -> Self {
+        self.login_rewards = days;
         self
     }
 

@@ -41,6 +41,16 @@ pub struct Claim {
     pub points: u32,
     /// The items it gives, each with its count.
     pub items: Vec<(String, u32)>,
+    /// The claim as the client reads it, every section, base first ([`template_claim`]); empty
+    /// for a template not of that form.
+    pub object: Vec<u8>,
+    /// Its base section's f11: whether the install pays it at once (rewards design section 2.2).
+    pub auto: bool,
+    /// The template's f0, the seconds until it expires: 0 for none, -1 never (INFERRED).
+    pub expires_in: i64,
+    /// The template's f2, its `KClaimExpirationType`: 1 at the daily reset, 2 the weekly (FACT
+    /// enum; INFERRED meaning).
+    pub expiry: i64,
 }
 
 impl Claim {
@@ -67,6 +77,14 @@ impl Claim {
             own.str(0).unwrap_or_default(),
             own_fields.chain(after.iter().copied()),
         );
+        if let Some((_, object)) = template_claim(sections) {
+            let auto = object[0].get(11).and_then(Value::as_zigzag);
+            (claim.object, claim.auto) = (binfab::encode_sections(&object), auto == Some(1));
+        }
+        let seconds = sections.first().and_then(|first| first.get(0)?.as_f32());
+        claim.expires_in = seconds.unwrap_or_default() as i64;
+        let expiry = sections.last().and_then(|last| last.get(2));
+        claim.expiry = expiry.and_then(Value::as_zigzag).unwrap_or_default();
         claim
     }
 
@@ -110,6 +128,38 @@ impl Claim {
             }
         }
     }
+}
+
+/// A template's claim as the client reads it: the class its polymorphicobject's f0 names, and the
+/// claim's sections, base first (FACT: the client reads the polymorphicobject's f1 as every section
+/// of that class). A template is a `ClaimTemplate` (FACT, visitor `FUN_14058bfe0`: f0 the expiry
+/// seconds, f1 the claim, f2 the expiry type) that holds its claim as a field, so the tree reader
+/// ([`binfab::parse_sections`]) ends f1's object, and the polymorphicobject, at the claim's
+/// first END: the claim's second section lands in the polymorphicobject after its f1, each later
+/// one in a section of the template, and the polymorphicobject's own END closes one more, empty,
+/// before the template's last, which holds f2. `None` for a template not of that form.
+#[must_use]
+pub fn template_claim<'a>(template: &[Object<'a>]) -> Option<(&'a str, Vec<Object<'a>>)> {
+    let (first, later) = template.split_first()?;
+    let at = first.fields.iter().position(|field| field.number == 1)?;
+    let holder = first.fields[at].value.as_object()?;
+    let mut sections = vec![
+        holder.get(1)?.as_object()?.clone(),
+        Object {
+            fields: holder.fields.get(2..)?.to_vec(),
+        },
+        Object {
+            fields: first.fields[at + 1..].to_vec(),
+        },
+    ];
+    sections.extend(later.iter().cloned());
+    // The template's last section, and the polymorphicobject's END before it.
+    let claim = sections.len().checked_sub(2)?;
+    if !sections[claim].fields.is_empty() {
+        return None;
+    }
+    sections.truncate(claim);
+    Some((holder.str(0)?, sections))
 }
 
 /// Every claim, by key.
@@ -177,6 +227,111 @@ impl Claims {
     }
 }
 
+/// The Star Bar's data, `prefabs/quest/questhistory.binfab`.
+pub const STAR_BAR_PATH: &str = "prefabs/quest/questhistory.binfab";
+
+/// The claims the Star Bar's fills pay, field 0 of [`STAR_BAR_PATH`] (FACT, 103-457: five
+/// `StarBarFillReward`s `{0: claim, 1: Patron claim}`, `quest_star_bar` to `_5`; rewards design
+/// section 4.1). Its field 1, the quests' claim limits, is not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct StarBarTiers {
+    /// Each fill's claim and its Patron claim, in order.
+    pub tiers: Vec<(String, String)>,
+}
+
+impl StarBarTiers {
+    /// The tiers of a questhistory file.
+    #[must_use]
+    pub fn parse(data: &[u8]) -> Self {
+        let doc = binfab::parse_sections(data);
+        let tiers = doc
+            .root()
+            .and_then(|root| root.items(0))
+            .unwrap_or_default();
+        let tiers = tiers
+            .iter()
+            .filter_map(Value::as_object)
+            .filter_map(|tier| Some((tier.str(0)?.to_owned(), tier.str(1)?.to_owned())));
+        Self {
+            tiers: tiers.collect(),
+        }
+    }
+
+    /// Reads [`STAR_BAR_PATH`]; none when the install lacks it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when it cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        if install.entry(STAR_BAR_PATH).is_none() {
+            return Ok(Self::default());
+        }
+        Ok(Self::parse(&install.read(STAR_BAR_PATH)?))
+    }
+
+    /// The claim the next fill pays after `fills`, a Patron's for `patron`; the last tier's once
+    /// every fill is done (the client then hides the bar, FACT `FUN_140365290`).
+    #[must_use]
+    pub fn next(&self, fills: usize, patron: bool) -> Option<&str> {
+        let (claim, patrons) = self.tiers.get(fills).or(self.tiers.last())?;
+        Some(if patron { patrons } else { claim })
+    }
+}
+
+/// The New Player Rewards' schedule, of the exe's `prefabs/dailylogin/`.
+pub const NEW_PLAYER_PATH: &str = "prefabs/dailylogin/newplayer.binfab";
+
+/// A daily login schedule (FACT, 103-457 [`NEW_PLAYER_PATH`]: f0 whether it runs, f1 its
+/// `KLoginRewardType`, `NewPlayer` 0, f2 each day's claim and f3 its Patron claim; rewards design
+/// section 4.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LoginSchedule {
+    /// Whether it runs; the client opens no window for one that does not.
+    pub enabled: bool,
+    /// Its id, the 0x350 entry's f3.
+    pub id: i64,
+    /// Each day's claim, then each day's Patron claim.
+    pub days: Vec<String>,
+    /// See [`LoginSchedule::days`].
+    pub patron: Vec<String>,
+}
+
+impl LoginSchedule {
+    /// The schedule of a dailylogin file.
+    #[must_use]
+    pub fn parse(data: &[u8]) -> Self {
+        let doc = binfab::parse_sections(data);
+        let Some(root) = doc.root() else {
+            return Self::default();
+        };
+        let claims = |field| {
+            let items = root.items(field).unwrap_or_default().iter();
+            items.filter_map(Value::as_str).map(str::to_owned).collect()
+        };
+        Self {
+            enabled: root
+                .get(0)
+                .and_then(Value::as_varint)
+                .is_some_and(|v| v != 0),
+            id: root.get(1).and_then(Value::as_zigzag).unwrap_or(-1),
+            days: claims(2),
+            patron: claims(3),
+        }
+    }
+
+    /// Reads [`NEW_PLAYER_PATH`]; none when the install lacks it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when it cannot be read.
+    pub fn load(install: &Install) -> Result<Option<Self>, Error> {
+        if install.entry(NEW_PLAYER_PATH).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self::parse(&install.read(NEW_PLAYER_PATH)?)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +365,60 @@ mod tests {
         let flux = ("item/crafting/flux".to_owned(), 500);
         let dragonite = ("item/crafting/dragondiamond".to_owned(), 1);
         assert_eq!((bar.points, &bar.items[..]), (500, &[flux, dragonite][..]));
+        // A leaflet's waits a day (rewards design section 3.5); a tome's pays at once.
+        let leaflet = claims.get("leaflet_depths_chocolatealgae").unwrap();
+        assert_eq!((leaflet.auto, leaflet.expires_in), (false, 86_400));
+        assert!(claims.get("tome_flux").unwrap().auto);
+        let tiers = StarBarTiers::load(&install).unwrap();
+        assert_eq!(tiers.tiers.len(), 5);
+        // The weekdays' stat rows: Wednesday's GemEfficiency +10, Saturday's two (section 4.4).
+        let bonuses = crate::tables::DailyBonuses::load(&install).unwrap();
+        let days = bonuses.stats.iter().map(|(day, rows)| (*day, rows.len()));
+        assert_eq!(days.collect::<Vec<_>>(), [(2, 1), (3, 1), (5, 2), (6, 1)]);
+        assert_eq!((bonuses.on(2)[0].stat, bonuses.on(2)[0].amount), (33, 10.0));
+        assert_eq!(tiers.next(4, true), Some("quest_star_bar_patron_5"));
+        // The seven New Player days, the first of cubits alone, 1,000 by the raw int the mastery
+        // texts confirm (section 4.5).
+        let days = LoginSchedule::load(&install).unwrap().unwrap();
+        assert_eq!((days.enabled, days.id, days.days.len()), (true, 0, 7));
+        assert_eq!(days.patron[6], "newplayer_patronbonus_dayseven");
+        let first = claims.get(&days.days[0]).unwrap();
+        assert_eq!(
+            (first.points, first.items.len(), first.auto),
+            (1_000, 0, true)
+        );
+        // The tomes' and a leaflet's fills (0x284, rewards design section 5.1).
+        let tome = |path: &str| {
+            let prefab = install.read(&format!("prefabs/{path}.binfab")).unwrap();
+            let tome = crate::tables::item_def(path, &prefab)
+                .unwrap()
+                .tome
+                .unwrap();
+            (tome.cap, tome.legendary, tome.reward)
+        };
+        let leaflet = "item/crafting/runecrafting/leaflets/leaflet_chocolatealgae";
+        let fills = [
+            "collections/tome/flux",
+            "collections/tome/catastrophe_legendary",
+            leaflet,
+        ];
+        let wanted = [
+            (20_000, false, "tome_flux"),
+            (100_000, true, "tome_catastrophe"),
+            (20_000, false, "leaflet_depths_chocolatealgae"),
+        ];
+        assert_eq!(
+            fills.map(tome),
+            wanted.map(|(n, l, k)| (n, l, k.to_owned()))
+        );
+        assert!(claims.get("tome_flux").is_some());
+        // A leaflet is food for the Edible slot, so any class equips it (rewards design rw8).
+        let prefab = install.read(&format!("prefabs/{leaflet}.binfab")).unwrap();
+        let def = crate::tables::item_def(leaflet, &prefab).unwrap();
+        let equip = def.equip.map(|equip| (equip.slot_type, equip.class));
+        assert_eq!(
+            (def.item_type, equip),
+            (-1, Some((crate::tables::slot_type::EDIBLE, -1)))
+        );
     }
 }

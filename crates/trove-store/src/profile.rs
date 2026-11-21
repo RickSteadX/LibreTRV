@@ -1,7 +1,8 @@
 //! Imported and locally played profile data: characters (one per class), inventory, collections,
 //! account-level profile metadata, and pre-import snapshots; the held items of
 //! [`crate::items`] belong to the profile too (its loads, snapshots, hashes and reset), as do the
-//! wallet and entitlements of [`crate::shop`] to its snapshots, hashes and reset.
+//! wallet and entitlements of [`crate::shop`] and the claims of [`crate::claims`] to its snapshots,
+//! hashes and reset.
 //!
 //! Every live profile row carries `modified_locally`. Gameplay writes go through the
 //! `upsert_*_local` functions, which set it; rows written by an import have it cleared. The
@@ -18,6 +19,7 @@ use time::OffsetDateTime;
 use crate::Store;
 use crate::accounts;
 use crate::audit::{self, Actor, AuditRecord};
+use crate::claims::{self, ClaimRow};
 use crate::cornerstones::{self, Cornerstone};
 use crate::encoding::{self, json_column, json_param};
 use crate::error::{Result, StoreError};
@@ -28,8 +30,8 @@ use crate::ts::{self, Ts};
 
 /// Version of the canonical profile JSON used for snapshots and profile hashes: 2 since it holds
 /// the held items, 3 since its cornerstone names its slot, 4 since it holds the wallet and the
-/// account's entitlements.
-const CANONICAL_FORMAT: u32 = 4;
+/// account's entitlements, 5 since it holds its claims.
+const CANONICAL_FORMAT: u32 = 5;
 
 /// Progress of one class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -365,13 +367,15 @@ pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<St
         shop::load(conn, account)?.unwrap_or_default(),
         shop::entitlements_json(conn, account)?,
     );
-    canonical_json_of(&profile, cornerstone.as_ref(), shop)
+    let claims = claims::load(conn, account)?;
+    canonical_json_of(&profile, cornerstone.as_ref(), shop, &claims)
 }
 
 fn canonical_json_of(
     profile: &Profile,
     cornerstone: Option<&Cornerstone>,
     (wallet, entitlements): (shop::Wallet, Value),
+    claims: &[ClaimRow],
 ) -> Result<String> {
     let rows = |values: Result<Vec<Value>>| values.map(Value::Array);
     let value = json!({
@@ -391,6 +395,8 @@ fn canonical_json_of(
         })),
         "wallet": wallet,
         "entitlements": entitlements,
+        "claims": serde_json::to_value(claims)
+            .map_err(|err| StoreError::Corrupt(format!("a claim row does not serialise: {err}")))?,
     });
     Ok(encoding::canonical_json(&value))
 }
@@ -415,7 +421,7 @@ pub(crate) fn insert_snapshot(
     Ok(conn.last_insert_rowid())
 }
 
-fn map_account_fk(err: rusqlite::Error, account: AccountId) -> StoreError {
+pub(crate) fn map_account_fk(err: rusqlite::Error, account: AccountId) -> StoreError {
     if encoding::is_foreign_key_violation(&err) {
         StoreError::AccountNotFound(account)
     } else {
@@ -458,6 +464,8 @@ pub struct ResetReport {
     pub wallets: u64,
     /// Rows removed from `account_entitlements`.
     pub entitlements: u64,
+    /// Rows removed from `claims`.
+    pub claims: u64,
     /// Hex SHA-256 of the canonical profile before the reset (the snapshot's).
     pub before_hash: String,
     /// Hex SHA-256 of the canonical profile after it (the latest cornerstone revision only).
@@ -474,6 +482,7 @@ impl ResetReport {
             + self.items
             + self.wallets
             + self.entitlements
+            + self.claims
     }
 }
 
@@ -482,7 +491,7 @@ impl std::fmt::Display for ResetReport {
         write!(
             f,
             "snapshot {}; removed characters {}, inventory {}, collections {}, profile_meta {}, \
-             items {}, wallets {}, account_entitlements {}",
+             items {}, wallets {}, account_entitlements {}, claims {}",
             self.snapshot,
             self.characters,
             self.inventory,
@@ -490,7 +499,8 @@ impl std::fmt::Display for ResetReport {
             self.profile_meta,
             self.items,
             self.wallets,
-            self.entitlements
+            self.entitlements,
+            self.claims
         )
     }
 }
@@ -640,7 +650,7 @@ impl Profiles<'_> {
     /// Wipes the account's profile in one transaction: snapshots it into `profile_snapshots`
     /// (reason `before account.reset_profile`), deletes its characters, inventory, collections
     /// (owned classes included), profile metadata, held items, wallet (each balance closed by a
-    /// ledger row) and entitlements, and writes an `account.reset_profile` audit row with the
+    /// ledger row), entitlements and claims, and writes an `account.reset_profile` audit row with the
     /// hashes before and after. Cornerstones, the import state and the ledger are kept.
     ///
     /// The store cannot tell whether the account is playing; troved refuses the reset while it
@@ -667,6 +677,8 @@ impl Profiles<'_> {
             *count = u64::try_from(deleted).unwrap_or(u64::MAX);
         }
         let [characters, inventory, collections, profile_meta, items] = removed;
+        let claims = tx.execute("DELETE FROM claims WHERE account_id = ?1", [account])?;
+        let claims = u64::try_from(claims).unwrap_or(u64::MAX);
         let (wallets, entitlements) = shop::close(&tx, account, RESET_ACTION)?;
         let report = ResetReport {
             snapshot,
@@ -677,6 +689,7 @@ impl Profiles<'_> {
             items,
             wallets,
             entitlements,
+            claims,
             before_hash,
             after_hash: hash(&tx, account)?,
         };
@@ -695,6 +708,18 @@ impl Profiles<'_> {
         )?;
         tx.commit()?;
         Ok(report)
+    }
+
+    /// Sets each `(key, value)` of `extras` in `account`'s profile `extra`, keeping the rest, in
+    /// one transaction that reads and writes the `profile_meta` row alone; marks it modified
+    /// locally.
+    pub fn set_extras(&mut self, account: AccountId, extras: &[(&str, &Value)]) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        for &(key, value) in extras {
+            set_extra(&tx, account, key, value.clone())?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Gameplay write of the profile metadata; marks it modified locally.

@@ -156,6 +156,15 @@ pub enum Command {
     /// Put a build into a player's cornerstone slot.
     #[command(subcommand)]
     Cornerstone(CornerstoneCommand),
+    /// List a player's Claims window, or give it a claim that waits there.
+    #[command(subcommand)]
+    Claims(ClaimsCommand),
+    /// Show or set a player's Star Bar.
+    #[command(subcommand)]
+    Daily(DailyCommand),
+    /// Show or set a player's tome bars.
+    #[command(subcommand)]
+    Tome(TomeCommand),
     /// Count a player's plants, or make them grow.
     #[command(subcommand)]
     Garden(GardenCommand),
@@ -350,6 +359,78 @@ pub enum CornerstoneCommand {
         /// The slot, 0 to 3; the player's selected slot without it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=3))]
         slot: Option<u8>,
+    },
+}
+
+/// `claims` verbs.
+#[derive(Debug, Subcommand)]
+pub enum ClaimsCommand {
+    /// A player's claims: each its template's key, state and times, nothing of what it holds.
+    List {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Give a player a claim that waits in its Claims window: a template's, or an item's.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The template's key (`tome_flux`), when not `--item`.
+        #[arg(required_unless_present = "item", conflicts_with = "item")]
+        key: Option<String>,
+        /// The item of the claim.
+        #[arg(long, value_name = "PREFAB", value_parser = quiet::<PrefabPath>())]
+        item: Option<PrefabPath>,
+        /// How many of the item.
+        #[arg(long, value_name = "N", requires = "item")]
+        count: Option<u32>,
+        /// Its text, the end of an `$AdHocClaim_` text (`GiftFromTrove` without it).
+        #[arg(long, requires = "item")]
+        text: Option<String>,
+    },
+}
+
+/// `daily` verbs.
+#[derive(Debug, Subcommand)]
+pub enum DailyCommand {
+    /// A player's Star Bar on today; with a flag, set it, shown at once in a world.
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// Its stars, 0 to 50.
+        #[arg(long, value_name = "N")]
+        stars: Option<u32>,
+        /// Its fills done today, 0 to 5.
+        #[arg(long, value_name = "N")]
+        fills: Option<u32>,
+        /// Start its day anew first, as at 11:00 UTC.
+        #[arg(long)]
+        new_day: bool,
+        /// Its New Player day, 1 to 7, unlocked and waiting; 0 starts the days anew.
+        #[arg(long, value_name = "N")]
+        login_day: Option<u32>,
+    },
+}
+
+/// `tome` verbs.
+#[derive(Debug, Subcommand)]
+pub enum TomeCommand {
+    /// A player's tome bars in this week; with a flag, set them, shown at once in a world.
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The charge of the tome on its bar, 0 to 100,000.
+        #[arg(long, value_name = "N")]
+        charge: Option<u32>,
+        /// The auto-use item's charge, 0 to 100,000.
+        #[arg(long, value_name = "N")]
+        auto: Option<u32>,
+        /// Wake every tome asleep until the week's turn.
+        #[arg(long)]
+        clear: bool,
     },
 }
 

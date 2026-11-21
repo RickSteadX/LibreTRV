@@ -481,6 +481,7 @@ impl Puppets {
                     embedded,
                     shown_name,
                     clock: None,
+                    started: None,
                 };
                 let direct = world.join(store, join).map_err(|error| error.to_string())?;
                 let position = world

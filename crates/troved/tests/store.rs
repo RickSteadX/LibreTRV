@@ -10,17 +10,21 @@
 //! grant of a pack gives its class unswitched, its items and its credits (shop step SH5), and so
 //! does a named list of the store file (shop step SH14); a class coin gives the class it picks,
 //! and nothing of another page (shop step SH6); a mastery level pays its rewards' credits and
-//! cubits once (shop step SH7).
+//! cubits once (shop step SH7). The Claims window lists a waiting claim of the store's, and its look
+//! marks it seen (rewards step RW1).
 
 mod support;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use trove_admin::results::{InventoryReport, MasteryReport, StoreGrantReport, WalletReport};
+use trove_admin::results::{
+    ClaimGranted, ClaimsReport, InventoryReport, MasteryReport, StoreGrantReport, WalletReport,
+};
 use trove_admin::{
-    AccountRef, ContainerName, CurrencyName, InventoryGrantParams, InventoryRemoveParams,
-    MasterySetParams, PrefabPath, Request, StoreGrantParams, WalletGrantParams,
+    AccountParams, AccountRef, AdminError, ClaimsGrantParams, ContainerName, CurrencyName,
+    InventoryGrantParams, InventoryRemoveParams, MasterySetParams, PrefabPath, Request,
+    StoreGrantParams, WalletGrantParams,
 };
 use trove_client::{Event, NetParam};
 use trove_codec::generated::exe_103_457 as wire;
@@ -30,8 +34,8 @@ use trove_content::tables::{
     Claim, Claims, GemTiers, ItemCatalog, ItemDef, Lockbox, MasteryTable, StoreItem, UnlockRule,
     lockbox_rule,
 };
-use trove_entity::{Change, ComponentView, EntityView, UpdateView, Val};
-use trove_store::{AccountId, Store};
+use trove_entity::{Change, ComponentView, EntityView, Obj, ObjectBuilder, UpdateView, Val};
+use trove_store::{AccountId, ClaimRow, Store};
 use trove_world::lootbox::{LootboxBook, LootboxData};
 use troved::protocol::STORE_COMPONENT;
 use troved::reading;
@@ -389,9 +393,10 @@ async fn purchase_answer(tap: &Tap, n: usize) -> ((i64, i64, String, i64), Vec<R
 
 /// Shop step SH4. A player with 500 credits buys the eleven Chaos Chests: its client gets the
 /// purchase update, done (0, 0) with 500 credits paid, and in its frame one own update with the
-/// eleven chests in the bag and 0xA6's credits at 0. A second buy is refused for want of credits
-/// (1, 1), naming them; the hidden Credit Pouch conveyance in dollars is not found (1, 5); each
-/// refusal comes alone, nothing given and the wallet unmoved.
+/// eleven chests in the bag, 0xA6's credits at 0 and their receipt added to 0x2E8, an ad-hoc
+/// claim Claimed (f2 2) of the purchase's text and no f10 (rewards step RW3). A second buy is
+/// refused for want of credits (1, 1), naming them; the hidden Credit Pouch conveyance in dollars
+/// is not found (1, 5); each refusal comes alone, nothing given and the wallet unmoved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn credits_buy_eleven_chaos_chests_once() {
     let free = UnlockRule {
@@ -459,6 +464,19 @@ async fn credits_buy_eleven_chaos_chests_once() {
     );
     let wallet = view.component(STORE_COMPONENT).unwrap();
     assert_eq!(wallet.get(0, 2), Some(Val::Int(0)));
+    let receipt = view.component(troved::protocol::CLAIMS_COMPONENT).unwrap();
+    let receipt = receipt.patch(0, 0).unwrap().entries;
+    let [(_, Change::Replace(Val::Obj(element)) | Change::Update(Val::Obj(element)))] =
+        &receipt[..]
+    else {
+        panic!("not one claim added: {receipt:?}");
+    };
+    let Some(Val::Obj(claim)) = element.get(0, 1) else {
+        panic!("no claim in {element:?}");
+    };
+    let text = Val::List(vec![Val::Str("$Claims_PurchaseDescription".into())]);
+    let receipt = (claim.get(0, 2), claim.get(0, 4), claim.get(0, 10));
+    assert_eq!(receipt, (Some(&Val::Int(2)), Some(&text), None));
 
     player.send_net_event(&buy(CHESTS_11, "TWC")).await.unwrap();
     let refused = ((1, 1, "TWC".into(), 0), Vec::new());
@@ -909,9 +927,11 @@ fn mastery_and_wallet(
 }
 
 /// Shop step SH7. In a made-up mastery track whose level 31 names reward 31, whose claim conveys
-/// data/store.yaml's 100 credits, and level 33 reward 33, whose claim gives 1,000 cubits, an
-/// admin's change of a player's mastery from 30 to 33 gives its client the new level, then one own
-/// update with 0xA6 at 100 credits and 1,000 cubits; from 33 to 34 the level alone.
+/// data/store.yaml's 100 credits, and level 33 reward 33, whose claim gives 1,000 cubits and an
+/// item, an admin's change of a player's mastery from 30 to 33 gives its client the new level,
+/// then one own update with 0xA6 at 100 credits and 1,000 cubits; from 33 to 34 the level alone.
+/// Only reward 31, given whole, leaves a receipt (rewards step RW3), which its class keeps from
+/// the window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mastery_levels_pay_their_rewards_credits_and_cubits() {
     let mut level_rewards = vec![Vec::new(); 35];
@@ -922,12 +942,16 @@ async fn mastery_levels_pay_their_rewards_credits_and_cubits() {
         level_rewards,
         ..MasteryTable::default()
     };
+    // Both pay at once, as every mastery template of the install does (f11).
     let credits = Claim {
         products: vec!["MASTERY_CREDITS_100_31".into()],
+        auto: true,
         ..Claim::default()
     };
     let cubits = Claim {
         points: 1_000,
+        items: vec![("item/crafting/zq_ore".into(), 1)],
+        auto: true,
         ..Claim::default()
     };
     let claims = [("meta_rewardId_31", credits), ("meta_rewardId_33", cubits)];
@@ -964,4 +988,473 @@ async fn mastery_levels_pay_their_rewards_credits_and_cubits() {
         let told: Vec<_> = told.collect();
         assert_eq!(mastery_and_wallet(&received(&tap)[mark..], own), told);
     }
+    let account = AccountRef::Id(trove_admin::AccountId(id));
+    let listed = Request::ClaimsList(AccountParams { account });
+    let listed: ClaimsReport = admin.call_as(&listed).await.unwrap();
+    let listed: Vec<_> = listed.claims.iter().map(|claim| &claim.key[..]).collect();
+    assert_eq!(listed, ["meta_rewardId_31"]);
+}
+
+/// The frame that answers the window's looks, in order: `None` for each `ClaimsSeenCompleted`,
+/// the body of each own 0x2E8 update.
+async fn seen_answer(player: &mut Player) -> Vec<Option<Vec<u8>>> {
+    loop {
+        let frame = player
+            .world
+            .read_frame_messages(Duration::from_secs(5))
+            .await;
+        let answer: Vec<Option<Vec<u8>>> = frame
+            .expect("no seen answer")
+            .iter()
+            .filter_map(|message| {
+                if message.type_id == wire::WorldNetEvent::TYPE_ID {
+                    (server_event(message).1 == "ClaimsSeenCompleted").then_some(None)
+                } else if message.type_id == wire::WorldEntityUpdate::TYPE_ID {
+                    let run = message.field(1).unwrap().value.as_bytes().unwrap();
+                    let view = UpdateView::parse(run).unwrap();
+                    let claims = view.component(troved::protocol::CLAIMS_COMPONENT)?;
+                    Some(Some(claims.body().to_vec()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if answer.contains(&None) {
+            return answer;
+        }
+    }
+}
+
+const GLYPH_CLAIMS: u64 = 900_000_000_000_729;
+const CLAIMS_EMAIL: &str = "zq.claims@example.invalid";
+
+/// Rewards step RW1. A made-up `tome_flux` template, an auto `claimprefab` of 100 flux, and a store
+/// row of it, waiting and unseen: at the login the own 0x2E8 lists it under its `seq`, the
+/// template's object with the row's base fields and f11 false. Two `ClientSeenAll` in one frame
+/// get one frame of two `ClaimsSeenCompleted`, then one delta, `{1: {f1: [{f13: true}, {}]}}` in
+/// the hand-written bytes of a two-section claim; a third gets the completion alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_claims_window_lists_a_waiting_claim_and_its_look_marks_it_seen() {
+    let (key, id) = ("tome_flux", "0a1b2c3d-4e5f-1a2b-8c3d-4e5f6a7b8c9d");
+    let text = Val::List(vec![Val::Str("$Claims_TomeDescription".into())]);
+    let flux = Obj::new().with(0, Val::Str("item/crafting/flux".into()));
+    let flux = Val::List(vec![Val::Obj(flux.with(1, Val::Int(100)))]);
+    let mut template = ObjectBuilder::new("claimprefab").unwrap();
+    template.set_in(0, 4, text.clone()).unwrap();
+    template.set_in(0, 11, Val::Bool(true)).unwrap();
+    template.set_in(1, 0, flux.clone()).unwrap();
+    let template = Claim {
+        kind: "ClaimPrefab".into(),
+        object: template.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let mut content = Arc::unwrap_or_clone(troved::world::tables::placeholder());
+    content.claims = Claims::from_claims([(key.to_owned(), template)]);
+    let options = Options {
+        world_content: Some(Arc::new(content)),
+        ..Options::default()
+    };
+    let harness = Harness::start_with(options).await;
+    let account = harness.allow_and_skip(GLYPH_CLAIMS, "Zq Claims").await;
+    let account = AccountId(i64::try_from(account).unwrap());
+    let given = 1_790_000_000_000;
+    let row = ClaimRow {
+        seq: 0,
+        id: id.into(),
+        template: Some(key.into()),
+        adhoc: None,
+        state: trove_store::claims::UNCLAIMED,
+        seen: false,
+        shown: true,
+        given_at: given,
+        expires_at: None,
+    };
+    let mut store = Store::open(&harness.db_path).unwrap();
+    assert_eq!(store.claims().add(account, &row).unwrap(), 1);
+    let mut player = enter(&harness, GLYPH_CLAIMS, CLAIMS_EMAIL, 1).await;
+
+    let blob = player.loaded.field(2).unwrap().value.as_bytes().unwrap();
+    let entity = EntityView::parse(blob).unwrap();
+    let window = entity
+        .component(troved::protocol::CLAIMS_COMPONENT)
+        .unwrap();
+    let time = Val::Obj(Obj::new().with(0, Val::I64(given)));
+    let (id, key) = (Val::Str(id.into()), Val::Str(key.into()));
+    let base = [(1, id), (2, Val::Int(0)), (4, text), (9, time), (10, key)];
+    let base = base
+        .into_iter()
+        .chain([(11, Val::Bool(false)), (13, Val::Bool(false))]);
+    let mut claim = base.fold(Obj::new(), |claim, (num, value)| claim.with(num, value));
+    claim.put(1, 0, flux);
+    let element = Obj::new().with(0, Val::Str("claimprefab".into()));
+    let element = element.with(1, Val::Obj(claim));
+    assert_eq!(
+        window.get(0, 0),
+        Some(Val::Map(vec![(1, Val::Obj(element))]))
+    );
+
+    // The window's looks, two in one frame, then one more.
+    let look = wire::WorldNetEvent {
+        entity_id: player.entity,
+        params: trove_codec::Blob::new("NetEventParams", encode_params(&[])),
+        event_name: "ClientSeenAll".into(),
+        event_constant: Some(372),
+        ..Default::default()
+    };
+    let look = look.to_raw().encode().unwrap();
+    player.world.send_payload(&look.repeat(2)).await.unwrap();
+    // Field 0 map `4e`, count 1 `ae 01`, key 1 op 2 `14`, f1 `ae 01`, f13 true `d0 01 02`, END for
+    // the claim's two sections and the element, the map's end `08` and the body's END.
+    let seen = [
+        0x4e, 0xae, 0x01, 0x14, 0xae, 0x01, 0xd0, 0x01, 0x02, 0x1e, 0x1e, 0x1e, 0x08, 0x1e,
+    ];
+    assert_eq!(
+        seen_answer(&mut player).await,
+        [None, None, Some(seen.to_vec())]
+    );
+    player.world.send_payload(&look).await.unwrap();
+    assert_eq!(seen_answer(&mut player).await, [None]);
+}
+
+const GLYPH_CLAIMER: u64 = 900_000_000_000_730;
+const GLYPH_STRANGER: u64 = 900_000_000_000_731;
+const CLAIMER_EMAIL: &str = "zq.claimer@example.invalid";
+
+/// The text parameter `text`.
+fn text(text: &str) -> Param {
+    Param::Text(text.as_bytes().to_vec().into())
+}
+
+/// `name` with one text parameter `id`, or none, on the own 0x2E8 (FACT, field 4 372).
+fn claim_event(entity: u64, name: &str, id: Option<&str>) -> Vec<u8> {
+    let id = id.map(text);
+    let event = wire::WorldNetEvent {
+        entity_id: entity,
+        params: trove_codec::Blob::new("NetEventParams", encode_params(&Vec::from_iter(id))),
+        event_name: name.into(),
+        event_constant: Some(372),
+        ..Default::default()
+    };
+    event.to_raw().encode().unwrap()
+}
+
+/// The next frame that carries the event `name`.
+async fn frame_with(player: &mut Player, name: &str) -> Vec<RawMessage> {
+    loop {
+        let frame = player
+            .world
+            .read_frame_messages(Duration::from_secs(5))
+            .await
+            .expect("no answer");
+        if frame.iter().any(|message| {
+            message.type_id == wire::WorldNetEvent::TYPE_ID && server_event(message).1 == name
+        }) {
+            return frame;
+        }
+    }
+}
+
+/// A frame's events, each its name and parameters, and own updates, each the components it
+/// changes.
+type Told = Vec<Result<Vec<u64>, (String, Vec<Param>)>>;
+
+/// A frame's [`Told`].
+fn told(frame: &[RawMessage]) -> Told {
+    frame
+        .iter()
+        .filter_map(|message| match message.type_id {
+            wire::WorldNetEvent::TYPE_ID => {
+                let (_, name, params) = server_event(message);
+                Some(Err((name, params)))
+            }
+            wire::WorldEntityUpdate::TYPE_ID => {
+                let run = message.field(1).unwrap().value.as_bytes().unwrap();
+                let view = UpdateView::parse(run).unwrap();
+                Some(Ok(view
+                    .components()
+                    .iter()
+                    .map(ComponentView::wire)
+                    .collect()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The next frame that carries the event `name`: its events and the own updates, each the
+/// components it changes.
+async fn claim_frame(player: &mut Player, name: &str) -> Told {
+    told(&frame_with(player, name).await)
+}
+
+/// The claim an own 0x2E8 update `message` changes: its key and its claim's fields.
+fn claim_in(message: &RawMessage) -> Option<(u64, Obj)> {
+    let run = message.field(1)?.value.as_bytes()?;
+    let claims = UpdateView::parse(run).ok()?;
+    let claims = claims.component(troved::protocol::CLAIMS_COMPONENT)?;
+    let [(key, change)] = &claims.patch(0, 0).unwrap().entries[..] else {
+        panic!("not one claim changed");
+    };
+    let (Change::Replace(Val::Obj(element)) | Change::Update(Val::Obj(element))) = change else {
+        panic!("not a claim: {change:?}");
+    };
+    let Some(Val::Obj(claim)) = element.get(0, 1) else {
+        panic!("no claim in {element:?}");
+    };
+    Some((*key, claim.clone()))
+}
+
+/// The claim the own 0x2E8 changes in `player`'s next update of it: its key and its first
+/// section's fields.
+async fn claim_change(player: &mut Player) -> (u64, Obj) {
+    loop {
+        let frame = player
+            .world
+            .read_frame_messages(Duration::from_secs(5))
+            .await;
+        if let Some(claim) = frame.expect("no claims update").iter().find_map(claim_in) {
+            return claim;
+        }
+    }
+}
+
+/// Rewards step RW2. An admin's gift of the made-up `tome_flux` (100 flux) reaches the player in
+/// its world as a 0x2E8 add, waiting (f2 0). Its CLAIM gets one frame: the bag's update, the
+/// claim's change, f2 2 with f9 and f11, then `ClaimSucceeded`. An ad-hoc gift of an item the game
+/// lacks is refused. With the bag full, an ad-hoc gift of one Starglint Piñata gets `ClaimFailed (id, 0)` alone, and so does another account's claim;
+/// CLAIM ALL fails it with code 0, and a second press at once gets the empty answer. Nothing
+/// else changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gift_waits_in_the_claims_window_and_its_claim_pays_or_fails() {
+    const FLUX: &str = "item/crafting/flux";
+    const PINATA: &str = "item/pinata_starbar_notrade";
+    const JUNK: &str = "item/equipment/zq_junk";
+    let mut template = ObjectBuilder::new("claimprefab").unwrap();
+    template.set_in(0, 11, Val::Bool(true)).unwrap();
+    let flux = Obj::new()
+        .with(0, Val::Str(FLUX.into()))
+        .with(1, Val::Int(100));
+    template
+        .set_in(1, 0, Val::List(vec![Val::Obj(flux)]))
+        .unwrap();
+    let template = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(FLUX.into(), 100)],
+        object: template.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let item = |path: &str, category: &str, stackable| ItemDef {
+        category: category.into(),
+        stackable,
+        ..ItemDef::new(path)
+    };
+    let items = [
+        item(FLUX, "Crafting", true),
+        item(PINATA, "Items", true),
+        item(JUNK, "Items", false),
+    ];
+    let mut content = Arc::unwrap_or_clone(troved::world::tables::placeholder());
+    content = content.with_items(ItemCatalog::from_items(items.to_vec()));
+    content.claims = Claims::from_claims([("tome_flux".to_owned(), template)]);
+    let options = Options {
+        world_content: Some(Arc::new(content)),
+        ..Options::default()
+    };
+    let harness = Harness::start_with(options).await;
+    let account = harness.allow_and_skip(GLYPH_CLAIMER, "Zq Claimer").await;
+    let stranger = harness.allow_and_skip(GLYPH_STRANGER, "Zq Stranger").await;
+    let stranger = AccountId(i64::try_from(stranger).unwrap());
+    let theirs = "0a1b2c3d-4e5f-1a2b-8c3d-4e5f6a7b8c9e";
+    let mut store = Store::open(&harness.db_path).unwrap();
+    let row = ClaimRow {
+        seq: 0,
+        id: theirs.into(),
+        template: Some("tome_flux".into()),
+        adhoc: None,
+        state: trove_store::claims::UNCLAIMED,
+        seen: false,
+        shown: true,
+        given_at: 1_790_000_000_000,
+        expires_at: None,
+    };
+    store.claims().add(stranger, &row).unwrap();
+    let junk = (0..150).map(|slot| trove_store::ItemRow {
+        container: trove_world::inventory::ContainerKind::Adventure.index(),
+        slot,
+        prefab: JUNK.into(),
+        count: 1,
+        data: None,
+    });
+    let own = AccountId(i64::try_from(account).unwrap());
+    store
+        .items()
+        .write(own, &junk.collect::<Vec<_>>(), &[])
+        .unwrap();
+    let mut player = enter(&harness, GLYPH_CLAIMER, CLAIMER_EMAIL, 1).await;
+    let mut admin = harness.admin().await;
+    let whose = || AccountRef::Id(trove_admin::AccountId(account));
+    let gift = |key: Option<&str>, item: Option<&str>| {
+        Request::ClaimsGrant(ClaimsGrantParams {
+            account: whose(),
+            key: key.map(str::to_owned),
+            item: item.map(|item| PrefabPath::new(item).unwrap()),
+            count: None,
+            text: None,
+        })
+    };
+    let given: ClaimGranted = admin.call_as(&gift(Some("tome_flux"), None)).await.unwrap();
+    assert!(given.online);
+    let (key, claim) = claim_change(&mut player).await;
+    assert_eq!(claim.get(0, 2), Some(&Val::Int(0)));
+    let Some(Val::Str(id)) = claim.get(0, 1).cloned() else {
+        panic!("no id in {claim:?}");
+    };
+
+    // Its CLAIM: the currency bag's flux, the claim's change, then the success.
+    let claimed = claim_event(player.entity, "ClientClaimed", Some(&id));
+    player.world.send_payload(&claimed).await.unwrap();
+    let frame = frame_with(&mut player, "ClaimSucceeded").await;
+    let succeeded = Err(("ClaimSucceeded".into(), vec![text(&id)]));
+    let [Ok(goods), Ok(change), answer] = &told(&frame)[..] else {
+        panic!("not goods, a change and an answer: {:?}", told(&frame));
+    };
+    assert!(goods.contains(&0x120), "{goods:?}");
+    assert_eq!(
+        (change, answer),
+        (&vec![troved::protocol::CLAIMS_COMPONENT], &succeeded)
+    );
+    let changes: Vec<_> = frame.iter().filter_map(claim_in).collect();
+    let [(changed, claim)] = &changes[..] else {
+        panic!("not one claim's change: {changes:?}");
+    };
+    let fields: Vec<_> = (0..4)
+        .flat_map(|section| (0..32).map(move |num| (section, num)))
+        .filter(|&(section, num)| claim.get(section, num).is_some())
+        .collect();
+    assert_eq!(
+        (*changed, &fields[..]),
+        (key, &[(0, 2), (0, 9), (0, 11)][..])
+    );
+    assert_eq!(claim.get(0, 2), Some(&Val::Int(2)));
+    // A changed element's fields read untyped: f11 true is its 1.
+    assert_eq!(claim.get(0, 11), Some(&Val::Int(1)));
+    let inventory = Request::InventoryList(AccountParams { account: whose() });
+    let held: InventoryReport = admin.call_as(&inventory).await.unwrap();
+    let flux = held
+        .slots
+        .iter()
+        .find(|slot| slot.prefab.as_deref() == Some(FLUX))
+        .map(|slot| slot.count);
+    assert_eq!(flux, Some(100));
+
+    // An item the game lacks is not given; a piñata does not fit the full bag; another
+    // account's claim is not this one's.
+    let typo = admin
+        .call_as::<ClaimGranted>(&gift(None, Some("item/no_such_item")))
+        .await;
+    assert_eq!(typo.unwrap_err().rpc().unwrap().code, AdminError::NOT_FOUND);
+    let _: ClaimGranted = admin.call_as(&gift(None, Some(PINATA))).await.unwrap();
+    let (pinata_key, claim) = claim_change(&mut player).await;
+    assert!(pinata_key > key);
+    let Some(Val::Str(pinata)) = claim.get(0, 1).cloned() else {
+        panic!("no id in {claim:?}");
+    };
+    for id in [pinata.as_str(), theirs] {
+        let claimed = claim_event(player.entity, "ClientClaimed", Some(id));
+        player.world.send_payload(&claimed).await.unwrap();
+        let failed = Err(("ClaimFailed".into(), vec![text(id), Param::Int(0)]));
+        assert_eq!(claim_frame(&mut player, "ClaimFailed").await, [failed]);
+    }
+    let all = claim_event(player.entity, "ClientClaimedAll", None);
+    player.world.send_payload(&all.repeat(2)).await.unwrap();
+    let list = Param::List;
+    let failed = vec![
+        list(vec![]),
+        list(vec![text(&pinata)]),
+        list(vec![Param::Int(0)]),
+    ];
+    let empty = vec![list(vec![]), list(vec![]), list(vec![])];
+    for params in [failed, empty] {
+        let completed = Err(("ClaimAllCompleted".into(), params));
+        assert_eq!(
+            claim_frame(&mut player, "ClaimAllCompleted").await,
+            [completed]
+        );
+    }
+    let listed: ClaimsReport = admin
+        .call_as(&Request::ClaimsList(AccountParams { account: whose() }))
+        .await
+        .unwrap();
+    let states: Vec<_> = listed
+        .claims
+        .iter()
+        .map(|claim| (claim.key.as_str(), claim.state.as_str()))
+        .collect();
+    assert_eq!(states, [("tome_flux", "claimed"), ("ad-hoc", "unclaimed")]);
+    let theirs = store.claims().get(stranger, theirs).unwrap().unwrap();
+    assert_eq!(theirs.state, trove_store::claims::UNCLAIMED);
+}
+
+const GLYPH_DAYS: u64 = 900_000_000_000_733;
+const DAYS_EMAIL: &str = "zq.days@example.invalid";
+
+/// Rewards step RW10, by the client's route. In seven made-up New Player days, day one a
+/// `claimpoints` of 1,000 cubits, the window's `NotifyOpenedUI` on the own entity (field 4 424)
+/// after the entry gets one own frame: 0xA6 at 1,000 cubits, then 0x350 with the 0x2E8 add.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_new_player_windows_opening_pays_the_first_day() {
+    use trove_content::tables::LoginSchedule;
+    use troved::world::net_event::{LOGIN_REWARDS_COMPONENT_ID, NOTIFY_OPENED_UI};
+
+    let mut object = ObjectBuilder::new("claimpoints").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let day = Claim {
+        kind: "ClaimPoints".into(),
+        points: 1_000,
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let mut content = Arc::unwrap_or_clone(troved::world::tables::placeholder());
+    content.claims = Claims::from_claims([("zq_day_1".to_owned(), day)]);
+    content.new_player = Some(LoginSchedule {
+        enabled: true,
+        id: 0,
+        days: (1..=7).map(|n| format!("zq_day_{n}")).collect(),
+        patron: (1..=7).map(|n| format!("zq_day_patron_{n}")).collect(),
+    });
+    let harness = Harness::start_with(Options {
+        world_content: Some(Arc::new(content)),
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(GLYPH_DAYS, "Zq Days").await;
+    let mut player = enter(&harness, GLYPH_DAYS, DAYS_EMAIL, 1).await;
+    let opened = wire::WorldNetEvent {
+        entity_id: player.entity,
+        params: trove_codec::Blob::new("NetEventParams", encode_params(&[])),
+        event_name: NOTIFY_OPENED_UI.into(),
+        event_constant: Some(LOGIN_REWARDS_COMPONENT_ID),
+        ..Default::default()
+    };
+    let opened = opened.to_raw().encode().unwrap();
+    player.world.send_payload(&opened).await.unwrap();
+    let days = troved::protocol::LOGIN_REWARDS_COMPONENT;
+    let frame = loop {
+        let frame = player
+            .world
+            .read_frame_messages(Duration::from_secs(5))
+            .await
+            .expect("no days told");
+        if told(&frame).contains(&Ok(vec![days, troved::protocol::CLAIMS_COMPONENT])) {
+            break frame;
+        }
+    };
+    assert_eq!(told(&frame)[0], Ok(vec![STORE_COMPONENT]));
+    let run = frame[0].field(1).unwrap().value.as_bytes().unwrap();
+    let wallet = UpdateView::parse(run).unwrap();
+    let wallet = wallet.component(STORE_COMPONENT).unwrap();
+    assert_eq!(wallet.get(0, 1), Some(Val::Int(1_000)));
 }

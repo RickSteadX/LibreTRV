@@ -174,8 +174,13 @@ use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
 
 mod admin;
+mod claims;
+pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
+pub(crate) use star_bar::DailySet;
+pub(crate) use tomes::TomeSet;
 mod collections;
 mod crafting;
+mod daily_bonus;
 mod deals;
 mod deconstruct;
 mod encode;
@@ -183,9 +188,12 @@ mod forge;
 mod garden;
 mod lootbox;
 mod mapdata;
+mod new_player;
 mod outbox;
 mod plots;
 mod progress;
+mod star_bar;
+mod tomes;
 mod unlocks;
 mod wallet;
 
@@ -318,6 +326,8 @@ pub(crate) struct Join {
     /// gets of each world for the spawns that carry the world's time
     /// ([`WorldHost::world_time_at`]).
     pub(crate) clock: Option<Arc<WorldClock>>,
+    /// When its login began, its AS session's start; `None` for a puppet, whose login is now.
+    pub(crate) started: Option<std::time::SystemTime>,
 }
 
 /// What the adventure world of a tier is made of besides its tier, seed and recipe
@@ -754,10 +764,20 @@ struct Member {
     /// When its account's Patron ends, Unix milliseconds by the registry's wall clock
     /// ([`WorldHost::patron_at_join`]); `None` when it is no Patron.
     patron: Option<i64>,
-    /// When the day of its last daily claim ends, as the store keeps it (`wallet::DAILY_CLAIM_KEY`),
-    /// kept with each claim paid; `None` when the stored value did not read, its chests then paying
-    /// none ([`WorldHost::daily_claims`]).
-    daily: Option<i64>,
+    /// Its Star Bar, as the store keeps it (`star_bar::STAR_BAR_KEY`), on its day; `None` when the
+    /// stored one did not read, its chests then giving it nothing ([`WorldHost::chest_rewards`]).
+    star_bar: Option<star_bar::StarBar>,
+    /// The weekday its Daily Bonus is of (`daily_bonus`).
+    bonus_day: i64,
+    /// Its tome bars, as the store keeps them (`tomes::TOMES_KEY`), in this week; `None` when the
+    /// stored ones did not read, its chests then charging nothing.
+    tomes: Option<protocol::Tomes>,
+    /// Its New Player Rewards' days (`new_player::NEW_PLAYER_KEY`); `None` when the schedule does
+    /// not run or the stored days did not read, its window then shut.
+    new_player: Option<protocol::LoginDays>,
+    /// Whether its account holds hidden waiting claims (rewards design section 2.1), which its
+    /// chests retry until they pay ([`WorldHost::pay_hidden`]).
+    hidden: bool,
     /// The community chest whose window it opened last ([`WorldHost::world_interaction`]): the
     /// one its moves on the world's `gmworldinventory` service go to.
     open_chest: Option<EntityId>,
@@ -768,6 +788,10 @@ struct Member {
     /// Its lockbox karma, as the store keeps it (`lootbox::KARMA_KEY`), kept with each open that
     /// changes it; `None` when the stored value did not read, its opens then storing nothing.
     karma: Option<trove_world::lootbox::Karma>,
+    /// The claims its Claims window lists, as its client was told them ([`WorldHost::listed_claims`]).
+    claims: Vec<claims::Listed>,
+    /// When its last CLAIM ALL was answered ([`WorldHost::claim_all`]).
+    claimed_all: Option<Instant>,
     /// Its ability inputs, which its game connection fills ([`WorldHost::drain_inbox`]).
     inbox: Inbox,
     /// What its client was told of the maps whose deltas carry their size (`encode::Told`).
@@ -1539,10 +1563,13 @@ impl WorldHost {
             .with_progress(self.stored_progress(store, join.account));
         let mastery = self.stored_mastery(store, join.account);
         self.pay_mastery(store, join.account, mastery.level);
+        let (_, hidden) = self.pay_hidden(store, join.account);
         let patron = self.patron_at_join(store, join.account);
+        let bonus_day = self.weekday();
         let seed = seed
             .with_mastery(mastery.level)
             .with_patron(self.patron_stats(patron.is_some()))
+            .with_daily_bonus(self.daily_bonus_stats(bonus_day, patron.is_some()))
             .with_crafting(self.stored_crafting(store, join.account));
         let selected = self.stored_selections(store, join.account);
         let styles: Styles = self.stored_extra(store, join.account, STYLES_KEY);
@@ -1555,10 +1582,13 @@ impl WorldHost {
         if karma.is_none() {
             warn!("a player's lockbox karma did not read; its opens keep none");
         }
-        let daily = self.read_extra(store, join.account, wallet::DAILY_CLAIM_KEY);
+        let star_bar = self.star_bar_at_join(store, join.account);
+        let tomes = self.tomes_at_join(store, join.account);
+        let new_player = self.new_player_at_join(store, join.account);
         let boosts: BTreeMap<String, u64> =
             self.stored_extra(store, join.account, lootbox::BOOSTS_KEY);
         let events = self.registry.join(store, join.world, join.session, seed)?;
+        let claims = self.listed_claims(store, join.account, join.started);
         let swaps = self.swap_ins(join.session);
         let picks = self.picks_now(join.session, BTreeMap::new());
         self.log_stats(join.session);
@@ -1618,7 +1648,13 @@ impl WorldHost {
                 open_chest: None,
                 privilege,
                 patron,
-                daily,
+                star_bar,
+                bonus_day,
+                tomes,
+                new_player,
+                hidden,
+                claims,
+                claimed_all: None,
                 inbox: Inbox::default(),
                 told: encode::Told::default(),
             },
@@ -1801,8 +1837,8 @@ impl WorldHost {
     }
 
     /// [`WorldHost::player_profile`] with its Shadow Tower floors ([`WorldHost::tower_shown`]),
-    /// its Loot Collector records, its lockbox karma and its wallet, which only its own entity's
-    /// spawn carries.
+    /// its Loot Collector records, its lockbox karma, its wallet, its claims and its Star Bar,
+    /// which only its own entity's spawn carries.
     pub(crate) fn own_profile(
         &mut self,
         store: &mut Store,
@@ -1810,6 +1846,10 @@ impl WorldHost {
     ) -> Option<PlayerProfile> {
         let member = self.members.get(&session)?;
         let (account, karma) = (member.account, member.karma.clone().unwrap_or_default());
+        let claims = member.claims.iter();
+        let claims = claims
+            .map(|claim| (claim.key, claim.element.clone()))
+            .collect();
         let records = self
             .registry
             .deconstruct_log(account, deconstruct::unix_ms());
@@ -1820,7 +1860,19 @@ impl WorldHost {
             warn!(%error, "a player's wallet did not read; its entry shows none");
             Wallet::default()
         });
-        let profile = profile.with_wallet(wallet);
+        let profile = profile.with_wallet(wallet).with_claims(claims);
+        let profile = profile.with_star_bar(self.star_bar_shown(session));
+        let tomes = self
+            .members
+            .get(&session)
+            .and_then(|member| member.tomes.clone());
+        let profile = profile.with_tomes(tomes);
+        let days = self
+            .members
+            .get(&session)
+            .and_then(|member| member.new_player);
+        let schedule = self.registry.content().new_player.as_ref();
+        let profile = profile.with_login_rewards(days.zip(schedule.map(|schedule| schedule.id)));
         Some(profile.with_deconstructed(records))
     }
 
@@ -3618,7 +3670,9 @@ impl WorldHost {
     /// players, runs the abilities, effects and bullets of the engine, which never become
     /// [`Strike`]s, and regrows worn blocks; the run's rooms it cleared open their next portals
     /// ([`Registry::open_next_portals`]), the Patrons that ended end
-    /// ([`WorldHost::expire_patrons`]), the items that decayed go ([`Registry::decay`]), and a
+    /// ([`WorldHost::expire_patrons`]), the Star Bars whose day ended start anew
+    /// ([`WorldHost::new_star_days`]) and the Daily Bonuses theirs
+    /// ([`WorldHost::new_bonus_days`]), the items that decayed go ([`Registry::decay`]), and a
     /// flash deal's start or end and a change of the store's books are told
     /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]). Its events go out as the encode
     /// table says ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a
@@ -3645,6 +3699,8 @@ impl WorldHost {
         let ticked = Instant::now();
         self.route_engine(store, events, now);
         self.expire_patrons(store, now);
+        self.new_star_days(now);
+        self.new_bonus_days(now);
         let decayed = self.registry.decay(now);
         self.route(decayed, None);
         self.tell_flash(now);
@@ -4171,17 +4227,18 @@ impl WorldHost {
     /// ([`WorldHost::progress_made`]), and, after a level up, the restat after those: the unlocked
     /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
     /// are kept first (`crafting`), then the floors cleared ([`WorldHost::keep_clears`]); the
-    /// daily claims of the dungeon chests broken come last ([`WorldHost::daily_claims`]).
+    /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]).
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
-        let broke = events
-            .iter()
-            .filter(|out| matches!(out.event, WorldEvent::ChestBroken));
-        let broke: Vec<SessionId> = broke.map(|out| out.to).collect();
+        let broke = events.iter().filter_map(|out| match out.event {
+            WorldEvent::ChestBroken { role, at } => Some((out.to, role, at)),
+            _ => None,
+        });
+        let broke: Vec<_> = broke.collect();
         self.route_gains(store, events);
-        self.daily_claims(store, &broke);
+        self.chest_rewards(store, &broke);
     }
 
-    /// [`WorldHost::route_with_progress`] but the daily claims.
+    /// [`WorldHost::route_with_progress`] but the chests' rewards.
     fn route_gains(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         self.keep_crafts(store, &events);
         self.keep_clears(store, &events);

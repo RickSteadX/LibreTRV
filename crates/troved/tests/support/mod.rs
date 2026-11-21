@@ -1337,6 +1337,8 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = reading::parse_local_player_loaded(&loaded).unwrap();
     assert_ne!(entity, 0);
+    // `OnLoginBonus` follows the own line (rewards design section 4.4).
+    conn.expect(wire::WorldNetEvent::TYPE_ID).await;
     Player {
         glyph,
         as_conn: session.conn,

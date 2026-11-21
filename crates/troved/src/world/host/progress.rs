@@ -42,7 +42,7 @@ use trove_world::{ClassId, SessionId, WorldError};
 
 use super::{Delivery, WorldHost, class_switch_update};
 use crate::protocol;
-use crate::world::content::{Claiming, Cost, MASTERY, MasteryShown};
+use crate::world::content::{Claiming, MASTERY, MasteryShown};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's Trove mastery:
 /// `{level, xp, total}` ([`Mastery`]).
@@ -386,8 +386,8 @@ impl WorldHost {
     /// Pays `account` the rewards of the mastery levels above the highest paid
     /// ([`MASTERY_PAID_KEY`]) up to `level` (shop design section 7.1): each reward id's claim, its
     /// key the data's prefix and the id, gives its cubits and its products' credits, told at once
-    /// to a player in a world, and `level` is marked paid with them. Its callers call it for a
-    /// level gained, and at the join.
+    /// to a player in a world, and `level` is marked paid with them, each claim paid whole with its
+    /// receipt (rewards design section 2.2). Its callers call it for a level gained, and at join.
     pub(super) fn pay_mastery(&mut self, store: &mut Store, account: AccountId, level: u32) {
         let Some(catalog) = self.catalog.clone() else {
             return;
@@ -405,9 +405,11 @@ impl WorldHost {
         if product.id.is_empty() {
             return;
         }
-        let cost = Cost::Claim(MASTERY_PAID_KEY, i64::from(level));
-        if let Err(reason) = self.grant_product(store, account, &product, cost) {
-            debug!(?reason, "no mastery reward paid");
+        let paid = serde_json::Value::from(level);
+        let marks = [(MASTERY_PAID_KEY, &paid)];
+        match self.give_claim(store, account, &keys, Claiming::NoItems, &marks) {
+            Ok(gave) => self.tell_gave(account, gave),
+            Err(reason) => debug!(?reason, "no mastery reward paid"),
         }
     }
 

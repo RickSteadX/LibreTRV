@@ -955,7 +955,7 @@ fn obj(sections: &[Object<'_>], class: Option<&str>, flags: &mut Flags) -> Optio
     {
         let inner = obj_of(&held.parts, Some(held.class), flags)?;
         let mut out = Obj::new();
-        out.put(0, 0, Val::Str(held.class.to_owned()));
+        out.put(0, 0, Val::Str(held.name.to_owned()));
         out.put(0, 1, Val::Obj(inner));
         return Some(out);
     }
@@ -990,9 +990,11 @@ fn obj_of(parts: &[&[Field<'_>]], class: Option<&str>, flags: &mut Flags) -> Opt
     Some(out)
 }
 
-/// The object a polymorphicobject's f1 holds, and the class its f0 names.
+/// The object a polymorphicobject's f1 holds, and the class its f0 names: as written, and by its
+/// name in the schema ([`Schema::polymorphic_class`]).
 struct Held<'v, 'a> {
-    class: &'v str,
+    name: &'v str,
+    class: &'static str,
     parts: Vec<&'v [Field<'a>]>,
 }
 
@@ -1014,8 +1016,8 @@ fn polymorphic<'v, 'a>(sections: &'v [Object<'a>]) -> Option<Held<'v, 'a>> {
     else {
         return None;
     };
-    let class = std::str::from_utf8(name).ok()?;
-    let def = Schema::get().class(class)?;
+    let name = std::str::from_utf8(name).ok()?;
+    let (class, def) = Schema::get().polymorphic_class(name)?;
     let mut parts = vec![base.fields.as_slice()];
     match later.split_last() {
         None if rest.is_empty() => {}
@@ -1025,7 +1027,7 @@ fn polymorphic<'v, 'a>(sections: &'v [Object<'a>]) -> Option<Held<'v, 'a>> {
         }
         _ => return None,
     }
-    (parts.len() <= def.sections.len().max(1)).then_some(Held { class, parts })
+    (parts.len() <= def.sections.len().max(1)).then_some(Held { name, class, parts })
 }
 
 /// The `rank`-th field numbered `num` of section `section` (0 the first). A class may list a

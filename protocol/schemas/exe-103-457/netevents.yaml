@@ -246,7 +246,11 @@ CheckChestDepositInternal:
 ClaimAllCompleted:
   component: 372
   params_handled:
-    - []
+    - ["list[string]", "list[string]", "list[int]"]
+  notes: >-
+    0x2E8 (index 372) handles it: its reader FUN_1402155c0 reads three lists, the ids claimed, the ids that
+    failed and the failure codes (FACT, read by hand where the seed has no parameters); the client never sends
+    it.
 
 ClaimExpiredListingInternal:
   params_sent:
@@ -255,7 +259,10 @@ ClaimExpiredListingInternal:
 ClaimFailed:
   component: 372
   params_handled:
-    - []
+    - [string, int]
+  notes: >-
+    0x2E8 (index 372) handles it: its reader FUN_140602a40 reads a string and an int, the claim's id and the
+    failure code (FACT, read by hand where the seed has no parameters); the client never sends it.
 
 ClaimListingInternal:
   params_sent:

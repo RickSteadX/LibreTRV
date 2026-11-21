@@ -51,12 +51,13 @@ use std::time::SystemTime;
 use serde_json::Value;
 use tracing::{error, info};
 use trove_admin::results::{
-    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
-    CollectionKindHeld, CollectionListReport, CollectionReport, CornerstoneImported, GardenAged,
-    GardenCount, GardenReport, HeldItem, ImportStatus, InventoryReport, ItemMatch, ItemMatches,
-    MadeItem, MasteryProgress, MasteryReport, MessageCount, ProfileResetReport, ProtectedArea,
-    PuppetStatus, SeenMob, ServerStatus, SessionInfo, SkillSet, TableChanges,
-    WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
+    AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClaimListed, ClassProgress,
+    ClassProgressReport, CollectionKindHeld, CollectionListReport, CollectionReport,
+    CornerstoneImported, GardenAged, GardenCount, GardenReport, HeldItem, ImportStatus,
+    InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress, MasteryReport,
+    MessageCount, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus,
+    SessionInfo, SkillSet, TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport,
+    WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{
@@ -78,7 +79,10 @@ use trove_world::{GrantError, HeldChange, ItemStack, WorldError};
 use crate::server::Shared;
 use crate::store_actor::WorldHandle;
 use crate::token::fill_random;
-use crate::world::host::{MasteryMade, ProgressMade, ProgressRefusal, WorldHost};
+use crate::world::host::{
+    AdHoc, DailySet, Gift, GiftRefusal, MasteryMade, ProgressMade, ProgressRefusal, TomeSet,
+    WorldHost,
+};
 use crate::world::puppets::{FollowTarget, PuppetAction, PuppetError, PuppetReport, PuppetSpec};
 use crate::world_threads::SEAT_WAIT;
 
@@ -1671,6 +1675,114 @@ impl Backend {
                 info!(account = %id, "a store product granted by an admin");
                 to_result(&report)
             }
+            Request::ClaimsList(params) => {
+                let id = self.account_id(params.account).await?;
+                let report = self
+                    .for_account(id, move |store, _| {
+                        let account = label(&existing(store, id)?);
+                        let claims = store.claims().list(id)?.into_iter().map(|row| ClaimListed {
+                            key: row.template.unwrap_or_else(|| "ad-hoc".into()),
+                            state: match row.state {
+                                trove_store::claims::UNCLAIMED => "unclaimed",
+                                trove_store::claims::CLAIMED => "claimed",
+                                _ => "expired",
+                            }
+                            .to_owned(),
+                            seen: row.seen,
+                            shown: row.shown,
+                            given_at: row.given_at,
+                            expires_at: row.expires_at,
+                        });
+                        let claims = claims.collect();
+                        Ok(trove_admin::results::ClaimsReport { account, claims })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::ClaimsGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                let text = params.text.as_deref().unwrap_or("GiftFromTrove");
+                if !crate::protocol::GIFT_TEXTS.contains(&text) {
+                    let texts = crate::protocol::GIFT_TEXTS.join(", ");
+                    return Err(AdminError::invalid_params(format!(
+                        "text must be one of {texts}"
+                    )));
+                }
+                let gift = match (params.key, params.item) {
+                    (Some(key), _) => Gift::Template(key),
+                    (None, item) => Gift::AdHoc(AdHoc {
+                        items: item
+                            .into_iter()
+                            .map(|item| (item.as_str().to_owned(), params.count.unwrap_or(1)))
+                            .collect(),
+                        text: format!("$AdHocClaim_{text}"),
+                    }),
+                };
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        let online =
+                            host.give_gift(store, actor, id, gift).map_err(
+                                |refusal| match refusal {
+                                    GiftRefusal::Store(error) => JobError::Store(error),
+                                    GiftRefusal::NoItem => {
+                                        JobError::Items(InventoryRefusal::UnknownItem)
+                                    }
+                                    refusal => JobError::Refused(refusal.to_string()),
+                                },
+                            )?;
+                        Ok(trove_admin::results::ClaimGranted { account, online })
+                    })
+                    .await?;
+                info!(account = %id, "a claim granted by an admin");
+                to_result(&report)
+            }
+            Request::DailySet(params) => {
+                let id = self.account_id(params.account).await?;
+                let set = DailySet {
+                    stars: params.stars,
+                    fills: params.fills,
+                    new_day: params.new_day,
+                    login_day: params.login_day,
+                };
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        let (bar, days, online) = host.set_daily(store, actor, id, set)?;
+                        Ok(trove_admin::results::DailyReport {
+                            account,
+                            online,
+                            stars: bar.stars,
+                            fills: bar.fills,
+                            day_ends: bar.day_ends,
+                            login_days: (days.unlocked + 1, days.claimed + 1),
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::TomeSet(params) => {
+                let id = self.account_id(params.account).await?;
+                let set = TomeSet {
+                    charge: params.charge,
+                    auto: params.auto,
+                    clear: params.clear,
+                };
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        let (tomes, online) = host.set_tome(store, actor, id, set)?;
+                        Ok(trove_admin::results::TomeReport {
+                            account,
+                            online,
+                            charge: tomes.charge,
+                            auto: tomes.auto,
+                            cooling: tomes.cooling,
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
             Request::CollectionGrant(params) => self.change_collections(actor, params, true).await,
             Request::CollectionRemove(params) => {
                 self.change_collections(actor, params, false).await
@@ -2139,6 +2251,7 @@ impl Backend {
                 ("items", report.items),
                 ("wallets", report.wallets),
                 ("account_entitlements", report.entitlements),
+                ("claims", report.claims),
             ]
             .into_iter()
             .map(|(table, rows)| (table.to_owned(), rows))

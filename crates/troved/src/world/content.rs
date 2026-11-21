@@ -54,6 +54,7 @@ mod look;
 mod mobs;
 mod player;
 pub(crate) mod products;
+mod rewards;
 mod sales;
 pub(crate) mod spawns;
 mod store;
@@ -100,6 +101,7 @@ pub use self::mobs::{
 };
 pub use self::player::{MasteryShown, OwnIds, PlayerProfile};
 pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};
+pub use self::rewards::{CapRow, ChestRow, ClaimsRow, RewardsData};
 pub use self::sales::Sales;
 pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 pub use self::store::{
@@ -140,6 +142,10 @@ pub struct EntryContext {
     /// chosen collectables), [`HubEntry::embedded_entities`] of them, from troved's entity
     /// counter; filled in with [`EntryContext::profile`].
     pub embedded_ids: Vec<u64>,
+    /// Today's weekday, Monday 0, which the entry's Daily Bonus service shows, with the
+    /// `OnLoginBonus` that opens the Welcome screen on it after the own line (rewards design
+    /// section 4.4); `None`, neither, for an entry rendered outside a world host.
+    pub weekday: Option<i64>,
 }
 
 impl EntryContext {
@@ -168,6 +174,7 @@ impl EntryContext {
             spawn_point,
             profile: None,
             embedded_ids: Vec::new(),
+            weekday: None,
         }
     }
 
@@ -206,6 +213,7 @@ impl fmt::Debug for EntryContext {
             .field("spawn_point", &self.spawn_point)
             .field("profile", &self.profile)
             .field("embedded_ids", &self.embedded_ids.len())
+            .field("weekday", &self.weekday)
             .finish()
     }
 }

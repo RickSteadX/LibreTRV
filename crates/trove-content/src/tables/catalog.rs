@@ -33,6 +33,7 @@
 //! | 0x1FC coin, 0x26C unlocker (s1) | 0 the store category, 1 an unlocker's product | [`StoreItem`] |
 //! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
 //! | 0x3AE watering can, 0x1C6 Insta-Grower (s1, s2) | s1 0 the hold, s2 its area | [`WateringCan`], [`InstaGrower`] |
+//! | 0x284 tome | 0 the charge a fill takes, 1 legendary, 5 the fill's claim | [`TomeDef`] |
 
 use serde::{Deserialize, Serialize};
 
@@ -416,6 +417,21 @@ impl DecayRule {
     }
 }
 
+/// The tome component (index 322), on the 75 tomes of `collections/tome` and the 18 auto-use
+/// leaflets (FACT, 103-457).
+pub const TOME_COMPONENT: u64 = 0x284;
+
+/// What fills a tome or a leaflet, and what a fill pays (0x284; rewards design section 5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TomeDef {
+    /// Field 0: the charge a fill takes (default 20,000, FACT).
+    pub cap: u32,
+    /// Field 1: whether a fill puts it to sleep until the week's turn.
+    pub legendary: bool,
+    /// Field 5: the key of the claim a fill pays (`prefabs/claim/tome.binfab`).
+    pub reward: String,
+}
+
 /// One item prefab (module docs).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ItemDef {
@@ -499,6 +515,8 @@ pub struct ItemDef {
     pub watering: Option<WateringCan>,
     /// 0x1C6: the Insta-Grower's use.
     pub insta_grower: Option<InstaGrower>,
+    /// 0x284: a tome's or a leaflet's fill.
+    pub tome: Option<TomeDef>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
     pub whole: bool,
@@ -544,6 +562,7 @@ impl ItemDef {
             decay: Vec::new(),
             watering: None,
             insta_grower: None,
+            tome: None,
             whole: false,
         }
     }
@@ -753,6 +772,13 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         .unwrap_or_default(),
         watering: sections(WATERING_CAN_COMPONENT).map(|doc| WateringCan::read(&doc)),
         insta_grower: sections(INSTA_GROWER_COMPONENT).map(|doc| InstaGrower::read(&doc)),
+        tome: component(&entity, TOME_COMPONENT, |o| TomeDef {
+            cap: int(o, 0)
+                .and_then(|cap| u32::try_from(cap).ok())
+                .unwrap_or(20_000),
+            legendary: boolean(o, 1, false),
+            reward: text(o, 5),
+        }),
         ..identity
     })
 }
