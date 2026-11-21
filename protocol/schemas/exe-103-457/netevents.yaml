@@ -667,20 +667,40 @@ GetBlockSuccessor:
     - []
 
 GetLeaderboardFriendsInternal:
+  component: 362
   params_sent:
-    - [uint, int64, int64]
+    - [int64, "list[int64]", int64]
+  notes: >-
+    Sent on the own 0x2D4 (index 362) and answered with WORLD_LEADERBOARD_ENTRIES: its sender FUN_14025a200
+    writes the board, the friends' ids and the request id (FACT, read by hand where the seed has no component
+    and, for two, another layout; the badges and leaderboards exe map section 1).
 
 GetLeaderboardInternal:
+  component: 362
   params_sent:
     - [int64, int, int, int64]
+  notes: >-
+    Sent on the own 0x2D4 (index 362) and answered with WORLD_LEADERBOARD_ENTRIES: its sender FUN_14025a090
+    writes the board, the first and last positions and the request id (FACT, read by hand where the seed has
+    no component and, for two, another layout; the badges and leaderboards exe map section 1).
 
 GetLeaderboardRadiusFriendsInternal:
+  component: 362
   params_sent:
     - [int64, int, "list[int64]", int64]
+  notes: >-
+    Sent on the own 0x2D4 (index 362) and answered with WORLD_LEADERBOARD_ENTRIES: its sender FUN_14025a590
+    writes the board, the friends' count, their ids and the request id (FACT, read by hand where the seed has
+    no component and, for two, another layout; the badges and leaderboards exe map section 1).
 
 GetLeaderboardRadiusInternal:
+  component: 362
   params_sent:
-    - [int, int64]
+    - [int64, int, int64]
+  notes: >-
+    Sent on the own 0x2D4 (index 362) and answered with WORLD_LEADERBOARD_ENTRIES: its sender FUN_14025a3d0
+    writes the board, the radius and the request id (FACT, read by hand where the seed has no component and,
+    for two, another layout; the badges and leaderboards exe map section 1).
 
 GetListingsInternal:
   component: 328
@@ -1077,6 +1097,16 @@ OnClassChangeComplete:
     - []
   params_sent:
     - []
+
+OnCompletedBadge:
+  component: 297
+  params_handled:
+    - [string, int]
+  notes: >-
+    Missing from the seed's extraction; 0x252 (index 297) handles it: FUN_140604230 reads the badge group
+    and the tier's rank through FUN_140602a40 and plays the badge's sound, particle and "Badge Acquired!"
+    (FACT, the badges exe map). OBSERVED from the server at each unlock, (string group, int rank) with field 4
+    = 297, 5 of 5 (the goldens, counts and forms only).
 
 OnCompletedObjective:
   component: 285

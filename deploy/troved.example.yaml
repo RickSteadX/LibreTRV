@@ -139,6 +139,16 @@ world:
   # death screen shows, and a few seconds later its key brings it back at the spawn (untried on
   # the real client). `off`: a knockout instead, whole again at the spawn, as troved did before.
   # player_death: experimental
+  # How players get badges. `earned`, the default: by play, each tier paying its rewards (or
+  # waiting in the Claims window when the bag is full); the tips stay owned. `owned`: every badge
+  # owned from the start and none paying, as troved did before.
+  # badges: earned
+
+leaderboards:
+  # The weekly contests (Effort, Paragon, Infinium and experience boards) with the official
+  # rewards, paid through the Claims window after each Monday 11:00 UTC: on by default, never for
+  # a week that ended before the first start with them on. `false` empties the Contests window.
+  contests: true
 
 store:
   # SQLite database (WAL). Lives in troved's StateDirectory.

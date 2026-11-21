@@ -340,6 +340,62 @@ exe_enum! {
     }
 }
 
+/// `KPlayerMetric`, the player counters of 0x1F2 field 0, by value; 0 names none (FACT, the
+/// reflected table of the 103-457 exe, `notes/leaderboards/scan/kplayermetric-table.tsv`: its
+/// order is not the names' string order, PVPPointsScored is 28). Badge goals and leaderboards read
+/// them (badges and leaderboards design section 2.1).
+#[rustfmt::skip]
+pub const PLAYER_METRICS: [&str; 147] = [
+    "", "EnemyKills", "Deaths", "Revives", "Revived", "BlocksDestroyed", "BlocksPlaced",
+    "QuestsCompleted", "MagicFindTriggers", "LootDropsSinceMagicFindTrigger", "ItemsDeconstructed",
+    "ItemsFished", "BoxesOpened", "DaysLoggedIn", "ConsecutiveDaysLoggedIn",
+    "MaxConsecutiveDaysLoggedIn", "ItemsForged", "Purchases", "SecondsLoggedIn", "MarketplaceSales",
+    "MarketplacePurchases", "PVPSecondsPlayed", "PVPEnemyKills", "PVPFlagsCaptured",
+    "PVPFlagsReturned", "PVPGamesWon", "PVPGamesPlayed", "PVPDeaths", "PVPPointsScored",
+    "PVPGamesAFK", "GemUpgradeAttempts", "HeartsSent", "HeartsReceived", "GemsRepaired",
+    "InvadersKilled", "PinatasThrown", "PinatasLooted", "ShapestoneMined", "FormiciteMined",
+    "InfiniumMined", "GlimCollected", "FluxCollected", "PVPQuickGamesWon", "ChallengesCompleted",
+    "DungeonsRank1Completed", "DungeonsRank3Completed", "ClubWorldLiked", "GemStatsFullyUpgraded",
+    "GemsFullyUpgraded", "WorldBossesKilled", "ClubXPGained", "FlawlessDreadnoughtUltraKills",
+    "FlawlessHydraUltraKills", "FlawlessLunaUltraKills", "FlawlessPinataGodUltraKills",
+    "FlawlessProphetUltraKills", "FlawlessSpikewalkerUltraKills", "DreadnoughtNormalKills",
+    "DreadnoughtHardKills", "DreadnoughtUltraKills", "HydraNormalKills", "HydraHardKills",
+    "HydraUltraKills", "CinnabarMined", "PrimordialFlameMined", "GlacialShardMined",
+    "CrystallizedCloudMined", "DarkSoulMined", "GoldenSoulMined", "RampagesCompleted",
+    "AdventuresCompleted", "ReliquaryCharged", "PVPBattleRoyaleSecondsPlayed",
+    "PVPBattleRoyaleEnemyKills", "PVPBattleRoyaleGamesWon", "PVPBattleRoyaleGamesPlayed",
+    "PVPBattleRoyaleDeaths", "PVPBattleRoyaleGamesAFK", "PVPBattleRoyalePowerupsGained",
+    "PVPBattleRoyaleSilverRewards", "PVPBattleRoyaleBronzeRewards",
+    "PVPBattleRoyaleFirstBloodRewards", "CompanionEggsFound", "GeodeGASModuleUpgrades",
+    "PVPBattleRoyaleBombsThrown", "PVPBattleRoyaleDamage", "DungeonsRank5Completed",
+    "MoonstoneMined", "QuirkstoneMined", "LunariumMined", "BlazineMined", "SparkziteMined",
+    "EverlightMined", "GeminiteMined", "ChronozineMined", "MightstoneMined", "GleamstoneMined",
+    "BuilderiteMined", "AncientGearsMined", "BuildersBoxMined", "BuildersChestMined",
+    "BuildersVaultMined", "GardeningUpkeeps", "GardeningHarvests", "DungeonsRank5Bonus",
+    "ItemsComposted", "BannerWeekDonationTeamA", "BannerWeekDonationTeamB",
+    "BannerWeekDonationTeamC", "DeepestPublicDelve", "DeepestPrivateDelve", "PublicDelvesCompleted",
+    "PrivateDelvesCompleted", "DeepestChallengeDelve", "ChallengeDelveCompleted",
+    "GeodeWorldBossesKilled", "DelvesCompleted", "BardiumMined", "PrestigeLevels",
+    "TotalPrestigeLevels", "TotalUpgrades", "PVPBattleRoyalGamesCompleted", "GlUpperMined",
+    "GlLowerMined", "ProgressionNodeUnlocked", "ProgressionNodeUpgraded", "ProgressionNodeReset",
+    "DungeonsRank5WaveCompleted", "DungeonsHighestRank5Wave", "HartsReceived", "HartsSent",
+    "CommunityLeaderboardVote", "EventsDailyLeaderboard", "Helpful", "OreMaxUber1Mined",
+    "OreMaxUber2Mined", "OreMaxUber3Mined", "TinyQuestsCompleted", "PetBuffsActivated",
+    "ConcurrentPetBuffs", "PVPDeathmatchGamesWon", "PVPDeathmatchEnemyKills", "PVPDeathmatchDamage",
+    "PVPTeamDeathmatchGamesWon", "PVPTeamDeathmatchEnemyKills", "PVPTeamDeathmatchDamage",
+    "PVPCTFGamesWon",
+];
+
+/// The `KPlayerMetric` value of a name, ASCII case ignored.
+#[must_use]
+pub fn player_metric(name: &str) -> Option<i64> {
+    let at = PLAYER_METRICS
+        .iter()
+        .skip(1)
+        .position(|known| known.eq_ignore_ascii_case(name))?;
+    i64::try_from(at + 1).ok()
+}
+
 /// The slot types: [`slot_type::ALL`] without `None` (FACT; troved's `SLOT_TYPES`, the length of
 /// 0x84 field 0).
 pub const SLOT_TYPE_COUNT: usize = 53;

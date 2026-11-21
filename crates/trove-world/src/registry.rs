@@ -757,6 +757,20 @@ pub struct Registry {
     pub(crate) logs: crate::deconstruct::SharedLogs,
     /// The worlds troved serves, in this registry or another ([`Registry::share_served`]).
     served: ServedWorlds,
+    /// What players did that the host counts and no event carries ([`Registry::take_acts`]).
+    acts: Vec<(SessionId, Act)>,
+}
+
+/// A player's act that the host counts (badges and leaderboards design section 2.1) and no event
+/// carries whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    /// Items of a drop or a credit went into its inventory: the prefab and how many.
+    Gained(String, u32),
+    /// It threw a piñata, which was born.
+    PinataThrown,
+    /// A broken piñata's loot was rolled for it.
+    PinataLooted,
 }
 
 /// The worlds troved serves, each in a registry of its own on a thread of its own: troved keeps
@@ -1037,6 +1051,7 @@ impl Registry {
             portals: BTreeMap::new(),
             logs: crate::deconstruct::SharedLogs::default(),
             served: ServedWorlds::default(),
+            acts: Vec::new(),
         }
     }
 
@@ -1186,6 +1201,16 @@ impl Registry {
         if self.wall_system && (self.wall_ms(now) - unix_ms).abs() > 1000 {
             self.wall = Some((now, unix_ms));
         }
+    }
+
+    /// The acts noted since the last call, in order ([`Act`]).
+    pub fn take_acts(&mut self) -> Vec<(SessionId, Act)> {
+        std::mem::take(&mut self.acts)
+    }
+
+    /// Notes `session`'s player's `act` for [`Registry::take_acts`].
+    pub(crate) fn note_act(&mut self, session: SessionId, act: Act) {
+        self.acts.push((session, act));
     }
 
     /// The wall clock's Unix milliseconds at `now`; 0 without one.
@@ -2975,6 +3000,9 @@ impl Registry {
             return Vec::new();
         };
         let broken = std::mem::take(&mut instance.sim.broken_pinatas);
+        let thrown = std::mem::take(&mut instance.sim.thrown_pinatas);
+        self.acts
+            .extend(thrown.into_iter().map(|by| (by, Act::PinataThrown)));
         let players = instance.sim.players.iter();
         let players: Vec<(SessionId, [f32; 3])> = players
             .map(|(&s, player)| (s, player.position.to_array()))
@@ -3000,6 +3028,7 @@ impl Registry {
             let near = near.into_iter().map(|session| (session, false));
             let rolling = thrower.into_iter().chain(near);
             for (turn, (session, own)) in (1..).zip(rolling) {
+                self.acts.push((session, Act::PinataLooted));
                 let book = &content.lootboxes;
                 let drawn = book.roll_pinata(&content, &pinata.tag, own, seed ^ turn);
                 events.extend(self.drop_drawn(world, session, at, drawn, now, "a piñata's"));

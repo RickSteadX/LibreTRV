@@ -835,6 +835,8 @@ pub enum WorldEvent {
         progress: Progress,
         /// How many levels the experience took it up.
         levels: u32,
+        /// How many kills it is for.
+        kills: u32,
     },
     /// A dead player's respawn is allowed, tuning.yaml's `combat.respawn_delay_ms` after its death;
     /// to that player alone.

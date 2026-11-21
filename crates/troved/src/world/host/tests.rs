@@ -301,6 +301,15 @@ fn without_velocity(messages: Vec<RawMessage>) -> Vec<RawMessage> {
         .collect()
 }
 
+/// Whether `message` is an own update of the player's counters, which a tick sends a second
+/// after they changed (the `tally` module).
+fn counters_told(message: &RawMessage) -> bool {
+    let run = message.field(1).and_then(|field| field.value.as_bytes());
+    let update = run.and_then(|run| trove_entity::UpdateView::parse(run).ok());
+    message.type_id == wire::WorldEntityUpdate::TYPE_ID
+        && update.is_some_and(|update| update.component(protocol::METRICS_COMPONENT).is_some())
+}
+
 fn drain(reader: &mut OutboxReader) -> Vec<RawMessage> {
     drain_frames(reader).into_iter().flatten().collect()
 }
@@ -4398,7 +4407,8 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
     );
     f.host
         .think(&mut f.store, now + combat.remove_after_death / 2);
-    assert!(drain(&mut to_alice).is_empty());
+    // Her kill's counters aside.
+    assert!(drain(&mut to_alice).iter().all(counters_told));
     f.host.think(&mut f.store, now + combat.remove_after_death);
     for reader in [&mut to_alice, &mut to_bob] {
         let gone: Vec<u64> = drain(reader)
@@ -4685,7 +4695,9 @@ fn in_a_pvp_world_players_hit_each_other_down_to_a_death_and_respawn() {
     assert!(drain(&mut to_bob).is_empty());
     f.host
         .think(&mut f.store, at + tuning().combat.respawn_delay);
-    let opened = drain_frames(&mut to_bob);
+    // His death's counters aside.
+    let mut opened = drain_frames(&mut to_bob);
+    opened.retain(|frame| !frame.iter().all(counters_told));
     assert_eq!(opened.len(), 1);
     assert_eq!(names(&opened[0]), [update.as_str()]);
     assert!(
@@ -18858,4 +18870,1246 @@ fn a_new_players_first_day_waits_at_the_entry_and_pays_when_its_window_opens() {
         )
     });
     assert_eq!(days, Some([1, 0, 0, 0].map(Val::Int).to_vec()));
+}
+
+/// The synthetic compost heap of [`heap_fixture`], a lockbox that opens free.
+const HEAP: &str = "item/lootbox/gardening_packed_compost_01";
+
+/// A fixture whose content holds [`HEAP`] and its compost (the built-in lootboxes.yaml).
+fn heap_fixture() -> Fixture {
+    heap_fixture_with(synthetic(), Vec::new(), |_| {})
+}
+
+/// [`heap_fixture`] with `entry`, the items `more` and the content as `set` leaves it.
+fn heap_fixture_with(
+    entry: Arc<HubEntry>,
+    more: Vec<trove_content::tables::ItemDef>,
+    set: impl FnOnce(&mut trove_world::WorldContent),
+) -> Fixture {
+    use trove_content::tables::{
+        GemTiers, ItemCatalog, ItemDef, Lockbox, UnlockRule, lockbox_rule,
+    };
+    use trove_world::lootbox::{LootboxBook, LootboxData};
+    let free = UnlockRule {
+        kind: lockbox_rule::FREE,
+        tiers: (0, 2),
+        costs: Vec::new(),
+        step: 0,
+        patron: 0,
+    };
+    let tiers = ["common", "uncommon", "rare"].map(|t| format!("lockbox_gardening_compost_01_{t}"));
+    let stack = |path: &str| ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let heap = ItemDef {
+        lockbox: Some(Lockbox {
+            rules: vec![free],
+            tiers,
+        }),
+        ..stack(HEAP)
+    };
+    let compost = stack("item/crafting/gardening/concentrated_compost");
+    let items = ItemCatalog::from_items([heap, compost].into_iter().chain(more).collect());
+    let book = LootboxBook::load(&items, &GemTiers::default(), LootboxData::builtin());
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let mut content = content.with_items(items).with_lootboxes(book);
+    set(&mut content);
+    Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content))
+}
+
+/// `session`'s player opens the [`HEAP`] it is given.
+fn open_heap(f: &mut Fixture, account: AccountId, session: u64) {
+    use trove_content::tables::lockbox_rule;
+    let heap = [trove_world::ItemStack::new(HEAP, 1)];
+    let (store, actor) = (&mut f.store, Actor::server());
+    let granted = f
+        .host
+        .grant_items(store, actor, "test", account, &heap, "test");
+    granted.unwrap();
+    let held = f.host.registry.inventory(SessionId(session)).unwrap();
+    let found = held.items().find(|(.., slot)| slot.item.prefab == HEAP);
+    let (bag, _, slot) = found.unwrap();
+    let (item, bag) = (slot.item.id.0 as i64, bag.index());
+    let opened = f.host.open_box(
+        &mut f.store,
+        SessionId(session),
+        item,
+        bag,
+        lockbox_rule::FREE,
+    );
+    opened.unwrap();
+}
+
+/// Badges and leaderboards step BL1: a player's kills and box opens are counted in memory and
+/// written every 15 s (data/metrics.yaml), and at its leave.
+#[test]
+fn counters_are_written_every_15_s_and_at_the_leave() {
+    let mut f = heap_fixture();
+    let alice = f.account("Alice");
+    let (_to_alice, _) = f.join(1, alice, 41);
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    f.host.flush_due(&mut f.store, start);
+    let mut batch = start;
+    // Faes beside Alice, `count` at a time, struck by her class ability until none is hit.
+    let mut kill = |f: &mut Fixture, mut count: usize| {
+        while count > 0 {
+            f.step(1, [0.0; 3]);
+            let spawned = f.host.spawn_objects(alice, mob("fae"), count.min(5));
+            count -= spawned.unwrap().entities.len();
+            f.step(1, [2.5, 0.0, 0.0]);
+            let strike = |f: &mut Fixture| {
+                f.host
+                    .strike(&mut f.store, SessionId(1), Strike::Ability, None, batch)
+            };
+            let strikes = (0..10).take_while(|_| strike(f) > 0).count();
+            assert!(strikes < 10, "faes still alive");
+            batch += Duration::from_secs(1);
+            f.host.think(&mut f.store, batch);
+        }
+    };
+    // EnemyKills (1) and BoxesOpened (12); the entry's game day was written at once.
+    let stored = |f: &mut Fixture| {
+        let rows = f.store.metrics().load(alice).unwrap().into_iter();
+        rows.filter(|(metric, _)| [1, 12].contains(metric))
+            .collect::<Vec<_>>()
+    };
+    kill(&mut f, 100);
+    open_heap(&mut f, alice, 1);
+    f.host.flush_due(&mut f.store, at(14));
+    assert_eq!(stored(&mut f), []);
+    f.host.flush_due(&mut f.store, at(15));
+    assert_eq!(stored(&mut f), [(1, 100), (12, 1)]);
+    kill(&mut f, 2);
+    f.host.leave(&mut f.store, SessionId(1));
+    assert_eq!(stored(&mut f), [(1, 102), (12, 1)]);
+}
+
+/// Badges and leaderboards step BL2: the own 0x1F2 shows the game days counted at the first
+/// entry of each, a crossing of 11:00 UTC in a world counts the next in one delta, and a box
+/// opened then is told in one delta of its index.
+#[test]
+fn a_game_day_counts_once_at_the_entry_and_across_eleven_utc() {
+    use trove_entity::{Change, EntityView, UpdateView, Val};
+    const DAYS: [usize; 3] = [13, 14, 15];
+    let mut f = heap_fixture();
+    // Wednesday 2026-11-04 12:00 UTC.
+    const WEDNESDAY: i64 = 1_793_793_600_000;
+    f.host.registry.set_wall_clock(Instant::now(), WEDNESDAY);
+    let alice = f.account("Alice");
+    // DaysLoggedIn, ConsecutiveDaysLoggedIn and MaxConsecutiveDaysLoggedIn at an entry.
+    let shown = |f: &mut Fixture, session: u64, entity: u64| -> Vec<Val> {
+        let profile = f
+            .host
+            .own_profile(&mut f.store, SessionId(session))
+            .unwrap();
+        let embedded = Vec::new();
+        let blob = f
+            .host
+            .entry
+            .players()
+            .own(&profile, &OwnIds { entity, embedded }, 7);
+        let blob = blob.unwrap();
+        let entity = EntityView::parse(&blob).unwrap();
+        let metrics = entity.component(protocol::METRICS_COMPONENT).unwrap();
+        let Some(Val::List(values)) = metrics.get(0, 0) else {
+            panic!("no counters");
+        };
+        DAYS.map(|m| values[m].clone()).to_vec()
+    };
+    // The 0x1F2 deltas told, each `(index, value)`.
+    let told = |to: &mut OutboxReader| -> Vec<Vec<(u64, Val)>> {
+        let updates = drain(to).into_iter();
+        let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let deltas = updates.filter_map(|message| {
+            let run = message.field(1)?.value.as_bytes()?.to_vec();
+            let update = UpdateView::parse(&run).ok()?;
+            let patch = update.component(protocol::METRICS_COMPONENT)?.patch(0, 0)?;
+            let set = patch
+                .entries
+                .into_iter()
+                .map(|(index, change)| match change {
+                    Change::Update(value) | Change::Replace(value) => (index, value),
+                });
+            Some(set.collect())
+        });
+        deltas.collect()
+    };
+    let (_, _) = f.join(1, alice, 41);
+    assert_eq!(shown(&mut f, 1, 41), [1, 1, 1].map(Val::Int));
+    f.host.leave(&mut f.store, SessionId(1));
+    let (mut to_alice, _) = f.join(2, alice, 42);
+    assert_eq!(shown(&mut f, 2, 42), [1, 1, 1].map(Val::Int));
+
+    // In the world from before 11:00 UTC on Thursday to after it.
+    let start = Instant::now();
+    f.host.think(&mut f.store, start);
+    drain(&mut to_alice);
+    let thursday = WEDNESDAY + 23 * 3_600_000;
+    f.host.registry.set_wall_clock(Instant::now(), thursday);
+    f.host.think(&mut f.store, start + Duration::from_secs(2));
+    let deltas = told(&mut to_alice);
+    let [delta] = &deltas[..] else {
+        panic!("one 0x1F2 delta, not {}", deltas.len());
+    };
+    for metric in DAYS {
+        assert!(delta.contains(&(metric as u64, Val::Int(2))), "{delta:?}");
+    }
+    f.host.leave(&mut f.store, SessionId(2));
+    let (mut to_alice, _) = f.join(3, alice, 43);
+    assert_eq!(shown(&mut f, 3, 43), [2, 2, 2].map(Val::Int));
+
+    // BoxesOpened (12).
+    drain(&mut to_alice);
+    open_heap(&mut f, alice, 3);
+    f.host.think(&mut f.store, start + Duration::from_secs(4));
+    assert_eq!(told(&mut to_alice), [vec![(12, Val::Int(1))]]);
+}
+
+/// Badges and leaderboards step BL3, badges earned, of made-up groups: at BoxesOpened 49 one box
+/// sends one frame of `GrantExperience(20, 20, 14, the bronze badge)`, `OnCompletedBadge
+/// ("boxesopened_badge", 0)`, the bronze key in 0x1BC and the claims, both Claimed, with 25 cubits
+/// paid; a second box sends no badge. GardeningUpkeeps set to 10 with the bag full parks its tier
+/// once, Unclaimed with no key, set again and at a relog nothing more, and its badge claimed gives
+/// the key. `collection.remove` of an earned badge deletes its row; with badges owned none pays.
+#[test]
+fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::net_event::{Param, parse_params};
+    use trove_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};
+    use trove_content::tables::{Goal, ItemDef, MasteryTable};
+    use trove_store::claims::{CLAIMED as PAID, UNCLAIMED as WAITS};
+
+    const BRONZE: &str = "collections/badge/boxesopened_bronze";
+    const WATER: &str = "collections/badge/garden_water_bronze";
+    const JUNK: &str = "item/equipment/zq_junk";
+    // Each reward id, its claim key, what it gives and its class; each group's tier of rank 0.
+    let rewards = [
+        ("boxesopened_bronze", BRONZE, 0, "claimcollectable"),
+        ("cubits_25", "", 25, "claimpoints"),
+        ("garden_water_bronze", WATER, 0, "claimcollectable"),
+        ("junk", JUNK, 1, "claimprefab"),
+    ];
+    let claims = rewards.map(|(id, gives, n, class)| {
+        let mut object = trove_entity::ObjectBuilder::new(class).unwrap();
+        object.set_in(0, 11, trove_entity::Val::Bool(true)).unwrap();
+        let (object, auto) = (object.encode(), true);
+        let mut claim = Claim {
+            kind: class.into(),
+            object,
+            auto,
+            ..Claim::default()
+        };
+        match n {
+            0 => {
+                claim.collectables = vec![Collectable {
+                    kind: 14,
+                    key: gives.into(),
+                }]
+            }
+            1 => claim.items = vec![(gives.into(), 1)],
+            _ => claim.points = n,
+        }
+        (format!("badge_{id}"), claim)
+    });
+    let tier = |metric, target, rewards: [&str; 2]| BadgeTier {
+        rank: 0,
+        rewards: rewards.map(str::to_owned).to_vec(),
+        class: "metric".into(),
+        goal: Goal::Metric { metric, target },
+    };
+    let groups = [
+        (
+            "boxesopened_badge",
+            tier(12, 50, ["boxesopened_bronze", "cubits_25"]),
+            BRONZE,
+        ),
+        (
+            "garden_water_badge",
+            tier(102, 10, ["garden_water_bronze", "junk"]),
+            WATER,
+        ),
+    ];
+    let ids = rewards.map(|(id, ..)| (id.to_owned(), format!("badge_{id}")));
+    let prefabs = groups
+        .clone()
+        .map(|(g, _, path)| ((g.to_owned(), 0), path.to_owned()));
+    let groups = groups.map(|(id, tier, _)| BadgeGroup {
+        id: id.into(),
+        tiers: vec![tier],
+    });
+    let badges = BadgeTable::from_parts(groups.to_vec(), ids, prefabs.clone());
+    let items = prefabs.map(|((group, _), path)| ItemDef {
+        badge: Some((group, 0)),
+        ..ItemDef::new(&path)
+    });
+    let junk = ItemDef {
+        category: "Items".into(),
+        ..ItemDef::new(JUNK)
+    };
+    let keys = vec![BRONZE.to_owned(), WATER.to_owned()];
+    let players = PlayerBuilder::synthetic().with_owned_only(14, keys);
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let mut f = heap_fixture_with(entry, [items.to_vec(), vec![junk]].concat(), |content| {
+        content.claims = Claims::from_claims(claims);
+        content.badges = badges;
+        let deltas = vec![0, 0, 100];
+        content.mastery = MasteryTable {
+            deltas,
+            level_rewards: vec![Vec::new(); 3],
+            ..MasteryTable::default()
+        };
+    });
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    f.host.set_badges_earned(true);
+    let (alice, actor) = (f.account("Alice"), Actor::server());
+    let (start, mut at) = (Instant::now(), 0);
+    let holds = |m: &RawMessage, key: &str| {
+        let run = m.field(1).and_then(|f| f.value.as_bytes());
+        let held = run.is_some_and(|run| run.windows(key.len()).any(|w| w == key.as_bytes()));
+        m.type_id == wire::WorldEntityUpdate::TYPE_ID && held
+    };
+    // After a think, each frame told with `OnCompletedBadge`: its events and whether an update of
+    // it holds `key`.
+    let mut badge_frames = |f: &mut Fixture, reader: &mut OutboxReader, key: &str| {
+        at += 1;
+        f.host.think(&mut f.store, start + Duration::from_secs(at));
+        let frames = drain_frames(reader).into_iter().map(|frame| {
+            let events = frame
+                .iter()
+                .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok());
+            let events = events.map(|e| (e.event_name, parse_params(&e.params.bytes).unwrap()));
+            (
+                events.collect::<Vec<_>>(),
+                frame.iter().any(|m| holds(m, key)),
+            )
+        });
+        frames
+            .filter(|(events, _)| events.iter().any(|(name, _)| name == "OnCompletedBadge"))
+            .collect::<Vec<_>>()
+    };
+    let text = |s: &str| Param::text(s.as_bytes().to_vec());
+    let rows = |f: &mut Fixture| -> Vec<(String, i64)> {
+        let rows = f.store.claims().list(alice).unwrap().into_iter();
+        rows.map(|row| (row.template.unwrap(), row.state)).collect()
+    };
+    let set = |f: &mut Fixture, account, metric| {
+        f.host
+            .set_metric(&mut f.store, actor, account, metric)
+            .unwrap();
+    };
+
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    set(&mut f, alice, (12, 49));
+    open_heap(&mut f, alice, 1);
+    let shown = badge_frames(&mut f, &mut to_alice, BRONZE);
+    let [(events, true)] = &shown[..] else {
+        panic!("not one badge frame with the bronze key: {shown:?}");
+    };
+    let mastery = vec![Param::Int(20), Param::Int(20), Param::Int(14), text(BRONZE)];
+    let badge = vec![text("boxesopened_badge"), Param::Int(0)];
+    let wanted = [
+        ("GrantExperience".into(), mastery),
+        ("OnCompletedBadge".into(), badge),
+    ];
+    assert_eq!(events[..2], wanted);
+    assert_eq!(f.store.wallets().get(alice).unwrap().cubits, 25);
+    let paid = [
+        ("badge_boxesopened_bronze".into(), PAID),
+        ("badge_cubits_25".into(), PAID),
+    ];
+    assert_eq!(rows(&mut f), paid);
+    open_heap(&mut f, alice, 1);
+    assert!(badge_frames(&mut f, &mut to_alice, BRONZE).is_empty());
+
+    // The bag full: the tier waits, once, and its badge claimed shows.
+    let junk = [trove_world::ItemStack::new(JUNK, 1)];
+    let mut full = || {
+        f.host
+            .grant_items(&mut f.store, actor, "test", alice, &junk, "")
+            .is_err()
+    };
+    assert!((0..200).any(|_| full()));
+    set(&mut f, alice, (102, 10));
+    let shown = badge_frames(&mut f, &mut to_alice, WATER);
+    let [(events, false)] = &shown[..] else {
+        panic!("not one badge frame without the water key: {shown:?}");
+    };
+    assert_eq!(events[1].1, [text("garden_water_badge"), Param::Int(0)]);
+    let waits = [
+        ("badge_garden_water_bronze".into(), WAITS),
+        ("badge_junk".into(), WAITS),
+    ];
+    assert_eq!(rows(&mut f)[2..], waits);
+    set(&mut f, alice, (102, 11));
+    assert!(badge_frames(&mut f, &mut to_alice, WATER).is_empty());
+    f.host.leave(&mut f.store, SessionId(1));
+    let (mut to_alice, _) = f.join(2, alice, 42);
+    assert!(badge_frames(&mut f, &mut to_alice, WATER).is_empty());
+    assert_eq!(rows(&mut f).len(), 4);
+    let row = f.store.claims().list(alice).unwrap().swap_remove(2);
+    f.host.claim(&mut f.store, SessionId(2), &row.id);
+    assert!(drain(&mut to_alice).iter().any(|m| holds(m, WATER)));
+
+    // An admin's removal of an earned badge deletes its row; owned, no badge pays.
+    let gone = [BRONZE.to_owned()];
+    f.host
+        .change_collections(&mut f.store, actor, alice, &gone, false)
+        .unwrap();
+    let held = f
+        .store
+        .profile()
+        .collection_keys(alice, trove_store::BADGE_COLLECTION);
+    assert_eq!(held.unwrap(), [WATER]);
+    f.host.set_badges_earned(false);
+    let bob = f.account("Bob");
+    let (mut to_bob, _) = f.join(3, bob, 43);
+    set(&mut f, bob, (12, 49));
+    open_heap(&mut f, bob, 3);
+    assert!(badge_frames(&mut f, &mut to_bob, BRONZE).is_empty());
+}
+
+/// Badges and leaderboards step BL4, badges earned, of made-up groups: an account knowing every
+/// recipe of the gardening badge's tag is paid its tier at its join, once; a dragon soul used up
+/// adds its dragon to 0x258 in the `OnConsumed` frame, and the soul tier pays with its key; a Hard
+/// Hydrakken clear counts metric 61 for each player of the run.
+#[test]
+fn souls_boss_clears_and_known_recipes_pay_their_badges() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::net_event::{Param, parse_params};
+    use trove_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};
+    use trove_content::tables::{Goal, ItemDef, Recipe, RecipeBook};
+    use trove_entity::{EntityView, Obj, Val};
+    use trove_world::tower::Difficulty;
+
+    const NEON: &str = "collections/badge/dragon_neon_bronze";
+    const RECIPES: &str = "collections/badge/garden_recipe";
+    const SOUL: &str = "item/dragon/soul_zq";
+    const TOME: &str = "recipe_zq_tome";
+    // Each badge's claim, both auto, and each group's one tier.
+    let claim = |key: &str| {
+        let mut object = trove_entity::ObjectBuilder::new("claimcollectable").unwrap();
+        object.set_in(0, 11, Val::Bool(true)).unwrap();
+        let collectables = vec![Collectable {
+            kind: 14,
+            key: key.into(),
+        }];
+        let (object, auto) = (object.encode(), true);
+        let kind = "claimcollectable".into();
+        let claim = Claim {
+            kind,
+            object,
+            auto,
+            collectables,
+            ..Claim::default()
+        };
+        (format!("badge_{}", &key[18..]), claim)
+    };
+    let tier = |rank, goal| BadgeTier {
+        rank,
+        rewards: vec![
+            if rank == 0 {
+                &NEON[18..]
+            } else {
+                &RECIPES[18..]
+            }
+            .to_owned(),
+        ],
+        class: "made-up".into(),
+        goal,
+    };
+    let groups = [
+        (
+            "dragon_neon_badge",
+            tier(
+                0,
+                Goal::DragonSouls {
+                    dragon: 4,
+                    souls: 1,
+                },
+            ),
+        ),
+        ("garden_recipe_badge", tier(2, Goal::None)),
+    ];
+    let groups = groups.map(|(id, tier)| BadgeGroup {
+        id: id.into(),
+        tiers: vec![tier],
+    });
+    let ids = [NEON, RECIPES].map(|key| (key[18..].to_owned(), format!("badge_{}", &key[18..])));
+    let prefabs = [
+        ("dragon_neon_badge", 0, NEON),
+        ("garden_recipe_badge", 2, RECIPES),
+    ];
+    let prefabs = prefabs.map(|(g, rank, path)| ((g.to_owned(), rank), path.to_owned()));
+    let badges = BadgeTable::from_parts(groups.to_vec(), ids, prefabs.clone());
+    let items = prefabs.map(|((group, rank), path)| ItemDef {
+        badge: Some((group, rank)),
+        ..ItemDef::new(&path)
+    });
+    let soul = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        dragon_soul: Some((4, 1)),
+        ..ItemDef::new(SOUL)
+    };
+    // The one recipe item of the gardening badge's tag (data/tuning.yaml).
+    let tome = ItemDef {
+        tags: vec!["recipe_crafting_seed_tome_gardening".into()],
+        teaches: vec![TOME.into()],
+        ..ItemDef::new("item/recipe/zq_tome")
+    };
+    let players = PlayerBuilder::synthetic().with_owned_only(14, vec![NEON.into(), RECIPES.into()]);
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let more = [items.to_vec(), vec![soul, tome]].concat();
+    let mut f = heap_fixture_with(entry, more, |content| {
+        content.claims = Claims::from_claims([claim(NEON), claim(RECIPES)]);
+        content.badges = badges;
+        let tome = Recipe {
+            id: TOME.into(),
+            needs_unlock: true,
+            ..Recipe::default()
+        };
+        content.recipes = RecipeBook::from_recipes([tome]);
+    });
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    f.host.set_badges_earned(true);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let mut profile = f.store.profile();
+    let known = profile.grant_collection_local(alice, trove_store::RECIPE_COLLECTION, TOME);
+    known.unwrap();
+    let (start, mut at) = (Instant::now(), 0);
+    // The frames told at a think.
+    let mut think = |f: &mut Fixture, reader: &mut OutboxReader| {
+        at += 1;
+        f.host.think(&mut f.store, start + Duration::from_secs(at));
+        drain_frames(reader)
+    };
+    let events = |frame: &[RawMessage]| {
+        let events = frame
+            .iter()
+            .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok());
+        let events = events.map(|e| (e.event_name, parse_params(&e.params.bytes).unwrap()));
+        events.collect::<Vec<_>>()
+    };
+    // Each frame with `OnCompletedBadge`: its events and whether it holds `key`.
+    let badges = |frames: &[Vec<RawMessage>], key: &str| {
+        let held = |m: &RawMessage| {
+            let run = m.field(1).and_then(|f| f.value.as_bytes());
+            run.is_some_and(|run| run.windows(key.len()).any(|w| w == key.as_bytes()))
+        };
+        let frames = frames
+            .iter()
+            .map(|frame| (events(frame), frame.iter().any(held)));
+        let badge = |(events, _): &(Vec<(String, Vec<Param>)>, bool)| {
+            events.iter().any(|(name, _)| name == "OnCompletedBadge")
+        };
+        frames.filter(badge).collect::<Vec<_>>()
+    };
+    let text = |s: &str| Param::text(s.as_bytes().to_vec());
+    let completed = |group: &str, rank| {
+        let badge = (
+            "OnCompletedBadge".to_owned(),
+            vec![text(group), Param::Int(rank)],
+        );
+        (vec![badge], true)
+    };
+
+    // Known recipes pay at the join.
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let shown = think(&mut f, &mut to_alice);
+    assert_eq!(
+        badges(&shown, RECIPES),
+        [completed("garden_recipe_badge", 2)]
+    );
+    // A soul used up: 0x258 in its frame, then its tier.
+    let stack = [trove_world::ItemStack::new(SOUL, 1)];
+    let given = f
+        .host
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "");
+    given.unwrap();
+    let held = f.host.registry.inventory(SessionId(1)).unwrap();
+    let id = held
+        .items()
+        .find(|(.., slot)| slot.item.prefab == SOUL)
+        .unwrap()
+        .2
+        .item
+        .id;
+    drain(&mut to_alice);
+    f.host.consume_item(&mut f.store, SessionId(1), id.0 as i64);
+    let shown = think(&mut f, &mut to_alice);
+    let consumed = shown
+        .iter()
+        .find(|frame| events(frame).iter().any(|e| e.0 == "ReceiveItemRPC"));
+    let updates = consumed.unwrap().iter();
+    let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+    let updates = updates.flat_map(update_components);
+    assert_eq!(updates.map(|c| c.0).collect::<Vec<_>>(), [0x258]);
+    assert_eq!(badges(&shown, NEON), [completed("dragon_neon_badge", 0)]);
+    // A relog shows the souls, and pays nothing again.
+    f.host.leave(&mut f.store, SessionId(1));
+    let (mut to_alice, _) = f.join(2, alice, 42);
+    let profile = f.host.own_profile(&mut f.store, SessionId(2)).unwrap();
+    let ids = OwnIds {
+        entity: 42,
+        embedded: Vec::new(),
+    };
+    let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+    let souls = EntityView::parse(&blob)
+        .unwrap()
+        .component(0x258)
+        .unwrap()
+        .get(0, 0);
+    let dragon = Obj::new().with(0, Val::Int(1));
+    assert_eq!(souls, Some(Val::Map(vec![(4, Val::Obj(dragon))])));
+    assert!(badges(&think(&mut f, &mut to_alice), NEON).is_empty());
+
+    // A Hard Hydrakken clear (the built-in tower's floor 4) counts for both players of the run.
+    let (_to_bob, _) = f.join(3, bob, 43);
+    let cleared = [2, 3].map(|n| Outgoing {
+        to: SessionId(n),
+        event: WorldEvent::FloorCleared {
+            floor: 4,
+            difficulty: Difficulty::Hard,
+            seconds: None,
+        },
+    });
+    f.host
+        .route_engine(&mut f.store, cleared.to_vec(), Instant::now());
+    f.host.write_tallies(&mut f.store, None);
+    for account in [alice, bob] {
+        let rows = f.store.metrics().load(account).unwrap();
+        assert!(rows.contains(&(61, 1)), "{rows:?}");
+    }
+}
+
+/// Badges and leaderboards step BL5, of made-up boards: Alice kills 3 mobs and Bob 5. Alice's
+/// page of Enemies Killed (all time, from the counters) and of a weekly kills board (the gains of
+/// the week) lists Bob then Alice in the records' hand-written bytes with her own score and rank;
+/// her rows around her of a board troved does not track, sent in the client's order, read back
+/// through the schema with no rows; her fifth request inside a second is Throttled. Carol's
+/// Paragon levels from before her join are not on the weekly Paragon board.
+#[test]
+fn a_board_ranks_the_kills_and_throttles_a_fifth_request() {
+    use trove_content::tables::{Board, BoardSource, LeaderboardTable, player_metric};
+    use trove_world::progress::{MAX_LEVEL, PARAGON_XP, ProgressChange};
+    let board = |id, reset, tracking, metric| Board {
+        id,
+        name: String::new(),
+        reset,
+        contest_only: false,
+        tracking,
+        source: BoardSource::PlayerMetric { metric },
+    };
+    let paragon = player_metric("TotalPrestigeLevels").unwrap();
+    let boards = [
+        board(3, 0, 0, 1),
+        board(21003, 2, 1, 1),
+        board(21004, 2, 1, paragon),
+    ];
+    let mut f = heap_fixture_with(synthetic(), Vec::new(), |content| {
+        content.leaderboards = LeaderboardTable {
+            boards: boards.into_iter().map(|b| (b.id, b)).collect(),
+        };
+    });
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (_to_bob, _) = f.join(2, bob, 42);
+    let start = Instant::now();
+    f.host.flush_due(&mut f.store, start);
+    let mut batch = start;
+    // Faes beside the player of `session`, all struck by its class ability.
+    let mut kill = |f: &mut Fixture, session: u64, account, count| {
+        f.step(session, [0.0; 3]);
+        let spawned = f.host.spawn_objects(account, mob("fae"), count);
+        assert_eq!(spawned.unwrap().entities.len(), count);
+        f.step(session, [2.5, 0.0, 0.0]);
+        let strike = |f: &mut Fixture| {
+            let session = SessionId(session);
+            (f.host).strike(&mut f.store, session, Strike::Ability, None, batch)
+        };
+        assert!(
+            (0..10).take_while(|_| strike(f) > 0).count() < 10,
+            "faes alive"
+        );
+        batch += Duration::from_secs(1);
+        f.host.think(&mut f.store, batch);
+    };
+    kill(&mut f, 1, alice, 3);
+    kill(&mut f, 2, bob, 5);
+    // Bob's kills written, Alice's still in her world only.
+    f.host.leave(&mut f.store, SessionId(2));
+    let now = start + Duration::from_secs(10);
+    drain(&mut to_alice);
+    let mut ask = |f: &mut Fixture, board, ask, request| {
+        let asked = net_event::BoardRequest {
+            board,
+            ask,
+            request,
+        };
+        f.host.board(&mut f.store, SessionId(1), asked, now);
+        let answers = drain(&mut to_alice).into_iter();
+        let answers = answers.filter(|m| m.type_id == wire::WorldLeaderboardEntries::TYPE_ID);
+        let [answer] = &answers.collect::<Vec<_>>()[..] else {
+            panic!("not one answer");
+        };
+        wire::WorldLeaderboardEntries::from_raw(answer).unwrap()
+    };
+    let zigzag = |id: AccountId| u8::try_from(id.0 * 2).unwrap();
+    let mut records = vec![
+        2,
+        0,
+        0,
+        0,
+        zigzag(bob),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x14,
+        0x40,
+        2,
+        2,
+        3,
+    ];
+    records.extend(b"Bob");
+    records.extend([zigzag(alice), 0, 0, 0, 0, 0, 0, 0x08, 0x40, 4, 4, 5]);
+    records.extend(b"Alice");
+    for (board, request) in [(3, 300), (21003, 302)] {
+        let answer = ask(&mut f, board, net_event::BoardAsk::Page(1, 10), request);
+        let head = (answer.unknown_1, answer.unknown_3, answer.unknown_4);
+        assert_eq!(head, (Some(request), Some(board), Some(2)));
+        assert_eq!(answer.records.expose(), &records);
+        let own = (
+            answer.unknown_6.map(trove_codec::F64Bits::to_f64),
+            answer.unknown_7,
+        );
+        assert_eq!((own, answer.unknown_8), ((Some(3.0), Some(2)), Some(2)));
+        assert_eq!(answer.unknown_9, Some(protocol::BOARD_OK));
+    }
+    let params = [Param::Int64(-1), Param::Int(50), Param::Int64(301)];
+    let params = net_event::parse_params(&net_event::encode_params(&params)).unwrap();
+    let asked = net_event::board_request(net_event::GET_LEADERBOARD_RADIUS, &params).unwrap();
+    let answer = ask(&mut f, asked.board, asked.ask, asked.request);
+    let head = (answer.unknown_1, answer.unknown_3, answer.unknown_4);
+    assert_eq!(head, (Some(301), Some(-1), Some(0)));
+    assert_eq!(answer.records.expose(), &vec![0; 4]);
+    assert_eq!((answer.unknown_7, answer.unknown_9), (Some(-1), Some(0)));
+    let answer = ask(&mut f, 3, net_event::BoardAsk::Radius(50), 303);
+    assert_eq!(answer.unknown_9, Some(protocol::BOARD_OK));
+    let answer = ask(&mut f, 3, net_event::BoardAsk::Radius(50), 304);
+    assert_eq!(answer.unknown_9, Some(protocol::BOARD_THROTTLED));
+
+    // Carol's Paragon levels, gained before her join, are no gain of the week.
+    let carol = f.account("Carol");
+    let (_, _) = f.join(3, carol, 43);
+    f.host.leave(&mut f.store, SessionId(3));
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    for change in [
+        ProgressChange::SetLevel(MAX_LEVEL),
+        ProgressChange::Gain(2 * PARAGON_XP),
+    ] {
+        let made = f
+            .host
+            .change_progress(&mut f.store, admin, "xp.grant", carol, None, change);
+        made.unwrap();
+    }
+    let (mut to_carol, _) = f.join(4, carol, 44);
+    drain(&mut to_carol);
+    let asked = net_event::BoardRequest {
+        board: 21004,
+        ask: net_event::BoardAsk::Page(1, 10),
+        request: 305,
+    };
+    f.host.board(&mut f.store, SessionId(4), asked, now);
+    let answers = drain(&mut to_carol).into_iter();
+    let answer = answers
+        .filter(|m| m.type_id == wire::WorldLeaderboardEntries::TYPE_ID)
+        .map(|m| wire::WorldLeaderboardEntries::from_raw(&m).unwrap());
+    let heads = answer.map(|a| (a.unknown_4, a.unknown_7, a.unknown_9));
+    let heads = heads.collect::<Vec<_>>();
+    assert_eq!(heads, [(Some(0), Some(-1), Some(protocol::BOARD_OK))]);
+}
+
+/// Badges and leaderboards step BL6A, of made-up boards: Alice's stored mastery ranks her on the
+/// mastery board at her first join, before she gains any; Bob's 80 s clear of the first floor set
+/// goes before Alice's 95 s on its weekly board, her slower 100 s keeping her best; the total power
+/// rank adds her stored ranks of two classes to her active one's, above Bob's one.
+#[test]
+fn stored_values_rank_the_tower_times_go_lowest_first_and_a_composite_sums() {
+    use trove_content::tables::{Board, BoardSource, LeaderboardTable};
+    use trove_world::tower::Difficulty;
+    let board = |id, reset, source| Board {
+        id,
+        name: String::new(),
+        reset,
+        contest_only: false,
+        tracking: 0,
+        source,
+    };
+    let ranks = (0..18).map(|class| board(1000 + class, 0, BoardSource::PowerRankClass { class }));
+    let mut boards: Vec<Board> = ranks.collect();
+    boards.extend([
+        board(1, 0, BoardSource::MetaExperience),
+        board(
+            -1,
+            2,
+            BoardSource::Tower {
+                set: 0,
+                difficulty: 0,
+            },
+        ),
+        board(
+            999,
+            0,
+            BoardSource::Composite {
+                boards: (1000..1018).collect(),
+                how: 0,
+            },
+        ),
+    ]);
+    let mut f = heap_fixture_with(synthetic(), Vec::new(), |content| {
+        content.leaderboards = LeaderboardTable {
+            boards: boards.into_iter().map(|b| (b.id, b)).collect(),
+        };
+    });
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let mastery = serde_json::json!({"level": 0, "xp": 0, "total": 1234});
+    let kept = f
+        .host
+        .store_extra(&mut f.store, alice, progress::MASTERY_KEY, &mastery);
+    kept.unwrap();
+    let active = f.host.registry.stored_class(&mut f.store, alice).unwrap();
+    let active = f.host.classes.wire(active).unwrap();
+    let others = [(active + 1) % 18, (active + 2) % 18];
+    let stored = others.into_iter().zip([300.0, 500.0]);
+    let stored = stored.map(|(class, score)| trove_store::Score {
+        board: 1000 + class,
+        period_ends: 0,
+        score,
+        at: 1,
+    });
+    f.store
+        .metrics()
+        .upsert(&[], &[(alice, stored.collect())])
+        .unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (_to_bob, _) = f.join(2, bob, 42);
+    let now = Instant::now();
+    let mut ask = |f: &mut Fixture, board, request| {
+        drain(&mut to_alice);
+        let ask = net_event::BoardAsk::Page(1, 10);
+        let asked = net_event::BoardRequest {
+            board,
+            ask,
+            request,
+        };
+        f.host.board(&mut f.store, SessionId(1), asked, now);
+        let answers = drain(&mut to_alice).into_iter();
+        let answers = answers.filter(|m| m.type_id == wire::WorldLeaderboardEntries::TYPE_ID);
+        let [answer] = &answers.collect::<Vec<_>>()[..] else {
+            panic!("not one answer");
+        };
+        let answer = wire::WorldLeaderboardEntries::from_raw(answer).unwrap();
+        let own = answer.unknown_6.map(trove_codec::F64Bits::to_f64);
+        (
+            answer.unknown_4,
+            own,
+            answer.unknown_7,
+            answer.records.expose().clone(),
+        )
+    };
+    let row = |id: AccountId, score: f64, at: u8, name: &str| {
+        let mut row = vec![u8::try_from(id.0 * 2).unwrap()];
+        row.extend(score.to_le_bytes());
+        row.extend([at * 2, at * 2, u8::try_from(name.len()).unwrap()]);
+        row.extend(name.as_bytes());
+        row
+    };
+    let records = |rows: &[Vec<u8>]| {
+        let mut records = u32::try_from(rows.len()).unwrap().to_le_bytes().to_vec();
+        rows.iter().for_each(|row| records.extend(row));
+        records
+    };
+    let mastery = records(&[row(alice, 1234.0, 1, "Alice")]);
+    assert_eq!(
+        ask(&mut f, 1, 400),
+        (Some(1), Some(1234.0), Some(1), mastery)
+    );
+
+    let cleared = [(1, 95.0), (2, 80.0), (1, 100.0)].map(|(n, seconds)| Outgoing {
+        to: SessionId(n),
+        event: WorldEvent::FloorCleared {
+            floor: 1,
+            difficulty: Difficulty::Normal,
+            seconds: Some(seconds),
+        },
+    });
+    f.host
+        .route_engine(&mut f.store, cleared.to_vec(), Instant::now());
+    let times = records(&[row(bob, 80.0, 1, "Bob"), row(alice, 95.0, 2, "Alice")]);
+    assert_eq!(ask(&mut f, -1, 401), (Some(2), Some(95.0), Some(2), times));
+
+    let live = f.host.registry.power_rank(SessionId(1)).unwrap() as f64;
+    let (size, own, at, _) = ask(&mut f, 999, 402);
+    // Bob is listed at his live rank alone.
+    assert_eq!((size, own, at), (Some(2), Some(800.0 + live), Some(1)));
+}
+
+/// Badges and leaderboards step BL6B, of a made-up Shadow Tower board: the tower tab's page, sent
+/// in the client's order, lists the three clears lowest first; Alice's Friends request naming
+/// Carol ranks the two alone; a board ticked Favorite is in the own 0x2D4 at once and after a
+/// relog, and an empty list after its untick and a relog; `boards.clear` of Bob leaves Alice and
+/// Carol, and of the stored mastery's board is refused; last week's stored row of Alice, online,
+/// is listed.
+#[test]
+fn friends_rank_among_themselves_and_a_favourite_stays_after_a_relog() {
+    use trove_content::tables::{Board, BoardSource, LeaderboardTable};
+    use trove_entity::{EntityView, Val};
+    use trove_world::tower::Difficulty;
+    let tower = Board {
+        id: -1,
+        name: String::new(),
+        reset: 2,
+        contest_only: false,
+        tracking: 0,
+        source: BoardSource::Tower {
+            set: 0,
+            difficulty: 0,
+        },
+    };
+    let mastery = Board {
+        id: 1,
+        reset: 0,
+        source: BoardSource::MetaExperience,
+        ..tower.clone()
+    };
+    let mut f = heap_fixture_with(synthetic(), Vec::new(), |content| {
+        content.leaderboards = LeaderboardTable {
+            boards: [(-1, tower), (1, mastery)].into(),
+        };
+    });
+    let [alice, bob, carol] = ["Alice", "Bob", "Carol"].map(|name| f.account(name));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (_to_bob, _) = f.join(2, bob, 42);
+    let (_to_carol, _) = f.join(3, carol, 43);
+    let cleared = [(1, 95.0), (2, 80.0), (3, 120.0)].map(|(n, seconds)| Outgoing {
+        to: SessionId(n),
+        event: WorldEvent::FloorCleared {
+            floor: 1,
+            difficulty: Difficulty::Normal,
+            seconds: Some(seconds),
+        },
+    });
+    f.host
+        .route_engine(&mut f.store, cleared.to_vec(), Instant::now());
+    let now = Instant::now();
+    let mut ask = |f: &mut Fixture, name, params: &[Param]| {
+        drain(&mut to_alice);
+        let params = net_event::parse_params(&net_event::encode_params(params)).unwrap();
+        let asked = net_event::board_request(name, &params).unwrap();
+        f.host.board(&mut f.store, SessionId(1), asked, now);
+        let answers = drain(&mut to_alice).into_iter();
+        let answers = answers.filter(|m| m.type_id == wire::WorldLeaderboardEntries::TYPE_ID);
+        let [answer] = &answers.collect::<Vec<_>>()[..] else {
+            panic!("not one answer");
+        };
+        let answer = wire::WorldLeaderboardEntries::from_raw(answer).unwrap();
+        (
+            answer.unknown_4,
+            answer.unknown_7,
+            answer.records.expose().clone(),
+        )
+    };
+    let records = |rows: &[(AccountId, f64, &str)]| {
+        let mut records = u32::try_from(rows.len()).unwrap().to_le_bytes().to_vec();
+        for (at, &(id, score, name)) in (1u8..).zip(rows) {
+            records.push(u8::try_from(id.0 * 2).unwrap());
+            records.extend(score.to_le_bytes());
+            records.extend([at * 2, at * 2, u8::try_from(name.len()).unwrap()]);
+            records.extend(name.as_bytes());
+        }
+        records
+    };
+    let page = [
+        Param::Int64(-1),
+        Param::Int(1),
+        Param::Int(100),
+        Param::Int64(500),
+    ];
+    let all = [
+        (bob, 80.0, "Bob"),
+        (alice, 95.0, "Alice"),
+        (carol, 120.0, "Carol"),
+    ];
+    assert_eq!(
+        ask(&mut f, net_event::GET_LEADERBOARD, &page),
+        (Some(3), Some(2), records(&all))
+    );
+    let friends = [
+        Param::Int64(-1),
+        Param::List(vec![Param::Int64(carol.0)]),
+        Param::Int64(501),
+    ];
+    let among = [(alice, 95.0, "Alice"), (carol, 120.0, "Carol")];
+    assert_eq!(
+        ask(&mut f, net_event::GET_LEADERBOARD_FRIENDS, &friends),
+        (Some(2), Some(1), records(&among))
+    );
+
+    // A favourite told at once, then held across a relog, and gone after its untick.
+    let favorites = |f: &mut Fixture, session| {
+        let profile = f
+            .host
+            .own_profile(&mut f.store, SessionId(session))
+            .unwrap();
+        let ids = OwnIds {
+            entity: 44,
+            embedded: Vec::new(),
+        };
+        let blob = f.host.entry.players().own(&profile, &ids, 7).unwrap();
+        let view = EntityView::parse(&blob).unwrap();
+        view.component(0x2d4).unwrap().get(0, 1)
+    };
+    drain(&mut to_alice);
+    f.host.favorite(&mut f.store, SessionId(1), (9, true), now);
+    let told = drain(&mut to_alice);
+    let told = told.iter().flat_map(update_components).map(|c| c.0);
+    assert_eq!(told.collect::<Vec<_>>(), [0x2d4]);
+    f.host.leave(&mut f.store, SessionId(1));
+    let _ = f.join(4, alice, 44);
+    assert_eq!(favorites(&mut f, 4), Some(Val::List(vec![Val::I64(9)])));
+    f.host.favorite(&mut f.store, SessionId(4), (9, false), now);
+    f.host.leave(&mut f.store, SessionId(4));
+    let _ = f.join(5, alice, 44);
+    assert_eq!(favorites(&mut f, 5), Some(Val::List(Vec::new())));
+
+    // boards.clear of Bob's time this week.
+    let (ends, wall) = f.host.board_period(-1, false, true).unwrap();
+    f.host.clear_board(-1, ends, Some(bob));
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    f.store
+        .metrics()
+        .clear(admin, (-1, ends), Some(bob))
+        .unwrap();
+    let rows = f.host.ranked(&mut f.store, -1, wall).unwrap();
+    let ids = rows.iter().map(|row| AccountId(row.id));
+    assert_eq!(ids.collect::<Vec<_>>(), [alice, carol]);
+    assert!(f.host.board_period(1, false, true).is_err());
+
+    // Last week's stored row stands, though Alice's slot holds this week.
+    let (before, inside) = f.host.board_period(-1, true, false).unwrap();
+    let score = trove_store::Score {
+        board: -1,
+        period_ends: before,
+        score: 70.0,
+        at: inside,
+    };
+    f.store
+        .metrics()
+        .upsert(&[], &[(alice, vec![score])])
+        .unwrap();
+    let rows = f.host.ranked(&mut f.store, -1, inside).unwrap();
+    let rows = rows.iter().map(|row| (AccountId(row.id), row.score));
+    assert_eq!(rows.collect::<Vec<_>>(), [(alice, 70.0)]);
+}
+
+/// Badges and leaderboards step BL7, of made-up boards and claims, contests on from a Wednesday:
+/// Alice's weekly Paragon rows of the two weeks before pay nothing at her join; an entry's
+/// contests service lists both contests in its 0x2E6 to Monday 11:00 UTC. Her 25,000 experience this week ranks her first on
+/// the weekly experience board, and the think a grace after Monday pays its two tiers at once in
+/// one frame of the 0x2E8 adds, each claim's text the board, her rank and her score; a later think
+/// and a relog pay nothing more. With contests off, 0x2E6 lists none and Bob's experience has no
+/// row on that board.
+#[test]
+fn a_contest_pays_its_tiers_once_after_the_week_and_never_back() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{
+        CLASS_PAGE, Catalog, ClassPage, EntryContext, PlayerBuilder, StoreData,
+    };
+    use trove_content::tables::{Board, BoardSource, Claim, Claims, ItemDef, LeaderboardTable};
+    use trove_entity::{Body, Change, EntityBuilder, EntityView, ObjectBuilder, UpdateView, Val};
+    use trove_world::progress::ProgressChange;
+    const COINS: &str = "item/currency/coin_bomb_legacy";
+    const WEDNESDAY: i64 = 1_793_793_600_000;
+    const MONDAY: i64 = 1_794_222_000_000;
+    const XP: &str = "$Leaderboard_XPAllClasses_Weekly";
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    let claim = |n| Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(COINS.into(), n)],
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let keys = ["empowered_4", "booster5_mystic_1", "lootbox_dailychest_1"];
+    let claims = keys.into_iter().zip([1, 10, 100]);
+    let claims = claims.map(|(key, n)| (format!("contest_{key}"), claim(n)));
+    let metric = trove_content::tables::player_metric("TotalPrestigeLevels").unwrap();
+    let paragon = BoardSource::PlayerMetric { metric };
+    let board = |id, contest_only, name: &str, source| Board {
+        id,
+        name: name.into(),
+        reset: 2,
+        contest_only,
+        tracking: 1,
+        source,
+    };
+    let boards = [
+        board(10019, true, XP, BoardSource::XpAllClasses),
+        board(50000, false, "", paragon),
+    ];
+    let coins = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(COINS)
+    };
+    let mut f = heap_fixture_with(synthetic(), vec![coins], |content| {
+        content.leaderboards = LeaderboardTable {
+            boards: boards.into_iter().map(|b| (b.id, b)).collect(),
+        };
+        content.claims = Claims::from_claims(claims);
+    });
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = Arc::clone(f.host.registry().content());
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(classes, StoreData::builtin(), &content, &players);
+    f.host.set_catalog(Arc::new(catalog.unwrap()));
+    f.host.registry.set_wall_clock(Instant::now(), WEDNESDAY);
+    let contests = Contests::load(&content.leaderboards, &content.claims, |_| None);
+    f.host.set_contests(&mut f.store, Some(Arc::new(contests)));
+    let alice = f.account("Alice");
+    let week = 7 * 86_400_000;
+    let past = [MONDAY - week, MONDAY - 2 * week].map(|period_ends| trove_store::Score {
+        board: 50000,
+        period_ends,
+        score: 100.0,
+        at: period_ends - 1,
+    });
+    let past = [(alice, past.to_vec())];
+    f.store.metrics().upsert(&[], &past).unwrap();
+    // A captured contests service, its 0x2E6 empty.
+    let mut service = EntityBuilder::new(0x36, 7);
+    let captured = Body::new(protocol::CONTESTS_COMPONENT).unwrap();
+    service.push_raw(protocol::CONTESTS_COMPONENT, captured.encode());
+    let entry = HubEntry::synthetic(None).unwrap();
+    let entry = entry.with_sent_service(7, service.assemble().into());
+    // Per period of the entry's 0x2E6, its contests' boards; and the periods' ends.
+    let listed = |f: &Fixture| {
+        let mut at = EntryContext::new(f.hub.0, "hub", WorldKind::Hub, alice.0, 9, 41, [0; 3]);
+        at.contests = f.host.contests_body(Instant::now());
+        let loaded = entry.player_loaded_messages(&at);
+        let service = wire::WorldServiceState::from_raw(&loaded[0]).unwrap();
+        let service = EntityView::parse(&service.entity).unwrap();
+        let view = service.component(protocol::CONTESTS_COMPONENT).unwrap();
+        let list = |value: Option<Val>| match value {
+            Some(Val::List(list)) => list,
+            other => panic!("{other:?}"),
+        };
+        let field = |value: &Val, num| match value {
+            Val::Obj(object) => object.get(0, num).cloned(),
+            _ => None,
+        };
+        let boards = list(view.get(0, 3)).into_iter().map(|period| {
+            let contests = list(field(&period, 0));
+            contests.iter().map(|contest| field(contest, 1)).collect()
+        });
+        let ends = list(view.get(0, 4)).into_iter().map(|end| field(&end, 0));
+        (boards.collect::<Vec<Vec<_>>>(), ends.collect::<Vec<_>>())
+    };
+    // Thursday 11:00 UTC ends the day.
+    let ends = [0, WEDNESDAY + 23 * 3_600_000, MONDAY];
+    let ends = ends.map(|ms| Some(Val::I64(ms)));
+    let both = vec![Some(Val::I64(50000)), Some(Val::I64(10019))];
+    assert_eq!(listed(&f), (vec![vec![], vec![], both], ends.to_vec()));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.host.think(&mut f.store, Instant::now());
+    assert!(f.store.claims().list(alice).unwrap().is_empty());
+
+    let admin = Actor::Admin { uid: 1, pid: 1 };
+    let gain = ProgressChange::Gain(25_000);
+    let made = f
+        .host
+        .change_progress(&mut f.store, admin, "xp.grant", alice, None, gain);
+    made.unwrap();
+    // The week ends; its pay waits a grace.
+    let at = |f: &mut Fixture, ms| {
+        f.host.registry.set_wall_clock(Instant::now(), ms);
+        f.host.think(&mut f.store, Instant::now());
+    };
+    at(&mut f, MONDAY + 1_000);
+    drain(&mut to_alice);
+    at(&mut f, MONDAY + 62_000);
+    let claims = |m: &RawMessage| {
+        let update = m.type_id == wire::WorldEntityUpdate::TYPE_ID;
+        update
+            && update_components(m)
+                .iter()
+                .any(|c| c.0 == protocol::CLAIMS_COMPONENT)
+    };
+    let frames = drain_frames(&mut to_alice).into_iter();
+    let frames = frames.filter(|frame| frame.iter().any(claims));
+    let [frame] = &frames.collect::<Vec<_>>()[..] else {
+        panic!("not one frame of claims");
+    };
+    let update = frame.last().and_then(|m| m.field(1)?.value.as_bytes());
+    let update = UpdateView::parse(update.unwrap()).unwrap();
+    let added = update.component(protocol::CLAIMS_COMPONENT).unwrap();
+    let added = added.patch(0, 0).unwrap().entries.into_iter();
+    let added = added.map(|(_, change)| match change {
+        Change::Replace(Val::Obj(element)) => match element.get(0, 1) {
+            Some(Val::Obj(claim)) => (claim.get(0, 10).cloned(), claim.get(0, 4).cloned()),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    });
+    let text = ["$Claims_ContestDescription", XP, "1", "25000"];
+    let text = Some(Val::List(text.map(|s| Val::Str(s.into())).to_vec()));
+    let key = |key: &str| Some(Val::Str(key.into()));
+    let paid = vec![
+        (key("contest_booster5_mystic_1"), text.clone()),
+        (key("contest_lootbox_dailychest_1"), text),
+    ];
+    assert_eq!(added.collect::<Vec<_>>(), paid);
+    let coins = |f: &mut Fixture| {
+        let held = f.store.items().load(alice).unwrap().into_iter();
+        let held = held.filter(|row| row.prefab == COINS);
+        held.map(|row| row.count).sum::<u32>()
+    };
+    assert_eq!(coins(&mut f), 110);
+    at(&mut f, MONDAY + 63_000);
+    f.host.leave(&mut f.store, SessionId(1));
+    let _ = f.join(2, alice, 42);
+    at(&mut f, MONDAY + 64_000);
+    let claimed = f.store.claims().list(alice).unwrap().len();
+    assert_eq!((claimed, coins(&mut f)), (2, 110));
+
+    // Off: no contest listed, and the experience board is not tracked.
+    f.host.leave(&mut f.store, SessionId(2));
+    f.host.set_contests(&mut f.store, None);
+    let next = [MONDAY + 86_400_000, MONDAY + week].map(|ms| Some(Val::I64(ms)));
+    let none = vec![Some(Val::I64(0)), next[0].clone(), next[1].clone()];
+    assert_eq!(listed(&f), (vec![vec![]; 3], none));
+    let bob = f.account("Bob");
+    let _ = f.join(3, bob, 43);
+    let made = f
+        .host
+        .change_progress(&mut f.store, admin, "xp.grant", bob, None, gain);
+    made.unwrap();
+    f.host.leave(&mut f.store, SessionId(3));
+    let scores = f.store.metrics().scores(bob, MONDAY + 64_000).unwrap();
+    assert!(scores.iter().all(|s| s.board != 10019), "{scores:?}");
 }

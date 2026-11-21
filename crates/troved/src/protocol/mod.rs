@@ -84,6 +84,7 @@ use trove_codec::{Message, ParseLimits, RawMessage};
 
 mod abilities;
 mod auth;
+mod boards;
 mod claims;
 mod cornerstones;
 mod crafting;
@@ -93,6 +94,7 @@ mod events;
 mod inventory;
 mod loot;
 mod mapdata;
+mod metrics;
 mod new_player;
 mod quests;
 mod star_bar;
@@ -121,6 +123,11 @@ pub use auth::{
     auth_handshake_rejected, auth_ping_answer, auth_resp1, auth_resp2, global_channel_joined,
     keepalive, login_notices, logout_reason, net_nm, player_line, system_line, world_address,
     world_channel_name, world_info, world_kind_number, world_line,
+};
+pub use boards::{
+    BOARD_OK, BOARD_THROTTLED, BOARD_UNAVAILABLE, BoardRow, CONTESTS_COMPONENT, ContestTier,
+    LEADERBOARDS_COMPONENT, board_entries, board_favorites_body, board_favorites_delta,
+    contests_body,
 };
 pub use claims::{
     ADHOC_CLASS, CLAIMS_COMPONENT, GIFT_TEXTS, PURCHASE_TEXT, adhoc_element, claim_all_answer,
@@ -164,12 +171,13 @@ pub use events::{
     COMBAT_TEXT_COMPONENT_ID, CombatText, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
     HEALTH_COMPONENT_ID, HitKind, MASTERY_NO_SOURCE, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
     ally_motion, apply_level_up_effects, begin_interaction, cancel_fishing, cancel_interaction,
-    class_switch_reply, confirm_event, cooldown_complete, damage_received, end_interaction,
-    floor_set_completed, grant_experience, jump_begin_relay, jump_end_relay, mastery_experience,
-    mastery_level_up, mob_attack, mob_motion, net_event_message, on_damage_dealt, on_death_save,
-    on_player_death, on_player_resurrect, parts_lost, ping_answer, play_dying_effects,
-    player_dying_effects, privilege_event, queue_combat_text, rotation_local, set_health_local,
-    set_velocity, show_death_ui, start_emote, teleport_to, wings_movement, world_time_sync,
+    class_switch_reply, completed_badge, confirm_event, cooldown_complete, damage_received,
+    end_interaction, floor_set_completed, grant_experience, jump_begin_relay, jump_end_relay,
+    mastery_experience, mastery_level_up, mob_attack, mob_motion, net_event_message,
+    on_damage_dealt, on_death_save, on_player_death, on_player_resurrect, parts_lost, ping_answer,
+    play_dying_effects, player_dying_effects, privilege_event, queue_combat_text, rotation_local,
+    set_health_local, set_velocity, show_death_ui, start_emote, teleport_to, wings_movement,
+    world_time_sync,
 };
 pub use events::{
     COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, deconstruct_failed,
@@ -192,6 +200,9 @@ pub use mapdata::{
     MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_change_with, block_damage,
     column_manifest, column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping,
     override_lists, plant_stage, zone_state,
+};
+pub use metrics::{
+    METRICS_COMPONENT, SOULS_COMPONENT, metrics_body, metrics_delta, souls_body, souls_delta,
 };
 pub use new_player::{LOGIN_REWARDS_COMPONENT, LoginDays, login_rewards_body, login_rewards_delta};
 pub use quests::{quest_change, quest_spawn};

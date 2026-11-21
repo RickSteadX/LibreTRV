@@ -97,7 +97,7 @@ pub const LOGIN_DAY_MAX: u32 = 7;
 pub const TOME_CHARGE_MAX: u32 = 100_000;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 63] = [
+pub const METHODS: [&str; 69] = [
     "status",
     "server.metrics",
     "account.list",
@@ -145,6 +145,12 @@ pub const METHODS: [&str; 63] = [
     "store.grant",
     "claims.list",
     "claims.grant",
+    "metrics.show",
+    "metrics.set",
+    "badges.list",
+    "badges.grant",
+    "boards.show",
+    "boards.clear",
     "daily.set",
     "tome.set",
     "collection.grant",
@@ -403,6 +409,30 @@ pub enum Request {
     /// [`ClaimGranted`](crate::results::ClaimGranted).
     #[serde(rename = "claims.grant")]
     ClaimsGrant(ClaimsGrantParams),
+    /// `metrics.show`: an account's counters that are not 0, by name;
+    /// [`MetricsReport`](crate::results::MetricsReport).
+    #[serde(rename = "metrics.show")]
+    MetricsShow(AccountParams),
+    /// `metrics.set`: one of an account's counters set, shown at once to a player in a world;
+    /// [`MetricsReport`](crate::results::MetricsReport).
+    #[serde(rename = "metrics.set")]
+    MetricsSet(MetricsSetParams),
+    /// `badges.list`: an account's badge groups, the tiers paid and the next goal;
+    /// [`BadgesReport`](crate::results::BadgesReport).
+    #[serde(rename = "badges.list")]
+    BadgesList(AccountParams),
+    /// `badges.grant`: one badge tier paid and marked as play would pay it, refused when it is not
+    /// its group's next or badges are owned; [`BadgesReport`](crate::results::BadgesReport).
+    #[serde(rename = "badges.grant")]
+    BadgesGrant(BadgesGrantParams),
+    /// `boards.show`: a leaderboard's rows in its current period, or the one before;
+    /// [`BoardReport`](crate::results::BoardReport).
+    #[serde(rename = "boards.show")]
+    BoardsShow(BoardsShowParams),
+    /// `boards.clear`: a leaderboard's scores of its current period removed, every account's or
+    /// one's; [`BoardReport`](crate::results::BoardReport) of what is left.
+    #[serde(rename = "boards.clear")]
+    BoardsClear(BoardsClearParams),
     /// `daily.set`: an account's Star Bar on today, its stars or fills set or its day started
     /// anew, shown at once to a player in a world; with nothing to set, only shown; returns
     /// [`DailyReport`](crate::results::DailyReport).
@@ -1041,6 +1071,52 @@ pub struct TomeSetParams {
     pub clear: bool,
 }
 
+/// Parameters of `badges.grant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BadgesGrantParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The badge group: `boxesopened_badge`.
+    pub group: String,
+    /// The tier's rank, 0 Bronze to 6 Trovium.
+    pub rank: i64,
+}
+
+/// Parameters of `boards.show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardsShowParams {
+    /// The board's id in the install's leaderboards; the Shadow Tower's are negative.
+    pub board: i64,
+    /// Whether the period shown is the one that ended last.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last: bool,
+}
+
+/// Parameters of `boards.clear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoardsClearParams {
+    /// The board.
+    pub board: i64,
+    /// The account whose score goes; none for every account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountRef>,
+}
+
+/// Parameters of `metrics.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsSetParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The counter: its `KPlayerMetric` name or number, or `DragonSouls` and a dragon.
+    pub metric: String,
+    /// Its value.
+    pub value: i64,
+}
+
 /// A currency of the store (`wallet.grant`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1608,6 +1684,12 @@ impl Request {
             Self::StoreGrant(_) => "store.grant",
             Self::ClaimsList(_) => "claims.list",
             Self::ClaimsGrant(_) => "claims.grant",
+            Self::MetricsShow(_) => "metrics.show",
+            Self::MetricsSet(_) => "metrics.set",
+            Self::BadgesList(_) => "badges.list",
+            Self::BadgesGrant(_) => "badges.grant",
+            Self::BoardsShow(_) => "boards.show",
+            Self::BoardsClear(_) => "boards.clear",
             Self::DailySet(_) => "daily.set",
             Self::TomeSet(_) => "tome.set",
             Self::CollectionGrant(_) => "collection.grant",
@@ -1650,7 +1732,10 @@ impl Request {
             | Self::MobList
             | Self::PlayerWhere(_)
             | Self::GardenList(_)
-            | Self::ClaimsList(_) => false,
+            | Self::ClaimsList(_)
+            | Self::MetricsShow(_)
+            | Self::BadgesList(_)
+            | Self::BoardsShow(_) => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
@@ -1685,6 +1770,9 @@ impl Request {
             | Self::WalletGrant(_)
             | Self::StoreGrant(_)
             | Self::ClaimsGrant(_)
+            | Self::MetricsSet(_)
+            | Self::BadgesGrant(_)
+            | Self::BoardsClear(_)
             | Self::DailySet(_)
             | Self::TomeSet(_)
             | Self::CollectionGrant(_)
@@ -1859,6 +1947,9 @@ impl Request {
                     "stars go to {DAILY_STARS_MAX}, fills to {DAILY_FILLS_MAX} and the login day \
                      to {LOGIN_DAY_MAX}"
                 )))
+            }
+            Self::MetricsSet(params) if params.value < 0 => {
+                Err(InvalidValue::new("a counter is 0 or more"))
             }
             Self::TomeSet(params)
                 if [params.charge, params.auto]
@@ -2474,6 +2565,46 @@ mod tests {
                 json!({"method": "claims.list", "params": {"account": 3}}),
             ),
             (
+                Request::MetricsShow(account(3)),
+                json!({"method": "metrics.show", "params": {"account": 3}}),
+            ),
+            (
+                Request::BadgesList(account(3)),
+                json!({"method": "badges.list", "params": {"account": 3}}),
+            ),
+            (
+                Request::BadgesGrant(BadgesGrantParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    group: "boxesopened_badge".into(),
+                    rank: 0,
+                }),
+                json!({"method": "badges.grant", "params":
+                    {"account": 3, "group": "boxesopened_badge", "rank": 0}}),
+            ),
+            (
+                Request::BoardsShow(BoardsShowParams {
+                    board: -1,
+                    last: true,
+                }),
+                json!({"method": "boards.show", "params": {"board": -1, "last": true}}),
+            ),
+            (
+                Request::BoardsClear(BoardsClearParams {
+                    board: 21003,
+                    account: Some(AccountRef::Id(AccountId(3))),
+                }),
+                json!({"method": "boards.clear", "params": {"board": 21003, "account": 3}}),
+            ),
+            (
+                Request::MetricsSet(MetricsSetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    metric: "BoxesOpened".into(),
+                    value: 49,
+                }),
+                json!({"method": "metrics.set", "params":
+                    {"account": 3, "metric": "BoxesOpened", "value": 49}}),
+            ),
+            (
                 Request::ClaimsGrant(ClaimsGrantParams {
                     account: AccountRef::Id(AccountId(3)),
                     key: Some("tome_flux".into()),
@@ -2701,6 +2832,9 @@ mod tests {
             "wallet.grant",
             "store.grant",
             "claims.grant",
+            "metrics.set",
+            "badges.grant",
+            "boards.clear",
             "daily.set",
             "tome.set",
             "mob.spawn",

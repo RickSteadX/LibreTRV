@@ -465,15 +465,17 @@ impl WorldHost {
 
     // ----- persistence -----------------------------------------------------------------------
 
-    /// The store thread's timer: writes the edits that are due.
+    /// The store thread's timer: writes the edits that are due, and the players' counters.
     pub(crate) fn flush_due(&mut self, store: &mut Store, now: Instant) {
         if let Err(error) = self.registry.flush_due(store, now) {
             warn!(%error, "writing world edits failed; they stay pending");
         }
+        self.flush_tallies(store, now);
     }
 
     /// Writes everything unsaved (shutdown, and the `flush` operation).
     pub(crate) fn flush_all(&mut self, store: &mut Store) -> Result<FlushReport, WorldError> {
+        self.write_tallies(store, None);
         let report = self.registry.flush_all(store);
         match &report {
             Ok(report) => debug!(
@@ -1174,10 +1176,10 @@ impl WorldHost {
         Ok(change)
     }
 
-    /// Drops `stacks` as loot for `account`'s player at `now` ([`Registry::drop_loot`], `!drop`):
+    /// Drops `stacks` as loot for `account`'s player at `now` ([`Registry::grant_loot`], `!drop`):
     /// [`DROP_AHEAD`] blocks ahead of it, its cubes collecting themselves or waiting for its
-    /// `Loot` as trove-world decides; every player of its world is told. Audited as
-    /// [`WorldHost::grant_items`] is, under `inventory.drop`, when anything fell.
+    /// `Loot` as trove-world decides, counted as no play; every player of its world is told.
+    /// Audited as [`WorldHost::grant_items`] is, under `inventory.drop`, when anything fell.
     ///
     /// # Errors
     ///
@@ -1209,7 +1211,7 @@ impl WorldHost {
             position.y + 0.5,
             position.z + DROP_AHEAD * yaw.cos(),
         );
-        let outcome = self.registry.drop_loot(
+        let outcome = self.registry.grant_loot(
             world,
             trove_world::LootDrop {
                 owner: session,

@@ -62,6 +62,27 @@ pub struct Config {
     /// Timeouts and the keepalive cadence, in seconds.
     #[serde(default)]
     pub timeouts: TimeoutsConfig,
+    /// The leaderboards' contests.
+    #[serde(default)]
+    pub leaderboards: LeaderboardsConfig,
+}
+
+/// `leaderboards`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaderboardsConfig {
+    /// Whether the weekly contests of data/leaderboards.yaml are listed and pay their rewards:
+    /// on by default (the owner, 2026-11-21), from the first start with them on, no period that
+    /// ended before it paid; off, the contests' window is empty (badges and leaderboards design
+    /// section 4.6).
+    #[serde(default = "default_contests")]
+    pub contests: bool,
+}
+
+impl Default for LeaderboardsConfig {
+    fn default() -> Self {
+        Self { contests: true }
+    }
 }
 
 /// The `world` keys of the player sources that went when troved came to build every player
@@ -219,6 +240,22 @@ pub struct WorldConfig {
     /// section 4); `off` knocks it out instead, whole again at the spawn, as before deaths.
     #[serde(default)]
     pub player_death: PlayerDeath,
+    /// How players get badges: `earned`, the default (the owner, 2026-11-21), by play, each tier
+    /// paying its rewards through the Claims window, the tips owned by all; `owned`, every badge
+    /// owned from the start and none paying (badges and leaderboards design section 3.2).
+    #[serde(default)]
+    pub badges: Badges,
+}
+
+/// `world.badges`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Badges {
+    /// Earned by play.
+    #[default]
+    Earned,
+    /// Owned by every account.
+    Owned,
 }
 
 /// `world.player_death`.
@@ -472,6 +509,10 @@ impl Default for TimeoutsConfig {
             world_login: default_world_login_timeout(),
         }
     }
+}
+
+fn default_contests() -> bool {
+    true
 }
 
 fn default_port_base() -> u16 {

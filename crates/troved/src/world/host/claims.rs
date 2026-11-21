@@ -64,6 +64,14 @@ pub(super) fn new_row(now: i64) -> ClaimRow {
     }
 }
 
+/// A reward of play's claims ([`WorldHost::give_claim_with`]): those of `keys` as `claiming` gives
+/// them, each row's text `text` in place of its template's when given.
+pub(crate) struct Reward<'a> {
+    pub(crate) keys: &'a [String],
+    pub(crate) claiming: Claiming,
+    pub(crate) text: Option<&'a [String]>,
+}
+
 /// What [`WorldHost::give_claim`] gave, for its caller's frame (design section 2.6).
 pub(crate) struct Gave {
     /// The goods' own update.
@@ -218,6 +226,32 @@ impl WorldHost {
         claiming: Claiming,
         marks: &[(&str, &serde_json::Value)],
     ) -> Result<Gave, GiveError> {
+        let reward = Reward {
+            keys,
+            claiming,
+            text: None,
+        };
+        self.give_claim_with(store, account, reward, marks)
+    }
+
+    /// [`WorldHost::give_claim`] of `reward`, a row's text kept in its `adhoc` as
+    /// `{"text": [...]}` (design section 2.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`WorldHost::give_claim`].
+    pub(crate) fn give_claim_with(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        reward: Reward<'_>,
+        marks: &[(&str, &serde_json::Value)],
+    ) -> Result<Gave, GiveError> {
+        let Reward {
+            keys,
+            claiming,
+            text,
+        } = reward;
         let refused = GiveError::Refused(PurchaseRefusal::NotAllowed);
         let catalog = self.catalog.clone().ok_or(refused)?;
         let content = Arc::clone(self.registry.content());
@@ -232,6 +266,7 @@ impl WorldHost {
             debug!("a reward's claims not given whole leave no receipt");
         }
         for row in &mut rows {
+            row.adhoc = text.map(|text| serde_json::json!({ "text": text }));
             row.shown = self.listed(row).is_some();
         }
         let mut templates = keys.iter().filter_map(|key| content.claims.get(key));

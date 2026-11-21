@@ -168,6 +168,7 @@ impl WorldHost {
         let Some(events) = self.registry.finish_hold(session, &path, now) else {
             return;
         };
+        self.count_plants(session, &events);
         self.route_joined(events);
         let account = self.members.get(&session).map(|member| member.account);
         let (Some(account), true) = (account, used_up) else {
@@ -214,6 +215,7 @@ impl WorldHost {
             } else {
                 self.registry.water(session, &source, &reach, now)
             };
+            self.count_plants(session, &events);
             self.route(events, None);
         }
     }

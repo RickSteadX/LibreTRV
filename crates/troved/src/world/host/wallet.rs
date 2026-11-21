@@ -15,8 +15,8 @@ use trove_content::tables::{Modifier, StoreItem};
 use trove_entity::Delta;
 use trove_store::claims::CLAIMED;
 use trove_store::{
-    AccountId, CLASS_COLLECTION, ClaimRow, ClaimWrite, CollectionEntry, Currency, Purchase,
-    RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
+    AccountId, BADGE_COLLECTION, CLASS_COLLECTION, ClaimRow, ClaimWrite, CollectionEntry, Currency,
+    Purchase, RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
 };
 use trove_world::stats::Granted;
 use trove_world::{
@@ -209,6 +209,14 @@ impl WorldHost {
                 _ => {}
             }
         }
+        // A badge play earns, in a world of earned badges (badges and leaderboards design 2.5).
+        if let Some(earnable) = self.badges.clone().filter(|_| !product.badges.is_empty()) {
+            let held = store.profile().collection_keys(account, BADGE_COLLECTION);
+            let held = held.map_err(|_| Refused(NotAllowed))?;
+            let new = (product.badges.iter()).filter(|key| earnable.contains(*key));
+            let new = new.filter(|key| !held.contains(key));
+            unlocks.extend(new.map(|key| entry(BADGE_COLLECTION, key)));
+        }
         // A boost bought while one of its kind runs (FACT reason 12; shop design section 6.4).
         if let Cost::Paid(session, ..) = cost
             && items
@@ -288,6 +296,9 @@ impl WorldHost {
                 return Err(Refused(NotAllowed));
             }
         };
+        if let Cost::Paid(session, ..) = cost {
+            self.count_purchase(session);
+        }
         let began = timed.is_some_and(|timed| self.lengthened(store, account, timed.key));
         let Some((session, entity)) = shown else {
             return Ok(Given {
@@ -321,7 +332,9 @@ impl WorldHost {
                 .filter(|u| u.kind == RECIPE_COLLECTION)
                 .count();
             let learnt = u32::try_from(learnt).unwrap_or(u32::MAX);
-            self.show_unlocked(store, session, (&before, &ids), learnt, None);
+            let badged = unlocks.iter().any(|u| u.kind == BADGE_COLLECTION);
+            let unowned = badged.then(|| self.stored_unowned(store, account));
+            self.show_unlocked(store, session, (&before, &ids), learnt, unowned);
         }
         if let Some((_, level)) = patron.filter(|_| began) {
             self.tell_patron(session, level);

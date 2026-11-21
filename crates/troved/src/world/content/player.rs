@@ -124,6 +124,13 @@ pub struct PlayerProfile {
     pub tomes: Option<crate::protocol::Tomes>,
     /// Its New Player Rewards' days and their schedule's id, 0x350; none for the client's defaults.
     pub login_rewards: Option<(crate::protocol::LoginDays, i64)>,
+    /// Its counters by `KPlayerMetric`, 0x1F2 f0; none for the client's defaults.
+    pub metrics: Option<Vec<i64>>,
+    /// Its dragon souls consumed, `(dragon, souls)`, 0x258 f0; none for the client's defaults.
+    pub souls: Vec<(u64, i64)>,
+    /// Its favourite leaderboards, 0x2D4 f1, an empty list too; none for the client's defaults,
+    /// before any is ticked.
+    pub board_favorites: Option<Vec<i64>>,
     /// Its fuel pools as its 0x1CC holds them (`trove_world::fuel`), which the others' view of it
     /// shows (the ninja design's D26).
     pub fuel: Vec<crate::protocol::FuelEntry>,
@@ -192,6 +199,9 @@ impl PlayerProfile {
             star_bar: None,
             tomes: None,
             login_rewards: None,
+            metrics: None,
+            souls: Vec::new(),
+            board_favorites: None,
             fuel: Vec::new(),
             form: None,
         }
@@ -285,6 +295,21 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_tomes(mut self, tomes: Option<crate::protocol::Tomes>) -> Self {
         self.tomes = tomes;
+        self
+    }
+
+    /// This profile with its counters and dragon souls (see [`PlayerProfile::metrics`]).
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Option<Vec<i64>>, souls: Vec<(u64, i64)>) -> Self {
+        self.metrics = metrics;
+        self.souls = souls;
+        self
+    }
+
+    /// This profile with its favourite leaderboards (see [`PlayerProfile::board_favorites`]).
+    #[must_use]
+    pub fn with_board_favorites(mut self, favorites: Option<Vec<i64>>) -> Self {
+        self.board_favorites = favorites;
         self
     }
 

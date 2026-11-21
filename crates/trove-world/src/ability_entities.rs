@@ -2187,6 +2187,7 @@ impl Sim {
         let mob = self.zone_born.get(before).copied();
         if let Some(mind) = mob.and_then(|mob| self.ents.brain.get_mut(&mob)) {
             debug!(prefab, "a piñata born");
+            self.thrown_pinatas.push(pinata.thrower);
             mind.pinata = Some(pinata);
         }
         events

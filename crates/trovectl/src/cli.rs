@@ -159,6 +159,15 @@ pub enum Command {
     /// List a player's Claims window, or give it a claim that waits there.
     #[command(subcommand)]
     Claims(ClaimsCommand),
+    /// Show or set a player's counters (kills, deaths, blocks, boxes, ...).
+    #[command(subcommand)]
+    Metrics(MetricsCommand),
+    /// List a player's badges: the tiers paid and the next goal of each group.
+    #[command(subcommand)]
+    Badges(BadgesCommand),
+    /// Show a leaderboard, or clear its scores of this period.
+    #[command(subcommand)]
+    Boards(BoardsCommand),
     /// Show or set a player's Star Bar.
     #[command(subcommand)]
     Daily(DailyCommand),
@@ -388,6 +397,71 @@ pub enum ClaimsCommand {
         /// Its text, the end of an `$AdHocClaim_` text (`GiftFromTrove` without it).
         #[arg(long, requires = "item")]
         text: Option<String>,
+    },
+}
+
+/// `metrics` verbs.
+#[derive(Debug, Subcommand)]
+pub enum MetricsCommand {
+    /// A player's counters that are not 0, by name, as of now.
+    Show {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Set one of a player's counters, shown at once in a world.
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The counter's name, such as BoxesOpened or DragonSouls4, or its number.
+        metric: String,
+        /// Its value.
+        value: i64,
+    },
+}
+
+/// `badges` verbs.
+#[derive(Debug, Subcommand)]
+pub enum BadgesCommand {
+    /// A player's badge groups: the highest tier paid, any waiting in Claims, and the next goal.
+    List {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Pay a player a group's next badge tier as play would; any other is refused.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The badge group, such as boxesopened_badge.
+        group: String,
+        /// The tier's rank, 0 Bronze to 6 Trovium.
+        rank: i64,
+    },
+}
+
+/// `boards` verbs.
+#[derive(Debug, Subcommand)]
+pub enum BoardsCommand {
+    /// A leaderboard's rank, name and score of each player in this period.
+    Show {
+        /// The board's id, such as 3 (Enemies Killed) or -1 (a Shadow Tower floor).
+        #[arg(allow_negative_numbers = true)]
+        board: i64,
+        /// Show the period that ended last.
+        #[arg(long)]
+        last: bool,
+    },
+    /// Remove a leaderboard's scores of this period, every player's or one's.
+    Clear {
+        /// The board's id.
+        #[arg(allow_negative_numbers = true)]
+        board: i64,
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: Option<AccountRef>,
     },
 }
 

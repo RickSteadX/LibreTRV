@@ -184,7 +184,8 @@ impl WorldHost {
         let (after, gained) = before.changed(change);
         match session {
             Some(session) => {
-                self.progress_told(store, session, class, wire, (before, after), gained)
+                let gain = matches!(change, ProgressChange::Gain(_));
+                self.progress_told(store, session, class, wire, (before, after), (gained, gain));
             }
             None => self.store_progress(store, account, wire, after),
         }
@@ -214,7 +215,7 @@ impl WorldHost {
 
     /// `session`'s player's class `class` (wire number `wire`) went from `before` to `after`,
     /// `gained` experience: trove-world and the store keep it and the clients are told (module
-    /// docs).
+    /// docs). Only a `gain` scores the boards; a level set starts their Paragon count anew.
     fn progress_told(
         &mut self,
         store: &mut Store,
@@ -222,7 +223,7 @@ impl WorldHost {
         class: ClassId,
         wire: i64,
         (before, after): (Progress, Progress),
-        gained: u32,
+        (gained, gain): (u32, bool),
     ) {
         let Some(member) = self.members.get(&session) else {
             return;
@@ -239,9 +240,13 @@ impl WorldHost {
             }
         };
         self.store_progress(store, account, wire, after);
+        if gain {
+            self.score(session, super::boards::Source::Xp, f64::from(gained));
+        }
         let Some(profile) = self.player_profile(store, session) else {
             return;
         };
+        self.count_paragon(session, &profile.progress, !gain);
         let mut own = Vec::new();
         if active && gained > 0 {
             own.push(protocol::grant_experience(entity.0, gained));
@@ -447,21 +452,45 @@ impl WorldHost {
         Ok(session.is_some())
     }
 
+    /// `points` of Trove mastery gained from `before`: the mastery after, the points gained, and
+    /// what the store keeps of it ([`MASTERY_KEY`]), for a claim's mark (`super::badges`).
+    pub(super) fn mastery_gain(
+        &self,
+        before: Mastery,
+        points: u32,
+    ) -> (Mastery, u32, serde_json::Value) {
+        let table = &self.registry.content().mastery;
+        let (after, gained) = before.changed(ProgressChange::Gain(points), table);
+        let stored = serde_json::to_value(StoredMastery::of(after)).unwrap_or_default();
+        (after, gained, stored)
+    }
+
     /// `session`'s player's mastery went from `before` to `after`, `gained` experience: its member
     /// and stats keep it and the clients are told (module docs).
-    fn mastery_told(&mut self, session: SessionId, before: Mastery, after: Mastery, gained: u32) {
+    pub(super) fn mastery_told(
+        &mut self,
+        session: SessionId,
+        before: Mastery,
+        after: Mastery,
+        gained: u32,
+    ) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
         };
         member.mastery = after;
+        if let Some(tally) = member.tally.as_mut() {
+            tally.score(super::boards::Source::Mastery, after.total as f64);
+        }
         let (account, entity) = (member.account, member.entity.0);
         let mut own = Vec::new();
         let mut seen = Vec::new();
         if gained > 0 {
+            let source = protocol::MASTERY_NO_SOURCE;
             own.push(protocol::mastery_experience(
                 entity,
                 gained,
-                protocol::MASTERY_NO_SOURCE,
+                source,
+                (0, ""),
             ));
         }
         if after.level > before.level {

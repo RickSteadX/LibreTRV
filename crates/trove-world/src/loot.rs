@@ -39,7 +39,7 @@ use crate::error::WorldError;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::inventory::{ContainerKind, DecayStatus, InventoryRefusal, InventoryUpdate, ItemData};
-use crate::registry::Registry;
+use crate::registry::{Act, Registry};
 
 /// Items of one kind that are not yet anyone's: what a drop, a grant or a chest gives. It becomes
 /// an entity, under a new id from the registry's counter, when it goes into an inventory.
@@ -156,6 +156,8 @@ struct Waiting {
     owner: SessionId,
     stack: ItemStack,
     until: Instant,
+    /// Whether its looting counts as play ([`Act::Gained`]): not for an admin's grant.
+    counted: bool,
 }
 
 /// An item in a notice: its name key, how many and whether it went to the build bag.
@@ -194,21 +196,10 @@ impl LootClock {
         }
     }
 
-    /// `cube` of `stack` waits for its owner `owner` until `until`; the oldest waiting cube goes
-    /// beyond [`MAX_WAITING`], returned so that the players present are told.
-    fn wait(
-        &mut self,
-        cube: LootCube,
-        owner: SessionId,
-        stack: ItemStack,
-        until: Instant,
-    ) -> Option<(EntityId, Position)> {
-        self.waiting.push(Waiting {
-            cube,
-            owner,
-            stack,
-            until,
-        });
+    /// `waiting` waits for its owner; the oldest waiting cube goes beyond [`MAX_WAITING`],
+    /// returned so that the players present are told.
+    fn wait(&mut self, waiting: Waiting) -> Option<(EntityId, Position)> {
+        self.waiting.push(waiting);
         (self.waiting.len() > MAX_WAITING).then(|| {
             let oldest = self.waiting.remove(0);
             (oldest.cube.cube, oldest.cube.at)
@@ -216,39 +207,24 @@ impl LootClock {
     }
 
     /// The waiting cubes of `owner` that `pick` takes, out of the clock, in the order they fell.
-    fn take_waiting(
-        &mut self,
-        owner: SessionId,
-        pick: impl Fn(&LootCube) -> bool,
-    ) -> Vec<(LootCube, ItemStack)> {
+    fn take_waiting(&mut self, owner: SessionId, pick: impl Fn(&LootCube) -> bool) -> Vec<Waiting> {
         let (taken, kept): (Vec<_>, Vec<_>) = self
             .waiting
             .drain(..)
             .partition(|waiting| waiting.owner == owner && pick(&waiting.cube));
         self.waiting = kept;
         taken
-            .into_iter()
-            .map(|waiting| (waiting.cube, waiting.stack))
-            .collect()
     }
 
     /// Puts back a cube [`LootClock::take_waiting`] took that its owner could not hold, in its
     /// place by age.
-    fn rewait(&mut self, cube: LootCube, owner: SessionId, stack: ItemStack, until: Instant) {
+    fn rewait(&mut self, waiting: Waiting) {
         let at = self
             .waiting
             .iter()
-            .position(|waiting| waiting.until > until)
+            .position(|held| held.until > waiting.until)
             .unwrap_or(self.waiting.len());
-        self.waiting.insert(
-            at,
-            Waiting {
-                cube,
-                owner,
-                stack,
-                until,
-            },
-        );
+        self.waiting.insert(at, waiting);
     }
 
     /// When the waiting cube `cube` would have gone.
@@ -438,7 +414,22 @@ impl Registry {
         drop: LootDrop,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        self.give_loot(world, drop.owner, drop.items, Some(drop.at), now)
+        self.give_loot(world, drop.owner, drop.items, (Some(drop.at), true), now)
+    }
+
+    /// [`Registry::drop_loot`] of an admin's grant: what it gives, now or when its cubes are
+    /// looted, counts as no play (badges and leaderboards design section 2.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::drop_loot`].
+    pub fn grant_loot(
+        &mut self,
+        world: WorldId,
+        drop: LootDrop,
+        now: Instant,
+    ) -> Result<LootOutcome, WorldError> {
+        self.give_loot(world, drop.owner, drop.items, (Some(drop.at), false), now)
     }
 
     /// Gives `items` to the player of `owner` in `world` at `now` as [`Registry::drop_loot`]
@@ -456,17 +447,18 @@ impl Registry {
         items: Vec<ItemStack>,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        self.give_loot(world, owner, items, None, now)
+        self.give_loot(world, owner, items, (None, true), now)
     }
 
     /// [`Registry::drop_loot`] of `items` for the player of `session`, their cubes falling `at`, or
-    /// with no cube at all ([`Registry::credit_loot`]).
+    /// with no cube at all ([`Registry::credit_loot`]); what it gives is play ([`Act::Gained`])
+    /// when `counted`.
     fn give_loot(
         &mut self,
         world: WorldId,
         session: SessionId,
         items: Vec<ItemStack>,
-        at: Option<Position>,
+        (at, counted): (Option<Position>, bool),
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
         let mut outcome = LootOutcome::empty();
@@ -567,12 +559,13 @@ impl Registry {
                 let told = instance.to_all(&WorldEvent::LootSpawned(cube.clone()));
                 outcome.events.extend(told);
                 outcome.waiting.push(cube.clone());
-                let pushed_out = instance.loot_clock().wait(
+                let pushed_out = instance.loot_clock().wait(Waiting {
                     cube,
-                    session,
+                    owner: session,
                     stack,
-                    now + content.data.tuning().loot.lifetime,
-                );
+                    until: now + content.data.tuning().loot.lifetime,
+                    counted,
+                });
                 if let Some((gone, at)) = pushed_out {
                     let told = instance.to_all(&WorldEvent::LootGone { cube: gone, at });
                     outcome.events.extend(told);
@@ -581,6 +574,9 @@ impl Registry {
             (account, update)
         };
         self.note_inventory(account, &update, None);
+        for stack in outcome.given.iter().filter(|_| counted) {
+            self.note_act(session, Act::Gained(stack.prefab.clone(), stack.count));
+        }
         outcome
             .events
             .extend(self.gear_outcome(session, update, &[]));
@@ -606,7 +602,7 @@ impl Registry {
     ) -> Result<LootOutcome, WorldError> {
         let mut outcome = LootOutcome::empty();
         let wall = self.wall_ms(now);
-        let (account, update) = {
+        let (account, update, gained) = {
             let instance = self.located_mut(session)?;
             let content = Arc::clone(instance.content());
             let ids = instance.ids().clone();
@@ -632,32 +628,37 @@ impl Registry {
             });
             let mut update = InventoryUpdate::default();
             let mut kept = Vec::new();
+            let mut gained = Vec::new();
             let account = {
                 let player = instance
                     .player_mut(session)
                     .ok_or(WorldError::UnknownSession(session))?;
-                for (mut cube, stack) in taken {
-                    match player.inventory.add(&stack, &content.items, &ids, wall) {
+                for mut waiting in taken {
+                    let stack = &waiting.stack;
+                    match player.inventory.add(stack, &content.items, &ids, wall) {
                         Ok(change) => {
                             update.merge(change);
-                            cube.flight = flight(standing, cube.at);
-                            outcome.given.push(stack);
-                            outcome.cubes.push(cube);
+                            if waiting.counted {
+                                gained.push(Act::Gained(stack.prefab.clone(), stack.count));
+                            }
+                            waiting.cube.flight = flight(standing, waiting.cube.at);
+                            outcome.given.push(waiting.stack);
+                            outcome.cubes.push(waiting.cube);
                         }
                         Err(refusal) => {
                             outcome.left.push((stack.clone(), refusal));
-                            kept.push((cube, stack));
+                            kept.push(waiting);
                         }
                     }
                 }
                 player.account
             };
-            for (cube, stack) in kept {
-                let until = instance
+            for mut waiting in kept {
+                waiting.until = instance
                     .loot_clock()
-                    .waiting_until(cube.cube)
+                    .waiting_until(waiting.cube.cube)
                     .unwrap_or(now + content.data.tuning().loot.lifetime);
-                instance.loot_clock().rewait(cube, session, stack, until);
+                instance.loot_clock().rewait(waiting);
             }
             for cube in &outcome.cubes {
                 let until = now + Duration::from_secs_f32(cube.flight);
@@ -675,9 +676,12 @@ impl Registry {
                 });
                 outcome.events.extend(told);
             }
-            (account, update)
+            (account, update, gained)
         };
         self.note_inventory(account, &update, None);
+        for act in gained {
+            self.note_act(session, act);
+        }
         outcome
             .events
             .extend(self.gear_outcome(session, update, &[]));

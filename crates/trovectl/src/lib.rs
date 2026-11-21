@@ -34,16 +34,18 @@ use trove_admin::{
     WorldUnprotectParams, WorldZoneParams, XpGrantParams,
 };
 use trove_admin::{
-    ClaimsGrantParams, CraftingSkillParams, DailySetParams, GardenAgeParams, TomeSetParams,
+    BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams, CraftingSkillParams,
+    DailySetParams, GardenAgeParams, MetricsSetParams, TomeSetParams,
 };
 use trove_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, ClaimsCommand, CollectionCommand, Command, CornerstoneCommand,
-    CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
-    ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand, OnOff, PuppetCommand,
-    ServerCommand, StoreCommand, TomeCommand, WalletCommand, WorldCommand, XpCommand,
+    AccountCommand, AuditCommand, BadgesCommand, BoardsCommand, ClaimsCommand, CollectionCommand,
+    Command, CornerstoneCommand, CraftingCommand, DailyCommand, DungeonCommand, GardenCommand,
+    GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand,
+    MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand, TomeCommand, WalletCommand,
+    WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -634,6 +636,36 @@ fn plan(command: Command) -> Result<Plan, Failure> {
         Command::Item(ItemCommand::List { account }) => {
             Request::InventoryList(AccountParams { account })
         }
+        Command::Badges(BadgesCommand::List { account }) => {
+            Request::BadgesList(AccountParams { account })
+        }
+        Command::Badges(BadgesCommand::Grant {
+            account,
+            group,
+            rank,
+        }) => Request::BadgesGrant(BadgesGrantParams {
+            account,
+            group,
+            rank,
+        }),
+        Command::Boards(BoardsCommand::Show { board, last }) => {
+            Request::BoardsShow(BoardsShowParams { board, last })
+        }
+        Command::Boards(BoardsCommand::Clear { board, account }) => {
+            Request::BoardsClear(BoardsClearParams { board, account })
+        }
+        Command::Metrics(MetricsCommand::Show { account }) => {
+            Request::MetricsShow(AccountParams { account })
+        }
+        Command::Metrics(MetricsCommand::Set {
+            account,
+            metric,
+            value,
+        }) => Request::MetricsSet(MetricsSetParams {
+            account,
+            metric,
+            value,
+        }),
         Command::Claims(ClaimsCommand::List { account }) => {
             Request::ClaimsList(AccountParams { account })
         }
@@ -1152,6 +1184,12 @@ fn print_result(
         | Request::PlayerWhere(_)
         | Request::ClaimsList(_)
         | Request::ClaimsGrant(_)
+        | Request::MetricsShow(_)
+        | Request::MetricsSet(_)
+        | Request::BadgesList(_)
+        | Request::BadgesGrant(_)
+        | Request::BoardsShow(_)
+        | Request::BoardsClear(_)
         | Request::DailySet(_)
         | Request::TomeSet(_)
         | Request::GardenList(_)

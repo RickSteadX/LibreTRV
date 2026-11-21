@@ -77,7 +77,7 @@ pub use self::built::{
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
 pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
-pub(crate) use self::catalog::{Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product};
+pub(crate) use self::catalog::{Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product, item_refusal};
 pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, with_secondary};
 pub use self::deals::{DEALS, DealBook, DealView, Deals};
 pub use self::dungeon_map::{
@@ -106,8 +106,9 @@ pub use self::sales::Sales;
 pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 pub use self::store::{
     CLASS_PAGE, ClassPage, ClassProduct, GRANT_PLAYER_CLASS, IMAGE_NAMES, PAYMENT_METHODS,
-    PRICE_CURRENCY, PRODUCT_NAMES, PurchaseRefusal, class_of_grant, class_product, empty_book,
-    image_name, product_name, purchase_granted, purchase_refused, transaction_id,
+    PRICE_CURRENCY, PRODUCT_NAMES, PurchaseRefusal, class_of_entitlement, class_of_grant,
+    class_product, empty_book, image_name, product_name, purchase_granted, purchase_refused,
+    transaction_id,
 };
 use crate::protocol;
 
@@ -146,6 +147,9 @@ pub struct EntryContext {
     /// `OnLoginBonus` that opens the Welcome screen on it after the own line (rewards design
     /// section 4.4); `None`, neither, for an entry rendered outside a world host.
     pub weekday: Option<i64>,
+    /// The `leaderboardcontest` service's 0x2E6, built at the entry (badges and leaderboards
+    /// design section 4.6); `None`, the captured one, for an entry rendered outside a world host.
+    pub contests: Option<Vec<u8>>,
 }
 
 impl EntryContext {
@@ -175,6 +179,7 @@ impl EntryContext {
             profile: None,
             embedded_ids: Vec::new(),
             weekday: None,
+            contests: None,
         }
     }
 
@@ -214,6 +219,7 @@ impl fmt::Debug for EntryContext {
             .field("profile", &self.profile)
             .field("embedded_ids", &self.embedded_ids.len())
             .field("weekday", &self.weekday)
+            .field("contests", &self.contests.as_ref().map(Vec::len))
             .finish()
     }
 }

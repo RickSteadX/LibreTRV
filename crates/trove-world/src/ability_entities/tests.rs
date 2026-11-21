@@ -852,6 +852,7 @@ fn a_bullets_kill_near_the_next_level_takes_the_class_up() {
                     amount: Data::builtin().tuning().xp.kill,
                     progress: Progress::at(4, Data::builtin().tuning().xp.kill - 2),
                     levels: 1,
+                    kills: 1,
                 }
         })
         .expect("no level up");
@@ -2470,6 +2471,7 @@ fn a_bullets_kill_at_its_birth_through_the_registry_restats_its_shooter_after_th
                 amount: Data::builtin().tuning().xp.kill,
                 progress: Progress::at(4, Data::builtin().tuning().xp.kill - 2),
                 levels: 1,
+                kills: 1,
             }
     });
     let restat = first(

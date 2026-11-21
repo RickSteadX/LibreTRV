@@ -52,7 +52,8 @@ pub use request::{
     XP_GRANT_MAX, XpGrantParams,
 };
 pub use request::{
-    ClaimsGrantParams, CurrencyName, StoreGrantParams, WALLET_GRANT_MAX, WalletGrantParams,
+    BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams, CurrencyName,
+    MetricsSetParams, StoreGrantParams, WALLET_GRANT_MAX, WalletGrantParams,
 };
 pub use request::{CraftingSkillParams, GARDEN_AGE_MAX, GardenAgeParams};
 pub use request::{

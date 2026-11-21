@@ -1,0 +1,54 @@
+# Which play moves which player counter (target/agents/notes/badgeslb/design-final.md section 2.1),
+# built into troved. A counter is a KPlayerMetric name (FACT, the exe's reflected table); a feed is
+# one of troved's hooks. src per row: FACT | OBSERVED | INFERRED | ours.
+# Each world writes its players' counters this often: ours, OBSERVED official writes within ~15 s.
+flush_every_s: 15
+metrics:
+  EnemyKills:      {feed: kill, src: "FACT: the kills of a strike's experience"}
+  Deaths:          {feed: death}
+  # Every block a player takes away, worn out by an attack too.
+  BlocksDestroyed: {feed: block_broken, src: ours}
+  BlocksPlaced:    {feed: block_placed}
+  BoxesOpened:     {feed: lockbox_opened, src: "ours: every lockbox open"}
+  # One per quest chest that credits the player; a vault is not a quest (design D-B6).
+  QuestsCompleted: {feed: quest_chest, roles: [lair, large, quest_chest, recipe, shadow_chest], src: ours}
+  DungeonsRank1Completed: {feed: quest_chest, roles: [lair], src: "INFERRED: rank 1 a lair"}
+  DungeonsRank3Completed: {feed: quest_chest, roles: [large], src: "INFERRED: rank 3 a large dungeon"}
+  ItemsDeconstructed: {feed: deconstructed, src: "ours: each item a Loot Collector collects"}
+  ItemsComposted:  {feed: composted, src: "ours: each item a compost bin collects"}
+  # The game day ends at 11:00 UTC; a streak runs while each day after the last is counted.
+  DaysLoggedIn:    {feed: login_day}
+  ConsecutiveDaysLoggedIn:    {feed: login_streak}
+  MaxConsecutiveDaysLoggedIn: {feed: login_best}
+  ItemsForged:     {feed: forged, src: "ours: each gem upgrade"}
+  Purchases:       {feed: purchase, src: "OBSERVED: index 17 moved with purchases"}
+  SecondsLoggedIn: {feed: seconds_in_world}
+  PinatasThrown:   {feed: pinata_thrown}
+  PinatasLooted:   {feed: pinata_looted, src: "WIKI: each drop roll"}
+  # Only what loot and the Loot Collector put in the bag; purchases, claims and grants do not count.
+  InfiniumMined:   {feed: item_gained, item: item/crafting/ore_rare, src: "FACT: troved's Infinium"}
+  GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "FACT: troved's Glim"}
+  FluxCollected:   {feed: item_gained, item: item/crafting/flux, src: "OBSERVED: moved with Deconstruct"}
+  GardeningUpkeeps:  {feed: garden_watered, src: "ours: each plant watered"}
+  GardeningHarvests: {feed: garden_harvested, src: "ours: each plant harvested"}
+  TotalPrestigeLevels: {feed: paragon_total, src: "ours: every class's Paragon levels"}
+  # A Titan floor cleared, for every player of the run: the boss is the floor's set, the quest
+  # prefab's stem that the STBossKilled goals name; difficulty 0 Normal to 2 Ultra (FACT, the exe's
+  # metric choice; INFERRED that a clear is the kill).
+  DreadnoughtNormalKills: {feed: tower_boss, boss: shadow_tower_boss_dreadnought, difficulty: 0}
+  DreadnoughtHardKills:   {feed: tower_boss, boss: shadow_tower_boss_dreadnought, difficulty: 1}
+  DreadnoughtUltraKills:  {feed: tower_boss, boss: shadow_tower_boss_dreadnought, difficulty: 2}
+  HydraNormalKills: {feed: tower_boss, boss: shadow_tower_boss_hydra, difficulty: 0}
+  HydraHardKills:   {feed: tower_boss, boss: shadow_tower_boss_hydra, difficulty: 1}
+  HydraUltraKills:  {feed: tower_boss, boss: shadow_tower_boss_hydra, difficulty: 2}
+# What meets a badge tier of no counter (status none), by group: owning a collectable, knowing
+# every recipe the recipe items of data/tuning.yaml's gardening badge_tag teach, or consuming an
+# item.
+badges:
+  # FACT collections/unlocks: owning the mount unlocks the badge.
+  dragon_newyear_badge: {owns: collections/mount/dragon_newyear}
+  # FACT the hidden badge thread: the 17 recipe items of the tag consumed; ours: their recipes known.
+  garden_recipe_badge: {knows_badge_recipes: true}
+  # FACT the hidden badge thread: the unlocker consumed and the unlimited can acquired; troved
+  # asks the consume alone (docs/backlog.md).
+  garden_water_badge: {consumes: item/unlocker/badge_garden_water_diamond}

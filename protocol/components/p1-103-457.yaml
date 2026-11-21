@@ -4995,13 +4995,16 @@ components:
       - - {num: 0, type: "string", flags: 0x0}
         - {num: 7, type: "string", flags: 0x0}
         - {num: 8, type: "string", flags: 0x0}
+  # The element classes of f3 and f4 are hand-written (2026-11-21, badges and leaderboards step BL7), as the
+  # LeaderboardContest classes below: refresh this file with `--patch-elements` only.
   - wire: 0x2e6
     index: 371
     registration: shared
+    reading: "the leaderboardcontest service's contests (FACT, visitor FUN_140688f10)"
     sections:
       - - {num: 2, type: "float", flags: 0xa0, default: 0.0}
-        - {num: 3, type: "objectarray", flags: 0xa0, element: {type: "objectarray"}}
-        - {num: 4, type: "objectarray", flags: 0xa0, element: {type: "object"}}
+        - {num: 3, type: "objectarray", flags: 0xa0, element: {type: "object", class: "LeaderboardContestPeriod"}, meaning: "per KLeaderboardResetType (never, daily, weekly) its contests (FACT `FUN_1406888e0`)"}
+        - {num: 4, type: "objectarray", flags: 0xa0, element: {type: "object", class: "timepoint"}, meaning: "per reset type when its period ends (FACT `FUN_140688890`)"}
   - wire: 0x2e8
     index: 372
     registration: client
@@ -8706,6 +8709,24 @@ classes:
         - {num: 4, type: "float", flags: 0x0, default: 1.0}
         - {num: 5, type: "float", flags: 0x0, default: 1.0}
         - {num: 6, type: "objectarray", flags: 0x0, element: {type: "object", class: "KAttachedShape"}}
+  # Hand-written (2026-11-21, badges and leaderboards step BL7): 0x2E6 f3's element, a vector the client
+  # holds at field 0, and its two classes, LeaderboardContest (visitor FUN_14086e600) and
+  # LeaderboardContestReward (visitor FUN_1408dd420), as docs/research/protocol-map/components.md reads them.
+  # A full export drops them, as it drops the RW0 classes: refresh this file with `--patch-elements` only.
+  "LeaderboardContestPeriod":
+    sections:
+      - - {num: 0, type: "objectarray", flags: 0x0, element: {type: "object", class: "LeaderboardContest"}}
+  "LeaderboardContest":
+    sections:
+      - - {num: 0, type: "int", flags: 0x0, default: 0, meaning: "UNKNOWN; OBSERVED the board id"}
+        - {num: 1, type: "int64", flags: 0x0, default: 0, meaning: "the board id"}
+        - {num: 2, type: "objectarray", flags: 0x0, element: {type: "object", class: "LeaderboardContestReward"}}
+  "LeaderboardContestReward":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0, meaning: "a claim key of prefabs/claim"}
+        - {num: 1, type: "double", flags: 0x0, default: 0.0, meaning: "the least score"}
+        - {num: 2, type: "int", flags: 0x0, default: 0, meaning: "the worst rank; below 1 any (FACT `FUN_14034a350`)"}
+        - {num: 3, type: "int", flags: 0x0, default: 0, meaning: "UNKNOWN; INFERRED for progress"}
   "LightingColors":
     sections:
       - - {num: 0, type: "color", flags: 0x0}

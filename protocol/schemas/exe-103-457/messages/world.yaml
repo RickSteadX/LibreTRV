@@ -256,27 +256,27 @@ WORLD_LEADERBOARD_ENTRIES:
     - num: 0
       name: unknown_0
       kind: int
-      int: u32
+      int: i32
       optional: true
     - num: 1
       name: unknown_1
       kind: int
-      int: u32
+      int: i64
       optional: true
     - num: 2
       name: unknown_2
       kind: int
-      int: u32
+      int: i64
       optional: true
     - num: 3
       name: unknown_3
       kind: int
-      int: u32
+      int: i64
       optional: true
     - num: 4
       name: unknown_4
       kind: int
-      int: u32
+      int: i32
       optional: true
     - num: 5
       name: records

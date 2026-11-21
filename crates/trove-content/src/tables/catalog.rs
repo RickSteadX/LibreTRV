@@ -421,6 +421,12 @@ impl DecayRule {
 /// leaflets (FACT, 103-457).
 pub const TOME_COMPONENT: u64 = 0x284;
 
+/// The badge component (index 299), on every badge prefab but the 37 tips (FACT, 103-457).
+pub const BADGE_COMPONENT: u64 = 0x256;
+
+/// The dragon soul component (index 301), on the dragon souls.
+pub const DRAGON_SOUL_COMPONENT: u64 = 0x25a;
+
 /// What fills a tome or a leaflet, and what a fill pays (0x284; rewards design section 5.1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TomeDef {
@@ -517,6 +523,11 @@ pub struct ItemDef {
     pub insta_grower: Option<InstaGrower>,
     /// 0x284: a tome's or a leaflet's fill.
     pub tome: Option<TomeDef>,
+    /// 0x256 fields 0 and 1: a badge prefab's group and rank ([`super::BadgeTable`]).
+    pub badge: Option<(String, i64)>,
+    /// 0x25A section 1 fields 0 and 1: the dragon a soul counts for and the souls it adds (FACT,
+    /// the 16 `item/dragon/soul_*`; badges and leaderboards design section 2.1).
+    pub dragon_soul: Option<(i64, i64)>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
     pub whole: bool,
@@ -563,6 +574,8 @@ impl ItemDef {
             watering: None,
             insta_grower: None,
             tome: None,
+            badge: None,
+            dragon_soul: None,
             whole: false,
         }
     }
@@ -778,6 +791,15 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 .unwrap_or(20_000),
             legendary: boolean(o, 1, false),
             reward: text(o, 5),
+        }),
+        badge: component(&entity, BADGE_COMPONENT, |o| {
+            (text(o, 0), int(o, 1).unwrap_or_default())
+        }),
+        dragon_soul: second(DRAGON_SOUL_COMPONENT).map(|soul| {
+            (
+                int(&soul, 0).unwrap_or_default(),
+                int(&soul, 1).unwrap_or(1),
+            )
         }),
         ..identity
     })

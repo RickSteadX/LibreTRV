@@ -1,8 +1,8 @@
 //! Imported and locally played profile data: characters (one per class), inventory, collections,
 //! account-level profile metadata, and pre-import snapshots; the held items of
 //! [`crate::items`] belong to the profile too (its loads, snapshots, hashes and reset), as do the
-//! wallet and entitlements of [`crate::shop`] and the claims of [`crate::claims`] to its snapshots,
-//! hashes and reset.
+//! wallet and entitlements of [`crate::shop`], the claims of [`crate::claims`] and the counters and
+//! scores of [`crate::metrics`] to its snapshots, hashes and reset.
 //!
 //! Every live profile row carries `modified_locally`. Gameplay writes go through the
 //! `upsert_*_local` functions, which set it; rows written by an import have it cleared. The
@@ -25,13 +25,14 @@ use crate::encoding::{self, json_column, json_param};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
 use crate::items::{self, ItemRow};
+use crate::metrics;
 use crate::shop;
 use crate::ts::{self, Ts};
 
 /// Version of the canonical profile JSON used for snapshots and profile hashes: 2 since it holds
 /// the held items, 3 since its cornerstone names its slot, 4 since it holds the wallet and the
-/// account's entitlements, 5 since it holds its claims.
-const CANONICAL_FORMAT: u32 = 5;
+/// account's entitlements, 5 since it holds its claims, 6 since it holds its counters and scores.
+const CANONICAL_FORMAT: u32 = 6;
 
 /// Progress of one class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -368,7 +369,8 @@ pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<St
         shop::entitlements_json(conn, account)?,
     );
     let claims = claims::load(conn, account)?;
-    canonical_json_of(&profile, cornerstone.as_ref(), shop, &claims)
+    let counters = metrics::canonical(conn, account)?;
+    canonical_json_of(&profile, cornerstone.as_ref(), shop, &claims, counters)
 }
 
 fn canonical_json_of(
@@ -376,6 +378,7 @@ fn canonical_json_of(
     cornerstone: Option<&Cornerstone>,
     (wallet, entitlements): (shop::Wallet, Value),
     claims: &[ClaimRow],
+    (metrics, board_scores): (Value, Value),
 ) -> Result<String> {
     let rows = |values: Result<Vec<Value>>| values.map(Value::Array);
     let value = json!({
@@ -397,6 +400,8 @@ fn canonical_json_of(
         "entitlements": entitlements,
         "claims": serde_json::to_value(claims)
             .map_err(|err| StoreError::Corrupt(format!("a claim row does not serialise: {err}")))?,
+        "metrics": metrics,
+        "board_scores": board_scores,
     });
     Ok(encoding::canonical_json(&value))
 }
@@ -442,6 +447,10 @@ pub const CLASS_COLLECTION: &str = "class";
 /// its key the recipe id. The recipes every player knows have no row.
 pub const RECIPE_COLLECTION: &str = "recipe";
 
+/// The collection kind earned badges are kept under: one row per badge tier a player earned, its
+/// key the badge prefab (badges and leaderboards design section 3.2).
+pub const BADGE_COLLECTION: &str = "badge";
+
 /// The audit action of [`Profiles::reset`].
 pub const RESET_ACTION: &str = "account.reset_profile";
 
@@ -466,6 +475,10 @@ pub struct ResetReport {
     pub entitlements: u64,
     /// Rows removed from `claims`.
     pub claims: u64,
+    /// Rows removed from `player_metrics`.
+    pub metrics: u64,
+    /// Rows removed from `board_scores`.
+    pub board_scores: u64,
     /// Hex SHA-256 of the canonical profile before the reset (the snapshot's).
     pub before_hash: String,
     /// Hex SHA-256 of the canonical profile after it (the latest cornerstone revision only).
@@ -483,6 +496,8 @@ impl ResetReport {
             + self.wallets
             + self.entitlements
             + self.claims
+            + self.metrics
+            + self.board_scores
     }
 }
 
@@ -491,7 +506,8 @@ impl std::fmt::Display for ResetReport {
         write!(
             f,
             "snapshot {}; removed characters {}, inventory {}, collections {}, profile_meta {}, \
-             items {}, wallets {}, account_entitlements {}, claims {}",
+             items {}, wallets {}, account_entitlements {}, claims {}, player_metrics {}, \
+             board_scores {}",
             self.snapshot,
             self.characters,
             self.inventory,
@@ -500,7 +516,9 @@ impl std::fmt::Display for ResetReport {
             self.items,
             self.wallets,
             self.entitlements,
-            self.claims
+            self.claims,
+            self.metrics,
+            self.board_scores
         )
     }
 }
@@ -650,8 +668,9 @@ impl Profiles<'_> {
     /// Wipes the account's profile in one transaction: snapshots it into `profile_snapshots`
     /// (reason `before account.reset_profile`), deletes its characters, inventory, collections
     /// (owned classes included), profile metadata, held items, wallet (each balance closed by a
-    /// ledger row), entitlements and claims, and writes an `account.reset_profile` audit row with the
-    /// hashes before and after. Cornerstones, the import state and the ledger are kept.
+    /// ledger row), entitlements, claims, counters and scores, and writes an
+    /// `account.reset_profile` audit row with the hashes before and after. Cornerstones, the
+    /// import state and the ledger are kept.
     ///
     /// The store cannot tell whether the account is playing; troved refuses the reset while it
     /// has a live session, so that no in-memory state is written back over it.
@@ -662,13 +681,16 @@ impl Profiles<'_> {
         let before_hash = encoding::sha256_hex(before_json.as_bytes());
         let reason = format!("before {RESET_ACTION}");
         let snapshot = insert_snapshot(&tx, account, &reason, &before_json)?;
-        let mut removed = [0u64; 5];
+        let mut removed = [0u64; 8];
         for (count, table) in removed.iter_mut().zip([
             "characters",
             "inventory",
             "collections",
             "profile_meta",
             "items",
+            "claims",
+            "player_metrics",
+            "board_scores",
         ]) {
             let deleted = tx.execute(
                 &format!("DELETE FROM {table} WHERE account_id = ?1"),
@@ -676,9 +698,8 @@ impl Profiles<'_> {
             )?;
             *count = u64::try_from(deleted).unwrap_or(u64::MAX);
         }
-        let [characters, inventory, collections, profile_meta, items] = removed;
-        let claims = tx.execute("DELETE FROM claims WHERE account_id = ?1", [account])?;
-        let claims = u64::try_from(claims).unwrap_or(u64::MAX);
+        let [characters, inventory, collections, profile_meta, items, ..] = removed;
+        let [.., claims, metrics, board_scores] = removed;
         let (wallets, entitlements) = shop::close(&tx, account, RESET_ACTION)?;
         let report = ResetReport {
             snapshot,
@@ -690,6 +711,8 @@ impl Profiles<'_> {
             wallets,
             entitlements,
             claims,
+            metrics,
+            board_scores,
             before_hash,
             after_hash: hash(&tx, account)?,
         };

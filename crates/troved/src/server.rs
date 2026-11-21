@@ -48,7 +48,7 @@ use crate::world::columns::{
 use crate::world::content::{
     CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates, StoreData,
 };
-use crate::world::host::{AdventureGrounds, HostRecipe, MapStream};
+use crate::world::host::{AdventureGrounds, Contests, HostRecipe, MapStream};
 use crate::world::ops::WorldOps;
 use crate::world::stamp::Blueprints;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
@@ -289,6 +289,8 @@ pub struct ServerBuilder {
     adventure_stream: MapStreamSettings,
     stream_pacing: StreamPacing,
     player_death: bool,
+    badges_earned: bool,
+    contests: bool,
     world_lifetime: Option<Duration>,
 }
 
@@ -359,6 +361,8 @@ impl ServerBuilder {
             adventure_stream: MapStreamSettings::default(),
             stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
+            badges_earned: true,
+            contests: true,
             world_lifetime: None,
         }
     }
@@ -415,6 +419,8 @@ impl ServerBuilder {
         });
         builder = builder.map_beyond(config.world.beyond());
         builder = builder.player_death(config.world.player_death == PlayerDeath::Experimental);
+        builder.badges_earned = config.world.badges == crate::config::Badges::Earned;
+        builder.contests = config.leaderboards.contests;
         builder = builder.world_lifetime(
             (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
         );
@@ -812,6 +818,11 @@ impl ServerBuilder {
             .map_err(|error| StartError::Invalid(format!("the store's catalogue: {error}")))?;
         let catalog = Arc::new(catalog);
         let host_catalog = Arc::clone(&catalog);
+        let contests = self.contests.then(|| {
+            let refusal = crate::world::content::item_refusal(&content, entry.players());
+            let boards = &content.leaderboards;
+            Arc::new(Contests::load(boards, &content.claims, refusal))
+        });
         if let Some(books) = &self.product_books {
             info!(
                 summary = %books.summary(),
@@ -821,6 +832,7 @@ impl ServerBuilder {
         // Every player has health: the maximum the hub entry's players have (crate::world::host).
         let player_health = entry.player_health();
         let player_death = self.player_death;
+        let badges_earned = self.badges_earned;
         // The entry's map columns give the hub its terrain and the cells block edits put back;
         // with streaming they are needed, without it they are used when they decode. They are
         // read into trove-world's model of them, which every column troved sends comes from, and
@@ -1010,6 +1022,8 @@ impl ServerBuilder {
             stream_pacing,
             player_health,
             player_death,
+            badges_earned,
+            contests,
             admins,
             catalog: host_catalog,
             mobs: host_mobs,
@@ -1022,6 +1036,7 @@ impl ServerBuilder {
         let (worlds, column_world, hub) = store
             .start_worlds(move |store| {
                 let mut host = recipe.build(store)?;
+                host.prune_board_scores(store);
                 // Each world loads on its own thread after this, its entry's columns encoded
                 // there.
                 let mut worlds = host.load_all(store, !threaded)?;

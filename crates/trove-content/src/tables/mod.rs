@@ -3,7 +3,7 @@
 //! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
 //! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
 //! upgrade stations and costs, the Loot Collector's yields, the Shadow Tower's floor sets, the
-//! fuel definitions and gardening's plants.
+//! fuel definitions, gardening's plants, the badges and the leaderboards.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -12,6 +12,7 @@
 
 mod abilities;
 mod attacks;
+mod badges;
 mod catalog;
 mod claims;
 mod class;
@@ -25,6 +26,7 @@ mod gems;
 mod items;
 mod keys;
 mod language;
+mod leaderboards;
 mod look;
 mod loot;
 mod mastery;
@@ -65,6 +67,7 @@ pub use attacks::{
     DamageParameters, EXPLOSION_COMPONENT, HealingParameters, MELEE_COMPONENT, MINING_DAMAGE_TYPE,
     PROJECTILE_COMPONENT, SHOOTER_COMPONENT,
 };
+pub use badges::{BADGES_PATH, BadgeGroup, BadgeTable, BadgeTier, Goal, MULTIPLIERS_PATH};
 pub use catalog::{
     AUGMENT_COMPONENT, Appearance, Booster, COIN_COMPONENT, COLLECTABLE_COMPONENT, CollectionBonus,
     DECAY_COMPONENT, DecayRule, Equip, Gear, Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef,
@@ -72,6 +75,7 @@ pub use catalog::{
     StatRoll, StoreItem, TOME_COMPONENT, TomeDef, UNLOCKER_COMPONENT, UnlockRule, WeightedStat,
     item_def,
 };
+pub use catalog::{BADGE_COMPONENT, DRAGON_SOUL_COMPONENT};
 pub use claims::{
     CLAIM_DIR, Claim, Claims, LoginSchedule, NEW_PLAYER_PATH, STAR_BAR_PATH, StarBarTiers,
     template_claim,
@@ -142,9 +146,10 @@ pub use effects::{REMOVE_COMPONENT, Remove};
 pub use effects::{SET_ALL, SET_ANY, TagOwner};
 pub use effects::{TRANSMUTE_COMPONENT, Transmutation, Transmute};
 pub use enums::{
-    SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward, gem_tier_upgrade,
-    gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule, profession,
-    recipe_item_type, repeat_increase_type, slot_type, upgrade_station, upgrade_type,
+    PLAYER_METRICS, SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward,
+    gem_tier_upgrade, gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule,
+    player_metric, profession, recipe_item_type, repeat_increase_type, slot_type, upgrade_station,
+    upgrade_type,
 };
 pub use fuel::{FUEL_NAMES, FuelDef, FuelDefs, FuelMode};
 pub use gems::{
@@ -160,6 +165,7 @@ pub use keys::{
     MOVESPEED, MoveKeys, ROTATE, ShotKeys, THROW_EVENTS,
 };
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
+pub use leaderboards::{Board, BoardSource, LEADERBOARDS_PATH, LeaderboardTable};
 pub use look::{
     ClassLook, EffectMappings, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR, SecondarySkin, Skin,
     SkinPart, Skins, SoundMapping, class_effects, class_look, load_skins, secondary_skin, skin,

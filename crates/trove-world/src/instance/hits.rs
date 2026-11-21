@@ -1382,15 +1382,15 @@ impl Sim {
         let factor = factor.map_or(1.0, |p| p.stats.experience_factor());
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let amount = (amount * factor).round() as u32;
-        let Some(gained) = self.grant(session, amount) else {
+        let Some(gained) = self.grant(session, amount, kills) else {
             return Vec::new();
         };
         self.to_all(&gained)
     }
 
-    /// `amount` experience for the active class of `session`'s player (crate::progress): its
-    /// [`WorldEvent::ExperienceGained`]; `None` when it is not here.
-    fn grant(&mut self, session: SessionId, amount: u32) -> Option<WorldEvent> {
+    /// `amount` experience of `kills` for the active class of `session`'s player
+    /// (crate::progress): its [`WorldEvent::ExperienceGained`]; `None` when it is not here.
+    fn grant(&mut self, session: SessionId, amount: u32, kills: u32) -> Option<WorldEvent> {
         let player = self.players.get_mut(&session)?;
         let class = player.class;
         let before = player.progress.get(&class).copied().unwrap_or_default();
@@ -1402,6 +1402,7 @@ impl Sim {
             amount,
             progress,
             levels,
+            kills,
         })
     }
 

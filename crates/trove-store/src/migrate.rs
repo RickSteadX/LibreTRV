@@ -42,6 +42,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(14, "0014_tower_arrivals.sql"),
     migration!(15, "0015_shop.sql"),
     migration!(16, "0016_claims.sql"),
+    migration!(17, "0017_metrics.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -139,6 +140,7 @@ mod tests {
                 "account_entitlements",
                 "accounts",
                 "audit_log",
+                "board_scores",
                 "characters",
                 "chest_items",
                 "chunk_edits",
@@ -150,7 +152,9 @@ mod tests {
                 "import_staging",
                 "inventory",
                 "items",
+                "lb_state",
                 "placed_objects",
+                "player_metrics",
                 "profile_meta",
                 "profile_snapshots",
                 "protected_areas",

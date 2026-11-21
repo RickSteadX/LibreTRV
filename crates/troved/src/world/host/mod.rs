@@ -174,8 +174,12 @@ use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
 
 mod admin;
+mod badges;
+mod boards;
 mod claims;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
+mod contests;
+pub(crate) use contests::Contests;
 pub(crate) use star_bar::DailySet;
 pub(crate) use tomes::TomeSet;
 mod collections;
@@ -193,6 +197,7 @@ mod outbox;
 mod plots;
 mod progress;
 mod star_bar;
+mod tally;
 mod tomes;
 mod unlocks;
 mod wallet;
@@ -213,6 +218,7 @@ pub(crate) use outbox::{
 pub(crate) use progress::{
     MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal, STAFF_PRIVILEGE,
 };
+pub(crate) use tally::{DRAGONS, SOULS_ROW, row_name};
 
 /// Most movement ticks of one session waiting for the store thread; ours.
 pub(crate) const TICKS_IN_FLIGHT: usize = 32;
@@ -412,6 +418,8 @@ pub(crate) struct HostRecipe {
     pub(crate) stream_pacing: StreamPacing,
     pub(crate) player_health: f64,
     pub(crate) player_death: bool,
+    pub(crate) badges_earned: bool,
+    pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) mobs: Option<Arc<MobCatalog>>,
@@ -445,6 +453,8 @@ impl HostRecipe {
         host.set_player_death(self.player_death);
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
+        host.set_badges_earned(self.badges_earned);
+        host.set_contests(store, self.contests.clone());
         if let Some(mobs) = &self.mobs {
             host.set_mobs(Arc::clone(mobs));
         }
@@ -792,6 +802,11 @@ struct Member {
     claims: Vec<claims::Listed>,
     /// When its last CLAIM ALL was answered ([`WorldHost::claim_all`]).
     claimed_all: Option<Instant>,
+    /// Its counters (`tally`); `None` when the stored ones did not read, its play then counting
+    /// nothing.
+    tally: Option<tally::Tally>,
+    /// Its leaderboard requests (`boards`).
+    asks: boards::Asks,
     /// Its ability inputs, which its game connection fills ([`WorldHost::drain_inbox`]).
     inbox: Inbox,
     /// What its client was told of the maps whose deltas carry their size (`encode::Told`).
@@ -917,9 +932,31 @@ pub(crate) struct WorldHost {
     store_changes: Option<usize>,
     /// The times of [`WorldHost::think`]'s phases, for `server.metrics`.
     think_phases: ThinkPhases,
+    /// When the members' counters are written next (`tally`); `None` before the first timer.
+    tallies_due: Option<Instant>,
+    /// When the members were last told their changed counters (`tally`).
+    tallies_told: Option<Instant>,
+    /// Whether badges are earned by play (`world.badges`, [`WorldHost::set_badges_earned`]), and
+    /// then the builder's badges that play earns: those with a group and rank (`badges`).
+    badges: Option<Arc<BTreeSet<String>>>,
+    /// While badges are earned, the recipes the gardening badge's tier asks known (`badges`).
+    badge_recipes: Option<BTreeSet<String>>,
     /// What each loaded world's players were sent, as its members last counted it
     /// ([`WorldHost::metrics`]).
     traffic: HashMap<WorldId, WorldTraffic>,
+    /// The leaderboards tracked (`boards`), the first end of their periods to come, their
+    /// rankings as last read, each with when, and whether it removes their old periods' scores
+    /// ([`WorldHost::prune_board_scores`]).
+    boards: Arc<boards::Boards>,
+    boards_end: Option<i64>,
+    rankings: HashMap<i64, (Instant, Arc<Vec<protocol::BoardRow>>)>,
+    prunes_boards: bool,
+    /// The contests it lists and pays and since when they pay, `None` while they are off
+    /// ([`WorldHost::set_contests`]), when the next pays every member, and the ended periods'
+    /// rankings they paid by, by board and end (`contests`).
+    contests: Option<(Arc<Contests>, i64)>,
+    contests_at: Option<i64>,
+    contest_rankings: HashMap<(i64, i64), Arc<Vec<protocol::BoardRow>>>,
 }
 
 /// One player's messages of an engine pass: its world events, its block hits and regrowth, which
@@ -1300,6 +1337,8 @@ impl WorldHost {
                  refused at their birth"
             );
         }
+        let boards = boards::Boards::new(&registry.content().leaderboards, &BTreeSet::new());
+        let boards = Arc::new(boards);
         let host = Self {
             registry,
             classes,
@@ -1329,7 +1368,18 @@ impl WorldHost {
             flash: false,
             store_changes: None,
             think_phases: ThinkPhases::default(),
+            tallies_due: None,
+            tallies_told: None,
+            badges: None,
+            badge_recipes: None,
             traffic: HashMap::new(),
+            boards,
+            boards_end: None,
+            rankings: HashMap::new(),
+            prunes_boards: false,
+            contests: None,
+            contests_at: None,
+            contest_rankings: HashMap::new(),
         };
         Ok(host)
     }
@@ -1589,6 +1639,9 @@ impl WorldHost {
             self.stored_extra(store, join.account, lootbox::BOOSTS_KEY);
         let events = self.registry.join(store, join.world, join.session, seed)?;
         let claims = self.listed_claims(store, join.account, join.started);
+        let now = Instant::now();
+        let at = (now, self.registry.wall_ms(now));
+        let tally = tally::Tally::stored(store, join.account, at, &self.boards);
         let swaps = self.swap_ins(join.session);
         let picks = self.picks_now(join.session, BTreeMap::new());
         self.log_stats(join.session);
@@ -1655,11 +1708,36 @@ impl WorldHost {
                 hidden,
                 claims,
                 claimed_all: None,
+                tally,
+                asks: boards::Asks::default(),
                 inbox: Inbox::default(),
                 told: encode::Told::default(),
             },
         );
         self.keep_look(join.session);
+        self.count_login_day(store, join.session, now);
+        let progress = self
+            .registry
+            .player_progress(join.session)
+            .unwrap_or_default();
+        let progress = (progress.into_iter())
+            .filter_map(|(class, p)| Some((self.classes.wire(class)?, p)))
+            .collect();
+        self.count_paragon(join.session, &progress, true);
+        // The boards of stored values start from them (design section 2.2).
+        self.score(join.session, boards::Source::Mastery, mastery.total as f64);
+        self.follow_class(join.session);
+        // The spawn, built after the join, shows them; the badges and contests are checked at the
+        // next think, after the entry (`badges`, `contests`).
+        let (earned, contests) = (self.badges.is_some(), self.contests.is_some());
+        if let Some(tally) = self
+            .members
+            .get_mut(&join.session)
+            .and_then(|m| m.tally.as_mut())
+        {
+            tally.told();
+            (tally.due, tally.contests) = (earned, contests);
+        }
         // The entry's map data went out in the variant then in force: when a protection switch
         // came since (while the player was entering), trove-world queued its columns to go again.
         self.send_resent(join.session);
@@ -1873,6 +1951,17 @@ impl WorldHost {
             .and_then(|member| member.new_player);
         let schedule = self.registry.content().new_player.as_ref();
         let profile = profile.with_login_rewards(days.zip(schedule.map(|schedule| schedule.id)));
+        let tally = self
+            .members
+            .get_mut(&session)
+            .and_then(|m| m.tally.as_mut());
+        let (metrics, souls) = tally.map_or_else(Default::default, |tally| {
+            tally.told();
+            (Some(tally.values().to_vec()), tally.souls())
+        });
+        let profile = profile.with_metrics(metrics, souls);
+        let favorites = self.stored_extra::<Option<_>>(store, account, boards::FAVORITES_KEY);
+        let profile = profile.with_board_favorites(favorites);
         Some(profile.with_deconstructed(records))
     }
 
@@ -1905,6 +1994,7 @@ impl WorldHost {
         let registry = &mut self.registry;
         let harvest = named.and_then(|upkeep| registry.harvest(session, |_, e| e == upkeep, now));
         if let Some(events) = harvest {
+            self.count_plants(session, &events);
             self.route(events, None);
             return;
         }
@@ -2632,6 +2722,10 @@ impl WorldHost {
             member.count_into(self.traffic.entry(world).or_default());
         }
         let was_hidden = member.seat == (Seat::Puppet { visible: false });
+        let left = member.tally.as_mut().map(|tally| (member.account, tally));
+        let now = Instant::now();
+        let at = (now, self.registry.wall_ms(now));
+        tally::write(store, left.into_iter().collect(), at);
         self.keep_crafting_at_leave(store, session, member.account);
         match self.registry.leave(store, session) {
             Ok(departure) => {
@@ -3610,6 +3704,7 @@ impl WorldHost {
         self.keep_look(session);
         self.keep_swaps(session, swaps.unwrap_or_default());
         self.route(events, None);
+        self.follow_class(session);
         let key = self
             .registry
             .content()
@@ -3664,8 +3759,9 @@ impl WorldHost {
     // ----- mobs alive, and combat ------------------------------------------------------------
 
     /// The store thread's timer ([`trove_world::mobs::TICK`]): first the wall clock keeps to the
-    /// system's ([`Registry::follow_system_clock`]) and every player's ability inbox is drained,
-    /// in session order ([`WorldHost::drain_inbox`]), then trove-world's tick
+    /// system's ([`Registry::follow_system_clock`]), the boards whose period ended start the next
+    /// before anything counts ([`WorldHost::roll_boards`]), and every player's ability inbox is
+    /// drained, in session order ([`WorldHost::drain_inbox`]), then trove-world's tick
     /// ([`Registry::tick`]) moves the mobs, lands their swings, takes the dead away, heals hurt
     /// players, runs the abilities, effects and bullets of the engine, which never become
     /// [`Strike`]s, and regrows worn blocks; the run's rooms it cleared open their next portals
@@ -3687,6 +3783,7 @@ impl WorldHost {
         // At the real instant, not `now`: the two clocks are compared as they run.
         let system = crate::tower::now_ms();
         self.registry.follow_system_clock(Instant::now(), system);
+        self.roll_boards(store, now);
         let mut sessions: Vec<SessionId> = self.members.keys().copied().collect();
         sessions.sort_unstable();
         for session in sessions {
@@ -3698,6 +3795,10 @@ impl WorldHost {
         events.extend(self.registry.open_next_portals(store));
         let ticked = Instant::now();
         self.route_engine(store, events, now);
+        self.count_acts();
+        self.new_login_days(store, now);
+        self.pay_badges(store);
+        self.pay_contests(store, now);
         self.expire_patrons(store, now);
         self.new_star_days(now);
         self.new_bonus_days(now);
@@ -3705,6 +3806,7 @@ impl WorldHost {
         self.route(decayed, None);
         self.tell_flash(now);
         self.tell_store(now);
+        self.tell_tallies(now);
         let routed = Instant::now();
         for member in self.members.values_mut() {
             let pushed = member.world.flush();
@@ -4370,6 +4472,8 @@ impl WorldHost {
             ));
         }
         self.deliver_frame(session, frame, Delivery::Reliable);
+        self.score(session, boards::Source::Xp, f64::from(amount));
+        self.count_paragon(session, &profile.progress, false);
         if levels > 0 {
             self.keep_look(session);
             self.follow_level(store, session);
@@ -4925,7 +5029,8 @@ impl WorldHost {
     }
 
     /// Keeps each floor that `events` tell a player it cleared (step T9), at the wall clock, and
-    /// its time (step T12A1); its own client is told the clear (`OnFloorSetCompleted`, with its
+    /// its time (step T12A1) with its floor set's board (`boards`), and counts its boss's kills
+    /// (`tally`); its own client is told the clear (`OnFloorSetCompleted`, with its
     /// floor's `clear_list`) and its own 0x272 goes again after it, for the Pinnacle's tower
     /// window (step T12A3).
     fn keep_clears(&mut self, store: &mut Store, events: &[Outgoing]) {
@@ -4951,6 +5056,9 @@ impl WorldHost {
                 let mut times: Times = self.stored_extra(store, account, TIMES_KEY);
                 times.record(floor, difficulty, seconds, now);
                 kept = kept.and(self.store_extra(store, account, TIMES_KEY, &times));
+                let set = i64::try_from(floor).unwrap_or_default() - 1;
+                let source = boards::Source::Tower(set, difficulty as i64);
+                self.score(outgoing.to, source, f64::from(seconds));
             }
             match kept {
                 Ok(()) => {
@@ -4965,6 +5073,9 @@ impl WorldHost {
             let seconds = seconds.unwrap_or_default();
             let clear =
                 protocol::floor_set_completed(entity.0, floor, difficulty as i64, seconds, list);
+            if let Some(set) = row.map(|row| row.set.clone()) {
+                self.count_boss(outgoing.to, &set, difficulty);
+            }
             let mut frame = vec![clear];
             match tower_update(entity.0, &self.tower_shown(store, account)) {
                 Ok(update) => frame.push(update),
@@ -5680,6 +5791,7 @@ impl WorldHost {
     /// Routes the events of `session`'s block edit `edit` ([`WorldHost::route`]), or logs why it
     /// did nothing.
     fn edit_done(&mut self, session: SessionId, edit: Result<EditApplied, WorldError>) {
+        self.count_edit(session, edit.as_ref().ok());
         match edit {
             Ok(applied) => {
                 self.route(applied.events, None);
@@ -5804,6 +5916,7 @@ impl WorldHost {
             {
                 continue;
             }
+            self.count(to, &event);
             if let WorldEvent::PowerRankChanged { .. } = event {
                 self.log_stats(to);
             }

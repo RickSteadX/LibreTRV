@@ -48025,16 +48025,16 @@ impl ::core::fmt::Debug for WorldJoinResult {
 /// Unsolicited in S1 (OBSERVED). P1 prints every field with its generic decoder, which may render a wire-6 value as LeaderboardRecords. The meanings of the integers are UNKNOWN.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct WorldLeaderboardEntries {
-    /// Field 0: u32, optional.
-    pub unknown_0: ::core::option::Option<u32>,
-    /// Field 1: u32, optional.
-    pub unknown_1: ::core::option::Option<u32>,
-    /// Field 2: u32, optional.
-    pub unknown_2: ::core::option::Option<u32>,
-    /// Field 3: u32, optional.
-    pub unknown_3: ::core::option::Option<u32>,
-    /// Field 4: u32, optional.
-    pub unknown_4: ::core::option::Option<u32>,
+    /// Field 0: i32, optional.
+    pub unknown_0: ::core::option::Option<i32>,
+    /// Field 1: i64, optional.
+    pub unknown_1: ::core::option::Option<i64>,
+    /// Field 2: i64, optional.
+    pub unknown_2: ::core::option::Option<i64>,
+    /// Field 3: i64, optional.
+    pub unknown_3: ::core::option::Option<i64>,
+    /// Field 4: i32, optional.
+    pub unknown_4: ::core::option::Option<i32>,
     /// Field 5: bytes, personal (masked in Debug).
     ///
     /// a records blob, perhaps P1's LeaderboardRecords (blobs.yaml); not checked. Most of its strings are length-prefixed and alphanumeric, so INFERRED to hold other players' names
@@ -48080,27 +48080,27 @@ impl ::trove_codec::__gen::FieldSet for WorldLeaderboardEntries {
             match __field.num {
                 0 if unknown_0.is_none() => {
                     unknown_0 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::int::<u32>(M, "unknown_0", __field)?,
+                        ::trove_codec::__gen::int::<i32>(M, "unknown_0", __field)?,
                     );
                 }
                 1 if unknown_1.is_none() => {
                     unknown_1 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::int::<u32>(M, "unknown_1", __field)?,
+                        ::trove_codec::__gen::int::<i64>(M, "unknown_1", __field)?,
                     );
                 }
                 2 if unknown_2.is_none() => {
                     unknown_2 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::int::<u32>(M, "unknown_2", __field)?,
+                        ::trove_codec::__gen::int::<i64>(M, "unknown_2", __field)?,
                     );
                 }
                 3 if unknown_3.is_none() => {
                     unknown_3 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::int::<u32>(M, "unknown_3", __field)?,
+                        ::trove_codec::__gen::int::<i64>(M, "unknown_3", __field)?,
                     );
                 }
                 4 if unknown_4.is_none() => {
                     unknown_4 = ::core::option::Option::Some(
-                        ::trove_codec::__gen::int::<u32>(M, "unknown_4", __field)?,
+                        ::trove_codec::__gen::int::<i32>(M, "unknown_4", __field)?,
                     );
                 }
                 5 if records.is_none() => {
@@ -65193,6 +65193,8 @@ pub mod net_events {
         pub const ON_CLAIM_LISTING_SUCCESS: &str = "OnClaimListingSuccess";
         ///`OnClassChangeComplete`.
         pub const ON_CLASS_CHANGE_COMPLETE: &str = "OnClassChangeComplete";
+        ///`OnCompletedBadge`.
+        pub const ON_COMPLETED_BADGE: &str = "OnCompletedBadge";
         ///`OnCompletedObjective`.
         pub const ON_COMPLETED_OBJECTIVE: &str = "OnCompletedObjective";
         ///`OnConsumeFailed`.
@@ -66363,13 +66365,13 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "GetLeaderboardFriendsInternal",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(362),
             handled: &[],
-            sent: &[&[ParamKind::Uint, ParamKind::Int64, ParamKind::Int64]],
+            sent: &[&[ParamKind::Int64, ParamKind::ListInt64, ParamKind::Int64]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "GetLeaderboardInternal",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(362),
             handled: &[],
             sent: &[
                 &[ParamKind::Int64, ParamKind::Int, ParamKind::Int, ParamKind::Int64],
@@ -66377,7 +66379,7 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "GetLeaderboardRadiusFriendsInternal",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(362),
             handled: &[],
             sent: &[
                 &[
@@ -66390,9 +66392,9 @@ pub mod net_events {
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "GetLeaderboardRadiusInternal",
-            component: ::core::option::Option::None,
+            component: ::core::option::Option::Some(362),
             handled: &[],
-            sent: &[&[ParamKind::Int, ParamKind::Int64]],
+            sent: &[&[ParamKind::Int64, ParamKind::Int, ParamKind::Int64]],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "GetListingsInternal",
@@ -66819,6 +66821,12 @@ pub mod net_events {
             component: ::core::option::Option::Some(10),
             handled: &[&[]],
             sent: &[&[]],
+        },
+        ::trove_codec::__gen::NetEventSignature {
+            name: "OnCompletedBadge",
+            component: ::core::option::Option::Some(297),
+            handled: &[&[ParamKind::String, ParamKind::Int]],
+            sent: &[],
         },
         ::trove_codec::__gen::NetEventSignature {
             name: "OnCompletedObjective",

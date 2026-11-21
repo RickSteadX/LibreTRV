@@ -38,7 +38,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::Deserialize;
 use tracing::{info, warn};
-use trove_content::tables::{Claims, Modifier, StoreItem};
+use trove_content::tables::{Claims, Modifier, StoreItem, collection_type};
 use trove_entity::{BuildError, Val};
 use trove_store::{AccountId, Actor, Currency};
 use trove_world::boosts::boost;
@@ -530,6 +530,9 @@ pub struct Product {
     pub home: String,
     /// What it gives: each `KGrantType`, target and count.
     pub grants: Vec<(i64, String, u32)>,
+    /// The badges a claim gives, by key, which only a world of earned badges gives
+    /// (`crate::world::host`'s badges).
+    pub badges: Vec<String>,
     /// Its prices in credits and in cubits.
     pub prices: [Option<u32>; 2],
     /// Its image; none when empty.
@@ -647,6 +650,16 @@ impl Product {
         }
         Ok((product.into_val(), granted))
     }
+}
+
+/// Why troved serves no use of an item, by its path, as the store's load check has it for an item
+/// it sells; `None` when it serves one (badges and leaderboards design section 4.6).
+pub(crate) fn item_refusal<'a>(
+    content: &'a WorldContent,
+    players: &'a PlayerBuilder,
+) -> impl Fn(&str) -> Option<&'static str> + 'a {
+    let uses = Uses::of(content, players, &[]);
+    move |path| uses.refusal(path)
 }
 
 /// The items troved serves a use of, and the collectables and recipes its players own (module
@@ -1128,16 +1141,26 @@ impl Catalog {
     /// `claiming` says.
     #[must_use]
     pub(crate) fn claimed(&self, claims: &Claims, keys: &[String], claiming: Claiming) -> Product {
-        let (mut named, mut grants) = (Vec::new(), Vec::new());
+        let (mut named, mut grants, mut badges) = (Vec::new(), Vec::new(), Vec::new());
         let (mut credits, mut cubits, mut days) = (0_u32, 0_u32, 0_u32);
         for (key, claim) in keys.iter().filter_map(|key| Some((key, claims.get(key)?))) {
             let conveyed = claim.products.iter().filter_map(|id| self.unlock(id, None));
             let conveyed: Vec<Product> = conveyed.collect();
             let stacks = claim.items.iter().filter(|_| claiming == Claiming::Items);
-            if claim.points == 0 && conveyed.is_empty() && stacks.clone().next().is_none() {
+            let badge = claim
+                .collectables
+                .iter()
+                .filter(|c| c.kind == collection_type::BADGE);
+            let badge: Vec<String> = badge.map(|c| c.key.clone()).collect();
+            if claim.points == 0
+                && conveyed.is_empty()
+                && stacks.clone().next().is_none()
+                && badge.is_empty()
+            {
                 continue;
             }
             named.push(key.as_str());
+            badges.extend(badge);
             cubits = cubits.saturating_add(claim.points);
             grants.extend(stacks.map(|(item, count)| (GRANT_ITEM, item.clone(), *count)));
             for product in conveyed {
@@ -1149,6 +1172,7 @@ impl Catalog {
         Product {
             id: named.join(","),
             grants,
+            badges,
             gives_credits: credits,
             gives_cubits: cubits,
             patron_days: days,

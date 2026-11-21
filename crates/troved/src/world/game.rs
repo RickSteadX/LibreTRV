@@ -527,11 +527,15 @@ async fn enter(
         .call_world(move |store, world| {
             world.join_deferred(store, join).map(|present| {
                 let profile = world.own_profile(store, session);
-                (present, profile, world.inbox(session), world.weekday())
+                let day = (
+                    world.weekday(),
+                    world.contests_body(std::time::Instant::now()),
+                );
+                (present, profile, world.inbox(session), day)
             })
         })
         .await;
-    let (present, profile, inbox, weekday) = match joined {
+    let (present, profile, inbox, (weekday, contests)) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             info!(%error, "the world refused the player");
@@ -568,6 +572,7 @@ async fn enter(
     context.profile = profile;
     context.embedded_ids = embedded;
     context.weekday = Some(weekday);
+    context.contests = contests;
     conn.send_all(
         &player
             .instance
@@ -733,6 +738,43 @@ async fn net_event(
             );
             let host = &player.instance.host;
             _ = host.post_world(move |store, world| world.login_rewards(store, session, opened));
+            Ok(())
+        }
+        board
+            if entry.joined
+                && event.event_constant == Some(net_event::LEADERBOARDS_COMPONENT_ID)
+                && net_event::BOARD_REQUESTS.contains(&board) =>
+        {
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let session = player.session;
+            match net_event::board_request(&event.event_name, &params) {
+                Some(ask) => {
+                    _ = player.instance.host.post_world(move |store, world| {
+                        world.board(store, session, ask, std::time::Instant::now());
+                    })
+                }
+                None => note_event(
+                    entry,
+                    &name,
+                    "a leaderboard request in another layout; ignored",
+                ),
+            }
+            Ok(())
+        }
+        net_event::ADD_FAVORITE | net_event::REMOVE_FAVORITE
+            if entry.joined
+                && event.event_constant == Some(net_event::LEADERBOARDS_COMPONENT_ID) =>
+        {
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let (session, add) = (player.session, event.event_name == net_event::ADD_FAVORITE);
+            match params.first().and_then(net_event::Param::as_i64) {
+                Some(board) => {
+                    _ = player.instance.host.post_world(move |store, world| {
+                        world.favorite(store, session, (board, add), std::time::Instant::now());
+                    })
+                }
+                None => note_event(entry, &name, "a favourite in another layout; ignored"),
+            }
             Ok(())
         }
         net_event::CLIENT_CLAIMED | net_event::CLIENT_CLAIMED_ALL if entry.joined => {

@@ -2,7 +2,8 @@
 //! (docs/gear-plan.md step 9c): `xp.grant` over the admin socket reaches a player in the hub as a
 //! kill's experience does, its level up with it, and `level.set` of an account in no world is
 //! stored for its next entry; `mastery.set` in no world is in the next entry's 0x1C4, and
-//! `mastery.grant` reaches the player at once on the mastery's component. Every value is made up.
+//! `mastery.grant` reaches the player at once on the mastery's component; `boards.show` and
+//! `boards.clear` read and clear an experience board. Every value is made up.
 
 mod support;
 
@@ -280,4 +281,86 @@ async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
     assert_eq!(mastery.get(0, 1), Some(Val::Int(4)));
     assert_eq!(mastery.get(0, 3), None, "owner only");
     drop(player);
+}
+
+const BOARDS_GLYPH: u64 = 900_000_000_000_963;
+const BOARDS_EMAIL: &str = "zq.boards@example.invalid";
+
+/// Badges and leaderboards steps BL6A to BL6B over the admin socket, on a made-up weekly
+/// experience board 21005 and mastery board 1: `xp.grant` to a player in a world is on the board
+/// at once and `level.set` adds nothing; `boards.clear` of board 1 is refused, and of 21005 removes
+/// the stored row and the world's unwritten score, so that `boards.show` lists no one after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admins_experience_ranks_this_week_and_a_cleared_board_stays_empty() {
+    use trove_admin::results::BoardReport;
+    use trove_admin::{BoardsClearParams, BoardsShowParams};
+    use trove_content::tables::{Board, BoardSource, LeaderboardTable};
+
+    let board = |id, reset, tracking, source| Board {
+        id,
+        name: String::new(),
+        reset,
+        contest_only: false,
+        tracking,
+        source,
+    };
+    let mut content = std::sync::Arc::unwrap_or_clone(troved::world::tables::placeholder());
+    content.leaderboards = LeaderboardTable {
+        boards: [
+            (21005, board(21005, 2, 1, BoardSource::XpAllClasses)),
+            (1, board(1, 0, 0, BoardSource::MetaExperience)),
+        ]
+        .into(),
+    };
+    let harness = Harness::start_with(Options {
+        world_content: Some(std::sync::Arc::new(content)),
+        ..Options::default()
+    })
+    .await;
+    let id = harness.allow_and_skip(BOARDS_GLYPH, "Zq Boards").await;
+    let account = || AccountRef::Id(AccountId(id));
+    let _player = enter(&harness, BOARDS_GLYPH, BOARDS_EMAIL, 1).await;
+    let mut admin = harness.admin().await;
+    let show = || {
+        Request::BoardsShow(BoardsShowParams {
+            board: 21005,
+            last: false,
+        })
+    };
+    let scores = |report: &BoardReport| {
+        let rows = report.rows.iter();
+        rows.map(|row| (row.account.id, row.score))
+            .collect::<Vec<_>>()
+    };
+
+    let _: ClassProgressReport = admin
+        .call_as(&Request::XpGrant(XpGrantParams {
+            account: account(),
+            amount: 65,
+            class: None,
+        }))
+        .await
+        .unwrap();
+    let _: ClassProgressReport = admin
+        .call_as(&Request::LevelSet(LevelSetParams {
+            account: account(),
+            level: 7,
+            class: None,
+        }))
+        .await
+        .unwrap();
+    let shown: BoardReport = admin.call_as(&show()).await.unwrap();
+    assert_eq!(scores(&shown), [(AccountId(id), 65.0)]);
+
+    let clear = |board| {
+        Request::BoardsClear(BoardsClearParams {
+            board,
+            account: None,
+        })
+    };
+    assert!(admin.call_as::<BoardReport>(&clear(1)).await.is_err());
+    let cleared: BoardReport = admin.call_as(&clear(21005)).await.unwrap();
+    assert_eq!((cleared.removed, scores(&cleared)), (Some(1), Vec::new()));
+    let shown: BoardReport = admin.call_as(&show()).await.unwrap();
+    assert_eq!(scores(&shown), []);
 }

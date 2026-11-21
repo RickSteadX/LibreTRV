@@ -327,11 +327,12 @@ pub use moves::{InventoryError, InventoryRequest};
 pub use objects::{MAX_WORLD_OBJECTS, ObjectCatalog, ObjectItem, ObjectSpec, ObjectView};
 pub use progress::Progress;
 pub use registry::{
-    BlocksBroken, CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan, FlatWorlds,
-    FlushReport, MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement, ObjectRemoval,
-    ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry, RegistryOptions,
-    ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits, TransferDecision,
-    TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget, world_expired,
+    Act, BlocksBroken, CornerstonePlacement, CornerstoneRemoval, Departure, FlatWorldPlan,
+    FlatWorlds, FlushReport, MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement,
+    ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry,
+    RegistryOptions, ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits,
+    TransferDecision, TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget,
+    world_expired,
 };
 pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};

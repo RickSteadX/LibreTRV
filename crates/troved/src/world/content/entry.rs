@@ -424,6 +424,19 @@ fn daily_bonus_days(services: &[Part<ServiceEntity>]) -> Option<(usize, Vec<Part
     })
 }
 
+/// The index in `services` of the first that holds a contests 0x2E6, when it takes troved's
+/// ([`with_component`], logged once); `None` when none holds one or it cannot.
+fn contests_service(services: &[Part<ServiceEntity>]) -> Option<usize> {
+    let wire = crate::protocol::CONTESTS_COMPONENT;
+    let holds = |service: &Part<ServiceEntity>| {
+        let view = EntityView::parse(&service.part.entity).ok();
+        view.is_some_and(|view| view.component(wire).is_some())
+    };
+    let at = services.iter().position(holds)?;
+    // What it refuses is the entity, whatever the body.
+    with_component(&services[at], wire, &[]).map(|_| at)
+}
+
 /// `service` with `body` in place of the component `wire` its entity holds, every other
 /// component and the entity's header as captured, so the file's substitutions of the entity's id
 /// still apply; `None` when it holds no such component. An entity troved cannot take apart and
@@ -641,6 +654,8 @@ pub struct HubEntry {
     starter: Option<i64>,
     /// The Daily Bonus service's index in `services` and it on each weekday ([`daily_bonus_days`]).
     daily_bonus: Option<(usize, Vec<Part<ServiceEntity>>)>,
+    /// The contests service's index in `services` ([`contests_service`]).
+    contests: Option<usize>,
     summary: HubEntrySummary,
 }
 
@@ -779,6 +794,7 @@ impl HubEntry {
             }
         }
         let daily_bonus = daily_bonus_days(&parts.services);
+        let contests = contests_service(&parts.services);
         let mut plots = Vec::new();
         for phase in &mut script {
             phase.retain(|slot| {
@@ -824,6 +840,7 @@ impl HubEntry {
             players,
             starter,
             daily_bonus,
+            contests,
             summary,
         })
     }
@@ -892,6 +909,7 @@ impl HubEntry {
         let at = Slot::Service(self.services.len() - 1);
         self.script[PLAYER_LOADED].insert(0, at);
         self.daily_bonus = daily_bonus_days(&self.services);
+        self.contests = contests_service(&self.services);
         self
     }
 
@@ -1067,6 +1085,7 @@ impl HubEntry {
             .daily_bonus
             .as_ref()
             .and_then(|_| daily_bonus_days(&services));
+        let contests = self.contests.and_then(|_| contests_service(&services));
         Self {
             descriptor: Some(Part {
                 part: descriptor,
@@ -1086,6 +1105,7 @@ impl HubEntry {
             players: Arc::clone(&self.players),
             starter: self.starter,
             daily_bonus,
+            contests,
             summary,
         }
     }
@@ -1520,25 +1540,31 @@ impl HubEntry {
         let ids = Ids::new(self.captured_own, &self.entities, entry);
         self.script[phase]
             .iter()
-            .filter_map(|slot| self.message(*slot, &ids, own_entity, entry.weekday))
+            .filter_map(|slot| self.message(*slot, &ids, own_entity, entry))
             .collect()
     }
 
-    /// The message of `slot` for the entry `ids` describes, the Daily Bonus service on `weekday`.
+    /// The message of `slot` for the entry `ids` describes, the Daily Bonus service on the
+    /// context's weekday, the service holding a 0x2E6 with the context's contests.
     fn message(
         &self,
         slot: Slot,
         ids: &Ids,
         own_entity: Option<&Bytes>,
-        weekday: Option<i64>,
+        entry: &EntryContext,
     ) -> Option<RawMessage> {
         Some(match slot {
             Slot::Descriptor => self.descriptor.as_ref()?.filled(ids).encode(),
             Slot::Service(at) => {
                 let bonus = self.daily_bonus.as_ref().filter(|(bonus, _)| *bonus == at);
-                let today = bonus.zip(weekday.and_then(|day| usize::try_from(day).ok()));
+                let today = bonus.zip(entry.weekday.and_then(|day| usize::try_from(day).ok()));
                 let today = today.and_then(|((_, days), day)| days.get(day));
-                today.or(self.services.get(at))?.filled(ids).encode()
+                let service = today.or(self.services.get(at))?;
+                let wire = crate::protocol::CONTESTS_COMPONENT;
+                let ours = self.contests == Some(at);
+                let contests = entry.contests.as_deref().filter(|_| ours);
+                let contests = contests.and_then(|body| with_component(service, wire, body));
+                contests.as_ref().unwrap_or(service).filled(ids).encode()
             }
             Slot::Notice(at) => self.notices.get(at)?.encode(),
             Slot::Permission => self.permission.as_ref()?.filled(ids).encode(),

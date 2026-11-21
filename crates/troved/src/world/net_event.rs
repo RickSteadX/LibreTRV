@@ -653,6 +653,12 @@ pub const TOMES_COMPONENT_ID: u32 = component(TOME_XP_NAG);
 /// A world entry's login moment, `()` on the own 0xDA: the client's first of a run opens the
 /// Welcome screen (FACT, `FUN_14026e790`; rewards design section 4.4).
 pub const ON_LOGIN_BONUS: &str = "OnLoginBonus";
+/// A badge tier the player earned, `(string group, int rank)`, on the own 0x252: its client plays
+/// the badge's sound and particle and "Badge Acquired!" (FACT, `FUN_140604230`; OBSERVED form, 5
+/// of 5 unlocks in the goldens; badges and leaderboards design section 3.4).
+pub const ON_COMPLETED_BADGE: &str = "OnCompletedBadge";
+/// Field 4 of [`ON_COMPLETED_BADGE`]: 297, the own 0x252.
+pub const BADGES_COMPONENT_ID: u32 = component(ON_COMPLETED_BADGE);
 /// Field 4 of [`ON_LOGIN_BONUS`]: 109, the own 0xDA.
 pub const LOGIN_BONUS_COMPONENT_ID: u32 = component(ON_LOGIN_BONUS);
 /// The New Player Rewards window shown, `()` on the own 0x350: its days unlocked claimed (FACT,
@@ -662,6 +668,81 @@ pub const NOTIFY_OPENED_UI: &str = "NotifyOpenedUI";
 pub const REFRESH_DAILY_REWARDS: &str = "RefreshDailyRewards";
 /// Field 4 of the New Player Rewards' events: 424, the own 0x350.
 pub const LOGIN_REWARDS_COMPONENT_ID: u32 = component(NOTIFY_OPENED_UI);
+/// A leaderboard's page, `(i64 board, int first, int last, i64 request)` on the own 0x2D4 (FACT,
+/// `FUN_14025a090`), answered with `WORLD_LEADERBOARD_ENTRIES` (badges and leaderboards design
+/// section 4.3).
+pub const GET_LEADERBOARD: &str = "GetLeaderboardInternal";
+/// The rows around the player, `(i64 board, int radius, i64 request)` (FACT, `FUN_14025a3d0`),
+/// which a board's opening asks first.
+pub const GET_LEADERBOARD_RADIUS: &str = "GetLeaderboardRadiusInternal";
+/// The rows of the player's friends, `(i64 board, list[i64] ids, i64 request)` (FACT,
+/// `FUN_14025a200`).
+pub const GET_LEADERBOARD_FRIENDS: &str = "GetLeaderboardFriendsInternal";
+/// The same with the friends' count first, `(i64 board, int count, list[i64] ids, i64 request)`
+/// (FACT, `FUN_14025a590`).
+pub const GET_LEADERBOARD_RADIUS_FRIENDS: &str = "GetLeaderboardRadiusFriendsInternal";
+/// A board ticked Favorite, `(i64 board)` (FACT, the authority's `FUN_1406900e0`).
+pub const ADD_FAVORITE: &str = "AddFavorite";
+/// A board's Favorite unticked, `(i64 board)` (FACT).
+pub const REMOVE_FAVORITE: &str = "RemoveFavorite";
+/// Field 4 of the leaderboard requests and the favourites: 362, the own 0x2D4.
+pub const LEADERBOARDS_COMPONENT_ID: u32 = component(GET_LEADERBOARD);
+/// The leaderboard requests (`crate::world::game`), each with [`LEADERBOARDS_COMPONENT_ID`].
+pub const BOARD_REQUESTS: [&str; 4] = [
+    GET_LEADERBOARD,
+    GET_LEADERBOARD_RADIUS,
+    GET_LEADERBOARD_FRIENDS,
+    GET_LEADERBOARD_RADIUS_FRIENDS,
+];
+
+/// What a leaderboard request asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoardAsk {
+    /// The positions `first` to `last`, from 1.
+    Page(i32, i32),
+    /// The positions within the radius of the player's.
+    Radius(i32),
+    /// The rows of these accounts and the player's, ranked among themselves.
+    Friends(Vec<i64>),
+}
+
+/// A leaderboard request: its board, what it asks and its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoardRequest {
+    /// The board; the Shadow Tower's are negative.
+    pub board: i64,
+    /// What it asks for.
+    pub ask: BoardAsk,
+    /// The client's id of the request, which the answer names.
+    pub request: i64,
+}
+
+/// The leaderboard request `name` with `params`, in the forms of [`BOARD_REQUESTS`]; `None` for
+/// any other.
+#[must_use]
+pub fn board_request(name: &str, params: &[Param]) -> Option<BoardRequest> {
+    let int = |param: &Param| i32::try_from(param.as_i64()?).ok();
+    let (board, ask, request) = match (name, params) {
+        (GET_LEADERBOARD, [board, first, last, request]) => {
+            (board, BoardAsk::Page(int(first)?, int(last)?), request)
+        }
+        (GET_LEADERBOARD_RADIUS, [board, radius, request]) => {
+            (board, BoardAsk::Radius(int(radius)?), request)
+        }
+        (GET_LEADERBOARD_FRIENDS, [board, Param::List(ids), request])
+        | (GET_LEADERBOARD_RADIUS_FRIENDS, [board, _, Param::List(ids), request]) => {
+            let ids = ids.iter().filter_map(Param::as_i64).collect();
+            (board, BoardAsk::Friends(ids), request)
+        }
+        _ => return None,
+    };
+    Some(BoardRequest {
+        board: board.as_i64()?,
+        ask,
+        request: request.as_i64()?,
+    })
+}
+
 /// The Loot Collector's events (`crate::world::game`), each with [`DECONSTRUCT_COMPONENT_ID`].
 pub const DECONSTRUCT_EVENTS: [&str; 3] = [DECONSTRUCT, BUY_BACK, ON_ITEM_LOCKED];
 /// An item's Loot Collector lock its player set, `(bool)` in `ReceiveItemRPCFromClient`'s

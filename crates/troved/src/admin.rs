@@ -64,7 +64,7 @@ use trove_admin::{
     AccountRef, AdminBackend, AdminError, CollectionKindName, ContainerName, ItemSearchKind,
     Request, Timestamp, WorldRef, to_result,
 };
-use trove_content::tables::{item_rarity, item_type, profession};
+use trove_content::tables::{PLAYER_METRICS, item_rarity, item_type, player_metric, profession};
 use trove_store::{
     Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ErrorClass, ImportState,
     ProfileTable, Store, StoreError, World, WorldId, WorldKind,
@@ -80,8 +80,8 @@ use crate::server::Shared;
 use crate::store_actor::WorldHandle;
 use crate::token::fill_random;
 use crate::world::host::{
-    AdHoc, DailySet, Gift, GiftRefusal, MasteryMade, ProgressMade, ProgressRefusal, TomeSet,
-    WorldHost,
+    AdHoc, DRAGONS, DailySet, Gift, GiftRefusal, MasteryMade, ProgressMade, ProgressRefusal,
+    SOULS_ROW, TomeSet, WorldHost, row_name,
 };
 use crate::world::puppets::{FollowTarget, PuppetAction, PuppetError, PuppetReport, PuppetSpec};
 use crate::world_threads::SEAT_WAIT;
@@ -158,6 +158,25 @@ impl Backend {
             .store(move |store| Ok(resolve_world(store, &target)?.id))
             .await?;
         Self::run_on(self.host_of_world(world), job).await
+    }
+
+    /// Runs `job` on each world thread's host while worlds have threads of their own; the store
+    /// thread's host is the caller's to run.
+    async fn on_world_threads<F>(&self, job: F) -> Result<(), AdminError>
+    where
+        F: Fn(&mut Store, &mut WorldHost) + Clone + Send + 'static,
+    {
+        if self.shared.threads.threaded() {
+            for host in self.shared.worlds.hosts() {
+                let job = job.clone();
+                Self::run_on(host, move |store, host| {
+                    job(store, host);
+                    Ok(())
+                })
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     /// The thread of the served world `world`, else the store thread's host.
@@ -709,6 +728,38 @@ fn import_state(state: ImportState) -> trove_admin::ImportState {
         ImportState::Armed => trove_admin::ImportState::Armed,
         ImportState::Staged(_) => trove_admin::ImportState::Staged,
         ImportState::Imported => trove_admin::ImportState::Imported,
+    }
+}
+
+/// The store's counter rows `metrics`, by name (`tally::row_name`).
+fn metrics_named(metrics: Vec<(i64, i64)>) -> BTreeMap<String, i64> {
+    let named = metrics
+        .into_iter()
+        .map(|(metric, value)| (row_name(metric), value));
+    named.collect()
+}
+
+/// `boards.show`'s and `boards.clear`'s report of `board`'s `rows` in its period ending at `ends`.
+fn board_report(
+    (board, ends): (i64, i64),
+    removed: Option<u64>,
+    rows: Vec<crate::protocol::BoardRow>,
+) -> trove_admin::results::BoardReport {
+    let rows = rows
+        .into_iter()
+        .map(|row| trove_admin::results::BoardListed {
+            rank: row.rank,
+            account: AccountLabel {
+                id: admin_account(AccountId(row.id)),
+                label: Some(row.name),
+            },
+            score: row.score,
+        });
+    trove_admin::results::BoardReport {
+        board,
+        period_ends: ends,
+        removed,
+        rows: rows.collect(),
     }
 }
 
@@ -1699,6 +1750,127 @@ impl Backend {
                     .await?;
                 to_result(&report)
             }
+            Request::MetricsShow(params) => {
+                let id = self.account_id(params.account).await?;
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        host.write_tallies(store, Some(id));
+                        let metrics = store.metrics().load(id)?;
+                        Ok(trove_admin::results::MetricsReport {
+                            account,
+                            metrics: metrics_named(metrics),
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::BadgesList(params) => {
+                let id = self.account_id(params.account).await?;
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        Ok(trove_admin::results::BadgesReport {
+                            account,
+                            earned: host.badges_earned(),
+                            groups: host.badges_of(store, id)?,
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::BadgesGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        let tier = (params.group.as_str(), params.rank);
+                        host.grant_badge(store, actor, id, tier)
+                            .map_err(JobError::Refused)?;
+                        Ok(trove_admin::results::BadgesReport {
+                            account,
+                            earned: host.badges_earned(),
+                            groups: host.badges_of(store, id)?,
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::MetricsSet(params) => {
+                let id = self.account_id(params.account).await?;
+                let named = player_metric(&params.metric);
+                let soul = params.metric.strip_prefix("DragonSouls");
+                let soul = soul
+                    .and_then(|d| d.parse::<i64>().ok())
+                    .map(|d| SOULS_ROW + d);
+                let metric = named.or(soul).or_else(|| params.metric.parse().ok());
+                let metric = metric.and_then(|m| usize::try_from(m).ok());
+                let souls = (SOULS_ROW as usize)..(SOULS_ROW as usize + DRAGONS);
+                let metric =
+                    metric.filter(|m| (1..PLAYER_METRICS.len()).contains(m) || souls.contains(m));
+                let Some(metric) = metric else {
+                    return Err(AdminError::invalid_params(format!(
+                        "no counter {}: name a KPlayerMetric, or its number 1 to {}, or \
+                         DragonSouls and a dragon 0 to {}",
+                        params.metric,
+                        PLAYER_METRICS.len() - 1,
+                        DRAGONS - 1
+                    )));
+                };
+                let value = params.value;
+                if souls.contains(&metric) && value < 0 {
+                    return Err(AdminError::invalid_params("a dragon's souls are 0 or more"));
+                }
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = label(&existing(store, id)?);
+                        let metrics = host.set_metric(store, actor, id, (metric, value))?;
+                        Ok(trove_admin::results::MetricsReport {
+                            account,
+                            metrics: metrics_named(metrics),
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::BoardsShow(params) => {
+                self.on_world_threads(|store, host| host.write_tallies(store, None))
+                    .await?;
+                let report = self
+                    .world(move |store, host| {
+                        let board = params.board;
+                        let period = host.board_period(board, params.last, false);
+                        let (ends, wall) = period.map_err(JobError::Refused)?;
+                        let rows = host.ranked(store, board, wall)?;
+                        Ok(board_report((board, ends), None, rows))
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::BoardsClear(params) => {
+                let account = match params.account {
+                    Some(account) => Some(self.account_id(account).await?),
+                    None => None,
+                };
+                let board = params.board;
+                let period = self.world(move |_, host| {
+                    (host.board_period(board, false, true)).map_err(JobError::Refused)
+                });
+                let (ends, wall) = period.await?;
+                // The worlds' players' scores first, so that no flush writes them again.
+                self.on_world_threads(move |_, host| host.clear_board(board, ends, account))
+                    .await?;
+                let report = self
+                    .world(move |store, host| {
+                        host.clear_board(board, ends, account);
+                        let removed = store.metrics().clear(actor, (board, ends), account)?;
+                        let rows = host.ranked(store, board, wall)?;
+                        let removed = Some(u64::try_from(removed).unwrap_or(u64::MAX));
+                        Ok(board_report((board, ends), removed, rows))
+                    })
+                    .await?;
+                to_result(&report)
+            }
             Request::ClaimsGrant(params) => {
                 let id = self.account_id(params.account).await?;
                 let text = params.text.as_deref().unwrap_or("GiftFromTrove");
@@ -2252,6 +2424,8 @@ impl Backend {
                 ("wallets", report.wallets),
                 ("account_entitlements", report.entitlements),
                 ("claims", report.claims),
+                ("player_metrics", report.metrics),
+                ("board_scores", report.board_scores),
             ]
             .into_iter()
             .map(|(table, rows)| (table.to_owned(), rows))

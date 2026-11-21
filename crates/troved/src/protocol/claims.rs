@@ -27,9 +27,10 @@ fn time(ms: i64) -> Val {
 
 /// The 0x2E8 element of `row`, a claim of `template`: the template's object with f1 its id, f2
 /// its state, f8 its expiry, f9 when it was given, f10 the template's key, f11 the template's for
-/// a Claimed one and false for a waiting one (so the client's toast shows) and f13 whether it was
-/// seen, with its class. `None` when the template has no object, or its object does not read
-/// against its class without a note or fit the 0x2E8 body (the design's guard).
+/// a Claimed one and false for a waiting one (so the client's toast shows), f13 whether it was
+/// seen and f4 the row's own text when its `adhoc` holds `{"text": [...]}`, with its class. `None`
+/// when the template has no object, or its object does not read against its class without a note
+/// or fit the 0x2E8 body (the design's guard).
 #[must_use]
 pub fn claim_element(row: &ClaimRow, key: &str, template: &Claim) -> Option<(&'static str, Val)> {
     if template.object.is_empty() {
@@ -47,6 +48,16 @@ pub fn claim_element(row: &ClaimRow, key: &str, template: &Claim) -> Option<(&'s
     claim.put(0, 10, Val::Str(key.to_owned()));
     claim.put(0, 11, Val::Bool(row.state == CLAIMED && template.auto));
     claim.put(0, 13, Val::Bool(row.seen));
+    let text = row
+        .adhoc
+        .as_ref()
+        .and_then(|adhoc| adhoc.get("text")?.as_array());
+    if let Some(text) = text {
+        let text = text
+            .iter()
+            .filter_map(|part| Some(Val::Str(part.as_str()?.to_owned())));
+        claim.put(0, 4, Val::List(text.collect()));
+    }
     let element = Obj::new().with(0, Val::Str(class.to_owned()));
     let element = Val::Obj(element.with(1, Val::Obj(claim)));
     claims_body(&[(0, element.clone())]).ok()?;

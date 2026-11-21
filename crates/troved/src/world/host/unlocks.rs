@@ -30,6 +30,11 @@
 //! just before the craft's own frame, and a collectable given back adds its stats and ally as an
 //! admin's grant does.
 //!
+//! A dragon soul (0x25A `{0: dragon, 1: souls}`) is used up for its souls, `OnConsumed` and the own
+//! 0x258 in one frame (OBSERVED, the dragon badges' goldens), its badges then checked. An item a
+//! badge tier of no counter asks consumed (data/metrics.yaml's `badges`) is used up only when that
+//! tier is due next and paid (`super::badges`); else it stays and nothing answers, as before.
+//!
 //! Each recipe learnt in play gives the Trove mastery the install's track gives the source
 //! Recipe, told without a source as an admin's is (2 points; source 2 INFERRED from the PS4
 //! stub's recipe grant, whose amount agrees; U2).
@@ -38,12 +43,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tracing::{debug, warn};
+use trove_codec::RawMessage;
 use trove_content::tables::{ItemDef, RecipeBook, RecipeItem, collection_type, recipe_item_type};
-use trove_store::{RECIPE_COLLECTION, Store};
+use trove_store::{BADGE_COLLECTION, RECIPE_COLLECTION, Store};
 use trove_world::lootbox::draw_evenly;
-use trove_world::{EntityId, Outgoing, SessionId, WorldContent, WorldEvent};
+use trove_world::{ContainerKind, EntityId, Outgoing, SessionId, WorldContent, WorldEvent};
 
 use super::collections::UNOWNED_KEY;
+use super::tally::DRAGONS;
 use super::{Delivery, Member, WorldHost};
 use crate::protocol;
 use crate::world::content::{OwnIds, PlayerBuilder, PlayerProfile, class_of_grant};
@@ -213,7 +220,16 @@ impl WorldHost {
         let teaches = def.map_or(&[][..], |def| def.teaches.as_slice());
         let drawn = def.map_or_else(Vec::new, |def| drawn_from(&content.recipes, def));
         if teaches.is_empty() && drawn.is_empty() {
-            debug!(session = %session, prefab = %prefab, "a consume of an item that teaches no recipe");
+            if let Some(soul) = def.and_then(|def| def.dragon_soul) {
+                self.consume_soul(store, session, (kind, at, item), soul);
+            } else if let Some((group, rank)) = self.consumed_for(store, session, &prefab) {
+                let paid = self.check_badges(store, session, Some(&prefab));
+                if paid.is_some_and(|paid| paid.get(&group) >= Some(&rank)) {
+                    self.consume_one(store, session, (kind, at, item), Default::default());
+                }
+            } else {
+                debug!(session = %session, prefab = %prefab, "a consume of an item that teaches no recipe");
+            }
             return;
         }
         let requirements = def.map_or(&[][..], |def| def.requirements.as_slice());
@@ -242,28 +258,84 @@ impl WorldHost {
             self.deliver_frame(session, vec![known], Delivery::Reliable);
             return;
         }
+        let picked = picked.map(|key| {
+            let recipe = collection_type::RECIPE;
+            protocol::random_collectable(entity.0, kind.index(), item, &key, recipe)
+        });
+        let around = (picked.into_iter().collect(), Vec::new());
+        if self.consume_one(store, session, (kind, at, item), around) {
+            let new = Granted {
+                recipes: new.into_iter().chain(badge).collect(),
+                ..Granted::default()
+            };
+            self.unlock(store, session, &new);
+        }
+    }
+
+    /// `session`'s player uses up its dragon soul `item`, held in `kind` at `at`, for its `souls`
+    /// of a dragon (module docs).
+    fn consume_soul(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        held: (ContainerKind, usize, i64),
+        (dragon, souls): (i64, i64),
+    ) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let tally = member.tally.as_ref();
+        let Some(tally) = tally.filter(|_| (0..DRAGONS as i64).contains(&dragon)) else {
+            debug!(session = %session, dragon, "a dragon soul not counted");
+            return;
+        };
+        let value = tally.souls_of(dragon).saturating_add(souls);
+        let count = tally.souls().len() + usize::from(tally.souls_of(dragon) <= 0);
+        let delta = protocol::souls_delta(count, &[(dragon.unsigned_abs(), value)]);
+        let Ok(delta) = delta.inspect_err(|error| warn!(%error, "a dragon soul not told")) else {
+            return;
+        };
+        let update = protocol::delta_update(member.entity.0, &delta);
+        if self.consume_one(store, session, held, (Vec::new(), vec![update])) {
+            let tally = self
+                .members
+                .get_mut(&session)
+                .and_then(|m| m.tally.as_mut());
+            tally
+                .into_iter()
+                .for_each(|t| _ = t.put_souls(dragon, value, true));
+        }
+    }
+
+    /// Takes one `item`, held in `kind` at `at`, from `session`'s player: `OnConsumed` between
+    /// the messages `around`, then its slot's update; whether it was taken.
+    fn consume_one(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (kind, at, item): (ContainerKind, usize, i64),
+        (before, after): (Vec<RawMessage>, Vec<RawMessage>),
+    ) -> bool {
+        let Some(member) = self.members.get(&session) else {
+            return false;
+        };
+        let (account, own) = (member.account, member.entity.0);
         let starter = self.entry.starter_items();
         match self
             .registry
             .take_items(store, account, kind, at, 1, &starter)
         {
             Ok(change) => {
-                let (own, container) = (entity.0, kind.index());
-                let picked = picked.map(|key| {
-                    let recipe = collection_type::RECIPE;
-                    protocol::random_collectable(own, container, item, &key, recipe)
-                });
-                let learnt = protocol::recipe_learnt(own, container, item);
-                let frame = picked.into_iter().chain([learnt]).collect();
+                let learnt = protocol::recipe_learnt(own, kind.index(), item);
+                let frame = before.into_iter().chain([learnt]).chain(after).collect();
                 self.deliver_frame(session, frame, Delivery::Reliable);
                 self.route(change.events, None);
-                let new = Granted {
-                    recipes: new.into_iter().chain(badge).collect(),
-                    ..Granted::default()
-                };
-                self.unlock(store, session, &new);
+                true
             }
-            Err(error) => debug!(session = %session, %error, "a recipe item not taken"),
+            Err(error) => {
+                debug!(session = %session, %error, "a consumed item not taken");
+                false
+            }
         }
     }
 
@@ -298,11 +370,10 @@ impl WorldHost {
         let (account, entity) = (member.account, member.entity);
         let recipes = lacking(&content.recipes, &member.recipes, &granted.recipes);
         let mut unowned = member.unowned.clone();
-        let given_back = granted
-            .collectables
-            .iter()
+        let given: Vec<&String> = (granted.collectables.iter())
             .filter(|key| unowned.remove(*key))
-            .count();
+            .collect();
+        let given_back = given.len();
         let Some(before) = self.player_profile(store, session) else {
             return;
         };
@@ -326,8 +397,27 @@ impl WorldHost {
                 warn!(account = %account, %error, "a class granted was not stored");
             }
         }
+        // An earned badge is its row (`super::collections`), any other no longer taken away.
+        let mut removed = self.stored_removed(store, account);
+        for key in given {
+            if self
+                .badges
+                .as_ref()
+                .is_some_and(|earnable| earnable.contains(key))
+            {
+                let row = store
+                    .profile()
+                    .grant_collection_local(account, BADGE_COLLECTION, key);
+                if let Err(error) = row {
+                    warn!(%error, "a badge given was not stored");
+                    unowned.insert(key.clone());
+                }
+            } else {
+                removed.remove(key);
+            }
+        }
         let given_back = given_back > 0
-            && match self.store_extra(store, account, UNOWNED_KEY, &unowned) {
+            && match self.store_extra(store, account, UNOWNED_KEY, &removed) {
                 Ok(()) => true,
                 Err(error) => {
                     warn!(account = %account, %error, "a collectable given back was not stored");
@@ -356,6 +446,9 @@ impl WorldHost {
         let given_back = unowned.is_some();
         let known = self.stored_recipes(store, account);
         if let Some(member) = self.members.get_mut(&session) {
+            // A recipe learnt may meet a badge's.
+            let tally = member.tally.as_mut();
+            tally.into_iter().for_each(|tally| tally.due |= learnt > 0);
             member.recipes = known;
             if let Some(unowned) = unowned {
                 member.unowned = unowned;

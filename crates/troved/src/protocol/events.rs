@@ -821,23 +821,39 @@ pub fn apply_level_up_effects(player: u64, level: u32) -> RawMessage {
 /// for the sources 0 to 5, 7 to 19, 21, 22 and 29, nothing for any other).
 pub const MASTERY_NO_SOURCE: i64 = -1;
 
-/// `GrantExperience {0: own, 1: (int points, int source, int 0, string ""), 4: 226}`: Trove
-/// mastery experience the player gained, to its own client (the form OBSERVED in the goldens'
-/// mastery grants, a class level's with source 8 and an empty name; FACT the client's reading,
-/// `FUN_14013e2d0`). Docs/gear-plan.md step 9c.
+/// `GrantExperience {0: own, 1: (int points, int source, int detail, string name), 4: 226}`:
+/// Trove mastery experience the player gained, to its own client (the form OBSERVED in the
+/// goldens' mastery grants: a class level's with source 8, detail 0 and an empty name, a badge's
+/// with source 20, detail 14 and the badge's path; FACT the client's reading, `FUN_14013e2d0`).
+/// Docs/gear-plan.md step 9c.
 #[must_use]
-pub fn mastery_experience(own: u64, points: u32, source: i64) -> RawMessage {
+pub fn mastery_experience(
+    own: u64,
+    points: u32,
+    source: i64,
+    (detail, name): (i64, &str),
+) -> RawMessage {
     action_event(
         own,
         net_event::GRANT_EXPERIENCE,
         &[
             Param::Int(i64::from(points)),
             Param::Int(source),
-            Param::Int(0),
-            Param::Text(trove_codec::Secret::new(Vec::new())),
+            Param::Int(detail),
+            Param::Text(trove_codec::Secret::new(name.as_bytes().to_vec())),
         ],
         net_event::MASTERY_COMPONENT,
     )
+}
+
+/// `OnCompletedBadge {0: own, 1: (string group, int rank), 4: 297}`: the player earned `group`'s
+/// tier of `rank` (`net_event::ON_COMPLETED_BADGE`).
+#[must_use]
+pub fn completed_badge(own: u64, group: &str, rank: i64) -> RawMessage {
+    let group = Param::Text(trove_codec::Secret::new(group.as_bytes().to_vec()));
+    let params = [group, Param::Int(rank)];
+    let component = net_event::BADGES_COMPONENT_ID;
+    action_event(own, net_event::ON_COMPLETED_BADGE, &params, component)
 }
 
 /// `ApplyLevelUpEffects {0: player, 1: (int level, uint 0), 4: 226}`: the player's Trove mastery

@@ -517,8 +517,9 @@ fn sd_atlas_join_fields() {
 }
 
 /// Where p1-103-455 reads a field otherwise than the exe, the set takes the exe's kind and keeps the
-/// mark: the six tightenings of schema-proposal.md Part A, and two of the three fields the 1.3 export
-/// found (the third is `one_kind_keeps_p1_103_455s_bytes`).
+/// mark: the six tightenings of schema-proposal.md Part A, two of the three fields the 1.3 export
+/// found (the third is `one_kind_keeps_p1_103_455s_bytes`), and the integer widths of
+/// WORLD_LEADERBOARD_ENTRIES 0 to 4, so that its 64-bit request and board ids read.
 #[test]
 fn kinds_follow_the_exe() {
     let catalog = catalog();
@@ -533,6 +534,11 @@ fn kinds_follow_the_exe() {
         ("SOCIAL_ENTRY", 7, int(IntType::I32)),
         ("WORLD_LOGIN_FINISHED", 0, FieldKind::Result),
         ("WORLD_XC_CHALLENGE", 1, FieldKind::Bytes),
+        ("WORLD_LEADERBOARD_ENTRIES", 0, int(IntType::I32)),
+        ("WORLD_LEADERBOARD_ENTRIES", 1, int(IntType::I64)),
+        ("WORLD_LEADERBOARD_ENTRIES", 2, int(IntType::I64)),
+        ("WORLD_LEADERBOARD_ENTRIES", 3, int(IntType::I64)),
+        ("WORLD_LEADERBOARD_ENTRIES", 4, int(IntType::I32)),
     ] {
         let (ours, theirs) = (field(set, message, num), field(base, message, num));
         assert_eq!(ours.kind, kind, "{message} {num}");
@@ -752,6 +758,11 @@ fn p1_103_455_is_kept() {
         ("WORLD_LOGIN_FINISHED", 0),
         ("SD_ATLAS_JOIN", 9),
         ("WORLD_XC_CHALLENGE", 1),
+        ("WORLD_LEADERBOARD_ENTRIES", 0),
+        ("WORLD_LEADERBOARD_ENTRIES", 1),
+        ("WORLD_LEADERBOARD_ENTRIES", 2),
+        ("WORLD_LEADERBOARD_ENTRIES", 3),
+        ("WORLD_LEADERBOARD_ENTRIES", 4),
     ]);
     let mut examples = 0;
     for theirs in base.messages() {
@@ -860,14 +871,16 @@ fn seed_lists(event: &Value, side: &str) -> BTreeSet<Vec<&'static str>> {
         .collect()
 }
 
-/// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name), and
-/// `OnFloorSetCompleted`, which the seed lacks (OBSERVED from the server, the 103-463 capture), with
+/// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name),
+/// `OnFloorSetCompleted` and `OnCompletedBadge`, which the seed lacks (OBSERVED from the server, the
+/// 103-463 capture and the goldens), with
 /// the parameter lists of its handlers and senders; `component` where one component handles the event
 /// (its wire id halved, the registry index) or, for an event the client only sends, where the S7
 /// catalogue shows field 4 (OBSERVED); the owners of the others in the notes. Three have the exe's
 /// own read (`spikes/protomap/export_schema.py`): `DetachPart` two strings where the seed has one and
 /// no handler, `SetPositionTarget` two vec3f where the seed has one, and `OnDeconstructFailed` an int
-/// and two bools where the seed's handler has none.
+/// and two bools where the seed's handler has none; the four leaderboard requests are sent on 0x2D4
+/// (362) as their senders write them.
 #[test]
 fn net_events() {
     let catalog = catalog();
@@ -878,13 +891,17 @@ fn net_events() {
         .and_then(Value::as_mapping)
         .expect("events");
     assert_eq!(events.len(), 437);
-    assert_eq!(set.net_events().count(), 438);
+    assert_eq!(set.net_events().count(), 439);
     let clear = set.net_event("OnFloorSetCompleted").expect("by hand");
+    let badge = set.net_event("OnCompletedBadge").expect("by hand");
     {
-        use trove_schema::ParamKind::{Float, Int, ListInt};
+        use trove_schema::ParamKind::{Float, Int, ListInt, String};
         let read = vec![vec![Int, Int, Float, ListInt]];
         assert_eq!((clear.component, &clear.params_handled), (Some(313), &read));
         assert!(clear.params_sent.is_empty() && clear.notes.contains("OBSERVED"));
+        let read = vec![vec![String, Int]];
+        assert_eq!((badge.component, &badge.params_handled), (Some(297), &read));
+        assert!(badge.params_sent.is_empty() && badge.notes.contains("OBSERVED"));
     }
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut from_s7 = BTreeMap::new();
@@ -893,6 +910,21 @@ fn net_events() {
         let def = set
             .net_event(name)
             .unwrap_or_else(|| panic!("{name} missing"));
+        let sent_by_hand = {
+            use trove_schema::ParamKind::{Int, Int64, ListInt64};
+            match name {
+                "GetLeaderboardInternal" => Some(vec![Int64, Int, Int, Int64]),
+                "GetLeaderboardRadiusInternal" => Some(vec![Int64, Int, Int64]),
+                "GetLeaderboardFriendsInternal" => Some(vec![Int64, ListInt64, Int64]),
+                "GetLeaderboardRadiusFriendsInternal" => Some(vec![Int64, Int, ListInt64, Int64]),
+                _ => None,
+            }
+        };
+        if let Some(sent) = sent_by_hand {
+            assert_eq!((def.component, &def.params_sent), (Some(362), &vec![sent]));
+            assert!(def.params_handled.is_empty() && def.notes.contains("by hand"));
+            continue;
+        }
         let by_hand = match name {
             "DetachPart" => Some((217, trove_schema::ParamKind::String)),
             "SetPositionTarget" => Some((60, trove_schema::ParamKind::Vec3f)),
@@ -990,7 +1022,7 @@ fn net_events() {
             ("handled by several components", 27),
             ("handled, no component", 31),
             ("sent only, component from S7", 10),
-            ("sent only, no component", 104),
+            ("sent only, no component", 100),
         ])
     );
     assert_eq!(

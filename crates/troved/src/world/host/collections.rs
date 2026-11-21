@@ -13,6 +13,9 @@
 //! clears its kind's choice, so its bar slot empties in place: no id is renewed
 //! (docs/research/client-crashes.md).
 //!
+//! Where badges are earned (`world.badges`), those with a group and rank are owned as the store's
+//! [`BADGE_COLLECTION`] rows instead, which a tier's claim and an admin's change add and delete.
+//!
 //! Recipes are kind 1: every player knows those that need no unlocking, which the builder lists,
 //! and those it unlocked are the store's [`RECIPE_COLLECTION`] rows, which an admin's
 //! `collection.grant` and `collection.remove` of kind recipe add and delete. A player in a world
@@ -22,7 +25,8 @@ use std::collections::BTreeSet;
 
 use tracing::{debug, error, warn};
 use trove_content::tables::Modifier;
-use trove_store::{AccountId, Actor, AuditRecord, RECIPE_COLLECTION, Store, StoreError};
+use trove_store::{AccountId, Actor, AuditRecord, BADGE_COLLECTION, RECIPE_COLLECTION};
+use trove_store::{Store, StoreError};
 use trove_world::stats::Granted;
 use trove_world::{Outgoing, SessionId, WorldError};
 
@@ -145,8 +149,22 @@ pub(super) fn chosen_bonuses(
 
 impl WorldHost {
     /// The collectables an admin took away from `account`, as the store keeps them.
-    pub(super) fn stored_unowned(&self, store: &mut Store, account: AccountId) -> BTreeSet<String> {
+    pub(super) fn stored_removed(&self, store: &mut Store, account: AccountId) -> BTreeSet<String> {
         self.stored_extra(store, account, UNOWNED_KEY)
+    }
+
+    /// The collectables `account` does not own: those an admin took away, and where badges are
+    /// earned, the badges play earns that are not its [`BADGE_COLLECTION`] rows instead.
+    pub(super) fn stored_unowned(&self, store: &mut Store, account: AccountId) -> BTreeSet<String> {
+        let mut unowned = self.stored_removed(store, account);
+        if let Some(earnable) = &self.badges {
+            let earned = store.profile().collection_keys(account, BADGE_COLLECTION);
+            let earned = earned.inspect_err(|error| warn!(%error, "a player's badges not read"));
+            let earned = earned.unwrap_or_default();
+            unowned.retain(|key| !earnable.contains(key));
+            unowned.extend(earnable.iter().filter(|key| !earned.contains(key)).cloned());
+        }
+        unowned
     }
 
     /// The keys `wanted` names among what the builder may give: one key, or with `kind` every
@@ -191,18 +209,22 @@ impl WorldHost {
         keys: &[String],
         grant: bool,
     ) -> Result<CollectionsChanged, StoreError> {
-        let mut unowned = self.stored_unowned(store, account);
-        let changed: Vec<String> = keys
-            .iter()
-            .filter(|key| {
-                if grant {
-                    unowned.remove(*key)
-                } else {
-                    unowned.insert((*key).clone())
+        let mut removed = self.stored_removed(store, account);
+        let mut changed = Vec::new();
+        for key in keys {
+            let mut profile = store.profile();
+            let done = match &self.badges {
+                Some(earnable) if earnable.contains(key) && grant => {
+                    profile.grant_collection_local(account, BADGE_COLLECTION, key)?
                 }
-            })
-            .cloned()
-            .collect();
+                Some(earnable) if earnable.contains(key) => {
+                    profile.remove_collection_local(account, BADGE_COLLECTION, key)?
+                }
+                _ if grant => removed.remove(key),
+                _ => removed.insert(key.clone()),
+            };
+            changed.extend(done.then(|| key.clone()));
+        }
         let session = self.session_of_account(account);
         if changed.is_empty() {
             return Ok(CollectionsChanged {
@@ -226,7 +248,8 @@ impl WorldHost {
                 }
             }
         }
-        self.store_extra(store, account, UNOWNED_KEY, &unowned)?;
+        self.store_extra(store, account, UNOWNED_KEY, &removed)?;
+        let unowned = self.stored_unowned(store, account);
         if !cleared.is_empty() {
             let mut chosen: std::collections::BTreeMap<String, String> =
                 self.stored_extra(store, account, COLLECTIONS_KEY);

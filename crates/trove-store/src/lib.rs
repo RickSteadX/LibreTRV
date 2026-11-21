@@ -149,6 +149,7 @@ mod error;
 mod ids;
 pub mod import;
 pub mod items;
+pub mod metrics;
 mod migrate;
 pub mod objects;
 pub mod profile;
@@ -170,10 +171,11 @@ pub use import::{
     ProfileTable, StagedRow, TableCounts,
 };
 pub use items::{ChestItems, ChestRow, ItemRow, Items, MAX_ITEM_PREFAB};
+pub use metrics::{Metrics, Ranked, Score, Standing};
 pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
 pub use profile::{
-    CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile, ProfileMeta,
-    ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport, Tracked,
+    BADGE_COLLECTION, CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile,
+    ProfileMeta, ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport, Tracked,
 };
 pub use shop::{
     BALANCE_MAX, CLAIM_REASON, Currency, ITEM_REASON, PURCHASE_REASON, Purchase,
@@ -304,6 +306,11 @@ impl Store {
     /// The accounts' claims ([`claims`]).
     pub fn claims(&mut self) -> Claims<'_> {
         Claims { store: self }
+    }
+
+    /// The accounts' counters ([`metrics`]).
+    pub fn metrics(&mut self) -> Metrics<'_> {
+        Metrics { store: self }
     }
 
     /// What placed objects hold in their own storage (community chests).

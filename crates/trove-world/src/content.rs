@@ -14,7 +14,9 @@ use trove_content::tables::{
     ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Plants, PowerRankTable,
     Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
-use trove_content::tables::{DailyBonuses, FuelDefs, LoginSchedule, StarBarTiers};
+use trove_content::tables::{
+    BadgeTable, DailyBonuses, FuelDefs, LeaderboardTable, LoginSchedule, StarBarTiers,
+};
 
 use crate::block::BlockCatalog;
 use crate::class::ClassCatalog;
@@ -144,6 +146,10 @@ pub struct WorldContent {
     pub fuels: FuelDefs,
     /// Gardening's tables ([`Plants`], [`crate::garden`]); empty unless read or given.
     pub plants: Plants,
+    /// The badges' groups, tiers and rewards ([`BadgeTable`]); empty unless read or given.
+    pub badges: BadgeTable,
+    /// The leaderboards ([`LeaderboardTable`]); empty unless read or given.
+    pub leaderboards: LeaderboardTable,
 }
 
 impl WorldContent {
@@ -197,6 +203,8 @@ impl WorldContent {
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::default(),
             plants: Plants::default(),
+            badges: BadgeTable::default(),
+            leaderboards: LeaderboardTable::default(),
         }
     }
 
@@ -545,7 +553,18 @@ impl WorldContent {
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::load(install)?,
             plants,
+            badges: BadgeTable::default(),
+            leaderboards: LeaderboardTable::load(install)?,
         };
+        content.badges = BadgeTable::load(install, &content.items)?;
+        for (group, rank, id) in content.badges.unknown_rewards() {
+            tracing::info!(
+                group,
+                rank,
+                id,
+                "a badge tier names a reward no reward defines"
+            );
+        }
         content.vault_keys = crate::locks::keys(&content);
         // The least of every chest's.
         let chest_health = CHESTS.map(|class| content.chest_health(class));

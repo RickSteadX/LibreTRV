@@ -32,7 +32,7 @@ pub struct ClaimRow {
     pub id: String,
     /// Its template's key, f10; `None` for an ad-hoc claim.
     pub template: Option<String>,
-    /// An ad-hoc claim's items and text; `None` for a template's.
+    /// An ad-hoc claim's items and text; for a template's, `None` or its own text.
     pub adhoc: Option<Value>,
     /// f2: [`UNCLAIMED`], [`CLAIMED`] or [`EXPIRED`].
     pub state: i64,

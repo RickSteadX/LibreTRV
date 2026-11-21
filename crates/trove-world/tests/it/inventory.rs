@@ -436,6 +436,52 @@ fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
     );
 }
 
+/// Badges and leaderboards step BL3's fixes: a drop's stacks are play (`Act::Gained`), now or
+/// when its waiting cubes are looted; an admin's grant of the same, through `grant_loot`, is not.
+#[test]
+fn a_drop_counts_as_play_and_an_admins_grant_does_not() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let world = hub(&t.registry);
+    let at = standing(&t, 1);
+    let now = Instant::now();
+    let stacks = || vec![ItemStack::new(RING, 1), ItemStack::new(POTION, 2)];
+    let gained = |t: &mut Harness| -> Vec<trove_world::Act> {
+        t.registry
+            .take_acts()
+            .into_iter()
+            .map(|(_, act)| act)
+            .collect()
+    };
+    let looted = |t: &mut Harness| {
+        t.registry
+            .loot(SessionId(1), LootPick::All { min_rarity: 0 }, now)
+            .unwrap()
+    };
+    let drop = LootDrop {
+        owner: SessionId(1),
+        at,
+        items: stacks(),
+    };
+    t.registry.drop_loot(world, drop.clone(), now).unwrap();
+    let potion = trove_world::Act::Gained(POTION.to_owned(), 2);
+    assert_eq!(gained(&mut t), [potion]);
+    assert_eq!(looted(&mut t).given, [ItemStack::new(RING, 1)]);
+    assert_eq!(
+        gained(&mut t),
+        [trove_world::Act::Gained(RING.to_owned(), 1)]
+    );
+
+    t.registry.grant_loot(world, drop, now).unwrap();
+    assert_eq!(looted(&mut t).given, [ItemStack::new(RING, 1)]);
+    assert_eq!(gained(&mut t), []);
+    assert_eq!(
+        t.registry.inventory(SessionId(1)).unwrap().count_of(POTION),
+        4
+    );
+}
+
 #[test]
 fn loot_all_takes_gear_from_the_loot_all_rarity_up_and_waiting_cubes_go_in_time() {
     let mut t = harness();

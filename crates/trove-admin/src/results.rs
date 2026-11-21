@@ -647,6 +647,65 @@ pub struct ClaimListed {
     pub expires_at: Option<i64>,
 }
 
+/// Result of `metrics.show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricsReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Its counters that are not 0, by `KPlayerMetric` name.
+    pub metrics: BTreeMap<String, i64>,
+}
+
+/// Result of `badges.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BadgesReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether badges are earned by play (`world.badges`); else every account owns them all and
+    /// none pays.
+    pub earned: bool,
+    /// Each badge group, in the install's order.
+    pub groups: Vec<BadgeHeld>,
+}
+
+/// A badge group of a [`BadgesReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BadgeHeld {
+    /// Its id: `boxesopened_badge`.
+    pub group: String,
+    /// The highest rank paid (0 Bronze to 6 Trovium); none for none.
+    pub paid: Option<i64>,
+    /// Whether a tier paid waits in the Claims window, the bag having been full.
+    pub waiting: bool,
+    /// The tier due next, its goal and the counter's value; none when every tier is paid.
+    pub next: Option<String>,
+}
+
+/// Result of `boards.show` and `boards.clear`: a leaderboard's rows in one period.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoardReport {
+    /// The board.
+    pub board: i64,
+    /// When the period ends, Unix ms; 0 for a board that never resets.
+    pub period_ends: i64,
+    /// The rows `boards.clear` removed from the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+    /// Its rows, first first.
+    pub rows: Vec<BoardListed>,
+}
+
+/// A row of a [`BoardReport`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoardListed {
+    /// Its shown rank, which equal scores share.
+    pub rank: i32,
+    /// The account.
+    pub account: AccountLabel,
+    /// Its score; seconds for a Shadow Tower board.
+    pub score: f64,
+}
+
 /// Result of `claims.grant`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimGranted {

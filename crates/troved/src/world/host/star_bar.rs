@@ -206,6 +206,7 @@ impl WorldHost {
         let data = RewardsData::builtin();
         for &(by, role, at) in chests {
             for session in self.registry.chest_credited(by, at) {
+                self.count_chest(session, role);
                 let bars = [self.tome_on_bar(session), self.auto_use_worn(session)];
                 let Some(member) = self.members.get(&session) else {
                     continue;

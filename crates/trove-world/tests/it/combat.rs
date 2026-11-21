@@ -126,6 +126,7 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
                     amount: kill,
                     progress: Progress::at(1, kill),
                     levels: 0,
+                    kills: 1,
                 }]
             );
             assert_eq!(
@@ -847,6 +848,7 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
                     amount: tuning().xp.kill,
                     progress: Progress::at(4, tuning().xp.kill - 2),
                     levels: 1,
+                    kills: 1,
                 }
             );
             // The level up adds its class records and power rank: 15 a level, 60 at level 4.

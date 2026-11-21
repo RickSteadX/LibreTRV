@@ -24,6 +24,9 @@
 //! | 0x2A4 karma | 0 each lockbox's count, {0 its path, 1 the count} | troved's records ([`PlayerProfile::karma`]) |
 //! | 0x148 Star Bar | 0 stars, 2 the goal, 4 1.0, 5 the next fill's claim, 6 the fills done ([`crate::protocol::star_bar_body`]) | troved's records ([`PlayerProfile::star_bar`]) |
 //! | 0x66 tome bars | 0 the tome's charge, 2 the week, 3 the tomes asleep, 4 the auto-use charge ([`crate::protocol::tomes_body`]) | troved's records ([`PlayerProfile::tomes`]) |
+//! | 0x1F2 counters | 0 each `KPlayerMetric`'s value ([`crate::protocol::metrics_body`]) | troved's records ([`PlayerProfile::metrics`]) |
+//! | 0x258 dragon souls | 0 each dragon's souls ([`crate::protocol::souls_body`]) | troved's records ([`PlayerProfile::souls`]) |
+//! | 0x2D4 leaderboards | 1 the favourite boards ([`crate::protocol::board_favorites_body`]) | troved's records ([`PlayerProfile::board_favorites`]) |
 //! | 0x2E8 claims | 0 the claims its window lists, by `seq` ([`crate::protocol::claim_element`]) | troved's records ([`PlayerProfile::claims`]) |
 //! | 0x96 cornerstones | 0 those standing in its world, 1 to 5 its slots (names, the selected one, all enabled, damage setting) | trove-world's plots and troved's records ([`crate::protocol::cornerstones_body`]) |
 //! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
@@ -1058,6 +1061,15 @@ impl PlayerBuilder {
         self
     }
 
+    /// The builder with `keys` the collectables of the kind of [`OWNED_KINDS`] `kind`, for tests.
+    #[must_use]
+    pub fn with_owned_only(mut self, kind: i64, keys: Vec<String>) -> Self {
+        if let Some(index) = OWNED_KINDS.iter().position(|(k, _, _)| *k == kind) {
+            self.owned_only[index] = keys;
+        }
+        self
+    }
+
     /// A builder without an install, for tests: every class of [`CLASS_NUMBERS`] with a made-up
     /// body named after its stem (a skeleton and an animation set, a level-1 skin of two parts,
     /// the basic ability at slot type 17, a passive and a starter weapon), the generic abilities
@@ -1900,6 +1912,21 @@ impl PlayerBuilder {
                 protocol::LOGIN_REWARDS_COMPONENT => match &profile.login_rewards {
                     Some((days, schedule)) => {
                         entity.push(&protocol::login_rewards_body(days, *schedule)?);
+                    }
+                    None => {
+                        entity.push_raw(wire, ends(sections));
+                    }
+                },
+                protocol::METRICS_COMPONENT if profile.metrics.is_some() => {
+                    let values = profile.metrics.as_deref().unwrap_or_default();
+                    entity.push(&protocol::metrics_body(values)?);
+                }
+                protocol::SOULS_COMPONENT if !profile.souls.is_empty() => {
+                    entity.push(&protocol::souls_body(&profile.souls)?);
+                }
+                protocol::LEADERBOARDS_COMPONENT => match &profile.board_favorites {
+                    Some(favorites) => {
+                        entity.push(&protocol::board_favorites_body(favorites)?);
                     }
                     None => {
                         entity.push_raw(wire, ends(sections));

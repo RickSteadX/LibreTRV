@@ -163,6 +163,16 @@ pub fn class_of_grant(grant: &str) -> Option<&'static str> {
         .find(|stem| product_name(stem) == name)
 }
 
+/// The class file stem the entitlement `name` names: a class product's, or `PLAYERCLASS_` and the
+/// stem in capitals, as the badges spell the Vanguardian's (`PLAYERCLASS_CRIMEFIGHTER`, FACT);
+/// `None` for any other.
+#[must_use]
+pub fn class_of_entitlement(name: &str) -> Option<&'static str> {
+    let stem = name.strip_prefix(PRODUCT_PREFIX)?;
+    let mut stems = classes::CLASS_NUMBERS.iter().map(|(_, stem)| *stem);
+    class_of_grant(name).or_else(|| stems.find(|s| s.eq_ignore_ascii_case(stem)))
+}
+
 /// The name of the image of the class of file stem `stem`: the name [`IMAGE_NAMES`] gives, else
 /// the stem.
 #[must_use]
